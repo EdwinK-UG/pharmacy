@@ -1,23 +1,72 @@
-/** Integer Ugandan Shillings (no decimals). */
-export type Ugx = number & { readonly __brand: 'Ugx' };
-
-/** Integer quantity in a product's smallest base unit (e.g. tablet, ml). */
-export type BaseQty = number & { readonly __brand: 'BaseQty' };
-
-export function ugx(amount: number): Ugx {
-  if (!Number.isSafeInteger(amount)) {
-    throw new RangeError(`UGX amount must be a safe integer, received: ${String(amount)}`);
-  }
-  return amount as Ugx;
-}
-
-export function baseQty(qty: number): BaseQty {
-  if (!Number.isSafeInteger(qty)) {
-    throw new RangeError(`BaseQty must be a safe integer, received: ${String(qty)}`);
-  }
-  return qty as BaseQty;
-}
-
-export function formatUgx(amount: Ugx): string {
-  return `UGX ${amount.toLocaleString('en-UG')}`;
-}
+export { canonicalJson } from './canonical.js';
+export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
+export {
+  checkBatchSellable,
+  SafetyBlockError,
+  selectFefoBatches,
+  type BatchCandidate,
+  type BatchStatus,
+  type FefoAllocation,
+  type FefoSelectionResult,
+  type UnsellableBatchReason,
+} from './fefo.js';
+export {
+  computeOpHash,
+  GENESIS_HASH,
+  sha256Hex,
+  verifyHashChain,
+  type ChainedOp,
+  type HashChainError,
+  type OpHashInput,
+} from './hash-chain.js';
+export { compareHlc, formatHlc, HlcClock, parseHlc, type ParsedHlc } from './hlc.js';
+export {
+  addUgx,
+  formatUgx,
+  mulUgx,
+  percentBpsUgx,
+  roundUgx,
+  subUgx,
+  sumUgx,
+  ugx,
+  ZERO_UGX,
+  type Ugx,
+  type UgxRoundingStep,
+} from './money.js';
+export {
+  BatchReceivedPayloadSchema,
+  BatchStatusChangedPayloadSchema,
+  BatchStatusSchema,
+  MovementTypeSchema,
+  OP_PAYLOAD_SCHEMAS,
+  PaymentMethodSchema,
+  ProductUpsertedPayloadSchema,
+  SaleCompletedPayloadSchema,
+  SaleLinePayloadSchema,
+  SalePaymentPayloadSchema,
+  SaleRefundedPayloadSchema,
+  StockMovedPayloadSchema,
+  validateOpPayload,
+  type LedgerOpPayloadMap,
+  type LedgerOpType,
+  type Op,
+} from './ops.js';
+export {
+  applyOpToProjections,
+  rebuildProjections,
+  verifyLedgerIntegrity,
+  type LedgerIntegrityReport,
+} from './projections.js';
+export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
+export {
+  assertUnitSplittable,
+  baseQty,
+  composeMixedUnits,
+  costPerBaseUnitUgx,
+  decomposeBaseUnits,
+  positiveBaseQty,
+  toBaseUnits,
+  ZERO_BASE_QTY,
+  type BaseQty,
+  type ProductUnitLevel,
+} from './units.js';
