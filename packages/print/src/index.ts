@@ -117,7 +117,8 @@ export function formatReceiptText(doc: ReceiptDocument): string {
     out.push(sep);
     out.push(centerLine('--- DOSAGE INSTRUCTIONS ---'));
     for (const l of doseLines) {
-      out.push(`${l.name}:`);
+      const labelName = l.name.length > COLS_80MM - 1 ? l.name.slice(0, COLS_80MM - 1) : l.name;
+      out.push(`${labelName}:`);
       out.push(`  ${l.labelInstructions ?? ''}`);
     }
   }

@@ -174,6 +174,7 @@ export const SaleLinePayloadSchema = z.object({
   qtyBase: safeInt.positive(),
   unitPriceUgx: safeInt.nonnegative(),
   discountUgx: safeInt.nonnegative(),
+  discountReason: z.string().nullable().optional(),
   costBaseUgx: safeInt.nonnegative(),
   labelInstructions: z.string().nullable().optional(),
 });

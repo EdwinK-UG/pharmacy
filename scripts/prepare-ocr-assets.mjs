@@ -99,7 +99,7 @@ function copyZxingWasmFiles() {
     zxingPkgDir,
     'node_modules/zxing-wasm/dist/reader/zxing_reader.wasm',
   );
-  const zxingDir = join(repoRoot, 'apps/web/public/zxing');
+  const zxingDir = join(repoRoot, 'apps/web/public/zxing/reader');
   mkdirSync(zxingDir, { recursive: true });
   copyFileSync(srcWasm, join(zxingDir, 'zxing_reader.wasm'));
 }

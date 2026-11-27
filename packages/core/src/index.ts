@@ -1,5 +1,12 @@
 export { canonicalJson } from './canonical.js';
 export {
+  allocateProductForCart,
+  computeRemainingBatches,
+  type CartAllocationResult,
+  type CartUnitSpec,
+  type ExistingCartBatchAllocation,
+} from './cart-alloc.js';
+export {
   DOSAGE_FORMS,
   mapRegulatoryClass,
   parseCsvLines,

@@ -1,5 +1,5 @@
 import {
-  assertUnitSplittable,
+  allocateProductForCart,
   baseQty,
   calculateTenderSummary,
   checkBatchSellable,
@@ -13,7 +13,6 @@ import {
   parseDosageShorthand,
   parseQtyPrefixedSearch,
   parseScanInput,
-  selectFefoBatches,
   toKampalaIsoDate,
   ugx,
   UGX_NOTE_DENOMINATIONS,
@@ -117,6 +116,8 @@ export function RetailPos({
   const tenant = getActiveTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
+  const momoRefInputRef = useRef<HTMLInputElement | null>(null);
+  const hitsQueryRef = useRef<string>('');
   const parkSeqRef = useRef(1);
 
   // Dedicated production Web Worker for POS search (PLAN §4.1, ADR-003)
@@ -260,8 +261,52 @@ export function RetailPos({
     const genericMap = new Map(generics.map((g) => [g.id, g]));
     const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
     const bcMap = new Map<string, string>();
+    const barcodesByProduct = new Map<string, string[]>();
     for (const bc of barcodes) {
       bcMap.set(bc.code, bc.product_id);
+      let list = barcodesByProduct.get(bc.product_id);
+      if (!list) {
+        list = [];
+        barcodesByProduct.set(bc.product_id, list);
+      }
+      list.push(bc.code);
+    }
+
+    const unitsByProduct = new Map<string, PosUnitOption[]>();
+    for (const u of units) {
+      let list = unitsByProduct.get(u.product_id);
+      if (!list) {
+        list = [];
+        unitsByProduct.set(u.product_id, list);
+      }
+      list.push({
+        level: u.level,
+        name: u.name,
+        baseQty: u.base_qty,
+        sellPriceUgx: u.sell_price,
+        splittable: u.splittable === 1,
+      });
+    }
+    for (const list of unitsByProduct.values()) {
+      list.sort((a, b) => b.baseQty - a.baseQty);
+    }
+
+    const batchesByProduct = new Map<string, BatchCandidate[]>();
+    for (const b of batches) {
+      let list = batchesByProduct.get(b.product_id);
+      if (!list) {
+        list = [];
+        batchesByProduct.set(b.product_id, list);
+      }
+      list.push({
+        id: b.id,
+        productId: b.product_id,
+        batchNo: b.batch_no,
+        expiryDate: b.expiry_date,
+        status: b.status as BatchStatus,
+        qtyBase: baseQty(stockMap.get(b.id) ?? 0),
+        costPerBaseUnit: ugx(b.cost_per_base_unit),
+      });
     }
 
     const nextMap = new Map<string, PosProductRecord>();
@@ -270,28 +315,9 @@ export function RetailPos({
     for (const p of products) {
       const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
       const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
-      const pUnits: PosUnitOption[] = units
-        .filter((u) => u.product_id === p.id)
-        .sort((a, b) => b.base_qty - a.base_qty)
-        .map((u) => ({
-          level: u.level,
-          name: u.name,
-          baseQty: u.base_qty,
-          sellPriceUgx: u.sell_price,
-          splittable: u.splittable === 1,
-        }));
-      const pBarcodes = barcodes.filter((b) => b.product_id === p.id).map((b) => b.code);
-      const pBatches: BatchCandidate[] = batches
-        .filter((b) => b.product_id === p.id)
-        .map((b) => ({
-          id: b.id,
-          productId: b.product_id,
-          batchNo: b.batch_no,
-          expiryDate: b.expiry_date,
-          status: b.status as BatchStatus,
-          qtyBase: baseQty(stockMap.get(b.id) ?? 0),
-          costPerBaseUnit: ugx(b.cost_per_base_unit),
-        }));
+      const pUnits = unitsByProduct.get(p.id) ?? [];
+      const pBarcodes = barcodesByProduct.get(p.id) ?? [];
+      const pBatches = batchesByProduct.get(p.id) ?? [];
 
       const totalSellableBase = pBatches
         .filter((b) => checkBatchSellable(b, todayIso).sellable)
@@ -413,6 +439,7 @@ export function RetailPos({
   useEffect(() => {
     const { query: cleanQ } = parseQtyPrefixedSearch(query);
     if (!cleanQ) {
+      hitsQueryRef.current = '';
       setHits([]);
       setSelectedHitIdx(0);
       return;
@@ -420,6 +447,7 @@ export function RetailPos({
     let cancelled = false;
     void callSearchWorker<SearchHit[]>({ kind: 'search', query: cleanQ, limit: 8 }).then((res) => {
       if (!cancelled) {
+        hitsQueryRef.current = cleanQ;
         setHits(res);
         setSelectedHitIdx(0);
       }
@@ -430,7 +458,12 @@ export function RetailPos({
   }, [query, productsById, callSearchWorker]);
 
   const addProductToCart = useCallback(
-    (productId: string, qty = 1, overrideBatchId?: string) => {
+    (
+      productId: string,
+      qty = 1,
+      overrideBatchId?: string,
+      options?: { targetUnitLevel?: string; replaceLineIndex?: number },
+    ) => {
       setSafetyAlert(null);
       setStatusBanner(null);
       const prod = productsById.get(productId);
@@ -439,13 +472,16 @@ export function RetailPos({
         return;
       }
 
-      const defaultUnit = prod.units[0] ?? {
-        level: 'unit',
-        name: 'Unit',
-        baseQty: 1,
-        sellPriceUgx: 0,
-        splittable: true,
-      };
+      const defaultUnit = (options?.targetUnitLevel
+        ? prod.units.find((u) => u.level === options.targetUnitLevel)
+        : undefined) ??
+        prod.units[0] ?? {
+          level: 'unit',
+          name: 'Unit',
+          baseQty: 1,
+          sellPriceUgx: 0,
+          splittable: true,
+        };
       const baseUnit = prod.units.find((u) => u.baseQty === 1) ?? {
         level: prod.dosageForm,
         name: prod.dosageForm,
@@ -454,7 +490,12 @@ export function RetailPos({
         splittable: defaultUnit.splittable,
       };
 
-      const requestedBase = baseQty(qty * defaultUnit.baseQty);
+      const replaceIdx = options?.replaceLineIndex;
+      const preservedMeta = replaceIdx !== undefined ? cart[replaceIdx] : undefined;
+      const existingAllocations = cart
+        .filter((l, i) => l.productId === productId && i !== replaceIdx)
+        .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
+
       const todayIso = toKampalaIsoDate(Date.now());
 
       const buildLine = (
@@ -483,64 +524,52 @@ export function RetailPos({
         batchNo,
         expiryDate,
         costBaseUgx,
-        dosageShorthand: '',
-        labelInstructions: null,
-        suggestedBaseQty: null,
+        dosageShorthand: preservedMeta?.dosageShorthand ?? '',
+        labelInstructions: preservedMeta?.labelInstructions ?? null,
+        suggestedBaseQty: preservedMeta?.suggestedBaseQty ?? null,
         unallocatedNegative,
       });
 
+      const applyLines = (newLines: CartLine[]) => {
+        updateCart((prev) => {
+          if (replaceIdx !== undefined) {
+            return [...prev.slice(0, replaceIdx), ...newLines, ...prev.slice(replaceIdx + 1)];
+          }
+          return [...prev, ...newLines];
+        });
+        if (replaceIdx === undefined) {
+          setQuery('');
+          searchInputRef.current?.focus();
+        }
+      };
+
       try {
-        const fefo = selectFefoBatches(prod.batches, requestedBase, todayIso, {
+        const fefo = allocateProductForCart({
+          batches: prod.batches,
+          units: prod.units.length > 0 ? prod.units : [defaultUnit],
+          existingCartAllocations: existingAllocations,
+          targetUnit: defaultUnit,
+          requestedQty: qty,
+          asOfDateIso: todayIso,
           ...(overrideBatchId ? { overrideBatchId } : {}),
         });
 
         // Full FEFO allocation (including multi-batch splits — never truncate to first batch!)
         if ((fefo.shortfallBase as number) === 0 && fefo.allocations.length > 0) {
-          const newLines: CartLine[] = [];
-          for (const alloc of fefo.allocations) {
+          const newLines: CartLine[] = fefo.allocations.map((alloc) => {
             const allocBase = alloc.qtyBase as number;
-            if (allocBase % defaultUnit.baseQty === 0) {
-              newLines.push(
-                buildLine(
-                  defaultUnit,
-                  allocBase / defaultUnit.baseQty,
-                  alloc.batchId,
-                  alloc.batchNo,
-                  alloc.expiryDate,
-                  alloc.costPerBaseUnit as number,
-                  false,
-                ),
-              );
-            } else {
-              // Split across base units when a batch boundary falls mid-pack
-              assertUnitSplittable(
-                {
-                  ...baseUnit,
-                  baseQty: baseQty(baseUnit.baseQty),
-                  sellPrice: ugx(baseUnit.sellPriceUgx),
-                },
-                prod.units.map((u) => ({
-                  ...u,
-                  baseQty: baseQty(u.baseQty),
-                  sellPrice: ugx(u.sellPriceUgx),
-                })),
-              );
-              newLines.push(
-                buildLine(
-                  baseUnit,
-                  allocBase,
-                  alloc.batchId,
-                  alloc.batchNo,
-                  alloc.expiryDate,
-                  alloc.costPerBaseUnit as number,
-                  false,
-                ),
-              );
-            }
-          }
-          updateCart((prev) => [...prev, ...newLines]);
-          setQuery('');
-          searchInputRef.current?.focus();
+            const useDefault = allocBase % defaultUnit.baseQty === 0;
+            return buildLine(
+              useDefault ? defaultUnit : baseUnit,
+              useDefault ? allocBase / defaultUnit.baseQty : allocBase,
+              alloc.batchId,
+              alloc.batchNo,
+              alloc.expiryDate,
+              alloc.costPerBaseUnit as number,
+              false,
+            );
+          });
+          applyLines(newLines);
           return;
         }
 
@@ -595,9 +624,7 @@ export function RetailPos({
                   true,
                 ),
               );
-              updateCart((prev) => [...prev, ...allocatedLines]);
-              setQuery('');
-              searchInputRef.current?.focus();
+              applyLines(allocatedLines);
             },
           });
         } else {
@@ -607,7 +634,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [productsById, updateCart],
+    [cart, productsById, updateCart],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
@@ -715,6 +742,8 @@ export function RetailPos({
         const saleId = `sale-${generateUlid(nowMs)}`;
         const receiptNumber = await nextDocumentNumber(db, 'RCP', deviceId);
 
+        const hasManagerApproval = cart.some((l) => l.discountUgx > 0 || l.unallocatedNegative);
+
         await bus.dispatch(
           {
             type: 'sale.completed',
@@ -741,6 +770,7 @@ export function RetailPos({
                 qtyBase: l.qty * l.unitBaseQty,
                 unitPriceUgx: l.unitPriceUgx,
                 discountUgx: l.discountUgx,
+                discountReason: l.discountReason ?? null,
                 costBaseUgx: l.costBaseUgx,
                 labelInstructions: l.labelInstructions,
               })),
@@ -757,6 +787,7 @@ export function RetailPos({
             branchId: 'br-main',
             deviceId,
             actorUserId: 'usr-cashier',
+            approverUserId: hasManagerApproval ? 'usr-manager' : null,
             nowMs,
           },
         );
@@ -868,46 +899,16 @@ export function RetailPos({
       if (!prod || prod.units.length <= 1) return;
 
       const curIdx = prod.units.findIndex((u) => u.level === line.unitLevel);
-      const curUnit = prod.units[curIdx];
       const nextUnit = prod.units[(curIdx + 1) % prod.units.length];
-      if (!curUnit || !nextUnit) return;
+      if (!nextUnit) return;
 
-      // Enforce splittable rule when cycling to a smaller unit (PLAN §4.3)
-      if (nextUnit.baseQty < curUnit.baseQty) {
-        try {
-          assertUnitSplittable(
-            {
-              ...nextUnit,
-              baseQty: baseQty(nextUnit.baseQty),
-              sellPrice: ugx(nextUnit.sellPriceUgx),
-            },
-            prod.units.map((u) => ({
-              ...u,
-              baseQty: baseQty(u.baseQty),
-              sellPrice: ugx(u.sellPriceUgx),
-            })),
-          );
-        } catch (err) {
-          setSafetyAlert(err instanceof Error ? err.message : String(err));
-          return;
-        }
-      }
-
-      updateCart((prev) =>
-        prev.map((l, idx) =>
-          idx === lineIdx
-            ? {
-                ...l,
-                unitLevel: nextUnit.level,
-                unitName: nextUnit.name,
-                unitBaseQty: nextUnit.baseQty,
-                unitPriceUgx: nextUnit.sellPriceUgx,
-              }
-            : l,
-        ),
-      );
+      // Re-allocate through allocateProductForCart to enforce splittability and FEFO stock checks
+      addProductToCart(line.productId, line.qty, undefined, {
+        targetUnitLevel: nextUnit.level,
+        replaceLineIndex: lineIdx,
+      });
     },
-    [cart, productsById, updateCart],
+    [cart, productsById, addProductToCart],
   );
 
   const adjustLineQty = useCallback(
@@ -920,21 +921,18 @@ export function RetailPos({
         return;
       }
 
-      if (delta > 0 && line.batchId) {
-        const prod = productsById.get(line.productId);
-        const batch = prod?.batches.find((b) => b.id === line.batchId);
-        const batchStock = (batch?.qtyBase as number | undefined) ?? 0;
-        const neededBase = nextQty * line.unitBaseQty;
-        if (neededBase > batchStock) {
-          // Re-run FEFO to allocate from additional batches or prompt Manager PIN
-          addProductToCart(line.productId, delta);
-          return;
-        }
+      if (delta > 0) {
+        // Re-allocate via allocateProductForCart (handles multi-batch split & PIN for negative stock)
+        addProductToCart(line.productId, nextQty, undefined, {
+          targetUnitLevel: line.unitLevel,
+          replaceLineIndex: lineIdx,
+        });
+        return;
       }
 
       updateCart((prev) => prev.map((l, i) => (i === lineIdx ? { ...l, qty: nextQty } : l)));
     },
-    [cart, productsById, updateCart, addProductToCart],
+    [cart, updateCart, addProductToCart],
   );
 
   const requestLineDiscount = (lineIdx: number) => {
@@ -978,6 +976,9 @@ export function RetailPos({
           e.preventDefault();
           setTenderOpen(false);
           searchInputRef.current?.focus();
+        } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
+          e.preventDefault();
+          void completeSale();
         }
         return;
       }
@@ -1007,6 +1008,7 @@ export function RetailPos({
           setTenderOpen(true);
           const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
           setMomoAmountStr(String(exactSummary.payableTotalUgx));
+          setTimeout(() => momoRefInputRef.current?.focus(), 0);
         }
       } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
         // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
@@ -1028,6 +1030,8 @@ export function RetailPos({
     pinPrompt,
     shiftModalOpen,
     tenderOpen,
+    tenderSummary.isSettled,
+    submittingSale,
     cart.length,
     subtotalUgx,
     discountUgx,
@@ -1040,7 +1044,7 @@ export function RetailPos({
     adjustLineQty,
   ]);
 
-  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSelectedHitIdx((i) => Math.min(Math.max(hits.length - 1, 0), i + 1));
@@ -1066,8 +1070,21 @@ export function RetailPos({
         return;
       }
 
-      const { qty } = parseQtyPrefixedSearch(trimmed);
-      const top = hits[selectedHitIdx] ?? hits[0];
+      const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
+      let activeHits = hits;
+      let idx = selectedHitIdx;
+      // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
+      if (hitsQueryRef.current !== cleanQ) {
+        activeHits = await callSearchWorker<SearchHit[]>({
+          kind: 'search',
+          query: cleanQ,
+          limit: 8,
+        });
+        hitsQueryRef.current = cleanQ;
+        setHits(activeHits);
+        idx = 0;
+      }
+      const top = activeHits[idx] ?? activeHits[0];
       if (top) {
         addProductToCart(top.productId, qty);
       }
@@ -1175,16 +1192,26 @@ export function RetailPos({
       requireReason: true,
       onApprove: async (reason) => {
         const { bus, db, deviceId } = await getAppLedger();
-        const lines = await db
-          .selectFrom('sale_lines')
-          .selectAll()
-          .where('sale_id', '=', sale.id)
-          .execute();
-        const unallocRows = await db
-          .selectFrom('unallocated_stock_movements')
-          .selectAll()
-          .where('reconciled_batch_id', 'is', null)
-          .execute();
+        const [lines, saleOp] = await Promise.all([
+          db.selectFrom('sale_lines').selectAll().where('sale_id', '=', sale.id).execute(),
+          db
+            .selectFrom('ops')
+            .select('id')
+            .where('type', '=', 'sale.completed')
+            .where('payload', 'like', `%"saleId":"${sale.id}"%`)
+            .limit(1)
+            .executeTakeFirst(),
+        ]);
+
+        const unallocRows = saleOp
+          ? await db
+              .selectFrom('unallocated_stock_movements')
+              .selectAll()
+              .where('op_id', '=', saleOp.id)
+              .where('reconciled_batch_id', 'is', null)
+              .execute()
+          : [];
+        const claimedUnallocIds = new Set<string>();
 
         await bus.dispatch(
           {
@@ -1198,9 +1225,13 @@ export function RetailPos({
                 const matchedUnalloc =
                   l.batch_id === null
                     ? unallocRows.find(
-                        (u) => u.product_id === l.product_id && Math.abs(u.qty_base) === l.qty_base,
+                        (u) =>
+                          !claimedUnallocIds.has(u.id) &&
+                          u.product_id === l.product_id &&
+                          Math.abs(u.qty_base) === l.qty_base,
                       )
                     : undefined;
+                if (matchedUnalloc) claimedUnallocIds.add(matchedUnalloc.id);
                 return {
                   movementId: `mov-void-${generateUlid()}`,
                   ...(matchedUnalloc ? { originalMovementId: matchedUnalloc.id } : {}),
@@ -1274,6 +1305,9 @@ export function RetailPos({
           },
         );
         await loadPosState();
+        if (activeShiftId) {
+          setZReport(await computeShiftZReport(db, activeShiftId));
+        }
         setStatusBanner(`Refunded sale ${sale.number}`);
       },
     });
@@ -1432,7 +1466,9 @@ export function RetailPos({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleSearchKeyDown}
+            onKeyDown={(e) => {
+              void handleSearchKeyDown(e);
+            }}
             placeholder="Type name, generic, 3*drug, or scan…"
             className="w-full rounded-lg border-2 border-slate-300 focus:border-[var(--brand-primary)] px-3 py-2.5 text-sm outline-none"
           />
@@ -1640,13 +1676,13 @@ export function RetailPos({
                         {line.suggestedBaseQty && line.unitBaseQty === 1 && (
                           <button
                             type="button"
-                            onClick={() =>
-                              updateCart((prev) =>
-                                prev.map((l, i) =>
-                                  i === idx ? { ...l, qty: line.suggestedBaseQty ?? l.qty } : l,
-                                ),
-                              )
-                            }
+                            onClick={() => {
+                              if (!line.suggestedBaseQty) return;
+                              addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+                                targetUnitLevel: line.unitLevel,
+                                replaceLineIndex: idx,
+                              });
+                            }}
                             className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-900"
                           >
                             Set qty {line.suggestedBaseQty}
@@ -1805,6 +1841,7 @@ export function RetailPos({
               <div className="col-span-3">
                 <label className="block text-xs text-slate-600 mb-1">Ref *</label>
                 <input
+                  ref={momoRefInputRef}
                   type="text"
                   value={momoRef}
                   onChange={(e) => setMomoRef(e.target.value)}

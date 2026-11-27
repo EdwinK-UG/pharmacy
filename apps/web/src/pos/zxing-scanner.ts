@@ -4,13 +4,15 @@ let zxingPrepared = false;
 
 /**
  * Decodes a GS1 DataMatrix or 1D retail barcode from an image/camera capture offline
- * using locally bundled `/zxing/zxing_reader.wasm` (zero external network calls).
+ * using locally bundled `/zxing/reader/zxing_reader.wasm` (zero external network calls).
  */
 export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> {
   if (!zxingPrepared) {
     prepareZXingModule({
+      fireImmediately: true,
       overrides: {
-        locateFile: () => '/zxing/zxing_reader.wasm',
+        locateFile: (path: string) =>
+          path.endsWith('.wasm') ? '/zxing/reader/zxing_reader.wasm' : `/zxing/reader/${path}`,
       },
     });
     zxingPrepared = true;

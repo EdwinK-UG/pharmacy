@@ -26,10 +26,6 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
         '/ocr-models/',
       )
       .replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@[^/]+\/dist\//g, '/ort/')
-      .replace(
-        /https:\/\/fastly\.jsdelivr\.net\/npm\/zxing-wasm@[^/]+\/dist\/[^`"'}\s]+/g,
-        '/zxing/zxing_reader.wasm',
-      )
       .replace(/https:\/\/fastly\.jsdelivr\.net\/npm\/zxing-wasm@[^/]+\/dist\//g, '/zxing/');
 
   return {

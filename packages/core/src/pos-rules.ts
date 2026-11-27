@@ -111,6 +111,7 @@ export interface ShiftZReport {
   openingFloatUgx: Ugx;
   completedSalesCount: number;
   voidedSalesCount: number;
+  refundedSalesCount: number;
   grossSalesUgx: Ugx;
   discountsUgx: Ugx;
   netSalesUgx: Ugx;
@@ -141,6 +142,7 @@ export async function computeShiftZReport(
 
   const completedSales = sales.filter((s) => s.status === 'completed');
   const voidedSalesCount = sales.filter((s) => s.status === 'voided').length;
+  const refundedSalesCount = sales.filter((s) => s.status === 'refunded').length;
 
   const grossSalesUgx = sumUgx(completedSales.map((s) => ugx(s.subtotal)));
   const discountsUgx = sumUgx(completedSales.map((s) => ugx(s.discount)));
@@ -208,6 +210,7 @@ export async function computeShiftZReport(
     openingFloatUgx,
     completedSalesCount: completedSales.length,
     voidedSalesCount,
+    refundedSalesCount,
     grossSalesUgx,
     discountsUgx,
     netSalesUgx,

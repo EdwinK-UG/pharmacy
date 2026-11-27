@@ -1,9 +1,30 @@
 import { expect, test } from '@playwright/test';
 
-test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart reload, and expired GS1 hard block', async ({
+// Minimal valid 1x1 white PNG for exercising offline zxing-wasm decoding
+const MINIMAL_1X1_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+  'base64',
+);
+
+test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart reload, expired GS1 hard block, and offline zxing-wasm', async ({
   page,
   context,
 }) => {
+  const externalRequests: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (
+      url.startsWith('http://127.0.0.1') ||
+      url.startsWith('http://localhost') ||
+      url.startsWith('data:') ||
+      url.startsWith('blob:')
+    ) {
+      return route.continue();
+    }
+    externalRequests.push(url);
+    return route.abort();
+  });
+
   await page.goto('/');
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) {
@@ -48,7 +69,17 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
   await expect(page.getByTestId('pos-safety-alert')).toContainText('SAFETY BLOCK');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
 
-  // 3. Park cart (F4), reload while still offline, and verify parked cart persists in OPFS SQLite
+  // 3. Offline camera barcode decoder loads /zxing/reader/zxing_reader.wasm with zero external calls
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'blank.png',
+    mimeType: 'image/png',
+    buffer: MINIMAL_1X1_PNG,
+  });
+  await expect(page.getByTestId('pos-safety-alert')).toContainText(
+    'No DataMatrix or barcode detected in image.',
+  );
+
+  // 4. Park cart (F4), reload while still offline, and verify parked cart persists in OPFS SQLite
   await search.fill('pcm');
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
@@ -57,4 +88,5 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
 
   await page.reload();
   await expect(page.getByText(/Customer #1 \(1 items\)/)).toBeVisible();
+  expect(externalRequests).toEqual([]);
 });

@@ -634,6 +634,21 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'sale.refunded': {
       const p = validateOpPayload('sale.refunded', op.payload);
+      const existingSale = await trx
+        .selectFrom('sales')
+        .select(['id', 'status'])
+        .where('id', '=', p.originalSaleId)
+        .executeTakeFirst();
+      if (existingSale && existingSale.status !== 'completed') {
+        return;
+      }
+
+      await trx
+        .updateTable('sales')
+        .set({ status: 'refunded' })
+        .where('id', '=', p.originalSaleId)
+        .execute();
+
       for (const line of p.lines) {
         await recordMovement(trx, {
           id: line.movementId,

@@ -1,6 +1,7 @@
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { describe, expect, it } from 'vitest';
+import { allocateProductForCart } from './cart-alloc.js';
 import { quickAddProduct } from './catalogue-seeds.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
 import { parseDosageShorthand } from './dosage-shorthand.js';
@@ -13,6 +14,7 @@ import {
   parseQtyPrefixedSearch,
 } from './pos-rules.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
+import { baseQty } from './units.js';
 
 describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Report', () => {
   it('parses GS1 AI(17) expiry dates including day "00" as last day of month (incl. leap years)', () => {
@@ -467,6 +469,370 @@ describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Repo
         .where('batch_id', '=', 'batch-z-1')
         .executeTakeFirstOrThrow();
       expect(level.qty_base).toBe(30);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('allocates cart lines via pure FEFO without double-allocating batches and enforces splittable rules', () => {
+    const batches = [
+      {
+        id: 'batch-a',
+        productId: 'prod-alloc',
+        batchNo: 'A01',
+        expiryDate: '2027-06-30',
+        qtyBase: baseQty(10),
+        costPerBaseUnit: ugx(150),
+        status: 'available' as const,
+      },
+      {
+        id: 'batch-b',
+        productId: 'prod-alloc',
+        batchNo: 'B02',
+        expiryDate: '2028-06-30',
+        qtyBase: baseQty(10),
+        costPerBaseUnit: ugx(150),
+        status: 'available' as const,
+      },
+    ];
+
+    const tabletUnit = {
+      level: 'tablet',
+      name: 'Tablet',
+      baseQty: 1,
+      sellPriceUgx: 300,
+      splittable: true,
+    };
+    const stripUnit = {
+      level: 'strip',
+      name: 'Strip (10)',
+      baseQty: 10,
+      sellPriceUgx: 2500,
+      splittable: true,
+    };
+    const splittableUnits = [tabletUnit, stripUnit];
+
+    // 1. Multi-batch split: requesting 15 tablets splits 10 from Batch A + 5 from Batch B
+    const split = allocateProductForCart({
+      batches,
+      units: splittableUnits,
+      existingCartAllocations: [],
+      targetUnit: tabletUnit,
+      requestedQty: 15,
+      asOfDateIso: '2026-11-27',
+    });
+    expect(split.shortfallBase).toBe(0);
+    expect(split.allocations).toEqual([
+      {
+        batchId: 'batch-a',
+        batchNo: 'A01',
+        expiryDate: '2027-06-30',
+        qtyBase: 10,
+        costPerBaseUnit: 150,
+      },
+      {
+        batchId: 'batch-b',
+        batchNo: 'B02',
+        expiryDate: '2028-06-30',
+        qtyBase: 5,
+        costPerBaseUnit: 150,
+      },
+    ]);
+
+    // 2. Repeated increment: Batch A (10) is already in cart -> next strip spills cleanly to Batch B
+    const spilled = allocateProductForCart({
+      batches,
+      units: splittableUnits,
+      existingCartAllocations: [{ batchId: 'batch-a', qtyBase: 10 }],
+      targetUnit: stripUnit,
+      requestedQty: 1,
+      asOfDateIso: '2026-11-27',
+    });
+    expect(spilled.shortfallBase).toBe(0);
+    expect(spilled.allocations).toEqual([
+      {
+        batchId: 'batch-b',
+        batchNo: 'B02',
+        expiryDate: '2028-06-30',
+        qtyBase: 10,
+        costPerBaseUnit: 150,
+      },
+    ]);
+
+    // 3. Set qty exceeding remaining stock returns exact shortfallBase
+    const over = allocateProductForCart({
+      batches,
+      units: splittableUnits,
+      existingCartAllocations: [{ batchId: 'batch-a', qtyBase: 10 }],
+      targetUnit: stripUnit,
+      requestedQty: 2,
+      asOfDateIso: '2026-11-27',
+    });
+    expect(over.allocations).toEqual([
+      {
+        batchId: 'batch-b',
+        batchNo: 'B02',
+        expiryDate: '2028-06-30',
+        qtyBase: 10,
+        costPerBaseUnit: 150,
+      },
+    ]);
+    expect(over.shortfallBase).toBe(10);
+
+    // 4. Non-splittable unit guard: selling smaller level when parent pack is non-splittable fails
+    const mlUnit = { level: 'ml', name: '1ml', baseQty: 1, sellPriceUgx: 50, splittable: true };
+    const bottleUnit = {
+      level: 'bottle',
+      name: 'Bottle (100ml)',
+      baseQty: 100,
+      sellPriceUgx: 4500,
+      splittable: false,
+    };
+    const sealedUnits = [mlUnit, bottleUnit];
+    expect(() =>
+      allocateProductForCart({
+        batches: [
+          {
+            id: 'batch-syr',
+            productId: 'prod-syr',
+            batchNo: 'SYR1',
+            expiryDate: '2028-01-31',
+            qtyBase: baseQty(200),
+            costPerBaseUnit: ugx(30),
+            status: 'available' as const,
+          },
+        ],
+        units: sealedUnits,
+        existingCartAllocations: [],
+        targetUnit: mlUnit,
+        requestedQty: 10,
+        asOfDateIso: '2026-11-27',
+      }),
+    ).toThrow(/non-splittable/);
+
+    // 5. Non-splittable pack cannot be split across a batch boundary
+    const sealedPackUnit = {
+      level: 'pack',
+      name: 'Sealed Pack (10)',
+      baseQty: 10,
+      sellPriceUgx: 5000,
+      splittable: false,
+    };
+    const nonSplitPacks = [sealedPackUnit];
+    expect(() =>
+      allocateProductForCart({
+        batches: [
+          {
+            id: 'batch-p1',
+            productId: 'prod-pack',
+            batchNo: 'P1',
+            expiryDate: '2027-06-30',
+            qtyBase: baseQty(5),
+            costPerBaseUnit: ugx(300),
+            status: 'available' as const,
+          },
+          {
+            id: 'batch-p2',
+            productId: 'prod-pack',
+            batchNo: 'P2',
+            expiryDate: '2028-06-30',
+            qtyBase: baseQty(10),
+            costPerBaseUnit: ugx(300),
+            status: 'available' as const,
+          },
+        ],
+        units: nonSplitPacks,
+        existingCartAllocations: [],
+        targetUnit: sealedPackUnit,
+        requestedQty: 1,
+        asOfDateIso: '2026-11-27',
+      }),
+    ).toThrow(/not splittable/);
+  });
+
+  it('handles sale.refunded (status, stock restore, double-refund block, Z-report cash deduction, rebuild parity) and persists discountReason', async () => {
+    const executor = new NodeSqliteExecutor(':memory:');
+    const db = createDawaDb<LedgerDatabase>(executor);
+    try {
+      await runLedgerMigrations(db);
+      const bus = await CommandBus.open(db, 'dev-pos-3');
+      const ctx: CommandContext = {
+        tenantId: 'ten-pilot',
+        branchId: 'br-main',
+        deviceId: 'dev-pos-3',
+        actorUserId: 'usr-cashier',
+        nowMs: 1_764_268_800_000,
+      };
+
+      await quickAddProduct(
+        bus,
+        {
+          productId: 'prod-ref',
+          brandName: 'Coartem',
+          regClass: 'ClassB',
+          units: [
+            { level: 'pack', name: 'Pack', baseQty: 24, sellPriceUgx: 18000, splittable: false },
+          ],
+        },
+        ctx,
+      );
+
+      await bus.dispatch(
+        {
+          type: 'batch.received',
+          payload: {
+            batchId: 'batch-ref-1',
+            productId: 'prod-ref',
+            batchNo: 'CR01',
+            expiryDate: '2028-12-31',
+            costPerBaseUnit: 500,
+            receivedAt: '2026-11-27T07:00:00Z',
+            qtyBase: 48,
+            movementId: 'mov-ref-rcv',
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 10 },
+      );
+
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-ref',
+            userId: 'usr-cashier',
+            openingFloatUgx: 100000,
+            openedAt: '2026-11-27T08:00:00Z',
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 20 },
+      );
+
+      // Complete discounted sale with discountReason and manager approver
+      const saleOp = await bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: {
+            saleId: 'sale-ref-1',
+            number: 'RCP-POS3-000001',
+            channel: 'retail',
+            cashierId: 'usr-cashier',
+            shiftId: 'shift-ref',
+            subtotalUgx: 18000,
+            discountUgx: 2000,
+            taxUgx: 0,
+            totalUgx: 16000,
+            roundingUgx: 0,
+            createdAt: '2026-11-27T08:15:00Z',
+            lines: [
+              {
+                lineId: 'sl-ref-1',
+                movementId: 'mov-ref-sale',
+                productId: 'prod-ref',
+                batchId: 'batch-ref-1',
+                unitLevel: 'pack',
+                qty: 1,
+                qtyBase: 24,
+                unitPriceUgx: 18000,
+                discountUgx: 2000,
+                discountReason: 'Loyal patient discount',
+                costBaseUgx: 500,
+              },
+            ],
+            payments: [{ paymentId: 'pay-ref-1', method: 'cash', amountUgx: 20000 }],
+          },
+        },
+        { ...ctx, approverUserId: 'usr-manager', nowMs: (ctx.nowMs ?? 0) + 30 },
+      );
+
+      // Verify discountReason and approver_user_id persisted in immutable op ledger
+      const storedOp = await db
+        .selectFrom('ops')
+        .select(['approver_user_id', 'payload'])
+        .where('id', '=', saleOp.id)
+        .executeTakeFirstOrThrow();
+      expect(storedOp.approver_user_id).toBe('usr-manager');
+      expect(storedOp.payload).toContain('Loyal patient discount');
+
+      // Z-report before refund: expected cash = 100,000 + 16,000 = 116,000
+      const zBefore = await computeShiftZReport(db, 'shift-ref');
+      expect(zBefore.completedSalesCount).toBe(1);
+      expect(zBefore.refundedSalesCount).toBe(0);
+      expect(zBefore.expectedCashUgx).toBe(116000);
+
+      // Refund the sale
+      await bus.dispatch(
+        {
+          type: 'sale.refunded',
+          payload: {
+            refundId: 'ref-1',
+            originalSaleId: 'sale-ref-1',
+            reason: 'Wrong strength dispensed',
+            createdAt: '2026-11-27T08:20:00Z',
+            lines: [
+              {
+                movementId: 'mov-ref-ret',
+                batchId: 'batch-ref-1',
+                productId: 'prod-ref',
+                qtyBase: 24,
+              },
+            ],
+          },
+        },
+        { ...ctx, approverUserId: 'usr-manager', nowMs: (ctx.nowMs ?? 0) + 40 },
+      );
+
+      // Status is 'refunded' and stock is restored to 48
+      const saleRow = await db
+        .selectFrom('sales')
+        .select('status')
+        .where('id', '=', 'sale-ref-1')
+        .executeTakeFirstOrThrow();
+      expect(saleRow.status).toBe('refunded');
+
+      const stockAfter = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-ref-1')
+        .executeTakeFirstOrThrow();
+      expect(stockAfter.qty_base).toBe(48);
+
+      // Double-refund MUST be rejected
+      await expect(
+        bus.dispatch(
+          {
+            type: 'sale.refunded',
+            payload: {
+              refundId: 'ref-2',
+              originalSaleId: 'sale-ref-1',
+              reason: 'Duplicate refund attempt',
+              createdAt: '2026-11-27T08:21:00Z',
+              lines: [
+                {
+                  movementId: 'mov-ref-ret-2',
+                  batchId: 'batch-ref-1',
+                  productId: 'prod-ref',
+                  qtyBase: 24,
+                },
+              ],
+            },
+          },
+          { ...ctx, approverUserId: 'usr-manager', nowMs: (ctx.nowMs ?? 0) + 50 },
+        ),
+      ).rejects.toThrow(/Cannot refund sale/);
+
+      // Z-report after refund: refunded sale excluded from completedSalesCount & cash deducted back to 100,000
+      const zAfter = await computeShiftZReport(db, 'shift-ref');
+      expect(zAfter.completedSalesCount).toBe(0);
+      expect(zAfter.refundedSalesCount).toBe(1);
+      expect(zAfter.netSalesUgx).toBe(0);
+      expect(zAfter.expectedCashUgx).toBe(100000);
+
+      // rebuildProjections produces identical state
+      expect((await verifyLedgerIntegrity(db)).valid).toBe(true);
+      await rebuildProjections(db);
+      const zRebuilt = await computeShiftZReport(db, 'shift-ref');
+      expect(zRebuilt.expectedCashUgx).toBe(100000);
+      expect(zRebuilt.refundedSalesCount).toBe(1);
     } finally {
       await db.destroy();
     }
