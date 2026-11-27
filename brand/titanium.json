@@ -1,0 +1,18 @@
+{
+  "id": "titanium",
+  "appName": "Titanium Family Medicare POS",
+  "shortName": "Titanium POS",
+  "description": "Offline-first pharmacy POS and inventory management system",
+  "themeColor": "#0f766e",
+  "backgroundColor": "#f8fafc",
+  "licenceProfile": "wholesale_and_retail",
+  "separateWholesalePool": false,
+  "homeScreen": "retail_pos",
+  "tenant": {
+    "legalName": "TITANIUM FAMILY MEDICARE LIMITED",
+    "tradingName": "Titanium Family Medicare",
+    "premisesLicenceNo": "NDA/PRE/WHP/0020",
+    "address": "Masanafu, Sentema Road, Kampala",
+    "tin": null
+  }
+}

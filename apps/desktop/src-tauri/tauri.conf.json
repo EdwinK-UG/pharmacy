@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Titanium Family Medicare POS",
+  "productName": "Dawa POS",
   "version": "0.1.0",
   "identifier": "ug.dawa.pharmacy.pos",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Titanium Family Medicare POS",
+        "title": "Dawa POS",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,
@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:"
     }
   },
   "bundle": {

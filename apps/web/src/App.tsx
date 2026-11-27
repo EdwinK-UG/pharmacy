@@ -1,15 +1,32 @@
 import { formatUgx, ugx } from '@dawa/core';
-import { TITANIUM_PILOT_PROFILE } from '@dawa/licensing';
+import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { useState } from 'react';
+import { useServiceWorker } from './pwa.js';
 
 type DeskMode = 'retail_pos' | 'wholesale_desk';
 
 export function App() {
-  const [desk, setDesk] = useState<DeskMode>(TITANIUM_PILOT_PROFILE.homeScreen);
-  const { tenant } = TITANIUM_PILOT_PROFILE;
+  const brand = __DAWA_BRAND__;
+  const { tenant } = brand;
+  const retailEnabled = hasRetailPos(brand.licenceProfile);
+  const wholesaleEnabled = hasWholesaleDesk(brand.licenceProfile);
+
+  const [desk, setDesk] = useState<DeskMode>(() => {
+    if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
+      return 'wholesale_desk';
+    }
+    return retailEnabled ? 'retail_pos' : 'wholesale_desk';
+  });
+
+  // No active cart/sale yet in M01 scaffold; M05 wires live cart-in-progress state here.
+  const isIdle = true;
+  const { swActive, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div
+      className="min-h-screen flex flex-col bg-slate-50 text-slate-900"
+      style={{ '--brand-primary': brand.themeColor } as React.CSSProperties}
+    >
       <header className="bg-[var(--brand-primary)] text-white px-6 py-4 flex items-center justify-between shadow-sm">
         <div>
           <h1 className="text-xl font-bold tracking-tight">{tenant.tradingName}</h1>
@@ -18,32 +35,45 @@ export function App() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span
-            data-testid="offline-badge"
-            className="rounded-full bg-teal-900/50 px-3 py-1 text-xs font-medium"
-          >
-            Offline-First Ready
-          </span>
-          <div className="flex rounded-lg bg-teal-900/40 p-1 text-sm">
+          {swActive && (
+            <span
+              data-testid="offline-badge"
+              className="rounded-full bg-teal-900/50 px-3 py-1 text-xs font-medium"
+            >
+              Offline-First Ready
+            </span>
+          )}
+          {updateAvailable && isIdle && (
             <button
               type="button"
-              onClick={() => setDesk('retail_pos')}
-              className={`px-3 py-1 rounded-md font-medium transition ${
-                desk === 'retail_pos' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-              }`}
+              onClick={applyUpdateIfIdle}
+              className="rounded-full bg-amber-400 text-slate-950 px-3 py-1 text-xs font-semibold"
             >
-              Retail POS
+              Update Ready (Idle)
             </button>
-            <button
-              type="button"
-              onClick={() => setDesk('wholesale_desk')}
-              className={`px-3 py-1 rounded-md font-medium transition ${
-                desk === 'wholesale_desk' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-              }`}
-            >
-              Wholesale Desk
-            </button>
-          </div>
+          )}
+          {retailEnabled && wholesaleEnabled && (
+            <div className="flex rounded-lg bg-teal-900/40 p-1 text-sm">
+              <button
+                type="button"
+                onClick={() => setDesk('retail_pos')}
+                className={`px-3 py-1 rounded-md font-medium transition ${
+                  desk === 'retail_pos' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+                }`}
+              >
+                Retail POS
+              </button>
+              <button
+                type="button"
+                onClick={() => setDesk('wholesale_desk')}
+                className={`px-3 py-1 rounded-md font-medium transition ${
+                  desk === 'wholesale_desk' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+                }`}
+              >
+                Wholesale Desk
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
