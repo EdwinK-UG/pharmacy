@@ -19,6 +19,7 @@ export interface CellConfidence {
 }
 
 export interface DraftInvoiceLine {
+  rowId?: string;
   lineIndex: number;
   supplierCode?: string | null;
   gtin?: string | null;

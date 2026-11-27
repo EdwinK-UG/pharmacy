@@ -195,11 +195,21 @@ export function matchInvoiceLine(params: {
       continue;
     }
 
-    const prodTokens = tokenize(`${prod.brandName} ${prod.genericName ?? ''}`).filter(
+    const brandTokens = tokenize(prod.brandName).filter(
       (t) => !(t in FORM_SYNONYMS) && normalizeStrength(t) === null,
     );
+    const genericTokens = prod.genericName
+      ? tokenize(prod.genericName).filter(
+          (t) => !(t in FORM_SYNONYMS) && normalizeStrength(t) === null,
+        )
+      : [];
+    const combinedTokens = [...brandTokens, ...genericTokens];
 
-    const sim = tokenJaccard(lineTokens, prodTokens);
+    const sim = Math.max(
+      tokenJaccard(lineTokens, brandTokens),
+      genericTokens.length > 0 ? tokenJaccard(lineTokens, genericTokens) : 0,
+      tokenJaccard(lineTokens, combinedTokens),
+    );
     if (sim <= 0) continue;
 
     let score = sim * 0.7;

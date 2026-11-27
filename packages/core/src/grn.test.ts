@@ -340,4 +340,280 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
       await db.destroy();
     }
   });
+
+  it('caps FEFO negative-stock reconciliation by received batch qty across multi-batch and partial GRNs', async () => {
+    const executor = new NodeSqliteExecutor(':memory:');
+    const db = createDawaDb<LedgerDatabase>(executor);
+    try {
+      await runLedgerMigrations(db);
+      const bus = await CommandBus.open(db, 'dev-rcv-2');
+      const ctx: CommandContext = {
+        tenantId: 'ten-pilot',
+        branchId: 'br-main',
+        deviceId: 'dev-rcv-2',
+        actorUserId: 'usr-clerk',
+        nowMs: 1_764_268_800_000,
+        asOfDateIso: '2026-11-27',
+      };
+
+      await quickAddProduct(
+        bus,
+        {
+          productId: 'prod-spill',
+          brandName: 'Panadol',
+          regClass: 'OTC',
+          units: [
+            { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+          ],
+        },
+        ctx,
+      );
+      await quickAddProduct(
+        bus,
+        {
+          productId: 'prod-partial',
+          brandName: 'Brufen',
+          regClass: 'OTC',
+          units: [
+            { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+          ],
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 5 },
+      );
+
+      // Record -50 unallocated sale on BOTH prod-spill and prod-partial
+      await bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: {
+            saleId: 'sale-neg-both',
+            number: 'RCP-RCV2-000001',
+            channel: 'retail',
+            cashierId: 'usr-cashier',
+            subtotalUgx: 30000,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: 30000,
+            roundingUgx: 0,
+            createdAt: '2026-11-27T08:00:00Z',
+            lines: [
+              {
+                lineId: 'sl-sp',
+                movementId: 'mov-neg-sp',
+                productId: 'prod-spill',
+                batchId: null,
+                unitLevel: 'tablet',
+                qty: 50,
+                qtyBase: 50,
+                unitPriceUgx: 300,
+                discountUgx: 0,
+                costBaseUgx: 0,
+              },
+              {
+                lineId: 'sl-pa',
+                movementId: 'mov-neg-pa',
+                productId: 'prod-partial',
+                batchId: null,
+                unitLevel: 'tablet',
+                qty: 50,
+                qtyBase: 50,
+                unitPriceUgx: 300,
+                discountUgx: 0,
+                costBaseUgx: 0,
+              },
+            ],
+            payments: [{ paymentId: 'pay-neg-both', method: 'cash', amountUgx: 30000 }],
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 10 },
+      );
+
+      // GRN 1: prod-spill gets Batch A (20, exp 2027-06-30) + Batch B (100, exp 2028-06-30)
+      //        prod-partial gets only Batch P1 (20, exp 2027-06-30)
+      await bus.dispatch(
+        {
+          type: 'grn.posted',
+          payload: {
+            grnId: 'grn-cap-1',
+            grnNo: 'GRN-RCV2-000001',
+            supplierId: 'sup-kpd',
+            invoiceNo: 'INV-CAP-1',
+            invoiceDate: '2026-11-27',
+            subtotalUgx: 20000,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: 20000,
+            payableId: 'ap-cap-1',
+            verifiedBy: 'usr-clerk',
+            postedAt: '2026-11-27T09:00:00Z',
+            lines: [
+              {
+                lineId: 'gl-b',
+                movementId: 'mov-b',
+                batchId: 'batch-b',
+                productId: 'prod-spill',
+                description: 'Panadol',
+                invoicedQty: 100,
+                receivedQty: 100,
+                freeQty: 0,
+                unitLevel: 'tablet',
+                unitBaseQty: 1,
+                qtyBaseReceived: 100,
+                unitCostUgx: 100,
+                costPerBaseUnitUgx: 100,
+                lineTotalUgx: 10000,
+                batchNo: 'B28',
+                expiryDate: '2028-06-30',
+                verified: true,
+              },
+              {
+                lineId: 'gl-a',
+                movementId: 'mov-a',
+                batchId: 'batch-a',
+                productId: 'prod-spill',
+                description: 'Panadol',
+                invoicedQty: 20,
+                receivedQty: 20,
+                freeQty: 0,
+                unitLevel: 'tablet',
+                unitBaseQty: 1,
+                qtyBaseReceived: 20,
+                unitCostUgx: 100,
+                costPerBaseUnitUgx: 100,
+                lineTotalUgx: 2000,
+                batchNo: 'A27',
+                expiryDate: '2027-06-30',
+                verified: true,
+              },
+              {
+                lineId: 'gl-p1',
+                movementId: 'mov-p1',
+                batchId: 'batch-p1',
+                productId: 'prod-partial',
+                description: 'Brufen',
+                invoicedQty: 20,
+                receivedQty: 20,
+                freeQty: 0,
+                unitLevel: 'tablet',
+                unitBaseQty: 1,
+                qtyBaseReceived: 20,
+                unitCostUgx: 100,
+                costPerBaseUnitUgx: 100,
+                lineTotalUgx: 2000,
+                batchNo: 'P27',
+                expiryDate: '2027-06-30',
+                verified: true,
+              },
+            ],
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 20 },
+      );
+
+      // Multi-batch spill: Batch A exhausted to 0, Batch B absorbs remaining -30 -> 70
+      const levelA = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-a')
+        .executeTakeFirstOrThrow();
+      const levelB = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-b')
+        .executeTakeFirstOrThrow();
+      expect(levelA.qty_base).toBe(0);
+      expect(levelB.qty_base).toBe(70);
+
+      // Partial coverage: Batch P1 exhausted to 0 (NOT -30!), and -30 stays unresolved
+      const levelP1 = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-p1')
+        .executeTakeFirstOrThrow();
+      expect(levelP1.qty_base).toBe(0);
+
+      const openNeg = await db
+        .selectFrom('unallocated_stock_movements')
+        .selectAll()
+        .where('product_id', '=', 'prod-partial')
+        .where('reconciled_batch_id', 'is', null)
+        .executeTakeFirstOrThrow();
+      expect(openNeg.qty_base).toBe(-30);
+
+      // GRN 2 arrives with Batch P2 (50) -> absorbs remaining -30 -> ends at 20, fully reconciled!
+      await bus.dispatch(
+        {
+          type: 'grn.posted',
+          payload: {
+            grnId: 'grn-cap-2',
+            grnNo: 'GRN-RCV2-000002',
+            supplierId: 'sup-kpd',
+            invoiceNo: 'INV-CAP-2',
+            invoiceDate: '2026-11-27',
+            subtotalUgx: 5000,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: 5000,
+            payableId: 'ap-cap-2',
+            verifiedBy: 'usr-clerk',
+            postedAt: '2026-11-27T10:00:00Z',
+            lines: [
+              {
+                lineId: 'gl-p2',
+                movementId: 'mov-p2',
+                batchId: 'batch-p2',
+                productId: 'prod-partial',
+                description: 'Brufen',
+                invoicedQty: 50,
+                receivedQty: 50,
+                freeQty: 0,
+                unitLevel: 'tablet',
+                unitBaseQty: 1,
+                qtyBaseReceived: 50,
+                unitCostUgx: 100,
+                costPerBaseUnitUgx: 100,
+                lineTotalUgx: 5000,
+                batchNo: 'P28',
+                expiryDate: '2028-06-30',
+                verified: true,
+              },
+            ],
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 30 },
+      );
+
+      const levelP2 = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-p2')
+        .executeTakeFirstOrThrow();
+      expect(levelP2.qty_base).toBe(20);
+
+      const remainingOpen = await db
+        .selectFrom('unallocated_stock_movements')
+        .selectAll()
+        .where('product_id', '=', 'prod-partial')
+        .where('reconciled_batch_id', 'is', null)
+        .execute();
+      expect(remainingOpen).toHaveLength(0);
+
+      expect((await verifyLedgerIntegrity(db)).valid).toBe(true);
+      await rebuildProjections(db);
+      const rebuiltB = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-b')
+        .executeTakeFirstOrThrow();
+      const rebuiltP2 = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-p2')
+        .executeTakeFirstOrThrow();
+      expect(rebuiltB.qty_base).toBe(70);
+      expect(rebuiltP2.qty_base).toBe(20);
+    } finally {
+      await db.destroy();
+    }
+  });
 });

@@ -133,7 +133,11 @@ export function extractInvoiceFromTableRows(
         : '';
 
     const description = cell(columnMap.description);
-    if (!description || /^total\b/i.test(description) || /^sub\s*total\b/i.test(description)) {
+    if (
+      !description ||
+      /^(?:grand\s+|net\s+|sub[\s-]*)?total\b/i.test(description) ||
+      /^(?:vat|tax|discount|balance\s*due)\b/i.test(description)
+    ) {
       continue;
     }
 

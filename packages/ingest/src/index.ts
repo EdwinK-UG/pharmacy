@@ -11,6 +11,7 @@ export {
   normalizeBatchNo,
   normalizeDescriptionKey,
   normalizeExpiry,
+  normalizeInvoiceDate,
   normalizePack,
   normalizeStrength,
   normalizeUgx,

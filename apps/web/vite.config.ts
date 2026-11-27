@@ -119,7 +119,7 @@ export default defineConfig({
       workbox: {
         clientsClaim: true,
         skipWaiting: false,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest,wasm}'],
+        globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,webmanifest,wasm}'],
         // Keep initial POS app-shell precache lean; lazy OCR models & ORT WASM are served from
         // our own local origin on demand (and bundled locally in Tauri).
         globIgnores: [
@@ -141,6 +141,7 @@ export default defineConfig({
             urlPattern: ({ url }) =>
               url.pathname.startsWith('/ocr-models/') ||
               url.pathname.startsWith('/ort/') ||
+              url.pathname.includes('/assets/ort') ||
               url.pathname.includes('ocr-extractor') ||
               url.pathname.includes('/assets/dist-') ||
               url.pathname.includes('worker-entry-'),
@@ -148,7 +149,7 @@ export default defineConfig({
             options: {
               cacheName: 'dawa-ocr-pack-v1',
               expiration: {
-                maxEntries: 24,
+                maxEntries: 28,
                 maxAgeSeconds: 60 * 60 * 24 * 365,
               },
               cacheableResponse: {

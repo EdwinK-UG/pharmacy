@@ -123,6 +123,73 @@ async function recordMovement(
 }
 
 /**
+ * Reconciles unresolved negative-stock movements for `productId` against a newly received batch,
+ * strictly capped by `receivedQtyBase` so the batch never drops below 0. Any uncovered negative
+ * remainder stays open (`reconciled_batch_id IS NULL`) for the next batch or GRN (Q06 FEFO).
+ */
+async function reconcileUnallocatedStockForBatch(
+  trx: DbOrTrx,
+  opId: string,
+  batchId: string,
+  productId: string,
+  receivedQtyBase: number,
+  reason: string,
+): Promise<void> {
+  let remainingInBatch = receivedQtyBase;
+  if (remainingInBatch <= 0) return;
+
+  const unresolved = await trx
+    .selectFrom('unallocated_stock_movements')
+    .selectAll()
+    .where('product_id', '=', productId)
+    .where('reconciled_batch_id', 'is', null)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  for (const neg of unresolved) {
+    if (remainingInBatch <= 0) break;
+    const needed = Math.abs(neg.qty_base);
+    if (needed <= 0) continue;
+    const take = Math.min(needed, remainingInBatch);
+
+    await recordMovement(trx, {
+      id: `reconcile-${neg.id}-${batchId}`,
+      opId,
+      batchId,
+      productId,
+      qtyBase: -take,
+      type: 'sale',
+      refType: 'negative_reconcile',
+      refId: neg.id,
+      reason,
+    });
+
+    remainingInBatch -= take;
+    if (take === needed) {
+      await trx
+        .updateTable('unallocated_stock_movements')
+        .set({
+          qty_base: 0,
+          reconciled_batch_id: batchId,
+          reconciled_op_id: opId,
+        })
+        .where('id', '=', neg.id)
+        .execute();
+    } else {
+      // Partial coverage: keep the remaining negative balance open for the next batch/GRN
+      await trx
+        .updateTable('unallocated_stock_movements')
+        .set({
+          qty_base: -(needed - take),
+        })
+        .where('id', '=', neg.id)
+        .execute();
+    }
+  }
+}
+
+/**
  * Applies a single validated Op to SQLite projection tables inside an existing transaction.
  * Designed to be idempotent and order-independent (per-field LWW for attributes + commutative
  * movement sums for stock) so ops from multiple devices converge identically.
@@ -479,38 +546,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         refId: p.refId ?? null,
       });
 
-      // Q06 reconciliation: allocate any unresolved unallocated negative-stock movements for this
-      // product against the newly received batch (deterministic order by created_at, id).
-      const unresolved = await trx
-        .selectFrom('unallocated_stock_movements')
-        .selectAll()
-        .where('product_id', '=', p.productId)
-        .where('reconciled_batch_id', 'is', null)
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .execute();
-
-      for (const neg of unresolved) {
-        await recordMovement(trx, {
-          id: `reconcile-${neg.id}`,
-          opId: op.id,
-          batchId: p.batchId,
-          productId: p.productId,
-          qtyBase: neg.qty_base, // negative integer
-          type: 'sale',
-          refType: 'negative_reconcile',
-          refId: neg.id,
-          reason: 'Reconciled unallocated negative-stock sale on GRN receipt',
-        });
-        await trx
-          .updateTable('unallocated_stock_movements')
-          .set({
-            reconciled_batch_id: p.batchId,
-            reconciled_op_id: op.id,
-          })
-          .where('id', '=', neg.id)
-          .execute();
-      }
+      // Q06 FEFO reconciliation: cap allocation by received batch quantity so a batch never goes
+      // negative; any uncovered remainder stays unresolved for the next batch/GRN.
+      await reconcileUnallocatedStockForBatch(
+        trx,
+        op.id,
+        p.batchId,
+        p.productId,
+        p.qtyBase,
+        'Reconciled unallocated negative-stock sale on GRN receipt',
+      );
       return;
     }
 
@@ -841,37 +886,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             refId: p.grnId,
           });
 
-          // Q06 FEFO reconciliation: allocate unresolved negative-stock movements to this batch
-          const unresolved = await trx
-            .selectFrom('unallocated_stock_movements')
-            .selectAll()
-            .where('product_id', '=', line.productId)
-            .where('reconciled_batch_id', 'is', null)
-            .orderBy('created_at', 'asc')
-            .orderBy('id', 'asc')
-            .execute();
-
-          for (const neg of unresolved) {
-            await recordMovement(trx, {
-              id: `reconcile-${neg.id}`,
-              opId: op.id,
-              batchId: line.batchId,
-              productId: line.productId,
-              qtyBase: neg.qty_base,
-              type: 'sale',
-              refType: 'negative_reconcile',
-              refId: neg.id,
-              reason: `Reconciled unallocated negative-stock sale on GRN ${p.grnNo}`,
-            });
-            await trx
-              .updateTable('unallocated_stock_movements')
-              .set({
-                reconciled_batch_id: line.batchId,
-                reconciled_op_id: op.id,
-              })
-              .where('id', '=', neg.id)
-              .execute();
-          }
+          // Q06 FEFO reconciliation: cap allocation by received batch qty so Batch A exhausts to 0
+          // and any remaining negative balance spills to Batch B or stays open for the next GRN.
+          await reconcileUnallocatedStockForBatch(
+            trx,
+            op.id,
+            line.batchId,
+            line.productId,
+            line.qtyBaseReceived,
+            `Reconciled unallocated negative-stock sale on GRN ${p.grnNo}`,
+          );
         }
 
         // Apply owner-accepted markup selling price suggestion if provided

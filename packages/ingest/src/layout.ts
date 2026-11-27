@@ -1,4 +1,10 @@
-import { normalizeBatchNo, normalizeExpiry, normalizePack, normalizeUgx } from './normalizers.js';
+import {
+  normalizeBatchNo,
+  normalizeExpiry,
+  normalizeInvoiceDate,
+  normalizePack,
+  normalizeUgx,
+} from './normalizers.js';
 import type {
   CellConfidence,
   CellFieldName,
@@ -170,7 +176,7 @@ export function reconstructInvoiceFromPositionedTokens(
     }
     const dateMatch = /DATE\s*[:：-]?\s*(\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4})/i.exec(lineText);
     if (dateMatch?.[1] && !invoiceDate) {
-      invoiceDate = normalizeExpiry(dateMatch[1]);
+      invoiceDate = normalizeInvoiceDate(dateMatch[1]);
     }
   }
 
@@ -187,7 +193,7 @@ export function reconstructInvoiceFromPositionedTokens(
         .trim();
 
       // Check for footer total line
-      if (/^(?:GRAND\s+)?TOTAL\b/i.test(fullLine)) {
+      if (/^(?:GRAND\s+|NET\s+)?TOTAL\b/i.test(fullLine)) {
         const totalMatch = /(?:UGX|USH|SHS?)?\s*[:：]?\s*([\d,]+(?:\.\d+)?)/i.exec(
           fullLine.replace(/^.*?TOTAL\b/i, ''),
         );
@@ -195,6 +201,11 @@ export function reconstructInvoiceFromPositionedTokens(
           declaredTotalUgx = normalizeUgx(totalMatch[1]);
         }
         break;
+      }
+
+      // Skip intermediate summary rows (SUBTOTAL, VAT, TAX, DISCOUNT, BALANCE DUE)
+      if (/^(?:SUB[\s-]*TOTAL|VAT|TAX|DISCOUNT|BALANCE\s*DUE)\b/i.test(fullLine)) {
+        continue;
       }
 
       const buckets = new Map<ColumnDef['key'], PositionedTextToken[]>();

@@ -67,6 +67,7 @@ describe('@dawa/ingest M06 Normalisers, Extraction, Matching, Validation & Golde
     expect(normalizePack("100's")).toMatchObject({ baseQty: 100, unitHint: 'box' });
     expect(normalizePack('1x100')).toMatchObject({ baseQty: 100, unitHint: 'pack' });
     expect(normalizePack('30ML')).toMatchObject({ baseQty: 1, unitHint: 'bottle' });
+    expect(normalizePack('Bottle 100ml')).toMatchObject({ baseQty: 1, unitHint: 'bottle' });
     expect(normalizePack('BOX/100')).toMatchObject({ baseQty: 100, unitHint: 'box' });
     expect(normalizePack('STRIP 10')).toMatchObject({ baseQty: 10, unitHint: 'strip' });
 
@@ -76,6 +77,9 @@ describe('@dawa/ingest M06 Normalisers, Extraction, Matching, Validation & Golde
     expect(normalizeStrength('0.5g')).toBe('500mg');
     expect(normalizeStrength('250mg/5ml')).toBe('250mg/5ml');
     expect(normalizeStrength('80/480')).toBe('80/480');
+    expect(normalizeStrength('Coartem 20/120mg')).toBe('20/120');
+    expect(normalizeStrength('20mg/120mg')).toBe('20/120');
+    expect(normalizeStrength('Vitamin B12 1000mcg')).toBe('1000mcg');
 
     // Money formats (integer UGX)
     expect(normalizeUgx('18,500')).toBe(18500);
@@ -219,6 +223,28 @@ describe('@dawa/ingest M06 Normalisers, Extraction, Matching, Validation & Golde
     expect(fuzzyHit.bestMatch?.source).toBe('fuzzy');
     expect(fuzzyHit.bestMatch?.productId).toBe('prod-amox-500');
     expect(fuzzyHit.candidates.some((c) => c.productId === 'prod-amox-250')).toBe(false);
+
+    // 4. Brand-only invoice line matches even when genericName has multiple tokens
+    const coartemHit = matchInvoiceLine({
+      supplierId: 'sup-kpd',
+      description: 'Coartem 20/120mg Tabs',
+      packBaseQty: 24,
+      catalogue: [
+        ...catalogue,
+        {
+          id: 'prod-coartem',
+          brandName: 'Coartem',
+          genericName: 'Artemether + Lumefantrine',
+          strength: '20mg/120mg',
+          dosageForm: 'tablet',
+          barcodes: [],
+          units: [{ level: 'pack', baseQty: 24, name: 'Pack' }],
+        },
+      ],
+      aliases: [],
+    });
+    expect(coartemHit.bestMatch?.productId).toBe('prod-coartem');
+    expect(coartemHit.bestMatch?.score).toBeGreaterThanOrEqual(0.85);
   });
 
   it('validates arithmetic, duplicate invoices, expired/short-dated stock, ±10% price changes, and markup suggestions', () => {

@@ -98,6 +98,47 @@ export function normalizeExpiry(raw: string): string | null {
   return null;
 }
 
+/**
+ * Normalises full invoice header dates (`DD/MM/YYYY`, `YYYY-MM-DD`, `DD-MMM-YYYY`)
+ * without coercing month-only strings (`MM/YYYY`) to month-end.
+ */
+export function normalizeInvoiceDate(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return null;
+
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(cleaned);
+  if (m?.[1] && m[2] && m[3]) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (y < 1900 || y > 2199 || mo < 1 || mo > 12) return null;
+    if (d < 1 || d > daysInMonth(y, mo)) return null;
+    return `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(cleaned);
+  if (m?.[1] && m[2] && m[3]) {
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    const y = m[3].length === 2 ? expandTwoDigitYear(Number(m[3])) : Number(m[3]);
+    if (y < 1900 || y > 2199 || mo < 1 || mo > 12) return null;
+    if (d < 1 || d > daysInMonth(y, mo)) return null;
+    return `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  m = /^(\d{1,2})[-/.\s]+([A-Z]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
+  if (m?.[1] && m[2] && m[3]) {
+    const d = Number(m[1]);
+    const mo = MONTH_ABBR[m[2]];
+    if (!mo) return null;
+    const y = m[3].length === 2 ? expandTwoDigitYear(Number(m[3])) : Number(m[3]);
+    if (y < 1900 || y > 2199 || d < 1 || d > daysInMonth(y, mo)) return null;
+    return `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  return null;
+}
+
 export interface NormalizedPack {
   baseQty: number;
   unitHint: 'box' | 'strip' | 'bottle' | 'pack' | 'unit';
@@ -105,7 +146,7 @@ export interface NormalizedPack {
 }
 
 /**
- * Normalises Ugandan wholesale pack notation: `10x10`, `100's`, `1x100`, `30ML`,
+ * Normalises Ugandan wholesale pack notation: `10x10`, `100's`, `1x100`, `30ML`, `Bottle 100ml`,
  * `BOX/100`, `STRIP 10`, `24'S` into integer base-unit count + unit hint (PLAN §5.2).
  */
 export function normalizePack(raw: string): NormalizedPack {
@@ -124,6 +165,15 @@ export function normalizePack(raw: string): NormalizedPack {
         unitHint: a > 1 ? 'box' : b > 1 ? 'pack' : 'unit',
         raw,
       };
+    }
+  }
+
+  // 30ML, 100 ML, Bottle 100ml (liquid bottles sold as 1 sealed bottle)
+  m = /\b(\d+)\s*ML\b/.exec(s);
+  if (m?.[1]) {
+    const vol = Number.parseInt(m[1], 10);
+    if (Number.isSafeInteger(vol) && vol > 0) {
+      return { baseQty: 1, unitHint: 'bottle', raw };
     }
   }
 
@@ -146,20 +196,11 @@ export function normalizePack(raw: string): NormalizedPack {
   }
 
   // 100's, 100S, 24'S
-  m = /^(\d+)\s*'?S\b/.exec(s);
+  m = /\b(\d+)\s*'?S\b/.exec(s);
   if (m?.[1]) {
     const qty = Number.parseInt(m[1], 10);
     if (Number.isSafeInteger(qty) && qty > 0) {
       return { baseQty: qty, unitHint: qty >= 50 ? 'box' : 'pack', raw };
-    }
-  }
-
-  // 30ML, 100 ML, 60ML (liquid bottles sold as 1 sealed bottle or base ml)
-  m = /^(\d+)\s*ML\b/.exec(s);
-  if (m?.[1]) {
-    const vol = Number.parseInt(m[1], 10);
-    if (Number.isSafeInteger(vol) && vol > 0) {
-      return { baseQty: 1, unitHint: 'bottle', raw };
     }
   }
 
@@ -177,26 +218,34 @@ export function normalizePack(raw: string): NormalizedPack {
 
 /**
  * Normalises pharmaceutical strength strings to a canonical comparable token:
- * `500mg`, `500 MG`, `0.5g` -> `500mg`; `250mg/5ml` -> `250mg/5ml`; `80/480` -> `80/480` (PLAN §5.2).
+ * `500mg`, `500 MG`, `0.5g` -> `500mg`; `250mg/5ml` -> `250mg/5ml`;
+ * `80/480`, `20/120mg`, `20mg/120mg` -> `20/120`; `Vitamin B12 1000mcg` -> `1000mcg` (PLAN §5.2).
  */
 export function normalizeStrength(raw: string): string | null {
-  const s = raw.trim().toLowerCase().replace(/\s+/g, '');
+  const s = raw.trim().toLowerCase();
   if (!s) return null;
 
-  // Ratio with units e.g. 250mg/5ml, 125mg/5ml
-  let m = /(\d+(?:\.\d+)?)(mg|mcg|ug|g|iu|ml)\/(\d+(?:\.\d+)?)(ml|l|g|mg)/.exec(s);
+  // 1. Ratio with units on both sides: e.g. 250mg/5ml, 20mg/120mg
+  let m =
+    /\b(\d+(?:\.\d+)?)\s*(mg|mcg|ug|g|iu|ml)\s*\/\s*(\d+(?:\.\d+)?)\s*(ml|l|g|mg|mcg|ug)\b/.exec(s);
   if (m?.[1] && m[2] && m[3] && m[4]) {
-    return `${m[1]}${m[2]}/${m[3]}${m[4]}`;
+    const u1 = m[2] === 'ug' ? 'mcg' : m[2];
+    const u2 = m[4] === 'ug' ? 'mcg' : m[4];
+    // Combination solid ratios like 20mg/120mg normalize to 20/120 to match 20/120mg
+    if (u1 === u2 && (u1 === 'mg' || u1 === 'mcg')) {
+      return `${m[1]}/${m[3]}`;
+    }
+    return `${m[1]}${u1}/${m[3]}${u2}`;
   }
 
-  // Combination ratio e.g. 80/480, 20/120, 500/125
-  m = /(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)(?:mg|mcg)?/.exec(s);
+  // 2. Combination ratio e.g. 80/480, 20/120mg, 500/125
+  m = /\b(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*(?:mg|mcg|ug)?\b/.exec(s);
   if (m?.[1] && m[2]) {
     return `${m[1]}/${m[2]}`;
   }
 
-  // Single strength with unit: convert fractional grams (0.5g -> 500mg)
-  m = /(\d+(?:\.\d+)?)(mg|mcg|ug|g|iu|ml|%)/.exec(s);
+  // 3. Single strength with unit (word boundary before digits prevents B12 + 1000mcg -> 121000mcg)
+  m = /\b(\d+(?:\.\d+)?)\s*(mg|mcg|ug|g|iu|ml|%)(?=\b|\s|$)/.exec(s);
   if (m?.[1] && m[2]) {
     const val = Number.parseFloat(m[1]);
     const unit = m[2];

@@ -1,4 +1,5 @@
 import {
+  divRoundHalfUpUgx,
   formatUgx,
   generateUlid,
   nextDocumentNumber,
@@ -83,8 +84,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
 
   const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
   const [confidences, setConfidences] = useState<CellConfidence[]>([]);
-  const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<number, number | null>>({});
+  const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<string, number | null>>({});
   const [markupPct, setMarkupPct] = useState(25);
+  const [captureSourceKind, setCaptureSourceKind] = useState<'invoice' | 'pack_photo'>('invoice');
 
   // CSV/XLSX mapping wizard state
   const [wizardRows, setWizardRows] = useState<string[][] | null>(null);
@@ -220,7 +222,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
     for (const t of tplRows) {
       try {
         const parsed = JSON.parse(t.column_map_json) as CsvColumnMap;
-        tplMap.set(t.supplier_id, parsed);
+        tplMap.set(`${t.supplier_id}:${t.source_kind}`, parsed);
       } catch {
         // ignore malformed template
       }
@@ -243,26 +245,27 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
   const applyAutoMatching = useCallback(
     (incoming: DraftInvoice, supplierId: string): DraftInvoice => {
       const matchedLines = incoming.lines.map((line) => {
-        if (line.matchedProductId) return line;
+        const withId = line.rowId ? line : { ...line, rowId: generateUlid() };
+        if (withId.matchedProductId) return withId;
         const m = matchInvoiceLine({
           supplierId: supplierId || null,
-          supplierCode: line.supplierCode ?? null,
-          gtin: line.gtin ?? null,
-          description: line.description,
-          packBaseQty: line.packBaseQty,
+          supplierCode: withId.supplierCode ?? null,
+          gtin: withId.gtin ?? null,
+          description: withId.description,
+          packBaseQty: withId.packBaseQty,
           catalogue,
           aliases,
         });
         if (m.bestMatch) {
           return {
-            ...line,
+            ...withId,
             matchedProductId: m.bestMatch.productId,
             matchedUnitLevel: m.bestMatch.unitLevel,
             matchSource: m.bestMatch.source,
             matchScore: m.bestMatch.score,
           };
         }
-        return line;
+        return withId;
       });
       return { ...incoming, lines: matchedLines };
     },
@@ -347,9 +350,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
         bytes,
         previewUrl: null,
       });
-      const savedMap = selectedSupplierId
-        ? savedTemplatesBySupplier.get(selectedSupplierId)
-        : undefined;
+      const tplKey = `${selectedSupplierId}:${isXlsx ? 'xlsx' : 'csv'}`;
+      const savedMap = selectedSupplierId ? savedTemplatesBySupplier.get(tplKey) : undefined;
       setWizardMap(savedMap ?? inferColumnMapping(rows[0] ?? []));
       setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
       setWizardRows(rows);
@@ -460,6 +462,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
     setDraft((prev) => {
       const lineIndex = prev.lines.length;
       const nextLine: DraftInvoiceLine = {
+        rowId: generateUlid(),
         lineIndex,
         description: '',
         packText: '10x10',
@@ -589,8 +592,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
         const totalUnitsReceived = l.receivedQty + l.freeQty;
         const qtyBaseReceived = totalUnitsReceived * unitBaseQty;
         const costPerBaseUnitUgx =
-          qtyBaseReceived > 0 ? Math.round(l.lineTotalUgx / qtyBaseReceived) : 0;
-        const acceptedSell = acceptedSellPrices[idx];
+          qtyBaseReceived > 0
+            ? (divRoundHalfUpUgx(ugx(l.lineTotalUgx), qtyBaseReceived) as number)
+            : 0;
+        const rowKey = l.rowId ?? String(idx);
+        const acceptedSell = acceptedSellPrices[rowKey];
 
         return {
           lineId: `gl-${generateUlid()}`,
@@ -693,7 +699,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
         attachedFile?.bytes ?? new TextEncoder().encode(JSON.stringify(draft, null, 2));
       const bundle = await buildConsentedCaptureBundle({
         consentGranted: true,
-        sourceKind: attachedFile?.mimeType.startsWith('image/') ? 'invoice' : 'invoice',
+        sourceKind: captureSourceKind,
         fileName: attachedFile?.name ?? `${draft.invoiceNo || 'manual-grn'}.json`,
         mimeType: attachedFile?.mimeType ?? 'application/json',
         rawBytes,
@@ -1050,13 +1056,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
                 </tr>
               ) : (
                 draft.lines.map((line, idx) => {
+                  const rowKey = line.rowId ?? `line-${String(idx)}`;
+                  const matchedProd = line.matchedProductId
+                    ? catalogue.find((p) => p.id === line.matchedProductId)
+                    : undefined;
                   const suggestedSell = suggestSellingPriceUgx(line.unitCostUgx, markupPct, 100);
-                  const acceptedSell = acceptedSellPrices[idx] ?? null;
+                  const acceptedSell = acceptedSellPrices[rowKey] ?? null;
                   return (
-                    <tr key={idx} data-testid={`grn-line-${String(idx)}`} className="align-top">
+                    <tr key={rowKey} data-testid={`grn-line-${String(idx)}`} className="align-top">
                       <td className="py-2 px-1.5">
                         <input
                           type="checkbox"
+                          data-testid={`grn-line-verify-${String(idx)}`}
                           aria-label={`Verify line ${String(idx + 1)}`}
                           checked={line.verified}
                           onChange={(e) => updateLine(idx, { verified: e.target.checked })}
@@ -1100,6 +1111,22 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
                             </option>
                           ))}
                         </select>
+                        {matchedProd && matchedProd.units.length > 0 && (
+                          <select
+                            data-testid={`grn-line-unit-${String(idx)}`}
+                            value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
+                            onChange={(e) =>
+                              updateLine(idx, { matchedUnitLevel: e.target.value || null })
+                            }
+                            className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                          >
+                            {matchedProd.units.map((u) => (
+                              <option key={u.level} value={u.level}>
+                                Unit: {u.name} ({String(u.baseQty)} base)
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         {line.matchSource && (
                           <div className="text-[10px] text-teal-700">
                             Matched via {line.matchSource}
@@ -1234,7 +1261,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
                             onChange={(e) =>
                               setAcceptedSellPrices((prev) => ({
                                 ...prev,
-                                [idx]: e.target.checked ? suggestedSell : null,
+                                [rowKey]: e.target.checked ? suggestedSell : null,
                               }))
                             }
                           />
@@ -1297,6 +1324,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
               <code>data/fixtures-private/</code>)
             </span>
           </label>
+          <select
+            aria-label="Capture source kind"
+            data-testid="capture-kit-source-kind"
+            value={captureSourceKind}
+            onChange={(e) =>
+              setCaptureSourceKind(e.target.value === 'pack_photo' ? 'pack_photo' : 'invoice')
+            }
+            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+          >
+            <option value="invoice">Invoice</option>
+            <option value="pack_photo">Pack Photo</option>
+          </select>
           <button
             type="button"
             data-testid="capture-kit-export-btn"

@@ -12,7 +12,8 @@ export type ValidationCode =
   | 'MISSING_BATCH'
   | 'UNMATCHED_PRODUCT'
   | 'PRICE_CHANGE_ALERT'
-  | 'DISCREPANCY_NO_REASON';
+  | 'DISCREPANCY_NO_REASON'
+  | 'UNVERIFIED_LINE';
 
 export interface GrnValidationIssue {
   code: ValidationCode;
@@ -138,23 +139,39 @@ export function validateDraftGrn(params: {
       });
     }
 
-    // 5. Discrepancy reason check
+    // 5. Digital tick verification check (PLAN §5.1 step 4)
+    if (!line.verified) {
+      issues.push({
+        code: 'UNVERIFIED_LINE',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): confirm cells and tick ✔ before posting.`,
+      });
+    }
+
+    // 6. Discrepancy reason check (required when received qty != invoiced qty)
     if (line.receivedQty !== line.invoicedQty && !line.discrepancyReason) {
       issues.push({
         code: 'DISCREPANCY_NO_REASON',
-        severity: 'warning',
+        severity: 'error',
         lineIndex: line.lineIndex,
         message: `Line ${String(line.lineIndex + 1)} (${line.description}): received qty (${String(line.receivedQty)}) differs from invoiced (${String(line.invoicedQty)}) — record a discrepancy reason.`,
       });
     }
 
-    // 6. Price-change check vs last purchase cost (per base unit, integer arithmetic)
+    // 7. Price-change check vs last purchase cost (per base unit, strict integer half-up arithmetic)
     if (line.matchedProductId && line.packBaseQty > 0 && line.unitCostUgx > 0) {
       const prevBaseCost = lastCostPerBaseUnitByProductId.get(line.matchedProductId);
       if (prevBaseCost && prevBaseCost > 0) {
-        const currentBaseCost = Math.round(line.unitCostUgx / line.packBaseQty);
-        const deltaPct = Math.round(((currentBaseCost - prevBaseCost) * 100) / prevBaseCost);
-        if (Math.abs(deltaPct) > priceChangeThresholdPct) {
+        const currentBaseCost = Math.floor(
+          (line.unitCostUgx + Math.floor(line.packBaseQty / 2)) / line.packBaseQty,
+        );
+        const diff = currentBaseCost - prevBaseCost;
+        const absDeltaPct = Math.floor(
+          (Math.abs(diff) * 100 + Math.floor(prevBaseCost / 2)) / prevBaseCost,
+        );
+        const deltaPct = diff < 0 ? -absDeltaPct : absDeltaPct;
+        if (absDeltaPct > priceChangeThresholdPct) {
           const dir = deltaPct > 0 ? `+${String(deltaPct)}%` : `${String(deltaPct)}%`;
           issues.push({
             code: 'PRICE_CHANGE_ALERT',

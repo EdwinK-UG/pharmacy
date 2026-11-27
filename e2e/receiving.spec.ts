@@ -6,7 +6,59 @@ const SAMPLE_CSV = [
   'KPD-02,AMOXYL 500MG CAPS,10x10,Lot AMX-992,NOV-28,4,0,"18,500","74,000"',
 ].join('\n');
 
-test('M06 Receiving: offline CSV wizard (remembered per supplier), product auto-match, GRN post, reload persistence & duplicate invoice block', async ({
+/**
+ * Generates a minimal valid single-page digital PDF with an embedded text layer
+ * (zero external fonts, standard Helvetica Type1) for testing offline T0 PDF extraction.
+ */
+function buildMinimalInvoicePdf(): Buffer {
+  const ops = [
+    'BT',
+    '/F1 12 Tf',
+    '40 760 Td (KAMPALA PHARMA DISTRIBUTORS LTD) Tj',
+    '0 -20 Td (INVOICE NO: INV-PDF-9001   DATE: 15/11/2026) Tj',
+    '0 -40 Td (ITEM DESCRIPTION) Tj',
+    '220 0 Td (PACK) Tj',
+    '70 0 Td (BATCH) Tj',
+    '80 0 Td (EXPIRY) Tj',
+    '70 0 Td (QTY) Tj',
+    '50 0 Td (COST) Tj',
+    '70 0 Td (AMOUNT) Tj',
+    '-560 -24 Td (PANADOL 500MG TABS) Tj',
+    '220 0 Td (10x10) Tj',
+    '70 0 Td (PDF-B1) Tj',
+    '80 0 Td (09/2028) Tj',
+    '70 0 Td (3) Tj',
+    '50 0 Td (4,500) Tj',
+    '70 0 Td (13,500) Tj',
+    '-560 -30 Td (TOTAL UGX: 13,500) Tj',
+    'ET',
+  ].join('\n');
+
+  const objects: string[] = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 650 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj',
+    '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
+    `5 0 obj << /Length ${String(Buffer.byteLength(ops, 'utf8'))} >> stream\n${ops}\nendstream endobj`,
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    pdf += `${obj}\n`;
+  }
+  const xrefOffset = Buffer.byteLength(pdf, 'utf8');
+  pdf += `xref\n0 ${String(objects.length + 1)}\n`;
+  pdf += '0000000000 65535 f \n';
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${String(objects.length + 1)} /Root 1 0 R >>\nstartxref\n${String(xrefOffset)}\n%%EOF\n`;
+  return Buffer.from(pdf, 'utf8');
+}
+
+test('M06 Receiving: offline CSV wizard (remembered per supplier), verification gate, offline T0 PDF extraction, GRN post, reload persistence & duplicate invoice block', async ({
   page,
   context,
 }) => {
@@ -50,7 +102,18 @@ test('M06 Receiving: offline CSV wizard (remembered per supplier), product auto-
   await page.getByTestId('grn-new-supplier-save').click();
   await expect(page.getByTestId('grn-status-banner')).toContainText('Kampala Pharma Distributors');
 
-  // Upload CSV invoice -> wizard appears -> apply mapping
+  // 1. Offline T0 Digital PDF extraction (verifies pdf.worker.min-*.mjs is precached offline)
+  await page.getByTestId('grn-pdf-input').setInputFiles({
+    name: 'kampala-digital-invoice.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildMinimalInvoicePdf(),
+  });
+  await expect(page.getByTestId('grn-status-banner')).toContainText(
+    'Extracted 1 line(s) from digital PDF (T0)',
+  );
+  await expect(page.getByTestId('grn-line-product-0')).toHaveValue('prod-e2e-pcm');
+
+  // 2. Upload CSV invoice -> wizard appears -> apply mapping
   await page.getByTestId('grn-invoice-no').fill('INV-E2E-0418');
   await page.getByTestId('grn-csv-input').setInputFiles({
     name: 'kampala-invoice.csv',
@@ -65,6 +128,13 @@ test('M06 Receiving: offline CSV wizard (remembered per supplier), product auto-
   await expect(page.getByTestId('grn-line-1')).toBeVisible();
   await expect(page.getByTestId('grn-line-product-0')).toHaveValue('prod-e2e-pcm');
   await expect(page.getByTestId('grn-line-product-1')).toHaveValue('prod-e2e-amox');
+
+  // Unverified lines MUST block posting until ticked ✔ (PLAN §5.1 step 4)
+  await expect(page.getByTestId('grn-post-btn')).toBeDisabled();
+  await page.getByTestId('grn-line-verify-0').check();
+  await expect(page.getByTestId('grn-post-btn')).toBeDisabled();
+  await page.getByTestId('grn-line-verify-1').check();
+  await expect(page.getByTestId('grn-post-btn')).toBeEnabled();
 
   // Post GRN
   await page.getByTestId('grn-post-btn').click();
