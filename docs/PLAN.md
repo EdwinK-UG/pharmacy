@@ -1,6 +1,7 @@
 # Pharmacy POS & Management System: Product and Technical Plan
 
-> **Status:** Planning document, v1 (27 Nov 2026).
+> **Status:** Planning document, v2 (27 Nov 2026). v2 adds the commercial model and anti-resale
+> design, a pilot-first roadmap, assisted dispensing, notifications and forecasting.
 > **Audience:** The implementing engineer/agent, and the reviewer.
 > **Working name:** "Dawa" (placeholder; rename freely).
 
@@ -40,6 +41,26 @@ validated, it is marked **[VALIDATE]**.
 5. **Compliance is data-driven.** Uganda's new *National Drug and Health Products Authority Act,
    2026* replaces the NDA framework, and its regulations are still emerging. Regulatory classes,
    books and rules are therefore configuration ("rule packs"), not hard-coded logic.
+6. **Assisted dispensing with a deterministic rules engine.**
+   - The system asks only the questions a drug needs (age, weight, pregnancy).
+   - It suggests the guideline dose and checks contraindications, duplicate ingredients,
+     allergies and interactions across the cart.
+   - The accepted dose prints on the label and the receipt.
+   - Guideline documents (e.g. the Uganda Clinical Guidelines) become pharmacist-reviewed
+     "guideline packs". AI helps with drafting behind the scenes, never with live dosing at the
+     counter (§9).
+7. **Alerts and forecasting.**
+   - User-set expiry and stock levels, delivered in-app, by email or by SMS.
+   - Per-product demand forecasting that improves with use and drives expiry-aware reorder
+     suggestions (§8).
+8. **Two commercial offers.**
+   - "Own it": a one-time white-label licence with optional maintenance.
+   - "Pay monthly": a subscription.
+   - Resale is blocked mainly by binding each signed licence to the pharmacy's legal identity
+     (TIN and premises licence number), which is printed on every receipt and regulatory record
+     (§13).
+9. **Pilot-first.** "Family" Pharmacy gets a working branded build on the first visit, and the AI
+   is tuned on the invoices collected there (§14).
 
 ---
 
@@ -84,7 +105,7 @@ These are ranked roughly by how often owners raise them. The plan maps each to f
 > (NDHPA) Act, 2026* was assented to around April 2026 and replaces the NDA framework under the
 > National Drug Policy and Authority (NDP/A) Act, Cap. 206. Its regulations are not yet fully
 > available to us. The rules below come from **Cap. 206 and its 2014 regulations**, which remain
-> the best available baseline. **Encode all of them as configurable rule packs (§9.1).** The
+> the best available baseline. **Encode all of them as configurable rule packs (§10.1).** The
 > product owner, a pharmacist, must sign off on each rule before release. **[VALIDATE]**
 
 **From the NDP/A Act, Cap. 206 (text verified from the Laws.Africa consolidation):**
@@ -95,7 +116,7 @@ These are ranked roughly by how often owners raise them. The plan maps each to f
 | s.13(1) | Only a registered pharmacist (or medical practitioner, dentist or vet) may supply or dispense *restricted* drugs. A licensed seller may supply drugs *other than Class A/B*. | Licence-type profile (pharmacy vs drug shop) restricts sellable classes. POM sales need a *pharmacist on duty* and pharmacist approval. |
 | s.13(4)(a) | A dispensed restricted drug must be **labelled with the name and address of the supplier**. | Dispensing labels always print the pharmacy name and address. |
 | s.13(4)(b) | Within **24 hours** of supply, enter in the **Prescription Book**: date; ingredients and quantity; patient name and address; prescriber name and address. | Auto-generated from sales. During peak hours, staff may finish the details later, but the system nags until the entry is complete and escalates at 24 h (§4.6). |
-| s.13(5), s.21 | Records are open to inspectors. Fully dispensed prescriptions are **retained 2 years** on the premises. | Store the Rx image plus structured data. Retention is 2 years or more (default 5, §9.3). Inspector view. |
+| s.13(5), s.21 | Records are open to inspectors. Fully dispensed prescriptions are **retained 2 years** on the premises. | Store the Rx image plus structured data. Retention is 2 years or more (default 5, §10.3). Inspector view. |
 | s.18 | Loss of Class A/B drugs **or their records** must be reported. | "Report loss" workflow produces a pre-filled report. |
 | s.20 | Class A and Class B Group I drugs only against a **valid prescription**. Validity requires: indelible, dated, signed; prescriber name, qualification and address; patient name and address; total amount and dose; not already fully dispensed. Repeats only if the number of repeats and intervals are stated. | Rx capture form with these fields as a checklist. Repeat/refill tracking. Blocks re-dispensing a fully dispensed Rx. |
 | s.21(a) | The supplier endorses the Rx with the supply date and supplier name and address. | Print an endorsement stamp or label option. |
@@ -115,7 +136,7 @@ major and 37 minor, across four domains. The domains are **premises, dispensing 
 management and operating requirements**. Certification requires passing every critical indicator
 and failing at most 7 major ones. Two findings matter for software: **labelling** is a critical
 indicator most facilities fail, and **storage and recording of expired medicines** was the top
-major gap. Our "Inspection Readiness" dashboard (§9.2) mirrors these four domains.
+major gap. Our "Inspection Readiness" dashboard (§10.2) mirrors these four domains.
 
 **Controlled substances.** The *Narcotic Drugs and Psychotropic Substances (Control) Act* was
 enacted in 2016 and re-enacted in 2023/2024 after a court challenge. Implement a standard
@@ -188,18 +209,22 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
 | Batches and stock ledger (FEFO) | ✅ | Serial-level tracking |
 | POS / sales / tender / receipts | ✅ | Line-busting, MoMo API |
 | Receiving (GRN): manual smart grid, CSV/Excel, digital PDF | ✅ | Photo/OCR, templates, VLM |
-| Expiry, low-stock and licence alerts | ✅ | SMS/WhatsApp delivery |
+| Expiry and stock alerts with user-set levels; in-app + email | ✅ | SMS plugin, server-side alerts (cloud) |
 | Users, roles, PIN, audit log | ✅ | |
-| Basic reports (sales, profit, stock value, expiry) | ✅ | Forecasting, ABC/VED |
+| Basic reports (sales, profit, stock value, expiry) | ✅ | ABC/VED |
+| Demand forecasting & reorder suggestions (§8.3) | Phase 2 | Global model (Phase 4) |
+| Dispensing labels + receipts with dose instructions | ✅ (manual/shorthand dose) | Guideline-suggested dose (Phase 2) |
+| Invoice photo capture with first-pass OCR (assistive) | ✅ | Tuned OCR + supplier templates (Phase 2) |
+| Licence file + branded build for pilot | ✅ | Licensing service, partner portal (Phase 3) |
 | Backup: local file and Google Drive (encrypted) | ✅ | |
 | Stock taking (cycle counts, multi-device) | Phase 2 | Pill counting R&D |
 | Pack-photo product onboarding | Phase 2 | |
-| Prescription Book, Classified Drugs Book, labels | Phase 2 | Multi-language labels |
+| Prescription Book, Classified Drugs Book, controlled register | Phase 2 | Multi-language labels |
 | LAN multi-till sync | Phase 2 | |
 | Customers, credit accounts | Phase 2 | Insurance claims |
 | Cloud sync, owner mobile dashboard, multi-branch | Phase 3 | |
 | EFRIS, mobile money integration | Phase 3 | |
-| Clinical checks (interactions, allergies) | Phase 4 | |
+| Assisted dispensing: guideline dosing, contraindications, duplicates, allergies, interactions (§9) | Phase 2 (priority drug list) | More packs, generated cited answers (Phase 4) |
 
 ### 2.3 Non-goals (for now)
 
@@ -328,9 +353,9 @@ interface SyncTransport {
 **Restore flow.** On a new PC: install the app, choose "Restore from Google Drive" or "Restore
 from file", enter the recovery key, and the full system is back. **[Acceptance test]**
 
-**Licensing.** Licences are Ed25519-signed licence files, verifiable offline, carrying tenant,
-expiry, branch count and feature flags. The app keeps working read-only (sales still allowed) for
-a grace period after expiry. There is no phone-home requirement.
+**Licensing.** Licences are Ed25519-signed files, verifiable offline, and bound to the
+pharmacy's legal identity and activated devices. See §13 for the commercial model and the
+anti-resale design.
 
 ### 3.5 Repository layout
 
@@ -347,12 +372,17 @@ a grace period after expiry. There is no phone-home requirement.
   /ingest         Invoice & pack pipelines: pdf, ocr, layout, parsers, templates, matcher
   /search         Product search index
   /rules          Regulatory rule packs (Uganda Cap 206 baseline) + engine
+  /cds            Assisted-dispensing engine, guideline-pack schema, authoring/review tools, doc lookup
+  /forecast       Demand forecasting, reorder suggestions (runs in a worker)
+  /notify         Alert evaluation, preferences, outbox, email (SMTP) + SMS plugin interface
+  /licensing      Licence verification, activation, brand packs (+ CLI to issue licences)
   /ui             Shared components, keyboard shortcut system
   /print          Receipt/label templates (ESC/POS + HTML/PDF)
 /data
   /seed           Catalogue seeds (INN list, dosage forms, units, Uganda EML/NDA register import scripts)
   /fixtures       Test invoices, pack photos + ground truth (see §5.6)
 /docs             This plan, ADRs, rule-pack sign-off records
+/docs/references  Source documents supplied by the product owner (UCG, prescribing guidelines, checkout docs)
 ```
 
 ### 3.6 Core data model (projections; abbreviated)
@@ -502,7 +532,10 @@ These blocks keep the pharmacy within the law:
   - pharmacy name and address (s.13(4)(a))
   - dispenser initials
   - standard warnings ("Keep out of reach of children", "Shake well", "Complete the course")
-- It prints on a thermal label printer or plain sticker sheets.
+- It prints on a thermal label printer or plain sticker sheets. See §9.6 for the recommended
+  printer setup.
+- With assisted dispensing on (§9), the accepted guideline dose fills the instructions
+  automatically.
 - Instruction language is switchable. English comes first; Luganda and other languages are added
   in Phase 4 with pharmacist-reviewed translations.
 - Pictogram option for low-literacy patients, as a later phase.
@@ -648,7 +681,9 @@ interface Extractor {
 
 ### 5.6 Phase-0 evaluation harness (must exist before choosing models)
 
-- Collect **at least 40 real invoices from at least 6 Ugandan suppliers**. Mix digital PDFs,
+- Collect **at least 40 real invoices from at least 6 Ugandan suppliers**, mostly from the pilot
+  pharmacy using the Phase 1 "Data capture kit" (§14). Until then, develop against synthetic and
+  public sample invoices. Mix digital PDFs,
   scans, and phone photos taken in bad light. Also collect **at least 60 pack photos**: front,
   batch/expiry side, and barcode.
 - Write ground-truth JSON for each, stored in `/data/fixtures`. Redact any personal data.
@@ -750,44 +785,350 @@ in **under 3 hours without closing**. The pharmacy does mostly cycle counts afte
 
 ---
 
-## 8. Alerts, expiry & stock intelligence
+## 8. Alerts, notifications & demand forecasting
 
-- **Configurable expiry alert rules.**
+### 8.1 Alert rules
+
+- **Expiry alerts the owner sets.**
   - Rules can be global, per category or per product, for example "alert me at 6, 3 and 1 months
     before expiry".
   - Supplier return windows are tracked: "Supplier X accepts returns up to 3 months before
     expiry; 12 items qualify, value UGX 1.2M — return by 15 Dec".
+- **Stock-level alerts the owner sets.** There are three ways to define "low", and each product
+  can use any of them:
+  1. **Fixed quantity in any unit:** "alert me when Panadol 500mg is below 5 boxes". The system
+     converts this to base units internally.
+  2. **Days of cover:** "alert me when stock covers fewer than 7 days of expected sales". This
+     comes from the forecast (§8.3) and adapts automatically to seasons. It is the recommended
+     default once about 8 weeks of sales history exist.
+  3. **Category defaults** that apply to every product in a category unless the product
+     overrides them.
+
+  If both a user minimum and a forecast reorder point exist, the higher one wins.
 - **Expiry dashboard.**
   - Value at risk by month.
   - Actions per batch: discount or promote, transfer to another branch, return to supplier,
     quarantine.
   - At expiry, a batch auto-moves to `expired`, which blocks sales and adds it to the
     disposal-pending list with a 5-year record.
-- **Low stock and reorder.**
-  - Reorder point = average daily sales × lead time + safety stock.
-  - Suggested order quantities are grouped by supplier. A draft PO can be shared to the supplier
-    by WhatsApp or PDF.
 - **Dead and slow stock** (no sale in N days), and **ABC/VED** analysis.
 - **Recall handling.** Enter a recalled product and batch. The system finds on-hand stock across
-  branches and quarantines it. If customers were recorded, it lists **who bought that batch**,
-  which is traceability in action.
+  branches and quarantines it. If customers were recorded, it lists **who bought that batch**.
 - **Licence and renewal reminders.** Premises licence, pharmacist practising licence, staff
-  certificates, EFRIS certificate.
+  certificates, EFRIS certificate, and our software licence or maintenance (§13).
 - **Cold chain.**
   - Fridge and room temperature logs: manual twice-daily entries, with a reminder if one is
-    missed. Out-of-range readings (2–8 °C, or below 25/30 °C) are alerted.
+    missed. Out-of-range readings are alerted.
   - Bluetooth sensors may be added later.
-- **Delivery channels.**
-  - In-app notification centre and desktop/PWA push notifications.
-  - A daily owner digest sent through the phone's share sheet to WhatsApp, with no paid API.
-  - Optional SMS gateway plugin.
-  - All alerts can be snoozed, and every acknowledgement is logged.
+
+### 8.2 Notification channels: the client chooses
+
+| Channel | How it works | Dependency |
+|---|---|---|
+| In-app notification centre | Always on | None |
+| Desktop/PWA push | OS notification | None (local) |
+| **Email** | Detailed messages: tables of near-expiry batches (product, batch, expiry, qty, value) and low-stock items with suggested order quantities, plus an Excel/PDF attachment | **Option A:** the client's own SMTP account (e.g. their Gmail with an app password, or their domain mailbox), which needs **no service from us**. **Option B:** our cloud mail relay for subscribers. |
+| **SMS** | Short summaries ("7 items low, 3 batches expire in 30 days — check email/app"). The urgent ones are a controlled drug running out, a fridge out of range, or a recall. | An SMS gateway is unavoidable, built as a plugin with the client's own account or credits we resell. Candidates: Africa's Talking and local aggregators. **[VALIDATE]** Check pricing and sender-ID rules. |
+| WhatsApp digest | The owner's daily summary is opened in WhatsApp through the share sheet, so the owner taps Send | None |
+
+- **Preferences are per user and per alert type.** Each user picks:
+  - a channel
+  - immediate delivery or a digest (daily at a chosen time, or weekly)
+  - quiet hours
+  - a minimum severity
+
+  Example: the owner gets a weekly email digest and an immediate SMS only for critical alerts.
+- **No spam.**
+  - An alert fires on a state change, for example when an item *becomes* low. It does not fire
+    every hour.
+  - It re-alerts only when the alert escalates.
+  - Identical alerts are grouped into one message.
+- **Offline behaviour.**
+  - Messages wait in a local `notification_outbox` and are sent when the device is online.
+  - With a cloud subscription (not zero-knowledge mode), the **cloud evaluates alerts and sends
+    them even when the shop PC is off**. This lets an owner who is travelling still get them.
+
+### 8.3 Demand forecasting & stock recommendations ("the more you use it, the smarter it gets")
+
+This does **not** need a large AI model. Proven forecasting methods work well on a single
+pharmacy's data and run on the device in seconds, and they improve as history accumulates. The
+design:
+
+**Inputs**, all already in the ledger:
+- daily sales per product per branch, in base units
+- stock on hand per day, used to detect stock-out days
+- receipts and lead times
+- prices and discounts
+- a calendar: Uganda public holidays, school terms, and rainy seasons, which bring malaria peaks.
+  The calendar is editable.
+
+**Correcting for stock-outs.** On a day with zero stock, sales of zero do *not* mean demand was
+zero. Those days are excluded or imputed. Otherwise the system "learns" to stock less of exactly
+the items that keep running out.
+
+**Method selection per product.** Candidates are fitted nightly, or when the PC is idle. Each is
+backtested on that product's own history (rolling-origin, error measured as MASE), and the best
+one is kept:
+
+| Situation | Method |
+|---|---|
+| New product (< 4 weeks history) | Borrow from same generic/category, the owner's min level, or (opt-in) anonymised network averages for that generic |
+| Regular sellers | Exponential smoothing with day-of-week and annual seasonality (ETS / Holt-Winters) |
+| Intermittent sellers (most pharmacy SKUs) | Croston / SBA / TSB methods for intermittent demand |
+| Phase 4 | A global gradient-boosted model across all SKUs (and, opt-in, across pharmacies) with calendar and season features. Adopt it only for SKUs where backtests beat the per-SKU methods. |
+
+**Outputs:**
+- **Forecast** for the next N days with uncertainty (P50/P90).
+- **Reorder point and safety stock.** These come from a service-level target. Vital (VEN "V") and
+  A-class items get a higher target, for example 98%, and others get about 90%.
+- **Suggested order quantity** = forecast over (lead time + review period) + safety stock − on
+  hand − on order. The result is:
+  - rounded to the supplier's pack size and minimum order quantity
+  - **capped so we never suggest more than can be sold before expiry (minus the return window)**
+  - grouped by supplier into a draft purchase order that can be shared by WhatsApp or PDF
+- **Budget mode.** "I have UGX 3,000,000 this week." The system prioritises by VEN status,
+  stock-out risk and margin.
+- **Explanations, not black boxes.** For example: "Suggest 6 boxes: you sell ~1.8 boxes/week
+  (higher in rainy season), supplier delivers in 3 days, 2 boxes on hand."
+
+**How it "learns":**
+- Models refit as data grows.
+- Each supplier's lead time is learned from PO→GRN dates.
+- When the owner consistently overrides a suggestion (e.g. always orders more), the bias is
+  corrected.
+- Forecast accuracy per product is tracked and shown, for example "Forecast confidence: good"
+  after 12 weeks.
+- Everything runs locally in a worker, written in TypeScript. No server is needed.
+
+**Acceptance test.** On the 2-year demo dataset, recommendations reduce simulated stock-out days
+**and** simulated expiry write-offs compared with a fixed min/max policy.
 
 ---
 
-## 9. Compliance engine & reports
+## 9. Assisted dispensing: guidelines, dosing & contraindications
 
-### 9.1 Rule packs
+### 9.1 What it does
+
+The dispenser searches for a drug (e.g. Panadol). If that drug is flagged for assistance, the
+system asks only the questions that matter for it, such as age, weight and pregnancy. It then
+does three things:
+1. **Suggests the dose** according to the attached guideline, for example the Uganda Clinical
+   Guidelines.
+2. **Warns about contraindications and problems** across *everything in the cart*.
+3. Once the dispenser **accepts**, prints the dose **on the label and the receipt**.
+
+It can be switched on or off (§9.7) and must not slow down the queue.
+
+### 9.2 Decision: rules engine at the counter, AI only behind the scenes
+
+**At the counter we use deterministic code (a rules engine), not a live AI model.** The reasons:
+
+| Concern | Rules engine | Live LLM |
+|---|---|---|
+| Safety | Same input → same output; arithmetic is exact | Can hallucinate doses; small offline models are weak at arithmetic |
+| Speed | < 10 ms, offline, on a 4 GB PC | Seconds per answer; needs strong hardware or internet |
+| Auditability | Every suggestion cites guideline, edition, page | Hard to prove why it said something |
+| Liability | Transparent and reviewable by the pharmacist | Opaque |
+
+**Where AI *is* used:**
+1. **Authoring (behind the scenes).**
+   - AI turns guideline documents, such as the UCG PDF, into *draft* structured rules: dosing
+     tables, age and weight bands, contraindications.
+   - A pharmacist reviews every draft side by side with the source page before it is published.
+   - Any tool may be used at our desk, including local open models, because this is content
+     production, not runtime.
+2. **Guideline lookup.** The dispenser can search the attached documents and see the **original
+   passages with page numbers**. This uses offline full-text search plus a small local embedding
+   model for meaning-based matches.
+   - v1 shows the source text only and generates no answers.
+   - Later, an optional generated summary may be added. It would be clearly labelled and always
+     cited.
+
+### 9.3 Guideline packs (how attached guidelines become usable)
+
+A **guideline pack** is a versioned, signed bundle:
+
+```jsonc
+{
+  "packId": "ug-ucg-2023",
+  "source": { "title": "Uganda Clinical Guidelines", "edition": "2023", "publisher": "MoH Uganda",
+              "licenceNote": "...", "fileHash": "..." },
+  "status": "published",              // draft → in_review → published
+  "reviewedBy": ["<pharmacist id>"], "reviewedAt": "...",
+  "monographs": [
+    {
+      "generic": "paracetamol",
+      "indications": ["pain", "fever"],
+      "askFor": ["ageMonths", "weightKg"],          // questions this drug needs
+      "regimens": [                                 // ILLUSTRATIVE STRUCTURE ONLY: values come
+        {                                           // from the reviewed guideline, never from code
+          "population": { "ageMonthsMin": 0, "ageMonthsMax": 143 },
+          "dose": { "mgPerKg": "<from guideline>", "roundTo": "practical_measure" },
+          "frequency": "<from guideline>", "maxDosesPer24h": "<from guideline>",
+          "durationDays": null,
+          "cite": { "section": "...", "page": 0 }
+        }
+      ],
+      "contraindications": [ { "if": { "pregnancyTrimester": [1] }, "level": "warn", "text": "...", "cite": {} } ],
+      "counselling": ["..."]
+    }
+  ],
+  "tests": "ug-ucg-2023.cases.json"                // pharmacist-written test cases (§9.8)
+}
+```
+
+- **Official packs are curated by us and shipped signed.** Examples: Uganda Clinical Guidelines,
+  EMHSLU, and the prescribing guidelines the product owner supplies. Clients cannot silently edit
+  an official pack.
+- **Client-attached documents.**
+  - Any pharmacy can attach its own guideline documents (PDF/DOCX). These are indexed for
+    **lookup** immediately.
+  - Before they *drive dose suggestions*, a user with the `clinical_content_editor` permission
+    (a pharmacist) must convert them into rules with the same authoring and review tool.
+  - Local rules are layered on top of official ones and are always labelled as local.
+- **Dose conversion uses the product's formulation.** For example, a mg dose for a 120 mg/5 ml
+  syrup becomes "5 ml". Doses are rounded to practical measures such as ½ tablet or 2.5 ml, and
+  maximum single and daily doses are always enforced.
+- **Source documents.** The product owner will supply the UCG, the prescribing guidelines, and
+  documents describing the checkout and dispensing process. They will be stored in
+  `/docs/references/`. **Do not invent clinical content.** Until a reviewed pack exists, ship only
+  the engine and a clearly marked *test-only* sample pack. **[VALIDATE]** Confirm the UCG's
+  redistribution terms.
+
+### 9.4 Counter UX: fast by design
+
+- **No extra steps for unflagged drugs.** Most OTC items, such as plasters or vitamins, trigger
+  nothing.
+- **Inline patient panel, not a pop-up.**
+  - When the first flagged drug enters the cart, a compact panel opens under the cart.
+  - Type the age (`1y`, `8m`, `34`), or tap an age-band chip.
+  - Tab to weight, which is optional unless the drug requires it.
+  - Pregnancy (Yes / No / Unknown) and breastfeeding are asked *only* if a drug in the cart has a
+    rule that depends on them, and only for a plausible age and sex.
+  - Answers are kept for the whole cart and are not asked again per item. For known customers
+    they are prefilled from their profile.
+- **Instant suggestion.** For example: "Paracetamol 120 mg/5 ml syrup — **5 ml every 6 hours,
+  max 4 doses in 24 h** (UCG 2023, p. xx)".
+  - **Enter** accepts. This fills the label instructions and suggests the quantity, for example
+    1 bottle.
+  - **E** edits. A deviation from the guideline is logged with an optional reason.
+  - **Esc** skips. This is logged as "not assessed" and is allowed only outside strict mode.
+- **Estimated weight.** If weight is unknown and the guideline doses by weight, the system may
+  offer an age-based weight estimate clearly marked "estimated", using the formula the guideline
+  pack specifies. If the guideline gives age-band doses, it uses those directly.
+- **Time budget (acceptance criterion).** A flagged drug adds **≤ 3 keystrokes and ≤ 5 seconds**.
+  An unflagged drug adds zero.
+
+### 9.5 Checks performed on the whole cart
+
+| Check | Data source | Default level |
+|---|---|---|
+| Dose outside guideline range (incl. edited instructions) | Guideline pack | Warn |
+| Age/weight contraindication or unsuitable formulation (e.g. tablets for an infant) | Guideline pack + product form | Warn |
+| Pregnancy / breastfeeding contraindication (trimester-aware) | Guideline pack | Warn, or Stop where the pack says so |
+| **Duplicate ingredient** (e.g. Panadol + a cold remedy that also contains paracetamol) | Product composition (INN list per product) | Warn. This is cheap and catches common real harm. |
+| Allergy (incl. drug-class cross-sensitivity, e.g. penicillin → amoxicillin) | Customer profile + drug-class table | Stop |
+| Drug–drug interactions in cart (and with the known customer's recent purchases) | **Curated interaction table**, pharmacist-maintained, starting with the interactions most relevant to the Ugandan formulary | Warn/Stop |
+
+- **Interaction data licensing.** Many free interaction databases are licensed for
+  *non-commercial* use only. Do not import any dataset without a licence check recorded in an
+  ADR. Start with a curated table and grow it.
+- **Alert tiers.**
+  - **Stop:** pharmacist PIN plus a reason is required.
+  - **Warn:** one key to acknowledge.
+  - **Info:** a non-interrupting badge.
+- **Alert fatigue.**
+  - Override rates are tracked per rule.
+  - Rules that are almost always overridden are reviewed. Too many warnings train staff to ignore
+    all of them.
+
+### 9.6 Printing the dose: labels vs receipts
+
+**What leading pharmacies elsewhere do:**
+- In the UK and US, the pharmacy system prints a **self-adhesive dispensing label** for each item
+  and sticks it on the pack. The label carries the patient, drug, directions, warnings and
+  pharmacy details. A patient information leaflet goes with it.
+- Newer practice adds standard **pictograms** for low-literacy patients (USP/FIP pictogram sets)
+  and **QR codes** linking to instructions in the patient's language.
+- In many East African pharmacies, instructions are still handwritten on envelopes. **Labelling
+  is a critical NDA GPP indicator that most facilities fail (§1.3).**
+
+**Recommendation:**
+
+| Setup | Hardware | Use |
+|---|---|---|
+| **Recommended** | Receipt printer (80 mm) **plus a small direct-thermal label printer** (labels about 50×30 mm or 60×40 mm) at the dispensing point | The label is stuck on the pack or dispensing envelope, so instructions travel with the medicine. It looks professional, carries the pharmacy's brand and logo, and passes the labelling indicator. |
+| Budget | Receipt printer only | Each dispensed item's instructions print in a tear-off section of the receipt. It is not sticky but needs no extra hardware. |
+| Optional | Dual-mode 80 mm printers that can also print on label stock | One device. **[VALIDATE]** Check local models and prices in Kampala. |
+
+- The dose and instructions print on **both** the label and the receipt (receipt as backup).
+- Direct-thermal print fades with heat and sunlight. That is fine for acute courses. For chronic
+  medicines, advise thermal-transfer labels or reprinting at refill.
+- The label template includes:
+  - pharmacy logo and name
+  - patient name
+  - drug and strength
+  - dose instructions
+  - quantity
+  - date
+  - dispenser initials
+  - warnings
+  - optional pictograms
+  - optional QR code to instructions in other languages (Phase 4)
+
+### 9.7 Settings
+
+| Mode | Behaviour |
+|---|---|
+| Off | No questions, no suggestions (hard safety blocks in §4.4 still apply) |
+| Passive | Suggestions and warnings shown when data is available; never asks questions |
+| **Assisted** (recommended default) | Asks questions only for flagged drugs; warnings need acknowledgement |
+| Strict | Assisted, and Stop-level alerts and skipped assessments need pharmacist approval |
+
+- Settings apply per pharmacy and **per user**. For example, the mode can always be on for
+  cashiers and technicians and optional for the pharmacist.
+- Settings also apply **per drug or class**. For example, "always assist for antimalarials,
+  antibiotics and paediatric syrups".
+
+### 9.8 Safety, validation & liability
+
+- **Every published pack ships with a test-case suite.**
+  - A pharmacist writes scenarios with expected outputs, for example "child 14 months, 10 kg,
+    paracetamol syrup → 5 ml …".
+  - Before release, 100% of cases must pass in CI.
+  - Every pack change is reviewed as a diff.
+- **The suggestion is decision support.**
+  - The dispensing professional stays responsible.
+  - The UI says so once, in settings and the user agreement, not as a nag on every sale.
+- **Every suggestion, acceptance, edit and override is logged.** This covers clinical audit and
+  defence in a dispute.
+- **Keep it "transparent" decision support.** Always show the basis and source, so a
+  professional can independently check it. **[VALIDATE]** Check whether NDHPA 2026 treats dose
+  calculators as regulated health products or software.
+
+### 9.9 Data model additions
+
+```
+patient_context(sale_id, age_months?, weight_kg?, weight_estimated, sex?, pregnant?, trimester?,
+                breastfeeding?, allergies_snapshot?)
+product_ingredients(product_id, generic_id, amount, unit, per_amount, per_unit)   -- for dose maths & duplicates
+drug_classes(id, name) ; generic_classes(generic_id, class_id)                    -- allergy cross-checks
+guideline_packs(id, source, version, status, signed_by, hash, installed_at)
+guideline_rules(id, pack_id, generic_id, kind[regimen|contra|interaction|question], body_json, cite)
+cds_events(id, sale_line_id, rule_id, pack_version, suggestion_json,
+           action[accepted|edited|skipped|overridden|stopped], reason?, user_id, approver_id?)
+documents(id, title, kind[guideline|reference], blob_key, text_index_ref, uploaded_by)
+forecasts(product_id, branch_id, as_of, horizon_days, p50, p90, method, mase)
+reorder_suggestions(id, product_id, supplier_id, qty_base, reason_json, status)
+notification_prefs(user_id, alert_type, channel, mode[immediate|digest], digest_time, min_severity)
+notification_outbox(id, channel, to, subject, body, status, attempts, sent_at)
+```
+
+---
+
+## 10. Compliance engine & reports
+
+### 10.1 Rule packs
 
 Rules are declarative data plus small typed predicates in `/packages/rules`. A rule pack is
 versioned and has a sign-off record (`/docs/rulepacks/UG-cap206-v1.md`, signed by the pharmacist
@@ -807,7 +1148,7 @@ rule("UG.cap206.s24.classified_book", {
 - When the NDHPA 2026 regulations are published, we add a `UG-ndhpa2026-v1` pack. No code changes
   should be needed for most updates.
 
-### 9.2 Inspection readiness
+### 10.2 Inspection readiness
 
 - The dashboard follows the NDA GPP domains:
   - **Premises:** licence validity, temperature-log completeness.
@@ -825,13 +1166,13 @@ rule("UG.cap206.s24.classified_book", {
 - Pharmacovigilance: an adverse drug reaction (ADR) quick-report form, which exports in the
   format the national pharmacovigilance centre requires. **[VALIDATE format]**
 
-### 9.3 Retention
+### 10.3 Retention
 
 - The default retention for all regulatory records and documents is **5 years**. This is
   stricter than the 2-year rules in s.21/s.24 and matches the 5-year expired-drug rule.
 - Retention is configurable upward only.
 
-### 9.4 Business reports
+### 10.4 Business reports
 
 - Shift and day close (Z-report): sales by payment method, expected vs counted cash, voids,
   discounts and refunds by user.
@@ -844,23 +1185,24 @@ rule("UG.cap206.s24.classified_book", {
 
 ---
 
-## 10. Integrations (all optional plugins)
+## 11. Integrations (all optional plugins)
 
 | Integration | Phase | Approach |
 |---|---|---|
-| Thermal receipt/label printers, cash drawer | 1 | ESC/POS through Tauri (USB/serial/network). Browser print fallback. |
+| Thermal receipt and dispensing-label printers, cash drawer | 1 | ESC/POS through Tauri (USB/serial/network). Browser print fallback. |
 | USB/Bluetooth barcode scanners | 1 | HID keyboard wedge |
 | Google Drive backup | 1 | `drive.file` OAuth scope |
 | URA EFRIS | 3 | System-to-system API. Online submit with an offline queue per URA spec. Print FDN, verification code and QR. Commodity code mapping per product. |
 | Mobile money (MTN MoMo, Airtel Money) | 1 → 3 | Phase 1: record the reference and import statements for reconciliation. Phase 3: collections API (direct MTN MoMo Open API, or an aggregator as a plugin). |
-| SMS (refill reminders, receipts) | 3 | Gateway plugin interface (e.g. Africa's Talking). Optional. |
+| Email alerts and digests | 1 | Client's own SMTP (no dependency), or our cloud relay for subscribers (§8.2) |
+| SMS (alerts, refill reminders, receipts) | 2 | Gateway plugin interface (e.g. Africa's Talking or a local aggregator). Client's account or resold credits. |
 | Insurance/corporate schemes | 4 | Member capture, co-pay split, claim export |
 | Accounting export | 3 | CSV/Excel, QuickBooks-compatible |
 | Supplier e-invoices | 4 | Publish an open JSON invoice schema so wholesalers can send structured invoices (or a QR on paper invoices). Once suppliers adopt it, no OCR is needed. **This is our long-term network effect.** |
 
 ---
 
-## 11. Security & privacy
+## 12. Security & privacy
 
 - **Authentication.**
   - Local users have a PIN for fast switching and a password for admin roles.
@@ -885,19 +1227,154 @@ rule("UG.cap206.s24.classified_book", {
 
 ---
 
-## 12. Roadmap
+## 13. Commercial model, white-label branding & anti-resale protection
 
-| Phase | Duration (indicative) | Deliverables | Exit criteria |
-|---|---|---|---|
-| **0: Discovery & spikes** | 2 weeks | Collect invoice/pack fixtures (§5.6); OCR/VLM benchmark report; SQLite-WASM/OPFS + Tauri SQLite spike behind the shared Kysely layer; hand-tune the search index on 20k synthetic products on a low-end PC; confirm regs (retail part of the 2014 regs, NDHPA 2026 status, current EFRIS guide); ADRs written | Benchmark report with a chosen T1/T2 stack; perf numbers meet §4.1 in the spike |
-| **1: MVP: sell & receive offline** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; manual GRN smart grid + CSV/XLSX + digital-PDF T0; expiry/low-stock/licence alerts; users/roles/PIN/audit; basic reports; local and Google Drive encrypted backup/restore; PWA + Windows installer via CI | Pilot pharmacy runs real sales for 2 weeks; restore-on-new-PC test passes; §4.1 targets met |
-| **2: No more typing** | 8 weeks | Photo invoice T1 + supplier templates + digital tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register, labels; LAN hub multi-till + phone line-busting; customers & credit | §5.1 verification-time target met on the fixture set; 2+ pilot pharmacies; pharmacist sign-off on the rule pack |
-| **3: Connected business** | 8 weeks | Cloud sync (Cloudflare) + owner mobile dashboard + multi-branch & transfers; EFRIS; MoMo collections; SMS plugin; T2 local VLM on desktop; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; EFRIS sandbox certified **[VALIDATE]** |
-| **4: Intelligence** | ongoing | Forecasting reorders, supplier price comparison, clinical checks (curated high-alert list first, then an interaction dataset with a clear licence), multi-language/pictogram labels, LoRA fine-tune, supplier e-invoice network, pill-counting R&D | |
+### 13.1 Two offers, one codebase
+
+| | **Own it** (one-time purchase) | **Pay monthly** (subscription) |
+|---|---|---|
+| Delivery | Desktop app installed on the pharmacy's PCs (N seats). Phones and tablets use the PWA, served from the pharmacy's own desktop hub over the LAN. | Web app + desktop app + phones |
+| Branding | Full white-label: pharmacy name, logo, colours, app name and icon, receipts and labels (§13.2) | Pharmacy logo and name on receipts, labels and app (full custom app name/icon may be a higher tier) |
+| Data | On their PCs and their own Google Drive. Our cloud is an optional add-on. | Our cloud included (sync, backup, remote owner dashboard, server-side alerts) |
+| Updates | Included for 12 months. After that, an optional **annual maintenance plan** covers app updates, new rule packs (NDHPA changes), guideline pack updates, EFRIS changes, catalogue and AI model updates. Without it, the last installed version keeps working forever. | Always included |
+| If payment stops | N/A (perpetual right to use the installed version) | Grace period (e.g. 30 days), then **read-only with full data export**. Sales are blocked, but data is never held hostage. |
+
+Both offers are the same software, distinguished only by the signed licence (§13.4).
+
+**Contract wording (important).** In both cases the client buys a **licence to use** the
+software. They do not buy ownership of the software itself.
+- "Completely owned by the pharmacy" means they own their **data**, their **branding** and a
+  **permanent, non-transferable right to use** their installation.
+- It does not mean they own the code. This is standard for all commercial software, and it is
+  the legal basis for stopping resale.
+
+### 13.2 White-label branding
+
+- **Brand pack.** It contains:
+  - logo
+  - colours
+  - app display name and icon
+  - receipt, label and report headers and footers
+  - splash screen
+  - contact details
+
+  The pharmacy's **identity fields** are also part of it: legal name, trading name, TIN,
+  NDA/NDHPA premises licence number and address.
+- **What the client can change themselves:** colours, logo artwork, receipt footer text, layout
+  preferences.
+- **What only we can change:** the **identity fields**, because they are inside the signed
+  licence (§13.3). Legitimate changes, such as a rename with documents, are re-issued quickly.
+- **Branded builds** (for "Own it"):
+  - A CI pipeline takes a brand pack and produces a signed installer with the pharmacy's app
+    name and icon.
+  - That client's licence ID is embedded in the build.
+- **Runtime theming** uses CSS design tokens, so any build can apply a brand pack without
+  rebuilding.
+
+### 13.3 Stopping resale: a layered defence
+
+Any software running on a customer's machine can eventually be cracked by a determined expert, so
+we cannot make resale *impossible*. What we can do is make a resold copy **illegal, useless to
+the buyer, detectable and not worth the effort**. Each layer below covers gaps in the others.
+
+1. **Bind the licence to the pharmacy's legal identity. This is our strongest lever.**
+   - The licence is cryptographically signed by us (Ed25519) and contains the pharmacy's legal
+     name, TIN and NDA/NDHPA premises licence number.
+   - These fields are printed on **every receipt, dispensing label, EFRIS invoice, Prescription
+     Book, Classified Drugs Book and inspection report**, and they cannot be edited locally.
+   - A copy resold to another pharmacy would put the *original* pharmacy's identity on the
+     buyer's legal records and tax receipts. An NDA inspector or URA would immediately see the
+     wrong licence number or TIN. **A resold copy is useless for running a legitimate pharmacy.**
+2. **Activation and seat limits.**
+   - Each installation generates a device key pair, held in the OS keystore or TPM where
+     available.
+   - Activation means we sign the device's public key plus a hardware fingerprint hash into the
+     licence.
+   - Activation works online in one request, or **offline via a short code exchange** by SMS,
+     WhatsApp or phone, for pharmacies without internet.
+   - The licence states a seat limit. Hardware changes allow N self-service re-activations a
+     year; more than that needs a call to us.
+   - "Own it" needs no periodic check-in, which protects privacy. **Downloads of updates and
+     content packs, however, require a valid licence and active maintenance.**
+   - Subscription licences refresh monthly, with a 30-day offline grace period.
+3. **Content and updates as the real moat.**
+   - The value grows over time: rule packs for regulatory changes, guideline pack updates, EFRIS
+     changes, drug catalogue updates and better AI models.
+   - All of these come only through the licensed update channel. A pirated copy falls behind the
+     regulations within months.
+4. **Detection and traceability.**
+   - The activation server flags one licence activating on many devices or networks.
+   - EFRIS registration ties devices to the TIN.
+   - A **licence-ID watermark**, invisible and in metadata, goes into exported PDFs, backups and
+     reports, so a leaked or resold installation can be traced to its source licence.
+5. **Code protection, kept proportionate.**
+   - We ship compiled and minified builds only, never source.
+   - Licence verification and integrity checks live in the Rust layer, and the web bundle's
+     hashes are verified at start-up against a signed manifest.
+   - Updates are signed.
+   - Don't over-invest in obfuscation. Layers 1–4 matter more.
+6. **Legal.**
+   - The end-user licence agreement (EULA) states: non-exclusive, **non-transferable**, licensed
+     to one legal entity and its listed premises, no resale, sublicensing, rental or reverse
+     engineering, audit rights, and termination for breach.
+   - Acceptance is click-through and recorded with a signed timestamp.
+   - Register the product name as a trademark with URSB, and keep proof of authorship of the code
+     (dated repository history) for copyright enforcement. Uganda enacted new copyright
+     legislation in 2026. **[VALIDATE]** Have a Ugandan IP lawyer review the EULA.
+7. **Turn would-be resellers into partners.** IT consultants and suppliers who want to sell the
+   system can join an **official reseller/partner programme** with wholesale pricing or
+   commission. Every sale they make issues a proper licence through our portal. This channel
+   costs less than chasing pirates.
+
+**Never lock data.** Even on revocation or lapse, data export always works. This protects
+patients and our reputation, and it is consistent with the Data Protection and Privacy Act.
+
+### 13.4 Licence file & licensing service
+
+```jsonc
+{
+  "licenceId": "lic_01J…",
+  "type": "perpetual" | "subscription",
+  "tenant": { "legalName": "…", "tradingName": "…", "tin": "…",
+              "premisesLicenceNo": "…", "address": "…" },
+  "licenceProfile": "pharmacy" | "drug_shop",
+  "branches": 1, "seats": 3,
+  "features": ["pos", "ingest_ocr", "cds", "cloud_sync", "efris", "..."],
+  "maintenanceUntil": "2027-12-01",        // perpetual: updates allowed until
+  "validUntil": null,                       // subscription: refresh date
+  "brandPackHash": "sha256:…",
+  "devices": [ { "deviceId": "…", "pubKey": "…", "fingerprintHash": "…", "activatedAt": "…" } ],
+  "issuedAt": "…",
+  "sig": "ed25519:…"                        // over canonical JSON; public key embedded in app
+}
+```
+
+- **Licensing service:** a small Cloudflare Worker + D1 (already in the stack). It handles
+  issuing, activation (online and offline code), revocation, the partner portal and the
+  branded-build trigger. It also has an internal admin console for us.
+- **Phase 1** only needs a CLI that issues and signs licences offline. The service comes in
+  Phase 3, before selling at scale.
 
 ---
 
-## 13. Engineering rules for the implementer
+## 14. Roadmap: pilot-first
+
+The pilot pharmacy ("Family" Pharmacy; full name to be confirmed) must get **a working system on
+the first visit**. The fixtures (40 real supplier invoices and 60 pack photos, §5.6) will mostly
+be collected *during* that pilot. So Phase 1 must be genuinely useful **before** the AI is tuned,
+and it must include a way to collect those fixtures.
+
+| Phase | Duration (indicative) | Deliverables | Exit criteria |
+|---|---|---|---|
+| **0: Spikes** | 1–2 weeks | SQLite-WASM/OPFS + Tauri SQLite behind the shared Kysely layer; search index perf on 20k synthetic products on a low-end PC; PaddleOCR-in-browser spike on **synthetic and public sample invoices** (does not wait for real fixtures); licence-file and brand-pack ADR; confirm regs status | §4.1 perf met in spike; OCR spike runs offline on target hardware |
+| **1: Pilot build ("Family Pharmacy" edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§13); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); PWA + Windows installer | Runs real sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
+| **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customers & credit; **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
+| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§13); EFRIS; MoMo collections; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
+| **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures; supplier e-invoice network; pill-counting R&D | |
+
+---
+
+## 15. Engineering rules for the implementer
 
 1. **Tests are part of done.**
    - Core domain logic is pure TypeScript with high unit-test coverage. FEFO, units, pricing,
@@ -919,10 +1396,15 @@ rule("UG.cap206.s24.classified_book", {
    plan.
 8. **Seed and demo data.** One command creates a realistic demo pharmacy: 2,000 products, 2 years
    of sales, and some expiring batches.
-9. **Commit hygiene.** Make small PRs per module, each with a short description and screenshots
+9. **No invented clinical content.** Dose values, contraindications and interactions come only
+   from reviewed guideline packs built from documents in `/docs/references/`. Until those
+   exist, use a pack clearly marked `TEST ONLY — NOT FOR CLINICAL USE`.
+10. **Licence checks live in the core.** They cannot be bypassed by UI changes. Identity fields
+    on receipts and labels always come from the verified licence.
+11. **Commit hygiene.** Make small PRs per module, each with a short description and screenshots
    for UI changes.
 
-### 13.1 Reviewer checklist (what will be checked)
+### 15.1 Reviewer checklist (what will be checked)
 
 - [ ] Works fully offline (network disabled in DevTools / cable unplugged) for sale, receive and
       count.
@@ -940,26 +1422,49 @@ rule("UG.cap206.s24.classified_book", {
       tests in CI.
 - [ ] No third-party runtime service is required for any core feature.
 - [ ] Personal data minimised, access-controlled and encrypted in backups.
+- [ ] CDS: no prompts for unflagged drugs; flagged drugs within the §9.4 time budget; every
+      suggestion cites its pack and page; pack test suite 100% green; all actions logged.
+- [ ] Forecasting excludes stock-out days and never suggests more than can be sold before
+      expiry; explanations shown.
+- [ ] Notifications deduplicated, respect user preferences, and queue offline.
+- [ ] Licence tampering (editing identity fields or the licence file) is detected and blocks
+      sales; data export still works.
 
 ---
 
-## 14. Open questions for the product owner
+## 16. Open questions for the product owner
 
-1. **Pricing/licensing model.** Options are a one-time licence plus a yearly update fee, or a
-   subscription with a cloud tier. This affects the licence-file and feature-flag design.
-2. **First pilot sites.** Pharmacy, drug shop, or both? Single branch or multi-branch?
-3. **Fixtures.** Can we get 40+ real supplier invoices and pack photos (§5.6) with permission?
-   Which wholesalers are most common?
-4. **Hardware.** What do target clients already own: PC specs, printer models, scanners?
-5. **EFRIS urgency.** How many target clients are VAT-registered or designated for e-receipts?
-6. **Regulatory sign-off.** Can we obtain the retail section of the 2014 Licensing Regulations,
-   the current NDA/NDHPA GPP inspection checklist for private pharmacies, and any NDHPA 2026
-   regulations? Who signs off the rule pack?
-7. **Brand name.** The product name and domain, needed before cloud and licence work.
+**Answered (27 Nov 2026):**
+- **Pricing.** Two offers: one-time purchase with white-label branding, or a monthly
+  subscription. Resale must be prevented (§13).
+- **Pilot.** "Family" Pharmacy. It provides the 40 invoices and 60 pack photos, collected
+  mostly during the pilot, so Phase 1 must already work (§14).
+- **Assisted dispensing.** Wanted, toggleable, and driven by guidelines the product owner
+  supplies (§9).
+- **Notifications.** Email or SMS, chosen by the client, with user-set levels (§8).
+- **Forecasting.** Wanted (§8.3).
+
+**Still open:**
+1. **The pilot pharmacy's full legal name, TIN, premises licence number and logo**, needed for its
+   branded build and licence.
+2. **The pilot's hardware:** PC specs, OS, printers (receipt and label?), scanners, phones,
+   internet reliability.
+3. **Guideline and process documents** to attach in `/docs/references/`: Uganda Clinical
+   Guidelines edition, prescribing guidelines, and the documents describing the desired checkout
+   and dispensing flow. Also, who reviews and signs off clinical packs (presumably the product
+   owner as pharmacist)?
+4. **Price points** for "Own it", the maintenance plan and the subscription tiers. Will "Powered
+   by …" attribution be removable, and at what price?
+5. **SMS provider preference**, and whether we resell SMS credits.
+6. **EFRIS urgency** for target clients (VAT-registered or designated?).
+7. **Regulatory documents:** the retail section of the 2014 Licensing Regulations, the current
+   NDA/NDHPA private-pharmacy GPP checklist, and any NDHPA 2026 regulations.
+8. **Product brand name and domain** (needed for the licensing service, cloud and trademark
+   registration).
 
 ---
 
-## 15. Sources
+## 17. Sources
 
 **Uganda law and regulation**
 - [National Drug Policy and Authority Act, Cap. 206 (Laws.Africa consolidation via FAOLEX)](https://faolex.fao.org/docs/pdf/uga104984.pdf)
@@ -1002,6 +1507,15 @@ rule("UG.cap206.s24.classified_book", {
 - [PaddleOCR-VL WebGPU artifacts](https://huggingface.co/glebkudr/PaddleOCR-VL-1.6-WebGPU)
 - [Best local OCR models 2026 (VDF)](https://vdf.ai/blog/best-local-ocr-models/)
 - [Python OCR engines for invoices compared](https://invoicedataextraction.com/blog/python-ocr-library-comparison-invoices)
+
+**Commercial / IP**
+- [Museveni signs copyright law in latest batch of Acts (UBC, 2026)](https://ubc.go.ug/?p=23883)
+
+**Clinical decision support & labelling (no links verified; look up current editions)**
+- Uganda Clinical Guidelines (MoH Uganda), edition to be supplied by the product owner
+- USP Pictograms; FIP pictogram project (medication-label pictograms)
+- US FDA guidance "Clinical Decision Support Software" (2022), as a reference for the
+  "transparent CDS" principle
 
 **Local-first sync**
 - [Local-first sync engines 2026: ElectricSQL vs PowerSync vs Triplit](https://www.pistack.xyz/posts/2026-10-21-local-first-sync-engines-electricsql-powersync-triplit/)
