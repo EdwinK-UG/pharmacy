@@ -23,9 +23,14 @@ Both shells must share one Kysely query layer, one schema, and one set of migrat
    - Three executors implement `SqliteExecutor`:
      - `SqliteWasmWorkerExecutor` (PWA): dedicated Web Worker running `@sqlite.org/sqlite-wasm@3.54.1-build1`
        (Apache-2.0) over `installOpfsSAHPoolVfs({ name: 'dawa-opfs-sahpool', initialCapacity: 6, clearOnInit: false })`.
+       Calls `navigator.storage.persist()` on open and surfaces `storagePersisted` to mitigate browser
+       storage eviction (PLAN §3.2).
      - `TauriSqliteExecutor` (Desktop): Tauri IPC commands backed by `rusqlite@0.32` (MIT, `bundled`
-       SQLite feature) in `apps/desktop/src-tauri/src/db.rs`.
+       SQLite feature) in `apps/desktop/src-tauri/src/db.rs`. `db_open` rejects any `db_name`
+       containing path separators or `..` so databases stay strictly inside `app_data_dir`.
      - `NodeSqliteExecutor` (Unit tests): Node 22 built-in `node:sqlite` (`@dawa/db/node`).
+   - **Single app-wide instance:** Callers must hold a single `SqliteExecutor` + `Kysely` instance
+     per open database because `DawaSqliteDriver`'s `AsyncMutex` serialises within one instance.
 2. **Pragmas applied on open (`REQUIRED_SQLITE_PRAGMAS`):**
    - `PRAGMA journal_mode = WAL;`
    - `PRAGMA synchronous = FULL;`

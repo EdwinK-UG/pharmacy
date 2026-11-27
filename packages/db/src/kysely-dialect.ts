@@ -109,6 +109,13 @@ export class DawaSqliteDialect implements Dialect {
   }
 }
 
+/**
+ * Creates a Kysely instance backed by DawaSqliteDialect.
+ *
+ * IMPORTANT: Maintain a single app-wide SqliteExecutor + Kysely instance per open database.
+ * DawaSqliteDriver's internal AsyncMutex serialises concurrent queries/transactions within
+ * one instance only.
+ */
 export function createDawaDb<DB>(executor: SqliteExecutor): Kysely<DB> {
   return new Kysely<DB>({
     dialect: new DawaSqliteDialect(executor),

@@ -139,18 +139,33 @@ pub fn run_execute(
     }
 }
 
+pub fn validate_db_name(db_name: &str) -> Result<&str, String> {
+    if db_name.is_empty()
+        || db_name.contains('/')
+        || db_name.contains('\\')
+        || db_name.contains("..")
+    {
+        return Err(format!("invalid db_name (must be a plain filename): {db_name}"));
+    }
+    let mut components = Path::new(db_name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(db_name),
+        _ => Err(format!("invalid db_name (must be a single normal path component): {db_name}")),
+    }
+}
+
 #[tauri::command]
 pub fn db_open(
     app: AppHandle,
     state: State<'_, DbState>,
     db_name: String,
 ) -> Result<PragmaStatus, String> {
+    let valid_name = validate_db_name(&db_name)?;
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
-    let clean_name = db_name.trim_start_matches('/');
-    let path = dir.join(clean_name);
+    let path = dir.join(valid_name);
     let (conn, status) = open_connection(&path)?;
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     *guard = Some(conn);
@@ -254,5 +269,16 @@ mod tests {
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_db_name() {
+        assert_eq!(validate_db_name("dawa.sqlite3"), Ok("dawa.sqlite3"));
+        assert!(validate_db_name("").is_err());
+        assert!(validate_db_name("../escape.sqlite3").is_err());
+        assert!(validate_db_name("sub/dawa.sqlite3").is_err());
+        assert!(validate_db_name("sub\\dawa.sqlite3").is_err());
+        assert!(validate_db_name("/dawa.sqlite3").is_err());
+        assert!(validate_db_name("..").is_err());
     }
 }

@@ -2,11 +2,13 @@
 node_modules/
 .pnpm-store/
 
-# Build outputs
+# Build outputs & build-time staged binary assets (fetched/verified at build time)
 dist/
 build/
 .turbo/
 *.tsbuildinfo
+apps/web/public/ocr-models/
+apps/web/public/ort/
 
 # Rust / Tauri
 apps/desktop/src-tauri/target/

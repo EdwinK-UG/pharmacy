@@ -17,9 +17,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
+    command:
+      'VITE_ENABLE_SPIKES=true pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env['CI'],
-    timeout: 60_000,
+    timeout: 120_000,
   },
 });

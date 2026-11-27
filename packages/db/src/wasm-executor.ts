@@ -46,6 +46,13 @@ export class SqliteWasmWorkerExecutor implements SqliteExecutor {
         entry.reject(new Error(msg.error));
       }
     });
+    this.worker.addEventListener('error', (event: ErrorEvent) => {
+      const err = new Error(event.message || 'SQLite Web Worker error');
+      for (const [, entry] of this.pending) {
+        entry.reject(err);
+      }
+      this.pending.clear();
+    });
   }
 
   private call<T>(req: WorkerRequestPayload): Promise<T> {
@@ -60,7 +67,16 @@ export class SqliteWasmWorkerExecutor implements SqliteExecutor {
   }
 
   async open(dbName = '/dawa-spike.sqlite3'): Promise<SqlitePragmaStatus> {
-    return this.call<SqlitePragmaStatus>({ kind: 'open', dbName });
+    let storagePersisted: boolean | null = null;
+    if (typeof navigator !== 'undefined' && typeof navigator.storage?.persist === 'function') {
+      try {
+        storagePersisted = await navigator.storage.persist();
+      } catch {
+        storagePersisted = false;
+      }
+    }
+    const status = await this.call<SqlitePragmaStatus>({ kind: 'open', dbName });
+    return { ...status, storagePersisted };
   }
 
   async execute<R = Record<string, unknown>>(

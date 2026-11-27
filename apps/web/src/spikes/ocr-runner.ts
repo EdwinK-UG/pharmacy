@@ -78,21 +78,31 @@ export async function renderSyntheticInvoiceBlob(): Promise<Blob> {
   });
 }
 
+export const LOCAL_OCR_ASSETS = {
+  detModel: 'PP-OCRv6_tiny_det',
+  recModel: 'PP-OCRv6_tiny_rec',
+  detUrl: '/ocr-models/PP-OCRv6_tiny_det_onnx_infer.tar',
+  recUrl: '/ocr-models/PP-OCRv6_tiny_rec_onnx_infer.tar',
+  wasmPaths: '/ort/',
+} as const;
+
 export async function initPaddleOcrSpike(options?: {
   detUrl?: string;
   recUrl?: string;
+  wasmPaths?: string;
 }): Promise<OcrInitResult> {
-  const detModel = 'PP-OCRv6_tiny_det';
-  const recModel = 'PP-OCRv6_tiny_rec';
+  const detModel = LOCAL_OCR_ASSETS.detModel;
+  const recModel = LOCAL_OCR_ASSETS.recModel;
   const t0 = performance.now();
 
   ocrInstance = await PaddleOCR.create({
     textDetectionModelName: detModel,
     textRecognitionModelName: recModel,
-    ...(options?.detUrl ? { textDetectionModelAsset: { url: options.detUrl } } : {}),
-    ...(options?.recUrl ? { textRecognitionModelAsset: { url: options.recUrl } } : {}),
+    textDetectionModelAsset: { url: options?.detUrl ?? LOCAL_OCR_ASSETS.detUrl },
+    textRecognitionModelAsset: { url: options?.recUrl ?? LOCAL_OCR_ASSETS.recUrl },
     ortOptions: {
       backend: 'wasm',
+      wasmPaths: options?.wasmPaths ?? LOCAL_OCR_ASSETS.wasmPaths,
     },
   });
 

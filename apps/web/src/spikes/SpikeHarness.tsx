@@ -20,6 +20,7 @@ export interface DawaSpikesApi {
     journalMode: string;
     synchronous: number;
     foreignKeys: number;
+    storagePersisted: boolean | null;
     openMs: number;
     insert100Ms: number;
     selectP95Ms: number;
@@ -127,6 +128,7 @@ export default function SpikeHarness() {
             journalMode: pragmas.journalMode,
             synchronous: pragmas.synchronous,
             foreignKeys: pragmas.foreignKeys,
+            storagePersisted: pragmas.storagePersisted ?? null,
             openMs,
             insert100Ms,
             selectP95Ms: percentile(selectTimes, 0.95),

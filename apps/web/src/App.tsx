@@ -4,7 +4,9 @@ import { lazy, Suspense, useState } from 'react';
 import { useServiceWorker } from './pwa.js';
 import { getActiveTenantIdentity } from './tenant.js';
 
-const SpikeHarness = lazy(() => import('./spikes/SpikeHarness.js'));
+const SpikeHarness = __DAWA_ENABLE_SPIKES__
+  ? lazy(() => import('virtual:dawa-spike-harness'))
+  : null;
 
 type DeskMode = 'retail_pos' | 'wholesale_desk';
 
@@ -14,7 +16,9 @@ export function App() {
   const retailEnabled = hasRetailPos(brand.licenceProfile);
   const wholesaleEnabled = hasWholesaleDesk(brand.licenceProfile);
   const showSpikeHarness =
-    typeof window !== 'undefined' && window.location.search.includes('spike=1');
+    SpikeHarness !== null &&
+    typeof window !== 'undefined' &&
+    window.location.search.includes('spike=1');
 
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
@@ -104,7 +108,7 @@ export function App() {
           </div>
         </section>
       </main>
-      {showSpikeHarness && (
+      {showSpikeHarness && SpikeHarness && (
         <Suspense fallback={null}>
           <SpikeHarness />
         </Suspense>

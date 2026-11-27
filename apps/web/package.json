@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --port 5173 --strictPort",
-    "build": "vite build",
+    "dev": "node ../../scripts/prepare-ocr-assets.mjs && vite --port 5173 --strictPort",
+    "build": "node ../../scripts/prepare-ocr-assets.mjs && vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests"

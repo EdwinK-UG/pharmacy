@@ -17,6 +17,8 @@ export interface SqlitePragmaStatus {
   journalMode: string;
   synchronous: number;
   foreignKeys: number;
+  /** Result of navigator.storage.persist() in browser OPFS mode; null/undefined on native SQLite. */
+  storagePersisted?: boolean | null;
 }
 
 /**

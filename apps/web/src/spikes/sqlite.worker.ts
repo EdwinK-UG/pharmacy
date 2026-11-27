@@ -8,6 +8,7 @@ import sqlite3InitModule, { type Database, type Sqlite3Static } from '@sqlite.or
 
 let sqlite3Promise: Promise<Sqlite3Static> | null = null;
 let db: Database | null = null;
+let activePoolUtil: { pauseVFS?: () => void } | null = null;
 let activeVfs = 'unknown';
 
 async function getSqlite3(): Promise<Sqlite3Static> {
@@ -44,6 +45,7 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
           initialCapacity: 6,
           clearOnInit: false,
         });
+        activePoolUtil = poolUtil;
         db = new poolUtil.OpfsSAHPoolDb(req.dbName);
         activeVfs = 'opfs-sahpool';
       } else {
@@ -115,6 +117,10 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
       if (db) {
         db.close();
         db = null;
+      }
+      if (activePoolUtil?.pauseVFS) {
+        activePoolUtil.pauseVFS();
+        activePoolUtil = null;
       }
       return null;
     }
