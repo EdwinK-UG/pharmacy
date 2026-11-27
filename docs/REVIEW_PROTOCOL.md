@@ -1,65 +1,76 @@
-# Automated review protocol
+# Review protocol
 
-This is how the implementing agent and the reviewer work together without the product owner
-copying messages between them. GitHub comments are the only channel.
+Reviews happen **inside Antigravity**. The implementing agent asks a separate reviewer agent
+running the **Carbon model at high effort** to review each milestone PR. The product owner
+doesn't relay anything. At the end of Phase 1, the planning reviewer (Claude) does one
+**final review** of the whole of `dev/phase-1` before the product owner merges tracking PR #5.
 
 ```
-Implementing agent                 Tracking PR #5                Watcher (cheap model)          Reviewer (Opus, fresh session)
-──────────────────                 ──────────────                ─────────────────────          ─────────────────────────────
+Implementing agent                          Reviewer agent (Carbon, high, separate conversation)
+──────────────────                          ───────────────────────────────────────────────────
 open/update milestone PR #N
 wait for CI green on #N
-comment "READY FOR REVIEW: #N" ──►  (event) ───────────────────► starts a reviewer for #N ───► reviews #N, posts on #N:
-                                                                                                "REVIEW RESULT: …"
-wait for a new "REVIEW RESULT" on #N ◄──────────────────────────────────────────────────────────┘
-APPROVED            → merge #N, start next milestone
-CHANGES REQUESTED   → fix, push, wait CI green, comment "READY FOR REVIEW: #N" again on #5
-NEEDS PRODUCT OWNER → stop work on #N and wait for a comment on #N starting "PRODUCT OWNER:"
+start reviewer with the REVIEWER PROMPT ──► reads docs/REVIEW_GUIDE.md, reviews #N,
+                                            posts on #N: "REVIEW RESULT: …"
+read the REVIEW RESULT  ◄───────────────────┘
+APPROVED            → merge #N into dev/phase-1, start next milestone
+CHANGES REQUESTED   → fix, push, wait CI green, start a NEW reviewer for the new head
+NEEDS PRODUCT OWNER → ask the product owner in Antigravity; continue on unaffected work
 ```
 
 ## Rules for the implementing agent
 
-1. **Announce readiness only on tracking PR #5**, and only after **all CI checks on the PR's
-   latest commit are green**. Post exactly one line:
-   `READY FOR REVIEW: #N`
-   Use the same line for re-reviews after fixes.
-2. **Wait for the review** with the helper below (one blocking command, no busy polling). If
-   your tool times out a long command, run it again. It only counts reviews posted *after*
-   you started waiting.
+1. **Independence.** The reviewer must be a **separate agent/conversation** using **Carbon at
+   high effort**. Give it **only** the REVIEWER PROMPT below. Don't pass it your own
+   reasoning, summaries or opinions of the PR. It must form its view from the code and the
+   docs.
+2. **Start a review only when all CI checks on the PR's latest commit are green.**
+3. **Start a new reviewer for every review round**, including re-reviews after fixes. That
+   way each round is fresh and unanchored.
+4. **Act on the result** (the reviewer's comment on PR #N whose first line starts with
+   `REVIEW RESULT`):
+   - `APPROVED`: merge #N into `dev/phase-1` with a merge commit, delete the branch, and
+     start the next milestone. Fold "carry-over notes" into the milestone they name.
+   - `CHANGES REQUESTED`: fix every MUST item. Fix SHOULD items too, or reply on the PR
+     explaining why not. Push, wait for green CI, then go back to rule 3.
+   - `NEEDS PRODUCT OWNER`: ask the product owner the reviewer's question in Antigravity.
+     Record the answer as a comment on #N starting `PRODUCT OWNER:` and in
+     `docs/QUESTIONS.md`, then re-review.
+5. **Never merge without APPROVED on the latest commit.** Never merge #5 or anything into the
+   default branch. The product owner does that after the final review.
+6. **Disagreements.** If you believe a reviewer finding is wrong, reply on the PR with your
+   evidence and start a new reviewer round. The new reviewer sees the thread and decides.
+   After two rounds of disagreement on the same item, treat it as `NEEDS PRODUCT OWNER`.
+7. Before each new milestone branch, merge the latest `origin/claude/nice-rubin-dz8yqk` into
+   `dev/phase-1`. It may contain updated docs.
+8. **End of Phase 1 (after M14 merges):** write `docs/checkpoints/PHASE1_FINAL.md`. Include:
+   - the list of milestone PRs
+   - measured performance numbers
+   - deviations and ADRs
+   - known gaps
+   - every SHOULD/NIT left unfixed, with reasons
 
-   ```bash
-   N=4   # the milestone PR number
-   before=$(gh api "repos/EdwinK-UG/pharmacy/issues/$N/comments?per_page=100" \
-     --jq '[.[] | select(.body | startswith("REVIEW RESULT"))] | length')
-   gh api repos/EdwinK-UG/pharmacy/issues/5/comments -f body="READY FOR REVIEW: #$N"
-   while [ "$(gh api "repos/EdwinK-UG/pharmacy/issues/$N/comments?per_page=100" \
-     --jq '[.[] | select(.body | startswith("REVIEW RESULT"))] | length')" -le "$before" ]; do
-     sleep 180
-   done
-   gh api "repos/EdwinK-UG/pharmacy/issues/$N/comments?per_page=100" \
-     --jq '[.[] | select(.body | startswith("REVIEW RESULT"))] | last | .body'
-   ```
+   Then tell the product owner "Phase 1 ready for final review". The planning reviewer
+   reviews `dev/phase-1` as a whole. Fixes from that review go in a "Final review fixes" PR,
+   which needs Claude's approval before the product owner merges #5.
 
-   If a PR has more than 100 comments, page with `&page=2` etc.
-3. **Act on the result:**
-   - `REVIEW RESULT: APPROVED`: merge PR #N into `dev/phase-1` with a merge commit, delete
-     the branch, and start the next milestone. Fold any "carry-over notes" into the milestone
-     they name.
-   - `REVIEW RESULT: CHANGES REQUESTED`: fix every MUST item. Fix SHOULD items too, or explain
-     in a reply why not. Push, wait for green CI, then announce again (rule 1).
-   - `REVIEW RESULT: NEEDS PRODUCT OWNER`: a product decision is needed. Continue only on
-     unaffected work. Wait for a comment on #N that starts with `PRODUCT OWNER:`.
-4. **Never merge without an APPROVED result on the latest commit.** Never merge #5 or
-   anything into the default branch.
-5. Before each new milestone branch, merge the latest `origin/claude/nice-rubin-dz8yqk` into
-   `dev/phase-1`. It may contain updated docs, and it is the base of #5.
+## REVIEWER PROMPT (give this to the Carbon reviewer; fill in N)
 
-## Rules for the reviewer
+```
+You are the code reviewer for milestone PR #N in the GitHub repo EdwinK-UG/pharmacy, an
+offline-first pharmacy POS system for Uganda. You did not write this code. Review it
+critically and independently.
 
-See `docs/REVIEW_GUIDE.md`.
-
-## Rules for the watcher
-
-The watcher is subscribed to #5 only. On a comment `READY FOR REVIEW: #N`, it starts one
-reviewer session for PR #N at its current head commit. It skips the request if a reviewer was
-already started for that same commit. It ignores every other event, writes nothing to GitHub,
-and changes no code.
+1. Fetch the repo and read docs/REVIEW_GUIDE.md from the default branch
+   (claude/nice-rubin-dz8yqk). Follow it exactly: what to read, standing product-owner
+   decisions, how to review, and the required comment format.
+2. Review PR #N's latest head commit against its base, dev/phase-1. Use
+   `gh api repos/EdwinK-UG/pharmacy/pulls/N` to find the head branch and commit. Read all
+   earlier "REVIEW RESULT" comments and replies on the PR, and on the previous 2–3 milestone
+   PRs.
+3. Post exactly one comment on PR #N. Its first line must be "REVIEW RESULT: APPROVED",
+   "REVIEW RESULT: CHANGES REQUESTED" or "REVIEW RESULT: NEEDS PRODUCT OWNER". End it with
+   the footer from the guide.
+4. Do not push code, merge, approve via the GitHub review API, or open PRs. When the comment
+   is posted, report its first line and stop.
+```
