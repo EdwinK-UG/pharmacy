@@ -8,7 +8,9 @@ import sqlite3InitModule, { type Database, type Sqlite3Static } from '@sqlite.or
 
 let sqlite3Promise: Promise<Sqlite3Static> | null = null;
 let db: Database | null = null;
-let activePoolUtil: { pauseVFS?: () => void } | null = null;
+let activePoolUtil:
+  | (Awaited<ReturnType<Sqlite3Static['installOpfsSAHPoolVfs']>> & { pauseVFS?: () => void })
+  | null = null;
 let activeVfs = 'unknown';
 
 async function getSqlite3(): Promise<Sqlite3Static> {
