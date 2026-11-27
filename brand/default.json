@@ -1,0 +1,18 @@
+{
+  "id": "default",
+  "appName": "Dawa Pharmacy POS",
+  "shortName": "Dawa POS",
+  "description": "Offline-first pharmacy POS and inventory management system",
+  "themeColor": "#0f766e",
+  "backgroundColor": "#f8fafc",
+  "licenceProfile": "retail_pharmacy",
+  "separateWholesalePool": false,
+  "homeScreen": "retail_pos",
+  "tenant": {
+    "legalName": "DAWA DEMO PHARMACY LIMITED",
+    "tradingName": "Dawa Pharmacy",
+    "premisesLicenceNo": "UNLICENSED-DEV",
+    "address": "Kampala, Uganda",
+    "tin": null
+  }
+}

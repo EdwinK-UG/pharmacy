@@ -1,0 +1,67 @@
+name: Windows Desktop Build (Tauri 2)
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/web/**'
+      - 'packages/**'
+      - 'brand/**'
+      - 'pnpm-lock.yaml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/desktop-windows.yml'
+  push:
+    branches:
+      - dev/phase-1
+  workflow_dispatch:
+    inputs:
+      brand:
+        description: 'Brand profile name under brand/<name>.json'
+        required: false
+        default: 'default'
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows Installer (x64)
+    runs-on: windows-latest
+    env:
+      DAWA_BRAND: ${{ inputs.brand || 'default' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: pnpm build
+
+      - name: Build Tauri Windows installer
+        run: pnpm --filter @dawa/desktop build:windows
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dawa-pos-windows-installer-${{ env.DAWA_BRAND }}
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
