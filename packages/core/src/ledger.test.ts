@@ -367,7 +367,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
               brandName: 'Amoxyl',
               strengthValue: '500',
               strengthUnit: 'mg',
-              regClass: 'B',
+              regClass: 'ClassB',
             },
           },
         },

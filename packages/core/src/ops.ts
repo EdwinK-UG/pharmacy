@@ -32,6 +32,40 @@ export const PaymentMethodSchema = z.enum([
   'insurance',
 ]);
 
+export const RegulatoryClassSchema = z.enum([
+  'OTC',
+  'ClassC',
+  'ClassB',
+  'ClassA',
+  'Controlled',
+  'Unclassified',
+]);
+
+export const BarcodeSymbologySchema = z.enum([
+  'EAN13',
+  'EAN8',
+  'UPCA',
+  'GS1_DATAMATRIX',
+  'CODE128',
+  'CUSTOM',
+]);
+
+export const LocationKindSchema = z.enum([
+  'shelf',
+  'fridge',
+  'controlled_cupboard',
+  'bulk_store',
+  'quarantine',
+]);
+
+export const GenericUpsertedPayloadSchema = z.object({
+  genericId: z.string().min(1),
+  fields: z.object({
+    innName: z.string().min(1).optional(),
+    synonyms: z.array(z.string().min(1)).optional(),
+  }),
+});
+
 export const ProductUpsertedPayloadSchema = z.object({
   productId: z.string().min(1),
   fields: z.object({
@@ -40,11 +74,60 @@ export const ProductUpsertedPayloadSchema = z.object({
     strengthValue: z.string().nullable().optional(),
     strengthUnit: z.string().nullable().optional(),
     dosageForm: z.string().nullable().optional(),
-    regClass: z.string().min(1).optional(),
+    route: z.string().nullable().optional(),
+    manufacturer: z.string().nullable().optional(),
+    ndaRegNo: z.string().nullable().optional(),
+    regClass: RegulatoryClassSchema.optional(),
     isControlled: z.boolean().optional(),
+    coldChain: z.boolean().optional(),
+    storageNote: z.string().nullable().optional(),
+    therapeuticClass: z.string().nullable().optional(),
+    lasaFlag: z.boolean().optional(),
     active: z.boolean().optional(),
     vatCode: z.string().nullable().optional(),
     efrisCommodityCode: z.string().nullable().optional(),
+  }),
+});
+
+export const ProductUnitUpsertedPayloadSchema = z.object({
+  productId: z.string().min(1),
+  level: z.string().min(1),
+  name: z.string().min(1),
+  baseQty: safeInt.positive(),
+  sellPriceUgx: safeInt.nonnegative(),
+  barcode: z.string().nullable().optional(),
+  splittable: z.boolean(),
+});
+
+export const ProductBarcodeUpsertedPayloadSchema = z.object({
+  barcodeId: z.string().min(1),
+  productId: z.string().min(1),
+  code: z.string().min(1),
+  symbology: BarcodeSymbologySchema,
+  unitLevel: z.string().min(1),
+});
+
+export const SupplierUpsertedPayloadSchema = z.object({
+  supplierId: z.string().min(1),
+  fields: z.object({
+    name: z.string().min(1).optional(),
+    tin: z.string().nullable().optional(),
+    phone: z.string().nullable().optional(),
+    email: z.string().nullable().optional(),
+    address: z.string().nullable().optional(),
+    returnPolicyMonths: safeInt.nonnegative().nullable().optional(),
+    active: z.boolean().optional(),
+  }),
+});
+
+export const LocationUpsertedPayloadSchema = z.object({
+  locationId: z.string().min(1),
+  fields: z.object({
+    branchId: z.string().min(1).optional(),
+    code: z.string().min(1).optional(),
+    name: z.string().min(1).optional(),
+    kind: LocationKindSchema.optional(),
+    active: z.boolean().optional(),
   }),
 });
 
@@ -138,7 +221,12 @@ export const SaleRefundedPayloadSchema = z.object({
 });
 
 export const OP_PAYLOAD_SCHEMAS = {
+  'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
+  'product_unit.upserted': ProductUnitUpsertedPayloadSchema,
+  'product_barcode.upserted': ProductBarcodeUpsertedPayloadSchema,
+  'supplier.upserted': SupplierUpsertedPayloadSchema,
+  'location.upserted': LocationUpsertedPayloadSchema,
   'batch.received': BatchReceivedPayloadSchema,
   'batch.status_changed': BatchStatusChangedPayloadSchema,
   'stock.moved': StockMovedPayloadSchema,

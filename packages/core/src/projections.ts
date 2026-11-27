@@ -129,9 +129,45 @@ async function recordMovement(
  */
 export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> {
   switch (op.type) {
+    case 'generic.upserted': {
+      const p = validateOpPayload('generic.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('generics')
+        .select('id')
+        .where('id', '=', p.genericId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('generics')
+          .values({
+            id: p.genericId,
+            inn_name: p.fields.innName ?? p.genericId,
+            synonyms: JSON.stringify(p.fields.synonyms ?? []),
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const updates: Record<string, unknown> = {};
+      if (p.fields.innName !== undefined) {
+        if (await shouldApplyField(trx, 'generic', p.genericId, 'innName', op.hlc, op.id)) {
+          updates.inn_name = p.fields.innName;
+        }
+      }
+      if (p.fields.synonyms !== undefined) {
+        if (await shouldApplyField(trx, 'generic', p.genericId, 'synonyms', op.hlc, op.id)) {
+          updates.synonyms = JSON.stringify(p.fields.synonyms);
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('generics').set(updates).where('id', '=', p.genericId).execute();
+      }
+      return;
+    }
+
     case 'product.upserted': {
       const payload = validateOpPayload('product.upserted', op.payload);
-      // Ensure product row exists
       const existing = await trx
         .selectFrom('products')
         .select('id')
@@ -148,8 +184,15 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             strength_value: payload.fields.strengthValue ?? null,
             strength_unit: payload.fields.strengthUnit ?? null,
             dosage_form: payload.fields.dosageForm ?? null,
+            route: payload.fields.route ?? null,
+            manufacturer: payload.fields.manufacturer ?? null,
+            nda_reg_no: payload.fields.ndaRegNo ?? null,
             reg_class: payload.fields.regClass ?? 'OTC',
             is_controlled: payload.fields.isControlled ? 1 : 0,
+            cold_chain: payload.fields.coldChain ? 1 : 0,
+            storage_note: payload.fields.storageNote ?? null,
+            therapeutic_class: payload.fields.therapeuticClass ?? null,
+            lasa_flag: payload.fields.lasaFlag ? 1 : 0,
             active: payload.fields.active === false ? 0 : 1,
             vat_code: payload.fields.vatCode ?? null,
             efris_commodity_code: payload.fields.efrisCommodityCode ?? null,
@@ -170,6 +213,9 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['strengthValue', 'strength_value', payload.fields.strengthValue],
         ['strengthUnit', 'strength_unit', payload.fields.strengthUnit],
         ['dosageForm', 'dosage_form', payload.fields.dosageForm],
+        ['route', 'route', payload.fields.route],
+        ['manufacturer', 'manufacturer', payload.fields.manufacturer],
+        ['ndaRegNo', 'nda_reg_no', payload.fields.ndaRegNo],
         ['regClass', 'reg_class', payload.fields.regClass],
         [
           'isControlled',
@@ -179,6 +225,18 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             : payload.fields.isControlled
               ? 1
               : 0,
+        ],
+        [
+          'coldChain',
+          'cold_chain',
+          payload.fields.coldChain === undefined ? undefined : payload.fields.coldChain ? 1 : 0,
+        ],
+        ['storageNote', 'storage_note', payload.fields.storageNote],
+        ['therapeuticClass', 'therapeutic_class', payload.fields.therapeuticClass],
+        [
+          'lasaFlag',
+          'lasa_flag',
+          payload.fields.lasaFlag === undefined ? undefined : payload.fields.lasaFlag ? 1 : 0,
         ],
         [
           'active',
@@ -211,6 +269,173 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .set(updates)
           .where('id', '=', payload.productId)
           .execute();
+      }
+      return;
+    }
+
+    case 'product_unit.upserted': {
+      const p = validateOpPayload('product_unit.upserted', op.payload);
+      const unitEntityId = `${p.productId}:${p.level}`;
+      const win = await shouldApplyField(trx, 'product_unit', unitEntityId, 'unit', op.hlc, op.id);
+      if (!win) return;
+
+      await trx
+        .insertInto('product_units')
+        .values({
+          product_id: p.productId,
+          level: p.level,
+          name: p.name,
+          base_qty: p.baseQty,
+          sell_price: p.sellPriceUgx,
+          barcode: p.barcode ?? null,
+          splittable: p.splittable ? 1 : 0,
+        })
+        .onConflict((oc) =>
+          oc.columns(['product_id', 'level']).doUpdateSet({
+            name: p.name,
+            base_qty: p.baseQty,
+            sell_price: p.sellPriceUgx,
+            barcode: p.barcode ?? null,
+            splittable: p.splittable ? 1 : 0,
+          }),
+        )
+        .execute();
+      return;
+    }
+
+    case 'product_barcode.upserted': {
+      const p = validateOpPayload('product_barcode.upserted', op.payload);
+      const win = await shouldApplyField(
+        trx,
+        'product_barcode',
+        p.barcodeId,
+        'barcode',
+        op.hlc,
+        op.id,
+      );
+      if (!win) return;
+
+      await trx
+        .insertInto('product_barcodes')
+        .values({
+          id: p.barcodeId,
+          product_id: p.productId,
+          code: p.code,
+          symbology: p.symbology,
+          unit_level: p.unitLevel,
+        })
+        .onConflict((oc) =>
+          oc.column('id').doUpdateSet({
+            product_id: p.productId,
+            code: p.code,
+            symbology: p.symbology,
+            unit_level: p.unitLevel,
+          }),
+        )
+        .execute();
+      return;
+    }
+
+    case 'supplier.upserted': {
+      const p = validateOpPayload('supplier.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('suppliers')
+        .select('id')
+        .where('id', '=', p.supplierId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('suppliers')
+          .values({
+            id: p.supplierId,
+            name: p.fields.name ?? p.supplierId,
+            tin: p.fields.tin ?? null,
+            phone: p.fields.phone ?? null,
+            email: p.fields.email ?? null,
+            address: p.fields.address ?? null,
+            return_policy_months: p.fields.returnPolicyMonths ?? null,
+            active: p.fields.active === false ? 0 : 1,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const fieldMap: Array<
+        [
+          keyof LedgerOpPayloadMap['supplier.upserted']['fields'],
+          keyof LedgerDatabase['suppliers'],
+          unknown,
+        ]
+      > = [
+        ['name', 'name', p.fields.name],
+        ['tin', 'tin', p.fields.tin],
+        ['phone', 'phone', p.fields.phone],
+        ['email', 'email', p.fields.email],
+        ['address', 'address', p.fields.address],
+        ['returnPolicyMonths', 'return_policy_months', p.fields.returnPolicyMonths],
+        ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
+      ];
+
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'supplier', p.supplierId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('suppliers').set(updates).where('id', '=', p.supplierId).execute();
+      }
+      return;
+    }
+
+    case 'location.upserted': {
+      const p = validateOpPayload('location.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('locations')
+        .select('id')
+        .where('id', '=', p.locationId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('locations')
+          .values({
+            id: p.locationId,
+            branch_id: p.fields.branchId ?? op.branchId,
+            code: p.fields.code ?? p.locationId,
+            name: p.fields.name ?? p.locationId,
+            kind: p.fields.kind ?? 'shelf',
+            active: p.fields.active === false ? 0 : 1,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const fieldMap: Array<
+        [
+          keyof LedgerOpPayloadMap['location.upserted']['fields'],
+          keyof LedgerDatabase['locations'],
+          unknown,
+        ]
+      > = [
+        ['branchId', 'branch_id', p.fields.branchId],
+        ['code', 'code', p.fields.code],
+        ['name', 'name', p.fields.name],
+        ['kind', 'kind', p.fields.kind],
+        ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
+      ];
+
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'location', p.locationId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('locations').set(updates).where('id', '=', p.locationId).execute();
       }
       return;
     }
@@ -462,7 +687,12 @@ export async function rebuildProjections(
     await trx.deleteFrom('stock_levels').execute();
     await trx.deleteFrom('stock_movements').execute();
     await trx.deleteFrom('batches').execute();
+    await trx.deleteFrom('product_barcodes').execute();
+    await trx.deleteFrom('product_units').execute();
     await trx.deleteFrom('products').execute();
+    await trx.deleteFrom('generics').execute();
+    await trx.deleteFrom('suppliers').execute();
+    await trx.deleteFrom('locations').execute();
     await trx.deleteFrom('entity_field_hlc').execute();
 
     const rows = await trx
