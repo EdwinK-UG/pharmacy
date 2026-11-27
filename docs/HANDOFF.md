@@ -25,10 +25,9 @@ something is unclear, choose the sensible default, record it, and keep going.
   - Open **one PR per milestone** into `dev/phase-1`, or into whatever base the product owner
     names.
   - **Do not merge your own PRs.** Leave them for review.
-- **Repository visibility.** The repository is **currently public**. Until the product owner
-  makes it private:
-  - **Never commit** real invoices, pack photos, customer or patient data, the pilot's logo,
-    signing keys, licence private keys, API keys or passwords.
+- **Repository visibility.** The repository is **private**. Even so:
+  - **Never commit** real invoices, pack photos, customer or patient data, signing keys, licence
+    private keys, API keys or passwords.
   - Real fixtures go in `data/fixtures-private/`, which is git-ignored (§6 below).
   - Signing keys are kept outside the repo.
 
