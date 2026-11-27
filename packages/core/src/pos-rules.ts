@@ -1,0 +1,196 @@
+import type { LedgerDatabase } from '@dawa/db';
+import type { Kysely } from 'kysely';
+import {
+  roundUgx,
+  subUgx,
+  sumUgx,
+  ugx,
+  ZERO_UGX,
+  type Ugx,
+  type UgxRoundingStep,
+} from './money.js';
+
+export type NegativeStockMode = 'block' | 'warn' | 'pin_override';
+
+export interface PosSettings {
+  /** Default: 'pin_override' (QUESTIONS.md Q06 & REVIEW_GUIDE §2). */
+  allowNegativeStock: NegativeStockMode;
+  /** Default: 0 (no rounding); selectable 50, 100, or 500 UGX (PLAN §4.3). */
+  cashRoundingStep: UgxRoundingStep;
+}
+
+export const DEFAULT_POS_SETTINGS: PosSettings = {
+  allowNegativeStock: 'pin_override',
+  cashRoundingStep: 0,
+};
+
+/** Standard Ugandan Shilling banknote denominations for 1-click tender buttons (PLAN §4.3). */
+export const UGX_NOTE_DENOMINATIONS: readonly Ugx[] = [
+  ugx(1000),
+  ugx(2000),
+  ugx(5000),
+  ugx(10000),
+  ugx(20000),
+  ugx(50000),
+] as const;
+
+export interface TenderPaymentLine {
+  method: 'cash' | 'momo_mtn' | 'momo_airtel' | 'card' | 'credit' | 'insurance';
+  amountUgx: Ugx;
+  ref?: string | null;
+}
+
+export interface TenderSummary {
+  subtotalUgx: Ugx;
+  discountUgx: Ugx;
+  netBeforeRoundingUgx: Ugx;
+  roundingDeltaUgx: Ugx;
+  payableTotalUgx: Ugx;
+  totalTenderedUgx: Ugx;
+  changeDueUgx: Ugx;
+  shortfallUgx: Ugx;
+  isSettled: boolean;
+}
+
+/**
+ * Computes exact integer UGX tender totals, rounding delta, change due, or remaining shortfall.
+ * Cash rounding is applied when any cash payment is present or as the default cash total.
+ */
+export function calculateTenderSummary(
+  subtotalUgx: Ugx,
+  discountUgx: Ugx,
+  payments: readonly TenderPaymentLine[],
+  roundingStep: UgxRoundingStep = 0,
+): TenderSummary {
+  const netRaw = Math.max(0, (subtotalUgx as number) - (discountUgx as number));
+  const netBeforeRoundingUgx = ugx(netRaw);
+  const { rounded: payableTotalUgx, roundingDelta: roundingDeltaUgx } = roundUgx(
+    netBeforeRoundingUgx,
+    roundingStep,
+  );
+  const totalTenderedUgx = sumUgx(payments.map((p) => p.amountUgx));
+  const diff = (totalTenderedUgx as number) - (payableTotalUgx as number);
+  const changeDueUgx = diff > 0 ? ugx(diff) : ZERO_UGX;
+  const shortfallUgx = diff < 0 ? ugx(-diff) : ZERO_UGX;
+
+  return {
+    subtotalUgx,
+    discountUgx,
+    netBeforeRoundingUgx,
+    roundingDeltaUgx,
+    payableTotalUgx,
+    totalTenderedUgx,
+    changeDueUgx,
+    shortfallUgx,
+    isSettled: diff >= 0,
+  };
+}
+
+/**
+ * Parses counter search input supporting quantity prefixes such as "3*amox" or "5*pcm" (PLAN §4.3).
+ */
+export function parseQtyPrefixedSearch(input: string): { qty: number; query: string } {
+  const m = /^\s*(\d+)\s*\*\s*(.+)$/.exec(input);
+  if (!m?.[1] || !m[2]) {
+    return { qty: 1, query: input.trim() };
+  }
+  const qty = Number(m[1]);
+  if (!Number.isSafeInteger(qty) || qty <= 0) {
+    return { qty: 1, query: input.trim() };
+  }
+  return { qty, query: m[2].trim() };
+}
+
+export interface ShiftZReport {
+  shiftId: string;
+  userId: string;
+  deviceId: string;
+  status: string;
+  openedAt: string;
+  closedAt: string | null;
+  openingFloatUgx: Ugx;
+  completedSalesCount: number;
+  voidedSalesCount: number;
+  grossSalesUgx: Ugx;
+  discountsUgx: Ugx;
+  netSalesUgx: Ugx;
+  paymentsByMethod: Record<string, Ugx>;
+  expectedCashUgx: Ugx;
+  countedCashUgx: Ugx | null;
+  cashVarianceUgx: Ugx | null;
+}
+
+/**
+ * Computes a shift Z-report strictly from SQLite ledger projections (integer UGX).
+ */
+export async function computeShiftZReport(
+  db: Kysely<LedgerDatabase>,
+  shiftId: string,
+): Promise<ShiftZReport> {
+  const shift = await db
+    .selectFrom('shifts')
+    .selectAll()
+    .where('id', '=', shiftId)
+    .executeTakeFirst();
+
+  if (!shift) {
+    throw new Error(`Shift not found: ${shiftId}`);
+  }
+
+  const sales = await db.selectFrom('sales').selectAll().where('shift_id', '=', shiftId).execute();
+
+  const completedSales = sales.filter((s) => s.status === 'completed');
+  const voidedSalesCount = sales.filter((s) => s.status === 'voided').length;
+
+  const grossSalesUgx = sumUgx(completedSales.map((s) => ugx(s.subtotal)));
+  const discountsUgx = sumUgx(completedSales.map((s) => ugx(s.discount)));
+  const netSalesUgx = sumUgx(completedSales.map((s) => ugx(s.total)));
+
+  const completedIds = completedSales.map((s) => s.id);
+  const paymentsByMethod: Record<string, Ugx> = {
+    cash: ZERO_UGX,
+    momo_mtn: ZERO_UGX,
+    momo_airtel: ZERO_UGX,
+    card: ZERO_UGX,
+    credit: ZERO_UGX,
+    insurance: ZERO_UGX,
+  };
+
+  if (completedIds.length > 0) {
+    const payments = await db
+      .selectFrom('payments')
+      .selectAll()
+      .where('sale_id', 'in', completedIds)
+      .execute();
+
+    for (const p of payments) {
+      const prev = paymentsByMethod[p.method] ?? ZERO_UGX;
+      paymentsByMethod[p.method] = ugx((prev as number) + p.amount);
+    }
+  }
+
+  const openingFloatUgx = ugx(shift.opening_float);
+  const cashCollected = paymentsByMethod.cash ?? ZERO_UGX;
+  const expectedCashUgx = ugx((openingFloatUgx as number) + (cashCollected as number));
+  const countedCashUgx = shift.counted_cash !== null ? ugx(shift.counted_cash) : null;
+  const cashVarianceUgx = countedCashUgx !== null ? subUgx(countedCashUgx, expectedCashUgx) : null;
+
+  return {
+    shiftId: shift.id,
+    userId: shift.user_id,
+    deviceId: shift.device_id,
+    status: shift.status,
+    openedAt: shift.opened_at,
+    closedAt: shift.closed_at,
+    openingFloatUgx,
+    completedSalesCount: completedSales.length,
+    voidedSalesCount,
+    grossSalesUgx,
+    discountsUgx,
+    netSalesUgx,
+    paymentsByMethod,
+    expectedCashUgx,
+    countedCashUgx,
+    cashVarianceUgx,
+  };
+}

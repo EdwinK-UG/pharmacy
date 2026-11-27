@@ -649,6 +649,67 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       }
       return;
     }
+
+    case 'sale.voided': {
+      const p = validateOpPayload('sale.voided', op.payload);
+      await trx
+        .updateTable('sales')
+        .set({ status: 'voided' })
+        .where('id', '=', p.originalSaleId)
+        .execute();
+      for (const line of p.lines) {
+        await recordMovement(trx, {
+          id: line.movementId,
+          opId: op.id,
+          batchId: line.batchId,
+          productId: line.productId,
+          qtyBase: line.qtyBase,
+          type: 'refund',
+          refType: 'sale_void',
+          refId: p.voidId,
+          reason: p.reason,
+        });
+      }
+      return;
+    }
+
+    case 'shift.opened': {
+      const p = validateOpPayload('shift.opened', op.payload);
+      await trx
+        .insertInto('shifts')
+        .values({
+          id: p.shiftId,
+          branch_id: op.branchId,
+          device_id: op.deviceId,
+          user_id: p.userId,
+          opened_at: p.openedAt,
+          closed_at: null,
+          opening_float: p.openingFloatUgx,
+          counted_cash: null,
+          expected_cash: null,
+          status: 'open',
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'shift.closed': {
+      const p = validateOpPayload('shift.closed', op.payload);
+      if (await shouldApplyField(trx, 'shift', p.shiftId, 'status', op.hlc, op.id)) {
+        await trx
+          .updateTable('shifts')
+          .set({
+            closed_at: p.closedAt,
+            counted_cash: p.countedCashUgx,
+            expected_cash: p.expectedCashUgx,
+            status: 'closed',
+          })
+          .where('id', '=', p.shiftId)
+          .execute();
+      }
+      return;
+    }
   }
 }
 
@@ -680,6 +741,7 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('shifts').execute();
     await trx.deleteFrom('payments').execute();
     await trx.deleteFrom('sale_lines').execute();
     await trx.deleteFrom('sales').execute();

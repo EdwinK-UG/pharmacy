@@ -78,6 +78,18 @@ export class CommandBus {
     this.seeded = true;
   }
 
+  /**
+   * Checks whether a barcode string is already registered in `product_barcodes`.
+   */
+  async findBarcodeProductId(code: string): Promise<string | null> {
+    const existing = await this.db
+      .selectFrom('product_barcodes')
+      .select('product_id')
+      .where('code', '=', code.trim())
+      .executeTakeFirst();
+    return existing?.product_id ?? null;
+  }
+
   async dispatch<T extends LedgerOpType>(
     cmd: LedgerCommand<T>,
     ctx: CommandContext,

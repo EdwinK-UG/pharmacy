@@ -701,6 +701,24 @@ export async function quickAddProduct(
   if (input.units.length === 0) {
     throw new Error('Quick-add product requires at least one unit level');
   }
+
+  // Pre-check barcodes before emitting any ops so a duplicate never leaves a half-created product
+  const seenCodes = new Set<string>();
+  for (const bc of input.barcodes ?? []) {
+    const trimmed = bc.code.trim();
+    if (!trimmed) continue;
+    if (seenCodes.has(trimmed)) {
+      throw new Error(`Duplicate barcode "${trimmed}" in quick-add request`);
+    }
+    seenCodes.add(trimmed);
+    const existingOwner = await bus.findBarcodeProductId(trimmed);
+    if (existingOwner && existingOwner !== input.productId) {
+      throw new Error(
+        `Barcode "${trimmed}" is already assigned to another product (${existingOwner})`,
+      );
+    }
+  }
+
   const baseNow = ctx.nowMs ?? Date.now();
   const productId = input.productId ?? `prod-${generateUlid(baseNow)}`;
   let opsCount = 0;

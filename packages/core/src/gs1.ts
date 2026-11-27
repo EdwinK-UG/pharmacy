@@ -1,0 +1,205 @@
+export interface Gs1ParsedData {
+  kind: 'gs1';
+  raw: string;
+  /** 14-digit GTIN from AI(01), if present. */
+  gtin14: string | null;
+  /** 13-digit EAN derived from GTIN-14 when leading digit is '0', if applicable. */
+  ean13: string | null;
+  /** Expiry date formatted as YYYY-MM-DD (AI(17) day "00" resolved to last day of month). */
+  expiryDateIso: string | null;
+  /** Batch / lot number from AI(10), if present. */
+  batchNo: string | null;
+  /** Serial number from AI(21), if present. */
+  serialNo: string | null;
+}
+
+export interface PlainBarcodeData {
+  kind: 'barcode';
+  raw: string;
+  code: string;
+  symbology: 'EAN13' | 'EAN8' | 'UPCA' | 'CODE128';
+}
+
+export type ParsedScanInput = Gs1ParsedData | PlainBarcodeData;
+
+const FNC1 = '\u001d';
+
+/**
+ * Resolves a GS1 AI(17) 6-digit expiry string (YYMMDD) into an ISO YYYY-MM-DD date.
+ * Per GS1 General Specifications (and M00 review item 7), day "00" means the last day
+ * of that calendar month (including leap years, e.g. 280200 -> 2028-02-29).
+ */
+export function parseGs1ExpiryDate(yymmdd: string): string {
+  if (!/^\d{6}$/.test(yymmdd)) {
+    throw new Error(`Invalid GS1 AI(17) expiry format (expected YYMMDD): "${yymmdd}"`);
+  }
+  const yy = Number(yymmdd.slice(0, 2));
+  const mm = Number(yymmdd.slice(2, 4));
+  const dd = Number(yymmdd.slice(4, 6));
+
+  if (mm < 1 || mm > 12) {
+    throw new Error(`Invalid GS1 AI(17) month "${String(mm)}" in "${yymmdd}"`);
+  }
+
+  // GS1 pivot: 00-99 mapped to 2000-2099 for pharmaceutical shelf-life dates
+  const year = 2000 + yy;
+  // Day 0 of next month in UTC gives the exact last day of `mm` (handles leap years)
+  const lastDayOfMonth = new Date(Date.UTC(year, mm, 0)).getUTCDate();
+
+  const resolvedDay = dd === 0 ? lastDayOfMonth : dd;
+  if (resolvedDay < 1 || resolvedDay > lastDayOfMonth) {
+    throw new Error(
+      `Invalid GS1 AI(17) day "${String(dd)}" for ${String(year)}-${String(mm).padStart(2, '0')} in "${yymmdd}"`,
+    );
+  }
+
+  return `${String(year)}-${String(mm).padStart(2, '0')}-${String(resolvedDay).padStart(2, '0')}`;
+}
+
+/**
+ * Formats an ISO YYYY-MM-DD expiry date as MM/YYYY per PLAN §3.6 display convention.
+ */
+export function formatExpiryMmYyyy(expiryDateIso: string): string {
+  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(expiryDateIso);
+  if (!m?.[1] || !m[2]) return expiryDateIso;
+  return `${m[2]}/${m[1]}`;
+}
+
+function parseParenthesizedGs1(input: string): Gs1ParsedData | null {
+  const re = /\((\d{2,4})\)([^()]*)/g;
+  let match: RegExpExecArray | null = re.exec(input);
+  if (!match) return null;
+
+  let gtin14: string | null = null;
+  let expiryDateIso: string | null = null;
+  let batchNo: string | null = null;
+  let serialNo: string | null = null;
+  let foundKnownAi = false;
+
+  while (match !== null) {
+    const ai = match[1] ?? '';
+    const val = (match[2] ?? '').trim();
+    if (ai === '01' && /^\d{14}$/.test(val)) {
+      gtin14 = val;
+      foundKnownAi = true;
+    } else if (ai === '17' && /^\d{6}$/.test(val)) {
+      expiryDateIso = parseGs1ExpiryDate(val);
+      foundKnownAi = true;
+    } else if (ai === '10' && val.length > 0) {
+      batchNo = val;
+      foundKnownAi = true;
+    } else if (ai === '21' && val.length > 0) {
+      serialNo = val;
+      foundKnownAi = true;
+    }
+    match = re.exec(input);
+  }
+
+  if (!foundKnownAi) return null;
+  return {
+    kind: 'gs1',
+    raw: input,
+    gtin14,
+    ean13: gtin14?.startsWith('0') ? gtin14.slice(1) : null,
+    expiryDateIso,
+    batchNo,
+    serialNo,
+  };
+}
+
+function parseRawGs1(raw: string): Gs1ParsedData | null {
+  // Strip optional GS1 AIM symbology identifier (e.g. ]d2 for DataMatrix, ]C1 for GS1-128)
+  let s = raw.replace(/^\](?:d2|C1|e0|Q3)/, '');
+  if (s.startsWith(FNC1)) s = s.slice(1);
+
+  // Must start with a recognized GS1 AI (01, 17, 10, 21) and be longer than a plain EAN-13
+  if (s.length <= 14 && !s.includes(FNC1)) {
+    return null;
+  }
+  if (!/^(?:01\d{14}|17\d{6}|10|21)/.test(s)) {
+    return null;
+  }
+
+  let pos = 0;
+  let gtin14: string | null = null;
+  let expiryDateIso: string | null = null;
+  let batchNo: string | null = null;
+  let serialNo: string | null = null;
+
+  while (pos < s.length) {
+    if (s[pos] === FNC1) {
+      pos += 1;
+      continue;
+    }
+    const ai2 = s.slice(pos, pos + 2);
+    if (ai2 === '01' && pos + 16 <= s.length && /^\d{14}$/.test(s.slice(pos + 2, pos + 16))) {
+      gtin14 = s.slice(pos + 2, pos + 16);
+      pos += 16;
+      continue;
+    }
+    if (ai2 === '17' && pos + 8 <= s.length && /^\d{6}$/.test(s.slice(pos + 2, pos + 8))) {
+      expiryDateIso = parseGs1ExpiryDate(s.slice(pos + 2, pos + 8));
+      pos += 8;
+      continue;
+    }
+    if (ai2 === '10' || ai2 === '21') {
+      pos += 2;
+      const nextFnc1 = s.indexOf(FNC1, pos);
+      const val = nextFnc1 === -1 ? s.slice(pos) : s.slice(pos, nextFnc1);
+      if (ai2 === '10') batchNo = val || null;
+      else serialNo = val || null;
+      pos = nextFnc1 === -1 ? s.length : nextFnc1 + 1;
+      continue;
+    }
+    // Unknown AI encountered; stop parsing to avoid corrupting fields
+    break;
+  }
+
+  if (!gtin14 && !expiryDateIso && !batchNo && !serialNo) {
+    return null;
+  }
+
+  return {
+    kind: 'gs1',
+    raw,
+    gtin14,
+    ean13: gtin14?.startsWith('0') ? gtin14.slice(1) : null,
+    expiryDateIso,
+    batchNo,
+    serialNo,
+  };
+}
+
+/**
+ * Parses a raw HID scanner string or camera-decoded payload into either a structured
+ * GS1 DataMatrix / GS1-128 object (GTIN, expiry, batch, serial) or a plain retail barcode.
+ */
+export function parseScanInput(rawInput: string): ParsedScanInput {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('Cannot parse empty scan input');
+  }
+
+  if (trimmed.includes('(') && trimmed.includes(')')) {
+    const parenthesized = parseParenthesizedGs1(trimmed);
+    if (parenthesized) return parenthesized;
+  }
+
+  const gs1 = parseRawGs1(trimmed);
+  if (gs1) return gs1;
+
+  const symbology: PlainBarcodeData['symbology'] = /^\d{13}$/.test(trimmed)
+    ? 'EAN13'
+    : /^\d{8}$/.test(trimmed)
+      ? 'EAN8'
+      : /^\d{12}$/.test(trimmed)
+        ? 'UPCA'
+        : 'CODE128';
+
+  return {
+    kind: 'barcode',
+    raw: trimmed,
+    code: trimmed,
+    symbology,
+  };
+}

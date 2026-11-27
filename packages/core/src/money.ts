@@ -67,6 +67,22 @@ export function roundUgx(amount: Ugx, step: UgxRoundingStep): { rounded: Ugx; ro
   return { rounded, roundingDelta: subUgx(rounded, amount) };
 }
 
+/**
+ * Divides an integer UGX amount by a positive integer divisor using exact BigInt
+ * half-up rounding (zero floating-point money).
+ */
+export function divRoundHalfUpUgx(amount: Ugx, divisor: number): Ugx {
+  if (!Number.isSafeInteger(divisor) || divisor <= 0) {
+    throw new RangeError(`Divisor must be a positive safe integer, received: ${String(divisor)}`);
+  }
+  const num = BigInt(amount);
+  const den = BigInt(divisor);
+  const absNum = num < 0n ? -num : num;
+  const quotient = (absNum + den / 2n) / den;
+  const signed = num < 0n ? -quotient : quotient;
+  return ugx(Number(signed));
+}
+
 export function formatUgx(amount: Ugx): string {
   return `UGX ${(amount as number).toLocaleString('en-UG')}`;
 }

@@ -26,6 +26,12 @@ export {
   type DemoGeneratorOptions,
 } from './demo-generator.js';
 export {
+  DOSAGE_SHORTHAND_PRESETS,
+  parseDosageShorthand,
+  type DosagePreset,
+  type ParsedDosageShorthand,
+} from './dosage-shorthand.js';
+export {
   checkBatchSellable,
   SafetyBlockError,
   selectFefoBatches,
@@ -36,6 +42,14 @@ export {
   type FefoSelectionResult,
   type UnsellableBatchReason,
 } from './fefo.js';
+export {
+  formatExpiryMmYyyy,
+  parseGs1ExpiryDate,
+  parseScanInput,
+  type Gs1ParsedData,
+  type ParsedScanInput,
+  type PlainBarcodeData,
+} from './gs1.js';
 export {
   computeOpHash,
   GENESIS_HASH,
@@ -49,6 +63,7 @@ export {
 export { compareHlc, formatHlc, HlcClock, parseHlc, type ParsedHlc } from './hlc.js';
 export {
   addUgx,
+  divRoundHalfUpUgx,
   formatUgx,
   mulUgx,
   percentBpsUgx,
@@ -79,6 +94,9 @@ export {
   SaleLinePayloadSchema,
   SalePaymentPayloadSchema,
   SaleRefundedPayloadSchema,
+  SaleVoidedPayloadSchema,
+  ShiftClosedPayloadSchema,
+  ShiftOpenedPayloadSchema,
   StockMovedPayloadSchema,
   SupplierUpsertedPayloadSchema,
   validateOpPayload,
@@ -86,6 +104,18 @@ export {
   type LedgerOpType,
   type Op,
 } from './ops.js';
+export {
+  calculateTenderSummary,
+  computeShiftZReport,
+  DEFAULT_POS_SETTINGS,
+  parseQtyPrefixedSearch,
+  UGX_NOTE_DENOMINATIONS,
+  type NegativeStockMode,
+  type PosSettings,
+  type ShiftZReport,
+  type TenderPaymentLine,
+  type TenderSummary,
+} from './pos-rules.js';
 export {
   applyOpToProjections,
   rebuildProjections,
