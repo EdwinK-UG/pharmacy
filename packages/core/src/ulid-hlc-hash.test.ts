@@ -36,6 +36,26 @@ describe('@dawa/core ULID, HLC, canonical JSON, and SHA-256 hash chain', () => {
     expect(parseHlc(merged).counter).toBe(1);
   });
 
+  it('rolls over logical wallMs on HLC counter overflow instead of throwing', () => {
+    const clock = new HlcClock('dev-overflow');
+    // Seed directly at counter 0xffff
+    clock.seed('1700000000000-ffff-dev-overflow');
+    // Wall clock is behind stored wallMs; tick must advance wallMs by 1 and reset counter to 0
+    const next = clock.tick(1_699_999_000_000);
+    const parsed = parseHlc(next);
+    expect(parsed.wallMs).toBe(1_700_000_000_001);
+    expect(parsed.counter).toBe(0);
+    expect(compareHlc('1700000000000-ffff-dev-overflow', next)).toBe(-1);
+
+    // Also test receive() when remote is at 0xffff
+    const receiver = new HlcClock('dev-recv');
+    const received = receiver.receive('1700000005000-ffff-dev-remote', 1_699_999_000_000);
+    const parsedRecv = parseHlc(received);
+    expect(parsedRecv.wallMs).toBe(1_700_000_005_001);
+    expect(parsedRecv.counter).toBe(0);
+    expect(compareHlc('1700000005000-ffff-dev-remote', received)).toBe(-1);
+  });
+
   it('produces key-order-independent canonical JSON and detects hash-chain tampering', async () => {
     expect(canonicalJson({ b: 2, a: [1, { y: true, x: null }] })).toBe(
       canonicalJson({ a: [1, { x: null, y: true }], b: 2 }),
@@ -51,6 +71,7 @@ describe('@dawa/core ULID, HLC, canonical JSON, and SHA-256 hash chain', () => {
         tenantId: 'ten-1',
         branchId: 'br-1',
         deviceId: 'dev-1',
+        seq: i + 1,
         hlc: clock.tick(1_700_000_000_000 + i),
         actorUserId: 'usr-1',
         type: 'product.upserted',

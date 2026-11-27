@@ -40,6 +40,25 @@ export class SafetyBlockError extends Error {
   }
 }
 
+const KAMPALA_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Kampala',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
+ * Formats a timestamp, Date, or ISO string as YYYY-MM-DD in Africa/Kampala (EAT, UTC+3).
+ * Used for expiry "as of" checks so batches expiring yesterday are blocked immediately at 00:00 EAT.
+ */
+export function toKampalaIsoDate(input: Date | string | number): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error(`Invalid date input for toKampalaIsoDate: ${String(input)}`);
+  }
+  return KAMPALA_DATE_FORMATTER.format(date);
+}
+
 /**
  * Built-in patient-safety stock check (HANDOFF §4 rule 4 & rule 6):
  * Expired, recalled, quarantined, and damaged batches are ALWAYS blocked.

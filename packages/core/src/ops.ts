@@ -157,6 +157,7 @@ export interface Op<T extends LedgerOpType = LedgerOpType> {
   tenantId: string;
   branchId: string;
   deviceId: string;
+  seq: number;
   hlc: string;
   actorUserId: string;
   approverUserId?: string | null;

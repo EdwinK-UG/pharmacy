@@ -4,6 +4,7 @@ export {
   checkBatchSellable,
   SafetyBlockError,
   selectFefoBatches,
+  toKampalaIsoDate,
   type BatchCandidate,
   type BatchStatus,
   type FefoAllocation,
@@ -16,6 +17,7 @@ export {
   sha256Hex,
   verifyHashChain,
   type ChainedOp,
+  type DeviceChainHead,
   type HashChainError,
   type OpHashInput,
 } from './hash-chain.js';

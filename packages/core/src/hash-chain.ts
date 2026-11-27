@@ -7,6 +7,7 @@ export interface OpHashInput {
   tenantId: string;
   branchId: string;
   deviceId: string;
+  seq: number;
   hlc: string;
   actorUserId: string;
   approverUserId?: string | null;
@@ -20,10 +21,15 @@ export interface ChainedOp extends OpHashInput {
   hash: string;
 }
 
+export interface DeviceChainHead {
+  seq: number;
+  hash: string;
+}
+
 export interface HashChainError {
   opId: string;
   deviceId: string;
-  reason: 'prev_hash_mismatch' | 'hash_mismatch';
+  reason: 'seq_mismatch' | 'prev_hash_mismatch' | 'hash_mismatch';
   expected: string;
   actual: string;
 }
@@ -48,6 +54,7 @@ export async function computeOpHash(op: OpHashInput): Promise<string> {
     tenantId: op.tenantId,
     branchId: op.branchId,
     deviceId: op.deviceId,
+    seq: op.seq,
     hlc: op.hlc,
     actorUserId: op.actorUserId,
     ...(op.approverUserId != null ? { approverUserId: op.approverUserId } : {}),
@@ -60,11 +67,14 @@ export async function computeOpHash(op: OpHashInput): Promise<string> {
 }
 
 /**
- * Verifies per-device hash-chain linkage and SHA-256 digests across an array of ops.
- * Ops are grouped by deviceId and sorted by (hlc ASC, id ASC) before verification.
+ * Verifies per-device hash-chain linkage, seq continuity, and SHA-256 digests across an array of ops.
+ * Ops are grouped by deviceId and sorted by (seq ASC, id ASC) before verification.
+ * Optional `initialHeads` allows verifying incremental sync batches starting from each device's
+ * last known (seq, hash) head instead of GENESIS_HASH.
  */
 export async function verifyHashChain(
   ops: readonly ChainedOp[],
+  initialHeads?: ReadonlyMap<string, DeviceChainHead>,
 ): Promise<{ valid: boolean; checkedCount: number; errors: HashChainError[] }> {
   const byDevice = new Map<string, ChainedOp[]>();
   for (const op of ops) {
@@ -81,13 +91,25 @@ export async function verifyHashChain(
 
   for (const [deviceId, deviceOps] of byDevice) {
     deviceOps.sort((a, b) => {
-      if (a.hlc !== b.hlc) return a.hlc < b.hlc ? -1 : 1;
+      if (a.seq !== b.seq) return a.seq - b.seq;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
 
-    let expectedPrev = GENESIS_HASH;
+    const head = initialHeads?.get(deviceId);
+    let expectedSeq = (head?.seq ?? 0) + 1;
+    let expectedPrev = head?.hash ?? GENESIS_HASH;
+
     for (const op of deviceOps) {
       checkedCount += 1;
+      if (op.seq !== expectedSeq) {
+        errors.push({
+          opId: op.id,
+          deviceId,
+          reason: 'seq_mismatch',
+          expected: String(expectedSeq),
+          actual: String(op.seq),
+        });
+      }
       if (op.prevHash !== expectedPrev) {
         errors.push({
           opId: op.id,
@@ -107,6 +129,7 @@ export async function verifyHashChain(
           actual: op.hash,
         });
       }
+      expectedSeq = op.seq + 1;
       expectedPrev = op.hash;
     }
   }

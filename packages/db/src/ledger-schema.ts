@@ -5,6 +5,7 @@ export interface OpsTable {
   tenant_id: string;
   branch_id: string;
   device_id: string;
+  seq: number;
   hlc: string;
   actor_user_id: string;
   approver_user_id: string | null;
@@ -139,6 +140,7 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       tenant_id TEXT NOT NULL,
       branch_id TEXT NOT NULL,
       device_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
       hlc TEXT NOT NULL,
       actor_user_id TEXT NOT NULL,
       approver_user_id TEXT,
@@ -146,12 +148,13 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       payload TEXT NOT NULL,
       schema_version INTEGER NOT NULL,
       prev_hash TEXT NOT NULL,
-      hash TEXT NOT NULL
+      hash TEXT NOT NULL,
+      UNIQUE(device_id, seq)
     )
   `.execute(db);
 
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_hlc_id ON ops (hlc, id)`.execute(db);
-  await sql`CREATE INDEX IF NOT EXISTS idx_ops_device_hlc ON ops (device_id, hlc, id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_device_seq ON ops (device_id, seq)`.execute(db);
 
   await sql`
     CREATE TABLE IF NOT EXISTS entity_field_hlc (

@@ -51,12 +51,36 @@ export class HlcClock {
     if (!deviceId) throw new Error('HlcClock requires a non-empty deviceId');
   }
 
+  /**
+   * Seeds the clock from a previously persisted HLC so restarts with a backwards
+   * system clock never produce lower HLC timestamps.
+   */
+  seed(hlc: string): void {
+    const parsed = parseHlc(hlc);
+    if (
+      parsed.wallMs > this.lastWallMs ||
+      (parsed.wallMs === this.lastWallMs && parsed.counter > this.counter)
+    ) {
+      this.lastWallMs = parsed.wallMs;
+      this.counter = parsed.counter;
+    }
+  }
+
+  private incrementCounter(): void {
+    if (this.counter >= 0xffff) {
+      this.lastWallMs += 1;
+      this.counter = 0;
+    } else {
+      this.counter += 1;
+    }
+  }
+
   tick(nowMs: number = Date.now()): string {
     if (nowMs > this.lastWallMs) {
       this.lastWallMs = nowMs;
       this.counter = 0;
     } else {
-      this.counter += 1;
+      this.incrementCounter();
     }
     return formatHlc(this.lastWallMs, this.counter, this.deviceId);
   }
@@ -66,12 +90,14 @@ export class HlcClock {
     const maxWall = Math.max(nowMs, this.lastWallMs, remote.wallMs);
 
     if (maxWall === this.lastWallMs && maxWall === remote.wallMs) {
-      this.counter = Math.max(this.counter, remote.counter) + 1;
+      this.counter = Math.max(this.counter, remote.counter);
+      this.incrementCounter();
     } else if (maxWall === this.lastWallMs) {
-      this.counter += 1;
+      this.incrementCounter();
     } else if (maxWall === remote.wallMs) {
       this.lastWallMs = remote.wallMs;
-      this.counter = remote.counter + 1;
+      this.counter = remote.counter;
+      this.incrementCounter();
     } else {
       this.lastWallMs = maxWall;
       this.counter = 0;

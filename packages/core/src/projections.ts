@@ -435,6 +435,7 @@ function rowToOp(row: LedgerDatabase['ops']): Op {
     tenantId: row.tenant_id,
     branchId: row.branch_id,
     deviceId: row.device_id,
+    seq: row.seq,
     hlc: row.hlc,
     actorUserId: row.actor_user_id,
     approverUserId: row.approver_user_id,
@@ -491,7 +492,7 @@ export interface LedgerIntegrityReport {
 }
 
 /**
- * Verifies per-device SHA-256 hash chains across `ops` AND verifies that every
+ * Verifies per-device SHA-256 hash chains across `ops` (in seq order) AND verifies that every
  * `stock_levels` row equals SUM(stock_movements.qty_base) (PLAN §13, HANDOFF §3 M03).
  */
 export async function verifyLedgerIntegrity(
@@ -500,8 +501,8 @@ export async function verifyLedgerIntegrity(
   const opRows = await db
     .selectFrom('ops')
     .selectAll()
-    .orderBy('hlc', 'asc')
-    .orderBy('id', 'asc')
+    .orderBy('device_id', 'asc')
+    .orderBy('seq', 'asc')
     .execute();
 
   const chainedOps: ChainedOp[] = opRows.map((row) => ({
@@ -509,6 +510,7 @@ export async function verifyLedgerIntegrity(
     tenantId: row.tenant_id,
     branchId: row.branch_id,
     deviceId: row.device_id,
+    seq: row.seq,
     hlc: row.hlc,
     actorUserId: row.actor_user_id,
     approverUserId: row.approver_user_id,

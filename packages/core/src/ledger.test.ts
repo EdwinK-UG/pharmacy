@@ -2,7 +2,8 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { describe, expect, it } from 'vitest';
 import { CommandBus, type CommandContext } from './command-bus.js';
-import { SafetyBlockError } from './fefo.js';
+import { SafetyBlockError, toKampalaIsoDate } from './fefo.js';
+import { compareHlc } from './hlc.js';
 import type { Op } from './ops.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
 
@@ -531,6 +532,231 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         mergedOrderB.db.destroy(),
         mergedInterleaved.db.destroy(),
       ]);
+    }
+  });
+
+  it('keeps hash chain linear and HLC monotonic after restart when system clock moves backwards', async () => {
+    const { db } = await createTestLedger();
+    try {
+      const day2 = 1_764_355_200_000; // 2025-11-28T16:00:00Z
+      const day1 = day2 - 86_400_000; // 1 day earlier (e.g. dead CMOS battery)
+
+      const busBeforeRestart = await CommandBus.open(db, 'dev-cmos');
+      const op1 = await busBeforeRestart.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-1', fields: { brandName: 'Panadol' } },
+        },
+        baseCtx('dev-cmos', day2),
+      );
+      const op2 = await busBeforeRestart.dispatch(
+        {
+          type: 'batch.received',
+          payload: {
+            batchId: 'batch-1',
+            productId: 'prod-1',
+            batchNo: 'B01',
+            expiryDate: '2028-12-31',
+            costPerBaseUnit: 50,
+            receivedAt: '2026-11-27T09:00:00Z',
+            qtyBase: 20,
+            movementId: 'mov-1',
+          },
+        },
+        baseCtx('dev-cmos', day2 + 1000),
+      );
+
+      // Simulate app restart with PC clock 1 day in the past
+      const busAfterRestart = await CommandBus.open(db, 'dev-cmos');
+      const op3 = await busAfterRestart.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-1', fields: { dosageForm: 'tablet' } },
+        },
+        baseCtx('dev-cmos', day1),
+      );
+      const op4 = await busAfterRestart.dispatch(
+        {
+          type: 'stock.moved',
+          payload: {
+            movementId: 'mov-adj-1',
+            batchId: 'batch-1',
+            productId: 'prod-1',
+            qtyBase: 5,
+            movementType: 'adjust',
+            reason: 'count check',
+          },
+        },
+        baseCtx('dev-cmos', day1 + 500),
+      );
+
+      expect([op1.seq, op2.seq, op3.seq, op4.seq]).toEqual([1, 2, 3, 4]);
+      expect(op2.prevHash).toBe(op1.hash);
+      expect(op3.prevHash).toBe(op2.hash);
+      expect(op4.prevHash).toBe(op3.hash);
+
+      expect(compareHlc(op1.hlc, op2.hlc)).toBe(-1);
+      expect(compareHlc(op2.hlc, op3.hlc)).toBe(-1);
+      expect(compareHlc(op3.hlc, op4.hlc)).toBe(-1);
+
+      const report = await verifyLedgerIntegrity(db);
+      expect(report.valid).toBe(true);
+      expect(report.checkedOps).toBe(4);
+      expect(report.hashChainErrors).toEqual([]);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('ingests incremental remote sync batches, skips duplicates idempotently, and rejects forks', async () => {
+    const source = await createTestLedger();
+    const target = await createTestLedger();
+    try {
+      const srcBus = await CommandBus.open(source.db, 'dev-src');
+      const tgtBus = await CommandBus.open(target.db, 'dev-tgt');
+
+      const op1 = await srcBus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-sync', fields: { brandName: 'SyncMed' } },
+        },
+        baseCtx('dev-src', 1_764_268_800_000),
+      );
+      const op2 = await srcBus.dispatch(
+        {
+          type: 'batch.received',
+          payload: {
+            batchId: 'batch-sync',
+            productId: 'prod-sync',
+            batchNo: 'SYN-01',
+            expiryDate: '2028-06-30',
+            costPerBaseUnit: 100,
+            receivedAt: '2026-11-27T08:00:00Z',
+            qtyBase: 40,
+            movementId: 'mov-sync-1',
+          },
+        },
+        baseCtx('dev-src', 1_764_268_801_000),
+      );
+      const op3 = await srcBus.dispatch(
+        {
+          type: 'stock.moved',
+          payload: {
+            movementId: 'mov-sync-2',
+            batchId: 'batch-sync',
+            productId: 'prod-sync',
+            qtyBase: -10,
+            movementType: 'adjust',
+            reason: 'transfer out',
+          },
+        },
+        baseCtx('dev-src', 1_764_268_802_000),
+      );
+      const op4 = await srcBus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-sync', fields: { vatCode: 'EXEMPT' } },
+        },
+        baseCtx('dev-src', 1_764_268_803_000),
+      );
+
+      // Batch 1: ops 1 and 2
+      const res1 = await tgtBus.ingestRemoteOps([op1, op2]);
+      expect(res1.inserted).toBe(2);
+
+      // Batch 2: overlapping op2 (idempotent) + new incremental ops 3 and 4
+      const res2 = await tgtBus.ingestRemoteOps([op2, op3, op4]);
+      expect(res2.inserted).toBe(2);
+
+      expect(await snapshotProjections(target.db)).toEqual(await snapshotProjections(source.db));
+      expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+
+      // Reject a forked/conflicting op at an already-stored seq
+      const forkedOp2: Op = { ...op2, hash: 'f'.repeat(64) };
+      await expect(tgtBus.ingestRemoteOps([forkedOp2])).rejects.toThrow(/Conflicting remote op/);
+    } finally {
+      await Promise.all([source.db.destroy(), target.db.destroy()]);
+    }
+  });
+
+  it('uses Africa/Kampala date for expiry checks (blocks expired batch at 01:00 EAT)', async () => {
+    const { db } = await createTestLedger();
+    try {
+      // 2026-06-01T22:00:00.000Z is 2026-06-02 01:00:00 Africa/Kampala (EAT, UTC+3)
+      const oneAmKampalaUtc = '2026-06-01T22:00:00.000Z';
+      expect(toKampalaIsoDate(oneAmKampalaUtc)).toBe('2026-06-02');
+
+      const bus = await CommandBus.open(db, 'dev-kla');
+      const ctxWithoutAsOf: CommandContext = {
+        tenantId: 'ten-pilot',
+        branchId: 'br-main',
+        deviceId: 'dev-kla',
+        actorUserId: 'usr-cashier',
+        nowMs: Date.parse(oneAmKampalaUtc),
+      };
+
+      await bus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-kla', fields: { brandName: 'Coartem' } },
+        },
+        ctxWithoutAsOf,
+      );
+      await bus.dispatch(
+        {
+          type: 'batch.received',
+          payload: {
+            batchId: 'batch-exp-yesterday-eat',
+            productId: 'prod-kla',
+            batchNo: 'CRT-0601',
+            expiryDate: '2026-06-01',
+            costPerBaseUnit: 500,
+            receivedAt: '2026-05-01T08:00:00Z',
+            qtyBase: 10,
+            movementId: 'mov-kla-rcv',
+          },
+        },
+        ctxWithoutAsOf,
+      );
+
+      // At 01:00 Kampala time on 2026-06-02 (still 2026-06-01 UTC), batch expiring 2026-06-01 MUST be blocked
+      await expect(
+        bus.dispatch(
+          {
+            type: 'sale.completed',
+            payload: {
+              saleId: 'sale-kla-expired',
+              number: 'RCP-KLA-0001',
+              channel: 'retail',
+              cashierId: 'usr-cashier',
+              subtotalUgx: 5000,
+              discountUgx: 0,
+              taxUgx: 0,
+              totalUgx: 5000,
+              roundingUgx: 0,
+              createdAt: oneAmKampalaUtc,
+              lines: [
+                {
+                  lineId: 'sl-kla-1',
+                  movementId: 'mov-kla-sale-1',
+                  productId: 'prod-kla',
+                  batchId: 'batch-exp-yesterday-eat',
+                  unitLevel: 'pack',
+                  qty: 1,
+                  qtyBase: 1,
+                  unitPriceUgx: 5000,
+                  discountUgx: 0,
+                  costBaseUgx: 500,
+                },
+              ],
+              payments: [{ paymentId: 'pay-kla-1', method: 'cash', amountUgx: 5000 }],
+            },
+          },
+          ctxWithoutAsOf,
+        ),
+      ).rejects.toThrow(SafetyBlockError);
+    } finally {
+      await db.destroy();
     }
   });
 });
