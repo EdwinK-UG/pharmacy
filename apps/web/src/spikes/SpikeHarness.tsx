@@ -8,6 +8,18 @@ import { SYNTHETIC_BENCHMARK_QUERIES, type SearchHit } from '@dawa/search';
 import { useEffect } from 'react';
 import { initPaddleOcrSpike, runPaddleOcrPredictSpike } from './ocr-runner.js';
 
+let sharedSqliteWorker: Worker | null = null;
+let sharedSearchWorker: Worker | null = null;
+
+function getSharedSqliteWorker(): Worker {
+  if (!sharedSqliteWorker) {
+    sharedSqliteWorker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+  }
+  return sharedSqliteWorker;
+}
+
 function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * p));
@@ -58,10 +70,8 @@ export default function SpikeHarness() {
   useEffect(() => {
     window.__DAWA_SPIKES__ = {
       async runSqliteSpike(dbName = '/dawa-spike.sqlite3') {
-        const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
-          type: 'module',
-        });
-        const executor = new SqliteWasmWorkerExecutor(worker);
+        const worker = getSharedSqliteWorker();
+        const executor = new SqliteWasmWorkerExecutor(worker, { terminateOnClose: false });
         const tOpen0 = performance.now();
         const pragmas = await executor.open(dbName);
         const openMs = performance.now() - tOpen0;
@@ -141,10 +151,8 @@ export default function SpikeHarness() {
       },
 
       async verifySqlitePersistence(dbName = '/dawa-spike.sqlite3') {
-        const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
-          type: 'module',
-        });
-        const executor = new SqliteWasmWorkerExecutor(worker);
+        const worker = getSharedSqliteWorker();
+        const executor = new SqliteWasmWorkerExecutor(worker, { terminateOnClose: false });
         const pragmas = await executor.open(dbName);
         const db = createDawaDb<SpikeDatabase>(executor);
         try {
@@ -156,9 +164,12 @@ export default function SpikeHarness() {
       },
 
       async runSearchSpike(count = 20_000) {
-        const worker = new Worker(new URL('./search.worker.ts', import.meta.url), {
-          type: 'module',
-        });
+        if (!sharedSearchWorker) {
+          sharedSearchWorker = new Worker(new URL('./search.worker.ts', import.meta.url), {
+            type: 'module',
+          });
+        }
+        const worker = sharedSearchWorker;
         let nextId = 1;
         const call = <T,>(payload: Record<string, unknown>): Promise<T> =>
           new Promise<T>((resolve, reject) => {
@@ -175,53 +186,49 @@ export default function SpikeHarness() {
             worker.postMessage({ ...payload, id });
           });
 
-        try {
-          const initStats = await call<{
-            size: number;
-            vocabularySize: number;
-            generateMs: number;
-            buildMs: number;
-          }>({ kind: 'init', count });
+        const initStats = await call<{
+          size: number;
+          vocabularySize: number;
+          generateMs: number;
+          buildMs: number;
+        }>({ kind: 'init', count });
 
-          const timings: number[] = [];
-          let allMatched = true;
-          let anchorPcmId: string | null = null;
+        const timings: number[] = [];
+        let allMatched = true;
+        let anchorPcmId: string | null = null;
 
-          // 3 rounds × 40 queries = 120 round-trip queries (main thread → worker → main thread)
-          for (let round = 0; round < 3; round++) {
-            for (const q of SYNTHETIC_BENCHMARK_QUERIES) {
-              const t0 = performance.now();
-              const res = await call<{ hits: SearchHit[]; workerMs: number }>({
-                kind: 'search',
-                query: q,
-                limit: 20,
-              });
-              const elapsed = performance.now() - t0;
-              timings.push(elapsed);
-              if (res.hits.length === 0) allMatched = false;
-              if (q === 'pcm 500') {
-                anchorPcmId = res.hits[0]?.productId ?? null;
-              }
+        // 3 rounds × 40 queries = 120 round-trip queries (main thread → worker → main thread)
+        for (let round = 0; round < 3; round++) {
+          for (const q of SYNTHETIC_BENCHMARK_QUERIES) {
+            const t0 = performance.now();
+            const res = await call<{ hits: SearchHit[]; workerMs: number }>({
+              kind: 'search',
+              query: q,
+              limit: 20,
+            });
+            const elapsed = performance.now() - t0;
+            timings.push(elapsed);
+            if (res.hits.length === 0) allMatched = false;
+            if (q === 'pcm 500') {
+              anchorPcmId = res.hits[0]?.productId ?? null;
             }
           }
-
-          timings.sort((a, b) => a - b);
-          return {
-            size: initStats.size,
-            vocabularySize: initStats.vocabularySize,
-            generateMs: initStats.generateMs,
-            buildMs: initStats.buildMs,
-            queryCount: timings.length,
-            p50Ms: percentile(timings, 0.5),
-            p95Ms: percentile(timings, 0.95),
-            p99Ms: percentile(timings, 0.99),
-            maxMs: timings[timings.length - 1] ?? 0,
-            allMatched,
-            anchorPcmId,
-          };
-        } finally {
-          worker.terminate();
         }
+
+        timings.sort((a, b) => a - b);
+        return {
+          size: initStats.size,
+          vocabularySize: initStats.vocabularySize,
+          generateMs: initStats.generateMs,
+          buildMs: initStats.buildMs,
+          queryCount: timings.length,
+          p50Ms: percentile(timings, 0.5),
+          p95Ms: percentile(timings, 0.95),
+          p99Ms: percentile(timings, 0.99),
+          maxMs: timings[timings.length - 1] ?? 0,
+          allMatched,
+          anchorPcmId,
+        };
       },
 
       initOcr: initPaddleOcrSpike,
