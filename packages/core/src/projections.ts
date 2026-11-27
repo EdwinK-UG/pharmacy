@@ -652,23 +652,46 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'sale.voided': {
       const p = validateOpPayload('sale.voided', op.payload);
+      const existingSale = await trx
+        .selectFrom('sales')
+        .select(['id', 'status'])
+        .where('id', '=', p.originalSaleId)
+        .executeTakeFirst();
+      if (existingSale?.status === 'voided') {
+        return;
+      }
+
       await trx
         .updateTable('sales')
         .set({ status: 'voided' })
         .where('id', '=', p.originalSaleId)
         .execute();
+
       for (const line of p.lines) {
-        await recordMovement(trx, {
-          id: line.movementId,
-          opId: op.id,
-          batchId: line.batchId,
-          productId: line.productId,
-          qtyBase: line.qtyBase,
-          type: 'refund',
-          refType: 'sale_void',
-          refId: p.voidId,
-          reason: p.reason,
-        });
+        if (line.batchId !== null) {
+          await recordMovement(trx, {
+            id: line.movementId,
+            opId: op.id,
+            batchId: line.batchId,
+            productId: line.productId,
+            qtyBase: line.qtyBase,
+            type: 'refund',
+            refType: 'sale_void',
+            refId: p.voidId,
+            reason: p.reason,
+          });
+        } else if (line.originalMovementId) {
+          // Cancel unallocated negative-stock movement so it is NOT deducted on next GRN
+          await trx
+            .updateTable('unallocated_stock_movements')
+            .set({
+              reconciled_batch_id: 'VOIDED',
+              reconciled_op_id: op.id,
+            })
+            .where('id', '=', line.originalMovementId)
+            .where('reconciled_batch_id', 'is', null)
+            .execute();
+        }
       }
       return;
     }

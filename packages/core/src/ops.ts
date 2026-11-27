@@ -228,7 +228,8 @@ export const SaleVoidedPayloadSchema = z.object({
   lines: z.array(
     z.object({
       movementId: z.string().min(1),
-      batchId: z.string().min(1),
+      originalMovementId: z.string().min(1).optional(),
+      batchId: z.string().nullable(),
       productId: z.string().min(1),
       qtyBase: safeInt.positive(),
     }),

@@ -163,9 +163,32 @@ export async function computeShiftZReport(
       .where('sale_id', 'in', completedIds)
       .execute();
 
+    const paymentsBySale = new Map<string, typeof payments>();
     for (const p of payments) {
-      const prev = paymentsByMethod[p.method] ?? ZERO_UGX;
-      paymentsByMethod[p.method] = ugx((prev as number) + p.amount);
+      let arr = paymentsBySale.get(p.sale_id);
+      if (!arr) {
+        arr = [];
+        paymentsBySale.set(p.sale_id, arr);
+      }
+      arr.push(p);
+    }
+
+    for (const sale of completedSales) {
+      const salePays = paymentsBySale.get(sale.id) ?? [];
+      const totalTendered = salePays.reduce((acc, p) => acc + p.amount, 0);
+      const changeGiven = Math.max(0, totalTendered - sale.total);
+      let remainingChange = changeGiven;
+
+      for (const p of salePays) {
+        let netAmount = p.amount;
+        if (p.method === 'cash' && remainingChange > 0) {
+          const deducted = Math.min(netAmount, remainingChange);
+          netAmount -= deducted;
+          remainingChange -= deducted;
+        }
+        const prev = paymentsByMethod[p.method] ?? ZERO_UGX;
+        paymentsByMethod[p.method] = ugx((prev as number) + netAmount);
+      }
     }
   }
 
@@ -193,4 +216,38 @@ export async function computeShiftZReport(
     countedCashUgx,
     cashVarianceUgx,
   };
+}
+
+/**
+ * Generates a monotonic per-device document number in the format
+ * `<DOC_TYPE>-<DEVICE_PREFIX>-<SEQ_6>` per PLAN §3.4 / QUESTIONS.md Q08.
+ */
+export async function nextDocumentNumber(
+  db: Kysely<LedgerDatabase>,
+  docType: 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN',
+  deviceId: string,
+): Promise<string> {
+  const prefix = deviceId
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-4)
+    .toUpperCase()
+    .padStart(4, 'X');
+  const seriesPrefix = `${docType}-${prefix}-`;
+
+  const rows = await db
+    .selectFrom('sales')
+    .select('number')
+    .where('device_id', '=', deviceId)
+    .where('number', 'like', `${seriesPrefix}%`)
+    .execute();
+
+  let maxSeq = 0;
+  for (const r of rows) {
+    const suffix = r.number.slice(seriesPrefix.length);
+    const n = Number.parseInt(suffix, 10);
+    if (Number.isSafeInteger(n) && n > maxSeq) {
+      maxSeq = n;
+    }
+  }
+  return `${seriesPrefix}${String(maxSeq + 1).padStart(6, '0')}`;
 }

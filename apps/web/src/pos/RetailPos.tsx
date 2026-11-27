@@ -1,12 +1,15 @@
 import {
+  assertUnitSplittable,
   baseQty,
   calculateTenderSummary,
   checkBatchSellable,
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
+  DOSAGE_SHORTHAND_PRESETS,
   formatExpiryMmYyyy,
   formatUgx,
   generateUlid,
+  nextDocumentNumber,
   parseDosageShorthand,
   parseQtyPrefixedSearch,
   parseScanInput,
@@ -27,11 +30,13 @@ import {
   type PrintJobStatus,
   type ReceiptDocument,
 } from '@dawa/print';
-import { PharmacySearchIndex, type IndexedProduct, type SearchHit } from '@dawa/search';
+import type { IndexedProduct, SearchHit } from '@dawa/search';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
+import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
+import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 
 export interface PosUnitOption {
   level: string;
@@ -69,12 +74,14 @@ export interface CartLine {
   unitPriceUgx: number;
   qty: number;
   discountUgx: number;
+  discountReason?: string | null;
   batchId: string | null;
   batchNo: string | null;
   expiryDate: string | null;
   costBaseUgx: number;
   dosageShorthand: string;
   labelInstructions: string | null;
+  suggestedBaseQty?: number | null;
   unallocatedNegative: boolean;
 }
 
@@ -94,7 +101,7 @@ interface RecentSaleRecord {
 }
 
 const ACTIVE_DRAFT_CART_ID = 'active-draft-cart';
-const MANAGER_PIN = '1234'; // Replaced by user-role PINs in M10
+const MANAGER_PIN = '1234'; // Replaced by per-user hashed PINs in M10
 
 export interface RetailPosProps {
   catalogVersion: number;
@@ -109,7 +116,16 @@ export function RetailPos({
 }: RetailPosProps) {
   const tenant = getActiveTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const searchIndexRef = useRef<PharmacySearchIndex>(new PharmacySearchIndex([]));
+  const customerInputRef = useRef<HTMLInputElement | null>(null);
+  const parkSeqRef = useRef(1);
+
+  // Dedicated production Web Worker for POS search (PLAN §4.1, ADR-003)
+  const searchWorkerRef = useRef<Worker | null>(null);
+  const workerReqIdRef = useRef(1);
+  const pendingSearchRef = useRef(
+    new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>(),
+  );
+
   const printQueueRef = useRef<BackgroundPrintQueue>(
     new BackgroundPrintQueue(
       typeof navigator !== 'undefined' && navigator.webdriver
@@ -128,6 +144,10 @@ export function RetailPos({
   const [selectedLineIdx, setSelectedLineIdx] = useState(0);
   const [parkedCarts, setParkedCarts] = useState<ParkedCartRecord[]>([]);
 
+  // Optional customer bar (F2)
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const [customerLabel, setCustomerLabel] = useState('');
+
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [lastPrintJob, setLastPrintJob] = useState<PrintJobStatus | null>(null);
@@ -141,17 +161,20 @@ export function RetailPos({
   const [momoMethod, setMomoMethod] = useState<'momo_mtn' | 'momo_airtel'>('momo_mtn');
   const [momoAmountStr, setMomoAmountStr] = useState('');
   const [momoRef, setMomoRef] = useState('');
+  const [tenderError, setTenderError] = useState<string | null>(null);
   const [submittingSale, setSubmittingSale] = useState(false);
 
-  // PIN prompt state (negative stock override / discount / void)
+  // PIN prompt state (negative stock override / discount / void / refund)
   const [pinPrompt, setPinPrompt] = useState<{
     title: string;
     detail: string;
     requireReason?: boolean;
-    onApprove: (reason: string) => Promise<void> | void;
+    discountInput?: { maxUgx: number };
+    onApprove: (reason: string, discountUgx?: number) => Promise<void> | void;
   } | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinReason, setPinReason] = useState('');
+  const [pinDiscountStr, setPinDiscountStr] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
 
   // Shift & Z-report state
@@ -162,9 +185,45 @@ export function RetailPos({
   const [zReport, setZReport] = useState<ShiftZReport | null>(null);
   const [recentSales, setRecentSales] = useState<RecentSaleRecord[]>([]);
 
+  // Initialize & clean up dedicated POS search Web Worker
   useEffect(() => {
-    onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen);
-  }, [cart.length, tenderOpen, shiftModalOpen, onCartActiveChange]);
+    const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    const pendingMap = pendingSearchRef.current;
+    worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
+      const msg = ev.data;
+      const entry = pendingMap.get(msg.id);
+      if (!entry) return;
+      pendingMap.delete(msg.id);
+      if (msg.ok) entry.resolve(msg.data);
+      else entry.reject(new Error(msg.error));
+    });
+    searchWorkerRef.current = worker;
+    return () => {
+      worker.terminate();
+      searchWorkerRef.current = null;
+      pendingMap.clear();
+    };
+  }, []);
+
+  const callSearchWorker = useCallback(<T,>(req: PosSearchWorkerPayload): Promise<T> => {
+    const worker = searchWorkerRef.current;
+    if (!worker) return Promise.resolve([] as unknown as T);
+    const id = workerReqIdRef.current++;
+    return new Promise<T>((resolve, reject) => {
+      pendingSearchRef.current.set(id, {
+        resolve: (v) => resolve(v as T),
+        reject,
+      });
+      worker.postMessage({ ...req, id });
+    });
+  }, []);
+
+  // Include pinPrompt in idle guard so SW updates never fire during Manager PIN dialogs
+  useEffect(() => {
+    onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || pinPrompt !== null);
+  }, [cart.length, tenderOpen, shiftModalOpen, pinPrompt, onCartActiveChange]);
 
   const loadPosState = useCallback(async () => {
     const { db } = await getAppLedger();
@@ -267,7 +326,7 @@ export function RetailPos({
       });
     }
 
-    searchIndexRef.current = new PharmacySearchIndex(searchable);
+    await callSearchWorker({ kind: 'build', products: searchable });
     setProductsById(nextMap);
     setBarcodeToProductId(bcMap);
 
@@ -282,16 +341,16 @@ export function RetailPos({
       }
     }
 
-    setParkedCarts(
-      parkedRows
-        .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
-        .map((r) => ({
-          id: r.id,
-          label: r.label,
-          lines: JSON.parse(r.payload_json) as CartLine[],
-          updatedAt: r.updated_at,
-        })),
-    );
+    const nonDraftParked = parkedRows
+      .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
+      .map((r) => ({
+        id: r.id,
+        label: r.label,
+        lines: JSON.parse(r.payload_json) as CartLine[],
+        updatedAt: r.updated_at,
+      }));
+    setParkedCarts(nonDraftParked);
+    parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
 
     setActiveShiftId(openShift?.id ?? null);
     setRecentSales(
@@ -303,13 +362,12 @@ export function RetailPos({
         createdAt: s.created_at,
       })),
     );
-  }, []);
+  }, [callSearchWorker]);
 
   useEffect(() => {
     void loadPosState();
   }, [loadPosState, catalogVersion]);
 
-  // Persist active draft cart to SQLite on every mutation (power-cut safe per PLAN §4.1)
   const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
     try {
       const { db, deviceId } = await getAppLedger();
@@ -351,7 +409,7 @@ export function RetailPos({
     [persistActiveDraft],
   );
 
-  // Live search on query change
+  // Live async search via Web Worker on query change
   useEffect(() => {
     const { query: cleanQ } = parseQtyPrefixedSearch(query);
     if (!cleanQ) {
@@ -359,10 +417,17 @@ export function RetailPos({
       setSelectedHitIdx(0);
       return;
     }
-    const res = searchIndexRef.current.search(cleanQ, 8);
-    setHits(res);
-    setSelectedHitIdx(0);
-  }, [query, productsById]);
+    let cancelled = false;
+    void callSearchWorker<SearchHit[]>({ kind: 'search', query: cleanQ, limit: 8 }).then((res) => {
+      if (!cancelled) {
+        setHits(res);
+        setSelectedHitIdx(0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [query, productsById, callSearchWorker]);
 
   const addProductToCart = useCallback(
     (productId: string, qty = 1, overrideBatchId?: string) => {
@@ -381,63 +446,105 @@ export function RetailPos({
         sellPriceUgx: 0,
         splittable: true,
       };
+      const baseUnit = prod.units.find((u) => u.baseQty === 1) ?? {
+        level: prod.dosageForm,
+        name: prod.dosageForm,
+        baseQty: 1,
+        sellPriceUgx: defaultUnit.sellPriceUgx,
+        splittable: defaultUnit.splittable,
+      };
+
       const requestedBase = baseQty(qty * defaultUnit.baseQty);
       const todayIso = toKampalaIsoDate(Date.now());
 
-      const pushLine = (
+      const buildLine = (
+        unit: PosUnitOption,
+        lineQty: number,
         batchId: string | null,
         batchNo: string | null,
         expiryDate: string | null,
         costBaseUgx: number,
         unallocatedNegative: boolean,
-      ) => {
-        updateCart((prev) => [
-          ...prev,
-          {
-            lineKey: `${productId}-${generateUlid()}`,
-            productId: prod.id,
-            brandName: prod.brandName,
-            strengthLabel: prod.strengthValue
-              ? `${prod.strengthValue} ${prod.strengthUnit}`.trim()
-              : '',
-            dosageForm: prod.dosageForm,
-            unitLevel: defaultUnit.level,
-            unitName: defaultUnit.name,
-            unitBaseQty: defaultUnit.baseQty,
-            unitPriceUgx: defaultUnit.sellPriceUgx,
-            qty,
-            discountUgx: 0,
-            batchId,
-            batchNo,
-            expiryDate,
-            costBaseUgx,
-            dosageShorthand: '',
-            labelInstructions: null,
-            unallocatedNegative,
-          },
-        ]);
-        setQuery('');
-        searchInputRef.current?.focus();
-      };
+      ): CartLine => ({
+        lineKey: `${productId}-${generateUlid()}`,
+        productId: prod.id,
+        brandName: prod.brandName,
+        strengthLabel: prod.strengthValue
+          ? `${prod.strengthValue} ${prod.strengthUnit}`.trim()
+          : '',
+        dosageForm: prod.dosageForm,
+        unitLevel: unit.level,
+        unitName: unit.name,
+        unitBaseQty: unit.baseQty,
+        unitPriceUgx: unit.sellPriceUgx,
+        qty: lineQty,
+        discountUgx: 0,
+        batchId,
+        batchNo,
+        expiryDate,
+        costBaseUgx,
+        dosageShorthand: '',
+        labelInstructions: null,
+        suggestedBaseQty: null,
+        unallocatedNegative,
+      });
 
       try {
         const fefo = selectFefoBatches(prod.batches, requestedBase, todayIso, {
           ...(overrideBatchId ? { overrideBatchId } : {}),
         });
 
-        const firstAlloc = fefo.allocations[0];
-        if (firstAlloc && (fefo.shortfallBase as number) === 0) {
-          pushLine(
-            firstAlloc.batchId,
-            firstAlloc.batchNo,
-            firstAlloc.expiryDate,
-            firstAlloc.costPerBaseUnit as number,
-            false,
-          );
+        // Full FEFO allocation (including multi-batch splits — never truncate to first batch!)
+        if ((fefo.shortfallBase as number) === 0 && fefo.allocations.length > 0) {
+          const newLines: CartLine[] = [];
+          for (const alloc of fefo.allocations) {
+            const allocBase = alloc.qtyBase as number;
+            if (allocBase % defaultUnit.baseQty === 0) {
+              newLines.push(
+                buildLine(
+                  defaultUnit,
+                  allocBase / defaultUnit.baseQty,
+                  alloc.batchId,
+                  alloc.batchNo,
+                  alloc.expiryDate,
+                  alloc.costPerBaseUnit as number,
+                  false,
+                ),
+              );
+            } else {
+              // Split across base units when a batch boundary falls mid-pack
+              assertUnitSplittable(
+                {
+                  ...baseUnit,
+                  baseQty: baseQty(baseUnit.baseQty),
+                  sellPrice: ugx(baseUnit.sellPriceUgx),
+                },
+                prod.units.map((u) => ({
+                  ...u,
+                  baseQty: baseQty(u.baseQty),
+                  sellPrice: ugx(u.sellPriceUgx),
+                })),
+              );
+              newLines.push(
+                buildLine(
+                  baseUnit,
+                  allocBase,
+                  alloc.batchId,
+                  alloc.batchNo,
+                  alloc.expiryDate,
+                  alloc.costPerBaseUnit as number,
+                  false,
+                ),
+              );
+            }
+          }
+          updateCart((prev) => [...prev, ...newLines]);
+          setQuery('');
+          searchInputRef.current?.focus();
           return;
         }
 
-        // Insufficient sellable stock: check if only expired/blocked stock exists vs zero stock
+        // Check if all existing batches are hard-blocked (expired/recalled/quarantined/damaged)
         const hasAnyBatches = prod.batches.length > 0;
         const hasOnlyBlockedStock =
           hasAnyBatches &&
@@ -456,12 +563,41 @@ export function RetailPos({
         if (DEFAULT_POS_SETTINGS.allowNegativeStock === 'pin_override') {
           setPinInput('');
           setPinReason('');
+          setPinDiscountStr('');
           setPinError(null);
           setPinPrompt({
             title: 'Manager PIN Required — Negative Stock',
             detail: `${prod.brandName} has insufficient sellable stock (short by ${String(fefo.shortfallBase)} base units). Enter manager PIN to sell as unallocated negative stock (reconciled on next GRN).`,
             onApprove: () => {
-              pushLine(null, 'UNALLOCATED', null, 0, true);
+              const allocatedLines: CartLine[] = fefo.allocations.map((alloc) => {
+                const allocBase = alloc.qtyBase as number;
+                const useDefault = allocBase % defaultUnit.baseQty === 0;
+                return buildLine(
+                  useDefault ? defaultUnit : baseUnit,
+                  useDefault ? allocBase / defaultUnit.baseQty : allocBase,
+                  alloc.batchId,
+                  alloc.batchNo,
+                  alloc.expiryDate,
+                  alloc.costPerBaseUnit as number,
+                  false,
+                );
+              });
+              const shortBase = fefo.shortfallBase as number;
+              const useDefaultShort = shortBase % defaultUnit.baseQty === 0;
+              allocatedLines.push(
+                buildLine(
+                  useDefaultShort ? defaultUnit : baseUnit,
+                  useDefaultShort ? shortBase / defaultUnit.baseQty : shortBase,
+                  null,
+                  'UNALLOCATED',
+                  null,
+                  0,
+                  true,
+                ),
+              );
+              updateCart((prev) => [...prev, ...allocatedLines]);
+              setQuery('');
+              searchInputRef.current?.focus();
             },
           });
         } else {
@@ -482,7 +618,6 @@ export function RetailPos({
         const todayIso = toKampalaIsoDate(Date.now());
 
         if (parsed.kind === 'gs1') {
-          // Match product by GTIN-14 or derived EAN-13
           const prodId =
             (parsed.gtin14 ? barcodeToProductId.get(parsed.gtin14) : undefined) ??
             (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
@@ -515,7 +650,10 @@ export function RetailPos({
             }
           }
 
-          addProductToCart(prodId, 1, matchedBatch?.id);
+          // Only override FEFO when the scanned batch actually has local stock > 0
+          const usableOverrideId =
+            matchedBatch && (matchedBatch.qtyBase as number) > 0 ? matchedBatch.id : undefined;
+          addProductToCart(prodId, 1, usableOverrideId);
           return;
         }
 
@@ -563,18 +701,19 @@ export function RetailPos({
         roundingStep,
       );
       if (!summary.isSettled) {
-        setSafetyAlert(`Payment short by ${formatUgx(summary.shortfallUgx)}`);
+        setTenderError(`Payment short by ${formatUgx(summary.shortfallUgx)}`);
         return;
       }
 
       setSubmittingSale(true);
       setSafetyAlert(null);
+      setTenderError(null);
       try {
-        const { bus, deviceId } = await getAppLedger();
+        const { db, bus, deviceId } = await getAppLedger();
         const nowMs = Date.now();
         const createdAt = new Date(nowMs).toISOString();
         const saleId = `sale-${generateUlid(nowMs)}`;
-        const receiptNumber = `RCP-${deviceId.slice(-4).toUpperCase()}-${String(nowMs).slice(-6)}`;
+        const receiptNumber = await nextDocumentNumber(db, 'RCP', deviceId);
 
         await bus.dispatch(
           {
@@ -584,6 +723,7 @@ export function RetailPos({
               number: receiptNumber,
               channel: 'retail',
               cashierId: 'usr-cashier',
+              customerId: customerLabel.trim() || null,
               shiftId: activeShiftId,
               subtotalUgx: summary.subtotalUgx as number,
               discountUgx: summary.discountUgx as number,
@@ -621,7 +761,6 @@ export function RetailPos({
           },
         );
 
-        // Non-blocking background print
         const receiptDoc: ReceiptDocument = {
           tradingName: tenant.tradingName,
           legalName: tenant.legalName,
@@ -655,6 +794,8 @@ export function RetailPos({
         setCart([]);
         await persistActiveDraft([]);
         setPayments([]);
+        setCustomerLabel('');
+        setCustomerOpen(false);
         setTenderOpen(false);
         setStatusBanner(
           `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}`,
@@ -675,6 +816,7 @@ export function RetailPos({
       subtotalUgx,
       discountUgx,
       roundingStep,
+      customerLabel,
       activeShiftId,
       tenant,
       persistActiveDraft,
@@ -687,7 +829,8 @@ export function RetailPos({
     if (cart.length === 0) return;
     const { db, deviceId } = await getAppLedger();
     const id = `park-${generateUlid()}`;
-    const label = `Customer #${String(parkedCarts.length + 1)} (${String(cart.length)} items)`;
+    const seq = parkSeqRef.current++;
+    const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
     await db
       .insertInto('parked_carts')
       .values({
@@ -704,7 +847,7 @@ export function RetailPos({
     await loadPosState();
     setStatusBanner(`Parked cart: ${label}`);
     searchInputRef.current?.focus();
-  }, [cart, parkedCarts.length, persistActiveDraft, loadPosState]);
+  }, [cart, persistActiveDraft, loadPosState]);
 
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
@@ -719,33 +862,134 @@ export function RetailPos({
 
   const cycleLineUnit = useCallback(
     (lineIdx: number) => {
+      const line = cart[lineIdx];
+      if (!line) return;
+      const prod = productsById.get(line.productId);
+      if (!prod || prod.units.length <= 1) return;
+
+      const curIdx = prod.units.findIndex((u) => u.level === line.unitLevel);
+      const curUnit = prod.units[curIdx];
+      const nextUnit = prod.units[(curIdx + 1) % prod.units.length];
+      if (!curUnit || !nextUnit) return;
+
+      // Enforce splittable rule when cycling to a smaller unit (PLAN §4.3)
+      if (nextUnit.baseQty < curUnit.baseQty) {
+        try {
+          assertUnitSplittable(
+            {
+              ...nextUnit,
+              baseQty: baseQty(nextUnit.baseQty),
+              sellPrice: ugx(nextUnit.sellPriceUgx),
+            },
+            prod.units.map((u) => ({
+              ...u,
+              baseQty: baseQty(u.baseQty),
+              sellPrice: ugx(u.sellPriceUgx),
+            })),
+          );
+        } catch (err) {
+          setSafetyAlert(err instanceof Error ? err.message : String(err));
+          return;
+        }
+      }
+
       updateCart((prev) =>
-        prev.map((line, idx) => {
-          if (idx !== lineIdx) return line;
-          const prod = productsById.get(line.productId);
-          if (!prod || prod.units.length <= 1) return line;
-          const curIdx = prod.units.findIndex((u) => u.level === line.unitLevel);
-          const nextUnit = prod.units[(curIdx + 1) % prod.units.length];
-          if (!nextUnit) return line;
-          return {
-            ...line,
-            unitLevel: nextUnit.level,
-            unitName: nextUnit.name,
-            unitBaseQty: nextUnit.baseQty,
-            unitPriceUgx: nextUnit.sellPriceUgx,
-          };
-        }),
+        prev.map((l, idx) =>
+          idx === lineIdx
+            ? {
+                ...l,
+                unitLevel: nextUnit.level,
+                unitName: nextUnit.name,
+                unitBaseQty: nextUnit.baseQty,
+                unitPriceUgx: nextUnit.sellPriceUgx,
+              }
+            : l,
+        ),
       );
     },
-    [productsById, updateCart],
+    [cart, productsById, updateCart],
   );
+
+  const adjustLineQty = useCallback(
+    (lineIdx: number, delta: number) => {
+      const line = cart[lineIdx];
+      if (!line) return;
+      const nextQty = line.qty + delta;
+      if (nextQty <= 0) {
+        updateCart((prev) => prev.filter((_, i) => i !== lineIdx));
+        return;
+      }
+
+      if (delta > 0 && line.batchId) {
+        const prod = productsById.get(line.productId);
+        const batch = prod?.batches.find((b) => b.id === line.batchId);
+        const batchStock = (batch?.qtyBase as number | undefined) ?? 0;
+        const neededBase = nextQty * line.unitBaseQty;
+        if (neededBase > batchStock) {
+          // Re-run FEFO to allocate from additional batches or prompt Manager PIN
+          addProductToCart(line.productId, delta);
+          return;
+        }
+      }
+
+      updateCart((prev) => prev.map((l, i) => (i === lineIdx ? { ...l, qty: nextQty } : l)));
+    },
+    [cart, productsById, updateCart, addProductToCart],
+  );
+
+  const requestLineDiscount = (lineIdx: number) => {
+    const line = cart[lineIdx];
+    if (!line) return;
+    const maxUgx = line.qty * line.unitPriceUgx;
+    setPinInput('');
+    setPinReason('');
+    setPinDiscountStr(String(line.discountUgx || ''));
+    setPinError(null);
+    setPinPrompt({
+      title: `Manager PIN — Line Discount (${line.brandName})`,
+      detail: `Enter discount amount in whole UGX (max ${formatUgx(ugx(maxUgx))}) and reason.`,
+      requireReason: true,
+      discountInput: { maxUgx },
+      onApprove: (reason, discountAmt) => {
+        const safeDisc = discountAmt ?? 0;
+        updateCart((prev) =>
+          prev.map((l, i) =>
+            i === lineIdx ? { ...l, discountUgx: safeDisc, discountReason: reason } : l,
+          ),
+        );
+        setStatusBanner(`Applied ${formatUgx(ugx(safeDisc))} discount on ${line.brandName}`);
+      },
+    });
+  };
 
   // Global POS keyboard shortcuts (PLAN §4.3)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (pinPrompt || shiftModalOpen) return;
+      if (pinPrompt || shiftModalOpen) {
+        if (e.key === 'Escape') {
+          setPinPrompt(null);
+          setShiftModalOpen(false);
+        }
+        return;
+      }
 
-      if (e.key === 'F4') {
+      if (tenderOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setTenderOpen(false);
+          searchInputRef.current?.focus();
+        }
+        return;
+      }
+
+      const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
+      const inSearch = document.activeElement === searchInputRef.current;
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        setCustomerOpen((open) => !open);
+        setTimeout(() => customerInputRef.current?.focus(), 0);
+      } else if (e.key === 'F4') {
         e.preventDefault();
         void parkCurrentCart();
       } else if (e.key === 'F8') {
@@ -764,16 +1008,18 @@ export function RetailPos({
           const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
           setMomoAmountStr(String(exactSummary.payableTotalUgx));
         }
-      } else if (e.key === 'Tab' && !tenderOpen && cart.length > 0) {
+      } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
+        // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
         e.preventDefault();
         cycleLineUnit(Math.min(selectedLineIdx, cart.length - 1));
-      } else if (e.key === 'Escape') {
-        if (tenderOpen) {
-          setTenderOpen(false);
-          searchInputRef.current?.focus();
-        } else if (query) {
-          setQuery('');
-        }
+      } else if ((e.key === '+' || e.key === '=') && activeTag !== 'input' && cart.length > 0) {
+        e.preventDefault();
+        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), 1);
+      } else if (e.key === '-' && activeTag !== 'input' && cart.length > 0) {
+        e.preventDefault();
+        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), -1);
+      } else if (e.key === 'Escape' && query) {
+        setQuery('');
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -791,6 +1037,7 @@ export function RetailPos({
     parkCurrentCart,
     completeSale,
     cycleLineUnit,
+    adjustLineQty,
   ]);
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -805,12 +1052,15 @@ export function RetailPos({
       const trimmed = query.trim();
       if (!trimmed) return;
 
-      // Direct barcode or GS1 DataMatrix entry
-      if (
-        barcodeToProductId.has(trimmed) ||
-        trimmed.startsWith('(01)') ||
-        trimmed.startsWith(']d2')
-      ) {
+      // Direct barcode or any GS1 DataMatrix / GS1-128 payload
+      const looksLikeGs1 =
+        trimmed.includes('\u001d') ||
+        trimmed.startsWith(']d2') ||
+        trimmed.startsWith(']C1') ||
+        /^\(\d{2,4}\)/.test(trimmed) ||
+        /^01\d{14}/.test(trimmed);
+
+      if (barcodeToProductId.has(trimmed) || looksLikeGs1) {
         handleBarcodeOrGs1Scan(trimmed);
         setQuery('');
         return;
@@ -821,6 +1071,21 @@ export function RetailPos({
       if (top) {
         addProductToCart(top.productId, qty);
       }
+    }
+  };
+
+  const handleImageScan = async (file: File | null) => {
+    if (!file) return;
+    setSafetyAlert(null);
+    try {
+      const decoded = await decodeBarcodeFromBlob(file);
+      if (!decoded) {
+        setSafetyAlert('No DataMatrix or barcode detected in image.');
+        return;
+      }
+      handleBarcodeOrGs1Scan(decoded);
+    } catch (err) {
+      setSafetyAlert(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -902,10 +1167,11 @@ export function RetailPos({
   const requestVoidSale = (sale: RecentSaleRecord) => {
     setPinInput('');
     setPinReason('');
+    setPinDiscountStr('');
     setPinError(null);
     setPinPrompt({
       title: `Manager PIN — Void Sale ${sale.number}`,
-      detail: `Restores stock for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}).`,
+      detail: `Cancels ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores stock.`,
       requireReason: true,
       onApprove: async (reason) => {
         const { bus, db, deviceId } = await getAppLedger();
@@ -914,22 +1180,35 @@ export function RetailPos({
           .selectAll()
           .where('sale_id', '=', sale.id)
           .execute();
+        const unallocRows = await db
+          .selectFrom('unallocated_stock_movements')
+          .selectAll()
+          .where('reconciled_batch_id', 'is', null)
+          .execute();
+
         await bus.dispatch(
           {
             type: 'sale.voided',
             payload: {
               voidId: `void-${generateUlid()}`,
               originalSaleId: sale.id,
-              reason: reason || 'Cashier void',
+              reason,
               voidedAt: new Date().toISOString(),
-              lines: lines
-                .filter((l) => l.batch_id !== null)
-                .map((l) => ({
+              lines: lines.map((l) => {
+                const matchedUnalloc =
+                  l.batch_id === null
+                    ? unallocRows.find(
+                        (u) => u.product_id === l.product_id && Math.abs(u.qty_base) === l.qty_base,
+                      )
+                    : undefined;
+                return {
                   movementId: `mov-void-${generateUlid()}`,
-                  batchId: l.batch_id ?? '',
+                  ...(matchedUnalloc ? { originalMovementId: matchedUnalloc.id } : {}),
+                  batchId: l.batch_id,
                   productId: l.product_id,
                   qtyBase: l.qty_base,
-                })),
+                };
+              }),
             },
           },
           {
@@ -949,6 +1228,59 @@ export function RetailPos({
     });
   };
 
+  const requestRefundSale = (sale: RecentSaleRecord) => {
+    setPinInput('');
+    setPinReason('');
+    setPinDiscountStr('');
+    setPinError(null);
+    setPinPrompt({
+      title: `Manager PIN — Refund Sale ${sale.number}`,
+      detail: `Records a customer refund for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores batched stock.`,
+      requireReason: true,
+      onApprove: async (reason) => {
+        const { bus, db, deviceId } = await getAppLedger();
+        const lines = await db
+          .selectFrom('sale_lines')
+          .selectAll()
+          .where('sale_id', '=', sale.id)
+          .execute();
+        const batchedLines = lines.filter((l) => l.batch_id !== null);
+        if (batchedLines.length === 0) {
+          setSafetyAlert(`Sale ${sale.number} has no batched lines to refund; use Void instead.`);
+          return;
+        }
+        await bus.dispatch(
+          {
+            type: 'sale.refunded',
+            payload: {
+              refundId: `ref-${generateUlid()}`,
+              originalSaleId: sale.id,
+              reason,
+              createdAt: new Date().toISOString(),
+              lines: batchedLines.map((l) => ({
+                movementId: `mov-ref-${generateUlid()}`,
+                batchId: l.batch_id ?? '',
+                productId: l.product_id,
+                qtyBase: l.qty_base,
+              })),
+            },
+          },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId,
+            actorUserId: 'usr-cashier',
+            approverUserId: 'usr-manager',
+          },
+        );
+        await loadPosState();
+        setStatusBanner(`Refunded sale ${sale.number}`);
+      },
+    });
+  };
+
+  const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
+
   return (
     <div className="space-y-4">
       {/* Shortcut & Shift Bar */}
@@ -961,7 +1293,11 @@ export function RetailPos({
           </span>
           <span>
             <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">Tab</kbd>{' '}
-            Cycle Unit
+            Unit
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F2</kbd>{' '}
+            Customer
           </span>
           <span>
             <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F4</kbd>{' '}
@@ -998,6 +1334,31 @@ export function RetailPos({
           </button>
         </div>
       </div>
+
+      {/* Optional Customer Bar (F2) */}
+      {customerOpen && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex items-center gap-3 text-xs">
+          <label htmlFor="pos-customer" className="font-semibold text-slate-700">
+            Customer (Optional):
+          </label>
+          <input
+            ref={customerInputRef}
+            id="pos-customer"
+            type="text"
+            value={customerLabel}
+            onChange={(e) => setCustomerLabel(e.target.value)}
+            placeholder="Name or phone (leave blank for anonymous sale)"
+            className="flex-1 rounded border border-slate-300 px-2.5 py-1 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => setCustomerOpen(false)}
+            className="text-slate-500 underline"
+          >
+            Done
+          </button>
+        </div>
+      )}
 
       {/* Alerts */}
       {safetyAlert && (
@@ -1042,12 +1403,27 @@ export function RetailPos({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Search Column */}
         <section className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-          <label
-            htmlFor="pos-search"
-            className="block text-xs font-semibold uppercase text-slate-500"
-          >
-            Search Drug / Scan Barcode (e.g. &ldquo;3*amox&rdquo;, &ldquo;pcm&rdquo;, EAN-13)
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="pos-search"
+              className="block text-xs font-semibold uppercase text-slate-500"
+            >
+              Search / Scan (&ldquo;3*amox&rdquo;, EAN-13, GS1)
+            </label>
+            <label className="cursor-pointer rounded border border-slate-300 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Scan Image (ZXing)
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void handleImageScan(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+
           <input
             ref={searchInputRef}
             id="pos-search"
@@ -1117,22 +1493,20 @@ export function RetailPos({
         <section className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-col justify-between space-y-4">
           <div>
             <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-3">
-              <h2 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-slate-900">
                 Active Cart ({cart.length})
-              </h2>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="park-cart-btn"
-                  disabled={cart.length === 0}
-                  onClick={() => {
-                    void parkCurrentCart();
-                  }}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40"
-                >
-                  Park (F4)
-                </button>
-              </div>
+              </h3>
+              <button
+                type="button"
+                data-testid="park-cart-btn"
+                disabled={cart.length === 0}
+                onClick={() => {
+                  void parkCurrentCart();
+                }}
+                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40"
+              >
+                Park (F4)
+              </button>
             </div>
 
             {cart.length === 0 ? (
@@ -1141,97 +1515,147 @@ export function RetailPos({
               </p>
             ) : (
               <ul data-testid="pos-cart-lines" className="divide-y divide-slate-100 space-y-2">
-                {cart.map((line, idx) => (
-                  <li
-                    key={line.lineKey}
-                    onClick={() => setSelectedLineIdx(idx)}
-                    className={`pt-2 rounded-lg p-2 ${
-                      idx === selectedLineIdx ? 'bg-slate-50' : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <span className="font-medium text-slate-900">{line.brandName}</span>{' '}
-                        <span className="text-xs text-slate-500">{line.strengthLabel}</span>
-                        <div className="text-xs text-slate-500">
-                          Batch: {line.batchNo ?? 'UNALLOCATED'}
-                          {line.expiryDate ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}` : ''}
+                {cart.map((line, idx) => {
+                  const unitWord =
+                    line.dosageForm === 'syrup' || line.dosageForm === 'suspension'
+                      ? 'ml'
+                      : line.dosageForm;
+                  return (
+                    <li
+                      key={line.lineKey}
+                      onClick={() => setSelectedLineIdx(idx)}
+                      className={`pt-2 rounded-lg p-2 ${
+                        idx === selectedLineIdx ? 'bg-slate-50' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-medium text-slate-900">{line.brandName}</span>{' '}
+                          <span className="text-xs text-slate-500">{line.strengthLabel}</span>
+                          <div className="text-xs text-slate-500">
+                            Batch: {line.batchNo ?? 'UNALLOCATED'}
+                            {line.expiryDate ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}` : ''}
+                            {line.discountUgx > 0 && (
+                              <span className="ml-2 text-amber-700">
+                                -{formatUgx(ugx(line.discountUgx))}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => cycleLineUnit(idx)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-medium"
+                            title="Cycle unit (Tab)"
+                          >
+                            {line.unitName}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestLineDiscount(idx)}
+                            className="rounded border border-amber-300 px-1.5 py-0.5 text-xs text-amber-800 hover:bg-amber-50"
+                            title="Line discount (Manager PIN)"
+                          >
+                            Disc
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Decrease quantity"
+                            onClick={() => adjustLineQty(idx, -1)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
+                          >
+                            -
+                          </button>
+                          <span className="w-6 text-center font-mono text-sm font-semibold">
+                            {line.qty}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Increase quantity"
+                            onClick={() => adjustLineQty(idx, 1)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
+                          >
+                            +
+                          </button>
+                          <span className="w-24 text-right font-mono font-semibold text-sm">
+                            {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
+                          </span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => cycleLineUnit(idx)}
-                          className="rounded border border-slate-300 px-2 py-0.5 text-xs font-medium"
-                          title="Cycle unit (Tab)"
-                        >
-                          {line.unitName}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Decrease quantity"
-                          onClick={() =>
+                      {/* Dosage shorthand row + presets + suggested qty */}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                        <input
+                          type="text"
+                          placeholder="Dose e.g. 1x3x5"
+                          value={line.dosageShorthand}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            const parsed = parseDosageShorthand(rawVal, unitWord);
                             updateCart((prev) =>
-                              prev
-                                .map((l, i) => (i === idx ? { ...l, qty: l.qty - 1 } : l))
-                                .filter((l) => l.qty > 0),
-                            )
-                          }
-                          className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
-                        >
-                          -
-                        </button>
-                        <span className="w-6 text-center font-mono text-sm font-semibold">
-                          {line.qty}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="Increase quantity"
-                          onClick={() =>
-                            updateCart((prev) =>
-                              prev.map((l, i) => (i === idx ? { ...l, qty: l.qty + 1 } : l)),
-                            )
-                          }
-                          className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
-                        >
-                          +
-                        </button>
-                        <span className="w-24 text-right font-mono font-semibold text-sm">
-                          {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
-                        </span>
+                              prev.map((l, i) =>
+                                i === idx
+                                  ? {
+                                      ...l,
+                                      dosageShorthand: rawVal,
+                                      labelInstructions: parsed?.instructions ?? null,
+                                      suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
+                                    }
+                                  : l,
+                              ),
+                            );
+                          }}
+                          className="w-28 rounded border border-slate-200 px-2 py-0.5 text-xs font-mono"
+                        />
+                        {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
+                          <button
+                            key={preset.code}
+                            type="button"
+                            onClick={() => {
+                              const parsed = parseDosageShorthand(preset.shorthand, unitWord);
+                              updateCart((prev) =>
+                                prev.map((l, i) =>
+                                  i === idx
+                                    ? {
+                                        ...l,
+                                        dosageShorthand: preset.shorthand,
+                                        labelInstructions:
+                                          parsed?.instructions ?? preset.instructions,
+                                        suggestedBaseQty: preset.suggestedBaseQty,
+                                      }
+                                    : l,
+                                ),
+                              );
+                            }}
+                            className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-200"
+                          >
+                            {preset.shorthand}
+                          </button>
+                        ))}
+                        {line.labelInstructions && (
+                          <span className="text-teal-800">{line.labelInstructions}</span>
+                        )}
+                        {line.suggestedBaseQty && line.unitBaseQty === 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCart((prev) =>
+                                prev.map((l, i) =>
+                                  i === idx ? { ...l, qty: line.suggestedBaseQty ?? l.qty } : l,
+                                ),
+                              )
+                            }
+                            className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-900"
+                          >
+                            Set qty {line.suggestedBaseQty}
+                          </button>
+                        )}
                       </div>
-                    </div>
-
-                    {/* Dosage shorthand row */}
-                    <div className="mt-1.5 flex items-center gap-2 text-xs">
-                      <input
-                        type="text"
-                        placeholder="Dose e.g. 1x3x5"
-                        value={line.dosageShorthand}
-                        onChange={(e) => {
-                          const rawVal = e.target.value;
-                          const parsed = parseDosageShorthand(rawVal, line.dosageForm);
-                          updateCart((prev) =>
-                            prev.map((l, i) =>
-                              i === idx
-                                ? {
-                                    ...l,
-                                    dosageShorthand: rawVal,
-                                    labelInstructions: parsed?.instructions ?? null,
-                                  }
-                                : l,
-                            ),
-                          );
-                        }}
-                        className="w-28 rounded border border-slate-200 px-2 py-0.5 text-xs font-mono"
-                      />
-                      {line.labelInstructions && (
-                        <span className="text-teal-800">{line.labelInstructions}</span>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -1241,7 +1665,7 @@ export function RetailPos({
             <div>
               <div className="text-xs uppercase tracking-wider text-slate-500">Cart Total</div>
               <div data-testid="cart-total" className="text-2xl font-bold font-mono text-slate-900">
-                {formatUgx(subtotalUgx)}
+                {formatUgx(netCartTotalUgx)}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -1266,7 +1690,10 @@ export function RetailPos({
                 type="button"
                 data-testid="open-tender-btn"
                 disabled={cart.length === 0 || submittingSale}
-                onClick={() => setTenderOpen(true)}
+                onClick={() => {
+                  setTenderError(null);
+                  setTenderOpen(true);
+                }}
                 className="rounded-lg bg-[var(--brand-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-40"
               >
                 Tender / Split (F8)
@@ -1299,6 +1726,12 @@ export function RetailPos({
                 <option value={500}>Round 500 UGX</option>
               </select>
             </div>
+
+            {tenderError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                {tenderError}
+              </div>
+            )}
 
             <div className="rounded-lg bg-slate-50 p-3 flex items-center justify-between">
               <div>
@@ -1334,9 +1767,10 @@ export function RetailPos({
                   <button
                     key={note}
                     type="button"
-                    onClick={() =>
-                      setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }])
-                    }
+                    onClick={() => {
+                      setTenderError(null);
+                      setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
+                    }}
                     className="rounded-lg border border-slate-300 py-2 text-xs font-mono font-semibold hover:bg-slate-50"
                   >
                     +{formatUgx(note)}
@@ -1369,7 +1803,7 @@ export function RetailPos({
                 />
               </div>
               <div className="col-span-3">
-                <label className="block text-xs text-slate-600 mb-1">Ref</label>
+                <label className="block text-xs text-slate-600 mb-1">Ref *</label>
                 <input
                   type="text"
                   value={momoRef}
@@ -1383,10 +1817,18 @@ export function RetailPos({
                   type="button"
                   onClick={() => {
                     const amt = Number(momoAmountStr);
-                    if (!Number.isSafeInteger(amt) || amt <= 0) return;
+                    if (!Number.isSafeInteger(amt) || amt <= 0) {
+                      setTenderError('Enter a valid whole-number UGX MoMo amount.');
+                      return;
+                    }
+                    if (!momoRef.trim()) {
+                      setTenderError('Enter the Mobile Money transaction reference.');
+                      return;
+                    }
+                    setTenderError(null);
                     setPayments((prev) => [
                       ...prev,
-                      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() || null },
+                      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
                     ]);
                     setMomoAmountStr('');
                     setMomoRef('');
@@ -1401,11 +1843,24 @@ export function RetailPos({
             {payments.length > 0 && (
               <ul className="divide-y divide-slate-100 text-xs">
                 {payments.map((p, i) => (
-                  <li key={`${p.method}-${String(i)}`} className="py-1 flex justify-between">
+                  <li
+                    key={`${p.method}-${String(i)}`}
+                    className="py-1 flex items-center justify-between"
+                  >
                     <span>
                       {p.method} {p.ref ? `(${p.ref})` : ''}
                     </span>
-                    <span className="font-mono">{formatUgx(p.amountUgx)}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono">{formatUgx(p.amountUgx)}</span>
+                      <button
+                        type="button"
+                        aria-label="Remove payment"
+                        onClick={() => setPayments((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="text-red-600 hover:underline"
+                      >
+                        ×
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -1416,6 +1871,7 @@ export function RetailPos({
                 type="button"
                 onClick={() => {
                   setPayments([]);
+                  setTenderError(null);
                   setTenderOpen(false);
                 }}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm"
@@ -1458,9 +1914,22 @@ export function RetailPos({
               onChange={(e) => setPinInput(e.target.value)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
             />
+            {pinPrompt.discountInput && (
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max={pinPrompt.discountInput.maxUgx}
+                placeholder="Discount amount (UGX)"
+                value={pinDiscountStr}
+                onChange={(e) => setPinDiscountStr(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+              />
+            )}
             {pinPrompt.requireReason && (
               <input
                 type="text"
+                data-testid="manager-pin-reason"
                 placeholder="Reason (required)"
                 value={pinReason}
                 onChange={(e) => setPinReason(e.target.value)}
@@ -1483,10 +1952,29 @@ export function RetailPos({
                     setPinError('Invalid manager PIN.');
                     return;
                   }
+                  const trimmedReason = pinReason.trim();
+                  if (pinPrompt.requireReason && !trimmedReason) {
+                    setPinError('Reason is required.');
+                    return;
+                  }
+                  let discAmt: number | undefined;
+                  if (pinPrompt.discountInput) {
+                    const parsed = Number(pinDiscountStr);
+                    if (
+                      !Number.isSafeInteger(parsed) ||
+                      parsed < 0 ||
+                      parsed > pinPrompt.discountInput.maxUgx
+                    ) {
+                      setPinError(
+                        `Discount must be an integer between 0 and ${String(pinPrompt.discountInput.maxUgx)} UGX.`,
+                      );
+                      return;
+                    }
+                    discAmt = parsed;
+                  }
                   const fn = pinPrompt.onApprove;
-                  const reason = pinReason.trim();
                   setPinPrompt(null);
-                  void fn(reason);
+                  void fn(trimmedReason, discAmt);
                 }}
                 className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-semibold text-white"
               >
@@ -1497,7 +1985,7 @@ export function RetailPos({
         </div>
       )}
 
-      {/* Shift & Z-Report + Recent Sales Void Modal */}
+      {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
         <div
           role="dialog"
@@ -1589,13 +2077,22 @@ export function RetailPos({
                       <div className="flex items-center gap-2">
                         <span className="font-mono">{formatUgx(ugx(s.totalUgx))}</span>
                         {s.status === 'completed' && (
-                          <button
-                            type="button"
-                            onClick={() => requestVoidSale(s)}
-                            className="text-red-600 underline"
-                          >
-                            Void
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => requestRefundSale(s)}
+                              className="text-amber-700 underline"
+                            >
+                              Refund
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestVoidSale(s)}
+                              className="text-red-600 underline"
+                            >
+                              Void
+                            </button>
+                          </>
                         )}
                       </div>
                     </li>

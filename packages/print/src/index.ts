@@ -84,7 +84,7 @@ export function formatReceiptText(doc: ReceiptDocument): string {
   out.push(sep);
 
   for (const line of doc.lines) {
-    out.push(line.name);
+    out.push(line.name.length > COLS_80MM ? line.name.slice(0, COLS_80MM) : line.name);
     out.push(
       padLine(
         `  ${String(line.qty)} ${line.unitLabel} x ${fmtUgx(line.unitPriceUgx)}`,

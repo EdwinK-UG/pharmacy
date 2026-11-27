@@ -108,6 +108,7 @@ export {
   calculateTenderSummary,
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
+  nextDocumentNumber,
   parseQtyPrefixedSearch,
   UGX_NOTE_DENOMINATIONS,
   type NegativeStockMode,

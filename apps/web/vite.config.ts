@@ -25,7 +25,12 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
         /https:\/\/paddle-model-ecology\.bj\.bcebos\.com\/paddlex\/official_inference_model\/paddle3\.0\.0\//g,
         '/ocr-models/',
       )
-      .replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@[^/]+\/dist\//g, '/ort/');
+      .replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@[^/]+\/dist\//g, '/ort/')
+      .replace(
+        /https:\/\/fastly\.jsdelivr\.net\/npm\/zxing-wasm@[^/]+\/dist\/[^`"'}\s]+/g,
+        '/zxing/zxing_reader.wasm',
+      )
+      .replace(/https:\/\/fastly\.jsdelivr\.net\/npm\/zxing-wasm@[^/]+\/dist\//g, '/zxing/');
 
   return {
     name: 'dawa-rewrite-external-ocr-urls',

@@ -9,6 +9,7 @@ import { divRoundHalfUpUgx, ugx } from './money.js';
 import {
   calculateTenderSummary,
   computeShiftZReport,
+  nextDocumentNumber,
   parseQtyPrefixedSearch,
 } from './pos-rules.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
@@ -310,6 +311,162 @@ describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Repo
       expect((await verifyLedgerIntegrity(db)).valid).toBe(true);
       await rebuildProjections(db);
       expect((await computeShiftZReport(db, 'shift-1')).cashVarianceUgx).toBe(-500);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('subtracts cash change in Z-report, cancels voided unallocated stock, blocks double-void, and generates monotonic receipt numbers', async () => {
+    const executor = new NodeSqliteExecutor(':memory:');
+    const db = createDawaDb<LedgerDatabase>(executor);
+    try {
+      await runLedgerMigrations(db);
+      const bus = await CommandBus.open(db, 'dev-pos-2');
+      const ctx: CommandContext = {
+        tenantId: 'ten-pilot',
+        branchId: 'br-main',
+        deviceId: 'dev-pos-2',
+        actorUserId: 'usr-cashier',
+        nowMs: 1_764_268_800_000,
+      };
+
+      await quickAddProduct(
+        bus,
+        {
+          productId: 'prod-z',
+          brandName: 'Amoxyl',
+          regClass: 'ClassB',
+          units: [
+            { level: 'strip', name: 'Strip', baseQty: 10, sellPriceUgx: 2500, splittable: true },
+          ],
+        },
+        ctx,
+      );
+
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-z',
+            userId: 'usr-cashier',
+            openingFloatUgx: 50000,
+            openedAt: '2026-11-27T08:00:00Z',
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 10 },
+      );
+
+      // Sale 1: UGX 2,500 paid with a UGX 5,000 note (UGX 2,500 change given back)
+      const rcp1 = await nextDocumentNumber(db, 'RCP', 'dev-pos-2');
+      expect(rcp1).toBe('RCP-POS2-000001');
+
+      await bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: {
+            saleId: 'sale-change',
+            number: rcp1,
+            channel: 'retail',
+            cashierId: 'usr-cashier',
+            shiftId: 'shift-z',
+            subtotalUgx: 2500,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: 2500,
+            roundingUgx: 0,
+            createdAt: '2026-11-27T08:10:00Z',
+            lines: [
+              {
+                lineId: 'sl-c1',
+                movementId: 'mov-unalloc-1',
+                productId: 'prod-z',
+                batchId: null,
+                unitLevel: 'strip',
+                qty: 1,
+                qtyBase: 10,
+                unitPriceUgx: 2500,
+                discountUgx: 0,
+                costBaseUgx: 0,
+              },
+            ],
+            payments: [{ paymentId: 'pay-c1', method: 'cash', amountUgx: 5000 }],
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 20 },
+      );
+
+      // Expected cash in drawer MUST be 50,000 + 2,500 = 52,500 (not 55,000!)
+      const z = await computeShiftZReport(db, 'shift-z');
+      expect(z.paymentsByMethod.cash).toBe(2500);
+      expect(z.expectedCashUgx).toBe(52500);
+
+      const rcp2 = await nextDocumentNumber(db, 'RCP', 'dev-pos-2');
+      expect(rcp2).toBe('RCP-POS2-000002');
+
+      // Void the unallocated negative-stock sale
+      await bus.dispatch(
+        {
+          type: 'sale.voided',
+          payload: {
+            voidId: 'void-unalloc',
+            originalSaleId: 'sale-change',
+            reason: 'Customer cancelled',
+            voidedAt: '2026-11-27T08:12:00Z',
+            lines: [
+              {
+                movementId: 'mov-void-unalloc',
+                originalMovementId: 'mov-unalloc-1',
+                batchId: null,
+                productId: 'prod-z',
+                qtyBase: 10,
+              },
+            ],
+          },
+        },
+        { ...ctx, approverUserId: 'usr-manager', nowMs: (ctx.nowMs ?? 0) + 30 },
+      );
+
+      // Double-void MUST be rejected
+      await expect(
+        bus.dispatch(
+          {
+            type: 'sale.voided',
+            payload: {
+              voidId: 'void-unalloc-2',
+              originalSaleId: 'sale-change',
+              reason: 'Duplicate void',
+              voidedAt: '2026-11-27T08:13:00Z',
+              lines: [],
+            },
+          },
+          { ...ctx, nowMs: (ctx.nowMs ?? 0) + 40 },
+        ),
+      ).rejects.toThrow(/Cannot void sale/);
+
+      // Receiving 30 base units on next GRN MUST NOT deduct the voided unallocated sale
+      await bus.dispatch(
+        {
+          type: 'batch.received',
+          payload: {
+            batchId: 'batch-z-1',
+            productId: 'prod-z',
+            batchNo: 'Z01',
+            expiryDate: '2028-12-31',
+            costPerBaseUnit: 150,
+            receivedAt: '2026-11-27T09:00:00Z',
+            qtyBase: 30,
+            movementId: 'mov-z-rcv',
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 50 },
+      );
+
+      const level = await db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'batch-z-1')
+        .executeTakeFirstOrThrow();
+      expect(level.qty_base).toBe(30);
     } finally {
       await db.destroy();
     }

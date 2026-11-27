@@ -38,3 +38,4 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+apps/web/public/zxing/
