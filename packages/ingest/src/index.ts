@@ -26,3 +26,10 @@ export interface Extractor {
   available(): Promise<boolean>;
   extractInvoice(pages: Uint8Array[]): Promise<DraftInvoice & { confidences: CellConfidence[] }>;
 }
+
+export {
+  evaluateOcrTokenRecall,
+  SYNTHETIC_UGANDA_INVOICE,
+  type SyntheticInvoiceFixture,
+  type SyntheticInvoiceLine,
+} from './synthetic-invoice.js';
