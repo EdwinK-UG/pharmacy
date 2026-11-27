@@ -9,8 +9,12 @@ import sqlite3InitModule, { type Database, type Sqlite3Static } from '@sqlite.or
 let sqlite3Promise: Promise<Sqlite3Static> | null = null;
 let db: Database | null = null;
 let activePoolUtil:
-  | (Awaited<ReturnType<Sqlite3Static['installOpfsSAHPoolVfs']>> & { pauseVFS?: () => void })
+  | (Awaited<ReturnType<Sqlite3Static['installOpfsSAHPoolVfs']>> & {
+      pauseVFS?: () => void;
+      unpauseVFS?: () => Promise<void>;
+    })
   | null = null;
+let poolPaused = false;
 let activeVfs = 'unknown';
 
 async function getSqlite3(): Promise<Sqlite3Static> {
@@ -42,13 +46,18 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
       }
 
       if (typeof sqlite3.installOpfsSAHPoolVfs === 'function') {
-        const poolUtil = await sqlite3.installOpfsSAHPoolVfs({
-          name: 'dawa-opfs-sahpool',
-          initialCapacity: 6,
-          clearOnInit: false,
-        });
-        activePoolUtil = poolUtil;
-        db = new poolUtil.OpfsSAHPoolDb(req.dbName);
+        if (!activePoolUtil) {
+          activePoolUtil = await sqlite3.installOpfsSAHPoolVfs({
+            name: 'dawa-opfs-sahpool',
+            initialCapacity: 6,
+            clearOnInit: false,
+          });
+          poolPaused = false;
+        } else if (poolPaused && typeof activePoolUtil.unpauseVFS === 'function') {
+          await activePoolUtil.unpauseVFS();
+          poolPaused = false;
+        }
+        db = new activePoolUtil.OpfsSAHPoolDb(req.dbName);
         activeVfs = 'opfs-sahpool';
       } else {
         db = new sqlite3.oo1.DB(':memory:', 'ct');

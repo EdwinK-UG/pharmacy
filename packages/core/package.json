@@ -9,6 +9,11 @@
       "import": "./dist/index.js"
     }
   },
+  "dependencies": {
+    "@dawa/db": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
