@@ -16,6 +16,12 @@ export default defineConfig({
   define: {
     __DAWA_BRAND__: JSON.stringify(brand),
   },
+  optimizeDeps: {
+    exclude: ['@sqlite.org/sqlite-wasm'],
+  },
+  worker: {
+    format: 'es',
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -44,6 +50,14 @@ export default defineConfig({
         clientsClaim: true,
         skipWaiting: false,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
+        // Keep initial POS app-shell precache lean; lazy OCR runtime chunks are cached on demand.
+        globIgnores: [
+          '**/assets/SpikeHarness*.js',
+          '**/assets/ocr-runner*.js',
+          '**/assets/worker-entry-*.js',
+          '**/assets/ort*.js',
+        ],
+        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',
       },
     }),
