@@ -57,8 +57,8 @@ validated, it is marked **[VALIDATE]**.
    - "Own it": a one-time white-label licence with optional maintenance.
    - "Pay monthly": a subscription.
    - Resale is blocked mainly by binding each signed licence to the pharmacy's legal identity
-     (TIN and premises licence number), which is printed on every receipt and regulatory record
-     (§14).
+     (legal name and NDA premises licence number; TIN only if the client chooses), which is
+     printed on every receipt and regulatory record (§14).
 9. **Pilot-first.** Titanium Family Medicare Limited gets a working branded build on the first visit, and the AI
    is tuned on the invoices collected there (§15).
 10. **Retail-first, with wholesale built in.**
@@ -261,6 +261,16 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
 5. **Built for real conditions.** It must run on a **4 GB RAM Windows 10 PC** and a **cheap Android
    phone**. It must survive power cuts mid-sale without corrupting or losing data, and it must
    tolerate intermittent internet.
+6. **We are not the tax authority, and we don't enforce other agencies' rules.**
+   - **No tax identifiers are required anywhere.** The TIN is optional for the pharmacy, its
+     suppliers and its customers. It is printed only if the owner has entered it.
+   - EFRIS is strictly opt-in. When it is off, nothing tax-related is prompted, stored or sent.
+   - The system **never sends data to any government body** (URA, NDA/NDHPA or others) unless
+     the owner explicitly enables that specific integration.
+   - Regulatory features (books, labels, inspection pack) exist to *help* the owner. Where law
+     and practice differ, the owner decides through settings (e.g. §10.1, §10.3). The only hard
+     blocks by default are patient-safety ones: expired, recalled and quarantined stock (§4.4).
+     **[VALIDATE]** The product owner may want class-based blocks to be settings as well.
 
 ### 3.2 Delivery shells: answering "web app or desktop app first?"
 
@@ -624,7 +634,7 @@ input ──► [T0] Structured? (CSV/XLSX/digital PDF text layer) ──yes─�
 - **Supplier templates (the key practical insight).** A pharmacy buys from a small set of
   recurring wholesalers, typically 3–10. After the first verified invoice from a supplier, we
   store a template with:
-  - header anchors (supplier name and TIN)
+  - header anchors (supplier name, plus the TIN if it is printed)
   - column header keywords and x-ranges
   - row patterns
   - date and expiry formats
@@ -1149,11 +1159,22 @@ system, switched on by the licence profile. The pilot, Titanium Family Medicare 
 | `retail_pharmacy` | Retail POS | Default |
 | `drug_shop` | Retail POS (class-restricted) | Class A/B blocked per rule pack |
 | `wholesale_pharmacy` | Wholesale desk | Sales to businesses; retail POS hidden unless enabled |
-| `wholesale_and_retail` | Both | Separate stock locations, price lists and document series. Retail stock is replenished from wholesale through recorded internal transfers (batch and expiry preserved). |
+| `wholesale_and_retail` | Both | One catalogue, ledger and login. Separate price lists and document series. Stock is either **a single shared pool** (the default) or separate pools (setting). |
 
-Cap. 206 s.37(2)(b) requires a wholesale business to be carried on in **separate premises**. Model
-each premises as its own branch or location with its own stock. Never mix the two stock pools
-silently. Both counters share one catalogue, one ledger and one login.
+**What the law says vs what happens on the ground.**
+- Cap. 206 s.37(2)(b) expects wholesale on **separate premises**. In practice, many licensed
+  wholesalers, including the pilot, trade mostly retail from **one premises with one stock**.
+- The system supports both:
+  - **`stock.separateWholesalePool = false` (default).** One premises, one stock pool. The retail
+    POS and the wholesale desk sell from the same batches. Each sale is tagged as retail or
+    wholesale for reporting and pricing.
+  - **`stock.separateWholesalePool = true`.** Separate branches or locations with their own stock.
+    Retail is replenished from wholesale through recorded internal transfers that preserve batch
+    and expiry.
+- The rule pack can mention the separate-premises rule once in the settings help text. It **never
+  blocks or nags** about it.
+- **Home screen:** the owner chooses retail POS or wholesale desk. For a mostly-retail business,
+  choose the retail POS and make the wholesale desk one key away.
 
 ### 10.2 Legal baseline for wholesale (Cap. 206 + 2014 regulations)
 
@@ -1225,7 +1246,7 @@ This costs nothing at the desk and is what makes recalls and supplier disputes m
 **Customer (B2B) accounts:**
 - business name and type
 - contacts, delivery address, area/route
-- TIN
+- TIN (optional; never required)
 - licence number and expiry (optional)
 - price list
 - credit limit and terms (cash / 7 / 14 / 30 days)
@@ -1443,8 +1464,9 @@ software. They do not buy ownership of the software itself.
   - splash screen
   - contact details
 
-  The pharmacy's **identity fields** are also part of it: legal name, trading name, TIN,
-  NDA/NDHPA premises licence number and address.
+  The pharmacy's **identity fields** are also part of it: legal name, trading name, NDA/NDHPA
+  premises licence number and address. The TIN is **optional**: it is included and printed only
+  if the client provides it (§3.1, principle 6).
 - **What the client can change themselves:** colours, logo artwork, receipt footer text, layout
   preferences.
 - **What only we can change:** the **identity fields**, because they are inside the signed
@@ -1464,12 +1486,13 @@ the buyer, detectable and not worth the effort**. Each layer below covers gaps i
 
 1. **Bind the licence to the pharmacy's legal identity. This is our strongest lever.**
    - The licence is cryptographically signed by us (Ed25519) and contains the pharmacy's legal
-     name, TIN and NDA/NDHPA premises licence number.
+     name, NDA/NDHPA premises licence number and address. The TIN is included only if the client
+     chose to provide it.
    - These fields are printed on **every receipt, dispensing label, EFRIS invoice, Prescription
      Book, Classified Drugs Book and inspection report**, and they cannot be edited locally.
    - A copy resold to another pharmacy would put the *original* pharmacy's identity on the
-     buyer's legal records and tax receipts. An NDA inspector or URA would immediately see the
-     wrong licence number or TIN. **A resold copy is useless for running a legitimate pharmacy.**
+     buyer's receipts, labels and NDA books. An NDA inspector would immediately see the wrong
+     name and licence number. **A resold copy is useless for running a legitimate pharmacy.**
 2. **Activation and seat limits.**
    - Each installation generates a device key pair, held in the OS keystore or TPM where
      available.
@@ -1489,7 +1512,7 @@ the buyer, detectable and not worth the effort**. Each layer below covers gaps i
      regulations within months.
 4. **Detection and traceability.**
    - The activation server flags one licence activating on many devices or networks.
-   - EFRIS registration ties devices to the TIN.
+   - If the client has enabled EFRIS, EFRIS registration also ties devices to their TIN.
    - A **licence-ID watermark**, invisible and in metadata, goes into exported PDFs, backups and
      reports, so a leaked or resold installation can be traced to its source licence.
 5. **Code protection, kept proportionate.**
@@ -1520,7 +1543,7 @@ patients and our reputation, and it is consistent with the Data Protection and P
 {
   "licenceId": "lic_01J…",
   "type": "perpetual" | "subscription",
-  "tenant": { "legalName": "…", "tradingName": "…", "tin": "…",
+  "tenant": { "legalName": "…", "tradingName": "…", "tin": null /* optional */,
               "premisesLicenceNo": "…", "address": "…" },
   "licenceProfile": "retail_pharmacy" | "drug_shop" | "wholesale_pharmacy" | "wholesale_and_retail",
   "branches": 1, "seats": 3,
@@ -1547,7 +1570,12 @@ patients and our reputation, and it is consistent with the Data Protection and P
 The pilot is **Titanium Family Medicare Limited**:
 - NDA licence No. NDA/PRE/WHP/0020
 - Masanafu, Sentema Road, Kampala
-- Logo and TIN to follow
+- Logo to follow
+- **No TIN.** The client prefers not to share it, and the system must not need it (§3.1,
+  principle 6).
+- **One premises.** It is legally a wholesale pharmacy but in practice mostly sells retail, so
+  it uses the `wholesale_and_retail` profile with **one premises and a single stock pool**
+  (§10.1). The **retail POS is the home screen**, and the wholesale desk is one key away.
 
 It must get **a working system on
 the first visit**. The fixtures (40 real supplier invoices and 60 pack photos, §5.6) will mostly
@@ -1642,11 +1670,10 @@ and it must include a way to collect those fixtures.
 - **Forecasting.** Wanted (§8.3).
 
 **Still open:**
-1. **The pilot's logo and TIN.** The legal name, licence number and address are now known.
-   - **Licence type (answered).** The pilot is a **wholesale pharmacy**. The design stays
-     retail-first, with wholesale built in (§10).
-   - **Still open:** does the pilot also run a retail counter, and if so, on separate premises?
-     This decides between the `wholesale_pharmacy` and `wholesale_and_retail` profiles.
+1. **The pilot's logo.** The pilot's other details are settled (§15):
+   - Legal name, licence number and address are known.
+   - It runs a mostly retail business from one premises.
+   - No TIN will be provided.
 2. **The pilot's hardware:** PC specs, OS, printers (receipt and label?), scanners, phones,
    internet reliability.
 3. **Guideline and process documents** to attach in `/docs/references/`: Uganda Clinical
