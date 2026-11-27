@@ -1,4 +1,7 @@
+mod db;
+
 use serde::Serialize;
+use std::sync::Mutex;
 
 #[derive(Serialize)]
 struct AppInfo {
@@ -19,7 +22,17 @@ fn app_info() -> AppInfo {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info])
+        .manage(db::DbState(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            db::db_open,
+            db::db_execute,
+            db::db_begin,
+            db::db_commit,
+            db::db_rollback,
+            db::db_pragma_status,
+            db::db_close
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

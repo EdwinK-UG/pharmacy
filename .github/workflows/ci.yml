@@ -36,6 +36,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Verify dist has zero external model/WASM URLs
+        run: pnpm check:dist
+
       - name: Typecheck
         run: pnpm typecheck
 
@@ -59,8 +62,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build workspace packages
+      - name: Build workspace packages (with spikes enabled for E2E)
+        env:
+          VITE_ENABLE_SPIKES: 'true'
         run: pnpm build
+
+      - name: Verify spike-enabled dist has zero external model/WASM URLs
+        run: pnpm check:dist
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium

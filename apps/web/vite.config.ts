@@ -4,21 +4,96 @@ import { fileURLToPath } from 'node:url';
 import type { BrandConfig } from '@dawa/licensing';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
 const brandPath = resolve(__dirname, '../../brand', `${brandName}.json`);
 const brand = JSON.parse(readFileSync(brandPath, 'utf8')) as BrandConfig;
+const enableSpikes = process.env['VITE_ENABLE_SPIKES'] === 'true';
+
+/**
+ * Rewrites hardcoded third-party CDN fallback URLs embedded inside @paddleocr/paddleocr-js
+ * and onnxruntime-web (including binary Uint8Array worker assets) so built artifacts
+ * reference only our own local origin (/ocr-models/, /ort/).
+ */
+function rewriteExternalOcrUrlsPlugin(): Plugin {
+  const rewrite = (code: string) =>
+    code
+      .replace(
+        /https:\/\/paddle-model-ecology\.bj\.bcebos\.com\/paddlex\/official_inference_model\/paddle3\.0\.0\//g,
+        '/ocr-models/',
+      )
+      .replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@[^/]+\/dist\//g, '/ort/');
+
+  return {
+    name: 'dawa-rewrite-external-ocr-urls',
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'chunk') {
+          item.code = rewrite(item.code);
+        } else if (
+          item.type === 'asset' &&
+          (item.fileName.endsWith('.js') || item.fileName.endsWith('.mjs'))
+        ) {
+          if (typeof item.source === 'string') {
+            item.source = rewrite(item.source);
+          } else {
+            const text = Buffer.from(item.source).toString('utf8');
+            const rewritten = rewrite(text);
+            if (rewritten !== text) {
+              item.source = Buffer.from(rewritten, 'utf8');
+            }
+          }
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Excludes the Phase 0 spike harness and its workers from production/pilot builds unless
+ * VITE_ENABLE_SPIKES=true is set (used only in CI/E2E spike runs).
+ */
+function spikeHarnessGatePlugin(): Plugin {
+  const virtualId = 'virtual:dawa-spike-harness';
+  const resolvedId = '\0virtual:dawa-spike-harness';
+  const realHarnessPath = resolve(__dirname, 'src/spikes/SpikeHarness.tsx').replace(/\\/g, '/');
+
+  return {
+    name: 'dawa-spike-harness-gate',
+    resolveId(id) {
+      if (id === virtualId) return resolvedId;
+      return null;
+    },
+    load(id) {
+      if (id !== resolvedId) return null;
+      if (enableSpikes) {
+        return `export { default } from '${realHarnessPath}';`;
+      }
+      return 'export default function SpikeHarnessStub() { return null; }';
+    },
+  };
+}
 
 export default defineConfig({
   define: {
     __DAWA_BRAND__: JSON.stringify(brand),
+    __DAWA_ENABLE_SPIKES__: JSON.stringify(enableSpikes),
+  },
+  optimizeDeps: {
+    exclude: ['@sqlite.org/sqlite-wasm'],
+  },
+  worker: {
+    format: 'es',
+    plugins: () => [rewriteExternalOcrUrlsPlugin()],
   },
   plugins: [
     react(),
     tailwindcss(),
+    spikeHarnessGatePlugin(),
+    rewriteExternalOcrUrlsPlugin(),
     {
       name: 'dawa-brand-html',
       transformIndexHtml(html) {
@@ -44,6 +119,18 @@ export default defineConfig({
         clientsClaim: true,
         skipWaiting: false,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
+        // Keep initial POS app-shell precache lean; lazy OCR models & ORT WASM are served from
+        // our own local origin on demand (and bundled locally in Tauri).
+        globIgnores: [
+          '**/assets/SpikeHarness*.js',
+          '**/assets/*spike-harness*.js',
+          '**/assets/ocr-runner*.js',
+          '**/assets/worker-entry-*.js',
+          '**/assets/ort*.js',
+          'ocr-models/**',
+          'ort/**',
+        ],
+        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',
       },
     }),

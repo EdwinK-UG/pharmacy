@@ -12,3 +12,6 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 |---|---|---|---|
 | [000](000-template.md) | ADR Template | Reference | M00 |
 | [001](001-tauri-csp-and-pwa-scaffold.md) | Tauri 2 Content Security Policy & Offline PWA Precaching | Accepted | M01 |
+| [002](002-dual-sqlite-kysely.md) | Dual SQLite Backends (OPFS SAH-Pool WASM + Tauri Native) Behind One Kysely Interface | Accepted | M02 |
+| [003](003-search-index-20k.md) | In-Memory Pharmacy Search Index in Web Worker (20,000 Products) | Accepted | M02 |
+| [004](004-offline-paddleocr-onnx.md) | Offline Browser OCR via PaddleOCR ONNX (`PP-OCRv6_tiny`) | Accepted | M02 |

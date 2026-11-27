@@ -9,9 +9,12 @@
       "import": "./dist/index.js"
     }
   },
+  "dependencies": {
+    "@paddleocr/paddleocr-js": "0.4.2"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run src"
   }
 }

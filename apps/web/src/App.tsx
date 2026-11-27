@@ -1,15 +1,24 @@
 import { formatUgx, ugx } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useServiceWorker } from './pwa.js';
+import { getActiveTenantIdentity } from './tenant.js';
+
+const SpikeHarness = __DAWA_ENABLE_SPIKES__
+  ? lazy(() => import('virtual:dawa-spike-harness'))
+  : null;
 
 type DeskMode = 'retail_pos' | 'wholesale_desk';
 
 export function App() {
   const brand = __DAWA_BRAND__;
-  const { tenant } = brand;
+  const tenant = getActiveTenantIdentity();
   const retailEnabled = hasRetailPos(brand.licenceProfile);
   const wholesaleEnabled = hasWholesaleDesk(brand.licenceProfile);
+  const showSpikeHarness =
+    SpikeHarness !== null &&
+    typeof window !== 'undefined' &&
+    window.location.search.includes('spike=1');
 
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
@@ -18,9 +27,9 @@ export function App() {
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
 
-  // No active cart/sale yet in M01 scaffold; M05 wires live cart-in-progress state here.
+  // No active cart/sale yet in M01/M02; M05 wires live cart-in-progress state here.
   const isIdle = true;
-  const { swActive, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
+  const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   return (
     <div
@@ -35,7 +44,7 @@ export function App() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {swActive && (
+          {offlineReady && (
             <span
               data-testid="offline-badge"
               className="rounded-full bg-teal-900/50 px-3 py-1 text-xs font-medium"
@@ -99,6 +108,11 @@ export function App() {
           </div>
         </section>
       </main>
+      {showSpikeHarness && SpikeHarness && (
+        <Suspense fallback={null}>
+          <SpikeHarness />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -14,7 +14,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "turbo run test",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "check:dist": "node scripts/check-dist-no-external-urls.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",

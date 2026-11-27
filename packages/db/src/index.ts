@@ -1,7 +1,15 @@
-export type DbDialectKind = 'sqlite-wasm-opfs' | 'tauri-sqlite';
-
-export const REQUIRED_SQLITE_PRAGMAS = [
-  'PRAGMA journal_mode = WAL;',
-  'PRAGMA synchronous = FULL;',
-  'PRAGMA foreign_keys = ON;',
-] as const;
+export {
+  REQUIRED_SQLITE_PRAGMAS,
+  type DbDialectKind,
+  type SqliteExecutor,
+  type SqlitePragmaStatus,
+  type SqliteQueryResult,
+} from './executor.js';
+export { createDawaDb, DawaSqliteDialect } from './kysely-dialect.js';
+export { runSpikeMigrations, type SpikeDatabase } from './spike-schema.js';
+export { TauriSqliteExecutor, type TauriInvokeFn } from './tauri-executor.js';
+export {
+  SqliteWasmWorkerExecutor,
+  type WorkerRequest,
+  type WorkerResponse,
+} from './wasm-executor.js';

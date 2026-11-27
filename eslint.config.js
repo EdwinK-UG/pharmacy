@@ -12,6 +12,8 @@ export default tseslint.config(
       '**/coverage/**',
       '**/node_modules/**',
       'apps/desktop/src-tauri/target/**',
+      'apps/web/public/ort/**',
+      'apps/web/public/ocr-models/**',
       'playwright-report/**',
       'test-results/**',
     ],
