@@ -15,7 +15,9 @@
     "format:check": "prettier --check .",
     "test": "turbo run test",
     "test:e2e": "playwright test",
-    "check:dist": "node scripts/check-dist-no-external-urls.mjs"
+    "check:dist": "node scripts/check-dist-no-external-urls.mjs",
+    "seed:import": "node scripts/import-seed-catalogue.mjs",
+    "demo:generate": "node scripts/generate-demo-db.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",

@@ -118,7 +118,7 @@ export default defineConfig({
       workbox: {
         clientsClaim: true,
         skipWaiting: false,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest,wasm}'],
         // Keep initial POS app-shell precache lean; lazy OCR models & ORT WASM are served from
         // our own local origin on demand (and bundled locally in Tauri).
         globIgnores: [
@@ -127,6 +127,7 @@ export default defineConfig({
           '**/assets/ocr-runner*.js',
           '**/assets/worker-entry-*.js',
           '**/assets/ort*.js',
+          '**/assets/ort*.wasm',
           'ocr-models/**',
           'ort/**',
         ],
