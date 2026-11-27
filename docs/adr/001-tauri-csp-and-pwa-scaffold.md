@@ -36,14 +36,19 @@ Two M01 security and offline-readiness decisions need explicit documentation:
      visit; subsequent updates wait until an idle moment (`isIdle === true`) and never reload
      mid-sale.
    - The UI "Offline-First Ready" badge is rendered only when `navigator.serviceWorker.controller`
-     is active.
+     is active (in PWA mode) or when running inside the Tauri desktop shell (where assets are
+     bundled locally).
+   - **Tauri desktop shell:** Service worker registration is skipped when `'__TAURI_INTERNALS__' in window`
+     is detected, because desktop assets are bundled locally and a service worker inside Tauri can
+     serve stale assets after an installer update.
 
 3. **Build-time brand/profile selection (`brand/<name>.json`):**
    - Source code contains no hardcoded pilot identity. `DAWA_BRAND` (default: `default` →
      `brand/default.json`; pilot: `titanium` → `brand/titanium.json`) feeds Vite, the PWA
      manifest, `index.html`, and Tauri `--config` overlays.
-   - In M11, all legal identity fields rendered on receipts, labels, invoices, and reports will
-     come exclusively from the Ed25519-verified licence file (PLAN §14.2, HANDOFF §4 rule 10).
+   - Temporary tenant identity lookup is isolated in a single module (`apps/web/src/tenant.ts`)
+     so M11 only needs to swap that one source to the Ed25519-verified licence file (PLAN §14.2,
+     HANDOFF §4 rule 10).
 
 ## Deviations from PLAN.md
 
