@@ -172,6 +172,28 @@ export interface PaymentsTable {
   ref: string | null;
 }
 
+export interface ShiftsTable {
+  id: string;
+  branch_id: string;
+  device_id: string;
+  user_id: string;
+  opened_at: string;
+  closed_at: string | null;
+  opening_float: number;
+  counted_cash: number | null;
+  expected_cash: number | null;
+  status: string;
+}
+
+export interface ParkedCartsTable {
+  id: string;
+  label: string;
+  branch_id: string;
+  device_id: string;
+  payload_json: string;
+  updated_at: string;
+}
+
 export interface LedgerDatabase {
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
@@ -188,6 +210,8 @@ export interface LedgerDatabase {
   sales: SalesTable;
   sale_lines: SaleLinesTable;
   payments: PaymentsTable;
+  shifts: ShiftsTable;
+  parked_carts: ParkedCartsTable;
 }
 
 export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<void> {
@@ -410,6 +434,32 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       method TEXT NOT NULL,
       amount INTEGER NOT NULL,
       ref TEXT
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS shifts (
+      id TEXT PRIMARY KEY NOT NULL,
+      branch_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      opened_at TEXT NOT NULL,
+      closed_at TEXT,
+      opening_float INTEGER NOT NULL,
+      counted_cash INTEGER,
+      expected_cash INTEGER,
+      status TEXT NOT NULL DEFAULT 'open'
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS parked_carts (
+      id TEXT PRIMARY KEY NOT NULL,
+      label TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     )
   `.execute(db);
 }
