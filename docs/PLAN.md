@@ -58,9 +58,16 @@ validated, it is marked **[VALIDATE]**.
    - "Pay monthly": a subscription.
    - Resale is blocked mainly by binding each signed licence to the pharmacy's legal identity
      (TIN and premises licence number), which is printed on every receipt and regulatory record
-     (§13).
+     (§14).
 9. **Pilot-first.** Titanium Family Medicare Limited gets a working branded build on the first visit, and the AI
-   is tuned on the invoices collected there (§14).
+   is tuned on the invoices collected there (§15).
+10. **Retail-first, with wholesale built in.**
+    - The pilot is a wholesale pharmacy, so the wholesale desk is in Phase 1. It includes B2B
+      accounts, price lists, batch and expiry on every invoice line, credit control, returns and
+      recall lists.
+    - Buyer-licence checks and signed orders are **owner-controlled settings** (`require` /
+      `warn` / `off`), so sales can go ahead without the buyer's NDA licence when the owner
+      chooses (§10).
 
 ---
 
@@ -105,7 +112,7 @@ These are ranked roughly by how often owners raise them. The plan maps each to f
 > (NDHPA) Act, 2026* was assented to around April 2026 and replaces the NDA framework under the
 > National Drug Policy and Authority (NDP/A) Act, Cap. 206. Its regulations are not yet fully
 > available to us. The rules below come from **Cap. 206 and its 2014 regulations**, which remain
-> the best available baseline. **Encode all of them as configurable rule packs (§10.1).** The
+> the best available baseline. **Encode all of them as configurable rule packs (§11.1).** The
 > product owner, a pharmacist, must sign off on each rule before release. **[VALIDATE]**
 
 **From the NDP/A Act, Cap. 206 (text verified from the Laws.Africa consolidation):**
@@ -116,7 +123,7 @@ These are ranked roughly by how often owners raise them. The plan maps each to f
 | s.13(1) | Only a registered pharmacist (or medical practitioner, dentist or vet) may supply or dispense *restricted* drugs. A licensed seller may supply drugs *other than Class A/B*. | Licence-type profile (pharmacy vs drug shop) restricts sellable classes. POM sales need a *pharmacist on duty* and pharmacist approval. |
 | s.13(4)(a) | A dispensed restricted drug must be **labelled with the name and address of the supplier**. | Dispensing labels always print the pharmacy name and address. |
 | s.13(4)(b) | Within **24 hours** of supply, enter in the **Prescription Book**: date; ingredients and quantity; patient name and address; prescriber name and address. | Auto-generated from sales. During peak hours, staff may finish the details later, but the system nags until the entry is complete and escalates at 24 h (§4.6). |
-| s.13(5), s.21 | Records are open to inspectors. Fully dispensed prescriptions are **retained 2 years** on the premises. | Store the Rx image plus structured data. Retention is 2 years or more (default 5, §10.3). Inspector view. |
+| s.13(5), s.21 | Records are open to inspectors. Fully dispensed prescriptions are **retained 2 years** on the premises. | Store the Rx image plus structured data. Retention is 2 years or more (default 5, §11.3). Inspector view. |
 | s.18 | Loss of Class A/B drugs **or their records** must be reported. | "Report loss" workflow produces a pre-filled report. |
 | s.20 | Class A and Class B Group I drugs only against a **valid prescription**. Validity requires: indelible, dated, signed; prescriber name, qualification and address; patient name and address; total amount and dose; not already fully dispensed. Repeats only if the number of repeats and intervals are stated. | Rx capture form with these fields as a checklist. Repeat/refill tracking. Blocks re-dispensing a fully dispensed Rx. |
 | s.21(a) | The supplier endorses the Rx with the supply date and supplier name and address. | Print an endorsement stamp or label option. |
@@ -136,7 +143,7 @@ major and 37 minor, across four domains. The domains are **premises, dispensing 
 management and operating requirements**. Certification requires passing every critical indicator
 and failing at most 7 major ones. Two findings matter for software: **labelling** is a critical
 indicator most facilities fail, and **storage and recording of expired medicines** was the top
-major gap. Our "Inspection Readiness" dashboard (§10.2) mirrors these four domains.
+major gap. Our "Inspection Readiness" dashboard (§11.2) mirrors these four domains.
 
 **Controlled substances.** The *Narcotic Drugs and Psychotropic Substances (Control) Act* was
 enacted in 2016 and re-enacted in 2023/2024 after a court challenge. Implement a standard
@@ -196,6 +203,8 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
 | Dispenser/Technician | Pharmacy technician or nurse (drug shops) | Sales within licence class limits, labels, receiving |
 | Cashier | Counter staff | Sales and tender only; no cost visibility; voids need a PIN |
 | Stock clerk | Store staff | Receiving and counting only |
+| Sales rep (wholesale) | Field/desk sales staff | Wholesale quotes and orders for assigned customers; no cost visibility unless granted |
+| Credit controller (wholesale) | Accounts staff | Customer statements, payments, credit-limit overrides (if granted) |
 
 - Roles are configurable.
 - Fast user switching uses a **4–6 digit PIN** (shared counter PCs are the norm).
@@ -216,6 +225,7 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
 | Dispensing labels + receipts with dose instructions | ✅ (manual/shorthand dose) | Guideline-suggested dose (Phase 2) |
 | Invoice photo capture with first-pass OCR (assistive) | ✅ | Tuned OCR + supplier templates (Phase 2) |
 | Licence file + branded build for pilot | ✅ | Licensing service, partner portal (Phase 3) |
+| Wholesale desk: B2B accounts, price lists, invoices with batch/expiry, delivery notes, credit and receivables, returns, buyer-licence and signed-order settings (§10) | ✅ (pilot is wholesale) | Quotes/orders, WhatsApp order parsing, statements, recall lists (Phase 2); rep app, delivery tracking, customer portal (Phase 3) |
 | Backup: local file and Google Drive (encrypted) | ✅ | |
 | Stock taking (cycle counts, multi-device) | Phase 2 | Pill counting R&D |
 | Pack-photo product onboarding | Phase 2 | |
@@ -354,7 +364,7 @@ interface SyncTransport {
 from file", enter the recovery key, and the full system is back. **[Acceptance test]**
 
 **Licensing.** Licences are Ed25519-signed files, verifiable offline, and bound to the
-pharmacy's legal identity and activated devices. See §13 for the commercial model and the
+pharmacy's legal identity and activated devices. See §14 for the commercial model and the
 anti-resale design.
 
 ### 3.5 Repository layout
@@ -682,7 +692,7 @@ interface Extractor {
 ### 5.6 Phase-0 evaluation harness (must exist before choosing models)
 
 - Collect **at least 40 real invoices from at least 6 Ugandan suppliers**, mostly from the pilot
-  pharmacy using the Phase 1 "Data capture kit" (§14). Until then, develop against synthetic and
+  pharmacy using the Phase 1 "Data capture kit" (§15). Until then, develop against synthetic and
   public sample invoices. Mix digital PDFs,
   scans, and phone photos taken in bad light. Also collect **at least 60 pack photos**: front,
   batch/expiry side, and barcode.
@@ -815,7 +825,7 @@ in **under 3 hours without closing**. The pharmacy does mostly cycle counts afte
 - **Recall handling.** Enter a recalled product and batch. The system finds on-hand stock across
   branches and quarantines it. If customers were recorded, it lists **who bought that batch**.
 - **Licence and renewal reminders.** Premises licence, pharmacist practising licence, staff
-  certificates, EFRIS certificate, and our software licence or maintenance (§13).
+  certificates, EFRIS certificate, and our software licence or maintenance (§14).
 - **Cold chain.**
   - Fridge and room temperature logs: manual twice-daily entries, with a reminder if one is
     missed. Out-of-range readings are alerted.
@@ -1126,9 +1136,184 @@ notification_outbox(id, channel, to, subject, body, status, attempts, sent_at)
 
 ---
 
-## 10. Compliance engine & reports
+## 10. Wholesale mode (retail-first, wholesale built in)
 
-### 10.1 Rule packs
+The product is designed **primarily for retail**. Wholesale is a first-class mode of the same
+system, switched on by the licence profile. The pilot, Titanium Family Medicare Limited, is a
+**wholesale pharmacy**, so the wholesale essentials are in Phase 1 (§15).
+
+### 10.1 Licence profiles
+
+| Profile | Counters available | Notes |
+|---|---|---|
+| `retail_pharmacy` | Retail POS | Default |
+| `drug_shop` | Retail POS (class-restricted) | Class A/B blocked per rule pack |
+| `wholesale_pharmacy` | Wholesale desk | Sales to businesses; retail POS hidden unless enabled |
+| `wholesale_and_retail` | Both | Separate stock locations, price lists and document series. Retail stock is replenished from wholesale through recorded internal transfers (batch and expiry preserved). |
+
+Cap. 206 s.37(2)(b) requires a wholesale business to be carried on in **separate premises**. Model
+each premises as its own branch or location with its own stock. Never mix the two stock pools
+silently. Both counters share one catalogue, one ledger and one login.
+
+### 10.2 Legal baseline for wholesale (Cap. 206 + 2014 regulations)
+
+| Source | Requirement | System behaviour |
+|---|---|---|
+| s.37(1)–(3) | Wholesale supply of restricted drugs needs a wholesale licence, separate premises, and the **immediate supervision of a pharmacist**. A licence may carry conditions limiting what may be supplied. | Licence profile + "pharmacist on duty" sign-in for the wholesale desk. Licence conditions can be configured as class/product blocks. |
+| s.22 | Class A or B drugs only to a person "reasonably believed" to be a proper recipient | Buyer-verification setting (§10.3) |
+| s.24(3) | Classified drugs (A, B, C Group II) sold to a business, an agent or by post need a **signed written order** before completion. The order shows the purchaser's name, address and occupation, the drug and quantity, and the purpose. The seller must be satisfied the signature and occupation are genuine. In an emergency, the written order may follow within **24 h**. The Classified Drugs Book records "signed order" plus a reference. Signed orders are kept **2 years**. | Signed-order setting (§10.3); LPO capture; 24 h follow-up tracker; book entry generated automatically |
+| s.27(1) | Only licensed persons, licensed sellers on registered premises, licensed wholesalers, or persons lawfully supplied may possess classified drugs | Informs the buyer-type warnings |
+| 2014 Licences Regs (wholesale part) | Records of receipts with supplier, quantity, **batch numbers and expiry dates**. Rejected and expired drug records kept **at least 5 years**. | Already covered by the batch ledger and GRN (§5). Every wholesale invoice line also carries batch and expiry. |
+| Uganda Good Distribution Practice (GDP) guidelines | Traceability, recall readiness, storage, returns handling | Recall lists per customer (§10.4); returns quarantine |
+
+**[VALIDATE]** The full wholesale part of the 2014 Licences Regulations and any NDHPA 2026
+regulations. As before, everything above goes into a `UG-wholesale-cap206-v1` rule pack.
+
+### 10.3 Buyer licence verification: owner-controlled
+
+Many buyers hold a licence but don't want the bother of showing it, so this is a **setting the
+owner controls, not a hard block**. It is configured **per regulatory class**:
+
+| Mode | Behaviour at the wholesale desk |
+|---|---|
+| `require` | Sale blocked unless the customer account has a valid (unexpired) licence number on file |
+| `warn` | Sale allowed; one-key acknowledgement. The "no licence on file" status is recorded on the invoice line. |
+| `off` | No check, no prompt |
+
+**Proposed defaults** (the owner can change any of them, including setting everything to `off`):
+
+| Class | Default |
+|---|---|
+| Class A | `warn` |
+| Class B | `warn` |
+| Class C Group II | `warn` |
+| Other prescription-only medicines (POM) | `warn` |
+| Over-the-counter (OTC) / general sale | `off` |
+
+**Rules that apply when the setting is changed:**
+- **Changing it to `off` for Class A/B/C-II** shows a one-time acknowledgement explaining the legal
+  exposure (s.22, s.24(3), s.27), then respects the owner's choice. Who changed it, and when, is
+  in the audit log. There is no repeated nagging afterwards.
+- **Keeping the bother low in every mode:**
+  - The licence number, its expiry and an optional photo of the licence are captured **once per
+    customer account**, never per sale.
+  - The licence-expiry reminder for that customer is informational only.
+  - Licence capture is always optional when creating a customer.
+
+**Signed orders (s.24(3)) are a separate setting:**
+
+| Mode | Behaviour |
+|---|---|
+| `require` | Signed order (LPO photo, signature on screen at delivery, or reference number) needed before completing a sale of A/B/C-II |
+| `follow_up` | Sale completes. An "order to follow within 24 h" task is created and tracked. |
+| `off` | Not captured |
+
+The proposed default is `follow_up`. This setting is owner-controlled in the same way.
+
+**Buyer type** is recorded on the account: pharmacy, drug shop, clinic, hospital, NGO, individual
+or other. It enables **info-level** hints such as "drug shops are not licensed to stock Class B".
+These hints follow the same per-class mode.
+
+**What is always recorded, whatever the settings:**
+- buyer name on the invoice
+- **batch and expiry on every line**
+
+This costs nothing at the desk and is what makes recalls and supplier disputes manageable.
+
+### 10.4 Wholesale workflow & features
+
+**Customer (B2B) accounts:**
+- business name and type
+- contacts, delivery address, area/route
+- TIN
+- licence number and expiry (optional)
+- price list
+- credit limit and terms (cash / 7 / 14 / 30 days)
+- assigned sales rep
+
+**Documents.** Each step is optional, so a simple counter sale can go straight to an invoice:
+
+```
+Quotation / Proforma → Sales order → Picking list (FEFO, by shelf) → Delivery note
+      → Tax invoice (EFRIS when enabled; batch + expiry per line) → Payment receipt → Statement
+Credit note / Customer return ← (only for batches we actually sold to that customer)
+```
+
+**Fast order entry.** The same speed goals as the retail POS apply:
+- A keyboard grid: type, Enter, qty.
+- Quantities are in **cartons or boxes** by default.
+- Price list and quantity breaks apply automatically.
+- "Repeat last order" and "this customer's usual items".
+- **Paste a WhatsApp order.** Most wholesale orders arrive as WhatsApp messages such as
+  "Amoxyl 500 x 5 boxes, PCM 2 cartons…". The text is parsed into order lines by the same
+  matcher used for invoices (§5.3), and staff confirm with one key. A photo of a handwritten LPO
+  goes through the OCR pipeline (§5.2).
+
+**Pricing:**
+- Multiple price lists (retail, wholesale, special/contract), with quantity-break pricing.
+- **Minimum-margin guard:** warn when a price or discount falls below cost + X%.
+- Price-list changes are logged.
+
+**Stock rules:**
+- FEFO picking.
+- An optional **minimum remaining shelf life per customer or overall**, for example "don't send
+  stock with less than 6 months to expiry to customers". Customers often reject short-dated
+  goods.
+- Wholesale minimum sell unit per product, for example "box only, no strips".
+
+**Credit control:**
+- Credit-limit check, with the mode set by the owner: block, warn, or manager-PIN override.
+- Receivables ageing and overdue alerts through the §8.2 channels.
+- Statements sent by email or WhatsApp.
+
+**Returns:**
+- A return is checked against the batches and quantities sold to that customer.
+- Returned goods go to **quarantine** until inspected.
+- A return reason is required.
+
+**Recall:**
+- For a recalled batch, the system lists **every customer who received it**, with quantities,
+  dates and invoice numbers.
+- It produces customer recall letters or messages.
+- This is the strongest traceability feature for a wholesaler.
+
+**Reports:**
+- sales by customer, rep, area and product
+- receivables ageing
+- margin by price list
+- top and lapsing customers ("stopped ordering in 30 days")
+- stock by location
+- short-dated stock suitable for clearance
+
+**Later (Phase 3):**
+- Sales-rep app: the PWA takes orders offline at customers' premises and syncs later.
+- Delivery tracking with proof-of-delivery photo or signature.
+- A customer self-ordering portal.
+
+### 10.5 Data model additions
+
+```
+customers  + type[pharmacy|drug_shop|clinic|hospital|ngo|individual|other], business_name, tin,
+             licence_no?, licence_expiry?, licence_doc_blob?, price_list_id, credit_limit,
+             terms_days, rep_user_id?, route?
+price_lists(id, name, kind[retail|wholesale|contract]) ;
+price_list_items(price_list_id, product_id, unit_level, price, min_qty)
+sales_documents(id, kind[quote|order|delivery|invoice|credit_note], number, customer_id,
+                branch_id, status, ref_document_id?, due_date?, efris_fdn?)
+sales_document_lines(doc_id, product_id, batch_id, unit_level, qty, qty_base, price, discount)
+signed_orders(id, sales_document_id, mode[lpo_photo|signature|reference], blob_key?, ref?,
+              purchaser_name, purchaser_address, occupation, purpose, due_by?, received_at?)
+customer_ledger(id, customer_id, doc_id, debit, credit, at)          -- receivables
+settings: wholesale.buyerLicenceCheck{classA,classB,classC2,pom,otc} ∈ require|warn|off
+          wholesale.signedOrder ∈ require|follow_up|off
+          wholesale.minShelfLifeMonths, wholesale.creditLimitMode ∈ block|warn|pin
+```
+
+---
+
+## 11. Compliance engine & reports
+
+### 11.1 Rule packs
 
 Rules are declarative data plus small typed predicates in `/packages/rules`. A rule pack is
 versioned and has a sign-off record (`/docs/rulepacks/UG-cap206-v1.md`, signed by the pharmacist
@@ -1148,7 +1333,7 @@ rule("UG.cap206.s24.classified_book", {
 - When the NDHPA 2026 regulations are published, we add a `UG-ndhpa2026-v1` pack. No code changes
   should be needed for most updates.
 
-### 10.2 Inspection readiness
+### 11.2 Inspection readiness
 
 - The dashboard follows the NDA GPP domains:
   - **Premises:** licence validity, temperature-log completeness.
@@ -1166,13 +1351,13 @@ rule("UG.cap206.s24.classified_book", {
 - Pharmacovigilance: an adverse drug reaction (ADR) quick-report form, which exports in the
   format the national pharmacovigilance centre requires. **[VALIDATE format]**
 
-### 10.3 Retention
+### 11.3 Retention
 
 - The default retention for all regulatory records and documents is **5 years**. This is
   stricter than the 2-year rules in s.21/s.24 and matches the 5-year expired-drug rule.
 - Retention is configurable upward only.
 
-### 10.4 Business reports
+### 11.4 Business reports
 
 - Shift and day close (Z-report): sales by payment method, expected vs counted cash, voids,
   discounts and refunds by user.
@@ -1185,7 +1370,7 @@ rule("UG.cap206.s24.classified_book", {
 
 ---
 
-## 11. Integrations (all optional plugins)
+## 12. Integrations (all optional plugins)
 
 | Integration | Phase | Approach |
 |---|---|---|
@@ -1202,7 +1387,7 @@ rule("UG.cap206.s24.classified_book", {
 
 ---
 
-## 12. Security & privacy
+## 13. Security & privacy
 
 - **Authentication.**
   - Local users have a PIN for fast switching and a password for admin roles.
@@ -1227,19 +1412,19 @@ rule("UG.cap206.s24.classified_book", {
 
 ---
 
-## 13. Commercial model, white-label branding & anti-resale protection
+## 14. Commercial model, white-label branding & anti-resale protection
 
-### 13.1 Two offers, one codebase
+### 14.1 Two offers, one codebase
 
 | | **Own it** (one-time purchase) | **Pay monthly** (subscription) |
 |---|---|---|
 | Delivery | Desktop app installed on the pharmacy's PCs (N seats). Phones and tablets use the PWA, served from the pharmacy's own desktop hub over the LAN. | Web app + desktop app + phones |
-| Branding | Full white-label: pharmacy name, logo, colours, app name and icon, receipts and labels (§13.2) | Pharmacy logo and name on receipts, labels and app (full custom app name/icon may be a higher tier) |
+| Branding | Full white-label: pharmacy name, logo, colours, app name and icon, receipts and labels (§14.2) | Pharmacy logo and name on receipts, labels and app (full custom app name/icon may be a higher tier) |
 | Data | On their PCs and their own Google Drive. Our cloud is an optional add-on. | Our cloud included (sync, backup, remote owner dashboard, server-side alerts) |
 | Updates | Included for 12 months. After that, an optional **annual maintenance plan** covers app updates, new rule packs (NDHPA changes), guideline pack updates, EFRIS changes, catalogue and AI model updates. Without it, the last installed version keeps working forever. | Always included |
 | If payment stops | N/A (perpetual right to use the installed version) | Grace period (e.g. 30 days), then **read-only with full data export**. Sales are blocked, but data is never held hostage. |
 
-Both offers are the same software, distinguished only by the signed licence (§13.4).
+Both offers are the same software, distinguished only by the signed licence (§14.4).
 
 **Contract wording (important).** In both cases the client buys a **licence to use** the
 software. They do not buy ownership of the software itself.
@@ -1248,7 +1433,7 @@ software. They do not buy ownership of the software itself.
 - It does not mean they own the code. This is standard for all commercial software, and it is
   the legal basis for stopping resale.
 
-### 13.2 White-label branding
+### 14.2 White-label branding
 
 - **Brand pack.** It contains:
   - logo
@@ -1263,7 +1448,7 @@ software. They do not buy ownership of the software itself.
 - **What the client can change themselves:** colours, logo artwork, receipt footer text, layout
   preferences.
 - **What only we can change:** the **identity fields**, because they are inside the signed
-  licence (§13.3). Legitimate changes, such as a rename with documents, are re-issued quickly.
+  licence (§14.3). Legitimate changes, such as a rename with documents, are re-issued quickly.
 - **Branded builds** (for "Own it"):
   - A CI pipeline takes a brand pack and produces a signed installer with the pharmacy's app
     name and icon.
@@ -1271,7 +1456,7 @@ software. They do not buy ownership of the software itself.
 - **Runtime theming** uses CSS design tokens, so any build can apply a brand pack without
   rebuilding.
 
-### 13.3 Stopping resale: a layered defence
+### 14.3 Stopping resale: a layered defence
 
 Any software running on a customer's machine can eventually be cracked by a determined expert, so
 we cannot make resale *impossible*. What we can do is make a resold copy **illegal, useless to
@@ -1329,7 +1514,7 @@ the buyer, detectable and not worth the effort**. Each layer below covers gaps i
 **Never lock data.** Even on revocation or lapse, data export always works. This protects
 patients and our reputation, and it is consistent with the Data Protection and Privacy Act.
 
-### 13.4 Licence file & licensing service
+### 14.4 Licence file & licensing service
 
 ```jsonc
 {
@@ -1337,7 +1522,7 @@ patients and our reputation, and it is consistent with the Data Protection and P
   "type": "perpetual" | "subscription",
   "tenant": { "legalName": "…", "tradingName": "…", "tin": "…",
               "premisesLicenceNo": "…", "address": "…" },
-  "licenceProfile": "pharmacy" | "drug_shop",
+  "licenceProfile": "retail_pharmacy" | "drug_shop" | "wholesale_pharmacy" | "wholesale_and_retail",
   "branches": 1, "seats": 3,
   "features": ["pos", "ingest_ocr", "cds", "cloud_sync", "efris", "..."],
   "maintenanceUntil": "2027-12-01",        // perpetual: updates allowed until
@@ -1357,7 +1542,7 @@ patients and our reputation, and it is consistent with the Data Protection and P
 
 ---
 
-## 14. Roadmap: pilot-first
+## 15. Roadmap: pilot-first
 
 The pilot is **Titanium Family Medicare Limited**:
 - NDA licence No. NDA/PRE/WHP/0020
@@ -1372,14 +1557,14 @@ and it must include a way to collect those fixtures.
 | Phase | Duration (indicative) | Deliverables | Exit criteria |
 |---|---|---|---|
 | **0: Spikes** | 1–2 weeks | SQLite-WASM/OPFS + Tauri SQLite behind the shared Kysely layer; search index perf on 20k synthetic products on a low-end PC; PaddleOCR-in-browser spike on **synthetic and public sample invoices** (does not wait for real fixtures); licence-file and brand-pack ADR; confirm regs status | §4.1 perf met in spike; OCR spike runs offline on target hardware |
-| **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§13); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); PWA + Windows installer | Runs real sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
-| **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customers & credit; **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
-| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§13); EFRIS; MoMo collections; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
+| **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer. *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
+| **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customers & credit; **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
+| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
 | **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures; supplier e-invoice network; pill-counting R&D | |
 
 ---
 
-## 15. Engineering rules for the implementer
+## 16. Engineering rules for the implementer
 
 1. **Tests are part of done.**
    - Core domain logic is pure TypeScript with high unit-test coverage. FEFO, units, pricing,
@@ -1409,7 +1594,7 @@ and it must include a way to collect those fixtures.
 11. **Commit hygiene.** Make small PRs per module, each with a short description and screenshots
    for UI changes.
 
-### 15.1 Reviewer checklist (what will be checked)
+### 16.1 Reviewer checklist (what will be checked)
 
 - [ ] Works fully offline (network disabled in DevTools / cable unplugged) for sale, receive and
       count.
@@ -1434,17 +1619,23 @@ and it must include a way to collect those fixtures.
 - [ ] Notifications deduplicated, respect user preferences, and queue offline.
 - [ ] Licence tampering (editing identity fields or the licence file) is detected and blocks
       sales; data export still works.
+- [ ] Wholesale: every invoice line carries batch and expiry; buyer-licence and signed-order
+      settings behave per mode for each class (`require` / `warn` / `off`); changing a setting is
+      audited; returns only for batches sold to that customer; the recall list for a batch is
+      complete.
 
 ---
 
-## 16. Open questions for the product owner
+## 17. Open questions for the product owner
 
 **Answered (27 Nov 2026):**
+- **Wholesale.** The pilot is a wholesale pharmacy. Design for both, mainly retail. Wholesale
+  rules are included, and the owner can allow sales without the buyer's NDA licence (§10.3).
 - **Pricing.** Two offers: one-time purchase with white-label branding, or a monthly
-  subscription. Resale must be prevented (§13).
+  subscription. Resale must be prevented (§14).
 - **Pilot.** Titanium Family Medicare Limited (NDA/PRE/WHP/0020, Masanafu, Sentema Road,
   Kampala). It provides the 40 invoices and 60 pack photos, collected
-  mostly during the pilot, so Phase 1 must already work (§14).
+  mostly during the pilot, so Phase 1 must already work (§15).
 - **Assisted dispensing.** Wanted, toggleable, and driven by guidelines the product owner
   supplies (§9).
 - **Notifications.** Email or SMS, chosen by the client, with user-set levels (§8).
@@ -1452,13 +1643,10 @@ and it must include a way to collect those fixtures.
 
 **Still open:**
 1. **The pilot's logo and TIN.** The legal name, licence number and address are now known.
-   - **Licence type.** The licence code contains "WHP", which may mean a wholesale (or
-     wholesale-and-retail) pharmacy licence. **[VALIDATE]** If the pilot also sells wholesale
-     to other outlets, the "pharmacy" licence profile needs a wholesale mode:
-     - B2B invoices that show batch and expiry
-     - checking that the buyer holds a valid NDA licence before selling to them
-     - wholesale price lists
-     - receipt records meeting the wholesale-record rules of the 2014 Licences Regulations
+   - **Licence type (answered).** The pilot is a **wholesale pharmacy**. The design stays
+     retail-first, with wholesale built in (§10).
+   - **Still open:** does the pilot also run a retail counter, and if so, on separate premises?
+     This decides between the `wholesale_pharmacy` and `wholesale_and_retail` profiles.
 2. **The pilot's hardware:** PC specs, OS, printers (receipt and label?), scanners, phones,
    internet reliability.
 3. **Guideline and process documents** to attach in `/docs/references/`: Uganda Clinical
@@ -1476,7 +1664,7 @@ and it must include a way to collect those fixtures.
 
 ---
 
-## 17. Sources
+## 18. Sources
 
 **Uganda law and regulation**
 - [National Drug Policy and Authority Act, Cap. 206 (Laws.Africa consolidation via FAOLEX)](https://faolex.fao.org/docs/pdf/uga104984.pdf)
