@@ -10,7 +10,7 @@
 | Licence profile | `wholesale_and_retail`. Legally a wholesale pharmacy, but in practice **mostly retail, from one premises** (PLAN §10.1). |
 | Stock | Single shared pool (`stock.separateWholesalePool = false`) |
 | Home screen | Retail POS. The wholesale desk is one key away. |
-| Suggested wholesale settings | Buyer-licence check: `warn` for A/B/C-II/POM and `off` for OTC. Signed orders: `follow_up`. Confirm both with the owner at setup. |
+| Compliance settings | **All off by default**, including buyer-licence checks, signed orders, books, class restrictions and pharmacist-on-duty. No compliance logging. The owner can switch any on later, or use the "Compliance mode" preset (PLAN §4.4). |
 
 These details are used for:
 - the pilot's branded build and signed licence (PLAN §14)
