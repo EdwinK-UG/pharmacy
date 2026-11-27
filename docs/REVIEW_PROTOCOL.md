@@ -18,6 +18,25 @@ CHANGES REQUESTED   → fix, push, wait CI green, start a NEW reviewer for the n
 NEEDS PRODUCT OWNER → ask the product owner in Antigravity; continue on unaffected work
 ```
 
+## Review scope: no double reviewing
+
+Claude has already reviewed **everything up to and including commit `2b9f3d4`**:
+- PRs #1–#3 (merged)
+- PR #4 at head `2b9f3d4c5e4c5ec7008d06bb25ecebbf3617b38c`, with the result CHANGES
+  REQUESTED
+
+**Carbon reviews only what comes after that:**
+- **PR #4:** review only the new commits, `git diff 2b9f3d4..<new head>`, and confirm that
+  every MUST/SHOULD item in Claude's review comment is fixed. Don't re-review the code that
+  Claude already reviewed, unless the fixes changed it.
+- **Re-reviews of any PR:** review only the commits since the commit the previous review
+  covered, plus confirm the previous review's items are resolved.
+- **M05 onwards:** each PR is all new work, so review the full PR diff.
+
+**Final review (Claude, after M14):** covers only what came after `2b9f3d4`, i.e.
+`git diff 2b9f3d4..dev/phase-1`. This includes the PR #4 fixes and all later milestones,
+plus how they fit together as a whole.
+
 ## Rules for the implementing agent
 
 1. **Independence.** The reviewer must be a **separate agent/conversation** using **Carbon at
@@ -64,10 +83,14 @@ critically and independently.
 1. Fetch the repo and read docs/REVIEW_GUIDE.md from the default branch
    (claude/nice-rubin-dz8yqk). Follow it exactly: what to read, standing product-owner
    decisions, how to review, and the required comment format.
-2. Review PR #N's latest head commit against its base, dev/phase-1. Use
-   `gh api repos/EdwinK-UG/pharmacy/pulls/N` to find the head branch and commit. Read all
-   earlier "REVIEW RESULT" comments and replies on the PR, and on the previous 2–3 milestone
-   PRs.
+2. Read the "Review scope" section of docs/REVIEW_PROTOCOL.md and review ONLY the changes
+   it puts in scope. For a PR that already has a REVIEW RESULT comment, that means only the
+   commits since the commit the last review covered, plus checking that the last review's
+   MUST/SHOULD items are fixed. Use `gh api repos/EdwinK-UG/pharmacy/pulls/N` to find the
+   head branch and commit. Read all earlier "REVIEW RESULT" comments and replies on the PR,
+   and on the previous 2–3 milestone PRs.
+   Start your comment with the line after the result: "Reviewed: <from-sha>..<to-sha>", so
+   the next round knows where you stopped.
 3. Post exactly one comment on PR #N. Its first line must be "REVIEW RESULT: APPROVED",
    "REVIEW RESULT: CHANGES REQUESTED" or "REVIEW RESULT: NEEDS PRODUCT OWNER". End it with
    the footer from the guide.

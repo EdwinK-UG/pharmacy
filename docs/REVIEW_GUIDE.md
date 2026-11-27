@@ -47,6 +47,9 @@ description's claims on trust; check them against the code and the CI results.
 
 ## 3. How to review
 
+0. **Scope.** Review only what `docs/REVIEW_PROTOCOL.md` "Review scope" puts in scope. Don't
+   re-review commits that an earlier review already covered (check its "Reviewed:" line), or
+   anything up to commit `2b9f3d4` (already reviewed by Claude).
 1. Fetch the PR:
    ```bash
    git fetch origin <head-branch> dev/phase-1
