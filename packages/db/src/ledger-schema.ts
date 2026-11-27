@@ -24,6 +24,13 @@ export interface EntityFieldHlcTable {
   op_id: string;
 }
 
+export interface GenericsTable {
+  id: string;
+  inn_name: string;
+  /** JSON-encoded string array of synonyms (e.g. ["pcm", "acetaminophen"]). */
+  synonyms: string;
+}
+
 export interface ProductsTable {
   id: string;
   generic_id: string | null;
@@ -31,11 +38,56 @@ export interface ProductsTable {
   strength_value: string | null;
   strength_unit: string | null;
   dosage_form: string | null;
+  route: string | null;
+  manufacturer: string | null;
+  nda_reg_no: string | null;
   reg_class: string;
   is_controlled: number;
+  cold_chain: number;
+  storage_note: string | null;
+  therapeutic_class: string | null;
+  lasa_flag: number;
   active: number;
   vat_code: string | null;
   efris_commodity_code: string | null;
+}
+
+export interface ProductUnitsTable {
+  product_id: string;
+  level: string;
+  name: string;
+  base_qty: number;
+  sell_price: number;
+  barcode: string | null;
+  splittable: number;
+}
+
+export interface ProductBarcodesTable {
+  id: string;
+  product_id: string;
+  code: string;
+  symbology: string;
+  unit_level: string;
+}
+
+export interface SuppliersTable {
+  id: string;
+  name: string;
+  tin: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  return_policy_months: number | null;
+  active: number;
+}
+
+export interface LocationsTable {
+  id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  kind: string;
+  active: number;
 }
 
 export interface BatchesTable {
@@ -123,7 +175,12 @@ export interface PaymentsTable {
 export interface LedgerDatabase {
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
+  generics: GenericsTable;
   products: ProductsTable;
+  product_units: ProductUnitsTable;
+  product_barcodes: ProductBarcodesTable;
+  suppliers: SuppliersTable;
+  locations: LocationsTable;
   batches: BatchesTable;
   stock_movements: StockMovementsTable;
   stock_levels: StockLevelsTable;
@@ -168,6 +225,15 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   `.execute(db);
 
   await sql`
+    CREATE TABLE IF NOT EXISTS generics (
+      id TEXT PRIMARY KEY NOT NULL,
+      inn_name TEXT NOT NULL,
+      synonyms TEXT NOT NULL DEFAULT '[]'
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_generics_inn_name ON generics (inn_name)`.execute(db);
+
+  await sql`
     CREATE TABLE IF NOT EXISTS products (
       id TEXT PRIMARY KEY NOT NULL,
       generic_id TEXT,
@@ -175,11 +241,70 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       strength_value TEXT,
       strength_unit TEXT,
       dosage_form TEXT,
+      route TEXT,
+      manufacturer TEXT,
+      nda_reg_no TEXT,
       reg_class TEXT NOT NULL DEFAULT 'OTC',
       is_controlled INTEGER NOT NULL DEFAULT 0,
+      cold_chain INTEGER NOT NULL DEFAULT 0,
+      storage_note TEXT,
+      therapeutic_class TEXT,
+      lasa_flag INTEGER NOT NULL DEFAULT 0,
       active INTEGER NOT NULL DEFAULT 1,
       vat_code TEXT,
       efris_commodity_code TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_products_generic ON products (generic_id)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS product_units (
+      product_id TEXT NOT NULL,
+      level TEXT NOT NULL,
+      name TEXT NOT NULL,
+      base_qty INTEGER NOT NULL,
+      sell_price INTEGER NOT NULL,
+      barcode TEXT,
+      splittable INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (product_id, level)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS product_barcodes (
+      id TEXT PRIMARY KEY NOT NULL,
+      product_id TEXT NOT NULL,
+      code TEXT NOT NULL UNIQUE,
+      symbology TEXT NOT NULL,
+      unit_level TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_product_barcodes_product ON product_barcodes (product_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      tin TEXT,
+      phone TEXT,
+      email TEXT,
+      address TEXT,
+      return_policy_months INTEGER,
+      active INTEGER NOT NULL DEFAULT 1
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS locations (
+      id TEXT PRIMARY KEY NOT NULL,
+      branch_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'shelf',
+      active INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(branch_id, code)
     )
   `.execute(db);
 
