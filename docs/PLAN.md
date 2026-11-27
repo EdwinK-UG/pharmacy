@@ -66,8 +66,12 @@ validated, it is marked **[VALIDATE]**.
       accounts, price lists, batch and expiry on every invoice line, credit control, returns and
       recall lists.
     - Buyer-licence checks and signed orders are **owner-controlled settings** (`require` /
-      `warn` / `off`), so sales can go ahead without the buyer's NDA licence when the owner
-      chooses (§10).
+      `warn` / `off`, default `off`), so sales go ahead without the buyer's NDA licence unless
+      the owner turns the check on (§10).
+11. **Compliance is opt-in.** Every regulatory check, book and record is an **owner setting,
+    off by default**, and nothing is logged for compliance unless the owner asks. The only
+    built-in blocks are patient-safety ones: expired, recalled and quarantined stock (§3.1,
+    principle 6; §4.4).
 
 ---
 
@@ -267,10 +271,25 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
    - EFRIS is strictly opt-in. When it is off, nothing tax-related is prompted, stored or sent.
    - The system **never sends data to any government body** (URA, NDA/NDHPA or others) unless
      the owner explicitly enables that specific integration.
-   - Regulatory features (books, labels, inspection pack) exist to *help* the owner. Where law
-     and practice differ, the owner decides through settings (e.g. §10.1, §10.3). The only hard
-     blocks by default are patient-safety ones: expired, recalled and quarantined stock (§4.4).
-     **[VALIDATE]** The product owner may want class-based blocks to be settings as well.
+   - **We are not the NDA either.**
+     - Every regulatory rule is an **owner setting that is off by default**: class
+       restrictions, prescription requirements, pharmacist-on-duty, the Prescription Book,
+       the Classified Drugs Book, the controlled-drug register, buyer-licence checks, signed
+       orders and separate premises.
+     - The owner turns on what they want, when they want, individually or with one
+       **"Compliance mode" preset** (§4.4).
+   - **No compliance logging unless the owner asks.**
+     - With a rule off, nothing is prompted and nothing about it is recorded: no "override"
+       records, no reasons, no "no licence on file" notes, no regulatory-exposure warnings.
+     - Compliance records exist only for rules the owner has switched on. An optional
+       `compliance.logOverrides` setting (off by default) adds override logging if the owner
+       requests it.
+   - **This is separate from business records.** The op ledger (§3.4) still records sales,
+     stock movements, voids, refunds, discounts and price changes. These protect the *owner's
+     money* (§1.2) and are needed for stock, sync and reports. They are the owner's records,
+     not compliance logs.
+   - **The only built-in blocks are patient-safety ones:** expired, recalled and quarantined
+     stock (§4.4).
 
 ### 3.2 Delivery shells: answering "web app or desktop app first?"
 
@@ -496,7 +515,8 @@ These are measured on a 4 GB RAM Windows 10 PC with 20,000 products and 2 years 
   - A GS1 DataMatrix scan selects the *exact batch* and checks its expiry. An EAN scan picks the
     product, and FEFO picks the batch.
 - **Automatic FEFO batch choice.** The cashier never chooses a batch unless they scan one or
-  override it, and an override is logged.
+  override it. The override is not recorded as a compliance event. The sale line simply records
+  the batch actually sold.
 - **Unit-of-measure selling.**
   - Loose tablets, strips and boxes are priced per level.
   - When a strip or box is opened to sell loose, the system breaks it automatically. Stock is
@@ -529,17 +549,30 @@ These are measured on a 4 GB RAM Windows 10 PC with 20,000 products and 2 years 
 - **Voids, refunds, discounts and price overrides** need permission or a manager PIN. All are
   logged with a reason.
 
-### 4.4 Hard safety blocks at the POS
+### 4.4 Safety blocks and optional compliance rules at the POS
 
-These blocks keep the pharmacy within the law:
-- Expired batches cannot be sold, and recalled or quarantined batches cannot be sold.
-- Classes beyond the licence type are blocked. A drug shop cannot sell Class A/B.
-- Class A and Class B Group I need an Rx attached, or a "pharmacist emergency supply" override
-  that is logged and reported.
-- Class A, B and C Group II need a Classified Drugs Book entry before completion.
-- Controlled drugs update the running-balance register.
-- A POM sale needs a pharmacist on duty. If none is signed in, the sale is blocked, or an override
-  is logged, depending on the rule pack.
+**Always on (patient safety):** expired, recalled and quarantined batches cannot be sold.
+
+**Owner settings, all `off` by default.** Each rule can be set to `off` / `warn` / `block`. A
+setting that is off means no prompt and no record.
+
+| Setting | What it does when on | Source |
+|---|---|---|
+| `compliance.classRestrictions` | Restricts classes by licence type (e.g. drug shop cannot sell Class A/B) | Cap 206 s.13 |
+| `compliance.rxRequired` | Class A/B Group I needs an Rx attached (or a pharmacist emergency-supply override) | s.20 |
+| `compliance.pharmacistOnDuty` | POM sales need a signed-in pharmacist | s.13; PSU |
+| `compliance.classifiedDrugsBook` | Class A/B/C-II captures the book entry before completion (§4.6) | s.24 |
+| `compliance.prescriptionBook` | Generates Prescription Book entries from sales (§4.6) | s.13(4)(b) |
+| `compliance.controlledRegister` | Running-balance register for controlled drugs | Narcotics Act |
+| `compliance.logOverrides` | Records who overrode a `warn` rule, when, and why | owner request only |
+
+**"Compliance mode" preset.** One switch turns on a sensible set (books on, class
+restrictions on, `rxRequired` warn, `pharmacistOnDuty` warn). This suits an owner preparing for
+an inspection. They can switch it back off at any time, and individual settings can still be
+adjusted.
+
+**The settings help text** briefly notes the legal basis of each rule (one line plus the
+citation). It never nags.
 
 ### 4.5 Labels
 
@@ -562,6 +595,8 @@ These blocks keep the pharmacy within the law:
 
 ### 4.6 Compliance without slowing the queue
 
+*This section applies only when the owner has switched these books on (§4.4).*
+
 - **Prescription Book.** The law allows 24 hours (s.13(4)(b)). The entry is created from the sale
   automatically with whatever was captured. Missing patient or prescriber fields go to a
   **"Complete records" task list**, and a badge counts down to 24 h. The pharmacist-in-charge gets
@@ -571,6 +606,8 @@ These blocks keep the pharmacy within the law:
   - a 4-field mini-form
   - name/address autocomplete from previous customers
   - signature on the touchscreen, or "signed order" reference mode
+  - a "skip" option when the setting is `warn` (not recorded unless `compliance.logOverrides`
+    is on)
 
 ---
 
@@ -1198,24 +1235,15 @@ owner controls, not a hard block**. It is configured **per regulatory class**:
 | Mode | Behaviour at the wholesale desk |
 |---|---|
 | `require` | Sale blocked unless the customer account has a valid (unexpired) licence number on file |
-| `warn` | Sale allowed; one-key acknowledgement. The "no licence on file" status is recorded on the invoice line. |
+| `warn` | Sale allowed after one-key acknowledgement. Nothing is recorded unless `compliance.logOverrides` is on. |
 | `off` | No check, no prompt |
 
-**Proposed defaults** (the owner can change any of them, including setting everything to `off`):
+**Defaults: `off` for every class.** The owner switches checks on per class whenever they
+want, or all at once with the "Compliance mode" preset (§4.4). The help text gives the legal
+basis (s.22, s.24(3), s.27) in one line. There are no warnings, acknowledgements or logging when
+a check is turned off.
 
-| Class | Default |
-|---|---|
-| Class A | `warn` |
-| Class B | `warn` |
-| Class C Group II | `warn` |
-| Other prescription-only medicines (POM) | `warn` |
-| Over-the-counter (OTC) / general sale | `off` |
-
-**Rules that apply when the setting is changed:**
-- **Changing it to `off` for Class A/B/C-II** shows a one-time acknowledgement explaining the legal
-  exposure (s.22, s.24(3), s.27), then respects the owner's choice. Who changed it, and when, is
-  in the audit log. There is no repeated nagging afterwards.
-- **Keeping the bother low in every mode:**
+- **Keeping the bother low when a check is on:**
   - The licence number, its expiry and an optional photo of the licence are captured **once per
     customer account**, never per sale.
   - The licence-expiry reminder for that customer is informational only.
@@ -1229,17 +1257,19 @@ owner controls, not a hard block**. It is configured **per regulatory class**:
 | `follow_up` | Sale completes. An "order to follow within 24 h" task is created and tracked. |
 | `off` | Not captured |
 
-The proposed default is `follow_up`. This setting is owner-controlled in the same way.
+The default is `off`. This setting is owner-controlled in the same way.
 
 **Buyer type** is recorded on the account: pharmacy, drug shop, clinic, hospital, NGO, individual
-or other. It enables **info-level** hints such as "drug shops are not licensed to stock Class B".
-These hints follow the same per-class mode.
+or other. This is optional. If the owner turns on buyer checks, it enables **info-level** hints
+such as "drug shops are not licensed to stock Class B". These hints follow the same per-class
+mode.
 
-**What is always recorded, whatever the settings:**
-- buyer name on the invoice
+**Business records kept whatever the settings:**
+- buyer name on the invoice ("Walk-in" allowed for cash sales)
 - **batch and expiry on every line**
 
-This costs nothing at the desk and is what makes recalls and supplier disputes manageable.
+These are not compliance logs. They are normal invoice content. They cost nothing at the desk
+and are what make recalls, returns and supplier disputes manageable.
 
 ### 10.4 Wholesale workflow & features
 
@@ -1325,8 +1355,9 @@ sales_document_lines(doc_id, product_id, batch_id, unit_level, qty, qty_base, pr
 signed_orders(id, sales_document_id, mode[lpo_photo|signature|reference], blob_key?, ref?,
               purchaser_name, purchaser_address, occupation, purpose, due_by?, received_at?)
 customer_ledger(id, customer_id, doc_id, debit, credit, at)          -- receivables
-settings: wholesale.buyerLicenceCheck{classA,classB,classC2,pom,otc} ∈ require|warn|off
-          wholesale.signedOrder ∈ require|follow_up|off
+settings: wholesale.buyerLicenceCheck{classA,classB,classC2,pom,otc} ∈ require|warn|off  (default all off)
+          wholesale.signedOrder ∈ require|follow_up|off                                (default off)
+          compliance.* (see §4.4)                                                       (default all off)
           wholesale.minShelfLifeMonths, wholesale.creditLimitMode ∈ block|warn|pin
 ```
 
@@ -1345,12 +1376,17 @@ rule("UG.cap206.s24.classified_book", {
   when: (line) => ["A", "B", "C2"].includes(line.product.regClass),
   at: "before_sale_complete",
   require: ["classifiedDrugsBook.entry"],
-  severity: "block",
+  setting: "compliance.classifiedDrugsBook",   // owner-controlled: off (default) | warn | block
   cite: "NDP/A Act Cap 206 s.24",
 });
 ```
 
-- The licence profile (pharmacy vs drug shop) selects the allowed classes and supervision rules.
+- Rule packs define *what* each rule checks. **The owner's settings decide whether a rule runs
+  and how strongly** (`off` / `warn` / `block`). Rules default to `off`, except the patient-safety
+  stock blocks.
+
+- The licence profile (pharmacy vs drug shop) supplies the class and supervision rules that
+  apply *if* the owner switches `compliance.classRestrictions` / `pharmacistOnDuty` on.
 - When the NDHPA 2026 regulations are published, we add a `UG-ndhpa2026-v1` pack. No code changes
   should be needed for most updates.
 
@@ -1633,7 +1669,9 @@ and it must include a way to collect those fixtures.
       batches are blocked.
 - [ ] Unit-of-measure maths is correct, and there is no floating-point money anywhere.
 - [ ] §4.1 performance targets met on the reference DB and hardware profile.
-- [ ] Rule-pack behaviour matches §1.3 and §4.4, with citations present.
+- [ ] Rule-pack behaviour matches §1.3 and §4.4, with citations present. All compliance rules
+      default to `off`. With a rule off there is no prompt and no record. Override records exist
+      only when `compliance.logOverrides` is on.
 - [ ] Backup → wipe → restore reproduces an identical DB (hash compare).
 - [ ] Two devices with conflicting offline edits converge to the same state.
 - [ ] Invoice pipeline meets the fixture accuracy and verification-time targets, with regression
@@ -1648,8 +1686,7 @@ and it must include a way to collect those fixtures.
 - [ ] Licence tampering (editing identity fields or the licence file) is detected and blocks
       sales; data export still works.
 - [ ] Wholesale: every invoice line carries batch and expiry; buyer-licence and signed-order
-      settings behave per mode for each class (`require` / `warn` / `off`); changing a setting is
-      audited; returns only for batches sold to that customer; the recall list for a batch is
+      settings behave per mode for each class (`require` / `warn` / `off`, default `off`); returns only for batches sold to that customer; the recall list for a batch is
       complete.
 
 ---

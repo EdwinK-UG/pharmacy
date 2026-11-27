@@ -67,7 +67,7 @@ Deliver these milestones in order, one PR each. Every PR must meet §5 (definiti
 | M04 | **Catalogue** | Generics, products, units, barcodes, suppliers, locations, regulatory class. Seed import scripts (INN list and dosage forms; EMHSLU/NDA register importer stubs). Quick-add product. **Demo data generator**: 2,000 products and 2 years of sales. | §3.6, §6 (seed) |
 | M05 | **Retail POS** | Worker search index (synonyms, typos, ranking). Keyboard flows and shortcuts. HID scanner detection; GS1 DataMatrix parsing with zxing-wasm. Parked carts, unit cycling, dosage shorthand `1x3x5`. Tender with UGX notes, change, rounding and split payments. Background ESC/POS printing with browser-print fallback. Shifts and Z-report. Voids, refunds and discounts with PIN. Hard safety blocks. **Meet the §4.1 targets.** | §4 |
 | M06 | **Receiving** | GRN smart grid; CSV/XLSX mapping wizard remembered per supplier; digital-PDF (T0) table extraction; **invoice photo capture with first-pass T1 OCR as an assistant**; product matching with learned aliases; arithmetic, duplicate, short-expiry and price-change checks; markup-based price suggestions; posting creates batches and movements. **Data capture kit:** consented export of invoice and pack images plus the verified JSON into `data/fixtures-private/`. | §5 |
-| M07 | **Wholesale desk essentials** | Licence profiles, with the pilot = `wholesale_and_retail` and a single pool. B2B customer accounts with all IDs optional (licence number optional, **TIN optional**). Price lists with quantity breaks. Wholesale invoice and delivery note with **batch and expiry on every line**. Credit sales, receivables and credit-limit mode. Returns to quarantine. **Owner-controlled settings** `wholesale.buyerLicenceCheck` (per class: require/warn/off) and `wholesale.signedOrder` (require/follow_up/off). Retail POS is the home screen. | §10 |
+| M07 | **Wholesale desk essentials** | Licence profiles, with the pilot = `wholesale_and_retail` and a single pool. B2B customer accounts with all IDs optional (licence number optional, **TIN optional**). Price lists with quantity breaks. Wholesale invoice and delivery note with **batch and expiry on every line**. Credit sales, receivables and credit-limit mode. Returns to quarantine. **Owner-controlled settings** `wholesale.buyerLicenceCheck` (per class: require/warn/off) and `wholesale.signedOrder` (require/follow_up/off), **all default `off`**. Retail POS is the home screen. | §10 |
 | M08 | **Alerts & notifications** | Expiry rules (global, category, product); stock rules (fixed quantity in any unit, category default; days-of-cover arrives later with forecasting). In-app notification centre. **Email via the client's own SMTP**, with immediate/digest preferences and quiet hours. Deduplication. Offline outbox. | §8.1, §8.2 |
 | M09 | **Labels & receipts** | Dispensing label template (pharmacy name and address always; TIN only if set) with shorthand-generated instructions. Receipt template. 80 mm receipt and 50×30 / 60×40 mm label layouts. | §4.5, §9.6 |
 | M10 | **Users, roles & audit** | Roles per §2.1, PIN switching, pharmacist-on-duty, permission checks in the command layer, and an audit viewer generated from ops. | §2.1, §13 |
@@ -102,9 +102,17 @@ and `file` implemented, and `Extractor` exists with T0 and T1.
 5. **No required tax or government identifiers.** The TIN is optional everywhere. Nothing is sent
    to any government system unless the owner enables that integration. EFRIS is not built in this
    phase. (PLAN §3.1, principle 6)
-6. **Owner decides where law and practice differ.** Wholesale buyer-licence checks, signed orders
-   and separate premises are settings, not hard blocks (§10). Regulatory logic lives in **rule
-   packs** with citations, never in UI code.
+6. **Compliance is opt-in, and we are not the regulator.**
+   - Every regulatory rule is an owner setting, **`off` by default**: class restrictions, Rx
+     required, pharmacist on duty, Prescription Book, Classified Drugs Book, controlled
+     register, buyer-licence checks, signed orders and separate premises.
+   - With a rule off, there is no prompt and **nothing is recorded**.
+   - Override logging exists only if `compliance.logOverrides` is on (default off).
+   - Rule logic lives in **rule packs** with citations, never in UI code. Settings decide whether
+     each rule runs (`off` / `warn` / `block`).
+   - The only built-in blocks are expired, recalled and quarantined stock.
+   - Business records (sales, voids, refunds, discounts, price changes in the op ledger) are
+     **not** compliance logs. Keep them. (PLAN §3.1, principle 6; §4.4)
 7. **No runtime third-party services** in core features. Open-source libraries are fine: pin
    their versions, check their licences, and record any non-trivial dependency in an ADR.
 8. **No invented clinical content.** No doses, contraindications or interactions in this phase.
@@ -154,8 +162,11 @@ stock:
 ui:
   homeScreen: retail_pos
 wholesale:
-  buyerLicenceCheck: { classA: warn, classB: warn, classC2: warn, pom: warn, otc: off }
-  signedOrder: follow_up
+  buyerLicenceCheck: { classA: off, classB: off, classC2: off, pom: off, otc: off }
+  signedOrder: off
+compliance:                       # all regulatory rules are owner opt-in (PLAN §4.4)
+  preset: off                     # "Compliance mode" preset available in settings
+  logOverrides: false             # no compliance logging unless the owner asks
 brand:
   logo: null                      # text logo until the owner supplies the file
 ```
