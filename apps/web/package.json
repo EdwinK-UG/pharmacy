@@ -15,6 +15,7 @@
     "@dawa/db": "workspace:*",
     "@dawa/ingest": "workspace:*",
     "@dawa/licensing": "workspace:*",
+    "@dawa/print": "workspace:*",
     "@dawa/search": "workspace:*",
     "@paddleocr/paddleocr-js": "0.4.2",
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",

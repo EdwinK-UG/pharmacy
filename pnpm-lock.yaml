@@ -235,6 +235,9 @@ importers:
       '@dawa/licensing':
         specifier: workspace:*
         version: link:../../packages/licensing
+      '@dawa/print':
+        specifier: workspace:*
+        version: link:../../packages/print
       '@dawa/search':
         specifier: workspace:*
         version: link:../../packages/search

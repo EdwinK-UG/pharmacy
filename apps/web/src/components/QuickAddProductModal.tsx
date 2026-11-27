@@ -1,6 +1,8 @@
 import {
+  divRoundHalfUpUgx,
   DOSAGE_FORMS,
   SEED_GENERICS,
+  ugx,
   type QuickAddProductInput,
   type RegulatoryClass,
 } from '@dawa/core';
@@ -9,7 +11,7 @@ import { useState, type FormEvent } from 'react';
 export interface QuickAddProductModalProps {
   open: boolean;
   onClose: () => void;
-  onSave: (input: QuickAddProductInput) => void;
+  onSave: (input: QuickAddProductInput) => Promise<void>;
 }
 
 const REG_CLASSES: ReadonlyArray<{ value: RegulatoryClass; label: string }> = [
@@ -31,6 +33,7 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
   const [packBaseQtyStr, setPackBaseQtyStr] = useState('10');
   const [barcode, setBarcode] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   if (!open) return null;
 
@@ -45,7 +48,7 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
     }
   }
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
 
@@ -74,7 +77,7 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
             level: baseUnitName,
             name: baseUnitName,
             baseQty: 1,
-            sellPriceUgx: Math.max(0, Math.round(parsedPrice / parsedBaseQty)),
+            sellPriceUgx: divRoundHalfUpUgx(ugx(parsedPrice), parsedBaseQty) as number,
             splittable: true,
           },
           {
@@ -98,33 +101,40 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
         ];
 
     const trimmedBarcode = barcode.trim();
-    onSave({
-      brandName: trimmedBrand,
-      genericId: genericId || null,
-      strengthValue: strengthValue.trim() || null,
-      strengthUnit: strengthValue.trim() ? strengthUnit.trim() || null : null,
-      dosageForm,
-      regClass,
-      isControlled: regClass === 'Controlled',
-      coldChain: SEED_GENERICS.find((g) => g.id === genericId)?.coldChain ?? false,
-      units,
-      barcodes: trimmedBarcode
-        ? [
-            {
-              code: trimmedBarcode,
-              symbology: trimmedBarcode.length === 13 ? 'EAN13' : 'CODE128',
-              unitLevel: splittable ? 'pack' : baseUnitName,
-            },
-          ]
-        : [],
-    });
+    setSaving(true);
+    try {
+      await onSave({
+        brandName: trimmedBrand,
+        genericId: genericId || null,
+        strengthValue: strengthValue.trim() || null,
+        strengthUnit: strengthValue.trim() ? strengthUnit.trim() || null : null,
+        dosageForm,
+        regClass,
+        isControlled: regClass === 'Controlled',
+        coldChain: SEED_GENERICS.find((g) => g.id === genericId)?.coldChain ?? false,
+        units,
+        barcodes: trimmedBarcode
+          ? [
+              {
+                code: trimmedBarcode,
+                symbology: trimmedBarcode.length === 13 ? 'EAN13' : 'CODE128',
+                unitLevel: splittable ? 'pack' : baseUnitName,
+              },
+            ]
+          : [],
+      });
 
-    setBrandName('');
-    setGenericId('');
-    setStrengthValue('');
-    setSellPriceStr('');
-    setBarcode('');
-    onClose();
+      setBrandName('');
+      setGenericId('');
+      setStrengthValue('');
+      setSellPriceStr('');
+      setBarcode('');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -146,7 +156,12 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            void handleSubmit(e);
+          }}
+          className="space-y-4"
+        >
           {error && (
             <div
               role="alert"
@@ -334,9 +349,10 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
             <button
               type="submit"
               data-testid="qa-submit"
-              className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white hover:opacity-95"
+              disabled={saving}
+              className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
             >
-              Save Product
+              {saving ? 'Saving…' : 'Save Product'}
             </button>
           </div>
         </form>

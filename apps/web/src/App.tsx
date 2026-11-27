@@ -9,6 +9,7 @@ import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { QuickAddProductModal } from './components/QuickAddProductModal.js';
 import { getAppLedger } from './db/client.js';
+import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
 import { getActiveTenantIdentity } from './tenant.js';
 
@@ -46,6 +47,8 @@ export function App() {
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [posActive, setPosActive] = useState(false);
+  const [catalogVersion, setCatalogVersion] = useState(0);
   const [catalogueItems, setCatalogueItems] = useState<CataloguePreviewItem[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
 
@@ -60,9 +63,31 @@ export function App() {
         .orderBy('brand_name', 'asc')
         .limit(50)
         .execute();
-      const units = await db.selectFrom('product_units').selectAll().execute();
-      const barcodes = await db.selectFrom('product_barcodes').selectAll().execute();
-      const generics = await db.selectFrom('generics').selectAll().execute();
+
+      const productIds = products.map((p) => p.id);
+      const genericIds = [
+        ...new Set(products.map((p) => p.generic_id).filter((id): id is string => id !== null)),
+      ];
+
+      const [units, barcodes, generics] = await Promise.all([
+        productIds.length > 0
+          ? db
+              .selectFrom('product_units')
+              .selectAll()
+              .where('product_id', 'in', productIds)
+              .execute()
+          : Promise.resolve([]),
+        productIds.length > 0
+          ? db
+              .selectFrom('product_barcodes')
+              .selectAll()
+              .where('product_id', 'in', productIds)
+              .execute()
+          : Promise.resolve([]),
+        genericIds.length > 0
+          ? db.selectFrom('generics').selectAll().where('id', 'in', genericIds).execute()
+          : Promise.resolve([]),
+      ]);
 
       const genericById = new Map(generics.map((g) => [g.id, g.inn_name]));
       const items: CataloguePreviewItem[] = products.map((p) => {
@@ -96,6 +121,110 @@ export function App() {
   }, [refreshCatalogue]);
 
   useEffect(() => {
+    if (!__DAWA_ENABLE_SPIKES__) return;
+    const win = window as unknown as {
+      __DAWA_TEST_SEED_POS__?: () => Promise<void>;
+    };
+    win.__DAWA_TEST_SEED_POS__ = async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const baseNow = Date.now();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: 'usr-e2e-seed',
+      };
+      const items = [
+        {
+          productId: 'prod-e2e-pcm',
+          brandName: 'Panadol',
+          genericId: 'gen-paracetamol',
+          strengthValue: '500',
+          strengthUnit: 'mg',
+          dosageForm: 'tablet',
+          barcode: '6161100123456',
+          price: 2500,
+          batchNo: 'PCM-2028',
+        },
+        {
+          productId: 'prod-e2e-amox',
+          brandName: 'Amoxyl',
+          genericId: 'gen-amoxicillin',
+          strengthValue: '500',
+          strengthUnit: 'mg',
+          dosageForm: 'capsule',
+          barcode: '6161100123463',
+          price: 8500,
+          batchNo: 'AMX-2028',
+        },
+        {
+          productId: 'prod-e2e-coartem',
+          brandName: 'Coartem',
+          genericId: 'gen-artemether-lumefantrine',
+          strengthValue: '20/120',
+          strengthUnit: 'mg',
+          dosageForm: 'tablet',
+          barcode: '6161100123470',
+          price: 15000,
+          batchNo: 'CRT-2028',
+        },
+      ];
+      let offset = 0;
+      for (const it of items) {
+        await quickAddProduct(
+          bus,
+          {
+            productId: it.productId,
+            brandName: it.brandName,
+            genericId: it.genericId,
+            strengthValue: it.strengthValue,
+            strengthUnit: it.strengthUnit,
+            dosageForm: it.dosageForm,
+            regClass: 'OTC',
+            units: [
+              { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+              {
+                level: 'strip',
+                name: 'Strip (10)',
+                baseQty: 10,
+                sellPriceUgx: it.price,
+                barcode: it.barcode,
+                splittable: true,
+              },
+            ],
+            barcodes: [{ code: it.barcode, symbology: 'EAN13', unitLevel: 'strip' }],
+          },
+          { ...ctx, nowMs: baseNow + offset },
+        );
+        offset += 10;
+        await bus.dispatch(
+          {
+            type: 'batch.received',
+            payload: {
+              batchId: `batch-${it.productId}`,
+              productId: it.productId,
+              batchNo: it.batchNo,
+              expiryDate: '2028-12-31',
+              gtin: `0${it.barcode}`,
+              costPerBaseUnit: 100,
+              receivedAt: new Date(baseNow).toISOString(),
+              qtyBase: 200,
+              movementId: `mov-rcv-${it.productId}`,
+            },
+          },
+          { ...ctx, nowMs: baseNow + offset },
+        );
+        offset += 10;
+      }
+      await refreshCatalogue();
+      setCatalogVersion((v) => v + 1);
+    };
+    return () => {
+      delete win.__DAWA_TEST_SEED_POS__;
+    };
+  }, [refreshCatalogue]);
+
+  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
@@ -108,23 +237,20 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  async function handleQuickAddSave(input: QuickAddProductInput) {
-    try {
-      const { bus, deviceId } = await getAppLedger();
-      await quickAddProduct(bus, input, {
-        tenantId: 'ten-local',
-        branchId: 'br-main',
-        deviceId,
-        actorUserId: 'usr-counter',
-      });
-      await refreshCatalogue();
-    } catch (err) {
-      setLedgerError(err instanceof Error ? err.message : String(err));
-    }
+  async function handleQuickAddSave(input: QuickAddProductInput): Promise<void> {
+    const { bus, deviceId } = await getAppLedger();
+    await quickAddProduct(bus, input, {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId,
+      actorUserId: 'usr-counter',
+    });
+    await refreshCatalogue();
+    setCatalogVersion((v) => v + 1);
   }
 
-  // No active cart/sale yet in M01–M04; M05 wires live cart-in-progress state here.
-  const isIdle = !quickAddOpen;
+  // Service worker updates apply ONLY when idle (no open modal, no active cart/sale) per PLAN §13.
+  const isIdle = !quickAddOpen && !posActive;
   const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   return (
@@ -182,27 +308,34 @@ export function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto p-6 space-y-6">
-        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-semibold">
-                {desk === 'retail_pos' ? 'Retail Counter POS' : 'Wholesale Desk'}
-              </h2>
-              <p className="text-sm text-slate-600 mt-1">
-                {desk === 'retail_pos'
-                  ? 'Single shared stock pool · Keyboard & scanner first · FEFO batch selection'
-                  : 'B2B invoicing with batch & expiry per line · Owner opt-in compliance checks'}
-              </p>
-            </div>
-            <div className="text-right">
-              <div className="text-xs uppercase tracking-wider text-slate-500">Cart Total</div>
-              <div data-testid="cart-total" className="text-2xl font-bold font-mono">
-                {formatUgx(ugx(0))}
+      <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-6">
+        {!showSpikeHarness &&
+          (desk === 'retail_pos' ? (
+            <RetailPos
+              catalogVersion={catalogVersion}
+              onCartActiveChange={setPosActive}
+              onCatalogMutated={() => {
+                void refreshCatalogue();
+              }}
+            />
+          ) : (
+            <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold">Wholesale Desk</h2>
+                  <p className="text-sm text-slate-600 mt-1">
+                    B2B invoicing with batch &amp; expiry per line · Owner opt-in compliance checks
+                  </p>
+                </div>
+                <div className="text-right">
+                  <div className="text-xs uppercase tracking-wider text-slate-500">Order Total</div>
+                  <div data-testid="cart-total" className="text-2xl font-bold font-mono">
+                    {formatUgx(ugx(0))}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        </section>
+            </section>
+          ))}
 
         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
           <div className="flex items-center justify-between">
@@ -261,9 +394,7 @@ export function App() {
       <QuickAddProductModal
         open={quickAddOpen}
         onClose={() => setQuickAddOpen(false)}
-        onSave={(input) => {
-          void handleQuickAddSave(input);
-        }}
+        onSave={handleQuickAddSave}
       />
 
       {showSpikeHarness && SpikeHarness && (

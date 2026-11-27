@@ -3,8 +3,12 @@ import {
   createDawaDb,
   runLedgerMigrations,
   SqliteWasmWorkerExecutor,
+  TauriSqliteExecutor,
   type LedgerDatabase,
+  type SqliteExecutor,
+  type TauriInvokeFn,
 } from '@dawa/db';
+import { isTauriRuntime } from '../pwa.js';
 
 export type DawaLedgerDb = ReturnType<typeof createDawaDb<LedgerDatabase>>;
 
@@ -28,20 +32,41 @@ function getOrCreateDeviceId(): string {
   }
 }
 
+function getTauriInvoke(): TauriInvokeFn | null {
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
+  };
+  return typeof win.__TAURI_INTERNALS__?.invoke === 'function'
+    ? win.__TAURI_INTERNALS__.invoke
+    : null;
+}
+
 let ledgerPromise: Promise<AppLedgerHandle> | null = null;
 
 /**
- * Returns the app-wide singleton SQLite + CommandBus handle backed by OPFS SAH-pool.
- * Runs migrations and idempotently seeds base WHO INN generics and default locations on first boot.
+ * Returns the app-wide singleton SQLite + CommandBus handle.
+ * Uses native Tauri SQLite (WAL + synchronous=FULL) inside the desktop shell (ADR-002),
+ * and SQLite-WASM over OPFS SAH-pool in the browser PWA.
  */
 export function getAppLedger(): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
-      const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      const executor = new SqliteWasmWorkerExecutor(worker);
-      await executor.open('/dawa-ledger.sqlite3');
+      let executor: SqliteExecutor;
+      const tauriInvoke = isTauriRuntime() ? getTauriInvoke() : null;
+
+      if (tauriInvoke) {
+        const nativeExec = new TauriSqliteExecutor(tauriInvoke);
+        await nativeExec.open('dawa-ledger.sqlite3');
+        executor = nativeExec;
+      } else {
+        const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+        const wasmExec = new SqliteWasmWorkerExecutor(worker);
+        await wasmExec.open('/dawa-ledger.sqlite3');
+        executor = wasmExec;
+      }
+
       const db = createDawaDb<LedgerDatabase>(executor);
       await runLedgerMigrations(db);
       const deviceId = getOrCreateDeviceId();
