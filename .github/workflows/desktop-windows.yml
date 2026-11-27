@@ -40,8 +40,10 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Setup Rust (from rust-toolchain.toml)
+      - name: Setup Rust (pinned in rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
