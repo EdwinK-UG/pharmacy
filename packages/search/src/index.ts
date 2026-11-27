@@ -1,8 +1,3 @@
-export interface SearchHit {
-  productId: string;
-  score: number;
-}
-
-export interface ProductSearchEngine {
-  search(query: string, limit?: number): SearchHit[];
-}
+export { DEFAULT_PHARMACY_SYNONYMS, PharmacySearchIndex } from './index-engine.js';
+export { generateSyntheticProducts, SYNTHETIC_BENCHMARK_QUERIES } from './synthetic.js';
+export type { IndexedProduct, ProductSearchEngine, SearchHit } from './types.js';
