@@ -1,5 +1,30 @@
 export { canonicalJson } from './canonical.js';
+export {
+  DOSAGE_FORMS,
+  mapRegulatoryClass,
+  parseCsvLines,
+  parseEmhsluCsv,
+  parseNdaRegisterCsv,
+  quickAddProduct,
+  SEED_GENERICS,
+  SEED_LOCATIONS,
+  seedBaseCatalogue,
+  type BarcodeSymbology,
+  type DosageFormInfo,
+  type EmhsluImportRow,
+  type LocationKind,
+  type NdaRegisterImportRow,
+  type QuickAddProductInput,
+  type RegulatoryClass,
+  type SeedGeneric,
+  type SeedImportResult,
+} from './catalogue-seeds.js';
 export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
+export {
+  generateDemoCatalogueAndSales,
+  type DemoGenerationSummary,
+  type DemoGeneratorOptions,
+} from './demo-generator.js';
 export {
   checkBatchSellable,
   SafetyBlockError,
@@ -36,18 +61,26 @@ export {
   type UgxRoundingStep,
 } from './money.js';
 export {
+  BarcodeSymbologySchema,
   BatchReceivedPayloadSchema,
   BatchStatusChangedPayloadSchema,
   BatchStatusSchema,
+  GenericUpsertedPayloadSchema,
+  LocationKindSchema,
+  LocationUpsertedPayloadSchema,
   MovementTypeSchema,
   OP_PAYLOAD_SCHEMAS,
   PaymentMethodSchema,
+  ProductBarcodeUpsertedPayloadSchema,
+  ProductUnitUpsertedPayloadSchema,
   ProductUpsertedPayloadSchema,
+  RegulatoryClassSchema,
   SaleCompletedPayloadSchema,
   SaleLinePayloadSchema,
   SalePaymentPayloadSchema,
   SaleRefundedPayloadSchema,
   StockMovedPayloadSchema,
+  SupplierUpsertedPayloadSchema,
   validateOpPayload,
   type LedgerOpPayloadMap,
   type LedgerOpType,
