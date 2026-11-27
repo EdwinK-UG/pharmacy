@@ -190,6 +190,31 @@ export class CommandBus {
             `Cannot refund sale ${refundPayload.originalSaleId}: current status is ${target.status}`,
           );
         }
+      } else if (cmd.type === 'grn.posted') {
+        const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
+        const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());
+        const normalizedInv = grnPayload.invoiceNo.trim().toLowerCase();
+        const existingGrns = await trx
+          .selectFrom('grns')
+          .select(['id', 'grn_no', 'invoice_no', 'status'])
+          .where('supplier_id', '=', grnPayload.supplierId)
+          .where('status', '=', 'posted')
+          .execute();
+        const dup = existingGrns.find((g) => g.invoice_no.trim().toLowerCase() === normalizedInv);
+        if (dup) {
+          throw new Error(
+            `Duplicate supplier invoice "${grnPayload.invoiceNo}" already posted on GRN ${dup.grn_no}`,
+          );
+        }
+        for (const line of grnPayload.lines) {
+          if (line.qtyBaseReceived > 0 && line.expiryDate < asOfDate) {
+            throw new SafetyBlockError(
+              'expired',
+              line.batchId,
+              `Blocked receiving expired batch ${line.batchNo} (expiry ${line.expiryDate} < ${asOfDate})`,
+            );
+          }
+        }
       }
 
       const lastOp = await trx

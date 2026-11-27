@@ -10,7 +10,8 @@
     }
   },
   "dependencies": {
-    "@paddleocr/paddleocr-js": "0.4.2"
+    "@paddleocr/paddleocr-js": "0.4.2",
+    "xlsx": "^0.18.5"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

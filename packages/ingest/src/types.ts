@@ -1,0 +1,126 @@
+export type ExtractionTier = 'T0_CSV' | 'T0_XLSX' | 'T0_PDF' | 'T1_OCR' | 'MANUAL';
+
+export type CellFieldName =
+  | 'description'
+  | 'pack'
+  | 'batchNo'
+  | 'expiryDate'
+  | 'invoicedQty'
+  | 'freeQty'
+  | 'unitCostUgx'
+  | 'lineTotalUgx'
+  | 'gtin';
+
+export interface CellConfidence {
+  lineIndex: number;
+  field: CellFieldName;
+  confidence: number; // 0..1 (< 0.85 highlighted amber in verification grid)
+  rawText: string;
+}
+
+export interface DraftInvoiceLine {
+  lineIndex: number;
+  supplierCode?: string | null;
+  gtin?: string | null;
+  description: string;
+  packText: string;
+  packBaseQty: number;
+  batchNo: string;
+  expiryDate: string | null; // YYYY-MM-DD (month-end when day omitted)
+  invoicedQty: number;
+  receivedQty: number;
+  freeQty: number;
+  unitCostUgx: number;
+  lineTotalUgx: number;
+  matchedProductId?: string | null;
+  matchedUnitLevel?: string | null;
+  matchSource?: 'alias' | 'gtin' | 'fuzzy' | 'manual' | null;
+  matchScore?: number;
+  discrepancyReason?: 'short' | 'damaged' | 'wrong_item' | 'over' | null;
+  verified: boolean;
+}
+
+export interface DraftInvoice {
+  sourceTier: ExtractionTier;
+  supplierName: string;
+  invoiceNo: string;
+  invoiceDate: string | null; // YYYY-MM-DD
+  subtotalUgx: number;
+  discountUgx: number;
+  taxUgx: number;
+  totalUgx: number;
+  lines: DraftInvoiceLine[];
+}
+
+export interface ImageOrPdf {
+  kind: 'image' | 'pdf' | 'csv' | 'xlsx';
+  name: string;
+  data: Uint8Array | Blob | string;
+}
+
+export interface Extractor {
+  id: string;
+  available(): Promise<boolean>;
+  extractInvoice(pages: ImageOrPdf[]): Promise<DraftInvoice & { confidences: CellConfidence[] }>;
+}
+
+export interface PositionedTextToken {
+  text: string;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  confidence?: number; // 0..1 (1.0 for digital PDF text layer)
+}
+
+export interface CsvColumnMap {
+  description: number;
+  pack?: number | null;
+  batchNo?: number | null;
+  expiryDate?: number | null;
+  invoicedQty: number;
+  freeQty?: number | null;
+  unitCostUgx: number;
+  lineTotalUgx?: number | null;
+  supplierCode?: number | null;
+  gtin?: number | null;
+}
+
+export interface DataCaptureBundle {
+  schemaVersion: 1;
+  exportedAt: string;
+  consentGranted: true;
+  sourceKind: 'invoice' | 'pack_photo';
+  sourceTier: ExtractionTier;
+  redacted: boolean;
+  document: {
+    fileName: string;
+    mimeType: string;
+    sha256: string;
+    base64Data?: string;
+  };
+  verifiedGrn: {
+    supplierName: string;
+    invoiceNo: string;
+    invoiceDate: string;
+    subtotalUgx: number;
+    discountUgx: number;
+    taxUgx: number;
+    totalUgx: number;
+    lines: Array<{
+      description: string;
+      packText: string;
+      packBaseQty: number;
+      batchNo: string;
+      expiryDate: string;
+      invoicedQty: number;
+      receivedQty: number;
+      freeQty: number;
+      unitCostUgx: number;
+      lineTotalUgx: number;
+      matchedProductId: string | null;
+      matchedUnitLevel: string | null;
+      discrepancyReason: string | null;
+    }>;
+  };
+}

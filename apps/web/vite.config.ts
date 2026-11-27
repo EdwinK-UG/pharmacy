@@ -126,6 +126,8 @@ export default defineConfig({
           '**/assets/SpikeHarness*.js',
           '**/assets/*spike-harness*.js',
           '**/assets/ocr-runner*.js',
+          '**/assets/ocr-extractor*.js',
+          '**/assets/dist-*.js',
           '**/assets/worker-entry-*.js',
           '**/assets/ort*.js',
           '**/assets/ort*.wasm',
@@ -134,6 +136,27 @@ export default defineConfig({
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/ocr-models/') ||
+              url.pathname.startsWith('/ort/') ||
+              url.pathname.includes('ocr-extractor') ||
+              url.pathname.includes('/assets/dist-') ||
+              url.pathname.includes('worker-entry-'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'dawa-ocr-pack-v1',
+              expiration: {
+                maxEntries: 24,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
     }),
   ],

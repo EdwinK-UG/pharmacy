@@ -237,16 +237,27 @@ export async function nextDocumentNumber(
     .padStart(4, 'X');
   const seriesPrefix = `${docType}-${prefix}-`;
 
-  const rows = await db
-    .selectFrom('sales')
-    .select('number')
-    .where('device_id', '=', deviceId)
-    .where('number', 'like', `${seriesPrefix}%`)
-    .execute();
+  const numbers: string[] =
+    docType === 'GRN'
+      ? (
+          await db
+            .selectFrom('grns')
+            .select('grn_no')
+            .where('grn_no', 'like', `${seriesPrefix}%`)
+            .execute()
+        ).map((r) => r.grn_no)
+      : (
+          await db
+            .selectFrom('sales')
+            .select('number')
+            .where('device_id', '=', deviceId)
+            .where('number', 'like', `${seriesPrefix}%`)
+            .execute()
+        ).map((r) => r.number);
 
   let maxSeq = 0;
-  for (const r of rows) {
-    const suffix = r.number.slice(seriesPrefix.length);
+  for (const num of numbers) {
+    const suffix = num.slice(seriesPrefix.length);
     const n = Number.parseInt(suffix, 10);
     if (Number.isSafeInteger(n) && n > maxSeq) {
       maxSeq = n;

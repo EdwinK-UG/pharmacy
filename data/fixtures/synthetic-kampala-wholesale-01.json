@@ -1,0 +1,176 @@
+{
+  "fixtureId": "synthetic-kampala-wholesale-01",
+  "license": "synthetic-public-domain",
+  "description": "Synthetic 5-line Ugandan wholesale pharmacy invoice for golden-file regression testing (PLAN §5.6).",
+  "csv": "Item Code,Item Description,Pack,Batch No,Expiry,Qty,Free,Unit Cost,Amount\nKPD-001,AMOXICILLIN 500MG CAPS,10x10,B.No AMX2604,08/2028,10,0,\"18,500\",\"185,000\"\nKPD-002,PARACETAMOL 500MG TABS,10x10,Lot PCM9912,NOV-28,20,2,\"4,500\",\"90,000\"\nKPD-003,METRONIDAZOLE 400MG TABS,100's,MTR5521,2028-05,15,0,\"UGX 7,200\",\"108,000/=\"\nKPD-004,CIPROFLOXACIN 500MG TABS,BOX/100,BN: CPR3310,EXP 09.2028,8,0,\"14,000\",\"112,000\"\nKPD-005,OMEPRAZOLE 20MG CAPS,1x100,OMP7784,03/29,12,0,\"9,500\",\"114,000\"",
+  "positionedTokens": [
+    {
+      "text": "KAMPALA PHARMA DISTRIBUTORS LTD",
+      "x": 40,
+      "y": 30,
+      "width": 260,
+      "height": 18,
+      "confidence": 0.99
+    },
+    {
+      "text": "INVOICE NO: INV-2026-0418",
+      "x": 40,
+      "y": 58,
+      "width": 180,
+      "height": 14,
+      "confidence": 0.99
+    },
+    {
+      "text": "DATE: 15/11/2026",
+      "x": 420,
+      "y": 58,
+      "width": 120,
+      "height": 14,
+      "confidence": 0.99
+    },
+    { "text": "ITEM DESCRIPTION", "x": 40, "y": 110, "width": 150, "height": 14, "confidence": 1 },
+    { "text": "PACK", "x": 260, "y": 110, "width": 45, "height": 14, "confidence": 1 },
+    { "text": "BATCH", "x": 330, "y": 110, "width": 55, "height": 14, "confidence": 1 },
+    { "text": "EXPIRY", "x": 420, "y": 110, "width": 55, "height": 14, "confidence": 1 },
+    { "text": "QTY", "x": 500, "y": 110, "width": 35, "height": 14, "confidence": 1 },
+    { "text": "COST", "x": 560, "y": 110, "width": 50, "height": 14, "confidence": 1 },
+    { "text": "AMOUNT", "x": 640, "y": 110, "width": 65, "height": 14, "confidence": 1 },
+
+    {
+      "text": "AMOXICILLIN 500MG CAPS",
+      "x": 40,
+      "y": 140,
+      "width": 180,
+      "height": 14,
+      "confidence": 0.96
+    },
+    { "text": "10X10", "x": 260, "y": 141, "width": 40, "height": 14, "confidence": 0.95 },
+    { "text": "AMX2604", "x": 330, "y": 140, "width": 65, "height": 14, "confidence": 0.94 },
+    { "text": "08/2028", "x": 420, "y": 140, "width": 60, "height": 14, "confidence": 0.97 },
+    { "text": "10", "x": 500, "y": 140, "width": 20, "height": 14, "confidence": 0.99 },
+    { "text": "18,500", "x": 560, "y": 140, "width": 50, "height": 14, "confidence": 0.96 },
+    { "text": "185,000", "x": 640, "y": 140, "width": 60, "height": 14, "confidence": 0.98 },
+
+    {
+      "text": "PARACETAMOL 500MG TABS",
+      "x": 40,
+      "y": 170,
+      "width": 180,
+      "height": 14,
+      "confidence": 0.93
+    },
+    { "text": "10X10", "x": 260, "y": 170, "width": 40, "height": 14, "confidence": 0.95 },
+    { "text": "PCM9912", "x": 330, "y": 171, "width": 65, "height": 14, "confidence": 0.92 },
+    { "text": "11/2028", "x": 420, "y": 170, "width": 60, "height": 14, "confidence": 0.97 },
+    { "text": "20", "x": 500, "y": 170, "width": 20, "height": 14, "confidence": 0.98 },
+    { "text": "4,500", "x": 560, "y": 170, "width": 45, "height": 14, "confidence": 0.95 },
+    { "text": "90,000", "x": 640, "y": 170, "width": 55, "height": 14, "confidence": 0.96 },
+
+    {
+      "text": "METRONIDAZOLE 400MG TABS",
+      "x": 40,
+      "y": 200,
+      "width": 195,
+      "height": 14,
+      "confidence": 0.81
+    },
+    { "text": "100's", "x": 260, "y": 200, "width": 40, "height": 14, "confidence": 0.91 },
+    { "text": "MTR5521", "x": 330, "y": 200, "width": 65, "height": 14, "confidence": 0.93 },
+    { "text": "05/2028", "x": 420, "y": 201, "width": 60, "height": 14, "confidence": 0.94 },
+    { "text": "15", "x": 500, "y": 200, "width": 20, "height": 14, "confidence": 0.97 },
+    { "text": "7,200", "x": 560, "y": 200, "width": 45, "height": 14, "confidence": 0.95 },
+    { "text": "108,000", "x": 640, "y": 200, "width": 60, "height": 14, "confidence": 0.95 },
+
+    {
+      "text": "CIPROFLOXACIN 500MG TABS",
+      "x": 40,
+      "y": 230,
+      "width": 195,
+      "height": 14,
+      "confidence": 0.94
+    },
+    { "text": "BOX/100", "x": 260, "y": 230, "width": 55, "height": 14, "confidence": 0.93 },
+    { "text": "CPR3310", "x": 330, "y": 230, "width": 65, "height": 14, "confidence": 0.92 },
+    { "text": "09/2028", "x": 420, "y": 230, "width": 60, "height": 14, "confidence": 0.95 },
+    { "text": "8", "x": 500, "y": 230, "width": 15, "height": 14, "confidence": 0.98 },
+    { "text": "14,000", "x": 560, "y": 230, "width": 50, "height": 14, "confidence": 0.95 },
+    { "text": "112,000", "x": 640, "y": 230, "width": 60, "height": 14, "confidence": 0.96 },
+
+    {
+      "text": "OMEPRAZOLE 20MG CAPS",
+      "x": 40,
+      "y": 260,
+      "width": 175,
+      "height": 14,
+      "confidence": 0.95
+    },
+    { "text": "1X100", "x": 260, "y": 260, "width": 45, "height": 14, "confidence": 0.94 },
+    { "text": "OMP7784", "x": 330, "y": 260, "width": 65, "height": 14, "confidence": 0.78 },
+    { "text": "03/2029", "x": 420, "y": 260, "width": 60, "height": 14, "confidence": 0.96 },
+    { "text": "12", "x": 500, "y": 260, "width": 20, "height": 14, "confidence": 0.98 },
+    { "text": "9,500", "x": 560, "y": 260, "width": 45, "height": 14, "confidence": 0.95 },
+    { "text": "114,000", "x": 640, "y": 260, "width": 60, "height": 14, "confidence": 0.97 },
+
+    {
+      "text": "TOTAL UGX: 609,000",
+      "x": 460,
+      "y": 300,
+      "width": 180,
+      "height": 16,
+      "confidence": 0.98
+    }
+  ],
+  "groundTruth": {
+    "supplierName": "KAMPALA PHARMA DISTRIBUTORS LTD",
+    "invoiceNo": "INV-2026-0418",
+    "invoiceDate": "2026-11-15",
+    "totalUgx": 609000,
+    "lines": [
+      {
+        "description": "AMOXICILLIN 500MG CAPS",
+        "packBaseQty": 100,
+        "batchNo": "AMX2604",
+        "expiryDate": "2028-08-31",
+        "invoicedQty": 10,
+        "unitCostUgx": 18500,
+        "lineTotalUgx": 185000
+      },
+      {
+        "description": "PARACETAMOL 500MG TABS",
+        "packBaseQty": 100,
+        "batchNo": "PCM9912",
+        "expiryDate": "2028-11-30",
+        "invoicedQty": 20,
+        "unitCostUgx": 4500,
+        "lineTotalUgx": 90000
+      },
+      {
+        "description": "METRONIDAZOLE 400MG TABS",
+        "packBaseQty": 100,
+        "batchNo": "MTR5521",
+        "expiryDate": "2028-05-31",
+        "invoicedQty": 15,
+        "unitCostUgx": 7200,
+        "lineTotalUgx": 108000
+      },
+      {
+        "description": "CIPROFLOXACIN 500MG TABS",
+        "packBaseQty": 100,
+        "batchNo": "CPR3310",
+        "expiryDate": "2028-09-30",
+        "invoicedQty": 8,
+        "unitCostUgx": 14000,
+        "lineTotalUgx": 112000
+      },
+      {
+        "description": "OMEPRAZOLE 20MG CAPS",
+        "packBaseQty": 100,
+        "batchNo": "OMP7784",
+        "expiryDate": "2029-03-31",
+        "invoicedQty": 12,
+        "unitCostUgx": 9500,
+        "lineTotalUgx": 114000
+      }
+    ]
+  }
+}

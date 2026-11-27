@@ -194,6 +194,74 @@ export interface ParkedCartsTable {
   updated_at: string;
 }
 
+export interface GrnsTable {
+  id: string;
+  grn_no: string;
+  supplier_id: string;
+  invoice_no: string;
+  invoice_date: string;
+  status: string;
+  subtotal_ugx: number;
+  discount_ugx: number;
+  tax_ugx: number;
+  total_ugx: number;
+  verified_by: string;
+  posted_at: string;
+  created_at: string;
+}
+
+export interface GrnLinesTable {
+  id: string;
+  grn_id: string;
+  product_id: string;
+  batch_id: string;
+  description: string;
+  pack_text: string | null;
+  invoiced_qty: number;
+  received_qty: number;
+  free_qty: number;
+  unit_level: string;
+  unit_base_qty: number;
+  qty_base_received: number;
+  unit_cost_ugx: number;
+  line_total_ugx: number;
+  batch_no: string;
+  expiry_date: string;
+  discrepancy_reason: string | null;
+  verified: number;
+}
+
+export interface SupplierAliasesTable {
+  id: string;
+  supplier_id: string;
+  supplier_code: string | null;
+  normalized_description: string;
+  product_id: string;
+  unit_level: string;
+  created_at: string;
+}
+
+export interface SupplierImportTemplatesTable {
+  id: string;
+  supplier_id: string;
+  name: string;
+  source_kind: string;
+  column_map_json: string;
+  updated_at: string;
+}
+
+export interface SupplierPayablesTable {
+  id: string;
+  supplier_id: string;
+  grn_id: string;
+  invoice_no: string;
+  amount_ugx: number;
+  paid_ugx: number;
+  due_date: string | null;
+  status: string;
+  created_at: string;
+}
+
 export interface LedgerDatabase {
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
@@ -212,6 +280,11 @@ export interface LedgerDatabase {
   payments: PaymentsTable;
   shifts: ShiftsTable;
   parked_carts: ParkedCartsTable;
+  grns: GrnsTable;
+  grn_lines: GrnLinesTable;
+  supplier_aliases: SupplierAliasesTable;
+  supplier_import_templates: SupplierImportTemplatesTable;
+  supplier_payables: SupplierPayablesTable;
 }
 
 export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<void> {
@@ -462,4 +535,95 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       updated_at TEXT NOT NULL
     )
   `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS grns (
+      id TEXT PRIMARY KEY NOT NULL,
+      grn_no TEXT NOT NULL,
+      supplier_id TEXT NOT NULL,
+      invoice_no TEXT NOT NULL,
+      invoice_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'posted',
+      subtotal_ugx INTEGER NOT NULL,
+      discount_ugx INTEGER NOT NULL DEFAULT 0,
+      tax_ugx INTEGER NOT NULL DEFAULT 0,
+      total_ugx INTEGER NOT NULL,
+      verified_by TEXT NOT NULL,
+      posted_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_grns_supplier_invoice ON grns (supplier_id, invoice_no)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS grn_lines (
+      id TEXT PRIMARY KEY NOT NULL,
+      grn_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      batch_id TEXT NOT NULL,
+      description TEXT NOT NULL,
+      pack_text TEXT,
+      invoiced_qty INTEGER NOT NULL,
+      received_qty INTEGER NOT NULL,
+      free_qty INTEGER NOT NULL DEFAULT 0,
+      unit_level TEXT NOT NULL,
+      unit_base_qty INTEGER NOT NULL,
+      qty_base_received INTEGER NOT NULL,
+      unit_cost_ugx INTEGER NOT NULL,
+      line_total_ugx INTEGER NOT NULL,
+      batch_no TEXT NOT NULL,
+      expiry_date TEXT NOT NULL,
+      discrepancy_reason TEXT,
+      verified INTEGER NOT NULL DEFAULT 1
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_grn_lines_grn ON grn_lines (grn_id)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS supplier_aliases (
+      id TEXT PRIMARY KEY NOT NULL,
+      supplier_id TEXT NOT NULL,
+      supplier_code TEXT,
+      normalized_description TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      unit_level TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_supplier_aliases_lookup ON supplier_aliases (supplier_id, normalized_description)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS supplier_import_templates (
+      id TEXT PRIMARY KEY NOT NULL,
+      supplier_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      column_map_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_supplier_templates_supplier ON supplier_import_templates (supplier_id, source_kind)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS supplier_payables (
+      id TEXT PRIMARY KEY NOT NULL,
+      supplier_id TEXT NOT NULL,
+      grn_id TEXT NOT NULL,
+      invoice_no TEXT NOT NULL,
+      amount_ugx INTEGER NOT NULL,
+      paid_ugx INTEGER NOT NULL DEFAULT 0,
+      due_date TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_supplier_payables_supplier ON supplier_payables (supplier_id)`.execute(
+    db,
+  );
 }
