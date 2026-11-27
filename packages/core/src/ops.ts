@@ -174,6 +174,7 @@ export const SaleLinePayloadSchema = z.object({
   qtyBase: safeInt.positive(),
   unitPriceUgx: safeInt.nonnegative(),
   discountUgx: safeInt.nonnegative(),
+  discountReason: z.string().nullable().optional(),
   costBaseUgx: safeInt.nonnegative(),
   labelInstructions: z.string().nullable().optional(),
 });
@@ -220,6 +221,36 @@ export const SaleRefundedPayloadSchema = z.object({
     .min(1),
 });
 
+export const SaleVoidedPayloadSchema = z.object({
+  voidId: z.string().min(1),
+  originalSaleId: z.string().min(1),
+  reason: z.string().min(1),
+  voidedAt: z.string().min(1),
+  lines: z.array(
+    z.object({
+      movementId: z.string().min(1),
+      originalMovementId: z.string().min(1).optional(),
+      batchId: z.string().nullable(),
+      productId: z.string().min(1),
+      qtyBase: safeInt.positive(),
+    }),
+  ),
+});
+
+export const ShiftOpenedPayloadSchema = z.object({
+  shiftId: z.string().min(1),
+  userId: z.string().min(1),
+  openingFloatUgx: safeInt.nonnegative(),
+  openedAt: z.string().min(1),
+});
+
+export const ShiftClosedPayloadSchema = z.object({
+  shiftId: z.string().min(1),
+  closedAt: z.string().min(1),
+  countedCashUgx: safeInt.nonnegative(),
+  expectedCashUgx: safeInt.nonnegative(),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
@@ -232,6 +263,9 @@ export const OP_PAYLOAD_SCHEMAS = {
   'stock.moved': StockMovedPayloadSchema,
   'sale.completed': SaleCompletedPayloadSchema,
   'sale.refunded': SaleRefundedPayloadSchema,
+  'sale.voided': SaleVoidedPayloadSchema,
+  'shift.opened': ShiftOpenedPayloadSchema,
+  'shift.closed': ShiftClosedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

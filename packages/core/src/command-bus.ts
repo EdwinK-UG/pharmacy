@@ -78,6 +78,18 @@ export class CommandBus {
     this.seeded = true;
   }
 
+  /**
+   * Checks whether a barcode string is already registered in `product_barcodes`.
+   */
+  async findBarcodeProductId(code: string): Promise<string | null> {
+    const existing = await this.db
+      .selectFrom('product_barcodes')
+      .select('product_id')
+      .where('code', '=', code.trim())
+      .executeTakeFirst();
+    return existing?.product_id ?? null;
+  }
+
   async dispatch<T extends LedgerOpType>(
     cmd: LedgerCommand<T>,
     ctx: CommandContext,
@@ -95,9 +107,26 @@ export class CommandBus {
         await this.seedClockFromDb(trx);
       }
 
-      // Built-in patient-safety stock check before emitting sale.completed (HANDOFF §4 rule 4)
+      // Built-in patient-safety stock check & ledger invariant validation (HANDOFF §4 rule 4)
       if (cmd.type === 'sale.completed') {
         const salePayload = validatedPayload as LedgerOpPayloadMap['sale.completed'];
+        const expectedTotal =
+          salePayload.subtotalUgx -
+          salePayload.discountUgx +
+          salePayload.taxUgx +
+          salePayload.roundingUgx;
+        if (salePayload.totalUgx !== expectedTotal) {
+          throw new Error(
+            `Sale total mismatch: expected ${String(expectedTotal)}, got ${String(salePayload.totalUgx)}`,
+          );
+        }
+        const totalPaid = salePayload.payments.reduce((acc, p) => acc + p.amountUgx, 0);
+        if (totalPaid < salePayload.totalUgx) {
+          throw new Error(
+            `Sale payment shortfall: paid ${String(totalPaid)}, total ${String(salePayload.totalUgx)}`,
+          );
+        }
+
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(salePayload.createdAt);
 
         for (const line of salePayload.lines) {
@@ -130,6 +159,36 @@ export class CommandBus {
               `Blocked sale of batch ${batch.batch_no}: batch is ${check.reason}`,
             );
           }
+        }
+      } else if (cmd.type === 'sale.voided') {
+        const voidPayload = validatedPayload as LedgerOpPayloadMap['sale.voided'];
+        const target = await trx
+          .selectFrom('sales')
+          .select(['id', 'status'])
+          .where('id', '=', voidPayload.originalSaleId)
+          .executeTakeFirst();
+        if (!target) {
+          throw new Error(`Cannot void unknown sale: ${voidPayload.originalSaleId}`);
+        }
+        if (target.status !== 'completed') {
+          throw new Error(
+            `Cannot void sale ${voidPayload.originalSaleId}: current status is ${target.status}`,
+          );
+        }
+      } else if (cmd.type === 'sale.refunded') {
+        const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
+        const target = await trx
+          .selectFrom('sales')
+          .select(['id', 'status'])
+          .where('id', '=', refundPayload.originalSaleId)
+          .executeTakeFirst();
+        if (!target) {
+          throw new Error(`Cannot refund unknown sale: ${refundPayload.originalSaleId}`);
+        }
+        if (target.status !== 'completed') {
+          throw new Error(
+            `Cannot refund sale ${refundPayload.originalSaleId}: current status is ${target.status}`,
+          );
         }
       }
 

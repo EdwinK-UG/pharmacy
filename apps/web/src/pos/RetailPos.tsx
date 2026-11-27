@@ -1,0 +1,2145 @@
+import {
+  allocateProductForCart,
+  baseQty,
+  calculateTenderSummary,
+  checkBatchSellable,
+  computeShiftZReport,
+  DEFAULT_POS_SETTINGS,
+  DOSAGE_SHORTHAND_PRESETS,
+  formatExpiryMmYyyy,
+  formatUgx,
+  generateUlid,
+  nextDocumentNumber,
+  parseDosageShorthand,
+  parseQtyPrefixedSearch,
+  parseScanInput,
+  toKampalaIsoDate,
+  ugx,
+  UGX_NOTE_DENOMINATIONS,
+  type BatchCandidate,
+  type BatchStatus,
+  type ShiftZReport,
+  type TenderPaymentLine,
+  type UgxRoundingStep,
+} from '@dawa/core';
+import {
+  BackgroundPrintQueue,
+  BrowserPrintTransport,
+  MockPrinterTransport,
+  type PrintJobStatus,
+  type ReceiptDocument,
+} from '@dawa/print';
+import type { IndexedProduct, SearchHit } from '@dawa/search';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getAppLedger } from '../db/client.js';
+import { getActiveTenantIdentity } from '../tenant.js';
+import { attachHidScannerListener } from './hid-scanner.js';
+import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
+import { decodeBarcodeFromBlob } from './zxing-scanner.js';
+
+export interface PosUnitOption {
+  level: string;
+  name: string;
+  baseQty: number;
+  sellPriceUgx: number;
+  splittable: boolean;
+}
+
+export interface PosProductRecord {
+  id: string;
+  brandName: string;
+  genericId: string | null;
+  genericName: string;
+  synonyms: string[];
+  strengthValue: string;
+  strengthUnit: string;
+  dosageForm: string;
+  regClass: string;
+  units: PosUnitOption[];
+  barcodes: string[];
+  batches: BatchCandidate[];
+  totalSellableBase: number;
+}
+
+export interface CartLine {
+  lineKey: string;
+  productId: string;
+  brandName: string;
+  strengthLabel: string;
+  dosageForm: string;
+  unitLevel: string;
+  unitName: string;
+  unitBaseQty: number;
+  unitPriceUgx: number;
+  qty: number;
+  discountUgx: number;
+  discountReason?: string | null;
+  batchId: string | null;
+  batchNo: string | null;
+  expiryDate: string | null;
+  costBaseUgx: number;
+  dosageShorthand: string;
+  labelInstructions: string | null;
+  suggestedBaseQty?: number | null;
+  unallocatedNegative: boolean;
+}
+
+interface ParkedCartRecord {
+  id: string;
+  label: string;
+  lines: CartLine[];
+  updatedAt: string;
+}
+
+interface RecentSaleRecord {
+  id: string;
+  number: string;
+  totalUgx: number;
+  status: string;
+  createdAt: string;
+}
+
+const ACTIVE_DRAFT_CART_ID = 'active-draft-cart';
+const MANAGER_PIN = '1234'; // Replaced by per-user hashed PINs in M10
+
+export interface RetailPosProps {
+  catalogVersion: number;
+  onCartActiveChange: (active: boolean) => void;
+  onCatalogMutated: () => void;
+}
+
+export function RetailPos({
+  catalogVersion,
+  onCartActiveChange,
+  onCatalogMutated,
+}: RetailPosProps) {
+  const tenant = getActiveTenantIdentity();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const customerInputRef = useRef<HTMLInputElement | null>(null);
+  const momoRefInputRef = useRef<HTMLInputElement | null>(null);
+  const hitsQueryRef = useRef<string>('');
+  const parkSeqRef = useRef(1);
+
+  // Dedicated production Web Worker for POS search (PLAN §4.1, ADR-003)
+  const searchWorkerRef = useRef<Worker | null>(null);
+  const workerReqIdRef = useRef(1);
+  const pendingSearchRef = useRef(
+    new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>(),
+  );
+
+  const printQueueRef = useRef<BackgroundPrintQueue>(
+    new BackgroundPrintQueue(
+      typeof navigator !== 'undefined' && navigator.webdriver
+        ? new MockPrinterTransport()
+        : new BrowserPrintTransport(),
+    ),
+  );
+
+  const [productsById, setProductsById] = useState<Map<string, PosProductRecord>>(new Map());
+  const [barcodeToProductId, setBarcodeToProductId] = useState<Map<string, string>>(new Map());
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [selectedHitIdx, setSelectedHitIdx] = useState(0);
+
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [selectedLineIdx, setSelectedLineIdx] = useState(0);
+  const [parkedCarts, setParkedCarts] = useState<ParkedCartRecord[]>([]);
+
+  // Optional customer bar (F2)
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const [customerLabel, setCustomerLabel] = useState('');
+
+  const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [lastPrintJob, setLastPrintJob] = useState<PrintJobStatus | null>(null);
+
+  // Tender modal state
+  const [tenderOpen, setTenderOpen] = useState(false);
+  const [roundingStep, setRoundingStep] = useState<UgxRoundingStep>(
+    DEFAULT_POS_SETTINGS.cashRoundingStep,
+  );
+  const [payments, setPayments] = useState<TenderPaymentLine[]>([]);
+  const [momoMethod, setMomoMethod] = useState<'momo_mtn' | 'momo_airtel'>('momo_mtn');
+  const [momoAmountStr, setMomoAmountStr] = useState('');
+  const [momoRef, setMomoRef] = useState('');
+  const [tenderError, setTenderError] = useState<string | null>(null);
+  const [submittingSale, setSubmittingSale] = useState(false);
+
+  // PIN prompt state (negative stock override / discount / void / refund)
+  const [pinPrompt, setPinPrompt] = useState<{
+    title: string;
+    detail: string;
+    requireReason?: boolean;
+    discountInput?: { maxUgx: number };
+    onApprove: (reason: string, discountUgx?: number) => Promise<void> | void;
+  } | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinReason, setPinReason] = useState('');
+  const [pinDiscountStr, setPinDiscountStr] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  // Shift & Z-report state
+  const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [openingFloatStr, setOpeningFloatStr] = useState('50000');
+  const [countedCashStr, setCountedCashStr] = useState('');
+  const [zReport, setZReport] = useState<ShiftZReport | null>(null);
+  const [recentSales, setRecentSales] = useState<RecentSaleRecord[]>([]);
+
+  // Initialize & clean up dedicated POS search Web Worker
+  useEffect(() => {
+    const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    const pendingMap = pendingSearchRef.current;
+    worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
+      const msg = ev.data;
+      const entry = pendingMap.get(msg.id);
+      if (!entry) return;
+      pendingMap.delete(msg.id);
+      if (msg.ok) entry.resolve(msg.data);
+      else entry.reject(new Error(msg.error));
+    });
+    searchWorkerRef.current = worker;
+    return () => {
+      worker.terminate();
+      searchWorkerRef.current = null;
+      pendingMap.clear();
+    };
+  }, []);
+
+  const callSearchWorker = useCallback(<T,>(req: PosSearchWorkerPayload): Promise<T> => {
+    const worker = searchWorkerRef.current;
+    if (!worker) return Promise.resolve([] as unknown as T);
+    const id = workerReqIdRef.current++;
+    return new Promise<T>((resolve, reject) => {
+      pendingSearchRef.current.set(id, {
+        resolve: (v) => resolve(v as T),
+        reject,
+      });
+      worker.postMessage({ ...req, id });
+    });
+  }, []);
+
+  // Include pinPrompt in idle guard so SW updates never fire during Manager PIN dialogs
+  useEffect(() => {
+    onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || pinPrompt !== null);
+  }, [cart.length, tenderOpen, shiftModalOpen, pinPrompt, onCartActiveChange]);
+
+  const loadPosState = useCallback(async () => {
+    const { db } = await getAppLedger();
+    const todayIso = toKampalaIsoDate(Date.now());
+
+    const [
+      products,
+      generics,
+      units,
+      barcodes,
+      batches,
+      stockLevels,
+      parkedRows,
+      openShift,
+      salesRows,
+    ] = await Promise.all([
+      db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
+      db.selectFrom('generics').selectAll().execute(),
+      db.selectFrom('product_units').selectAll().execute(),
+      db.selectFrom('product_barcodes').selectAll().execute(),
+      db.selectFrom('batches').selectAll().execute(),
+      db.selectFrom('stock_levels').selectAll().execute(),
+      db.selectFrom('parked_carts').selectAll().orderBy('updated_at', 'desc').execute(),
+      db
+        .selectFrom('shifts')
+        .selectAll()
+        .where('status', '=', 'open')
+        .orderBy('opened_at', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+      db.selectFrom('sales').selectAll().orderBy('created_at', 'desc').limit(10).execute(),
+    ]);
+
+    const genericMap = new Map(generics.map((g) => [g.id, g]));
+    const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
+    const bcMap = new Map<string, string>();
+    const barcodesByProduct = new Map<string, string[]>();
+    for (const bc of barcodes) {
+      bcMap.set(bc.code, bc.product_id);
+      let list = barcodesByProduct.get(bc.product_id);
+      if (!list) {
+        list = [];
+        barcodesByProduct.set(bc.product_id, list);
+      }
+      list.push(bc.code);
+    }
+
+    const unitsByProduct = new Map<string, PosUnitOption[]>();
+    for (const u of units) {
+      let list = unitsByProduct.get(u.product_id);
+      if (!list) {
+        list = [];
+        unitsByProduct.set(u.product_id, list);
+      }
+      list.push({
+        level: u.level,
+        name: u.name,
+        baseQty: u.base_qty,
+        sellPriceUgx: u.sell_price,
+        splittable: u.splittable === 1,
+      });
+    }
+    for (const list of unitsByProduct.values()) {
+      list.sort((a, b) => b.baseQty - a.baseQty);
+    }
+
+    const batchesByProduct = new Map<string, BatchCandidate[]>();
+    for (const b of batches) {
+      let list = batchesByProduct.get(b.product_id);
+      if (!list) {
+        list = [];
+        batchesByProduct.set(b.product_id, list);
+      }
+      list.push({
+        id: b.id,
+        productId: b.product_id,
+        batchNo: b.batch_no,
+        expiryDate: b.expiry_date,
+        status: b.status as BatchStatus,
+        qtyBase: baseQty(stockMap.get(b.id) ?? 0),
+        costPerBaseUnit: ugx(b.cost_per_base_unit),
+      });
+    }
+
+    const nextMap = new Map<string, PosProductRecord>();
+    const searchable: IndexedProduct[] = [];
+
+    for (const p of products) {
+      const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
+      const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
+      const pUnits = unitsByProduct.get(p.id) ?? [];
+      const pBarcodes = barcodesByProduct.get(p.id) ?? [];
+      const pBatches = batchesByProduct.get(p.id) ?? [];
+
+      const totalSellableBase = pBatches
+        .filter((b) => checkBatchSellable(b, todayIso).sellable)
+        .reduce((acc, b) => acc + (b.qtyBase as number), 0);
+
+      nextMap.set(p.id, {
+        id: p.id,
+        brandName: p.brand_name,
+        genericId: p.generic_id,
+        genericName: gen?.inn_name ?? '',
+        synonyms,
+        strengthValue: p.strength_value ?? '',
+        strengthUnit: p.strength_unit ?? '',
+        dosageForm: p.dosage_form ?? 'tablet',
+        regClass: p.reg_class,
+        units: pUnits,
+        barcodes: pBarcodes,
+        batches: pBatches,
+        totalSellableBase,
+      });
+
+      searchable.push({
+        id: p.id,
+        brandName: p.brand_name,
+        genericName: gen?.inn_name ?? p.brand_name,
+        synonyms,
+        strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
+        dosageForm: p.dosage_form ?? 'tablet',
+        barcodes: pBarcodes,
+        inStock: totalSellableBase > 0,
+        salesFreq: 1,
+      });
+    }
+
+    await callSearchWorker({ kind: 'build', products: searchable });
+    setProductsById(nextMap);
+    setBarcodeToProductId(bcMap);
+
+    // Restore active draft cart + parked carts from SQLite
+    const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
+    if (draftRow) {
+      try {
+        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
+        setCart((prev) => (prev.length === 0 ? parsed : prev));
+      } catch {
+        // ignore corrupt draft
+      }
+    }
+
+    const nonDraftParked = parkedRows
+      .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
+      .map((r) => ({
+        id: r.id,
+        label: r.label,
+        lines: JSON.parse(r.payload_json) as CartLine[],
+        updatedAt: r.updated_at,
+      }));
+    setParkedCarts(nonDraftParked);
+    parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
+
+    setActiveShiftId(openShift?.id ?? null);
+    setRecentSales(
+      salesRows.map((s) => ({
+        id: s.id,
+        number: s.number,
+        totalUgx: s.total,
+        status: s.status,
+        createdAt: s.created_at,
+      })),
+    );
+  }, [callSearchWorker]);
+
+  useEffect(() => {
+    void loadPosState();
+  }, [loadPosState, catalogVersion]);
+
+  const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
+    try {
+      const { db, deviceId } = await getAppLedger();
+      if (lines.length === 0) {
+        await db.deleteFrom('parked_carts').where('id', '=', ACTIVE_DRAFT_CART_ID).execute();
+      } else {
+        const nowIso = new Date().toISOString();
+        await db
+          .insertInto('parked_carts')
+          .values({
+            id: ACTIVE_DRAFT_CART_ID,
+            label: 'Active Draft',
+            branch_id: 'br-main',
+            device_id: deviceId,
+            payload_json: JSON.stringify(lines),
+            updated_at: nowIso,
+          })
+          .onConflict((oc) =>
+            oc.column('id').doUpdateSet({
+              payload_json: JSON.stringify(lines),
+              updated_at: nowIso,
+            }),
+          )
+          .execute();
+      }
+    } catch {
+      // Non-fatal during initial boot
+    }
+  }, []);
+
+  const updateCart = useCallback(
+    (updater: (prev: CartLine[]) => CartLine[]) => {
+      setCart((prev) => {
+        const next = updater(prev);
+        void persistActiveDraft(next);
+        return next;
+      });
+    },
+    [persistActiveDraft],
+  );
+
+  // Live async search via Web Worker on query change
+  useEffect(() => {
+    const { query: cleanQ } = parseQtyPrefixedSearch(query);
+    if (!cleanQ) {
+      hitsQueryRef.current = '';
+      setHits([]);
+      setSelectedHitIdx(0);
+      return;
+    }
+    let cancelled = false;
+    void callSearchWorker<SearchHit[]>({ kind: 'search', query: cleanQ, limit: 8 }).then((res) => {
+      if (!cancelled) {
+        hitsQueryRef.current = cleanQ;
+        setHits(res);
+        setSelectedHitIdx(0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [query, productsById, callSearchWorker]);
+
+  const addProductToCart = useCallback(
+    (
+      productId: string,
+      qty = 1,
+      overrideBatchId?: string,
+      options?: { targetUnitLevel?: string; replaceLineIndex?: number },
+    ) => {
+      setSafetyAlert(null);
+      setStatusBanner(null);
+      const prod = productsById.get(productId);
+      if (!prod) {
+        setSafetyAlert(`Product not found: ${productId}`);
+        return;
+      }
+
+      const defaultUnit = (options?.targetUnitLevel
+        ? prod.units.find((u) => u.level === options.targetUnitLevel)
+        : undefined) ??
+        prod.units[0] ?? {
+          level: 'unit',
+          name: 'Unit',
+          baseQty: 1,
+          sellPriceUgx: 0,
+          splittable: true,
+        };
+      const baseUnit = prod.units.find((u) => u.baseQty === 1) ?? {
+        level: prod.dosageForm,
+        name: prod.dosageForm,
+        baseQty: 1,
+        sellPriceUgx: defaultUnit.sellPriceUgx,
+        splittable: defaultUnit.splittable,
+      };
+
+      const replaceIdx = options?.replaceLineIndex;
+      const preservedMeta = replaceIdx !== undefined ? cart[replaceIdx] : undefined;
+      const existingAllocations = cart
+        .filter((l, i) => l.productId === productId && i !== replaceIdx)
+        .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
+
+      const todayIso = toKampalaIsoDate(Date.now());
+
+      const buildLine = (
+        unit: PosUnitOption,
+        lineQty: number,
+        batchId: string | null,
+        batchNo: string | null,
+        expiryDate: string | null,
+        costBaseUgx: number,
+        unallocatedNegative: boolean,
+      ): CartLine => ({
+        lineKey: `${productId}-${generateUlid()}`,
+        productId: prod.id,
+        brandName: prod.brandName,
+        strengthLabel: prod.strengthValue
+          ? `${prod.strengthValue} ${prod.strengthUnit}`.trim()
+          : '',
+        dosageForm: prod.dosageForm,
+        unitLevel: unit.level,
+        unitName: unit.name,
+        unitBaseQty: unit.baseQty,
+        unitPriceUgx: unit.sellPriceUgx,
+        qty: lineQty,
+        discountUgx: 0,
+        batchId,
+        batchNo,
+        expiryDate,
+        costBaseUgx,
+        dosageShorthand: preservedMeta?.dosageShorthand ?? '',
+        labelInstructions: preservedMeta?.labelInstructions ?? null,
+        suggestedBaseQty: preservedMeta?.suggestedBaseQty ?? null,
+        unallocatedNegative,
+      });
+
+      const applyLines = (newLines: CartLine[]) => {
+        updateCart((prev) => {
+          if (replaceIdx !== undefined) {
+            return [...prev.slice(0, replaceIdx), ...newLines, ...prev.slice(replaceIdx + 1)];
+          }
+          return [...prev, ...newLines];
+        });
+        if (replaceIdx === undefined) {
+          setQuery('');
+          searchInputRef.current?.focus();
+        }
+      };
+
+      try {
+        const fefo = allocateProductForCart({
+          batches: prod.batches,
+          units: prod.units.length > 0 ? prod.units : [defaultUnit],
+          existingCartAllocations: existingAllocations,
+          targetUnit: defaultUnit,
+          requestedQty: qty,
+          asOfDateIso: todayIso,
+          ...(overrideBatchId ? { overrideBatchId } : {}),
+        });
+
+        // Full FEFO allocation (including multi-batch splits — never truncate to first batch!)
+        if ((fefo.shortfallBase as number) === 0 && fefo.allocations.length > 0) {
+          const newLines: CartLine[] = fefo.allocations.map((alloc) => {
+            const allocBase = alloc.qtyBase as number;
+            const useDefault = allocBase % defaultUnit.baseQty === 0;
+            return buildLine(
+              useDefault ? defaultUnit : baseUnit,
+              useDefault ? allocBase / defaultUnit.baseQty : allocBase,
+              alloc.batchId,
+              alloc.batchNo,
+              alloc.expiryDate,
+              alloc.costPerBaseUnit as number,
+              false,
+            );
+          });
+          applyLines(newLines);
+          return;
+        }
+
+        // Check if all existing batches are hard-blocked (expired/recalled/quarantined/damaged)
+        const hasAnyBatches = prod.batches.length > 0;
+        const hasOnlyBlockedStock =
+          hasAnyBatches &&
+          prod.batches.every((b) => {
+            const c = checkBatchSellable(b, todayIso);
+            return !c.sellable && c.reason !== 'empty';
+          });
+        if (hasOnlyBlockedStock) {
+          setSafetyAlert(
+            `Blocked: all stock of ${prod.brandName} is expired, recalled, quarantined, or damaged.`,
+          );
+          return;
+        }
+
+        // Negative-stock handling per pos.allowNegativeStock = 'pin_override' (Q06)
+        if (DEFAULT_POS_SETTINGS.allowNegativeStock === 'pin_override') {
+          setPinInput('');
+          setPinReason('');
+          setPinDiscountStr('');
+          setPinError(null);
+          setPinPrompt({
+            title: 'Manager PIN Required — Negative Stock',
+            detail: `${prod.brandName} has insufficient sellable stock (short by ${String(fefo.shortfallBase)} base units). Enter manager PIN to sell as unallocated negative stock (reconciled on next GRN).`,
+            onApprove: () => {
+              const allocatedLines: CartLine[] = fefo.allocations.map((alloc) => {
+                const allocBase = alloc.qtyBase as number;
+                const useDefault = allocBase % defaultUnit.baseQty === 0;
+                return buildLine(
+                  useDefault ? defaultUnit : baseUnit,
+                  useDefault ? allocBase / defaultUnit.baseQty : allocBase,
+                  alloc.batchId,
+                  alloc.batchNo,
+                  alloc.expiryDate,
+                  alloc.costPerBaseUnit as number,
+                  false,
+                );
+              });
+              const shortBase = fefo.shortfallBase as number;
+              const useDefaultShort = shortBase % defaultUnit.baseQty === 0;
+              allocatedLines.push(
+                buildLine(
+                  useDefaultShort ? defaultUnit : baseUnit,
+                  useDefaultShort ? shortBase / defaultUnit.baseQty : shortBase,
+                  null,
+                  'UNALLOCATED',
+                  null,
+                  0,
+                  true,
+                ),
+              );
+              applyLines(allocatedLines);
+            },
+          });
+        } else {
+          setSafetyAlert(`Out of stock: ${prod.brandName}`);
+        }
+      } catch (err) {
+        setSafetyAlert(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [cart, productsById, updateCart],
+  );
+
+  const handleBarcodeOrGs1Scan = useCallback(
+    (raw: string) => {
+      setSafetyAlert(null);
+      try {
+        const parsed = parseScanInput(raw);
+        const todayIso = toKampalaIsoDate(Date.now());
+
+        if (parsed.kind === 'gs1') {
+          const prodId =
+            (parsed.gtin14 ? barcodeToProductId.get(parsed.gtin14) : undefined) ??
+            (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
+
+          if (!prodId) {
+            setSafetyAlert(`Unknown GS1 GTIN: ${parsed.gtin14 ?? raw}`);
+            return;
+          }
+
+          // Hard patient-safety expiry check directly from GS1 AI(17)
+          if (parsed.expiryDateIso && parsed.expiryDateIso < todayIso) {
+            setSafetyAlert(
+              `SAFETY BLOCK: Scanned pack (Batch ${parsed.batchNo ?? 'unknown'}) expired on ${formatExpiryMmYyyy(parsed.expiryDateIso)} (${parsed.expiryDateIso}). Cannot be sold.`,
+            );
+            return;
+          }
+
+          const prod = productsById.get(prodId);
+          const matchedBatch = parsed.batchNo
+            ? prod?.batches.find((b) => b.batchNo === parsed.batchNo)
+            : undefined;
+
+          if (matchedBatch) {
+            const check = checkBatchSellable(matchedBatch, todayIso);
+            if (!check.sellable && check.reason !== 'empty') {
+              setSafetyAlert(
+                `SAFETY BLOCK: Batch ${matchedBatch.batchNo} cannot be sold (${check.reason}).`,
+              );
+              return;
+            }
+          }
+
+          // Only override FEFO when the scanned batch actually has local stock > 0
+          const usableOverrideId =
+            matchedBatch && (matchedBatch.qtyBase as number) > 0 ? matchedBatch.id : undefined;
+          addProductToCart(prodId, 1, usableOverrideId);
+          return;
+        }
+
+        const prodId = barcodeToProductId.get(parsed.code);
+        if (!prodId) {
+          setSafetyAlert(`Barcode not found in catalogue: ${parsed.code}`);
+          return;
+        }
+        addProductToCart(prodId, 1);
+      } catch (err) {
+        setSafetyAlert(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [barcodeToProductId, productsById, addProductToCart],
+  );
+
+  // Attach global HID barcode scanner listener
+  useEffect(() => {
+    return attachHidScannerListener({
+      onScan: (raw) => {
+        handleBarcodeOrGs1Scan(raw);
+      },
+    });
+  }, [handleBarcodeOrGs1Scan]);
+
+  const subtotalUgx = useMemo(
+    () => ugx(cart.reduce((sum, l) => sum + l.qty * l.unitPriceUgx, 0)),
+    [cart],
+  );
+  const discountUgx = useMemo(() => ugx(cart.reduce((sum, l) => sum + l.discountUgx, 0)), [cart]);
+
+  const tenderSummary = useMemo(
+    () => calculateTenderSummary(subtotalUgx, discountUgx, payments, roundingStep),
+    [subtotalUgx, discountUgx, payments, roundingStep],
+  );
+
+  const completeSale = useCallback(
+    async (explicitPayments?: TenderPaymentLine[]) => {
+      if (cart.length === 0 || submittingSale) return;
+      const effectivePayments = explicitPayments ?? payments;
+      const summary = calculateTenderSummary(
+        subtotalUgx,
+        discountUgx,
+        effectivePayments,
+        roundingStep,
+      );
+      if (!summary.isSettled) {
+        setTenderError(`Payment short by ${formatUgx(summary.shortfallUgx)}`);
+        return;
+      }
+
+      setSubmittingSale(true);
+      setSafetyAlert(null);
+      setTenderError(null);
+      try {
+        const { db, bus, deviceId } = await getAppLedger();
+        const nowMs = Date.now();
+        const createdAt = new Date(nowMs).toISOString();
+        const saleId = `sale-${generateUlid(nowMs)}`;
+        const receiptNumber = await nextDocumentNumber(db, 'RCP', deviceId);
+
+        const hasManagerApproval = cart.some((l) => l.discountUgx > 0 || l.unallocatedNegative);
+
+        await bus.dispatch(
+          {
+            type: 'sale.completed',
+            payload: {
+              saleId,
+              number: receiptNumber,
+              channel: 'retail',
+              cashierId: 'usr-cashier',
+              customerId: customerLabel.trim() || null,
+              shiftId: activeShiftId,
+              subtotalUgx: summary.subtotalUgx as number,
+              discountUgx: summary.discountUgx as number,
+              taxUgx: 0,
+              totalUgx: summary.payableTotalUgx as number,
+              roundingUgx: summary.roundingDeltaUgx as number,
+              createdAt,
+              lines: cart.map((l) => ({
+                lineId: `sl-${generateUlid(nowMs)}`,
+                productId: l.productId,
+                batchId: l.batchId,
+                movementId: `mov-${generateUlid(nowMs)}`,
+                unitLevel: l.unitLevel,
+                qty: l.qty,
+                qtyBase: l.qty * l.unitBaseQty,
+                unitPriceUgx: l.unitPriceUgx,
+                discountUgx: l.discountUgx,
+                discountReason: l.discountReason ?? null,
+                costBaseUgx: l.costBaseUgx,
+                labelInstructions: l.labelInstructions,
+              })),
+              payments: effectivePayments.map((p) => ({
+                paymentId: `pay-${generateUlid(nowMs)}`,
+                method: p.method,
+                amountUgx: p.amountUgx as number,
+                ref: p.ref ?? null,
+              })),
+            },
+          },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId,
+            actorUserId: 'usr-cashier',
+            approverUserId: hasManagerApproval ? 'usr-manager' : null,
+            nowMs,
+          },
+        );
+
+        const receiptDoc: ReceiptDocument = {
+          tradingName: tenant.tradingName,
+          legalName: tenant.legalName,
+          address: tenant.address,
+          tin: null, // Pilot has no TIN
+          receiptNumber,
+          issuedAtIso: createdAt,
+          cashierName: 'Counter Cashier',
+          lines: cart.map((l) => ({
+            name: `${l.brandName} ${l.strengthLabel}`.trim(),
+            qty: l.qty,
+            unitLabel: l.unitName,
+            unitPriceUgx: l.unitPriceUgx,
+            lineTotalUgx: l.qty * l.unitPriceUgx - l.discountUgx,
+            labelInstructions: l.labelInstructions,
+          })),
+          subtotalUgx: summary.subtotalUgx as number,
+          discountUgx: summary.discountUgx as number,
+          roundingUgx: summary.roundingDeltaUgx as number,
+          totalUgx: summary.payableTotalUgx as number,
+          payments: effectivePayments.map((p) => ({
+            method: p.method,
+            amountUgx: p.amountUgx as number,
+            ref: p.ref ?? null,
+          })),
+          changeUgx: summary.changeDueUgx as number,
+        };
+        const job = printQueueRef.current.enqueue(receiptDoc);
+        setLastPrintJob(job);
+
+        setCart([]);
+        await persistActiveDraft([]);
+        setPayments([]);
+        setCustomerLabel('');
+        setCustomerOpen(false);
+        setTenderOpen(false);
+        setStatusBanner(
+          `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}`,
+        );
+        await loadPosState();
+        onCatalogMutated();
+        searchInputRef.current?.focus();
+      } catch (err) {
+        setSafetyAlert(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSubmittingSale(false);
+      }
+    },
+    [
+      cart,
+      submittingSale,
+      payments,
+      subtotalUgx,
+      discountUgx,
+      roundingStep,
+      customerLabel,
+      activeShiftId,
+      tenant,
+      persistActiveDraft,
+      loadPosState,
+      onCatalogMutated,
+    ],
+  );
+
+  const parkCurrentCart = useCallback(async () => {
+    if (cart.length === 0) return;
+    const { db, deviceId } = await getAppLedger();
+    const id = `park-${generateUlid()}`;
+    const seq = parkSeqRef.current++;
+    const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
+    await db
+      .insertInto('parked_carts')
+      .values({
+        id,
+        label,
+        branch_id: 'br-main',
+        device_id: deviceId,
+        payload_json: JSON.stringify(cart),
+        updated_at: new Date().toISOString(),
+      })
+      .execute();
+    setCart([]);
+    await persistActiveDraft([]);
+    await loadPosState();
+    setStatusBanner(`Parked cart: ${label}`);
+    searchInputRef.current?.focus();
+  }, [cart, persistActiveDraft, loadPosState]);
+
+  const resumeParkedCart = useCallback(
+    async (parked: ParkedCartRecord) => {
+      const { db } = await getAppLedger();
+      await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
+      updateCart(() => parked.lines);
+      await loadPosState();
+      searchInputRef.current?.focus();
+    },
+    [updateCart, loadPosState],
+  );
+
+  const cycleLineUnit = useCallback(
+    (lineIdx: number) => {
+      const line = cart[lineIdx];
+      if (!line) return;
+      const prod = productsById.get(line.productId);
+      if (!prod || prod.units.length <= 1) return;
+
+      const curIdx = prod.units.findIndex((u) => u.level === line.unitLevel);
+      const nextUnit = prod.units[(curIdx + 1) % prod.units.length];
+      if (!nextUnit) return;
+
+      // Re-allocate through allocateProductForCart to enforce splittability and FEFO stock checks
+      addProductToCart(line.productId, line.qty, undefined, {
+        targetUnitLevel: nextUnit.level,
+        replaceLineIndex: lineIdx,
+      });
+    },
+    [cart, productsById, addProductToCart],
+  );
+
+  const adjustLineQty = useCallback(
+    (lineIdx: number, delta: number) => {
+      const line = cart[lineIdx];
+      if (!line) return;
+      const nextQty = line.qty + delta;
+      if (nextQty <= 0) {
+        updateCart((prev) => prev.filter((_, i) => i !== lineIdx));
+        return;
+      }
+
+      if (delta > 0) {
+        // Re-allocate via allocateProductForCart (handles multi-batch split & PIN for negative stock)
+        addProductToCart(line.productId, nextQty, undefined, {
+          targetUnitLevel: line.unitLevel,
+          replaceLineIndex: lineIdx,
+        });
+        return;
+      }
+
+      updateCart((prev) => prev.map((l, i) => (i === lineIdx ? { ...l, qty: nextQty } : l)));
+    },
+    [cart, updateCart, addProductToCart],
+  );
+
+  const requestLineDiscount = (lineIdx: number) => {
+    const line = cart[lineIdx];
+    if (!line) return;
+    const maxUgx = line.qty * line.unitPriceUgx;
+    setPinInput('');
+    setPinReason('');
+    setPinDiscountStr(String(line.discountUgx || ''));
+    setPinError(null);
+    setPinPrompt({
+      title: `Manager PIN — Line Discount (${line.brandName})`,
+      detail: `Enter discount amount in whole UGX (max ${formatUgx(ugx(maxUgx))}) and reason.`,
+      requireReason: true,
+      discountInput: { maxUgx },
+      onApprove: (reason, discountAmt) => {
+        const safeDisc = discountAmt ?? 0;
+        updateCart((prev) =>
+          prev.map((l, i) =>
+            i === lineIdx ? { ...l, discountUgx: safeDisc, discountReason: reason } : l,
+          ),
+        );
+        setStatusBanner(`Applied ${formatUgx(ugx(safeDisc))} discount on ${line.brandName}`);
+      },
+    });
+  };
+
+  // Global POS keyboard shortcuts (PLAN §4.3)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (pinPrompt || shiftModalOpen) {
+        if (e.key === 'Escape') {
+          setPinPrompt(null);
+          setShiftModalOpen(false);
+        }
+        return;
+      }
+
+      if (tenderOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setTenderOpen(false);
+          searchInputRef.current?.focus();
+        } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
+          e.preventDefault();
+          void completeSale();
+        }
+        return;
+      }
+
+      const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
+      const inSearch = document.activeElement === searchInputRef.current;
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        setCustomerOpen((open) => !open);
+        setTimeout(() => customerInputRef.current?.focus(), 0);
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        void parkCurrentCart();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        if (cart.length > 0) setTenderOpen(true);
+      } else if (e.key === 'F9') {
+        e.preventDefault();
+        if (cart.length > 0) {
+          const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+          void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
+        }
+      } else if (e.key === 'F10') {
+        e.preventDefault();
+        if (cart.length > 0) {
+          setTenderOpen(true);
+          const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+          setMomoAmountStr(String(exactSummary.payableTotalUgx));
+          setTimeout(() => momoRefInputRef.current?.focus(), 0);
+        }
+      } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
+        // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
+        e.preventDefault();
+        cycleLineUnit(Math.min(selectedLineIdx, cart.length - 1));
+      } else if ((e.key === '+' || e.key === '=') && activeTag !== 'input' && cart.length > 0) {
+        e.preventDefault();
+        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), 1);
+      } else if (e.key === '-' && activeTag !== 'input' && cart.length > 0) {
+        e.preventDefault();
+        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), -1);
+      } else if (e.key === 'Escape' && query) {
+        setQuery('');
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    pinPrompt,
+    shiftModalOpen,
+    tenderOpen,
+    tenderSummary.isSettled,
+    submittingSale,
+    cart.length,
+    subtotalUgx,
+    discountUgx,
+    roundingStep,
+    selectedLineIdx,
+    query,
+    parkCurrentCart,
+    completeSale,
+    cycleLineUnit,
+    adjustLineQty,
+  ]);
+
+  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedHitIdx((i) => Math.min(Math.max(hits.length - 1, 0), i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedHitIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const trimmed = query.trim();
+      if (!trimmed) return;
+
+      // Direct barcode or any GS1 DataMatrix / GS1-128 payload
+      const looksLikeGs1 =
+        trimmed.includes('\u001d') ||
+        trimmed.startsWith(']d2') ||
+        trimmed.startsWith(']C1') ||
+        /^\(\d{2,4}\)/.test(trimmed) ||
+        /^01\d{14}/.test(trimmed);
+
+      if (barcodeToProductId.has(trimmed) || looksLikeGs1) {
+        handleBarcodeOrGs1Scan(trimmed);
+        setQuery('');
+        return;
+      }
+
+      const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
+      let activeHits = hits;
+      let idx = selectedHitIdx;
+      // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
+      if (hitsQueryRef.current !== cleanQ) {
+        activeHits = await callSearchWorker<SearchHit[]>({
+          kind: 'search',
+          query: cleanQ,
+          limit: 8,
+        });
+        hitsQueryRef.current = cleanQ;
+        setHits(activeHits);
+        idx = 0;
+      }
+      const top = activeHits[idx] ?? activeHits[0];
+      if (top) {
+        addProductToCart(top.productId, qty);
+      }
+    }
+  };
+
+  const handleImageScan = async (file: File | null) => {
+    if (!file) return;
+    setSafetyAlert(null);
+    try {
+      const decoded = await decodeBarcodeFromBlob(file);
+      if (!decoded) {
+        setSafetyAlert('No DataMatrix or barcode detected in image.');
+        return;
+      }
+      handleBarcodeOrGs1Scan(decoded);
+    } catch (err) {
+      setSafetyAlert(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const suggestAlternative = (productId: string) => {
+    const target = productsById.get(productId);
+    if (!target) return;
+    const alt = [...productsById.values()].find(
+      (p) =>
+        p.id !== target.id &&
+        p.totalSellableBase > 0 &&
+        p.genericId !== null &&
+        p.genericId === target.genericId &&
+        p.dosageForm === target.dosageForm,
+    );
+    if (alt) {
+      setQuery(alt.brandName);
+      setStatusBanner(`Alternative in stock: ${alt.brandName} (${alt.genericName})`);
+    } else {
+      setStatusBanner(
+        `No in-stock alternative found for ${target.genericName || target.brandName}`,
+      );
+    }
+  };
+
+  const openShiftModal = async () => {
+    setShiftModalOpen(true);
+    if (activeShiftId) {
+      const { db } = await getAppLedger();
+      setZReport(await computeShiftZReport(db, activeShiftId));
+    } else {
+      setZReport(null);
+    }
+  };
+
+  const handleOpenShift = async () => {
+    const floatAmt = Number(openingFloatStr);
+    if (!Number.isSafeInteger(floatAmt) || floatAmt < 0) return;
+    const { bus, db, deviceId } = await getAppLedger();
+    const shiftId = `shift-${generateUlid()}`;
+    await bus.dispatch(
+      {
+        type: 'shift.opened',
+        payload: {
+          shiftId,
+          userId: 'usr-cashier',
+          openingFloatUgx: floatAmt,
+          openedAt: new Date().toISOString(),
+        },
+      },
+      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: 'usr-cashier' },
+    );
+    setActiveShiftId(shiftId);
+    setZReport(await computeShiftZReport(db, shiftId));
+    await loadPosState();
+  };
+
+  const handleCloseShift = async () => {
+    if (!activeShiftId || !zReport) return;
+    const counted = Number(countedCashStr);
+    if (!Number.isSafeInteger(counted) || counted < 0) return;
+    const { bus, db, deviceId } = await getAppLedger();
+    await bus.dispatch(
+      {
+        type: 'shift.closed',
+        payload: {
+          shiftId: activeShiftId,
+          closedAt: new Date().toISOString(),
+          countedCashUgx: counted,
+          expectedCashUgx: zReport.expectedCashUgx as number,
+        },
+      },
+      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: 'usr-cashier' },
+    );
+    setZReport(await computeShiftZReport(db, activeShiftId));
+    setActiveShiftId(null);
+    await loadPosState();
+  };
+
+  const requestVoidSale = (sale: RecentSaleRecord) => {
+    setPinInput('');
+    setPinReason('');
+    setPinDiscountStr('');
+    setPinError(null);
+    setPinPrompt({
+      title: `Manager PIN — Void Sale ${sale.number}`,
+      detail: `Cancels ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores stock.`,
+      requireReason: true,
+      onApprove: async (reason) => {
+        const { bus, db, deviceId } = await getAppLedger();
+        const [lines, saleOp] = await Promise.all([
+          db.selectFrom('sale_lines').selectAll().where('sale_id', '=', sale.id).execute(),
+          db
+            .selectFrom('ops')
+            .select('id')
+            .where('type', '=', 'sale.completed')
+            .where('payload', 'like', `%"saleId":"${sale.id}"%`)
+            .limit(1)
+            .executeTakeFirst(),
+        ]);
+
+        const unallocRows = saleOp
+          ? await db
+              .selectFrom('unallocated_stock_movements')
+              .selectAll()
+              .where('op_id', '=', saleOp.id)
+              .where('reconciled_batch_id', 'is', null)
+              .execute()
+          : [];
+        const claimedUnallocIds = new Set<string>();
+
+        await bus.dispatch(
+          {
+            type: 'sale.voided',
+            payload: {
+              voidId: `void-${generateUlid()}`,
+              originalSaleId: sale.id,
+              reason,
+              voidedAt: new Date().toISOString(),
+              lines: lines.map((l) => {
+                const matchedUnalloc =
+                  l.batch_id === null
+                    ? unallocRows.find(
+                        (u) =>
+                          !claimedUnallocIds.has(u.id) &&
+                          u.product_id === l.product_id &&
+                          Math.abs(u.qty_base) === l.qty_base,
+                      )
+                    : undefined;
+                if (matchedUnalloc) claimedUnallocIds.add(matchedUnalloc.id);
+                return {
+                  movementId: `mov-void-${generateUlid()}`,
+                  ...(matchedUnalloc ? { originalMovementId: matchedUnalloc.id } : {}),
+                  batchId: l.batch_id,
+                  productId: l.product_id,
+                  qtyBase: l.qty_base,
+                };
+              }),
+            },
+          },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId,
+            actorUserId: 'usr-cashier',
+            approverUserId: 'usr-manager',
+          },
+        );
+        await loadPosState();
+        if (activeShiftId) {
+          setZReport(await computeShiftZReport(db, activeShiftId));
+        }
+        setStatusBanner(`Voided sale ${sale.number}`);
+      },
+    });
+  };
+
+  const requestRefundSale = (sale: RecentSaleRecord) => {
+    setPinInput('');
+    setPinReason('');
+    setPinDiscountStr('');
+    setPinError(null);
+    setPinPrompt({
+      title: `Manager PIN — Refund Sale ${sale.number}`,
+      detail: `Records a customer refund for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores batched stock.`,
+      requireReason: true,
+      onApprove: async (reason) => {
+        const { bus, db, deviceId } = await getAppLedger();
+        const lines = await db
+          .selectFrom('sale_lines')
+          .selectAll()
+          .where('sale_id', '=', sale.id)
+          .execute();
+        const batchedLines = lines.filter((l) => l.batch_id !== null);
+        if (batchedLines.length === 0) {
+          setSafetyAlert(`Sale ${sale.number} has no batched lines to refund; use Void instead.`);
+          return;
+        }
+        await bus.dispatch(
+          {
+            type: 'sale.refunded',
+            payload: {
+              refundId: `ref-${generateUlid()}`,
+              originalSaleId: sale.id,
+              reason,
+              createdAt: new Date().toISOString(),
+              lines: batchedLines.map((l) => ({
+                movementId: `mov-ref-${generateUlid()}`,
+                batchId: l.batch_id ?? '',
+                productId: l.product_id,
+                qtyBase: l.qty_base,
+              })),
+            },
+          },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId,
+            actorUserId: 'usr-cashier',
+            approverUserId: 'usr-manager',
+          },
+        );
+        await loadPosState();
+        if (activeShiftId) {
+          setZReport(await computeShiftZReport(db, activeShiftId));
+        }
+        setStatusBanner(`Refunded sale ${sale.number}`);
+      },
+    });
+  };
+
+  const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
+
+  return (
+    <div className="space-y-4">
+      {/* Shortcut & Shift Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-sm font-semibold text-slate-900 mr-1">Retail Counter POS</h2>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">Enter</kbd>{' '}
+            Add
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">Tab</kbd>{' '}
+            Unit
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F2</kbd>{' '}
+            Customer
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F4</kbd>{' '}
+            Park
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F8</kbd>{' '}
+            Tender
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F9</kbd>{' '}
+            Exact Cash
+          </span>
+          <span>
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F10</kbd>{' '}
+            MoMo
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {lastPrintJob && (
+            <span data-testid="print-status" className="text-teal-700 font-medium">
+              Receipt {lastPrintJob.receiptNumber}: {lastPrintJob.status}
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="shift-zreport-btn"
+            onClick={() => {
+              void openShiftModal();
+            }}
+            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50"
+          >
+            {activeShiftId ? 'Shift Open · Z-Report' : 'Open Shift / Z-Report'}
+          </button>
+        </div>
+      </div>
+
+      {/* Optional Customer Bar (F2) */}
+      {customerOpen && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex items-center gap-3 text-xs">
+          <label htmlFor="pos-customer" className="font-semibold text-slate-700">
+            Customer (Optional):
+          </label>
+          <input
+            ref={customerInputRef}
+            id="pos-customer"
+            type="text"
+            value={customerLabel}
+            onChange={(e) => setCustomerLabel(e.target.value)}
+            placeholder="Name or phone (leave blank for anonymous sale)"
+            className="flex-1 rounded border border-slate-300 px-2.5 py-1 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => setCustomerOpen(false)}
+            className="text-slate-500 underline"
+          >
+            Done
+          </button>
+        </div>
+      )}
+
+      {/* Alerts */}
+      {safetyAlert && (
+        <div
+          role="alert"
+          data-testid="pos-safety-alert"
+          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-medium text-red-800"
+        >
+          {safetyAlert}
+        </div>
+      )}
+      {statusBanner && (
+        <div
+          data-testid="pos-status-banner"
+          className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm text-teal-900"
+        >
+          {statusBanner}
+        </div>
+      )}
+
+      {/* Parked Carts Tabs */}
+      {parkedCarts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500">Parked:</span>
+          {parkedCarts.map((pc) => (
+            <button
+              key={pc.id}
+              type="button"
+              data-testid={`parked-cart-${pc.id}`}
+              onClick={() => {
+                void resumeParkedCart(pc);
+              }}
+              className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+            >
+              {pc.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Main POS Grid: Search + Cart */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Search Column */}
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="pos-search"
+              className="block text-xs font-semibold uppercase text-slate-500"
+            >
+              Search / Scan (&ldquo;3*amox&rdquo;, EAN-13, GS1)
+            </label>
+            <label className="cursor-pointer rounded border border-slate-300 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Scan Image (ZXing)
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void handleImageScan(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+
+          <input
+            ref={searchInputRef}
+            id="pos-search"
+            data-testid="pos-search-input"
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              void handleSearchKeyDown(e);
+            }}
+            placeholder="Type name, generic, 3*drug, or scan…"
+            className="w-full rounded-lg border-2 border-slate-300 focus:border-[var(--brand-primary)] px-3 py-2.5 text-sm outline-none"
+          />
+
+          <ul data-testid="pos-search-results" className="divide-y divide-slate-100">
+            {hits.map((hit, idx) => {
+              const prod = productsById.get(hit.productId);
+              if (!prod) return null;
+              const defaultUnit = prod.units[0];
+              const oos = prod.totalSellableBase <= 0;
+              return (
+                <li
+                  key={hit.productId}
+                  className={`py-2 px-2 rounded-lg flex items-center justify-between gap-2 text-sm cursor-pointer ${
+                    idx === selectedHitIdx ? 'bg-teal-50' : 'hover:bg-slate-50'
+                  } ${oos ? 'opacity-60' : ''}`}
+                  onClick={() => addProductToCart(prod.id, parseQtyPrefixedSearch(query).qty)}
+                >
+                  <div>
+                    <div className="font-medium text-slate-900">
+                      {prod.brandName}{' '}
+                      {prod.strengthValue && (
+                        <span className="text-slate-600 font-normal">
+                          {prod.strengthValue}
+                          {prod.strengthUnit}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {prod.genericName} · {prod.dosageForm} ·{' '}
+                      {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-mono font-semibold text-slate-800">
+                      {formatUgx(ugx(defaultUnit?.sellPriceUgx ?? 0))}
+                    </div>
+                    {oos && (
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          suggestAlternative(prod.id);
+                        }}
+                        className="text-xs text-teal-700 underline"
+                      >
+                        Suggest alternative
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+
+        {/* Cart Column */}
+        <section className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-col justify-between space-y-4">
+          <div>
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-3">
+              <h3 className="text-base font-semibold text-slate-900">
+                Active Cart ({cart.length})
+              </h3>
+              <button
+                type="button"
+                data-testid="park-cart-btn"
+                disabled={cart.length === 0}
+                onClick={() => {
+                  void parkCurrentCart();
+                }}
+                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40"
+              >
+                Park (F4)
+              </button>
+            </div>
+
+            {cart.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-400">
+                Scan a barcode or type a medicine name to start a sale.
+              </p>
+            ) : (
+              <ul data-testid="pos-cart-lines" className="divide-y divide-slate-100 space-y-2">
+                {cart.map((line, idx) => {
+                  const unitWord =
+                    line.dosageForm === 'syrup' || line.dosageForm === 'suspension'
+                      ? 'ml'
+                      : line.dosageForm;
+                  return (
+                    <li
+                      key={line.lineKey}
+                      onClick={() => setSelectedLineIdx(idx)}
+                      className={`pt-2 rounded-lg p-2 ${
+                        idx === selectedLineIdx ? 'bg-slate-50' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-medium text-slate-900">{line.brandName}</span>{' '}
+                          <span className="text-xs text-slate-500">{line.strengthLabel}</span>
+                          <div className="text-xs text-slate-500">
+                            Batch: {line.batchNo ?? 'UNALLOCATED'}
+                            {line.expiryDate ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}` : ''}
+                            {line.discountUgx > 0 && (
+                              <span className="ml-2 text-amber-700">
+                                -{formatUgx(ugx(line.discountUgx))}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => cycleLineUnit(idx)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-medium"
+                            title="Cycle unit (Tab)"
+                          >
+                            {line.unitName}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestLineDiscount(idx)}
+                            className="rounded border border-amber-300 px-1.5 py-0.5 text-xs text-amber-800 hover:bg-amber-50"
+                            title="Line discount (Manager PIN)"
+                          >
+                            Disc
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Decrease quantity"
+                            onClick={() => adjustLineQty(idx, -1)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
+                          >
+                            -
+                          </button>
+                          <span className="w-6 text-center font-mono text-sm font-semibold">
+                            {line.qty}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Increase quantity"
+                            onClick={() => adjustLineQty(idx, 1)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
+                          >
+                            +
+                          </button>
+                          <span className="w-24 text-right font-mono font-semibold text-sm">
+                            {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Dosage shorthand row + presets + suggested qty */}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                        <input
+                          type="text"
+                          placeholder="Dose e.g. 1x3x5"
+                          value={line.dosageShorthand}
+                          onChange={(e) => {
+                            const rawVal = e.target.value;
+                            const parsed = parseDosageShorthand(rawVal, unitWord);
+                            updateCart((prev) =>
+                              prev.map((l, i) =>
+                                i === idx
+                                  ? {
+                                      ...l,
+                                      dosageShorthand: rawVal,
+                                      labelInstructions: parsed?.instructions ?? null,
+                                      suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
+                                    }
+                                  : l,
+                              ),
+                            );
+                          }}
+                          className="w-28 rounded border border-slate-200 px-2 py-0.5 text-xs font-mono"
+                        />
+                        {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
+                          <button
+                            key={preset.code}
+                            type="button"
+                            onClick={() => {
+                              const parsed = parseDosageShorthand(preset.shorthand, unitWord);
+                              updateCart((prev) =>
+                                prev.map((l, i) =>
+                                  i === idx
+                                    ? {
+                                        ...l,
+                                        dosageShorthand: preset.shorthand,
+                                        labelInstructions:
+                                          parsed?.instructions ?? preset.instructions,
+                                        suggestedBaseQty: preset.suggestedBaseQty,
+                                      }
+                                    : l,
+                                ),
+                              );
+                            }}
+                            className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-200"
+                          >
+                            {preset.shorthand}
+                          </button>
+                        ))}
+                        {line.labelInstructions && (
+                          <span className="text-teal-800">{line.labelInstructions}</span>
+                        )}
+                        {line.suggestedBaseQty && line.unitBaseQty === 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!line.suggestedBaseQty) return;
+                              addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+                                targetUnitLevel: line.unitLevel,
+                                replaceLineIndex: idx,
+                              });
+                            }}
+                            className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-900"
+                          >
+                            Set qty {line.suggestedBaseQty}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          {/* Totals & Primary Tender Actions */}
+          <div className="border-t border-slate-200 pt-3 flex items-center justify-between">
+            <div>
+              <div className="text-xs uppercase tracking-wider text-slate-500">Cart Total</div>
+              <div data-testid="cart-total" className="text-2xl font-bold font-mono text-slate-900">
+                {formatUgx(netCartTotalUgx)}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="exact-cash-btn"
+                disabled={cart.length === 0 || submittingSale}
+                onClick={() => {
+                  const exactSummary = calculateTenderSummary(
+                    subtotalUgx,
+                    discountUgx,
+                    [],
+                    roundingStep,
+                  );
+                  void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
+                }}
+                className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+              >
+                Exact Cash (F9)
+              </button>
+              <button
+                type="button"
+                data-testid="open-tender-btn"
+                disabled={cart.length === 0 || submittingSale}
+                onClick={() => {
+                  setTenderError(null);
+                  setTenderOpen(true);
+                }}
+                className="rounded-lg bg-[var(--brand-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-40"
+              >
+                Tender / Split (F8)
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Tender Modal */}
+      {tenderOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tender Payment"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold">Tender Payment</h3>
+              <select
+                aria-label="Cash rounding step"
+                value={roundingStep}
+                onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
+                className="rounded border border-slate-300 px-2 py-1 text-xs"
+              >
+                <option value={0}>Rounding: None</option>
+                <option value={50}>Round 50 UGX</option>
+                <option value={100}>Round 100 UGX</option>
+                <option value={500}>Round 500 UGX</option>
+              </select>
+            </div>
+
+            {tenderError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                {tenderError}
+              </div>
+            )}
+
+            <div className="rounded-lg bg-slate-50 p-3 flex items-center justify-between">
+              <div>
+                <div className="text-xs text-slate-500">Payable Total</div>
+                <div className="text-xl font-bold font-mono">
+                  {formatUgx(tenderSummary.payableTotalUgx)}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-xs text-slate-500">
+                  {tenderSummary.isSettled ? 'Change Due' : 'Remaining'}
+                </div>
+                <div
+                  data-testid="tender-change"
+                  className={`text-xl font-bold font-mono ${
+                    tenderSummary.isSettled ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {formatUgx(
+                    tenderSummary.isSettled
+                      ? tenderSummary.changeDueUgx
+                      : tenderSummary.shortfallUgx,
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Quick UGX Banknote Buttons */}
+            <div>
+              <div className="text-xs font-medium text-slate-600 mb-1.5">Add Cash Note</div>
+              <div className="grid grid-cols-3 gap-2">
+                {UGX_NOTE_DENOMINATIONS.map((note) => (
+                  <button
+                    key={note}
+                    type="button"
+                    onClick={() => {
+                      setTenderError(null);
+                      setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
+                    }}
+                    className="rounded-lg border border-slate-300 py-2 text-xs font-mono font-semibold hover:bg-slate-50"
+                  >
+                    +{formatUgx(note)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Mobile Money Split Row */}
+            <div className="grid grid-cols-12 gap-2 items-end">
+              <div className="col-span-4">
+                <label className="block text-xs text-slate-600 mb-1">MoMo</label>
+                <select
+                  value={momoMethod}
+                  onChange={(e) => setMomoMethod(e.target.value as 'momo_mtn' | 'momo_airtel')}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs bg-white"
+                >
+                  <option value="momo_mtn">MTN MoMo</option>
+                  <option value="momo_airtel">Airtel Money</option>
+                </select>
+              </div>
+              <div className="col-span-3">
+                <label className="block text-xs text-slate-600 mb-1">UGX</label>
+                <input
+                  type="number"
+                  step="1"
+                  value={momoAmountStr}
+                  onChange={(e) => setMomoAmountStr(e.target.value)}
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="block text-xs text-slate-600 mb-1">Ref *</label>
+                <input
+                  ref={momoRefInputRef}
+                  type="text"
+                  value={momoRef}
+                  onChange={(e) => setMomoRef(e.target.value)}
+                  placeholder="TXN ID"
+                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div className="col-span-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const amt = Number(momoAmountStr);
+                    if (!Number.isSafeInteger(amt) || amt <= 0) {
+                      setTenderError('Enter a valid whole-number UGX MoMo amount.');
+                      return;
+                    }
+                    if (!momoRef.trim()) {
+                      setTenderError('Enter the Mobile Money transaction reference.');
+                      return;
+                    }
+                    setTenderError(null);
+                    setPayments((prev) => [
+                      ...prev,
+                      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
+                    ]);
+                    setMomoAmountStr('');
+                    setMomoRef('');
+                  }}
+                  className="w-full rounded bg-slate-800 py-1.5 text-xs font-semibold text-white"
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+
+            {payments.length > 0 && (
+              <ul className="divide-y divide-slate-100 text-xs">
+                {payments.map((p, i) => (
+                  <li
+                    key={`${p.method}-${String(i)}`}
+                    className="py-1 flex items-center justify-between"
+                  >
+                    <span>
+                      {p.method} {p.ref ? `(${p.ref})` : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono">{formatUgx(p.amountUgx)}</span>
+                      <button
+                        type="button"
+                        aria-label="Remove payment"
+                        onClick={() => setPayments((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="text-red-600 hover:underline"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPayments([]);
+                  setTenderError(null);
+                  setTenderOpen(false);
+                }}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm"
+              >
+                Cancel (Esc)
+              </button>
+              <button
+                type="button"
+                data-testid="complete-sale-btn"
+                disabled={!tenderSummary.isSettled || submittingSale}
+                onClick={() => {
+                  void completeSale();
+                }}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                Complete Sale
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manager PIN Prompt Modal */}
+      {pinPrompt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={pinPrompt.title}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3">
+            <h3 className="text-base font-semibold text-slate-900">{pinPrompt.title}</h3>
+            <p className="text-xs text-slate-600">{pinPrompt.detail}</p>
+            {pinError && <div className="text-xs text-red-700 font-medium">{pinError}</div>}
+            <input
+              type="password"
+              data-testid="manager-pin-input"
+              placeholder="Manager PIN"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+            />
+            {pinPrompt.discountInput && (
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max={pinPrompt.discountInput.maxUgx}
+                placeholder="Discount amount (UGX)"
+                value={pinDiscountStr}
+                onChange={(e) => setPinDiscountStr(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+              />
+            )}
+            {pinPrompt.requireReason && (
+              <input
+                type="text"
+                data-testid="manager-pin-reason"
+                placeholder="Reason (required)"
+                value={pinReason}
+                onChange={(e) => setPinReason(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPinPrompt(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="manager-pin-approve"
+                onClick={() => {
+                  if (pinInput !== MANAGER_PIN) {
+                    setPinError('Invalid manager PIN.');
+                    return;
+                  }
+                  const trimmedReason = pinReason.trim();
+                  if (pinPrompt.requireReason && !trimmedReason) {
+                    setPinError('Reason is required.');
+                    return;
+                  }
+                  let discAmt: number | undefined;
+                  if (pinPrompt.discountInput) {
+                    const parsed = Number(pinDiscountStr);
+                    if (
+                      !Number.isSafeInteger(parsed) ||
+                      parsed < 0 ||
+                      parsed > pinPrompt.discountInput.maxUgx
+                    ) {
+                      setPinError(
+                        `Discount must be an integer between 0 and ${String(pinPrompt.discountInput.maxUgx)} UGX.`,
+                      );
+                      return;
+                    }
+                    discAmt = parsed;
+                  }
+                  const fn = pinPrompt.onApprove;
+                  setPinPrompt(null);
+                  void fn(trimmedReason, discAmt);
+                }}
+                className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                Approve
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
+      {shiftModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Shift & Z-Report"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold">Shift &amp; Z-Report</h3>
+              <button
+                type="button"
+                onClick={() => setShiftModalOpen(false)}
+                className="text-xs text-slate-500"
+              >
+                Close
+              </button>
+            </div>
+
+            {!activeShiftId ? (
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="block text-xs text-slate-600 mb-1">Opening Float (UGX)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    value={openingFloatStr}
+                    onChange={(e) => setOpeningFloatStr(e.target.value)}
+                    className="w-full rounded border border-slate-300 px-3 py-1.5 text-sm font-mono"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleOpenShift();
+                  }}
+                  className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white"
+                >
+                  Open Shift
+                </button>
+              </div>
+            ) : (
+              zReport && (
+                <div className="space-y-3 text-sm">
+                  <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 font-mono text-xs">
+                    <div>Opening Float: {formatUgx(zReport.openingFloatUgx)}</div>
+                    <div>Completed Sales: {zReport.completedSalesCount}</div>
+                    <div>Net Sales: {formatUgx(zReport.netSalesUgx)}</div>
+                    <div>Expected Cash: {formatUgx(zReport.expectedCashUgx)}</div>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-xs text-slate-600 mb-1">
+                        Counted Cash (UGX)
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        value={countedCashStr}
+                        onChange={(e) => setCountedCashStr(e.target.value)}
+                        className="w-full rounded border border-slate-300 px-3 py-1.5 text-sm font-mono"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleCloseShift();
+                      }}
+                      className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
+                    >
+                      Close Shift
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
+
+            {recentSales.length > 0 && (
+              <div>
+                <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">
+                  Recent Sales
+                </h4>
+                <ul className="divide-y divide-slate-100 text-xs max-h-40 overflow-y-auto">
+                  {recentSales.map((s) => (
+                    <li key={s.id} className="py-1.5 flex items-center justify-between">
+                      <span>
+                        <span className="font-mono font-medium">{s.number}</span> · {s.status}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono">{formatUgx(ugx(s.totalUgx))}</span>
+                        {s.status === 'completed' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => requestRefundSale(s)}
+                              className="text-amber-700 underline"
+                            >
+                              Refund
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestVoidSale(s)}
+                              className="text-red-600 underline"
+                            >
+                              Void
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

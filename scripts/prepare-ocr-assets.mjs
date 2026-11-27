@@ -88,5 +88,22 @@ function copyOrtWasmFiles() {
   }
 }
 
+function copyZxingWasmFiles() {
+  const pnpmDir = join(repoRoot, 'node_modules/.pnpm');
+  const zxingPkgDir = readdirSync(pnpmDir).find((entry) => entry.startsWith('zxing-wasm@'));
+  if (!zxingPkgDir) {
+    throw new Error('Could not locate zxing-wasm in node_modules/.pnpm');
+  }
+  const srcWasm = join(
+    pnpmDir,
+    zxingPkgDir,
+    'node_modules/zxing-wasm/dist/reader/zxing_reader.wasm',
+  );
+  const zxingDir = join(repoRoot, 'apps/web/public/zxing/reader');
+  mkdirSync(zxingDir, { recursive: true });
+  copyFileSync(srcWasm, join(zxingDir, 'zxing_reader.wasm'));
+}
+
 await ensureModels();
 copyOrtWasmFiles();
+copyZxingWasmFiles();
