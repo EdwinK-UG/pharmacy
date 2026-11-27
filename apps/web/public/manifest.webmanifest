@@ -1,0 +1,9 @@
+{
+  "name": "Titanium Family Medicare POS",
+  "short_name": "Titanium POS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f766e",
+  "description": "Offline-first pharmacy POS and inventory management system"
+}
