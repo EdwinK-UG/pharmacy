@@ -5,7 +5,7 @@ implemented on the integration branch `dev/phase-1`. This is the document the pl
 uses for the final review of `dev/phase-1` as a whole (from commit `2b9f3d4`, which Claude had
 already reviewed), and the document the product owner reads before the pilot.
 
-> Status: written by the M14 implementer (numbers from the performance run on the final M14 code). The M14 PR is **#__M14_PR__**; its review result and merge
+> Status: written by the M14 implementer (numbers from the performance run on the final M14 code). The M14 PR is **#16**; its review result and merge
 > are recorded on that PR. Phase 1 is ready for final review once it is merged.
 
 ## 1. Milestone pull requests
@@ -26,7 +26,7 @@ already reviewed), and the document the product owner reads before the pilot.
 | M11 | #13 | Licensing and branding (+ M10 carry-overs) |
 | M12 | #14 | Encrypted backup and restore, Google Drive |
 | M13 | #15 | Reports, Excel and PDF export |
-| M14 | #__M14_PR__ | Pilot hardening (this milestone) |
+| M14 | #16 | Pilot hardening (this milestone) |
 | tracking | #5 | "Phase 1 tracking": the long-lived PR into the default branch, **not to be merged until pilot release** |
 
 ## 2. Measured numbers
