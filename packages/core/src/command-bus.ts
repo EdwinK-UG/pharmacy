@@ -169,11 +169,16 @@ export class CommandBus {
         const voidPayload = validatedPayload as LedgerOpPayloadMap['sale.voided'];
         const target = await trx
           .selectFrom('sales')
-          .select(['id', 'status'])
+          .select(['id', 'status', 'channel'])
           .where('id', '=', voidPayload.originalSaleId)
           .executeTakeFirst();
         if (!target) {
           throw new Error(`Cannot void unknown sale: ${voidPayload.originalSaleId}`);
+        }
+        if (target.channel === 'wholesale') {
+          throw new Error(
+            'Wholesale invoices cannot be voided from the retail till; post a customer return (credit note) instead',
+          );
         }
         if (target.status !== 'completed') {
           throw new Error(
@@ -184,11 +189,16 @@ export class CommandBus {
         const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
         const target = await trx
           .selectFrom('sales')
-          .select(['id', 'status'])
+          .select(['id', 'status', 'channel'])
           .where('id', '=', refundPayload.originalSaleId)
           .executeTakeFirst();
         if (!target) {
           throw new Error(`Cannot refund unknown sale: ${refundPayload.originalSaleId}`);
+        }
+        if (target.channel === 'wholesale') {
+          throw new Error(
+            'Wholesale invoices cannot be refunded from the retail till; post a customer return (credit note) instead',
+          );
         }
         if (target.status !== 'completed') {
           throw new Error(

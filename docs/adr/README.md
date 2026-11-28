@@ -16,3 +16,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [003](003-search-index-20k.md) | In-Memory Pharmacy Search Index in Web Worker (20,000 Products) | Accepted | M02 |
 | [004](004-offline-paddleocr-onnx.md) | Offline Browser OCR via PaddleOCR ONNX (`PP-OCRv6_tiny`) | Accepted | M02 |
 | [005](005-receiving-document-parsers.md) | Receiving Document Parsers (`xlsx` and `pdfjs-dist`) | Accepted | M06 |
+| [006](006-wholesale-desk-ledger-design.md) | Wholesale Desk Ledger Design (settings as ops, invoice rows, quarantined returns) | Accepted | M07 |

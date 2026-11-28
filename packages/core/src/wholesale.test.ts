@@ -974,6 +974,23 @@ describe('M07 wholesale desk: ledger flow', () => {
         h.ctx(),
       );
 
+      // a wholesale invoice can't be voided / refunded through the retail commands
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'sale.voided',
+            payload: {
+              voidId: 'v1',
+              originalSaleId: 'sale-1',
+              reason: 'oops',
+              voidedAt: '2026-12-03T00:00:00.000Z',
+              lines: [],
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/customer return/);
+
       expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);
     } finally {
       h.close();
