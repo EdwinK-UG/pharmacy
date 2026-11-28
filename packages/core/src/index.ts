@@ -137,11 +137,13 @@ export {
   computeOpHash,
   GENESIS_HASH,
   sha256Hex,
+  REDACTABLE_OP_TYPES,
   verifyHashChain,
   type ChainedOp,
   type DeviceChainHead,
   type HashChainError,
   type OpHashInput,
+  type VerifyChainOptions,
 } from './hash-chain.js';
 export { compareHlc, formatHlc, HlcClock, parseHlc, type ParsedHlc } from './hlc.js';
 export {
@@ -214,6 +216,8 @@ export {
   applyOpToProjections,
   rebuildProjections,
   verifyLedgerIntegrity,
+  unfinishedRestoreIds,
+  verifyOpChain,
   type LedgerIntegrityReport,
 } from './projections.js';
 export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
@@ -314,10 +318,13 @@ export {
   type PermissionDeniedCode,
 } from './authorization.js';
 export {
+  hasUsableCredentialHash,
   hashSecret,
+  isLockedCredentialHash,
   isValidCredentialHash,
   isValidPassword,
   isValidPin,
+  LOCKED_CREDENTIAL_HASH,
   needsRehash,
   passwordProblem,
   PASSWORD_SCRYPT_PARAMS,

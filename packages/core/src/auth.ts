@@ -2,6 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
 import { AttemptLimiter } from './attempt-limiter.js';
 import {
+  hasUsableCredentialHash,
   hashSecret,
   PASSWORD_SCRYPT_PARAMS,
   PIN_SCRYPT_PARAMS,
@@ -65,8 +66,9 @@ function rowToUser(r: {
     role: r.role,
     initials: r.initials,
     active: r.active === 1,
-    hasPin: r.pin_hash !== null,
-    hasPassword: r.password_hash !== null,
+    // A locked placeholder (restored from a backup) is not a credential: the owner sets a new one.
+    hasPin: hasUsableCredentialHash(r.pin_hash),
+    hasPassword: hasUsableCredentialHash(r.password_hash),
   };
 }
 
@@ -120,6 +122,39 @@ export class AuthService {
     return loadRoleTableFrom(this.db);
   }
 
+  /**
+   * After a restore from a backup no one has a usable credential (backups never hold them). While
+   * no active owner can sign in AND the ledger records a restore, the app asks the backup key
+   * holder to set the owner's PIN and password (ADR-011 §5). `keyCheck` is what the key must hash
+   * to. Never true for an ordinary install: it needs a `ledger.restored` record.
+   */
+  async restorePending(): Promise<{
+    pending: boolean;
+    keyCheck: string | null;
+    keyring: {
+      kdf: unknown;
+      wraps: unknown;
+      rkid: string;
+    } | null;
+    owners: SignInUser[];
+  }> {
+    const restore = await this.db
+      .selectFrom('ledger_restores')
+      .select(['key_check', 'keyring_json'])
+      .orderBy('restored_at', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!restore) return { pending: false, keyCheck: null, keyring: null, owners: [] };
+    const owners = (await this.listUsers({ activeOnly: true })).filter((u) => u.role === 'owner');
+    const pending = owners.length > 0 && owners.every((o) => !o.hasPin || !o.hasPassword);
+    return {
+      pending,
+      keyCheck: restore.key_check,
+      keyring: JSON.parse(restore.keyring_json) as { kdf: unknown; wraps: unknown; rkid: string },
+      owners,
+    };
+  }
+
   async can(userId: string, permission: Permission): Promise<boolean> {
     const user = await this.getUser(userId);
     if (!user || !user.active) return false;
@@ -152,7 +187,7 @@ export class AuthService {
     if (!row || !user) return { ok: false, reason: 'unknown' };
     if (!user.active) return { ok: false, reason: 'inactive' };
     const hash = kind === 'pin' ? row.pin_hash : row.password_hash;
-    if (!hash) return { ok: false, reason: 'no_credential' };
+    if (!hasUsableCredentialHash(hash)) return { ok: false, reason: 'no_credential' };
 
     if (await verifySecret(secret, hash)) {
       this.limiter.recordSuccess(key);

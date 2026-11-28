@@ -26,6 +26,30 @@ export interface DeviceChainHead {
   hash: string;
 }
 
+/**
+ * Ops a backup may carry with the credential hashes replaced by the locked placeholder
+ * (ADR-011 §4). Only these two types can ever be link-verified: nothing else (a sale, a stock
+ * movement, a price) can hide behind the redaction list.
+ */
+export const REDACTABLE_OP_TYPES: ReadonlySet<string> = new Set([
+  'user.created',
+  'user.credential_set',
+]);
+
+export interface VerifyChainOptions {
+  /**
+   * Credential ops restored from a backup, as `op id -> sha256 (hex) of its canonical payload` as
+   * the backup recorded it. Their content hash cannot be recomputed (the original hash string is
+   * gone, on purpose), so for these ops, and only if they are redactable credential ops, the check
+   * is: correct `seq`, `prevHash` links to the op before, the stored `hash` is a well-formed
+   * digest the NEXT op links to, AND the payload still hashes to the digest the backup recorded.
+   * That digest lives in the hash-chained `ledger.restored` op, so editing a restored credential
+   * op afterwards (a cashier made owner) is detected. What nothing can detect is an edit made
+   * BEFORE the backup, which is why the backup refuses to redact an op whose own hash fails.
+   */
+  linkOnlyOps?: ReadonlyMap<string, string>;
+}
+
 export interface HashChainError {
   opId: string;
   deviceId: string;
@@ -75,7 +99,13 @@ export async function computeOpHash(op: OpHashInput): Promise<string> {
 export async function verifyHashChain(
   ops: readonly ChainedOp[],
   initialHeads?: ReadonlyMap<string, DeviceChainHead>,
-): Promise<{ valid: boolean; checkedCount: number; errors: HashChainError[] }> {
+  options: VerifyChainOptions = {},
+): Promise<{
+  valid: boolean;
+  checkedCount: number;
+  linkOnlyCount: number;
+  errors: HashChainError[];
+}> {
   const byDevice = new Map<string, ChainedOp[]>();
   for (const op of ops) {
     let list = byDevice.get(op.deviceId);
@@ -88,6 +118,7 @@ export async function verifyHashChain(
 
   const errors: HashChainError[] = [];
   let checkedCount = 0;
+  let linkOnlyCount = 0;
 
   for (const [deviceId, deviceOps] of byDevice) {
     deviceOps.sort((a, b) => {
@@ -119,6 +150,32 @@ export async function verifyHashChain(
           actual: op.prevHash,
         });
       }
+      const redactedDigest = options.linkOnlyOps?.get(op.id);
+      if (redactedDigest !== undefined && REDACTABLE_OP_TYPES.has(op.type)) {
+        linkOnlyCount += 1;
+        const payloadDigest = await sha256Hex(canonicalJson(op.payload));
+        if (payloadDigest !== redactedDigest) {
+          errors.push({
+            opId: op.id,
+            deviceId,
+            reason: 'hash_mismatch',
+            expected: `payload digest ${redactedDigest}`,
+            actual: payloadDigest,
+          });
+        }
+        if (!/^[0-9a-f]{64}$/.test(op.hash)) {
+          errors.push({
+            opId: op.id,
+            deviceId,
+            reason: 'hash_mismatch',
+            expected: '64 hex digits',
+            actual: op.hash,
+          });
+        }
+        expectedSeq = op.seq + 1;
+        expectedPrev = op.hash;
+        continue;
+      }
       const computed = await computeOpHash(op);
       if (op.hash !== computed) {
         errors.push({
@@ -137,6 +194,7 @@ export async function verifyHashChain(
   return {
     valid: errors.length === 0,
     checkedCount,
+    linkOnlyCount,
     errors,
   };
 }

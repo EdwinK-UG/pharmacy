@@ -189,7 +189,8 @@ export function CentreTab({
                 </div>
                 <div className="text-xs text-slate-600">{a.body}</div>
                 <div className="mt-0.5 text-xs text-slate-400">
-                  {a.kind === 'expiry' ? 'Expiry' : 'Stock'} · raised {formatKampala(a.raisedAt)}
+                  {a.kind === 'expiry' ? 'Expiry' : a.kind === 'backup' ? 'Backup' : 'Stock'} ·
+                  raised {formatKampala(a.raisedAt)}
                 </div>
               </div>
               <div className="flex shrink-0 gap-1">

@@ -266,10 +266,9 @@ test.describe('M11 licensing, activation and branding', () => {
     await page.getByTestId('licence-input').fill(JSON.stringify(licence));
     await page.getByTestId('licence-install').click();
 
-    // Licence is back: the app returns (sign in again if asked), and selling works again.
-    const ownerLogin = page.getByTestId(`login-user-${OWNER.name}`);
-    await expect(ownerLogin.or(page.getByTestId('session-user'))).toBeVisible();
-    if (await ownerLogin.isVisible()) await signInOwner(page);
+    // Licence is back: the owner is still signed in (M11 NIT: no second sign-in), and selling works.
+    await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+    await expect(page.getByTestId(`login-user-${OWNER.name}`)).toHaveCount(0);
     await page.getByTestId('nav-retail-pos').click();
     await sellOnePanadol(page);
     await expect(page.getByTestId('pos-status-banner')).toContainText('completed');

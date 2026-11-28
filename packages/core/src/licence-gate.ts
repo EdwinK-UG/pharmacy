@@ -53,6 +53,9 @@ export const READ_ONLY_ALLOWED_OPS: ReadonlySet<LedgerOpType> = new Set<LedgerOp
   'notification_pref.set',
   'outbox.queued',
   'outbox.status_changed',
+  // Backing up and restoring never depend on the licence ("export always works").
+  'backup.completed',
+  'ledger.restored',
 ]);
 
 export type LicenceBlockCode = LicenceStatus['state'] | 'eula_required';

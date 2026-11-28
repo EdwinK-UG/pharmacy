@@ -4,6 +4,8 @@ import { sql, type Kysely } from 'kysely';
 import { NotificationStateError } from './alert-guards.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
+import { parseHlc } from './hlc.js';
+import { loadSettings } from './settings.js';
 import { generateUlid } from './ulid.js';
 import { addMonthsIso } from './pricing.js';
 import { decomposeBaseUnits, baseQty } from './units.js';
@@ -39,11 +41,11 @@ export const noForecast: ReorderPointProvider = {
 /** An alert the current stock says should exist. Not yet compared with what is stored. */
 export interface DesiredAlert {
   dedupeKey: string;
-  kind: 'expiry' | 'low_stock';
+  kind: 'expiry' | 'low_stock' | 'backup';
   severity: Severity;
   /** Escalation rank. A higher tier than the stored one re-alerts; the same tier never does. */
   tier: number;
-  productId: string;
+  productId: string | null;
   batchId: string | null;
   title: string;
   body: string;
@@ -337,17 +339,77 @@ async function stockAlerts(
   return out;
 }
 
+function hoursLabel(hours: number): string {
+  if (hours < 48) return `${String(hours)} hour${hours === 1 ? '' : 's'}`;
+  return `${String(Math.floor(hours / 24))} days`;
+}
+
+/**
+ * "Backups are overdue" (M12, PLAN §3.4 / §8.1). The newest finished backup of any kind (an
+ * encrypted file or a Google Drive snapshot, from `backup_status`) is older than the owner's
+ * threshold (`backup.overdueAfterHours`, default 48). With no backup at all, the clock starts at
+ * the first op, so a brand-new install is not nagged on day one. Warning past the threshold,
+ * critical past three times it. It resolves itself the moment a backup finishes.
+ */
+async function backupAlerts(db: Db, nowMs: number): Promise<DesiredAlert[]> {
+  const settings = await loadSettings(db);
+  const threshold = settings.backup.overdueAfterHours;
+  const last = await db
+    .selectFrom('backup_status')
+    .select(['last_at'])
+    .orderBy('last_at', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  let referenceMs: number;
+  let lastBackupLabel: string;
+  if (last) {
+    referenceMs = Date.parse(last.last_at);
+    if (Number.isNaN(referenceMs)) return [];
+    lastBackupLabel = last.last_at.slice(0, 16).replace('T', ' ');
+  } else {
+    const first = await db
+      .selectFrom('ops')
+      .select('hlc')
+      .orderBy('hlc', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!first) return [];
+    referenceMs = parseHlc(first.hlc).wallMs;
+    lastBackupLabel = 'never';
+  }
+  const hours = Math.floor((nowMs - referenceMs) / 3_600_000);
+  if (hours < threshold) return [];
+  const critical = hours >= threshold * 3;
+  const what = last
+    ? `The last backup was ${hoursLabel(hours)} ago`
+    : `No backup has ever been made (this pharmacy has been in use for ${hoursLabel(hours)})`;
+  return [
+    {
+      dedupeKey: 'backup:overdue',
+      kind: 'backup',
+      severity: critical ? 'critical' : 'warning',
+      tier: critical ? 2 : 1,
+      productId: null,
+      batchId: null,
+      title: last ? 'Backups are overdue' : 'No backup has been made yet',
+      body: `${what}. Back up now (Backups page): if this computer is lost, stolen or damaged, anything since the last backup is gone.`,
+      data: { lastBackupLabel, hoursAgo: hours, thresholdHours: threshold },
+    },
+  ];
+}
+
 /** Everything the stock says should currently be alerting (pure read, no writes). */
 export async function computeDesiredAlerts(
   db: Db,
-  opts: { asOfDateIso: string; forecast?: ReorderPointProvider },
+  opts: { asOfDateIso: string; forecast?: ReorderPointProvider; nowMs?: number },
 ): Promise<DesiredAlert[]> {
   const forecast = opts.forecast ?? noForecast;
-  const [expiry, stock] = await Promise.all([
+  const [expiry, stock, backup] = await Promise.all([
     expiryAlerts(db, opts.asOfDateIso),
     stockAlerts(db, opts.asOfDateIso, forecast, opts.forecast !== undefined),
+    opts.nowMs !== undefined ? backupAlerts(db, opts.nowMs) : Promise.resolve([]),
   ]);
-  return [...expiry, ...stock];
+  return [...expiry, ...stock, ...backup];
 }
 
 export interface StoredAlertState {
@@ -410,12 +472,17 @@ export async function runAlertEvaluation(
   db: Db,
   bus: CommandBus,
   ctx: CommandContext,
-  opts: { forecast?: ReorderPointProvider } = {},
+  opts: {
+    forecast?: ReorderPointProvider;
+    /** Set false to leave the backup-overdue alert out (tests of stock and expiry alerts). */
+    backup?: boolean;
+  } = {},
 ): Promise<EvaluationResult> {
   const nowMs = ctx.nowMs ?? Date.now();
   const asOfDateIso = ctx.asOfDateIso ?? toKampalaIsoDate(nowMs);
   const desired = await computeDesiredAlerts(db, {
     asOfDateIso,
+    ...(opts.backup === false ? {} : { nowMs }),
     ...(opts.forecast ? { forecast: opts.forecast } : {}),
   });
   const storedRows = await db

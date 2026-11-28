@@ -1,6 +1,11 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
-import { verifyHashChain, type ChainedOp, type HashChainError } from './hash-chain.js';
+import {
+  verifyHashChain,
+  type ChainedOp,
+  type HashChainError,
+  type VerifyChainOptions,
+} from './hash-chain.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
@@ -1921,6 +1926,69 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'backup.completed': {
+      const p = validateOpPayload('backup.completed', op.payload);
+      const existing = await trx
+        .selectFrom('backup_status')
+        .select('last_at')
+        .where('destination', '=', p.destination)
+        .executeTakeFirst();
+      // Latest snapshot wins, by the time it was taken; a replay in any order gives the same row.
+      if (!existing || existing.last_at <= p.at) {
+        await trx
+          .insertInto('backup_status')
+          .values({
+            destination: p.destination,
+            backup_id: p.backupId,
+            last_at: p.at,
+            last_bytes: p.bytes,
+            last_op_count: p.opCount,
+            last_digest: p.contentDigest,
+            device_id: op.deviceId,
+          })
+          .onConflict((oc) =>
+            oc.column('destination').doUpdateSet({
+              backup_id: p.backupId,
+              last_at: p.at,
+              last_bytes: p.bytes,
+              last_op_count: p.opCount,
+              last_digest: p.contentDigest,
+              device_id: op.deviceId,
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'ledger.restored': {
+      const p = validateOpPayload('ledger.restored', op.payload);
+      await trx
+        .insertInto('ledger_restores')
+        .values({
+          restore_id: p.restoreId,
+          restored_at: p.restoredAt,
+          source_backup_id: p.source.backupId,
+          source_destination: p.source.destination,
+          source_created_at: p.source.createdAt,
+          source_device_id: p.source.deviceId,
+          content_digest: p.contentDigest,
+          key_check: p.keyCheck,
+          keyring_json: JSON.stringify(p.keyring),
+          op_count: p.opCount,
+        })
+        .onConflict((oc) => oc.column('restore_id').doNothing())
+        .execute();
+      for (const [opId, digest] of Object.entries(p.redactedOps)) {
+        await trx
+          .insertInto('redacted_ops')
+          .values({ op_id: opId, restore_id: p.restoreId, payload_digest: digest })
+          .onConflict((oc) => oc.column('op_id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
     case 'eula.accepted': {
       const p = validateOpPayload('eula.accepted', op.payload);
       await trx
@@ -1977,8 +2045,13 @@ function rowToOp(row: LedgerDatabase['ops']): Op {
  */
 export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
+  /** Runs inside the rebuild transaction after the replay (a restore uses it to keep its record). */
+  afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('redacted_ops').execute();
+    await trx.deleteFrom('ledger_restores').execute();
+    await trx.deleteFrom('backup_status').execute();
     await trx.deleteFrom('eula_acceptances').execute();
     await trx.deleteFrom('licence_state').execute();
     await trx.deleteFrom('duty_sessions').execute();
@@ -2031,14 +2104,37 @@ export async function rebuildProjections(
     for (const row of rows) {
       await applyOpToProjections(trx, rowToOp(row));
     }
+    if (afterReplay) await afterReplay(trx);
 
     return { replayedOps: rows.length };
   });
 }
 
+/**
+ * Restores whose database was replaced but whose chained `ledger.restored` op is not appended yet
+ * (an interrupted restore). Until that record exists the redactions cannot be authenticated, so
+ * integrity reports not-valid and nothing may be backed up (a backup of this state could never be
+ * restored). `repairRestoreRecords` finishes them.
+ */
+export async function unfinishedRestoreIds(db: Kysely<LedgerDatabase>): Promise<string[]> {
+  const restoreRows = await db.selectFrom('ledger_restores').select('restore_id').execute();
+  if (restoreRows.length === 0) return [];
+  const ops = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'ledger.restored')
+    .execute();
+  const done = new Set(ops.map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId));
+  return restoreRows.map((r) => r.restore_id).filter((id) => !done.has(id));
+}
+
 export interface LedgerIntegrityReport {
   valid: boolean;
   checkedOps: number;
+  /** Credential ops restored from a backup, verified by chain link only (ADR-011 §4). */
+  linkOnlyOps: number;
+  /** Restores whose database was replaced but whose `ledger.restored` op is not appended yet. */
+  unfinishedRestores: number;
   hashChainErrors: HashChainError[];
   stockMismatches: Array<{
     batchId: string;
@@ -2047,20 +2143,17 @@ export interface LedgerIntegrityReport {
   }>;
 }
 
-/**
- * Verifies per-device SHA-256 hash chains across `ops` (in seq order) AND verifies that every
- * `stock_levels` row equals SUM(stock_movements.qty_base) (PLAN §13, HANDOFF §3 M03).
- */
-export async function verifyLedgerIntegrity(
+/** The hash-chain half of the integrity check (ops only; no projections are read). */
+export async function verifyOpChain(
   db: Kysely<LedgerDatabase>,
-): Promise<LedgerIntegrityReport> {
+  options: VerifyChainOptions = {},
+): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
   const opRows = await db
     .selectFrom('ops')
     .selectAll()
     .orderBy('device_id', 'asc')
     .orderBy('seq', 'asc')
     .execute();
-
   const chainedOps: ChainedOp[] = opRows.map((row) => ({
     id: row.id,
     tenantId: row.tenant_id,
@@ -2076,8 +2169,32 @@ export async function verifyLedgerIntegrity(
     prevHash: row.prev_hash,
     hash: row.hash,
   }));
+  // Which credential ops may be checked by link and digest comes ONLY from the `ledger.restored`
+  // ops: they are themselves fully content-verified (not a redactable type), so their digests are
+  // as trustworthy as the chain. The `redacted_ops` table is a projection anyone with write access
+  // could edit together with a forged op, so it is never consulted here.
+  const linkOnlyOps = new Map<string, string>();
+  for (const op of chainedOps) {
+    if (op.type !== 'ledger.restored') continue;
+    const redacted = (op.payload as { redactedOps?: Record<string, string> }).redactedOps ?? {};
+    for (const [id, digest] of Object.entries(redacted)) linkOnlyOps.set(id, digest);
+  }
+  for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
+  return verifyHashChain(chainedOps, undefined, { linkOnlyOps });
+}
 
-  const chainResult = await verifyHashChain(chainedOps);
+/**
+ * Verifies per-device SHA-256 hash chains across `ops` (in seq order) AND verifies that every
+ * `stock_levels` row equals SUM(stock_movements.qty_base) (PLAN §13, HANDOFF §3 M03).
+ */
+export async function verifyLedgerIntegrity(
+  db: Kysely<LedgerDatabase>,
+  options: VerifyChainOptions & {
+    /** The restore itself calls this before it can append its record. */
+    allowUnfinishedRestore?: boolean;
+  } = {},
+): Promise<LedgerIntegrityReport> {
+  const chainResult = await verifyOpChain(db, options);
 
   const projectedLevels = await db.selectFrom('stock_levels').selectAll().execute();
   const computedRows = await db
@@ -2099,9 +2216,18 @@ export async function verifyLedgerIntegrity(
     }
   }
 
+  // A restore replaced the database but its chained record is not appended yet: until it is, the
+  // redactions it vouches for cannot be authenticated, so the ledger is not reported as valid.
+  const unfinishedRestores = (await unfinishedRestoreIds(db)).length;
+
   return {
-    valid: chainResult.valid && stockMismatches.length === 0,
+    valid:
+      chainResult.valid &&
+      stockMismatches.length === 0 &&
+      (unfinishedRestores === 0 || options.allowUnfinishedRestore === true),
     checkedOps: chainResult.checkedCount,
+    linkOnlyOps: chainResult.linkOnlyCount,
+    unfinishedRestores,
     hashChainErrors: chainResult.errors,
     stockMismatches,
   };

@@ -26,6 +26,10 @@ export const SYSTEM_PRINCIPAL_OPS: readonly LedgerOpType[] = [
   'alert.resolved',
   'outbox.queued',
   'outbox.status_changed',
+  // Scheduled backups run while the till is locked; a restore is proven by the backup key, not a
+  // sign-in (ADR-011 §5). Neither can sign anyone in or approve anything.
+  'backup.completed',
+  'ledger.restored',
 ];
 
 export function isSystemPrincipal(userId: string): boolean {
@@ -90,6 +94,7 @@ export const PERMISSIONS = [
   'users.manage',
   'roles.manage',
   'data.export',
+  'backup.manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -124,6 +129,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'users.manage': 'Manage users and PINs',
   'roles.manage': 'Edit what each role may do',
   'data.export': 'Export all pharmacy data (customers, sales and history)',
+  'backup.manage': 'Set up, run and restore encrypted backups',
 };
 
 export interface RolePermissionSet {
@@ -149,6 +155,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, RolePermissionSet> = {
         p !== 'users.manage' &&
         p !== 'roles.manage' &&
         p !== 'data.export' &&
+        p !== 'backup.manage' &&
         p !== 'settings.manage' &&
         p !== 'wholesale.credit_override',
     ),
@@ -325,6 +332,8 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'role.permissions_set': () => [need('roles.manage', 'Edit role permissions')],
     'duty.started': () => [need('duty.sign_in', 'Sign in as pharmacist on duty')],
     'duty.ended': () => [],
+    'backup.completed': () => [need('backup.manage', 'Record a backup')],
+    'ledger.restored': () => [need('backup.manage', 'Restore from a backup')],
     'licence.installed': () => [need('settings.manage', 'Install or renew the licence')],
     'eula.accepted': () => [need('settings.manage', 'Accept the licence agreement')],
   };

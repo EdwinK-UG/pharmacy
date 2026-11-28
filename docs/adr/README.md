@@ -19,3 +19,6 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [006](006-wholesale-desk-ledger-design.md) | Wholesale Desk Ledger Design (settings as ops, invoice rows, quarantined returns) | Accepted | M07 |
 | [007](007-alerts-notifications-design.md) | Alerts & Notifications Design (ops, dedupe, outbox, client-owned SMTP) | Accepted | M08 |
 | [008](008-labels-and-receipts.md) | Labels & Receipts (one layout, three outputs; tear-off slips; print never blocks) | Accepted | M09 |
+| [009](009-users-roles-credentials.md) | Users, roles, credentials and the audit trail | Accepted | M10 |
+| [010](010-licensing-and-branding.md) | Licensing, activation and white-label branding | Accepted | M11 |
+| [011](011-backup-and-restore.md) | Backup & restore (encrypted file, Google Drive, credentials across a restore) | Accepted | M12 |

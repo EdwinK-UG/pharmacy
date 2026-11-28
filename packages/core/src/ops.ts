@@ -533,7 +533,7 @@ export const WholesaleSignedOrderReceivedPayloadSchema = z.object({
 // ---------------------------------------------------------------------------------------------
 
 export const AlertSeveritySchema = z.enum(['info', 'warning', 'critical']);
-export const AlertKindSchema = z.enum(['expiry', 'low_stock']);
+export const AlertKindSchema = z.enum(['expiry', 'low_stock', 'backup']);
 export const NotificationChannelSchema = z.enum(['in_app', 'email', 'sms']);
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
@@ -775,7 +775,77 @@ export const EulaAcceptedPayloadSchema = z.object({
   acceptedAt: z.string().min(1),
 });
 
+// ---------------------------------------------------------------------------------------------
+// M12 backup & restore (PLAN §3.4, ADR-011)
+// ---------------------------------------------------------------------------------------------
+
+const sha256Tag = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+
+/**
+ * A full backup (an encrypted `.dawabak` file or a Drive snapshot) finished. This is the only
+ * record the ledger keeps of a backup, and it feeds the "last backup" status and the overdue
+ * alert. It holds counts and a digest, never data or key material. Op-segment uploads are not
+ * ledgered (they would add an op every few minutes); their cursor is device-local.
+ */
+export const BackupCompletedPayloadSchema = z.object({
+  backupId: z.string().min(1),
+  destination: z.enum(['file', 'gdrive']),
+  /** When the snapshot was taken (not when this op was written). */
+  at: z.string().min(1),
+  bytes: safeInt.nonnegative(),
+  opCount: safeInt.nonnegative(),
+  /** Digest of the backed-up content, credentials excluded (see `dbContentDigest`). */
+  contentDigest: sha256Tag,
+});
+
+/**
+ * The whole database was replaced from a backup. It records where the data came from, what was
+ * deliberately left out (credentials) and a key check, so the owner can prove they hold the
+ * backup key again if the app is closed before the owner credentials are re-created.
+ * `redactedOps` maps each credential op whose payload the backup replaced with the locked
+ * placeholder to the sha256 of that placeholder payload: the integrity check verifies those ops by
+ * chain link plus that digest (ADR-011 §4).
+ */
+export const LedgerRestoredPayloadSchema = z.object({
+  restoreId: z.string().min(1),
+  restoredAt: z.string().min(1),
+  source: z.object({
+    backupId: z.string().min(1),
+    destination: z.enum(['file', 'gdrive']),
+    createdAt: z.string().min(1),
+    deviceId: z.string().min(1),
+  }),
+  contentDigest: sha256Tag,
+  opCount: safeInt.nonnegative(),
+  /** `sha256("dawa-bak-keycheck-v1" || dataKey)`: proves possession of the backup key, nothing else. */
+  keyCheck: z.string().regex(/^[0-9a-f]{64}$/),
+  /**
+   * The non-secret key wraps from the backup header (the data key wrapped under the passphrase and
+   * under the recovery key, with their Argon2id settings). They let the owner prove they hold the
+   * backup key after an interrupted restore even if this PC's local keyset is gone (ADR-011 §5).
+   */
+  keyring: z.object({
+    kdf: z.object({
+      alg: z.literal('argon2id'),
+      m: safeInt.positive(),
+      t: safeInt.positive(),
+      p: safeInt.positive(),
+      salt: z.string().min(1),
+    }),
+    wraps: z.object({
+      passphrase: z.object({ nonce: z.string().min(1), ct: z.string().min(1) }),
+      recovery: z.object({ nonce: z.string().min(1), ct: z.string().min(1) }),
+    }),
+    rkid: z.string().min(1),
+  }),
+  redactedOps: z
+    .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
+    .refine((r) => Object.keys(r).length <= 20_000, 'too many redacted ops'),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
+  'backup.completed': BackupCompletedPayloadSchema,
+  'ledger.restored': LedgerRestoredPayloadSchema,
   'licence.installed': LicenceInstalledPayloadSchema,
   'eula.accepted': EulaAcceptedPayloadSchema,
   'generic.upserted': GenericUpsertedPayloadSchema,

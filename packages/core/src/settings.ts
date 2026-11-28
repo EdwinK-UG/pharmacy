@@ -43,6 +43,24 @@ export const SETTING_SCHEMAS = {
   'security.autoLockMinutes': z.number().int().min(1).max(240),
   'compliance.preset': z.enum(['off', 'compliance']),
   'stock.separateWholesalePool': z.boolean(),
+  /** Alert when the newest backup (file or Drive) is older than this many hours. */
+  'backup.overdueAfterHours': z
+    .number()
+    .int()
+    .min(6)
+    .max(24 * 60),
+  /** Google Drive backups are an opt-in integration (HANDOFF §4 rule 7); nothing leaves otherwise. */
+  'backup.drive.enabled': z.boolean(),
+  /** The pharmacy's own Google OAuth client id (public). Empty until the owner enters one. */
+  'backup.drive.clientId': z.string().trim().max(200),
+  /** How often new ledger ops are uploaded as an encrypted segment while Drive is on. */
+  'backup.drive.segmentMinutes': z.number().int().min(5).max(240),
+  /** How often a full encrypted snapshot is uploaded (and old ones pruned). */
+  'backup.drive.snapshotHours': z
+    .number()
+    .int()
+    .min(1)
+    .max(24 * 7),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;
@@ -86,6 +104,15 @@ export interface AppSettings {
   stock: {
     separateWholesalePool: boolean;
   };
+  backup: {
+    overdueAfterHours: number;
+    drive: {
+      enabled: boolean;
+      clientId: string;
+      segmentMinutes: number;
+      snapshotHours: number;
+    };
+  };
 }
 
 /** Defaults: every compliance check is off (REVIEW_GUIDE §2); Q07 for the business guards. */
@@ -100,6 +127,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   compliance: { preset: 'off', logOverrides: false, pharmacistOnDuty: 'off' },
   security: { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES },
   stock: { separateWholesalePool: false },
+  backup: {
+    overdueAfterHours: 48,
+    drive: { enabled: false, clientId: '', segmentMinutes: 15, snapshotHours: 24 },
+  },
 };
 
 export function cloneDefaultSettings(): AppSettings {
@@ -111,6 +142,10 @@ export function cloneDefaultSettings(): AppSettings {
     compliance: { ...DEFAULT_APP_SETTINGS.compliance },
     security: { ...DEFAULT_APP_SETTINGS.security },
     stock: { ...DEFAULT_APP_SETTINGS.stock },
+    backup: {
+      ...DEFAULT_APP_SETTINGS.backup,
+      drive: { ...DEFAULT_APP_SETTINGS.backup.drive },
+    },
   };
 }
 
@@ -170,6 +205,21 @@ export function applySettingValue(
       return;
     case 'stock.separateWholesalePool':
       settings.stock.separateWholesalePool = value as boolean;
+      return;
+    case 'backup.overdueAfterHours':
+      settings.backup.overdueAfterHours = value as number;
+      return;
+    case 'backup.drive.enabled':
+      settings.backup.drive.enabled = value as boolean;
+      return;
+    case 'backup.drive.clientId':
+      settings.backup.drive.clientId = value as string;
+      return;
+    case 'backup.drive.segmentMinutes':
+      settings.backup.drive.segmentMinutes = value as number;
+      return;
+    case 'backup.drive.snapshotHours':
+      settings.backup.drive.snapshotHours = value as number;
       return;
     default:
       return;

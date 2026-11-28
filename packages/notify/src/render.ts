@@ -92,6 +92,13 @@ function columnsFor(kind: AlertType): Column[] {
       },
     ];
   }
+  if (kind === 'backup') {
+    return [
+      { header: 'What', cell: (i) => i.title },
+      { header: 'Last backup', cell: (i) => str(i.data['lastBackupLabel']) },
+      { header: 'Hours ago', cell: (i) => str(i.data['hoursAgo']), alignRight: true },
+    ];
+  }
   return [
     { header: 'Product', cell: (i) => str(i.data['productName']) },
     { header: 'On hand', cell: (i) => str(i.data['onHandLabel']), alignRight: true },
@@ -107,11 +114,12 @@ function columnsFor(kind: AlertType): Column[] {
 const SECTION_TITLE: Record<AlertType, string> = {
   expiry: 'Expiring and expired batches',
   low_stock: 'Low stock',
+  backup: 'Backups',
 };
 
 function groupByKind(items: readonly AlertMessageItem[]): [AlertType, AlertMessageItem[]][] {
   const out: [AlertType, AlertMessageItem[]][] = [];
-  for (const kind of ['expiry', 'low_stock'] as const) {
+  for (const kind of ['expiry', 'low_stock', 'backup'] as const) {
     const list = items
       .filter((i) => i.kind === kind)
       .sort(
@@ -165,6 +173,7 @@ function htmlTable(cols: Column[], rows: AlertMessageItem[]): string {
 
 function countPhrase(kind: AlertType, n: number): string {
   if (kind === 'expiry') return `${String(n)} batch${n === 1 ? '' : 'es'} expiring`;
+  if (kind === 'backup') return 'backup overdue';
   return `${String(n)} item${n === 1 ? '' : 's'} low`;
 }
 

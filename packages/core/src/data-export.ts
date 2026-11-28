@@ -2,7 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { makeWatermark, type ExportWatermark } from '@dawa/licensing';
 import type { Kysely } from 'kysely';
 import { loadRoleTable, loadUser, PermissionDeniedError } from './authorization.js';
-import { HASH_FORMAT } from './credentials.js';
+import { HASH_FORMAT, LOCKED_CREDENTIAL_HASH } from './credentials.js';
 import { readStoredLicence } from './licence-gate.js';
 import { PERMISSION_LABELS, roleCan } from './permissions.js';
 
@@ -119,13 +119,18 @@ const REDACTED = '[redacted]';
  * has few digits, so even a slow hash of it can be guessed offline: it must never leave the
  * device in an export. Returns the payload and whether anything was removed.
  */
-export function redactCredentials(value: unknown): { value: unknown; redacted: boolean } {
+export function redactCredentials(
+  value: unknown,
+  /** What stands in for a hash. Backups pass `LOCKED_CREDENTIAL_HASH`, which keeps the payload valid. */
+  replacement: string = REDACTED,
+): { value: unknown; redacted: boolean } {
   let redacted = false;
   const walk = (v: unknown): unknown => {
     if (typeof v === 'string') {
-      if (HASH_FORMAT.test(v)) {
+      // An already-locked placeholder is not a secret: leave it, and do not count it as redacted.
+      if (HASH_FORMAT.test(v) && v !== LOCKED_CREDENTIAL_HASH) {
         redacted = true;
-        return REDACTED;
+        return replacement;
       }
       return v;
     }

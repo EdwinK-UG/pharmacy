@@ -11,6 +11,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@dawa/backup": "workspace:*",
     "@dawa/core": "workspace:*",
     "@dawa/db": "workspace:*",
     "@dawa/ingest": "workspace:*",
@@ -23,6 +24,7 @@
     "pdfjs-dist": "6.5.438",
     "react": "19.2.4",
     "react-dom": "19.2.4",
+    "uqr": "0.1.3",
     "zxing-wasm": "3.1.8"
   },
   "devDependencies": {

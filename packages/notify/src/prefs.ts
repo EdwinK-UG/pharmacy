@@ -6,8 +6,8 @@ export const SEVERITIES: readonly Severity[] = ['info', 'warning', 'critical'];
 export const SEVERITY_RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
 
 /** Alert types a preference can target. `*` is the user's default for every type. */
-export type AlertType = 'expiry' | 'low_stock';
-export const ALERT_TYPES: readonly AlertType[] = ['expiry', 'low_stock'];
+export type AlertType = 'expiry' | 'low_stock' | 'backup';
+export const ALERT_TYPES: readonly AlertType[] = ['expiry', 'low_stock', 'backup'];
 export type PrefAlertType = AlertType | '*';
 
 /** `in_app` is always on. `sms` needs a gateway plugin that is not built yet (Q16). */

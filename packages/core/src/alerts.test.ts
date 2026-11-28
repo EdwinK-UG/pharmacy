@@ -21,7 +21,7 @@ const DAY = 86_400_000;
 const at = (h: TestHarness, nowMs: number) => h.ctx({ nowMs, asOfDateIso: undefined });
 
 async function evaluate(h: TestHarness, nowMs = T0, forecast = noForecast) {
-  return runAlertEvaluation(h.db, h.bus, at(h, nowMs), { forecast });
+  return runAlertEvaluation(h.db, h.bus, at(h, nowMs), { forecast, backup: false });
 }
 
 async function alertRows(db: Kysely<LedgerDatabase>) {
