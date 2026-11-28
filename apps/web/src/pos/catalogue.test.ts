@@ -1,0 +1,243 @@
+import { CommandBus, quickAddProduct } from '@dawa/core';
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
+import { PharmacySearchIndex, type IndexedProduct } from '@dawa/search';
+import { afterEach, describe, expect, it } from 'vitest';
+import { PosCatalogueStore, type SearchPort } from './catalogue.js';
+
+/** Final review B, item 3: the POS catalogue is an app-level service, refreshed incrementally. */
+
+const TODAY = '2026-11-28';
+const dbs: Array<ReturnType<typeof createDawaDb<LedgerDatabase>>> = [];
+afterEach(async () => {
+  while (dbs.length) await dbs.pop()?.destroy();
+});
+
+async function ledger() {
+  const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+  dbs.push(db);
+  await runLedgerMigrations(db);
+  const bus = await CommandBus.open(db, 'dev-web-test', 'unenforced');
+  let n = 0;
+  const ctx = () => ({
+    tenantId: 'ten-local',
+    branchId: 'br-main',
+    deviceId: 'dev-web-test',
+    actorUserId: 'usr-clerk',
+    asOfDateIso: TODAY,
+    nowMs: Date.UTC(2026, 10, 28, 9, 0) + (n += 10),
+  });
+  const addProduct = async (id: string, brand: string, barcode: string) => {
+    await quickAddProduct(
+      bus,
+      {
+        productId: id,
+        brandName: brand,
+        regClass: 'OTC',
+        units: [
+          { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 400, splittable: true },
+        ],
+      },
+      ctx(),
+    );
+    await bus.dispatch(
+      {
+        type: 'product_barcode.upserted',
+        payload: {
+          barcodeId: `bc-${id}`,
+          productId: id,
+          code: barcode,
+          symbology: 'EAN13',
+          unitLevel: 'tablet',
+        },
+      },
+      ctx(),
+    );
+  };
+  const receive = (batchId: string, productId: string, qtyBase: number, expiry = '2028-12-31') =>
+    bus.dispatch(
+      {
+        type: 'batch.received',
+        payload: {
+          batchId,
+          productId,
+          batchNo: batchId.toUpperCase(),
+          expiryDate: expiry,
+          costPerBaseUnit: 200,
+          receivedAt: '2026-11-28T06:00:00.000Z',
+          qtyBase,
+          movementId: `mov-${batchId}`,
+        },
+      },
+      ctx(),
+    );
+  const sell = (productId: string, batchId: string, qtyBase: number) =>
+    bus.dispatch(
+      {
+        type: 'stock.moved',
+        payload: {
+          movementId: `mov-adj-${batchId}-${String(n)}`,
+          batchId,
+          productId,
+          qtyBase: -qtyBase,
+          movementType: 'adjust',
+          reason: 'test sale',
+        },
+      },
+      ctx(),
+    );
+  return { db, addProduct, receive, sell };
+}
+
+/** An in-memory stand-in for the search worker that records what it was asked. */
+class MemorySearch implements SearchPort {
+  builds = 0;
+  stockUpdates: Array<Array<{ id: string; inStock: boolean }>> = [];
+  disposed = false;
+  private products: IndexedProduct[] = [];
+  private index = new PharmacySearchIndex([]);
+  build(products: IndexedProduct[]) {
+    this.builds += 1;
+    this.products = products;
+    this.index = new PharmacySearchIndex(products);
+    return Promise.resolve();
+  }
+  updateStock(updates: Array<{ id: string; inStock: boolean }>) {
+    this.stockUpdates.push(updates);
+    for (const u of updates) {
+      const p = this.products.find((x) => x.id === u.id);
+      if (p) p.inStock = u.inStock;
+    }
+    return Promise.resolve();
+  }
+  search(query: string, limit: number) {
+    return Promise.resolve(this.index.search(query, limit));
+  }
+  dispose() {
+    this.disposed = true;
+  }
+}
+
+async function setup() {
+  const l = await ledger();
+  await l.addProduct('p-pcm', 'Panadol', '6161100123456');
+  await l.addProduct('p-amx', 'Amoxil', '6161100777777');
+  await l.receive('b-pcm', 'p-pcm', 100);
+  await l.receive('b-amx', 'p-amx', 50);
+  const search = new MemorySearch();
+  let dbReads = 0;
+  const store = new PosCatalogueStore({
+    getDb: () => {
+      dbReads += 1;
+      return Promise.resolve(l.db);
+    },
+    createSearch: () => search,
+    today: () => TODAY,
+  });
+  return { l, search, store, reads: () => dbReads };
+}
+
+describe('the POS catalogue as an app-level service', () => {
+  it('loads once, shared by everyone who asks, and builds the search index once', async () => {
+    const { store, search, reads } = await setup();
+    const [a, b] = await Promise.all([store.ensureLoaded(), store.ensureLoaded()]);
+    expect(a).toBe(b);
+    expect(a.productsById.size).toBe(2);
+    expect(a.barcodeToProductId.get('6161100123456')).toBe('p-pcm');
+    expect(a.productsById.get('p-pcm')?.totalSellableBase).toBe(100);
+    expect(search.builds).toBe(1);
+    expect(reads()).toBe(1);
+    expect((await store.search('pana', 5))[0]?.productId).toBe('p-pcm');
+  });
+
+  it('opening the screen again (a desk switch) rebuilds nothing; only an edit reloads it', async () => {
+    const { store, search } = await setup();
+    await store.ensureLoaded(0); // started behind the PIN screen
+    await store.ensureCurrent(0); // the POS mounts
+    await store.ensureCurrent(0); // ... and again after a desk switch
+    expect(search.builds).toBe(1);
+    await store.ensureCurrent(1); // a product was added: the catalogue version moved on
+    expect(search.builds).toBe(2);
+    await store.ensureCurrent(1);
+    expect(search.builds).toBe(2);
+    expect(search.disposed).toBe(false); // the worker lives on
+  });
+
+  it('a sale updates the stock on screen at once, then the database confirms it for those products only', async () => {
+    const { l, store, search } = await setup();
+    await store.ensureLoaded();
+    const before = store.snapshot();
+    store.applySold([{ productId: 'p-pcm', batchId: 'b-pcm', qtyBase: 30 }]);
+    // immediate, synchronous, and a NEW map so the screen re-renders
+    const now = store.snapshot();
+    expect(now.productsById).not.toBe(before.productsById);
+    expect(now.productsById.get('p-pcm')?.totalSellableBase).toBe(70);
+    expect(now.productsById.get('p-pcm')?.batches[0]?.qtyBase).toBe(70);
+    expect(before.productsById.get('p-pcm')?.totalSellableBase).toBe(100); // old snapshot untouched
+    expect(now.productsById.get('p-amx')).toBe(before.productsById.get('p-amx')); // others untouched
+
+    // the ledger really moves, then the background refresh agrees with it
+    await l.sell('p-pcm', 'b-pcm', 30);
+    const refreshed = await store.refreshProducts(['p-pcm']);
+    expect(refreshed.productsById.get('p-pcm')?.totalSellableBase).toBe(70);
+    expect(refreshed.productsById.get('p-amx')).toBe(before.productsById.get('p-amx'));
+    expect(search.builds).toBe(1); // never a rebuild after a sale
+  });
+
+  it('selling the last pack takes the product out of stock in the search index', async () => {
+    const { l, store, search } = await setup();
+    await store.ensureLoaded();
+    store.applySold([{ productId: 'p-amx', batchId: 'b-amx', qtyBase: 50 }]);
+    expect(store.snapshot().productsById.get('p-amx')?.totalSellableBase).toBe(0);
+    await l.sell('p-amx', 'b-amx', 50);
+    await store.refreshProducts(['p-amx']);
+    const last = search.stockUpdates.at(-1);
+    expect(last).toEqual([{ id: 'p-amx', inStock: false }]);
+  });
+
+  it('the incremental refresh gives exactly what a full reload gives', async () => {
+    const { l, store } = await setup();
+    await store.ensureLoaded();
+    await l.sell('p-pcm', 'b-pcm', 12);
+    await l.receive('b-pcm-2', 'p-pcm', 40, '2027-05-31');
+    await store.refreshProducts(['p-pcm']);
+    const incremental = JSON.parse(JSON.stringify([...store.snapshot().productsById.entries()]));
+    await store.reloadAll();
+    const full = JSON.parse(JSON.stringify([...store.snapshot().productsById.entries()]));
+    expect(incremental).toEqual(full);
+  });
+
+  it('an expired batch is not sellable stock after a refresh', async () => {
+    const { l, store } = await setup();
+    await l.receive('b-old', 'p-pcm', 25, '2026-01-31'); // already expired on 2026-11-28
+    await store.ensureLoaded();
+    const prod = store.snapshot().productsById.get('p-pcm');
+    expect(prod?.batches).toHaveLength(2);
+    expect(prod?.totalSellableBase).toBe(100); // the 25 expired ones do not count
+  });
+
+  it('a failed first load is forgotten, so the next call tries again', async () => {
+    const l = await ledger();
+    let fail = true;
+    const store = new PosCatalogueStore({
+      getDb: () => (fail ? Promise.reject(new Error('ledger busy')) : Promise.resolve(l.db)),
+      createSearch: () => new MemorySearch(),
+      today: () => TODAY,
+    });
+    await expect(store.ensureLoaded()).rejects.toThrow('ledger busy');
+    fail = false;
+    await expect(store.ensureLoaded()).resolves.toBeDefined();
+  });
+
+  it('notifies subscribers on every change', async () => {
+    const { store } = await setup();
+    let calls = 0;
+    store.subscribe(() => (calls += 1));
+    await store.ensureLoaded();
+    expect(calls).toBe(1);
+    store.applySold([{ productId: 'p-pcm', batchId: 'b-pcm', qtyBase: 1 }]);
+    expect(calls).toBe(2);
+    store.applySold([{ productId: 'p-pcm', batchId: null, qtyBase: 1 }]); // a no-stock line: nothing to take
+    expect(calls).toBe(2);
+  });
+});

@@ -20,6 +20,8 @@ import { openApp, openShiftOnPos, signInOwner, waitForSearchReady } from './auth
  *  - keystroke to search results rendered      < 50 ms at p95
  *  - scan to line added                        < 100 ms
  *  - 3-item cash sale, first key to receipt    < 10 s, at most 12 keystrokes/scans, zero mouse
+ *  - receipt to ready for the next scan        < 2 s (the next customer's first pack is scanned
+ *                                              as soon as the receipt is on its way)
  *  - cold start to ready-to-sell               < 4 s (PWA)
  *
  * Seeding 20,000 products takes a few minutes, so this is its own CI job (.github/workflows/perf.yml),
@@ -187,6 +189,22 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     JSON.stringify({ saleMs, events: events.length }),
   );
   expect(saleMs, '3-item sale (budget 10 s)').toBeLessThan(10_000);
+
+  // ---- receipt -> ready for the next scan ----------------------------------------------------
+  // The counter's rhythm: the receipt prints and the next customer's first pack is scanned at once.
+  // The screen must not wait for the stock refresh of the sale just made (after-sale reload is
+  // incremental and in the background, final review B item 3). The box is already focused again.
+  const receiptAt = Date.now();
+  await search.fill(probes[23]?.barcode ?? '');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('pos-cart-lines').locator('li')).toHaveCount(1);
+  const nextScanMs = Date.now() - receiptAt;
+  results['receiptToNextScanMs'] = nextScanMs;
+  console.log('[PERF_NEXT_SCAN_X' + String(THROTTLE) + ']', JSON.stringify({ nextScanMs }));
+  expect(
+    nextScanMs,
+    'receipt to the next scan on screen (budget 2 s), main thread throttled',
+  ).toBeLessThan(2_000);
 
   // Numbers are taken twice, unthrottled and at THROTTLE x; the BUDGETS are asserted at THROTTLE x.
   for (const rate of [1, THROTTLE]) {

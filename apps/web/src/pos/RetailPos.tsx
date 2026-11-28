@@ -1,5 +1,4 @@
 import {
-  baseQty,
   calculateTenderSummary,
   checkBatchSellable,
   computeShiftZReport,
@@ -16,7 +15,6 @@ import {
   ugx,
   UGX_NOTE_DENOMINATIONS,
   type BatchCandidate,
-  type BatchStatus,
   type ShiftZReport,
   type TenderPaymentLine,
   type UgxRoundingStep,
@@ -31,8 +29,8 @@ import {
   type PrintJobStatus,
   type WarningCode,
 } from '@dawa/print';
-import type { IndexedProduct, SearchHit } from '@dawa/search';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SearchHit } from '@dawa/search';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { batchNosEqual } from '@dawa/ingest';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
@@ -64,7 +62,7 @@ import {
 import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
-import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
+import { getPosCatalogue } from './catalogue.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 
 export interface PosUnitOption {
@@ -153,13 +151,6 @@ export function RetailPos({
   const hitsQueryRef = useRef<string>('');
   const parkSeqRef = useRef(1);
 
-  // Dedicated production Web Worker for POS search (PLAN §4.1, ADR-003)
-  const searchWorkerRef = useRef<Worker | null>(null);
-  const workerReqIdRef = useRef(1);
-  const pendingSearchRef = useRef(
-    new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>(),
-  );
-
   // One print queue per tab, created on first use (never during render of a later sale).
   const printQueueRef = useRef<BackgroundPrintQueue | null>(null);
   const getPrintQueue = useCallback(() => {
@@ -169,8 +160,13 @@ export function RetailPos({
   const [printSettings, setPrintSettings] = useState<PrintSettings>(() => loadPrintSettings());
   const [printSetupOpen, setPrintSetupOpen] = useState(false);
 
-  const [productsById, setProductsById] = useState<Map<string, PosProductRecord>>(new Map());
-  const [barcodeToProductId, setBarcodeToProductId] = useState<Map<string, string>>(new Map());
+  // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
+  // is typed, kept across desk switches, and refreshed only for what a sale touched.
+  const catalogue = getPosCatalogue();
+  const { productsById, barcodeToProductId } = useSyncExternalStore(
+    catalogue.subscribe,
+    catalogue.snapshot,
+  );
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
@@ -242,243 +238,98 @@ export function RetailPos({
   const [zReport, setZReport] = useState<ShiftZReport | null>(null);
   const [recentSales, setRecentSales] = useState<RecentSaleRecord[]>([]);
 
-  // Initialize & clean up dedicated POS search Web Worker
-  useEffect(() => {
-    const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), {
-      type: 'module',
-    });
-    const pendingMap = pendingSearchRef.current;
-    worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
-      const msg = ev.data;
-      const entry = pendingMap.get(msg.id);
-      if (!entry) return;
-      pendingMap.delete(msg.id);
-      if (msg.ok) entry.resolve(msg.data);
-      else entry.reject(new Error(msg.error));
-    });
-    searchWorkerRef.current = worker;
-    return () => {
-      worker.terminate();
-      searchWorkerRef.current = null;
-      pendingMap.clear();
-    };
-  }, []);
-
-  const callSearchWorker = useCallback(<T,>(req: PosSearchWorkerPayload): Promise<T> => {
-    const worker = searchWorkerRef.current;
-    if (!worker) return Promise.resolve([] as unknown as T);
-    const id = workerReqIdRef.current++;
-    return new Promise<T>((resolve, reject) => {
-      pendingSearchRef.current.set(id, {
-        resolve: (v) => resolve(v as T),
-        reject,
-      });
-      worker.postMessage({ ...req, id });
-    });
-  }, []);
-
   // Include the approval dialog in the idle guard so SW updates never fire during PIN dialogs
   useEffect(() => {
     onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || approvalOpen);
   }, [cart.length, tenderOpen, shiftModalOpen, approvalOpen, onCartActiveChange]);
 
-  const loadPosState = useCallback(
-    async (options?: { incrementalStockProductIds?: string[] }) => {
-      const { db, deviceId } = await getAppLedger();
-      const todayIso = toKampalaIsoDate(Date.now());
+  /**
+   * What belongs to THIS screen and is cheap: parked carts, the open shift, the last sales, and the
+   * draft cart restored against today's stock. The catalogue itself is the app-level store's job.
+   */
+  const loadPosView = useCallback(async () => {
+    const { db, deviceId } = await getAppLedger();
+    const todayIso = toKampalaIsoDate(Date.now());
+    const [parkedRows, openShift, salesRows] = await Promise.all([
+      db
+        .selectFrom('parked_carts')
+        .selectAll()
+        .orderBy('updated_at', 'desc')
+        .execute()
+        .then((rows) => rows.filter((r) => !isWholesaleDraftId(r.id))),
+      db
+        .selectFrom('shifts')
+        .selectAll()
+        .where('status', '=', 'open')
+        .where('device_id', '=', deviceId)
+        .orderBy('opened_at', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+      db
+        .selectFrom('sales')
+        .selectAll()
+        .where('channel', '=', 'retail')
+        .orderBy('created_at', 'desc')
+        .limit(10)
+        .execute(),
+    ]);
 
-      const [
-        products,
-        generics,
-        units,
-        barcodes,
-        batches,
-        stockLevels,
-        parkedRows,
-        openShift,
-        salesRows,
-      ] = await Promise.all([
-        db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
-        db.selectFrom('generics').selectAll().execute(),
-        db.selectFrom('product_units').selectAll().execute(),
-        db.selectFrom('product_barcodes').selectAll().execute(),
-        db.selectFrom('batches').selectAll().execute(),
-        db.selectFrom('stock_levels').selectAll().execute(),
-        db
-          .selectFrom('parked_carts')
-          .selectAll()
-          .orderBy('updated_at', 'desc')
-          .execute()
-          .then((rows) => rows.filter((r) => !isWholesaleDraftId(r.id))),
-        db
-          .selectFrom('shifts')
-          .selectAll()
-          .where('status', '=', 'open')
-          .where('device_id', '=', deviceId)
-          .orderBy('opened_at', 'desc')
-          .limit(1)
-          .executeTakeFirst(),
-        db
-          .selectFrom('sales')
-          .selectAll()
-          .where('channel', '=', 'retail')
-          .orderBy('created_at', 'desc')
-          .limit(10)
-          .execute(),
-      ]);
-
-      const genericMap = new Map(generics.map((g) => [g.id, g]));
-      const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
-      const bcMap = new Map<string, string>();
-      const barcodesByProduct = new Map<string, string[]>();
-      for (const bc of barcodes) {
-        bcMap.set(bc.code, bc.product_id);
-        let list = barcodesByProduct.get(bc.product_id);
-        if (!list) {
-          list = [];
-          barcodesByProduct.set(bc.product_id, list);
+    // Restore active draft cart + parked carts from SQLite
+    const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
+    if (draftRow) {
+      try {
+        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
+        const current = catalogue.snapshot().productsById;
+        // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
+        const re = reallocateCart(parsed, current, todayIso, () => `restored-${generateUlid()}`);
+        setCart((prev) => (prev.length === 0 ? re.cart : prev));
+        if (re.changed) {
+          setStatusBanner(
+            'Stock or prices changed since this cart was saved: its batches were checked again.',
+          );
         }
-        list.push(bc.code);
+      } catch {
+        // ignore corrupt draft
       }
+    }
 
-      const unitsByProduct = new Map<string, PosUnitOption[]>();
-      for (const u of units) {
-        let list = unitsByProduct.get(u.product_id);
-        if (!list) {
-          list = [];
-          unitsByProduct.set(u.product_id, list);
-        }
-        list.push({
-          level: u.level,
-          name: u.name,
-          baseQty: u.base_qty,
-          sellPriceUgx: u.sell_price,
-          splittable: u.splittable === 1,
-        });
-      }
-      for (const list of unitsByProduct.values()) {
-        list.sort((a, b) => b.baseQty - a.baseQty);
-      }
+    const nonDraftParked = parkedRows
+      .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
+      .map((r) => ({
+        id: r.id,
+        label: r.label,
+        lines: JSON.parse(r.payload_json) as CartLine[],
+        updatedAt: r.updated_at,
+      }));
+    setParkedCarts(nonDraftParked);
+    parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
 
-      const batchesByProduct = new Map<string, BatchCandidate[]>();
-      for (const b of batches) {
-        let list = batchesByProduct.get(b.product_id);
-        if (!list) {
-          list = [];
-          batchesByProduct.set(b.product_id, list);
-        }
-        list.push({
-          id: b.id,
-          productId: b.product_id,
-          batchNo: b.batch_no,
-          expiryDate: b.expiry_date,
-          status: b.status as BatchStatus,
-          qtyBase: baseQty(stockMap.get(b.id) ?? 0),
-          costPerBaseUnit: ugx(b.cost_per_base_unit),
-        });
-      }
+    setActiveShiftId(openShift?.id ?? null);
+    setRecentSales(
+      salesRows.map((s) => ({
+        id: s.id,
+        number: s.number,
+        totalUgx: s.total,
+        status: s.status,
+        createdAt: s.created_at,
+      })),
+    );
+  }, [catalogue]);
 
-      const nextMap = new Map<string, PosProductRecord>();
-      const searchable: IndexedProduct[] = [];
+  /** After a catalogue edit, a void or a refund: read everything again, then this screen's view. */
+  const reloadEverything = useCallback(async () => {
+    await catalogue.reloadAll();
+    await loadPosView();
+  }, [catalogue, loadPosView]);
 
-      for (const p of products) {
-        const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
-        const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
-        const pUnits = unitsByProduct.get(p.id) ?? [];
-        const pBarcodes = barcodesByProduct.get(p.id) ?? [];
-        const pBatches = batchesByProduct.get(p.id) ?? [];
-
-        const totalSellableBase = pBatches
-          .filter((b) => checkBatchSellable(b, todayIso).sellable)
-          .reduce((acc, b) => acc + (b.qtyBase as number), 0);
-
-        nextMap.set(p.id, {
-          id: p.id,
-          brandName: p.brand_name,
-          genericId: p.generic_id,
-          genericName: gen?.inn_name ?? '',
-          synonyms,
-          strengthValue: p.strength_value ?? '',
-          strengthUnit: p.strength_unit ?? '',
-          dosageForm: p.dosage_form ?? 'tablet',
-          regClass: p.reg_class,
-          units: pUnits,
-          barcodes: pBarcodes,
-          batches: pBatches,
-          totalSellableBase,
-        });
-
-        searchable.push({
-          id: p.id,
-          brandName: p.brand_name,
-          genericName: gen?.inn_name ?? p.brand_name,
-          synonyms,
-          strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
-          dosageForm: p.dosage_form ?? 'tablet',
-          barcodes: pBarcodes,
-          inStock: totalSellableBase > 0,
-          salesFreq: 1,
-        });
-      }
-
-      if (options?.incrementalStockProductIds && options.incrementalStockProductIds.length > 0) {
-        const updates = options.incrementalStockProductIds.map((id) => ({
-          id,
-          inStock: (nextMap.get(id)?.totalSellableBase ?? 0) > 0,
-        }));
-        await callSearchWorker({ kind: 'updateStock', updates });
-      } else {
-        await callSearchWorker({ kind: 'build', products: searchable });
-      }
-      setProductsById(nextMap);
-      setBarcodeToProductId(bcMap);
-
-      // Restore active draft cart + parked carts from SQLite
-      const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
-      if (draftRow) {
-        try {
-          const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-          // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
-          const re = reallocateCart(parsed, nextMap, todayIso, () => `restored-${generateUlid()}`);
-          setCart((prev) => (prev.length === 0 ? re.cart : prev));
-          if (re.changed) {
-            setStatusBanner(
-              'Stock or prices changed since this cart was saved: its batches were checked again.',
-            );
-          }
-        } catch {
-          // ignore corrupt draft
-        }
-      }
-
-      const nonDraftParked = parkedRows
-        .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
-        .map((r) => ({
-          id: r.id,
-          label: r.label,
-          lines: JSON.parse(r.payload_json) as CartLine[],
-          updatedAt: r.updated_at,
-        }));
-      setParkedCarts(nonDraftParked);
-      parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
-
-      setActiveShiftId(openShift?.id ?? null);
-      setRecentSales(
-        salesRows.map((s) => ({
-          id: s.id,
-          number: s.number,
-          totalUgx: s.total,
-          status: s.status,
-          createdAt: s.created_at,
-        })),
-      );
-    },
-    [callSearchWorker],
-  );
-
+  // On mount and when the catalogue was edited: make sure the app-level catalogue is current. When
+  // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.
   useEffect(() => {
-    void loadPosState();
-  }, [loadPosState, catalogVersion]);
+    void (async () => {
+      await catalogue.ensureCurrent(catalogVersion);
+      await loadPosView();
+    })();
+  }, [catalogue, loadPosView, catalogVersion]);
 
   const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
     try {
@@ -531,7 +382,7 @@ export function RetailPos({
       return;
     }
     let cancelled = false;
-    void callSearchWorker<SearchHit[]>({ kind: 'search', query: cleanQ, limit: 8 }).then((res) => {
+    void catalogue.search(cleanQ, 8).then((res) => {
       if (!cancelled) {
         hitsQueryRef.current = cleanQ;
         setHits(res);
@@ -541,7 +392,7 @@ export function RetailPos({
     return () => {
       cancelled = true;
     };
-  }, [query, productsById, callSearchWorker]);
+  }, [query, productsById, catalogue]);
 
   const addProductToCart = useCallback(
     (
@@ -938,8 +789,21 @@ export function RetailPos({
         setStatusBanner(
           `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}${printNote}`,
         );
+        // Ready for the next scan NOW: the stock on screen drops at once from what was sold, the
+        // sold products are re-read from the database in the background (nothing here blocks the
+        // next customer), and the shift, parked carts and last sales follow.
+        catalogue.applySold(
+          cart.map((l) => ({
+            productId: l.productId,
+            batchId: l.batchId,
+            qtyBase: l.qty * l.unitBaseQty,
+          })),
+        );
         const soldProductIds = [...new Set(cart.map((l) => l.productId))];
-        await loadPosState({ incrementalStockProductIds: soldProductIds });
+        void catalogue
+          .refreshProducts(soldProductIds)
+          .then(() => loadPosView())
+          .catch(() => undefined);
         onCatalogMutated();
         searchInputRef.current?.focus();
       } catch (err) {
@@ -963,7 +827,8 @@ export function RetailPos({
       productsById,
       getPrintQueue,
       persistActiveDraft,
-      loadPosState,
+      catalogue,
+      loadPosView,
       onCatalogMutated,
       requestApproval,
       authService,
@@ -990,10 +855,10 @@ export function RetailPos({
       .execute();
     setCart([]);
     await persistActiveDraft([]);
-    await loadPosState();
+    await loadPosView();
     setStatusBanner(`Parked cart: ${label}`);
     searchInputRef.current?.focus();
-  }, [cart, persistActiveDraft, loadPosState]);
+  }, [cart, persistActiveDraft, loadPosView]);
 
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
@@ -1011,10 +876,10 @@ export function RetailPos({
           'Stock or prices changed since this cart was parked: its batches were checked again.',
         );
       }
-      await loadPosState();
+      await loadPosView();
       searchInputRef.current?.focus();
     },
-    [updateCart, loadPosState, productsById],
+    [updateCart, loadPosView, productsById],
   );
 
   const cycleLineUnit = useCallback(
@@ -1226,11 +1091,7 @@ export function RetailPos({
       let idx = selectedHitIdx;
       // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
       if (hitsQueryRef.current !== cleanQ) {
-        activeHits = await callSearchWorker<SearchHit[]>({
-          kind: 'search',
-          query: cleanQ,
-          limit: 8,
-        });
+        activeHits = await catalogue.search(cleanQ, 8);
         hitsQueryRef.current = cleanQ;
         setHits(activeHits);
         idx = 0;
@@ -1307,7 +1168,7 @@ export function RetailPos({
     );
     setActiveShiftId(shiftId);
     setZReport(await computeShiftZReport(db, shiftId));
-    await loadPosState();
+    await loadPosView();
   };
 
   const handleCloseShift = async () => {
@@ -1329,7 +1190,7 @@ export function RetailPos({
     );
     setZReport(await computeShiftZReport(db, activeShiftId));
     setActiveShiftId(null);
-    await loadPosState();
+    await loadPosView();
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {
@@ -1382,7 +1243,7 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await loadPosState();
+        await reloadEverything();
         if (activeShiftId) {
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
@@ -1441,7 +1302,7 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await loadPosState();
+        await reloadEverything();
         if (activeShiftId) {
           setZReport(await computeShiftZReport(db, activeShiftId));
         }

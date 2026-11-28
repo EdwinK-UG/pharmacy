@@ -1,0 +1,401 @@
+import {
+  baseQty,
+  checkBatchSellable,
+  toKampalaIsoDate,
+  ugx,
+  type BatchCandidate,
+  type BatchStatus,
+} from '@dawa/core';
+import type { LedgerDatabase } from '@dawa/db';
+import type { IndexedProduct, SearchHit } from '@dawa/search';
+import type { DawaLedgerDb } from '../db/client.js';
+import type { PosProductRecord, PosUnitOption } from './RetailPos.js';
+import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
+
+/**
+ * The POS catalogue and its search index as an APP-LEVEL service (final review B, item 3).
+ *
+ * Before, `RetailPos` loaded every product, unit, barcode, batch and stock level, and rebuilt the
+ * search worker, each time it was mounted (every switch of desk) and after every sale. Now:
+ *  - the load starts when the ledger opens (`startPosCatalogue`, called from the background
+ *    services above the sign-in), so it runs while the cashier types the PIN and the screen is
+ *    ready as soon as they are signed in;
+ *  - the search worker and its index live for the whole session: a desk switch rebuilds nothing;
+ *  - after a sale only the products sold are re-read (`refreshProducts`), and the stock on screen
+ *    is updated the same instant (`applySold`), so the next scan never waits for the database.
+ */
+
+type Db = DawaLedgerDb;
+
+export interface PosCatalogue {
+  productsById: ReadonlyMap<string, PosProductRecord>;
+  barcodeToProductId: ReadonlyMap<string, string>;
+}
+
+/** Where the search index lives (a Web Worker in the app, in memory in tests). */
+export interface SearchPort {
+  build(products: IndexedProduct[]): Promise<void>;
+  updateStock(updates: Array<{ id: string; inStock: boolean }>): Promise<void>;
+  search(query: string, limit: number): Promise<SearchHit[]>;
+  dispose(): void;
+}
+
+const EMPTY: PosCatalogue = { productsById: new Map(), barcodeToProductId: new Map() };
+const ID_CHUNK = 400;
+
+function chunk<T>(xs: readonly T[], n: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
+  return out;
+}
+
+type BatchRow = LedgerDatabase['batches'];
+
+function batchCandidate(b: BatchRow, qty: number): BatchCandidate {
+  return {
+    id: b.id,
+    productId: b.product_id,
+    batchNo: b.batch_no,
+    expiryDate: b.expiry_date,
+    status: b.status as BatchStatus,
+    qtyBase: baseQty(qty),
+    costPerBaseUnit: ugx(b.cost_per_base_unit),
+  };
+}
+
+function sellableBase(batches: readonly BatchCandidate[], todayIso: string): number {
+  return batches
+    .filter((b) => checkBatchSellable(b, todayIso).sellable)
+    .reduce((acc, b) => acc + (b.qtyBase as number), 0);
+}
+
+/** Everything the POS shows and searches, from the database, for ALL products. */
+export async function loadWholeCatalogue(
+  db: Db,
+  todayIso: string,
+): Promise<{ catalogue: PosCatalogue; searchable: IndexedProduct[] }> {
+  const [products, generics, units, barcodes, batches, stockLevels] = await Promise.all([
+    db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
+    db.selectFrom('generics').selectAll().execute(),
+    db.selectFrom('product_units').selectAll().execute(),
+    db.selectFrom('product_barcodes').selectAll().execute(),
+    // Same order as `loadBatchesOf`, so an incremental refresh equals a full load.
+    db.selectFrom('batches').selectAll().orderBy('id', 'asc').execute(),
+    db.selectFrom('stock_levels').selectAll().execute(),
+  ]);
+
+  const genericMap = new Map(generics.map((g) => [g.id, g]));
+  const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
+  const bcMap = new Map<string, string>();
+  const barcodesByProduct = new Map<string, string[]>();
+  for (const bc of barcodes) {
+    bcMap.set(bc.code, bc.product_id);
+    const list = barcodesByProduct.get(bc.product_id) ?? [];
+    list.push(bc.code);
+    barcodesByProduct.set(bc.product_id, list);
+  }
+  const unitsByProduct = new Map<string, PosUnitOption[]>();
+  for (const u of units) {
+    const list = unitsByProduct.get(u.product_id) ?? [];
+    list.push({
+      level: u.level,
+      name: u.name,
+      baseQty: u.base_qty,
+      sellPriceUgx: u.sell_price,
+      splittable: u.splittable === 1,
+    });
+    unitsByProduct.set(u.product_id, list);
+  }
+  for (const list of unitsByProduct.values()) list.sort((a, b) => b.baseQty - a.baseQty);
+  const batchesByProduct = new Map<string, BatchCandidate[]>();
+  for (const b of batches) {
+    const list = batchesByProduct.get(b.product_id) ?? [];
+    list.push(batchCandidate(b, stockMap.get(b.id) ?? 0));
+    batchesByProduct.set(b.product_id, list);
+  }
+
+  const productsById = new Map<string, PosProductRecord>();
+  const searchable: IndexedProduct[] = [];
+  for (const p of products) {
+    const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
+    const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
+    const pBarcodes = barcodesByProduct.get(p.id) ?? [];
+    const pBatches = batchesByProduct.get(p.id) ?? [];
+    const totalSellableBase = sellableBase(pBatches, todayIso);
+    productsById.set(p.id, {
+      id: p.id,
+      brandName: p.brand_name,
+      genericId: p.generic_id,
+      genericName: gen?.inn_name ?? '',
+      synonyms,
+      strengthValue: p.strength_value ?? '',
+      strengthUnit: p.strength_unit ?? '',
+      dosageForm: p.dosage_form ?? 'tablet',
+      regClass: p.reg_class,
+      units: unitsByProduct.get(p.id) ?? [],
+      barcodes: pBarcodes,
+      batches: pBatches,
+      totalSellableBase,
+    });
+    searchable.push({
+      id: p.id,
+      brandName: p.brand_name,
+      genericName: gen?.inn_name ?? p.brand_name,
+      synonyms,
+      strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
+      dosageForm: p.dosage_form ?? 'tablet',
+      barcodes: pBarcodes,
+      inStock: totalSellableBase > 0,
+      salesFreq: 1,
+    });
+  }
+  return { catalogue: { productsById, barcodeToProductId: bcMap }, searchable };
+}
+
+/** The batches (with their stock) of just these products. */
+async function loadBatchesOf(
+  db: Db,
+  productIds: readonly string[],
+): Promise<Map<string, BatchCandidate[]>> {
+  const out = new Map<string, BatchCandidate[]>();
+  for (const ids of chunk(productIds, ID_CHUNK)) {
+    const [batches, stock] = await Promise.all([
+      db
+        .selectFrom('batches')
+        .selectAll()
+        .where('product_id', 'in', ids)
+        .orderBy('id', 'asc')
+        .execute(),
+      db.selectFrom('stock_levels').selectAll().where('product_id', 'in', ids).execute(),
+    ]);
+    const stockMap = new Map(stock.map((s) => [s.batch_id, s.qty_base]));
+    for (const b of batches) {
+      const list = out.get(b.product_id) ?? [];
+      list.push(batchCandidate(b, stockMap.get(b.id) ?? 0));
+      out.set(b.product_id, list);
+    }
+  }
+  return out;
+}
+
+export interface SoldLine {
+  productId: string;
+  batchId: string | null;
+  /** Quantity in base units that left the shelf. */
+  qtyBase: number;
+}
+
+export class PosCatalogueStore {
+  private current: PosCatalogue = EMPTY;
+  private loaded: Promise<PosCatalogue> | null = null;
+  /** Bumps on every change; `useSyncExternalStore` reads `snapshot()` which changes with it. */
+  private readonly listeners = new Set<() => void>();
+  /** The last catalogue version (AppShell's counter) a full load was made for. */
+  private fullFor = -1;
+  private search_: SearchPort | null = null;
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly deps: {
+      getDb: () => Promise<Db>;
+      createSearch: () => SearchPort;
+      today?: () => string;
+    },
+  ) {}
+
+  private today(): string {
+    return (this.deps.today ?? (() => toKampalaIsoDate(Date.now())))();
+  }
+
+  private port(): SearchPort {
+    this.search_ ??= this.deps.createSearch();
+    return this.search_;
+  }
+
+  private set(next: PosCatalogue): void {
+    this.current = next;
+    for (const l of [...this.listeners]) l();
+  }
+
+  /** The catalogue as it is now (empty until the first load finishes). Stable between changes. */
+  snapshot = (): PosCatalogue => this.current;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  /** Serialises loads and refreshes, so two of them never interleave their writes. */
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(work);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async loadAll(version: number): Promise<PosCatalogue> {
+    const db = await this.deps.getDb();
+    const { catalogue, searchable } = await loadWholeCatalogue(db, this.today());
+    await this.port().build(searchable);
+    this.fullFor = version;
+    this.set(catalogue);
+    return catalogue;
+  }
+
+  /**
+   * Starts the first load (idempotent) and returns the shared promise: whoever asks later gets
+   * the same load, finished or not. A failed load is forgotten so the next call tries again.
+   */
+  ensureLoaded(version = 0): Promise<PosCatalogue> {
+    if (!this.loaded) {
+      const p = this.enqueue(() => this.loadAll(version));
+      this.loaded = p;
+      p.catch(() => {
+        if (this.loaded === p) this.loaded = null;
+      });
+    }
+    return this.loaded;
+  }
+
+  /**
+   * Called by the POS screen with the app's catalogue version: loads when nothing was loaded yet,
+   * and reloads in full only when the catalogue was edited since the last full load (a product
+   * added, a price changed). Mounting the screen again with the same version does nothing.
+   */
+  async ensureCurrent(version: number): Promise<PosCatalogue> {
+    await this.ensureLoaded(version).catch(() => undefined);
+    if (version > this.fullFor) return this.reloadAll(version);
+    return this.current;
+  }
+
+  /** Reads everything again (after a catalogue edit, a void or a refund). */
+  reloadAll(version = Math.max(this.fullFor, 0)): Promise<PosCatalogue> {
+    const p = this.enqueue(() => this.loadAll(version));
+    this.loaded = p;
+    return p;
+  }
+
+  /**
+   * Updates stock on screen at once for what a sale just took, before the database is asked. The
+   * database stays the truth: `refreshProducts` follows and replaces these numbers.
+   */
+  applySold(lines: readonly SoldLine[]): void {
+    if (lines.length === 0) return;
+    const today = this.today();
+    const next = new Map(this.current.productsById);
+    const touched = new Set<string>();
+    for (const l of lines) {
+      const prod = next.get(l.productId);
+      if (!prod || l.batchId === null) continue;
+      const batches = prod.batches.map((b) =>
+        b.id === l.batchId
+          ? { ...b, qtyBase: baseQty(Math.max(0, (b.qtyBase as number) - l.qtyBase)) }
+          : b,
+      );
+      next.set(l.productId, { ...prod, batches, totalSellableBase: sellableBase(batches, today) });
+      touched.add(l.productId);
+    }
+    if (touched.size === 0) return;
+    this.set({ ...this.current, productsById: next });
+    void this.pushStock(next, [...touched]);
+  }
+
+  private pushStock(
+    map: ReadonlyMap<string, PosProductRecord>,
+    ids: readonly string[],
+  ): Promise<void> {
+    return this.port()
+      .updateStock(ids.map((id) => ({ id, inStock: (map.get(id)?.totalSellableBase ?? 0) > 0 })))
+      .catch(() => undefined);
+  }
+
+  /**
+   * Re-reads only these products' batches and stock (units, barcodes and names are unchanged by a
+   * sale) and tells the search index which of them are in stock. Cheap: it does not touch the
+   * rest of the catalogue, however large.
+   */
+  refreshProducts(productIds: readonly string[]): Promise<PosCatalogue> {
+    const ids = [...new Set(productIds)];
+    if (ids.length === 0) return Promise.resolve(this.current);
+    return this.enqueue(async () => {
+      const db = await this.deps.getDb();
+      const batches = await loadBatchesOf(db, ids);
+      const today = this.today();
+      const next = new Map(this.current.productsById);
+      for (const id of ids) {
+        const prod = next.get(id);
+        if (!prod) continue;
+        const b = batches.get(id) ?? [];
+        next.set(id, { ...prod, batches: b, totalSellableBase: sellableBase(b, today) });
+      }
+      this.set({ ...this.current, productsById: next });
+      await this.pushStock(next, ids);
+      return this.current;
+    });
+  }
+
+  search(query: string, limit: number): Promise<SearchHit[]> {
+    return this.port().search(query, limit);
+  }
+
+  dispose(): void {
+    this.search_?.dispose();
+    this.search_ = null;
+    this.loaded = null;
+    this.fullFor = -1;
+    this.current = EMPTY;
+  }
+}
+
+/** The search index in a dedicated Web Worker (PLAN §4.1, ADR-003), created on first use. */
+export function createWorkerSearchPort(): SearchPort {
+  const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), { type: 'module' });
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  let nextId = 1;
+  worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
+    const msg = ev.data;
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    if (msg.ok) entry.resolve(msg.data);
+    else entry.reject(new Error(msg.error));
+  });
+  const call = <T>(req: PosSearchWorkerPayload): Promise<T> => {
+    const id = nextId++;
+    return new Promise<T>((resolve, reject) => {
+      pending.set(id, { resolve: (v) => resolve(v as T), reject });
+      worker.postMessage({ ...req, id });
+    });
+  };
+  return {
+    build: async (products) => void (await call({ kind: 'build', products })),
+    updateStock: async (updates) => void (await call({ kind: 'updateStock', updates })),
+    search: (query, limit) => call<SearchHit[]>({ kind: 'search', query, limit }),
+    dispose: () => {
+      worker.terminate();
+      pending.clear();
+    },
+  };
+}
+
+let appStore: PosCatalogueStore | null = null;
+
+/** The one catalogue of this tab. Created on first use; opens the ledger through `getAppLedger`. */
+export function getPosCatalogue(): PosCatalogueStore {
+  appStore ??= new PosCatalogueStore({
+    getDb: async () => (await import('../db/client.js')).getAppLedger().then((h) => h.db),
+    createSearch: createWorkerSearchPort,
+  });
+  return appStore;
+}
+
+/**
+ * Begins loading the catalogue and building the search index in the background. Called as soon as
+ * the ledger is usable (the sign-in screen), so the work overlaps with the PIN entry.
+ */
+export function startPosCatalogue(): void {
+  void getPosCatalogue()
+    .ensureLoaded()
+    .catch(() => undefined);
+}
