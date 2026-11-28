@@ -71,8 +71,12 @@ index alone builds 20,000 products in 159 ms and answers at 6.9 ms p95 in the wo
   FULL` file database and is SIGKILLed at random moments six times in a row. Every announced sale
   is present and whole, `PRAGMA integrity_check` is ok, the hash chain verifies, projections equal a
   rebuild from the ops, and the till continues on the same chain. Repeated five times with no failure.
-- `e2e/crash.spec.ts`: the browser renderer is crashed mid-cart; after reopening, the committed sale
-  is present, the ledger verifies and the half-built cart is back and can be paid.
+- `e2e/crash.spec.ts`: the whole browser is SIGKILLed mid-cart on a persistent profile and started
+  again; the committed sale is present, the ledger verifies and the half-built cart is back and can be
+  paid. **Finding:** browser `localStorage` (this PC's device key and the backup key set, written once
+  at first run) is flushed a few seconds late, so a kill within seconds of first run or key set-up
+  forgets them ("Licence needed"; recovery path exists). Documented in RUNBOOK §11 and ADR-013;
+  moving them into the database is Phase 2.
 - **What is not proven:** SIGKILL is not a power cut (the OS still flushes its cache). The pull-the-plug
   check on the real pilot PC is RUNBOOK §11 item 10.
 
@@ -173,6 +177,7 @@ routed to a later milestone by `docs/REVIEW_GUIDE.md` §7. Status at the end of 
 | M07 NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in partial refunds, unapplied account credit | **Fixed in M08/M14** | `appliedToInvoiceUgx` is carried in the payload; a walk-in is always paid back in full; account credit is now an explicit per-return choice (Q23) |
 | M08: outbox coverage by alert id; PWA cancel sweep over all rows | **Fixed in M09** (test "even behind 20+ live ones") | |
 | M13 NIT carry-over: measure 2-year groupings and the largest export on the pilot PC | **Open: a manual pilot step** | RUNBOOK §11 items 5 and 9; the in-app Speed check times the groupings |
+| First-run browser settings (device key, backup key set) in `localStorage` can be lost by a hard kill within seconds of being written | **Open, documented** | Chromium flushes `localStorage` late; the consequence is the recovery paths (Q55, printed recovery key), not data loss; RUNBOOK §11 says to wait a minute. Fix in Phase 2 by storing them in the database |
 | ADR-011 §4 "honest limit": a forged op chain with a forged `ledger.restored` op verifies on a never-restored ledger | **Open, documented** | needs a second device holding the chain head (Phase 2) |
 
 If the planning reviewer finds an item above that is not actually closed, it goes into a "Final

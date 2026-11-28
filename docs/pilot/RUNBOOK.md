@@ -427,6 +427,13 @@ Notes:
   (`PIN_SCRYPT_PARAMS`), but only with a note.
 - **Argon2id** is paid once when you set the passphrase and once on a restore (about 3 s in Node;
   the browser figure on this PC is what we need).
+- **Not in the first minute.** The sales ledger is safe at every instant, but the browser keeps a few
+  first-run settings (this PC's licence key, the backup key set) in its own small store, which it
+  writes to disk several seconds late. If the power is cut within seconds of activating or of
+  creating the backup keys, the app can forget them: it then shows **Licence needed** (the owner
+  re-installs the licence, §12) or asks for the backup keys again (use the printed recovery key).
+  So after activation and after backup set-up, wait about a minute before switching the PC off, and
+  do the pull-the-plug test (10) later, not on day one at the first start.
 - The pull-the-plug check (10) is the one test the automatic tests cannot do: they kill the program
   but cannot cut the power. Do it once, on the pilot PC, after the data capture has started.
 

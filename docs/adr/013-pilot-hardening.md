@@ -66,9 +66,18 @@ same result (tested).
   `PRAGMA integrity_check` is ok, every announced sale is present and whole (all lines, payments
   and movements), the hash chain verifies, projections equal a rebuild from the ops, stock equals
   the sales, and the till reopens and continues the same chain.
-- **Browser** (`e2e/crash.spec.ts`): the renderer is crashed with CDP `Page.crash` while a cart
-  is half built; a fresh tab on the same profile finds the committed sale, a valid ledger and the
-  cart restored line for line, and can pay it.
+- **Browser** (`e2e/crash.spec.ts`): Chromium runs on a persistent profile and is killed with
+  SIGKILL while a cart is half built, then started again on the same profile folder; the fresh start
+  finds the committed sale, a valid ledger and the cart restored line for line, and can pay it. (A
+  renderer-only crash was tried first: two tabs of one site share a renderer, so it cannot separate
+  "the old page" from "the new page".)
+- **Found by the browser test:** the browser is killed with SIGKILL on a persistent profile and
+  restarted. The ledger is intact at every instant, but Chromium writes `localStorage` a few
+  seconds late, so a kill within seconds of first run forgets the device key (`dawa.device.key.v1`)
+  and the backup key set. The test therefore pauses before the kill, and the RUNBOOK tells the owner
+  not to cut the power in the first minute after activation or key set-up. Moving these two items
+  into the database (restored by a backup) is Phase 2 work; the consequence today is the documented
+  recovery path (Q55 for the licence, the printed recovery key for backups), not data loss.
 - **Honest limit:** SIGKILL kills the process, not the power: the OS still flushes its file cache.
   What protects against a real power cut is `synchronous = FULL` (asserted in the test) and
   SQLite's guarantees on the PC's disk. The RUNBOOK has a pull-the-plug check on the pilot PC.
@@ -116,8 +125,8 @@ None. §4.1 and §16 asked for performance budgets in CI and crash safety; this 
   snapshot excludes.)
 - **"Bump a number and rebuild everything":** correct but a rebuild of a 2-year ledger takes
   minutes; kept only as the option for steps that really change projections.
-- **Run the browser crash test by killing the whole browser:** Playwright cannot restart a browser
-  on the same profile in one test; a renderer crash with CDP exercises the same OPFS path.
+- **A renderer-only crash (CDP `Page.crash`) for the browser test:** takes down every tab of the
+  same site together, so it cannot show a restart.
 
 ## Consequences
 

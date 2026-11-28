@@ -7,6 +7,7 @@ import {
 } from '@dawa/search';
 import { defaultParams, runReport } from '../reports/runner.js';
 import { useState } from 'react';
+import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 
 /**
@@ -34,10 +35,14 @@ async function time<T>(fn: () => Promise<T>): Promise<number> {
 export function SpeedCheck() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Reports are permission-checked (reports.view, costs.view): they run as the signed-in owner.
+  const { user } = useAuth();
 
   const run = async () => {
     setBusy(true);
     setRows(null);
+    setError(null);
     try {
       const out: Row[] = [];
       // 1. a PIN check at the real cost (a sign-in or approval pays this once)
@@ -94,7 +99,7 @@ export function SpeedCheck() {
       const base = { ...defaultParams(today), fromDay: addDaysIso(today, -730), toDay: today };
       for (const groupBy of ['day', 'product', 'category', 'staff'] as const) {
         const ms = await time(() =>
-          runReport(db, 'sales', { ...base, salesGroupBy: groupBy }, null),
+          runReport(db, 'sales', { ...base, salesGroupBy: groupBy }, user?.id ?? null),
         );
         out.push({
           what: `Sales by ${groupBy}, last 2 years`,
@@ -106,12 +111,19 @@ export function SpeedCheck() {
       out.push({
         what: 'Stock valuation by product',
         ms: await time(() =>
-          runReport(db, 'stock-valuation', { ...base, valuationGroupBy: 'product' }, null),
+          runReport(
+            db,
+            'stock-valuation',
+            { ...base, valuationGroupBy: 'product' },
+            user?.id ?? null,
+          ),
         ),
         note: 'report screen',
         limitMs: 5_000,
       });
       setRows(out);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -136,6 +148,11 @@ export function SpeedCheck() {
       >
         {busy ? 'Measuring…' : 'Run the speed check'}
       </button>
+      {error && (
+        <p role="alert" data-testid="speed-check-error" className="text-sm text-red-700">
+          The speed check stopped: {error}
+        </p>
+      )}
       {rows && (
         <table className="w-full text-sm" data-testid="speed-check-table">
           <thead>
