@@ -39,8 +39,9 @@ changes) are kept; no *compliance* logging exists unless the owner asks; the pha
 5. **Credentials: scrypt with a random 16-byte salt, via `@noble/hashes` 2.2.0** (MIT, audited,
    pure JS: no WASM or CSP change, identical in browser, Node and Tauri). Stored as a
    self-describing string `scrypt$N$r$p$salt$key`, so the cost can be raised later
-   (`needsRehash`). PINs use N=2^14 (16 MiB; about half a second on the reference PC); passwords,
-   used rarely, use N=2^16. Verification is constant-time. Only the hash enters an op: never the
+   (`needsRehash`). PINs use N=2^14 (16 MiB; measured about 60 ms per verify in Node on a development machine);
+   passwords, used rarely, use N=2^16 (about 250 ms there). The browser on the 4 GB reference PC is
+   slower and is still to be measured (RUNBOOK, M14). Verification is constant-time. Only the hash enters an op: never the
    PIN or password. The audit summary never prints it.
 6. **A PIN has at most ~1.1M values, so the hash cannot make it strong.** The real defences are the
    attempt limiter (5 free wrong tries per user, then a 30 s lock that doubles to 15 min; device
@@ -95,7 +96,8 @@ is asked again before the admin screen (step-up) (Q38). No PLAN change.
   not the authenticity of `actorUserId` (that is the sign-in service's job). This matches the
   rest of the local-first design; the hash chain and audit trail make misuse visible, not
   impossible.
-- scrypt in JS costs about half a second per PIN on the reference PC (measure on the pilot PC).
+- scrypt in JS is slower in the browser than in Node; a PIN switch on the pilot PC must be measured
+  (M14) and the cost tuned if it is not near-instant.
 - Clearing browser storage clears the attempt counters. That needs access to the till already.
 
 ### Follow-up / Validation

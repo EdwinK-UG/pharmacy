@@ -23,8 +23,8 @@ export interface ScryptParams {
 
 /**
  * A 4-6 digit PIN has at most ~1.1M values, so the hash cannot make it strong: the real defences
- * are the attempt limiter and the inactivity lock. N = 2^14 (16 MiB) keeps a PIN switch near half
- * a second on the 4 GB Windows 10 reference PC.
+ * are the attempt limiter and the inactivity lock. N = 2^14 (16 MiB) verifies in about 60 ms in Node; the 4 GB Windows 10
+ * reference PC is still to be measured (RUNBOOK, M14).
  */
 export const PIN_SCRYPT_PARAMS: ScryptParams = { N: 2 ** 14, r: 8, p: 1 };
 /** Passwords are rare (admin sign-in and step-up), so they take the stronger setting. */
