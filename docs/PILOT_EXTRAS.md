@@ -18,6 +18,15 @@ started**.
 
 Estimated **5–7 extra milestones**.
 
+## Printing follow-ups (product owner, 2026-11-28)
+
+- **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a
+  **75×50 mm** label layout (also 70×40 mm if cheap) and make 60×40 mm the minimum
+  recommended size. UK-style dispensing labels are about 70×35 mm. Include room for
+  pictograms later.
+- **Direct TSPL output for label printers** (e.g. Xprinter XP-365B). Today labels print via
+  the Windows driver (HTML fallback). Raw ESC/POS suits receipts only.
+
 ## Documents needed from the product owner
 
 Put them in `docs/references/`.
