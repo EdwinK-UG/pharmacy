@@ -11,7 +11,7 @@ import {
   type StockValuationReport,
   type SupplierPriceReport,
 } from '@dawa/core';
-import { formatDay, formatMonth } from './format.js';
+import { formatCell, formatDay, formatMonth } from './format.js';
 import type { ReportDocument } from './model.js';
 
 const COSTS_NOTE =
@@ -53,7 +53,7 @@ export function salesDocument(r: SalesReport): ReportDocument {
   if (r.costsHidden) notes.push(COSTS_NOTE);
   if (r.uncostedLines > 0) {
     notes.push(
-      `${String(r.uncostedLines)} sold line(s) had no stock batch (sold on negative stock), so their cost is not included and profit is overstated until the next delivery is received.`,
+      `${String(r.uncostedLines)} sold line(s) were sold with nothing on the system and no delivery has covered them yet, so their cost is not included and profit is overstated. Once a delivery is received they are costed at that batch.`,
     );
   }
   return {
@@ -132,7 +132,7 @@ export function dayCloseDocument(r: DayCloseReport): ReportDocument {
         s.expectedCashUgx as number,
         s.countedCashUgx === null ? null : (s.countedCashUgx as number),
         s.cashVarianceUgx === null ? null : (s.cashVarianceUgx as number),
-        s.status,
+        s.spansDays ? `${s.status} (spans days)` : s.status,
       ]),
       totals: [
         'All shifts',
@@ -175,7 +175,7 @@ export function dayCloseDocument(r: DayCloseReport): ReportDocument {
     title: 'Day close (Z-report)',
     subtitle: formatDay(r.day),
     notes: [
-      'Expected cash = opening float + cash taken − change given − cash handed back for wholesale returns. A sale that is later voided or refunded drops out of the day it was made.',
+      'Expected cash = opening float + cash taken − change given − cash handed back for wholesale returns. A sale that is later voided or refunded drops out of the day it was made. A shift marked "spans days" ran past midnight: its cash covers the whole shift, so it will not match this day\'s sales alone.',
     ],
     tables,
   };
@@ -286,7 +286,7 @@ export function moversDocument(r: MoversReport): ReportDocument {
   ];
   const notes = [
     `Fast movers rank by revenue (units are not comparable between tablets and bottles). Slow movers have more than ${String(r.slowCoverDays)} days of stock at this period's pace. Dead stock is stock on hand with no sale for ${String(r.deadDays)} days.`,
-    `Dead stock: ${String(r.deadTotals.products)} product(s) tying up UGX ${r.deadTotals.costUgx === null ? '–' : String(r.deadTotals.costUgx)} at cost.`,
+    `Dead stock: ${String(r.deadTotals.products)} product(s) tying up UGX ${formatCell('ugx', r.deadTotals.costUgx)} at cost.`,
   ];
   if (r.costsHidden) notes.push(COSTS_NOTE);
   return {

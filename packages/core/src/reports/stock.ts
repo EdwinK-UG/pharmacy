@@ -15,7 +15,7 @@ import {
   SQL_KAMPALA_MONTH,
   type DayRange,
 } from './dates.js';
-import { productLabel } from './sales.js';
+import { productLabel, SALE_LINE_COST_SQL } from './sales.js';
 
 /**
  * One price per base unit for every product: the unit with the smallest `base_qty` (the base unit,
@@ -672,7 +672,7 @@ export async function expiryLossesReport(
     ORDER BY m`.execute(db);
 
   const cogs = await sql<{ m: string; cost: number }>`
-    SELECT ${sql.raw(SQL_KAMPALA_MONTH('s.created_at'))} AS m, SUM(sl.cost_base * sl.qty_base) AS cost
+    SELECT ${sql.raw(SQL_KAMPALA_MONTH('s.created_at'))} AS m, SUM(${sql.raw(SALE_LINE_COST_SQL)}) AS cost
     FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id
     WHERE s.status = 'completed' AND s.created_at >= ${fromIso} AND s.created_at < ${toExclusiveIso}
     GROUP BY m`.execute(db);

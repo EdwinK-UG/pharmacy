@@ -20,6 +20,8 @@ import {
   kampalaDayStartIso,
   resolveReportAccess,
 } from './reports/index.js';
+import { runLedgerMigrations } from '@dawa/db';
+import { sql } from 'kysely';
 import { addProduct, setupHarness, type TestHarness } from './test-harness.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
@@ -585,6 +587,8 @@ describe('M13 report maths on a seeded pharmacy', () => {
         voidedCount: 0,
       });
       expect(z.receivedOnAccount).toEqual({ totalUgx: 10_000, byMethod: { momo_mtn: 10_000 } });
+      // sh1 ran 05:00Z to 17:00Z on the 27th (08:00 to 20:00 Kampala): inside one day.
+      expect(z.shifts[0]?.spansDays).toBe(false);
       // The day before has the change-giving sale and a discount, and no shift.
       const prev = await dayCloseReport(h.db, { day: '2026-11-26' });
       expect(prev.shifts).toHaveLength(0);
@@ -943,6 +947,190 @@ describe('M13 negative-stock variance', () => {
       });
       const after = await negativeStockReport(h.db, {});
       expect(after.rows).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('M13 review fix: sales made on no stock are costed once a delivery covers them', () => {
+  async function noStockSale(h: TestHarness, id: string, day: string, qty: number) {
+    await dispatchAt(h, `${day}T08:00:00Z`, 'usr-a', {
+      type: 'sale.completed',
+      payload: {
+        saleId: `sale-${id}`,
+        number: `RCP-N-${id}`,
+        channel: 'retail',
+        cashierId: 'usr-a',
+        shiftId: null,
+        subtotalUgx: qty * 400,
+        discountUgx: 0,
+        taxUgx: 0,
+        totalUgx: qty * 400,
+        roundingUgx: 0,
+        createdAt: `${day}T08:00:00Z`,
+        lines: [
+          {
+            lineId: `ln-${id}`,
+            movementId: `mov-${id}`,
+            productId: 'pn',
+            batchId: null,
+            unitLevel: 'tablet',
+            qty,
+            qtyBase: qty,
+            unitPriceUgx: 400,
+            discountUgx: 0,
+            costBaseUgx: 0,
+          },
+        ],
+        payments: [{ paymentId: `pay-${id}`, method: 'cash', amountUgx: qty * 400 }],
+      },
+    });
+  }
+  const RANGE_N = { fromDay: '2026-11-01', toDay: '2026-11-30' };
+
+  async function seedNoStock(): Promise<TestHarness> {
+    const h = await setupHarness();
+    await addProduct(h, 'pn', { brandName: 'Zinc' });
+    await noStockSale(h, 'n1', '2026-11-20', 5);
+    await noStockSale(h, 'n2', '2026-11-25', 7);
+    return h;
+  }
+
+  it('flags open lines, then costs them at the covering batch (also across two batches)', async () => {
+    const h = await seedNoStock();
+    try {
+      const open = await salesReport(h.db, { ...RANGE_N, groupBy: 'day' });
+      expect(open.totals).toMatchObject({ revenueUgx: 4_800, costUgx: 0, profitUgx: 4_800 });
+      expect(open.uncostedLines).toBe(2);
+
+      // A delivery of 8 at cost 100 covers n1 (5) fully and n2 (3 of 7): oldest first.
+      await receive(h, {
+        id: 'bn1',
+        productId: 'pn',
+        cost: 100,
+        qty: 8,
+        expiry: '2028-01-31',
+        supplier: 's1',
+        at: '2026-11-26T08:00:00Z',
+      });
+      const partial = await salesReport(h.db, { ...RANGE_N, groupBy: 'day' });
+      expect(partial.totals).toMatchObject({ costUgx: 800, profitUgx: 4_000 });
+      expect(partial.uncostedLines).toBe(1);
+
+      // The rest arrives in a dearer batch: n2's last 4 units are costed at 150.
+      await receive(h, {
+        id: 'bn2',
+        productId: 'pn',
+        cost: 150,
+        qty: 10,
+        expiry: '2028-02-28',
+        supplier: 's1',
+        at: '2026-11-27T08:00:00Z',
+      });
+      const full = await salesReport(h.db, { ...RANGE_N, groupBy: 'day' });
+      expect(full.totals).toMatchObject({ costUgx: 800 + 4 * 150, profitUgx: 4_800 - 1_400 });
+      expect(full.uncostedLines).toBe(0);
+      expect(full.totals.marginBps).toBe(ratioBps(3_400, 4_800));
+
+      // The same cost feeds the expiry-losses cost of goods sold.
+      const losses = await expiryLossesReport(h.db, RANGE_N);
+      expect(losses.rows.find((r) => r.month === '2026-11')?.cogsUgx).toBe(1_400);
+
+      // And it is reproduced exactly by a rebuild from the ops.
+      const before = JSON.stringify(await salesReport(h.db, { ...RANGE_N, groupBy: 'product' }));
+      await rebuildProjections(h.db);
+      expect(JSON.stringify(await salesReport(h.db, { ...RANGE_N, groupBy: 'product' }))).toBe(
+        before,
+      );
+    } finally {
+      h.close();
+    }
+  });
+
+  it('an upgrade of a ledger written before the column existed links unambiguous lines', async () => {
+    const h = await seedNoStock();
+    try {
+      await receive(h, {
+        id: 'bn1',
+        productId: 'pn',
+        cost: 100,
+        qty: 12,
+        expiry: '2028-01-31',
+        supplier: 's1',
+        at: '2026-11-26T08:00:00Z',
+      });
+      // Simulate the pre-M13 schema: no column, no index on it.
+      await sql`DROP INDEX idx_sale_lines_movement`.execute(h.db);
+      await sql`ALTER TABLE sale_lines DROP COLUMN movement_id`.execute(h.db);
+      await runLedgerMigrations(h.db);
+      const lines = await h.db
+        .selectFrom('sale_lines')
+        .select(['id', 'movement_id'])
+        .orderBy('id')
+        .execute();
+      expect(lines).toEqual([
+        { id: 'ln-n1', movement_id: 'mov-n1' },
+        { id: 'ln-n2', movement_id: 'mov-n2' },
+      ]);
+      const r = await salesReport(h.db, { ...RANGE_N, groupBy: 'day' });
+      expect(r.totals).toMatchObject({ costUgx: 1_200, profitUgx: 3_600 });
+      expect(r.uncostedLines).toBe(0);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('M13 review fix: shifts that cross midnight', () => {
+  it('lists a shift on every day it overlaps and marks it as spanning days', async () => {
+    const h = await setupHarness();
+    try {
+      // 22:00 Kampala on the 26th to 02:30 on the 27th, and another left open since the 20th.
+      await dispatchAt(h, '2026-11-20T06:00:00Z', 'usr-a', {
+        type: 'shift.opened',
+        payload: {
+          shiftId: 'open-long',
+          userId: 'usr-a',
+          openingFloatUgx: 1_000,
+          openedAt: '2026-11-20T06:00:00Z',
+        },
+      });
+      await dispatchAt(h, '2026-11-26T19:00:00Z', 'usr-b', {
+        type: 'shift.opened',
+        payload: {
+          shiftId: 'night',
+          userId: 'usr-b',
+          openingFloatUgx: 5_000,
+          openedAt: '2026-11-26T19:00:00Z',
+        },
+      });
+      await dispatchAt(h, '2026-11-26T23:30:00Z', 'usr-b', {
+        type: 'shift.closed',
+        payload: {
+          shiftId: 'night',
+          closedAt: '2026-11-26T23:30:00Z',
+          countedCashUgx: 5_000,
+          expectedCashUgx: 5_000,
+        },
+      });
+      const nowMs = Date.parse('2026-11-28T09:00:00Z');
+      const d26 = await dayCloseReport(h.db, { day: '2026-11-26', nowMs });
+      const d27 = await dayCloseReport(h.db, { day: '2026-11-27', nowMs });
+      const flags = (r: typeof d26) => r.shifts.map((s) => [s.shiftId, s.spansDays]);
+      expect(flags(d26)).toEqual([
+        ['open-long', true],
+        ['night', true],
+      ]);
+      expect(flags(d27)).toEqual([
+        ['open-long', true],
+        ['night', true],
+      ]);
+      // A shift on its own day is not flagged, and one left open today is just open, not spanning.
+      const d20 = await dayCloseReport(h.db, { day: '2026-11-20', nowMs });
+      expect(flags(d20)).toEqual([['open-long', true]]);
+      const d28 = await dayCloseReport(h.db, { day: '2026-11-28', nowMs });
+      expect(flags(d28)).toEqual([['open-long', true]]);
     } finally {
       h.close();
     }

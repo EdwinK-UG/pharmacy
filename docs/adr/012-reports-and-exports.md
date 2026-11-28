@@ -26,11 +26,11 @@ table are for facts the projections do not keep, and they are narrow, indexed by
 who voided or refunded a sale (the projection only keeps the sale's status), the method of a payment
 received on account, and the time of a write-off movement. None of them replays the ledger.
 
-M13 adds **no new projection table**, so there is nothing to backfill on an existing ledger and
-nothing for `rebuildProjections` to get wrong. It adds nine `CREATE INDEX IF NOT EXISTS` statements
+M13 adds **no new projection table**, and one nullable column, `sale_lines.movement_id`, which
+`rebuildProjections` refills exactly and which an upgrade backfills where unambiguous (see §3). It adds eleven `CREATE INDEX IF NOT EXISTS` statements
 (`sales(created_at)`, `sale_lines(sale_id)`, `sale_lines(product_id)`, `payments(sale_id)`,
 `sales(shift_id)`, `stock_movements(type, batch_id)`, `credit_note_lines(document_id)`,
-`sales_documents(kind, created_at)`, `batches(supplier_id, product_id, received_at)`). They are
+`sales_documents(kind, created_at)`, `batches(supplier_id, product_id, received_at)`, `sale_lines(movement_id)` (partial), `stock_movements(ref_type, ref_id)`). They are
 safe on a pilot ledger (idempotent; 0.56 s to build on the 20k/2-year database).
 
 ### 2. Money, quantities and time
@@ -48,8 +48,11 @@ Each sold line already carries `cost_base` (the cost of the FEFO batch it came f
 time). Revenue = `qty × unit_price − line discount`; cost = `cost_base × qty_base`. A wholesale credit
 note is a negative row (revenue = credit, cost = original line cost × returned qty) dated on the
 credit note and credited to the original cashier. Voided and fully refunded sales are excluded. Tax
-and till rounding are not part of revenue. Sold lines with no batch (negative-stock sales, Q06) have
-no cost; the report counts them and says profit is overstated until the next delivery.
+and till rounding are not part of revenue. A line sold on no stock (Q06) has no batch and `cost_base = 0`. `sale_lines.movement_id` (new,
+nullable, written by the projection and filled on upgrade where unambiguous) links it to the
+`negative_reconcile` movements that a covering delivery books, so its cost becomes the cost of the
+delivered batch. Only the part no delivery has covered yet stays uncosted; the report counts those
+lines and flags the overstatement. The only schema change in M13 is that one nullable column.
 
 ### 4. `costs.view` and `reports.view` are enforced in the core
 
@@ -122,8 +125,9 @@ verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 year
 | Supplier prices (12 months) | 0 | 27 ms | 27 ms | 39 ms |
 | Expiry losses (2 years) | 25 | 96 ms | 799 ms | 836 ms |
 
-- Creating the nine M13 indexes on an existing 20k/2-year database: 0.56 s native, 65 ms for the
-  already-indexed re-run in the browser (one-off at upgrade).
+- Upgrading an existing 20k/2-year ledger (add `sale_lines.movement_id`, backfill, create the eleven
+  indexes): 0.23 s native, one-off at upgrade; re-running on an upgraded database is a few ms. The
+  native figures above were re-measured after the review fix (cost of reconciled no-stock sales).
 - Caveats, stated plainly: the demo has no wholesale invoices and no supplier on its batches, so
   receivables ageing and supplier prices return no rows (their cost is the index lookup only; they
   are covered by the seeded unit tests). Chromium's CPU throttle applies to the page's main thread:

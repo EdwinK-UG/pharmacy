@@ -22,6 +22,11 @@ export interface DayCloseUserRow {
 
 export interface DayCloseShift extends ShiftZReport {
   userName: string;
+  /**
+   * The shift began before this day or ended after it (or is still open after it). Its expected and
+   * counted cash cover the WHOLE shift, not just this day, so they will not match this day's sales.
+   */
+  spansDays: boolean;
 }
 
 export interface DayCloseReport {
@@ -79,7 +84,7 @@ function parsePayload<T>(json: string): T | null {
  */
 export async function dayCloseReport(
   db: Kysely<LedgerDatabase>,
-  params: { day: string; actorUserId?: string | null },
+  params: { day: string; actorUserId?: string | null; nowMs?: number },
 ): Promise<DayCloseReport> {
   await requireReportAccess(db, params.actorUserId);
   assertIsoDay(params.day, 'day');
@@ -97,22 +102,28 @@ export async function dayCloseReport(
   const nameOf = (id: string): string => names.get(id) ?? id;
 
   // ---- shifts --------------------------------------------------------------------------------
+  // Every shift that overlaps the day: opened before it ends and not closed before it starts. A shift
+  // left open through a whole day is listed on each day it spans, flagged `spansDays`.
   const shiftRows = await db
     .selectFrom('shifts')
-    .select(['id', 'opened_at', 'status'])
-    .where((eb) =>
-      eb.or([
-        eb.and([eb('opened_at', '>=', fromIso), eb('opened_at', '<', toExclusiveIso)]),
-        eb.and([eb('closed_at', '>=', fromIso), eb('closed_at', '<', toExclusiveIso)]),
-      ]),
-    )
+    .select(['id', 'opened_at', 'closed_at', 'status'])
+    .where('opened_at', '<', toExclusiveIso)
+    .where((eb) => eb.or([eb('closed_at', 'is', null), eb('closed_at', '>=', fromIso)]))
     .orderBy('opened_at', 'asc')
     .orderBy('id', 'asc')
     .execute();
+  const nowIso = new Date(params.nowMs ?? Date.now()).toISOString();
   const shifts: DayCloseShift[] = [];
   for (const s of shiftRows) {
     const z = await computeShiftZReport(db, s.id);
-    shifts.push({ ...z, userName: nameOf(z.userId) });
+    // Open shifts whose day is over are still running past it.
+    const endsAfter =
+      s.closed_at === null ? toExclusiveIso <= nowIso : s.closed_at >= toExclusiveIso;
+    shifts.push({
+      ...z,
+      userName: nameOf(z.userId),
+      spansDays: s.opened_at < fromIso || endsAfter,
+    });
   }
 
   // ---- the day's sales -----------------------------------------------------------------------

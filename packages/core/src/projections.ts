@@ -250,6 +250,7 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
         discount: line.discountUgx,
         cost_base: line.costBaseUgx,
         label_instructions: line.labelInstructions ?? null,
+        movement_id: line.movementId,
       })
       .onConflict((oc) => oc.column('id').doNothing())
       .execute();

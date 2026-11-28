@@ -22,7 +22,7 @@ export interface SalesReportRow {
   qtyBase: number;
   /** Net revenue: line price × quantity − line discount, less credit notes. Excludes tax and rounding. */
   revenueUgx: number;
-  /** Batch cost of what was sold (`sale_lines.cost_base × qty_base`). `null` without `costs.view`. */
+  /** Batch cost of what was sold (`sale_lines.cost_base × qty_base`, or the covering delivery's cost for a no-stock sale). `null` without `costs.view`. */
   costUgx: number | null;
   profitUgx: number | null;
   /** Gross margin in basis points of revenue (1250 = 12.50%). `null` without costs or revenue. */
@@ -36,8 +36,9 @@ export interface SalesReport {
   /** True when this person may not see cost and profit. */
   costsHidden: boolean;
   /**
-   * Sold lines with no batch (a negative-stock sale, Q06) carry no batch cost: profit on them is
-   * overstated until the next GRN reconciles them. The count lets the owner see that.
+   * Sold lines still waiting for a delivery to cover them (a negative-stock sale, Q06) have no
+   * batch cost yet: profit on them is overstated until a GRN covers them, then they are costed at
+   * the delivered batch. The count of lines still open lets the owner see that.
    */
   uncostedLines: number;
 }
@@ -51,6 +52,24 @@ interface FactRow {
   cost: number;
   uncosted: number;
 }
+
+/**
+ * Batch cost of one sale line (alias `sl`). A line from a batch carries it (`cost_base`). A line
+ * sold on no stock (Q06) has no batch and `cost_base = 0`; once a delivery covers it, that
+ * delivery books `negative_reconcile` movements against the line's movement, and the cost is
+ * those quantities at the cost of the batches they were taken from. Only the part still open
+ * stays uncosted (`SALE_LINE_OPEN_QTY_SQL`).
+ */
+export const SALE_LINE_COST_SQL = `CASE WHEN sl.batch_id IS NOT NULL THEN sl.cost_base * sl.qty_base
+  ELSE COALESCE((SELECT SUM(-rm.qty_base * rb.cost_per_base_unit)
+                 FROM stock_movements rm JOIN batches rb ON rb.id = rm.batch_id
+                 WHERE rm.ref_type = 'negative_reconcile' AND rm.ref_id = sl.movement_id), 0) END`;
+
+/** Units of a no-stock line that no delivery has covered yet (0 for a line from a batch). */
+export const SALE_LINE_OPEN_QTY_SQL = `CASE WHEN sl.batch_id IS NOT NULL THEN 0
+  ELSE sl.qty_base - COALESCE((SELECT SUM(-rm.qty_base)
+                               FROM stock_movements rm
+                               WHERE rm.ref_type = 'negative_reconcile' AND rm.ref_id = sl.movement_id), 0) END`;
 
 /**
  * The shared "fact" rows behind every sales/profit report: one row per sold line, plus one
@@ -71,7 +90,7 @@ export function salesFacts(fromIso: string, toExclusiveIso: string, channel: Sal
                os.cashier_id,
                'wholesale',
                NULL,
-               NULL,
+               0,
                -cl.qty_base,
                -cl.line_total,
                -(cl.qty_base * ol.cost_base)
@@ -86,10 +105,10 @@ export function salesFacts(fromIso: string, toExclusiveIso: string, channel: Sal
            s.cashier_id AS cashier_id,
            s.channel AS channel,
            s.id AS sale_id,
-           sl.batch_id AS batch_id,
+           ${sql.raw(SALE_LINE_OPEN_QTY_SQL)} AS open_qty,
            sl.qty_base AS qty_base,
            sl.qty * sl.unit_price - sl.discount AS revenue,
-           sl.cost_base * sl.qty_base AS cost
+           ${sql.raw(SALE_LINE_COST_SQL)} AS cost
     FROM sale_lines sl
     JOIN sales s ON s.id = sl.sale_id
     WHERE s.status = 'completed'
@@ -180,7 +199,7 @@ export async function salesReport(
            COALESCE(SUM(f.qty_base), 0) AS qty_base,
            COALESCE(SUM(f.revenue), 0) AS revenue,
            COALESCE(SUM(f.cost), 0) AS cost,
-           COALESCE(SUM(CASE WHEN f.sale_id IS NOT NULL AND f.batch_id IS NULL THEN 1 ELSE 0 END), 0) AS uncosted
+           COALESCE(SUM(CASE WHEN f.sale_id IS NOT NULL AND f.open_qty > 0 THEN 1 ELSE 0 END), 0) AS uncosted
     FROM f ${sql.raw(join)}
     GROUP BY k
     ORDER BY ${sql.raw(order)}`.execute(db);
