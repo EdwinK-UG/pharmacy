@@ -145,6 +145,15 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
     not only in the UI.
   - NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in
     partial refunds, unapplied account credit.
+- **From M08 review (fold into M09's PR or the next suitable milestone):**
+  - Outbox coverage query: look up coverage by alert id (`json_each`, or a
+    `notification_outbox_alerts` projection indexed on `alert_id`) instead of the 2,000 newest
+    rows ordered by wall-clock time.
+  - PWA cancel step: check all of this device's due rows, not only the first 20.
+  - **Before pilot (M14 at the latest):** a real migration and versioning mechanism for
+    projection schema changes (or a version bump that triggers `rebuildProjections`).
+    `CREATE TABLE IF NOT EXISTS` alone is not enough once a pilot ledger exists.
+  - Phase 2: elect one notifier device under sync (ADR-007).
 - **M11:** Identity fields move from `brand/*.json` to the verified licence. Licence lapse
   rules as in §2.
 - **M14:** Performance under 4× CPU throttling, plus a manual "measure on pilot PC" step in
