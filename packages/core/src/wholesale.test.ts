@@ -52,7 +52,7 @@ async function setup(): Promise<Harness> {
   const executor = new NodeSqliteExecutor(':memory:');
   const db = createDawaDb<LedgerDatabase>(executor);
   await runLedgerMigrations(db);
-  const bus = await CommandBus.open(db, 'dev-ws-1');
+  const bus = await CommandBus.open(db, 'dev-ws-1', 'unenforced');
   let n = 0;
   const seq = () => (n += 1);
   const ctx = (extra: Partial<CommandContext> = {}): CommandContext => ({

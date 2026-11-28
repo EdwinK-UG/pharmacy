@@ -525,7 +525,32 @@ export interface DutySessionsTable {
   ended_at: string | null;
 }
 
+/**
+ * The installed licence (`licence.installed`). `raw_json` is the licence FILE exactly as issued:
+ * every read re-verifies its Ed25519 signature, so editing this row (or any column derived from
+ * it) cannot change what the app believes. Single row, `id = 'current'`.
+ */
+export interface LicenceStateTable {
+  id: string;
+  licence_id: string;
+  revision: number;
+  raw_json: string;
+  installed_at: string;
+}
+
+/** One row per click-through acceptance of the end-user licence agreement (`eula.accepted`). */
+export interface EulaAcceptancesTable {
+  id: string;
+  eula_version: string;
+  text_hash: string;
+  licence_id: string | null;
+  accepted_by: string;
+  accepted_at: string;
+}
+
 export interface LedgerDatabase {
+  licence_state: LicenceStateTable;
+  eula_acceptances: EulaAcceptancesTable;
   users: UsersTable;
   role_permissions: RolePermissionsTable;
   duty_sessions: DutySessionsTable;
@@ -1179,6 +1204,26 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   await sql`CREATE INDEX IF NOT EXISTS idx_duty_open ON duty_sessions (device_id, ended_at)`.execute(
     db,
   );
+  // ---- M11 (licensing) -----------------------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS licence_state (
+      id TEXT PRIMARY KEY NOT NULL,
+      licence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      raw_json TEXT NOT NULL,
+      installed_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS eula_acceptances (
+      id TEXT PRIMARY KEY NOT NULL,
+      eula_version TEXT NOT NULL,
+      text_hash TEXT NOT NULL,
+      licence_id TEXT,
+      accepted_by TEXT NOT NULL,
+      accepted_at TEXT NOT NULL
+    )
+  `.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_type ON ops (type, hlc)`.execute(db);
 }

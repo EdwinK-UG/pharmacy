@@ -1,5 +1,5 @@
 import { parseDosageShorthand } from '@dawa/core';
-import type { TenantIdentity } from '@dawa/licensing';
+import { makeWatermark, type TenantIdentity } from '@dawa/licensing';
 import type {
   ReceiptDocument,
   ReceiptLineItem,
@@ -18,6 +18,9 @@ export interface PrintableCartLine {
   genericName?: string | null;
   dosageForm: string;
   unitName: string;
+  /** Base units in one `unitName`, and the base unit's name (for one label per FEFO split). */
+  unitBaseQty?: number;
+  baseUnitName?: string | undefined;
   qty: number;
   unitPriceUgx: number;
   discountUgx: number;
@@ -61,6 +64,8 @@ export function patientNameFrom(customerLabel: string): string | null {
 
 export interface BuildReceiptInput {
   tenant: TenantIdentity;
+  /** The verified licence id (null when none): written into the document's metadata. */
+  licenceId?: string | null;
   receiptNumber: string;
   issuedAtIso: string;
   cashierName: string;
@@ -86,6 +91,9 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
     genericName: l.genericName ?? null,
     qty: l.qty,
     unitLabel: l.unitName,
+    ...(l.unitBaseQty !== undefined && l.baseUnitName
+      ? { baseQty: l.unitBaseQty, baseUnitLabel: l.baseUnitName }
+      : {}),
     unitPriceUgx: l.unitPriceUgx,
     lineTotalUgx: l.qty * l.unitPriceUgx - l.discountUgx,
     labelInstructions: doseInstructionsFor(l),
@@ -97,6 +105,14 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
     legalName: input.tenant.legalName,
     address: input.tenant.address,
     tin: input.tenant.tin,
+    watermark: input.licenceId
+      ? makeWatermark(
+          input.licenceId,
+          'receipt',
+          input.receiptNumber,
+          Date.parse(input.issuedAtIso),
+        )
+      : null,
     receiptNumber: input.receiptNumber,
     issuedAtIso: input.issuedAtIso,
     cashierName: input.cashierName,

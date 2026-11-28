@@ -28,6 +28,30 @@ export {
 } from './catalogue-seeds.js';
 export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
 export {
+  assertMayExport,
+  buildDataExport,
+  redactCredentials,
+  exportMetadata,
+  type ExportContext,
+  type ExportMetadata,
+} from './data-export.js';
+export {
+  enforceLicence,
+  guardLicenceInstall,
+  hasAcceptedEula,
+  LicenceBlockedError,
+  LicenceInstallError,
+  READ_ONLY_ALLOWED_OPS,
+  readLicence,
+  readStoredLicence,
+  SALE_OP_TYPES,
+  verifyLicenceCached,
+  type LicenceBlockCode,
+  type LicenceEnforcement,
+  type LicencePolicy,
+  type LicenceReadout,
+} from './licence-gate.js';
+export {
   generateDemoCatalogueAndSales,
   type DemoGenerationSummary,
   type DemoGeneratorOptions,
@@ -306,6 +330,7 @@ export {
   DEFAULT_ROLE_PERMISSIONS,
   isPermission,
   isRole,
+  isSystemPrincipal,
   PASSWORD_ROLES,
   PERMISSION_LABELS,
   PERMISSIONS,
@@ -317,6 +342,8 @@ export {
   ROLE_LABELS,
   ROLES,
   rolesThatCan,
+  SYSTEM_PRINCIPAL_ID,
+  SYSTEM_PRINCIPAL_OPS,
   type Permission,
   type PermissionDecision,
   type PermissionRequirement,

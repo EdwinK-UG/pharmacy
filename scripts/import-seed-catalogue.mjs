@@ -51,7 +51,7 @@ const executor = new NodeSqliteExecutor(dbPath);
 const db = createDawaDb(executor);
 try {
   await runLedgerMigrations(db);
-  const bus = await CommandBus.open(db, 'dev-seed-cli');
+  const bus = await CommandBus.open(db, 'dev-seed-cli', 'unenforced');
   const ctx = {
     tenantId: 'ten-seed',
     branchId: 'br-main',

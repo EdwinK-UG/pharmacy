@@ -1,0 +1,114 @@
+{
+  "note": "Generated once with a throwaway key whose secret was discarded. Public data only. Used by TS and Rust tests to prove byte-identical canonical JSON and signature verification.",
+  "publicKeyHex": "3bdb9dd9c745fbb12214415f70075ad520543a1418cfed4d51baefdf69ec7718",
+  "valid": {
+    "v": 1,
+    "licenceId": "lic_2f1d6a723131d549bf83",
+    "type": "perpetual",
+    "tenant": {
+      "legalName": "VECTOR PHARMACY LIMITED — Ünïcode \"quotes\" \\ / <&>",
+      "tradingName": "Vector Pharmacy",
+      "premisesLicenceNo": "NDA/PRE/VEC/0001",
+      "address": "Plot 1, Kampala",
+      "tin": null
+    },
+    "licenceProfile": "wholesale_and_retail",
+    "branches": 1,
+    "seats": 2,
+    "features": ["pos", "receiving", "wholesale", "alerts"],
+    "maintenanceUntil": "2027-12-01",
+    "validUntil": null,
+    "brandPackHash": null,
+    "showAttribution": true,
+    "devices": [
+      {
+        "deviceId": "dev-vector-1",
+        "pubKey": "903af38d715a98f9c8d73ef2c8a19210aab60d6fdce620a1ec4ca4c3460b580a",
+        "fingerprintHash": "e068b53c0dc5e52db03d7d6786355f7aa3ace7b585c2cc38dccce08bd49b729d",
+        "activatedAt": "2026-01-01T09:00:00.000Z"
+      }
+    ],
+    "issuedAt": "2026-01-01T09:00:00.000Z",
+    "revision": 2,
+    "kid": "2889d205",
+    "sig": "ed25519:cImdm0POHhgYOdBSf3ltdZipy6RjgU430Lco74s0rkj-Dx2GwSTlNYhv_Ti8UBGYv4geyCf8mKMhIRGQO0hEDA"
+  },
+  "tampered": {
+    "v": 1,
+    "licenceId": "lic_2f1d6a723131d549bf83",
+    "type": "perpetual",
+    "tenant": {
+      "legalName": "SOMEONE ELSE LIMITED",
+      "tradingName": "Vector Pharmacy",
+      "premisesLicenceNo": "NDA/PRE/VEC/0001",
+      "address": "Plot 1, Kampala",
+      "tin": null
+    },
+    "licenceProfile": "wholesale_and_retail",
+    "branches": 1,
+    "seats": 2,
+    "features": ["pos", "receiving", "wholesale", "alerts"],
+    "maintenanceUntil": "2027-12-01",
+    "validUntil": null,
+    "brandPackHash": null,
+    "showAttribution": true,
+    "devices": [
+      {
+        "deviceId": "dev-vector-1",
+        "pubKey": "903af38d715a98f9c8d73ef2c8a19210aab60d6fdce620a1ec4ca4c3460b580a",
+        "fingerprintHash": "e068b53c0dc5e52db03d7d6786355f7aa3ace7b585c2cc38dccce08bd49b729d",
+        "activatedAt": "2026-01-01T09:00:00.000Z"
+      }
+    ],
+    "issuedAt": "2026-01-01T09:00:00.000Z",
+    "revision": 2,
+    "kid": "2889d205",
+    "sig": "ed25519:cImdm0POHhgYOdBSf3ltdZipy6RjgU430Lco74s0rkj-Dx2GwSTlNYhv_Ti8UBGYv4geyCf8mKMhIRGQO0hEDA"
+  },
+  "canonical": [
+    {
+      "value": null,
+      "expected": "null"
+    },
+    {
+      "value": true,
+      "expected": "true"
+    },
+    {
+      "value": 0,
+      "expected": "0"
+    },
+    {
+      "value": -7,
+      "expected": "-7"
+    },
+    {
+      "value": "a\"b\\c\u0001é€😀",
+      "expected": "\"a\\\"b\\\\c\\u0001é€😀\""
+    },
+    {
+      "value": [
+        1,
+        [
+          2,
+          {
+            "b": 1,
+            "a": []
+          }
+        ]
+      ],
+      "expected": "[1,[2,{\"a\":[],\"b\":1}]]"
+    },
+    {
+      "value": {
+        "z": 1,
+        "a": {
+          "y": null,
+          "b": "x"
+        },
+        "": 2
+      },
+      "expected": "{\"\":2,\"a\":{\"b\":\"x\",\"y\":null},\"z\":1}"
+    }
+  ]
+}

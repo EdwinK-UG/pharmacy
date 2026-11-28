@@ -21,6 +21,19 @@ export interface PrintIdentity {
   phone?: string | null;
   /** Printed ONLY when non-blank (the Titanium pilot has no TIN: PLAN §3.1 principle 6). */
   tin?: string | null;
+  /** Licence-ID watermark (PLAN §14.3 layer 4): written into the document's metadata, never printed. */
+  watermark?: DocumentWatermark | null;
+}
+
+export interface DocumentWatermark {
+  licenceId: string;
+  tag: string;
+}
+
+/** `<meta>` tags that carry the watermark in the saved/printed HTML (empty when there is none). */
+export function watermarkMeta(w: DocumentWatermark | null | undefined): string {
+  if (!w) return '';
+  return `<meta name="dawa-licence-id" content="${escapeHtml(w.licenceId)}" />\n<meta name="dawa-watermark" content="${escapeHtml(w.tag)}" />\n`;
 }
 
 /** One dispensing label (PLAN §4.5 / §9.6): one item, one pack. */
@@ -371,7 +384,7 @@ export function formatLabelsHtml(
 <html lang="${escapeHtml(messages.locale)}">
 <head>
 <meta charset="utf-8" />
-<title>${escapeHtml(title)}</title>
+${watermarkMeta(docs[0]?.watermark)}<title>${escapeHtml(title)}</title>
 <style>
   @page { size: ${String(spec.widthMm)}mm ${String(spec.heightMm)}mm; margin: 0; }
   html, body { margin: 0; padding: 0; color: #000; background: #fff; }

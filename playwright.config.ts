@@ -19,8 +19,10 @@ export default defineConfig({
   webServer: {
     // E2E runs on the pilot brand (profile wholesale_and_retail, one stock pool, retail home
     // screen) so the retail POS and the wholesale desk are both exercised (HANDOFF §7).
+    // The build trusts an EPHEMERAL licence public key (e2e/.keys, git-ignored); the tests sign
+    // their licences with its secret half. No real signing key is ever involved (Q11).
     command:
-      'DAWA_BRAND=titanium VITE_ENABLE_SPIKES=true pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
+      'pnpm --filter @dawa/licensing build && node scripts/e2e-licence-keys.mjs && DAWA_BRAND=titanium VITE_ENABLE_SPIKES=true VITE_LICENCE_PUBKEYS="$(cat e2e/.keys/public.hex)" pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env['CI'],
     timeout: 120_000,

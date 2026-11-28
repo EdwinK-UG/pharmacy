@@ -22,6 +22,7 @@ import {
   formatReceiptText,
   labelDocumentsFromReceipt,
   layoutReceipt,
+  type ReceiptLineItem,
 } from './receipt.js';
 import {
   formatKampalaDate,
@@ -569,5 +570,92 @@ describe('M09 carry-overs fixed in M10: batch splits and long identity headers',
     for (const p of pages) expect(p.length).toBeLessThanOrEqual(LABEL_SPECS['50x30'].maxLines);
     const text = pages.map((p) => p.map((l) => l.text).join(' ')).join(' ');
     for (let i = 0; i < 30; i += 1) expect(text).toContain(`w${String(i)}`);
+  });
+});
+
+describe('M11 carry-over: a FEFO split across pack and loose units prints ONE label in base units', () => {
+  const dose = 'Take 1 tablet 2 times a day for 5 days';
+  const base = (over: Partial<ReceiptLineItem>): ReceiptLineItem => ({
+    productId: 'p-pcm',
+    qty: 1,
+    unitLabel: 'tablet',
+    name: 'Panadol 500mg',
+    unitPriceUgx: 250,
+    lineTotalUgx: 0,
+    labelInstructions: dose,
+    baseQty: 1,
+    baseUnitLabel: 'tablet',
+    ...over,
+  });
+
+  it('one box (100 tablets) from one batch + 20 loose tablets from the next = one label of 120 tablets', () => {
+    const doc = {
+      ...pilotReceipt,
+      lines: [
+        base({ qty: 1, unitLabel: 'box (100)', baseQty: 100 }),
+        base({ qty: 20, unitLabel: 'tablet' }),
+      ],
+    };
+    const labels = labelDocumentsFromReceipt(doc);
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatchObject({ qty: 120, unitLabel: 'tablet', itemName: 'Panadol 500mg' });
+    // The receipt body still shows the two per-batch lines.
+    expect(formatReceiptText(doc, { dose: 'list' })).toContain('1 box (100) x');
+    expect(formatReceiptText(doc, { dose: 'list' })).toContain('20 tablet x');
+  });
+
+  it('a same-unit split keeps its own unit ("8 + 4 strips" is one label of 12 strips)', () => {
+    const labels = labelDocumentsFromReceipt({
+      ...pilotReceipt,
+      lines: [
+        base({ qty: 8, unitLabel: 'strip (10)', baseQty: 10 }),
+        base({ qty: 4, unitLabel: 'strip (10)', baseQty: 10 }),
+      ],
+    });
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatchObject({ qty: 12, unitLabel: 'strip (10)' });
+  });
+
+  it('different products, doses or base units never merge; lines without base info fall back to unit', () => {
+    const labels = labelDocumentsFromReceipt({
+      ...pilotReceipt,
+      lines: [
+        base({ qty: 1, unitLabel: 'box (100)', baseQty: 100 }),
+        base({ qty: 5, unitLabel: 'tablet', labelInstructions: 'Take 2 tablets daily' }),
+        base({
+          qty: 2,
+          unitLabel: 'bottle',
+          baseQty: 100,
+          baseUnitLabel: 'ml',
+          productId: 'p-syr',
+        }),
+        { ...base({ qty: 3, unitLabel: 'tablet' }), baseQty: 0 },
+      ],
+    });
+    expect(labels).toHaveLength(4);
+  });
+});
+
+describe('M11: the licence-ID watermark rides in the metadata, never on the paper', () => {
+  const marked = {
+    ...pilotReceipt,
+    watermark: { licenceId: 'lic_abc1234567', tag: 'wm_0123456789abcdef' },
+  };
+
+  it('is written into receipt and label HTML as meta tags, and not into the printed text', () => {
+    const html = formatReceiptHtml(marked, { dose: 'list' });
+    expect(html).toContain('<meta name="dawa-licence-id" content="lic_abc1234567" />');
+    expect(html).toContain('<meta name="dawa-watermark" content="wm_0123456789abcdef" />');
+    const labels = labelDocumentsFromReceipt(marked);
+    expect(labels[0]?.watermark).toEqual(marked.watermark);
+    expect(formatLabelsHtml(labels, '50x30')).toContain('dawa-licence-id');
+    expect(formatReceiptText(marked, { dose: 'tearOff' })).not.toMatch(/lic_abc|wm_0123/);
+    expect(describeEscPos(formatEscPosReceipt(marked, { dose: 'list' }))).not.toMatch(
+      /lic_abc|wm_0123/,
+    );
+  });
+
+  it('a document with no licence has no watermark tags', () => {
+    expect(formatReceiptHtml(pilotReceipt, { dose: 'list' })).not.toContain('dawa-licence-id');
   });
 });

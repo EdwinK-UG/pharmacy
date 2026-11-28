@@ -1,4 +1,6 @@
 import { expect, type Page } from '@playwright/test';
+import type { Licence } from '../packages/licensing/src/index.js';
+import { activateThroughScreen, type TestLicenceOptions } from './licence-helpers.js';
 
 /**
  * Every browser test starts on a fresh ledger, so the app first asks for the owner (first-run
@@ -14,8 +16,16 @@ export const DISPENSER = { name: 'Dina Dispenser', pin: '8642' } as const;
 
 const CHEAP = { N: 1024, r: 8, p: 1 };
 
-/** Opens the app, creates the owner on the empty ledger, and ends signed in as the owner. */
-export async function openApp(page: Page, url = '/'): Promise<void> {
+/**
+ * Opens the app, activates it with a freshly signed test licence (the vendor's offline step,
+ * played by `licence-helpers.ts`), accepts the licence agreement, creates the owner on the empty
+ * ledger, and ends signed in as the owner.
+ */
+export async function openApp(
+  page: Page,
+  url = '/',
+  licence: TestLicenceOptions = {},
+): Promise<Licence> {
   await page.addInitScript((cost) => {
     (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
       pin: cost,
@@ -23,6 +33,7 @@ export async function openApp(page: Page, url = '/'): Promise<void> {
     };
   }, CHEAP);
   await page.goto(url);
+  const installed = await activateThroughScreen(page, licence);
   await page.getByTestId('fr-name').fill(OWNER.name);
   await page.getByTestId('fr-password').fill(OWNER.password);
   await page.getByTestId('fr-password2').fill(OWNER.password);
@@ -30,6 +41,7 @@ export async function openApp(page: Page, url = '/'): Promise<void> {
   await page.getByTestId('fr-pin2').fill(OWNER.pin);
   await page.getByTestId('fr-submit').click();
   await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+  return installed;
 }
 
 /** Picks a name on the sign-in or lock screen and enters the PIN. */

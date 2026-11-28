@@ -8,6 +8,8 @@ import {
   type SqliteExecutor,
   type TauriInvokeFn,
 } from '@dawa/db';
+import { EULA_VERSION } from '@dawa/licensing';
+import { getDevicePublicKey } from '../licence/device.js';
 import { isTauriRuntime } from '../pwa.js';
 
 export type DawaLedgerDb = ReturnType<typeof createDawaDb<LedgerDatabase>>;
@@ -41,6 +43,18 @@ export function getTauriInvoke(): TauriInvokeFn | null {
     : null;
 }
 
+async function trustedLicenceKeys(invoke: TauriInvokeFn | null): Promise<readonly string[]> {
+  if (invoke) {
+    try {
+      const fromRust = await invoke<string[]>('licence_trusted_keys');
+      if (Array.isArray(fromRust) && fromRust.length > 0) return fromRust;
+    } catch {
+      // An older shell without the command: fall back to the build's own keys.
+    }
+  }
+  return __DAWA_LICENCE_PUBKEYS__;
+}
+
 let ledgerPromise: Promise<AppLedgerHandle> | null = null;
 
 /**
@@ -70,7 +84,14 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
       const db = createDawaDb<LedgerDatabase>(executor);
       await runLedgerMigrations(db);
       const deviceId = getOrCreateDeviceId();
-      const bus = await CommandBus.open(db, deviceId);
+      // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
+      // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the
+      // public keys this build was made with. A build with no keys trusts no licence.
+      const bus = await CommandBus.open(db, deviceId, {
+        trustedPublicKeys: await trustedLicenceKeys(tauriInvoke),
+        devicePublicKey: getDevicePublicKey(),
+        requiredEulaVersion: EULA_VERSION,
+      });
 
       const existingGenerics = await db
         .selectFrom('generics')

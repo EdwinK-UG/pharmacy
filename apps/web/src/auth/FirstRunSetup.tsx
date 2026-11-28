@@ -1,6 +1,6 @@
 import { passwordProblem, pinProblem } from '@dawa/core';
 import { useState } from 'react';
-import { getActiveTenantIdentity } from '../tenant.js';
+import { useTenantIdentity } from '../tenant.js';
 
 /**
  * First run on a fresh ledger: create the owner. Nothing else can happen until an owner exists,
@@ -16,7 +16,7 @@ export function FirstRunSetup({
     initials: string;
   }) => Promise<void>;
 }) {
-  const tenant = getActiveTenantIdentity();
+  const tenant = useTenantIdentity();
   const [name, setName] = useState('');
   const [initials, setInitials] = useState('');
   const [password, setPassword] = useState('');

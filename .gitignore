@@ -39,3 +39,8 @@ Thumbs.db
 !.vscode/extensions.json
 .idea/
 apps/web/public/zxing/
+
+# Licence signing keys (the vendor's secret key must NEVER be in this repository)
+licence-signing.secret.hex
+*.secret.hex
+e2e/.keys/

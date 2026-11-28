@@ -3,6 +3,7 @@ import { NodeSqliteExecutor } from '@dawa/db/node';
 import type { Kysely } from 'kysely';
 import { quickAddProduct } from './catalogue-seeds.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
+import type { LicenceEnforcement } from './licence-gate.js';
 
 /** Shared in-memory ledger harness for the M07+ test files. */
 export const TEST_NOW = 1_764_288_000_000; // 2025-11-28T00:00:00Z
@@ -15,11 +16,14 @@ export interface TestHarness {
   close: () => void;
 }
 
-export async function setupHarness(deviceId = 'dev-t-1'): Promise<TestHarness> {
+export async function setupHarness(
+  deviceId = 'dev-t-1',
+  licence: LicenceEnforcement = 'unenforced',
+): Promise<TestHarness> {
   const executor = new NodeSqliteExecutor(':memory:');
   const db = createDawaDb<LedgerDatabase>(executor);
   await runLedgerMigrations(db);
-  const bus = await CommandBus.open(db, deviceId);
+  const bus = await CommandBus.open(db, deviceId, licence);
   let n = 0;
   const ctx = (extra: Partial<CommandContext> = {}): CommandContext => ({
     tenantId: 'ten-pilot',

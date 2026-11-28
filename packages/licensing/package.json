@@ -12,6 +12,15 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run src"
+    "test": "vitest run src",
+    "licence": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@noble/curves": "2.2.0",
+    "@noble/hashes": "2.2.0",
+    "zod": "4.6.7"
+  },
+  "bin": {
+    "dawa-licence": "./dist/cli.js"
   }
 }

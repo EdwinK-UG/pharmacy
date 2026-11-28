@@ -17,6 +17,7 @@ import {
   type PriceBreak,
 } from '@dawa/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import { actorId } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
@@ -65,11 +66,16 @@ export function InvoiceBuilder({
   const [ackWarn, setAckWarn] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
   const [shortReasons, setShortReasons] = useState<Record<string, string>>({});
-  const { can, requestApproval } = useAuth();
+  const { can, requestApproval, user: signedInUser } = useAuth();
   // Credit over the limit: the signed-in user may hold the right themselves, or a second person
   // with it approves (their id goes on the op as the approver).
   const [creditApprover, setCreditApprover] = useState<string | null>(null);
   const [pinApproved, setPinApproved] = useState(false);
+  // A credit-limit approval belongs to one person's session: a user switch or lock drops it.
+  useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
+    setCreditApprover(null);
+    setPinApproved(false);
+  });
   const [signed, setSigned] = useState({
     ref: '',
     name: '',
@@ -356,7 +362,10 @@ export function InvoiceBuilder({
     setError(null);
     try {
       const { handle, ctx } = await deskContext(
-        creditEval.outcome === 'pin' && creditApprover ? { approverUserId: creditApprover } : {},
+        creditEval.outcome === 'pin' &&
+          usableCarriedApprover(creditApprover, signedInUser?.id ?? null)
+          ? { approverUserId: creditApprover as string }
+          : {},
       );
       const { db, bus } = handle;
       const nowMs = Date.now();
@@ -464,6 +473,7 @@ export function InvoiceBuilder({
     canIssue,
     creditEval.outcome,
     creditApprover,
+    signedInUser?.id,
     requestApproval,
     compliance,
     signed,

@@ -1,4 +1,5 @@
 mod db;
+mod licence;
 mod smtp;
 mod smtp_core;
 
@@ -37,7 +38,10 @@ pub fn run() {
             smtp::smtp_status,
             smtp::smtp_save_config,
             smtp::smtp_clear_config,
-            smtp::smtp_send
+            smtp::smtp_send,
+            licence::licence_verify,
+            licence::licence_trusted_keys,
+            licence::licence_build_id
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

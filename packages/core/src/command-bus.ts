@@ -20,6 +20,13 @@ import {
   guardPharmacistOnDuty,
   guardUserOp,
 } from './authorization.js';
+import {
+  enforceLicence,
+  guardLicenceInstall,
+  readLicence,
+  type LicenceEnforcement,
+  type LicenceReadout,
+} from './licence-gate.js';
 import { loadSettings } from './settings.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
@@ -63,16 +70,39 @@ export class CommandBus {
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
     private readonly deviceId: string,
+    /**
+     * Licensing enforcement (PLAN §16 rule 10). Required, so leaving it out is a compile error;
+     * only unit tests and offline tools pass `'unenforced'` (a test scans the app source for it).
+     */
+    private readonly licence: LicenceEnforcement,
   ) {
     this.clock = new HlcClock(deviceId);
+  }
+
+  /**
+   * The licence as the core sees it right now (verified again from the stored file), or null on
+   * an unenforced bus. The UI reads this to explain a block; the bus enforces it regardless.
+   */
+  async readLicence(nowMs: number = Date.now()): Promise<LicenceReadout | null> {
+    if (this.licence === 'unenforced') return null;
+    return readLicence(this.db, this.licence, this.deviceId, nowMs);
+  }
+
+  /** How far the PC clock is behind the newest op this ledger has seen (0 if not behind). */
+  clockBehindMs(nowMs: number = Date.now()): number {
+    return Math.max(0, this.clock.highestWallMs - nowMs);
   }
 
   /**
    * Opens a CommandBus and seeds its HlcClock from the highest stored HLC in `ops`,
    * ensuring restarts on a PC whose wall clock moved backwards remain monotonic.
    */
-  static async open(db: Kysely<LedgerDatabase>, deviceId: string): Promise<CommandBus> {
-    const bus = new CommandBus(db, deviceId);
+  static async open(
+    db: Kysely<LedgerDatabase>,
+    deviceId: string,
+    licence: LicenceEnforcement,
+  ): Promise<CommandBus> {
+    const bus = new CommandBus(db, deviceId, licence);
     await bus.seedClockFromDb(db);
     return bus;
   }
@@ -119,6 +149,18 @@ export class CommandBus {
     return this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
         await this.seedClockFromDb(trx);
+      }
+
+      // Licence first: a blocked licence refuses the op before anything else is looked at.
+      if (this.licence !== 'unenforced') {
+        await enforceLicence(trx, this.licence, this.deviceId, cmd.type, ctx.nowMs ?? Date.now());
+        if (cmd.type === 'licence.installed') {
+          await guardLicenceInstall(
+            trx,
+            this.licence,
+            validatedPayload as LedgerOpPayloadMap['licence.installed'],
+          );
+        }
       }
 
       // Who may do this? Roles are enforced here, not only in the UI (PLAN §13).

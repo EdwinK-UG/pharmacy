@@ -52,7 +52,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
   it('enforces built-in safety blocks, rebuilds identical projections, and detects tampering', async () => {
     const { db } = await createTestLedger();
     try {
-      const bus = new CommandBus(db, 'dev-t1');
+      const bus = new CommandBus(db, 'dev-t1', 'unenforced');
 
       await bus.dispatch(
         {
@@ -264,7 +264,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
   it('reconciles unallocated negative-stock sales on the next GRN receipt (Q06)', async () => {
     const { db } = await createTestLedger();
     try {
-      const bus = new CommandBus(db, 'dev-t1');
+      const bus = new CommandBus(db, 'dev-t1', 'unenforced');
 
       await bus.dispatch(
         {
@@ -354,8 +354,8 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
     const mergedInterleaved = await createTestLedger();
 
     try {
-      const bus1 = new CommandBus(d1.db, 'dev-till-1');
-      const bus2 = new CommandBus(d2.db, 'dev-till-2');
+      const bus1 = new CommandBus(d1.db, 'dev-till-1', 'unenforced');
+      const bus2 = new CommandBus(d2.db, 'dev-till-2', 'unenforced');
 
       // Shared initial seed op (created on dev-till-1)
       const seedProd = await bus1.dispatch(
@@ -489,15 +489,15 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       const dev2Ops: Op[] = [d2ProdEdit, d2Sale];
 
       // Order A: all Device 1 ops, then all Device 2 ops
-      const busA = new CommandBus(mergedOrderA.db, 'dev-hub-a');
+      const busA = new CommandBus(mergedOrderA.db, 'dev-hub-a', 'unenforced');
       await busA.ingestRemoteOps([...dev1Ops, ...dev2Ops]);
 
       // Order B: Device 2 ops FIRST, then Device 1 ops (completely reversed across devices!)
-      const busB = new CommandBus(mergedOrderB.db, 'dev-hub-b');
+      const busB = new CommandBus(mergedOrderB.db, 'dev-hub-b', 'unenforced');
       await busB.ingestRemoteOps([...dev2Ops, ...dev1Ops]);
 
       // Order C: interleaved
-      const busC = new CommandBus(mergedInterleaved.db, 'dev-hub-c');
+      const busC = new CommandBus(mergedInterleaved.db, 'dev-hub-c', 'unenforced');
       await busC.ingestRemoteOps([seedProd, d2ProdEdit, seedBatch, d2Sale, d1ProdEdit, d1Sale]);
 
       const snapA = await snapshotProjections(mergedOrderA.db);
@@ -541,7 +541,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       const day2 = 1_764_355_200_000; // 2025-11-28T16:00:00Z
       const day1 = day2 - 86_400_000; // 1 day earlier (e.g. dead CMOS battery)
 
-      const busBeforeRestart = await CommandBus.open(db, 'dev-cmos');
+      const busBeforeRestart = await CommandBus.open(db, 'dev-cmos', 'unenforced');
       const op1 = await busBeforeRestart.dispatch(
         {
           type: 'product.upserted',
@@ -567,7 +567,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       );
 
       // Simulate app restart with PC clock 1 day in the past
-      const busAfterRestart = await CommandBus.open(db, 'dev-cmos');
+      const busAfterRestart = await CommandBus.open(db, 'dev-cmos', 'unenforced');
       const op3 = await busAfterRestart.dispatch(
         {
           type: 'product.upserted',
@@ -612,8 +612,8 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
     const source = await createTestLedger();
     const target = await createTestLedger();
     try {
-      const srcBus = await CommandBus.open(source.db, 'dev-src');
-      const tgtBus = await CommandBus.open(target.db, 'dev-tgt');
+      const srcBus = await CommandBus.open(source.db, 'dev-src', 'unenforced');
+      const tgtBus = await CommandBus.open(target.db, 'dev-tgt', 'unenforced');
 
       const op1 = await srcBus.dispatch(
         {
@@ -686,7 +686,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       const oneAmKampalaUtc = '2026-06-01T22:00:00.000Z';
       expect(toKampalaIsoDate(oneAmKampalaUtc)).toBe('2026-06-02');
 
-      const bus = await CommandBus.open(db, 'dev-kla');
+      const bus = await CommandBus.open(db, 'dev-kla', 'unenforced');
       const ctxWithoutAsOf: CommandContext = {
         tenantId: 'ten-pilot',
         branchId: 'br-main',

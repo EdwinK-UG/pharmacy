@@ -18,7 +18,12 @@ export interface AlertsEngineState {
  * stock changes (`trigger`), every ten minutes (expiry is time-based), and when the device comes
  * back online (queued e-mail is delivered then).
  */
-export function useAlertsEngine(trigger: number, enabled: boolean): AlertsEngineState {
+export function useAlertsEngine(
+  trigger: number,
+  enabled: boolean,
+  /** Who is signed in (null while locked): unread counts are per person, so re-count on change. */
+  signedInUserId: string | null = null,
+): AlertsEngineState {
   const [state, setState] = useState<Omit<AlertsEngineState, 'runNow'>>({
     unread: 0,
     lastRun: null,
@@ -62,7 +67,7 @@ export function useAlertsEngine(trigger: number, enabled: boolean): AlertsEngine
   useEffect(() => {
     const t = window.setTimeout(() => void runNow(), 300);
     return () => window.clearTimeout(t);
-  }, [runNow, trigger]);
+  }, [runNow, trigger, signedInUserId]);
 
   useEffect(() => {
     const id = window.setInterval(() => void runNow(), INTERVAL_MS);

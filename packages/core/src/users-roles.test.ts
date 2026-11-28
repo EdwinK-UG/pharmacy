@@ -865,7 +865,9 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
         h.ctx({ actorUserId: OWNER }),
       );
       await h.bus.dispatch(dutyStart(PHARM), h.ctx({ actorUserId: PHARM }));
-      const otherTill = await (await import('./command-bus.js')).CommandBus.open(h.db, 'dev-other');
+      const otherTill = await (
+        await import('./command-bus.js')
+      ).CommandBus.open(h.db, 'dev-other', 'unenforced');
       const ctx: CommandContext = { ...h.ctx({ actorUserId: CASH }), deviceId: 'dev-other' };
       await expect(
         otherTill.dispatch(

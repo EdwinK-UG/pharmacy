@@ -1,7 +1,28 @@
 @import 'tailwindcss';
 
+/*
+ * Brand tokens (PLAN §14.2). The whole UI is styled with Tailwind's `teal-*` shades; they are
+ * mapped onto these custom properties, which `applyBrandTokens` (brand/apply.ts) sets from the
+ * active brand pack at start-up. The defaults below are the stock teal, used until then.
+ */
 :root {
   --brand-primary: #0f766e;
-  --brand-primary-dark: #115e59;
+  --brand-primary-50: #f0fdfa;
+  --brand-primary-100: #ccfbf1;
+  --brand-primary-200: #99f6e4;
+  --brand-primary-700: #0f766e;
+  --brand-primary-800: #115e59;
+  --brand-primary-900: #134e4a;
+  --brand-accent: #f59e0b;
   --brand-surface: #f8fafc;
+  --brand-on-primary: #ffffff;
+}
+
+@theme {
+  --color-teal-50: var(--brand-primary-50);
+  --color-teal-100: var(--brand-primary-100);
+  --color-teal-200: var(--brand-primary-200);
+  --color-teal-700: var(--brand-primary-700);
+  --color-teal-800: var(--brand-primary-800);
+  --color-teal-900: var(--brand-primary-900);
 }
