@@ -64,7 +64,11 @@ describe('rule pack UG-pharmacist-on-duty-v1', () => {
       expect(isPomRegClass('OTC', scope)).toBe(false);
       expect(isPomRegClass('Unclassified', scope)).toBe(false);
     }
-    const sale = { mode: 'block', lineRegClasses: ['OTC', 'ClassC'], pharmacistPresent: false } as const;
+    const sale = {
+      mode: 'block',
+      lineRegClasses: ['OTC', 'ClassC'],
+      pharmacistPresent: false,
+    } as const;
     expect(evaluatePharmacistOnDuty(sale)).toBeNull();
     expect(evaluatePharmacistOnDuty({ ...sale, scope: 'classes_a_b' })).toBeNull();
     expect(evaluatePharmacistOnDuty({ ...sale, scope: 'classes_a_b_c' })).toMatchObject({

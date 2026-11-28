@@ -86,7 +86,10 @@ GitHub Actions → **Windows Desktop Build** → *Run workflow*:
   different licence is installed).
 
 Pull requests build every pack with an ephemeral public key: the installer is branded and
-complete but trusts no real licence, so it cannot sell. Windows code signing is the M14 hook.
+complete but trusts no real licence, so it cannot sell. Windows code signing is an optional,
+env-gated step in the same workflow (secrets `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`);
+see [RUNBOOK.md](RUNBOOK.md) §13. The whole installation, step by step for the owner, is in
+[RUNBOOK.md](RUNBOOK.md).
 
 ## Local development
 

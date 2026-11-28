@@ -178,6 +178,12 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await page.getByTestId('ws-ret-customer').selectOption({ label: 'Kisenyi Pharmacy' });
   await page.getByTestId('ws-ret-invoice').selectOption({ index: 2 }); // the Panadol invoice
   await page.getByTestId('ws-ret-qty').first().fill('1');
+  // Q23: the screen says what the credit does. This invoice is on credit, so it reduces the debt
+  // and there is nothing to pay back; the owner's default (pay back) is pre-selected.
+  await expect(page.getByTestId('ws-ret-excess')).toHaveValue('pay_back');
+  await expect(page.getByTestId('ws-ret-summary')).toContainText(
+    'reduces what the invoice still owes',
+  );
   await page.getByTestId('ws-ret-submit').click();
   await expect(page.getByTestId('ws-ret-error')).toContainText('reason is required');
   await page.getByTestId('ws-ret-reason').fill('Wrong strength ordered');

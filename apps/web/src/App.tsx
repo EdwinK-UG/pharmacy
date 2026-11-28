@@ -2,11 +2,13 @@ import {
   addMonthsIso,
   buildUserCreatedPayload,
   formatUgx,
+  generateDemoCatalogueAndSales,
   quickAddProduct,
   ROLE_LABELS,
   SEED_GENERICS,
   toKampalaIsoDate,
   ugx,
+  verifyLedgerIntegrity,
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
@@ -69,6 +71,12 @@ interface CataloguePreviewItem {
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
  * the owner is created on first run, then each person picks their name and enters a PIN.
  */
+/** A stocked product the performance run scans and searches for (M14). */
+interface SeedProbe {
+  name: string;
+  barcode: string;
+}
+
 export function App() {
   const spike =
     __DAWA_ENABLE_SPIKES__ &&
@@ -215,6 +223,17 @@ function AppShell() {
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
+      __DAWA_TEST_LEDGER_STATS__?: () => Promise<{
+        sales: number;
+        saleLines: number;
+        ops: number;
+        integrityValid: boolean;
+      }>;
+      __DAWA_TEST_SEED_20K__?: (o: {
+        products: number;
+        days: number;
+        salesPerDay: number;
+      }) => Promise<SeedProbe[]>;
     };
     win.__DAWA_TEST_SEED_POS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -406,6 +425,68 @@ function AppShell() {
       }
       await auth.refresh();
     };
+    // Performance CI (M14): fills the app's own ledger with the §4.1 reference pharmacy (20,000
+    // products with stock; optionally sales history) through the same projections the app uses, then
+    // hands back a few stocked products with barcodes for the measurements to scan and search for.
+    win.__DAWA_TEST_SEED_20K__ = async (o) => {
+      const handle = await getAppLedger();
+      await generateDemoCatalogueAndSales(handle.db, {
+        productCount: o.products,
+        daysOfSales: o.days,
+        salesPerDay: o.salesPerDay,
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        // Its own device chain, as history synced from another till would be: the app's own
+        // background tasks keep appending ops on THIS device while the (long) seeding runs.
+        deviceId: 'dev-perf-seed',
+        actorUserId: actorIdOr('usr-e2e-seed'),
+      });
+      await refreshCatalogue();
+      setCatalogVersion((v) => v + 1);
+      // Products that can really be sold today: an available, in-date batch that covers one scan.
+      const horizon = toKampalaIsoDate(Date.now() + 90 * 86_400_000);
+      const rows = await handle.db
+        .selectFrom('products')
+        .innerJoin('product_barcodes', 'product_barcodes.product_id', 'products.id')
+        .innerJoin('batches', 'batches.product_id', 'products.id')
+        .innerJoin('stock_levels', 'stock_levels.batch_id', 'batches.id')
+        .innerJoin('product_units', (j) =>
+          j
+            .onRef('product_units.product_id', '=', 'products.id')
+            .onRef('product_units.level', '=', 'product_barcodes.unit_level'),
+        )
+        .select(['products.brand_name as name', 'product_barcodes.code as barcode'])
+        // one scan of the barcode's own unit must be fully covered by this batch (no negative stock)
+        .whereRef('stock_levels.qty_base', '>=', 'product_units.base_qty')
+        .where('batches.status', '=', 'available')
+        .where('batches.expiry_date', '>', horizon)
+        .where('products.reg_class', 'in', ['OTC', 'ClassC'])
+        .groupBy(['products.id', 'products.brand_name', 'product_barcodes.code'])
+        .orderBy('products.id')
+        .limit(40)
+        .execute();
+      return rows;
+    };
+    // Crash tests (M14): what is really committed, and whether the ledger still verifies.
+    win.__DAWA_TEST_LEDGER_STATS__ = async () => {
+      const { db } = await getAppLedger();
+      const count = async (table: 'sales' | 'sale_lines' | 'ops') =>
+        Number(
+          (
+            await db
+              .selectFrom(table)
+              .select((eb) => eb.fn.countAll().as('n'))
+              .executeTakeFirstOrThrow()
+          ).n,
+        );
+      const integrity = await verifyLedgerIntegrity(db);
+      return {
+        sales: await count('sales'),
+        saleLines: await count('sale_lines'),
+        ops: await count('ops'),
+        integrityValid: integrity.valid,
+      };
+    };
     win.__DAWA_TEST_SEED_ALERTS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
       const baseNow = Date.now();
@@ -464,6 +545,8 @@ function AppShell() {
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
       delete win.__DAWA_TEST_SEED_USERS__;
+      delete win.__DAWA_TEST_SEED_20K__;
+      delete win.__DAWA_TEST_LEDGER_STATS__;
     };
   }, [refreshCatalogue, auth]);
 

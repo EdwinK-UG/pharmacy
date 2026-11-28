@@ -100,7 +100,11 @@ Licences checked with `pnpm licenses list`: the transitive dependencies are `@pd
 ### 7. Z-report consolidation
 
 `computeShiftZReport` (M05/M07/M08) stays the single source of per-shift cash maths. The day close
-(`dayCloseReport`) calls it for every shift opened or closed that day and adds the day-level totals,
+(`dayCloseReport`) calls it for every shift that overlaps the day (opened before the day ended and
+not closed before it began, so a shift still open through a whole weekend appears on each day of
+it). A shift that crosses midnight carries a `spansDays` flag, shown on screen with a note, because
+its expected and counted cash are whole-shift figures while the day's sales and payments count only
+that day. The day close adds the day-level totals,
 payments net of change (same rule), voids/refunds/discounts by person, cash received on account (the
 Q21 hand-off) and cash handed back for wholesale returns (Q30). The POS shift panel is unchanged.
 
@@ -137,8 +141,12 @@ verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 year
   still needs a real measurement (M14 RUNBOOK).
 - The slowest views are the whole-2-years sales groupings at about 2 to 2.6 s: a full scan of
   about 130,000 sale lines. A 30-day or 1-year range is a proportional fraction of that. Reports
-  never block the till (they run on the single connection but are read-only and short; the POS
-  search is an in-memory index in its own worker).
+  do **not** run beside the till for free: they share the single SQLite connection, so a sale
+  committed while a long report runs waits for it (about 2 to 2.6 s for a whole-2-years grouping
+  in WASM). That is harmless on the pilot's one PC, where the same person is looking at the report
+  and not selling, but it is not "never blocks". Reports are read-only (no ops, no writes), and
+  the POS search is an in-memory index in its own worker, so typing in the POS is never delayed.
+  If a second till shares the database (Phase 2 LAN hub), long ranges should run on a replica.
 - Reproduce: `node scripts/generate-demo-db.mjs tmp/dawa-demo-20k.sqlite3 --products 20000 --days 730
   --sales-per-day 60 && node scripts/bench-reports.mjs tmp/dawa-demo-20k.sqlite3` (native), and
   `DAWA_REPORTS_PERF=1 pnpm test:e2e e2e/reports-perf.spec.ts` (browser, about 11 minutes, mostly

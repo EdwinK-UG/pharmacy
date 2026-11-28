@@ -1,0 +1,21 @@
+import { expect, test } from '@playwright/test';
+import { openApp } from './auth-helpers.js';
+
+/** M14: the owner's "Speed check" (RUNBOOK §11) runs on the Backups page and changes nothing. */
+test('the Speed check times the slow jobs and writes nothing to the ledger', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openApp(page);
+  await page.getByTestId('nav-backup').click();
+  await page.getByTestId('speed-check-run').click();
+  const table = page.getByTestId('speed-check-table');
+  await expect(table).toBeVisible({ timeout: 150_000 });
+  for (const what of [
+    'PIN check',
+    'Search in 20,000 products',
+    'Backup passphrase (Argon2id',
+    'Sales by day, last 2 years',
+    'Stock valuation by product',
+  ]) {
+    await expect(table).toContainText(what);
+  }
+});

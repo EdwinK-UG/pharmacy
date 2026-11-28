@@ -1,0 +1,137 @@
+name: Performance (20k products, 4x CPU throttle)
+
+# PLAN §4.1 budgets on the reference pharmacy (20,000 products + 2 years of sales), in the real POS,
+# under Chromium's 4x CPU throttle (the stand-in for the 4 GB Windows 10 pilot PC). Seeding the
+# reference database takes a few minutes, so this is its own workflow:
+#   - pull requests that touch the code the budgets depend on, and every push to dev/phase-1;
+#   - any pull request carrying the `perf` label;
+#   - every night (also runs the long M13 reports benchmark), and on demand.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'apps/web/**'
+      - 'packages/core/**'
+      - 'packages/db/**'
+      - 'packages/search/**'
+      - 'packages/ui/**'
+      - 'e2e/performance.spec.ts'
+      - 'e2e/reports-perf.spec.ts'
+      - 'playwright.config.ts'
+      - '.github/workflows/perf.yml'
+  push:
+    branches:
+      - dev/phase-1
+  schedule:
+    - cron: '17 2 * * *' # 02:17 UTC, nightly
+  workflow_dispatch:
+    inputs:
+      products:
+        description: 'Number of products in the reference pharmacy'
+        required: false
+        default: '20000'
+      reports:
+        description: 'Also run the long reports benchmark (e2e/reports-perf.spec.ts)'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  budgets:
+    name: PLAN §4.1 budgets (search, scan, sale, cold start)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # a `labeled` event for some other label should not start a 60-minute run
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'perf'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run the budgets (20k products, 4x CPU throttle)
+        env:
+          DAWA_PERF: '1'
+          DAWA_PERF_PRODUCTS: ${{ inputs.products || '20000' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # no retries: a budget that only passes the second time is not a pass
+        run: pnpm exec playwright test e2e/performance.spec.ts --trace off --retries=0 2>&1 | tee perf.log
+      - name: Show the measured numbers
+        if: always()
+        run: |
+          {
+            echo '### PLAN §4.1 budgets'
+            echo '```'
+            grep -E '\[PERF_' perf.log || echo 'no numbers (the run did not get that far)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-budgets
+          path: |
+            perf.log
+            playwright-report
+          if-no-files-found: ignore
+
+  reports:
+    name: Reports benchmark (20k products, 2 years of sales, 4x throttle)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # long: nightly, on demand, or behind the `perf-reports` label
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.reports) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'perf-reports'))
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run the reports benchmark
+        env:
+          DAWA_REPORTS_PERF: '1'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm exec playwright test e2e/reports-perf.spec.ts --trace off --retries=0 2>&1 | tee reports-perf.log
+      - name: Show the measured numbers
+        if: always()
+        run: |
+          {
+            echo '### Reports benchmark'
+            echo '```'
+            grep -E '\[REPORTS_PERF' reports-perf.log || echo 'no numbers'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-reports
+          path: reports-perf.log
+          if-no-files-found: ignore

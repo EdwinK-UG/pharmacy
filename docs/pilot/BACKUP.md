@@ -1,4 +1,7 @@
-# Backup & restore: owner guide and runbook notes (M12; folded into RUNBOOK.md in M14)
+# Backup & restore: owner guide and runbook notes (M12)
+
+The step-by-step version for the pilot, including the Google Drive set-up and the restore test,
+is [RUNBOOK.md](RUNBOOK.md) §9. This page keeps the design-level detail.
 
 ## Setting up (once, about two minutes)
 
@@ -31,7 +34,7 @@
    screen. The owner stays signed in.
 5. Set the other users' PINs from **Users**.
 
-## Google Drive setup (needs doing once per pharmacy, before the pilot; runbook item for M14)
+## Google Drive setup (needs doing once per pharmacy, before the pilot; RUNBOOK §9.3)
 
 1. In Google Cloud Console create a project, enable the **Google Drive API**, configure the OAuth
    consent screen with the scope `.../auth/drive.file` only, and create an OAuth client of type
