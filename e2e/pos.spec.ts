@@ -47,12 +47,17 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
 
   // 1. Keyboard-only 3-item cash sale (<10s, zero mouse clicks, F9 exact cash)
   const t0 = Date.now();
-  await search.fill('pcm');
-  await page.keyboard.press('Enter');
-  await search.fill('amox');
-  await page.keyboard.press('Enter');
-  await search.fill('coartem');
-  await page.keyboard.press('Enter');
+  // (Enter is pressed once the worker's hits for the typed text are on screen: the search runs in a
+  // worker, and Enter on a stale list adds nothing. Still no mouse.)
+  for (const [text, hit] of [
+    ['pcm', 'Panadol'],
+    ['amox', 'Amoxyl'],
+    ['coartem', 'Coartem'],
+  ] as const) {
+    await search.fill(text);
+    await expect(page.getByTestId('pos-search-results')).toContainText(hit);
+    await page.keyboard.press('Enter');
+  }
 
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 26,000');
 
