@@ -35,9 +35,14 @@ async function dispatchAt(
   actor: string,
   command: Parameters<TestHarness['bus']['dispatch']>[0],
   extra: Parameters<TestHarness['ctx']>[0] = {},
+  till?: Till,
 ): Promise<void> {
-  await h.bus.dispatch(command, h.ctx({ nowMs: at(iso), actorUserId: actor, ...extra }));
+  const lane = till ?? h;
+  await lane.bus.dispatch(command, lane.ctx({ nowMs: at(iso), actorUserId: actor, ...extra }));
 }
+
+/** A second till on the same ledger: a pharmacy with two shifts open at once has two devices. */
+type Till = Pick<TestHarness, 'bus' | 'ctx'>;
 
 async function receive(
   h: TestHarness,
@@ -100,6 +105,7 @@ interface SaleSpec {
   method?: 'cash' | 'momo_mtn';
   tendered?: number;
   shiftId?: string;
+  till?: Till;
 }
 
 async function sell(h: TestHarness, s: SaleSpec): Promise<void> {
@@ -107,43 +113,50 @@ async function sell(h: TestHarness, s: SaleSpec): Promise<void> {
   const subtotal = s.qty * s.price;
   const discount = s.discount ?? 0;
   const total = subtotal - discount;
-  await dispatchAt(h, s.at, s.cashier, {
-    type: 'sale.completed',
-    payload: {
-      saleId: `sale-${s.id}`,
-      number: `RCP-T-${s.id}`,
-      channel: 'retail',
-      cashierId: s.cashier,
-      shiftId: s.shiftId ?? TECH_SHIFT,
-      subtotalUgx: subtotal,
-      discountUgx: discount,
-      taxUgx: 0,
-      totalUgx: total,
-      roundingUgx: 0,
-      createdAt: s.at,
-      lines: [
-        {
-          lineId: `ln-${s.id}`,
-          movementId: `mov-${s.id}`,
-          productId: s.productId,
-          batchId: s.batchId,
-          unitLevel: s.unit,
-          qty: s.qty,
-          qtyBase: base,
-          unitPriceUgx: s.price,
-          discountUgx: discount,
-          costBaseUgx: s.cost,
-        },
-      ],
-      payments: [
-        {
-          paymentId: `pay-${s.id}`,
-          method: s.method ?? 'cash',
-          amountUgx: s.tendered ?? total,
-        },
-      ],
+  await dispatchAt(
+    h,
+    s.at,
+    s.cashier,
+    {
+      type: 'sale.completed',
+      payload: {
+        saleId: `sale-${s.id}`,
+        number: `RCP-T-${s.id}`,
+        channel: 'retail',
+        cashierId: s.cashier,
+        shiftId: s.shiftId ?? TECH_SHIFT,
+        subtotalUgx: subtotal,
+        discountUgx: discount,
+        taxUgx: 0,
+        totalUgx: total,
+        roundingUgx: 0,
+        createdAt: s.at,
+        lines: [
+          {
+            lineId: `ln-${s.id}`,
+            movementId: `mov-${s.id}`,
+            productId: s.productId,
+            batchId: s.batchId,
+            unitLevel: s.unit,
+            qty: s.qty,
+            qtyBase: base,
+            unitPriceUgx: s.price,
+            discountUgx: discount,
+            costBaseUgx: s.cost,
+          },
+        ],
+        payments: [
+          {
+            paymentId: `pay-${s.id}`,
+            method: s.method ?? 'cash',
+            amountUgx: s.tendered ?? total,
+          },
+        ],
+      },
     },
-  });
+    {},
+    s.till,
+  );
 }
 
 function wholesaleInvoice(o: {
@@ -311,15 +324,24 @@ async function seed(): Promise<TestHarness> {
   await openTechShift(h);
 
   // A shift on 2026-11-27 with a 50,000 float.
-  await dispatchAt(h, '2026-11-27T05:00:00Z', 'usr-a', {
-    type: 'shift.opened',
-    payload: {
-      shiftId: 'sh1',
-      userId: 'usr-a',
-      openingFloatUgx: 50_000,
-      openedAt: '2026-11-27T05:00:00Z',
+  // (the second till of the pharmacy: one device holds one open shift, the technical one above)
+  const till2 = await h.secondDevice();
+  await dispatchAt(
+    h,
+    '2026-11-27T05:00:00Z',
+    'usr-a',
+    {
+      type: 'shift.opened',
+      payload: {
+        shiftId: 'sh1',
+        userId: 'usr-a',
+        openingFloatUgx: 50_000,
+        openedAt: '2026-11-27T05:00:00Z',
+      },
     },
-  });
+    {},
+    till2,
+  );
 
   // S1: 26 Nov 13:00 Kampala. 10 tablets @400, 100 off. Pays 4,000 cash (100 change).
   await sell(h, {
@@ -360,6 +382,7 @@ async function seed(): Promise<TestHarness> {
     price: 30_000,
     cost: 200,
     shiftId: 'sh1',
+    till: till2,
   });
   // S4: sold then voided by usr-b. S5: sold then refunded by usr-a.
   await sell(h, {
@@ -489,15 +512,22 @@ async function seed(): Promise<TestHarness> {
       allocations: [{ documentId: 'doc-W2', amountUgx: 10_000 }],
     },
   });
-  await dispatchAt(h, '2026-11-27T17:00:00Z', 'usr-a', {
-    type: 'shift.closed',
-    payload: {
-      shiftId: 'sh1',
-      closedAt: '2026-11-27T17:00:00Z',
-      countedCashUgx: 109_000,
-      expectedCashUgx: 110_000,
+  await dispatchAt(
+    h,
+    '2026-11-27T17:00:00Z',
+    'usr-a',
+    {
+      type: 'shift.closed',
+      payload: {
+        shiftId: 'sh1',
+        closedAt: '2026-11-27T17:00:00Z',
+        countedCashUgx: 109_000,
+        expectedCashUgx: 110_000,
+      },
     },
-  });
+    {},
+    till2,
+  );
   // The technical shift ends in August: no report range or Z-report sees it.
   await dispatchAt(h, '2026-11-27T17:30:00Z', 'usr-a', {
     type: 'shift.closed',
@@ -1150,24 +1180,39 @@ describe('M13 review fix: shifts that cross midnight', () => {
           openedAt: '2026-11-20T06:00:00Z',
         },
       });
-      await dispatchAt(h, '2026-11-26T19:00:00Z', 'usr-b', {
-        type: 'shift.opened',
-        payload: {
-          shiftId: 'night',
-          userId: 'usr-b',
-          openingFloatUgx: 5_000,
-          openedAt: '2026-11-26T19:00:00Z',
+      const till2 = await h.secondDevice(); // one device holds one open shift
+      await dispatchAt(
+        h,
+        '2026-11-26T19:00:00Z',
+        'usr-b',
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'night',
+            userId: 'usr-b',
+            openingFloatUgx: 5_000,
+            openedAt: '2026-11-26T19:00:00Z',
+          },
         },
-      });
-      await dispatchAt(h, '2026-11-26T23:30:00Z', 'usr-b', {
-        type: 'shift.closed',
-        payload: {
-          shiftId: 'night',
-          closedAt: '2026-11-26T23:30:00Z',
-          countedCashUgx: 5_000,
-          expectedCashUgx: 5_000,
+        {},
+        till2,
+      );
+      await dispatchAt(
+        h,
+        '2026-11-26T23:30:00Z',
+        'usr-b',
+        {
+          type: 'shift.closed',
+          payload: {
+            shiftId: 'night',
+            closedAt: '2026-11-26T23:30:00Z',
+            countedCashUgx: 5_000,
+            expectedCashUgx: 5_000,
+          },
         },
-      });
+        {},
+        till2,
+      );
       const nowMs = Date.parse('2026-11-28T09:00:00Z');
       const d26 = await dayCloseReport(h.db, { day: '2026-11-26', nowMs });
       const d27 = await dayCloseReport(h.db, { day: '2026-11-27', nowMs });

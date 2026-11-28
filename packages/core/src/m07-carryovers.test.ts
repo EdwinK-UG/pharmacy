@@ -191,7 +191,9 @@ describe('M07 carry-over: cash refunds in the shift Z-report', () => {
           h.ctx(),
         ),
       ).rejects.toThrow(/open shift/);
-      await h.bus.dispatch(
+      // a shift of the other till, opened and closed yesterday (this till keeps its own open one)
+      const other = await h.secondDevice();
+      await other.bus.dispatch(
         {
           type: 'shift.opened',
           payload: {
@@ -201,9 +203,9 @@ describe('M07 carry-over: cash refunds in the shift Z-report', () => {
             openedAt: '2026-11-27T06:00:00.000Z',
           },
         },
-        h.ctx(),
+        other.ctx(),
       );
-      await h.bus.dispatch(
+      await other.bus.dispatch(
         {
           type: 'shift.closed',
           payload: {
@@ -213,7 +215,7 @@ describe('M07 carry-over: cash refunds in the shift Z-report', () => {
             expectedCashUgx: 0,
           },
         },
-        h.ctx(),
+        other.ctx(),
       );
       await expect(
         h.bus.dispatch(

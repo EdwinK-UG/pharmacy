@@ -11,9 +11,12 @@ test('stock taken by a wholesale invoice shows on the retail POS at once, and th
 }) => {
   await openApp(page);
   await page.evaluate(async () => {
-    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    const win = window as unknown as {
+      __DAWA_TEST_SEED_POS__?: (o?: { openShift?: boolean }) => Promise<void>;
+    };
     if (!win.__DAWA_TEST_SEED_POS__) throw new Error('seed hook missing');
-    await win.__DAWA_TEST_SEED_POS__();
+    // the till opens its own shift below, through the screen
+    await win.__DAWA_TEST_SEED_POS__({ openShift: false });
   });
   const search = page.getByTestId('pos-search-input');
   const onHand = async (): Promise<number> => {
@@ -31,6 +34,8 @@ test('stock taken by a wholesale invoice shows on the retail POS at once, and th
   };
   const before = await onHand();
   expect(before).toBeGreaterThan(50);
+  // the till has an open shift for the whole test
+  await openShiftOnPos(page);
 
   // wholesale: a credit invoice for 5 strips of the same product (no reload anywhere)
   await page.keyboard.press('Alt+w');
@@ -55,14 +60,44 @@ test('stock taken by a wholesale invoice shows on the retail POS at once, and th
   await expect(page.getByTestId('pos-search-input')).toBeVisible();
   await expect.poll(onHand, { timeout: 15_000 }).toBe(before - 50);
 
-  // and a sale of the same product goes through (no stale batch, no refusal)
-  await openShiftOnPos(page);
+  // and a sale of the same product goes through (no stale batch, no refusal). The cashier scans
+  // and pays as fast as they can after coming back: the till may still be reading the shift, and
+  // must then wait (never offer to open a second shift while one is open).
   await search.focus();
   await search.fill('pcm');
   await expect(page.getByTestId('pos-search-results')).toContainText('Panadol');
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
-  await page.keyboard.press('F9');
-  await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+  await expect(async () => {
+    await page.keyboard.press('F9');
+    await expect(page.getByTestId('pos-status-banner')).toContainText('completed', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 20_000 });
   await expect(page.getByTestId('pos-safety-alert')).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Shift & Z-Report' })).toHaveCount(0);
+});
+
+test('returning to the till right after a wholesale invoice never offers a second shift', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    const win = window as unknown as {
+      __DAWA_TEST_SEED_POS__?: (o?: { openShift?: boolean }) => Promise<void>;
+    };
+    await win.__DAWA_TEST_SEED_POS__?.({ openShift: false });
+  });
+  await openShiftOnPos(page);
+  for (let i = 0; i < 3; i += 1) {
+    await page.keyboard.press('Alt+w');
+    await expect(page.getByTestId('wholesale-desk')).toBeVisible();
+    await page.keyboard.press('Alt+r');
+    // straight onto a payment attempt, as fast as the keyboard goes
+    await page.getByTestId('pos-search-input').fill('pcm');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('F9');
+    await expect(page.getByRole('dialog', { name: 'Shift & Z-Report' })).toHaveCount(0);
+    await expect(page.getByTestId('shift-zreport-btn')).toContainText('Shift Open');
+  }
 });

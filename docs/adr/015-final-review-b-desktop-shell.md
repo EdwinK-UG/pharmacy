@@ -27,7 +27,10 @@
    tracked `tauri.conf.json` never contains it, the build prints "SMOKE BUILD, do not ship", and a
    build with real licence keys or a branded pack cannot be given a port (the overlay refuses a bad
    port, and the workflow expression is false there). A remote debugging port lets anything on the
-   machine drive the app, which is why it never goes into an installer a pharmacy receives.
+   machine drive the app, which is why it never goes into an installer a pharmacy receives. The
+   default brand ignores the `LICENCE_PUBLIC_KEYS` variable (so the smoke test still runs once the
+   pilot key is set; the pilot installer is the titanium brand), and the smoke installer is uploaded
+   as `dawa-pos-windows-installer-default-SMOKE-DO-NOT-SHIP`.
 3. **Files are saved by the shell, not by a `blob:` link.** `save_download` (Tauri) writes the bytes
    (raw request body, so a large backup is not inflated into JSON) to `Downloads\DawaTill\` under a
    sanitised, never-overwriting name, via a `.part` file and a rename, and returns the path; the

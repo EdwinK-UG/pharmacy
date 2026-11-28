@@ -91,7 +91,9 @@ variable**.
 - Name: `LICENCE_PUBLIC_KEYS`
 - Value: the public key from §1.1 (64 characters; more than one can be separated by commas).
 
-Without this the installer is built with a throw-away key and **cannot sell**.
+Without this the installer is built with a throw-away key and **cannot sell**. The generic `default`
+brand always uses a throw-away key (it is the build that the automatic Windows launch test runs on);
+the pilot installer is the `titanium` one, which uses this variable.
 
 ### 1.3 Build the branded installer
 

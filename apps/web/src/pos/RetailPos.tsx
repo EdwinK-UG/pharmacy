@@ -237,6 +237,8 @@ export function RetailPos({
 
   // Shift & Z-report state
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
+  // False until the first read of the shift: the till must not decide "no shift is open" before then.
+  const [viewReady, setViewReady] = useState(false);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [openingFloatStr, setOpeningFloatStr] = useState('50000');
   const [countedCashStr, setCountedCashStr] = useState('');
@@ -252,9 +254,8 @@ export function RetailPos({
    * What belongs to THIS screen and is cheap: parked carts, the open shift, the last sales, and the
    * draft cart restored against today's stock. The catalogue itself is the app-level store's job.
    */
-  const loadPosView = useCallback(async () => {
+  const readPosView = useCallback(async () => {
     const { db, deviceId } = await getAppLedger();
-    const todayIso = toKampalaIsoDate(Date.now());
     const [parkedRows, openShift, salesRows] = await Promise.all([
       db
         .selectFrom('parked_carts')
@@ -278,26 +279,12 @@ export function RetailPos({
         .limit(10)
         .execute(),
     ]);
+    return { parkedRows, openShift, salesRows };
+  }, []);
 
-    // Restore active draft cart + parked carts from SQLite
-    const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
-    if (draftRow) {
-      try {
-        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-        const current = catalogue.snapshot().productsById;
-        // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
-        const re = reallocateCart(parsed, current, todayIso, () => `restored-${generateUlid()}`);
-        setCart((prev) => (prev.length === 0 ? re.cart : prev));
-        if (re.changed) {
-          setStatusBanner(
-            'Stock or prices changed since this cart was saved: its batches were checked again.',
-          );
-        }
-      } catch {
-        // ignore corrupt draft
-      }
-    }
-
+  /** The parts of the view that do not need the catalogue: the shift, parked carts, last sales. */
+  const applyPosView = useCallback((view: Awaited<ReturnType<typeof readPosView>>) => {
+    const { parkedRows, openShift, salesRows } = view;
     const nonDraftParked = parkedRows
       .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
       .map((r) => ({
@@ -310,6 +297,8 @@ export function RetailPos({
     parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
 
     setActiveShiftId(openShift?.id ?? null);
+    // From here on the till knows whether a shift is open (until then F9 waits, never guesses)
+    setViewReady(true);
     setRecentSales(
       salesRows.map((s) => ({
         id: s.id,
@@ -319,7 +308,41 @@ export function RetailPos({
         createdAt: s.created_at,
       })),
     );
-  }, [catalogue]);
+  }, []);
+
+  /** The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue). */
+  const restoreDraft = useCallback(
+    (view: Awaited<ReturnType<typeof readPosView>>) => {
+      const draftRow = view.parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
+      if (!draftRow) return;
+      try {
+        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
+        const current = catalogue.snapshot().productsById;
+        // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
+        const re = reallocateCart(
+          parsed,
+          current,
+          toKampalaIsoDate(Date.now()),
+          () => `restored-${generateUlid()}`,
+        );
+        setCart((prev) => (prev.length === 0 ? re.cart : prev));
+        if (re.changed) {
+          setStatusBanner(
+            'Stock or prices changed since this cart was saved: its batches were checked again.',
+          );
+        }
+      } catch {
+        // ignore corrupt draft
+      }
+    },
+    [catalogue],
+  );
+
+  const loadPosView = useCallback(async () => {
+    const view = await readPosView();
+    applyPosView(view);
+    restoreDraft(view);
+  }, [readPosView, applyPosView, restoreDraft]);
 
   /** After a catalogue edit, a void or a refund: read everything again, then this screen's view. */
   const reloadEverything = useCallback(async () => {
@@ -331,10 +354,14 @@ export function RetailPos({
   // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.
   useEffect(() => {
     void (async () => {
+      // The shift is read at once, in parallel with the catalogue: a slow catalogue reload must
+      // never leave the till believing that no shift is open.
+      const viewRead = readPosView();
+      void viewRead.then(applyPosView).catch(() => undefined);
       await catalogue.ensureCurrent(catalogVersion);
-      await loadPosView();
+      restoreDraft(await viewRead);
     })();
-  }, [catalogue, loadPosView, catalogVersion]);
+  }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
 
   const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
     try {
@@ -376,6 +403,12 @@ export function RetailPos({
     },
     [persistActiveDraft],
   );
+
+  // The cart as it is right now, for async work that must not act on a copy taken earlier.
+  const cartRef = useRef(cart);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
 
   // Live async search via Web Worker on query change
   useEffect(() => {
@@ -606,11 +639,16 @@ export function RetailPos({
   /** Every sale lands in a shift's Z-report (final review A, item 6): no shift, no payment. */
   const ensureShiftOpen = useCallback((): boolean => {
     if (activeShiftId) return true;
-    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
     setTenderOpen(false);
+    if (!viewReady) {
+      // The till has not finished reading its shift: wait, never offer to open a second one.
+      setStatusBanner('The till is still loading its shift. Try again in a moment.');
+      return false;
+    }
+    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
     setShiftModalOpen(true);
     return false;
-  }, [activeShiftId]);
+  }, [activeShiftId, viewReady]);
 
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
@@ -825,8 +863,9 @@ export function RetailPos({
           void catalogue
             .reloadAll()
             .then((fresh) => {
+              // against the cart as it is NOW: lines added while the catalogue reloaded stay
               const re = reallocateCart(
-                cart,
+                cartRef.current,
                 fresh.productsById,
                 toKampalaIsoDate(Date.now()),
                 () => `restored-${generateUlid()}`,
@@ -1181,9 +1220,16 @@ export function RetailPos({
 
   const openShiftModal = async () => {
     setShiftModalOpen(true);
-    if (activeShiftId) {
+    let shiftId = activeShiftId;
+    if (!viewReady) {
+      // Not read yet: ask the ledger, so the dialog never offers to open a shift that exists
+      const view = await readPosView();
+      applyPosView(view);
+      shiftId = view.openShift?.id ?? null;
+    }
+    if (shiftId) {
       const { db } = await getAppLedger();
-      setZReport(await computeShiftZReport(db, activeShiftId));
+      setZReport(await computeShiftZReport(db, shiftId));
     } else {
       setZReport(null);
     }
@@ -1193,6 +1239,15 @@ export function RetailPos({
     const floatAmt = Number(openingFloatStr);
     if (!Number.isSafeInteger(floatAmt) || floatAmt < 0) return;
     const { bus, db, deviceId } = await getAppLedger();
+    // Ask the ledger again right before opening: if this till already has an open shift (the screen
+    // was out of date), show that one instead of opening a second.
+    const existing = await readPosView();
+    if (existing.openShift) {
+      applyPosView(existing);
+      setZReport(await computeShiftZReport(db, existing.openShift.id));
+      setStatusBanner('A shift was already open on this till: showing it.');
+      return;
+    }
     const shiftId = `shift-${generateUlid()}`;
     await bus.dispatch(
       {
@@ -1432,12 +1487,17 @@ export function RetailPos({
           <button
             type="button"
             data-testid="shift-zreport-btn"
+            disabled={!viewReady}
             onClick={() => {
               void openShiftModal();
             }}
-            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50"
+            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
           >
-            {activeShiftId ? 'Shift Open · Z-Report' : 'Open Shift / Z-Report'}
+            {!viewReady
+              ? 'Checking shift…'
+              : activeShiftId
+                ? 'Shift Open · Z-Report'
+                : 'Open Shift / Z-Report'}
           </button>
         </div>
       </div>

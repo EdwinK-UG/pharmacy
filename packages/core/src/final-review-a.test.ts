@@ -798,9 +798,10 @@ describe('migration 4: shift_cash_events', () => {
       });
       await sell(h, { batchId: 'b1' }, 'sale-a');
       await sell(h, { batchId: 'b1' }, 'sale-b');
+      await voidSale(h, 'sale-b', null); // written before the field existed
+      await closeShift(h, 'shift-1'); // one open shift per device
       await openShift(h, 'shift-2');
       await voidSale(h, 'sale-a', 'shift-2');
-      await voidSale(h, 'sale-b', null); // written before the field existed
       const before = await projectionSnapshot(h);
       expect(before.cashEvents).toHaveLength(1);
 
@@ -815,5 +816,50 @@ describe('migration 4: shift_cash_events', () => {
     } finally {
       h.close();
     }
+  });
+});
+
+describe('one open shift per device (final review B round 2)', () => {
+  it('refuses a second shift on the same device until the first is closed', async () => {
+    const h = await setupHarness();
+    await openShift(h, id('shift'), 50_000);
+    await expect(openShift(h, id('shift'), 50_000)).rejects.toThrow(SaleValidationError);
+    await expect(openShift(h, id('shift'), 50_000)).rejects.toThrow(/already open/);
+    const open = await h.db
+      .selectFrom('shifts')
+      .select('id')
+      .where('status', '=', 'open')
+      .execute();
+    expect(open).toHaveLength(1);
+  });
+
+  it('allows a new shift after the first is closed, and one open shift on another device', async () => {
+    const h = await setupHarness();
+    const first = id('shift');
+    await openShift(h, first);
+    await closeShift(h, first);
+    await openShift(h, id('shift'));
+    // a shift that another device opened (it arrives through sync) does not block this one
+    await h.db
+      .insertInto('shifts')
+      .values({
+        id: id('shift-remote'),
+        branch_id: 'br-main',
+        device_id: 'dev-other',
+        user_id: 'usr-clerk',
+        opened_at: '2026-11-28T06:00:00.000Z',
+        closed_at: null,
+        opening_float: 0,
+        counted_cash: null,
+        expected_cash: null,
+        status: 'open',
+      })
+      .execute();
+    const open = await h.db
+      .selectFrom('shifts')
+      .select('id')
+      .where('status', '=', 'open')
+      .execute();
+    expect(open).toHaveLength(2);
   });
 });

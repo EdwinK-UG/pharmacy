@@ -29,7 +29,7 @@ on:
         required: false
         default: ''
       licence_public_keys:
-        description: 'Trusted licence PUBLIC key(s), hex, comma separated. Blank uses the LICENCE_PUBLIC_KEYS repository variable, else an ephemeral key (the build then cannot sell).'
+        description: 'Trusted licence PUBLIC key(s), hex, comma separated. Blank uses the LICENCE_PUBLIC_KEYS repository variable for a branded pack; the generic default brand uses an ephemeral key (the build then cannot sell, and the Windows smoke test runs).'
         required: false
         default: ''
       licence_id:
@@ -119,8 +119,16 @@ jobs:
           INPUT_KEYS: ${{ inputs.licence_public_keys }}
           REPO_KEYS: ${{ vars.LICENCE_PUBLIC_KEYS }}
           INPUT_LICENCE_ID: ${{ inputs.licence_id }}
+          BRAND: ${{ matrix.brand }}
         run: |
-          keys="${INPUT_KEYS:-$REPO_KEYS}"
+          # The generic default brand is not what a pharmacy is sold: it ignores the repository
+          # variable, so it stays an ephemeral-key build and the Windows smoke test keeps running
+          # after the pilot key is set. A real-key default build is still possible through the input.
+          if [ "$BRAND" = "default" ]; then
+            keys="$INPUT_KEYS"
+          else
+            keys="${INPUT_KEYS:-$REPO_KEYS}"
+          fi
           ephemeral=false
           if [ -z "$keys" ]; then
             # An ephemeral pair, only for this run: the PUBLIC half is what the installer trusts. The
@@ -139,6 +147,15 @@ jobs:
           echo "DAWA_LICENCE_PUBKEYS=$keys" >> "$GITHUB_ENV"
           echo "DAWA_LICENCE_ID=$INPUT_LICENCE_ID" >> "$GITHUB_ENV"
           echo "ephemeral=$ephemeral" >> "$GITHUB_OUTPUT"
+
+      # The smoke build (debug port in the window config, see ADR-015) exists only for the
+      # ephemeral-key default brand, and only on runs that go on to smoke-test it.
+      - name: Decide whether this is the smoke build
+        id: smoke
+        env:
+          SMOKE: ${{ steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) }}
+        run: |
+          if [ "$SMOKE" = "true" ]; then echo "port=9222" >> "$GITHUB_OUTPUT"; else echo "port=" >> "$GITHUB_OUTPUT"; fi
 
       - name: Validate the brand pack (no identity fields; colours; logo)
         run: node scripts/validate-brand-pack.mjs
@@ -183,7 +200,7 @@ jobs:
           # SMOKE BUILD ONLY: the throw-away-key installer of the default brand that the smoke test
           # drives opens WebView2's debug port (apps/desktop/scripts/brand-overlay.mjs). A build
           # with a real licence key never does.
-          DAWA_SMOKE_DEBUG_PORT: ${{ (steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows'))) && '9222' || '' }}
+          DAWA_SMOKE_DEBUG_PORT: ${{ steps.smoke.outputs.port }}
         run: pnpm --filter @dawa/desktop build:windows
 
       - name: Verify the installer signature (only when signing is on)
@@ -261,6 +278,7 @@ jobs:
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dawa-pos-windows-installer-${{ matrix.brand }}
+          # a smoke build opens a local debug port: its name says so
+          name: dawa-pos-windows-installer-${{ matrix.brand }}${{ steps.smoke.outputs.port != '' && '-SMOKE-DO-NOT-SHIP' || '' }}
           path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error

@@ -37,6 +37,7 @@ import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
   guardRetailSale,
+  guardShiftOpened,
   guardSaleReversal,
   guardVoidLinks,
   guardWholesaleCash,
@@ -185,6 +186,12 @@ export class CommandBus {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'shift.opened') {
+        await guardShiftOpened(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['shift.opened'],
+          this.deviceId,
+        );
       }
 
       // Built-in patient-safety stock check & ledger invariant validation (HANDOFF §4 rule 4)
