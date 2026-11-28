@@ -4,6 +4,7 @@ import { type Kysely } from 'kysely';
 import { fromUtf8, utf8 } from './bytes.js';
 import { BackupFormatError, RestoreUnfinishedError } from './errors.js';
 import { redactOpForBackup } from './redaction.js';
+import { unknownOpTypes, updateAppMessage } from './snapshot.js';
 
 type Runner = Kysely<LedgerDatabase>;
 
@@ -103,6 +104,8 @@ export function parseSegment(plaintext: Uint8Array): SegmentPayload {
   if (p.format !== SEGMENT_FORMAT || p.formatVersion !== 1 || !Array.isArray(p.ops)) {
     throw new BackupFormatError('This file is not a Dawa op segment');
   }
+  const unknown = unknownOpTypes(p.ops.map((o) => String(o.type)));
+  if (unknown.length > 0) throw new BackupFormatError(updateAppMessage(unknown));
   return p;
 }
 

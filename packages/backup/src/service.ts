@@ -1,4 +1,9 @@
-import { generateUlid, SYSTEM_PRINCIPAL_ID, type CommandBus } from '@dawa/core';
+import {
+  generateUlid,
+  rebuildProjections,
+  SYSTEM_PRINCIPAL_ID,
+  type CommandBus,
+} from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import {
@@ -21,7 +26,13 @@ import {
   GDriveTransport,
   type DriveFile,
 } from './drive.js';
-import { recordRestore, replaceDatabase, type ReplaceSummary } from './restore.js';
+import {
+  recordRestore,
+  replaceDatabase,
+  writeRestoreRows,
+  type ReplaceSummary,
+  type RestoreStamp,
+} from './restore.js';
 import {
   applySegments,
   buildSegment,
@@ -173,6 +184,21 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
   const bus = await input.makeBus();
   const segs = input.segmentsFor ? await input.segmentsFor(snap.meta, opened.dataKey) : [];
   const segmentReport = segs.length > 0 ? await applySegments(bus, segs, nowMs, restoreId) : null;
+  if (segmentReport && segmentReport.opsInserted > 0) {
+    // Segments of several devices were applied device by device. Projections must reflect the
+    // ledger's own order (hlc, id), so re-derive them before the restore is recorded. The rebuild
+    // empties the restore's record rows: write them again inside its transaction.
+    const stamp: RestoreStamp = {
+      restoreId,
+      restoredAtMs: nowMs,
+      destination: input.destination,
+      keyCheck,
+      keyring,
+    };
+    await rebuildProjections(input.db, (trx) =>
+      writeRestoreRows(trx, snap.meta, stamp, segmentReport.redactedOps),
+    );
+  }
   await recordRestore(input.db, bus, {
     restoreId,
     meta: snap.meta,

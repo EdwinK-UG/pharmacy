@@ -182,10 +182,15 @@ export interface RestoreStamp {
   keyring: BackupKeyring;
 }
 
-async function writeRestoreRows(
+/**
+ * Writes the restore's own record rows (also after a projection rebuild, which empties them).
+ * `extraRedacted` adds the credential ops of op segments applied after the snapshot.
+ */
+export async function writeRestoreRows(
   trx: Transaction<LedgerDatabase>,
   meta: SnapshotMeta,
   r: RestoreStamp,
+  extraRedacted: Readonly<Record<string, string>> = {},
 ): Promise<void> {
   const opCount = await countOps(trx);
   await trx
@@ -204,7 +209,7 @@ async function writeRestoreRows(
     })
     .onConflict((oc) => oc.column('restore_id').doNothing())
     .execute();
-  for (const [opId, digest] of Object.entries(meta.redactedOps)) {
+  for (const [opId, digest] of Object.entries({ ...meta.redactedOps, ...extraRedacted })) {
     await trx
       .insertInto('redacted_ops')
       .values({ op_id: opId, restore_id: r.restoreId, payload_digest: digest })

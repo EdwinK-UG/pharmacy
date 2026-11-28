@@ -526,7 +526,9 @@ export class CommandBus {
             actor_user_id: op.actorUserId,
             approver_user_id: op.approverUserId ?? null,
             type: op.type,
-            payload: JSON.stringify(validatedPayload),
+            // The bytes the hash chain was verified over, not Zod's re-serialised copy: a newer
+            // device's extra field must not turn into a false hash_mismatch on the next check.
+            payload: JSON.stringify(op.payload),
             schema_version: op.schemaVersion,
             prev_hash: op.prevHash,
             hash: op.hash,
