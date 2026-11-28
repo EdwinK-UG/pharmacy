@@ -38,6 +38,33 @@ GitHub repo:
   Connect to Git, build command, environment variables), using exact steps from a short
   doc. Agents never receive Cloudflare credentials.
 
+## Distribution & activation (proposed 2026-11-28, pending owner decisions)
+
+- **Download page** on Cloudflare Pages (e.g. `<brand-domain>/download`):
+  - The Windows installer and update files are hosted in **Cloudflare R2**. Pages has a
+    25 MB per-file limit, and the private repo's GitHub Releases are not public.
+  - The page links "Use in browser" (the PWA) and "Download for Windows".
+  - Keep a USB copy as an offline fallback for site visits.
+- **One generic installer for everyone.** The verified licence carries the pharmacy identity
+  plus its brand pack (logo, colours), so the app brands itself after activation, with no
+  per-pharmacy builds. Full white-label builds (own app name and icon) stay an "Own it"
+  premium option.
+- **Licence delivery:**
+  - The vendor issues a licence per pharmacy and shares it as a short **licence code / QR**
+    (WhatsApp, SMS or printed).
+  - **Online activation service:** a small Cloudflare Worker + D1, pulled forward from
+    Phase 3. The owner enters the code, the app sends its device public key, the Worker
+    signs the activation and returns the licence. This is one step, with seat limits
+    enforced centrally.
+  - **Offline fallback:** the existing code-exchange flow (the vendor signs with the CLI on
+    the vendor's laptop).
+  - The vendor signing key lives only in Worker secrets and on an offline backup, never in
+    the repo.
+- **Auto-updates:** Tauri updater (signed) served from R2. The PWA updates itself.
+- **Code signing** before wide rollout, to avoid SmartScreen warnings: an OV certificate, or
+  a cheaper cloud signing service.
+- **Needs:** product brand name and a domain.
+
 ## Printing follow-ups (product owner, 2026-11-28)
 
 - **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a
