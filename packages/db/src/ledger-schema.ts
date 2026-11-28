@@ -1299,7 +1299,9 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   await sql`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales (created_at)`.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales (shift_id)`.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_sale ON sale_lines (sale_id)`.execute(db);
-  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_product ON sale_lines (product_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_product ON sale_lines (product_id)`.execute(
+    db,
+  );
   await sql`CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments (sale_id)`.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_type ON stock_movements (type, batch_id)`.execute(
     db,

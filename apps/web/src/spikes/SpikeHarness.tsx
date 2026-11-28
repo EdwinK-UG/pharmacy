@@ -7,6 +7,7 @@ import {
 import { SYNTHETIC_BENCHMARK_QUERIES, type SearchHit } from '@dawa/search';
 import { useEffect } from 'react';
 import { initPaddleOcrSpike, runPaddleOcrPredictSpike } from './ocr-runner.js';
+import { prepareReportsBench, runReportsBench } from './reports-bench.js';
 
 let sharedSqliteWorker: Worker | null = null;
 let sharedSearchWorker: Worker | null = null;
@@ -56,6 +57,8 @@ export interface DawaSpikesApi {
     allMatched: boolean;
     anchorPcmId: string | null;
   }>;
+  prepareReportsBench: typeof prepareReportsBench;
+  runReportsBench: typeof runReportsBench;
   initOcr: typeof initPaddleOcrSpike;
   runOcrOffline: typeof runPaddleOcrPredictSpike;
 }
@@ -231,6 +234,8 @@ export default function SpikeHarness() {
         };
       },
 
+      prepareReportsBench,
+      runReportsBench,
       initOcr: initPaddleOcrSpike,
       runOcrOffline: runPaddleOcrPredictSpike,
     };

@@ -29,6 +29,7 @@ import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
 import { ReceivingView } from './receiving/ReceivingView.js';
+import { ReportsView } from './reports/ReportsView.js';
 import { BrandMark } from './brand/BrandMark.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
 import { LicenceGate } from './licence/LicenceGate.js';
@@ -49,6 +50,7 @@ type DeskMode =
   | 'alerts'
   | 'users'
   | 'audit'
+  | 'reports'
   | 'licence'
   | 'backup';
 
@@ -650,6 +652,18 @@ function AppShell() {
                 Backups
               </button>
             )}
+            {auth.can('reports.view') && (
+              <button
+                type="button"
+                data-testid="nav-reports"
+                onClick={() => setDesk('reports')}
+                className={`px-3 py-1 rounded-md font-medium transition ${
+                  desk === 'reports' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+                }`}
+              >
+                Reports
+              </button>
+            )}
             {auth.can('audit.view') && (
               <button
                 type="button"
@@ -684,6 +698,12 @@ function AppShell() {
             <UsersView />
           ) : desk === 'audit' ? (
             <AuditView />
+          ) : desk === 'reports' ? (
+            auth.can('reports.view') ? (
+              <ReportsView />
+            ) : (
+              <p className="text-sm text-slate-600">You are not allowed to open the reports.</p>
+            )
           ) : desk === 'licence' ? (
             <LicencePanel />
           ) : desk === 'backup' ? (

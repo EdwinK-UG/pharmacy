@@ -1,6 +1,8 @@
 import { formatExpiryMmYyyy, formatUgx, ugx } from '@dawa/core';
-import { useEffect, useState } from 'react';
+import { makeWatermark } from '@dawa/licensing';
+import { useEffect, useMemo, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
+import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 
 interface PreviewLine {
@@ -43,6 +45,20 @@ export function DocumentPreview({
   const tenant = useTenantIdentity();
   const [data, setData] = useState<PreviewData | null>(null);
   const [view, setView] = useState<'invoice' | 'delivery'>('invoice');
+  // Licence-ID watermark (PLAN §14.3 layer 4, M11 carry-over): carried in the page's <meta> tags so
+  // a saved or "printed to PDF" copy of the invoice stays traceable. Never shown on the page.
+  const watermark = useMemo(
+    () =>
+      data
+        ? makeWatermark(
+            getLicenceStatus()?.licenceId ?? null,
+            'wholesale-invoice',
+            data.number,
+            Date.parse(data.createdAt),
+          )
+        : null,
+    [data],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -125,6 +141,13 @@ export function DocumentPreview({
   const isDelivery = view === 'delivery';
   return (
     <div data-testid="ws-document" className="rounded-xl border border-slate-300 bg-white p-6">
+      {/* React hoists these into <head> while the invoice is open. */}
+      {watermark && (
+        <>
+          <meta name="dawa-licence-id" content={watermark.licenceId} />
+          <meta name="dawa-watermark" content={watermark.tag} />
+        </>
+      )}
       <div className="mb-4 flex items-center justify-between print:hidden">
         <div className="flex rounded-lg bg-slate-100 p-1 text-sm">
           <button

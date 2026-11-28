@@ -2,7 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { computeShiftZReport, type ShiftZReport } from '../pos-rules.js';
 import { requireReportAccess } from './access.js';
-import { assertIsoDay, hlcBounds, rangeBounds } from './dates.js';
+import { addDaysIso, assertIsoDay, hlcBounds, rangeBounds } from './dates.js';
 
 /** One person's counter activity on the day (PLAN §11.4: "voids, discounts and refunds by user"). */
 export interface DayCloseUserRow {
@@ -85,7 +85,12 @@ export async function dayCloseReport(
   assertIsoDay(params.day, 'day');
   const day = params.day;
   const { fromIso, toExclusiveIso } = rangeBounds({ fromDay: day, toDay: day });
-  const { fromHlc, toHlcExclusive } = hlcBounds({ fromDay: day, toDay: day });
+  // The op clock and the business time can differ a little (a slow PC clock); the payload's own
+  // timestamp decides below, this only narrows the index scan.
+  const { fromHlc, toHlcExclusive } = hlcBounds({
+    fromDay: addDaysIso(day, -1),
+    toDay: addDaysIso(day, 1),
+  });
 
   const users = await db.selectFrom('users').select(['id', 'display_name']).execute();
   const names = new Map(users.map((u) => [u.id, u.display_name]));
@@ -266,7 +271,9 @@ export async function dayCloseReport(
 
   const closed = shifts.filter((s) => s.countedCashUgx !== null);
   const expectedUgx = shifts.reduce((a, s) => a + (s.expectedCashUgx as number), 0);
-  const countedUgx = closed.length ? closed.reduce((a, s) => a + (s.countedCashUgx as number), 0) : null;
+  const countedUgx = closed.length
+    ? closed.reduce((a, s) => a + (s.countedCashUgx as number), 0)
+    : null;
   const varianceUgx = closed.length
     ? closed.reduce((a, s) => a + (s.cashVarianceUgx as number), 0)
     : null;
@@ -284,7 +291,9 @@ export async function dayCloseReport(
       byChannel,
       paymentsByMethod,
     },
-    byUser: [...byUser.values()].sort((a, b) => b.netSalesUgx - a.netSalesUgx || a.name.localeCompare(b.name)),
+    byUser: [...byUser.values()].sort(
+      (a, b) => b.netSalesUgx - a.netSalesUgx || a.name.localeCompare(b.name),
+    ),
     voids,
     refunds,
     receivedOnAccount: { totalUgx: receivedTotal, byMethod: receivedByMethod },

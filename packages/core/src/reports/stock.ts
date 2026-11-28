@@ -115,9 +115,16 @@ export async function stockValuationReport(
     LEFT JOIN base_price bp ON bp.product_id = sl.product_id
     WHERE sl.qty_base > 0
     GROUP BY k
-    ORDER BY ${sql.raw(groupBy === 'product' ? 'label ASC, k ASC' : 'cost DESC, k ASC')}`.execute(db);
+    ORDER BY ${sql.raw(groupBy === 'product' ? 'label ASC, k ASC' : 'cost DESC, k ASC')}`.execute(
+    db,
+  );
 
-  const row = (key: string, label: string, category: string, r: Omit<ValRow, 'k' | 'label' | 'category'>) => ({
+  const row = (
+    key: string,
+    label: string,
+    category: string,
+    r: Omit<ValRow, 'k' | 'label' | 'category'>,
+  ) => ({
     key,
     label,
     category,
@@ -273,7 +280,10 @@ export async function expiryRiskReport(
   );
   const pim = pastInMonth.rows[0];
 
-  const addTo = (b: ExpiryRiskMonth, r: { batches: number; qty: number; cost: number; retail: number }) => {
+  const addTo = (
+    b: ExpiryRiskMonth,
+    r: { batches: number; qty: number; cost: number; retail: number },
+  ) => {
     b.batches += r.batches;
     b.qtyBase += r.qty;
     if (b.costUgx !== null) b.costUgx += r.cost;
@@ -324,7 +334,12 @@ export async function expiryRiskReport(
       costUgx: a.costUgx === null ? null : a.costUgx + (b.costUgx ?? 0),
       retailUgx: a.retailUgx + b.retailUgx,
     }),
-    { batches: 0, qtyBase: 0, costUgx: costsHidden ? null : 0, retailUgx: 0 } as ExpiryRiskReport['totals'],
+    {
+      batches: 0,
+      qtyBase: 0,
+      costUgx: costsHidden ? null : 0,
+      retailUgx: 0,
+    } as ExpiryRiskReport['totals'],
   );
   return {
     asOfDay,
@@ -551,10 +566,18 @@ export async function moversReport(
   });
 
   const byRevenue = (a: Raw, b: Raw) =>
-    b.revenue - a.revenue || a.brand_name.localeCompare(b.brand_name) || a.product_id.localeCompare(b.product_id);
-  const fast = res.rows.filter((r) => r.sold_qty > 0).sort(byRevenue).slice(0, limit);
+    b.revenue - a.revenue ||
+    a.brand_name.localeCompare(b.brand_name) ||
+    a.product_id.localeCompare(b.product_id);
+  const fast = res.rows
+    .filter((r) => r.sold_qty > 0)
+    .sort(byRevenue)
+    .slice(0, limit);
   const slowAll = res.rows.filter(
-    (r) => r.sold_qty > 0 && r.on_hand > 0 && Math.floor((r.on_hand * periodDays) / r.sold_qty) > slowCover,
+    (r) =>
+      r.sold_qty > 0 &&
+      r.on_hand > 0 &&
+      Math.floor((r.on_hand * periodDays) / r.sold_qty) > slowCover,
   );
   const slow = slowAll
     .sort(
@@ -693,7 +716,8 @@ export async function expiryLossesReport(
   }
   const rows = [...months.values()].sort((a, b) => a.month.localeCompare(b.month));
   for (const r of rows) {
-    r.lossBps = r.totalCostUgx !== null && r.cogsUgx !== null ? ratioBps(r.totalCostUgx, r.cogsUgx) : null;
+    r.lossBps =
+      r.totalCostUgx !== null && r.cogsUgx !== null ? ratioBps(r.totalCostUgx, r.cogsUgx) : null;
   }
   const t = blank('total');
   for (const r of rows) {
@@ -709,8 +733,81 @@ export async function expiryLossesReport(
       t.cogsUgx = (t.cogsUgx ?? 0) + (r.cogsUgx ?? 0);
     }
   }
-  t.lossBps = t.totalCostUgx !== null && t.cogsUgx !== null ? ratioBps(t.totalCostUgx, t.cogsUgx) : null;
+  t.lossBps =
+    t.totalCostUgx !== null && t.cogsUgx !== null ? ratioBps(t.totalCostUgx, t.cogsUgx) : null;
   const { month: _month, ...totals } = t;
   void _month;
   return { fromDay: params.fromDay, toDay: params.toDay, rows, totals, costsHidden };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Negative-stock variance
+// ---------------------------------------------------------------------------------------------
+
+export interface NegativeStockRow {
+  productId: string;
+  product: string;
+  /** Units sold with no batch to take them from, still waiting for a delivery to cover them. */
+  qtyBase: number;
+  lines: number;
+  oldestDay: string;
+  latestDay: string;
+  /** Units on hand right now (the next GRN is allocated FEFO against the shortfall). */
+  onHandQtyBase: number;
+}
+
+export interface NegativeStockReport {
+  rows: NegativeStockRow[];
+  totals: { products: number; lines: number; qtyBase: number };
+}
+
+/**
+ * Unresolved negative-stock sales (Q06, `pos.allowNegativeStock`): items sold with nothing on the
+ * system. Each stays open until a delivery is received and the shortfall is allocated to a batch
+ * (FEFO), so a long-open row is a stock-take or receiving gap worth chasing (PLAN §1.2 #1).
+ * Sales that were voided are not listed.
+ */
+export async function negativeStockReport(
+  db: Kysely<LedgerDatabase>,
+  params: { actorUserId?: string | null },
+): Promise<NegativeStockReport> {
+  await requireReportAccess(db, params.actorUserId);
+  const res = await sql<{
+    product_id: string;
+    brand_name: string;
+    strength_value: string | null;
+    strength_unit: string | null;
+    dosage_form: string | null;
+    qty: number;
+    lines: number;
+    oldest: string;
+    latest: string;
+    on_hand: number;
+  }>`
+    SELECT p.id AS product_id, p.brand_name, p.strength_value, p.strength_unit, p.dosage_form,
+           SUM(-u.qty_base) AS qty, COUNT(*) AS lines,
+           MIN(u.created_at) AS oldest, MAX(u.created_at) AS latest,
+           COALESCE((SELECT SUM(sl.qty_base) FROM stock_levels sl WHERE sl.product_id = p.id AND sl.qty_base > 0), 0) AS on_hand
+    FROM unallocated_stock_movements u
+    JOIN products p ON p.id = u.product_id
+    WHERE u.reconciled_batch_id IS NULL
+    GROUP BY p.id
+    ORDER BY oldest ASC, p.id ASC`.execute(db);
+  const rows = res.rows.map((r) => ({
+    productId: r.product_id,
+    product: productLabel(r),
+    qtyBase: r.qty,
+    lines: r.lines,
+    oldestDay: toKampalaIsoDate(r.oldest),
+    latestDay: toKampalaIsoDate(r.latest),
+    onHandQtyBase: r.on_hand,
+  }));
+  return {
+    rows,
+    totals: {
+      products: rows.length,
+      lines: rows.reduce((a, r) => a + r.lines, 0),
+      qtyBase: rows.reduce((a, r) => a + r.qtyBase, 0),
+    },
+  };
 }

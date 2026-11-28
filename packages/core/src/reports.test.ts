@@ -9,6 +9,7 @@ import {
   expiryRiskBatches,
   expiryRiskReport,
   moversReport,
+  negativeStockReport,
   ratioBps,
   receivablesAgeingReport,
   salesReport,
@@ -202,44 +203,155 @@ async function seed(): Promise<TestHarness> {
   }
   await dispatchAt(h, '2026-08-01T07:00:00Z', 'usr-clerk', {
     type: 'customer.upserted',
-    payload: { customerId: 'c1', createdAt: '2026-08-01T07:00:00Z', fields: { name: 'Acme Pharmacy', type: 'pharmacy' } },
+    payload: {
+      customerId: 'c1',
+      createdAt: '2026-08-01T07:00:00Z',
+      fields: { name: 'Acme Pharmacy', type: 'pharmacy' },
+    },
   });
   await dispatchAt(h, '2026-08-01T07:00:00Z', 'usr-clerk', {
     type: 'customer.upserted',
-    payload: { customerId: 'c2', createdAt: '2026-08-01T07:00:00Z', fields: { name: 'Bukoto Clinic', type: 'clinic' } },
+    payload: {
+      customerId: 'c2',
+      createdAt: '2026-08-01T07:00:00Z',
+      fields: { name: 'Bukoto Clinic', type: 'clinic' },
+    },
   });
 
   // Receipts: p1 from s1 gets dearer (200 -> 250); p2 from s2.
-  await receive(h, { id: 'b1', productId: 'p1', cost: 200, qty: 1000, expiry: '2027-01-15', supplier: 's1', at: '2026-09-01T07:00:00Z' });
-  await receive(h, { id: 'b3', productId: 'p2', cost: 100, qty: 2000, expiry: '2026-12-15', supplier: 's2', at: '2026-09-01T08:00:00Z' });
-  await receive(h, { id: 'b4', productId: 'p2', cost: 120, qty: 100, expiry: '2026-10-31', supplier: 's2', at: '2026-09-01T09:00:00Z' });
-  await receive(h, { id: 'b2', productId: 'p1', cost: 250, qty: 500, expiry: '2027-06-30', supplier: 's1', at: '2026-10-15T07:00:00Z' });
-  await receive(h, { id: 'b5', productId: 'p3', cost: 100, qty: 50, expiry: '2027-03-31', supplier: 's2', at: '2026-10-16T07:00:00Z' });
+  await receive(h, {
+    id: 'b1',
+    productId: 'p1',
+    cost: 200,
+    qty: 1000,
+    expiry: '2027-01-15',
+    supplier: 's1',
+    at: '2026-09-01T07:00:00Z',
+  });
+  await receive(h, {
+    id: 'b3',
+    productId: 'p2',
+    cost: 100,
+    qty: 2000,
+    expiry: '2026-12-15',
+    supplier: 's2',
+    at: '2026-09-01T08:00:00Z',
+  });
+  await receive(h, {
+    id: 'b4',
+    productId: 'p2',
+    cost: 120,
+    qty: 100,
+    expiry: '2026-10-31',
+    supplier: 's2',
+    at: '2026-09-01T09:00:00Z',
+  });
+  await receive(h, {
+    id: 'b2',
+    productId: 'p1',
+    cost: 250,
+    qty: 500,
+    expiry: '2027-06-30',
+    supplier: 's1',
+    at: '2026-10-15T07:00:00Z',
+  });
+  await receive(h, {
+    id: 'b5',
+    productId: 'p3',
+    cost: 100,
+    qty: 50,
+    expiry: '2027-03-31',
+    supplier: 's2',
+    at: '2026-10-16T07:00:00Z',
+  });
 
   // Write-offs: b4 expired (100 units, cost 12000); 30 damaged from b3 (cost 3000).
   await dispatchAt(h, '2026-11-20T08:00:00Z', 'usr-stock', {
     type: 'stock.moved',
-    payload: { movementId: 'mov-wo-1', batchId: 'b4', productId: 'p2', qtyBase: -100, movementType: 'expire_writeoff', reason: 'expired' },
+    payload: {
+      movementId: 'mov-wo-1',
+      batchId: 'b4',
+      productId: 'p2',
+      qtyBase: -100,
+      movementType: 'expire_writeoff',
+      reason: 'expired',
+    },
   });
   await dispatchAt(h, '2026-11-25T08:00:00Z', 'usr-stock', {
     type: 'stock.moved',
-    payload: { movementId: 'mov-wo-2', batchId: 'b3', productId: 'p2', qtyBase: -30, movementType: 'damage', reason: 'water' },
+    payload: {
+      movementId: 'mov-wo-2',
+      batchId: 'b3',
+      productId: 'p2',
+      qtyBase: -30,
+      movementType: 'damage',
+      reason: 'water',
+    },
   });
 
   // A shift on 2026-11-27 with a 50,000 float.
   await dispatchAt(h, '2026-11-27T05:00:00Z', 'usr-a', {
     type: 'shift.opened',
-    payload: { shiftId: 'sh1', userId: 'usr-a', openingFloatUgx: 50_000, openedAt: '2026-11-27T05:00:00Z' },
+    payload: {
+      shiftId: 'sh1',
+      userId: 'usr-a',
+      openingFloatUgx: 50_000,
+      openedAt: '2026-11-27T05:00:00Z',
+    },
   });
 
   // S1: 26 Nov 13:00 Kampala. 10 tablets @400, 100 off. Pays 4,000 cash (100 change).
-  await sell(h, { id: 'S1', at: '2026-11-26T10:00:00Z', cashier: 'usr-a', productId: 'p1', batchId: 'b1', unit: 'tablet', qty: 10, price: 400, discount: 100, cost: 200, tendered: 4000 });
+  await sell(h, {
+    id: 'S1',
+    at: '2026-11-26T10:00:00Z',
+    cashier: 'usr-a',
+    productId: 'p1',
+    batchId: 'b1',
+    unit: 'tablet',
+    qty: 10,
+    price: 400,
+    discount: 100,
+    cost: 200,
+    tendered: 4000,
+  });
   // S2: 22:00Z on the 26th is 01:00 on the 27th in Kampala.
-  await sell(h, { id: 'S2', at: '2026-11-26T22:00:00Z', cashier: 'usr-b', productId: 'p2', batchId: 'b3', unit: 'tablet', qty: 20, price: 400, cost: 100, method: 'momo_mtn' });
+  await sell(h, {
+    id: 'S2',
+    at: '2026-11-26T22:00:00Z',
+    cashier: 'usr-b',
+    productId: 'p2',
+    batchId: 'b3',
+    unit: 'tablet',
+    qty: 20,
+    price: 400,
+    cost: 100,
+    method: 'momo_mtn',
+  });
   // S3: 2 boxes on shift sh1.
-  await sell(h, { id: 'S3', at: '2026-11-27T09:00:00Z', cashier: 'usr-a', productId: 'p1', batchId: 'b1', unit: 'box', qty: 2, price: 30_000, cost: 200, shiftId: 'sh1' });
+  await sell(h, {
+    id: 'S3',
+    at: '2026-11-27T09:00:00Z',
+    cashier: 'usr-a',
+    productId: 'p1',
+    batchId: 'b1',
+    unit: 'box',
+    qty: 2,
+    price: 30_000,
+    cost: 200,
+    shiftId: 'sh1',
+  });
   // S4: sold then voided by usr-b. S5: sold then refunded by usr-a.
-  await sell(h, { id: 'S4', at: '2026-11-27T11:00:00Z', cashier: 'usr-a', productId: 'p1', batchId: 'b2', unit: 'tablet', qty: 5, price: 400, cost: 250 });
+  await sell(h, {
+    id: 'S4',
+    at: '2026-11-27T11:00:00Z',
+    cashier: 'usr-a',
+    productId: 'p1',
+    batchId: 'b2',
+    unit: 'tablet',
+    qty: 5,
+    price: 400,
+    cost: 250,
+  });
   await dispatchAt(h, '2026-11-27T11:05:00Z', 'usr-b', {
     type: 'sale.voided',
     payload: {
@@ -250,7 +362,17 @@ async function seed(): Promise<TestHarness> {
       lines: [{ movementId: 'mov-void-S4', batchId: 'b2', productId: 'p1', qtyBase: 5 }],
     },
   });
-  await sell(h, { id: 'S5', at: '2026-11-27T12:00:00Z', cashier: 'usr-b', productId: 'p2', batchId: 'b3', unit: 'tablet', qty: 10, price: 400, cost: 100 });
+  await sell(h, {
+    id: 'S5',
+    at: '2026-11-27T12:00:00Z',
+    cashier: 'usr-b',
+    productId: 'p2',
+    batchId: 'b3',
+    unit: 'tablet',
+    qty: 10,
+    price: 400,
+    cost: 100,
+  });
   await dispatchAt(h, '2026-11-27T12:30:00Z', 'usr-a', {
     type: 'sale.refunded',
     payload: {
@@ -265,15 +387,51 @@ async function seed(): Promise<TestHarness> {
   // Wholesale invoices (all on credit), one return, one part payment.
   await dispatchAt(h, '2026-11-27T08:00:00Z', 'usr-clerk', {
     type: 'wholesale.invoice_issued',
-    payload: wholesaleInvoice({ id: 'W1', at: '2026-11-27T08:00:00Z', customerId: 'c1', customerName: 'Acme Pharmacy', batchId: 'b2', productId: 'p1', qty: 2, price: 28_000, cost: 250, dueDate: '2026-10-20', creditUgx: 56_000 }),
+    payload: wholesaleInvoice({
+      id: 'W1',
+      at: '2026-11-27T08:00:00Z',
+      customerId: 'c1',
+      customerName: 'Acme Pharmacy',
+      batchId: 'b2',
+      productId: 'p1',
+      qty: 2,
+      price: 28_000,
+      cost: 250,
+      dueDate: '2026-10-20',
+      creditUgx: 56_000,
+    }),
   });
   await dispatchAt(h, '2026-11-27T08:30:00Z', 'usr-clerk', {
     type: 'wholesale.invoice_issued',
-    payload: wholesaleInvoice({ id: 'W2', at: '2026-11-27T08:30:00Z', customerId: 'c1', customerName: 'Acme Pharmacy', batchId: 'b2', productId: 'p1', qty: 1, price: 30_000, cost: 250, dueDate: '2026-11-20', creditUgx: 30_000 }),
+    payload: wholesaleInvoice({
+      id: 'W2',
+      at: '2026-11-27T08:30:00Z',
+      customerId: 'c1',
+      customerName: 'Acme Pharmacy',
+      batchId: 'b2',
+      productId: 'p1',
+      qty: 1,
+      price: 30_000,
+      cost: 250,
+      dueDate: '2026-11-20',
+      creditUgx: 30_000,
+    }),
   });
   await dispatchAt(h, '2026-11-27T08:45:00Z', 'usr-clerk', {
     type: 'wholesale.invoice_issued',
-    payload: wholesaleInvoice({ id: 'W3', at: '2026-11-27T08:45:00Z', customerId: 'c2', customerName: 'Bukoto Clinic', batchId: 'b2', productId: 'p1', qty: 1, price: 30_000, cost: 250, dueDate: '2026-12-20', creditUgx: 30_000 }),
+    payload: wholesaleInvoice({
+      id: 'W3',
+      at: '2026-11-27T08:45:00Z',
+      customerId: 'c2',
+      customerName: 'Bukoto Clinic',
+      batchId: 'b2',
+      productId: 'p1',
+      qty: 1,
+      price: 30_000,
+      cost: 250,
+      dueDate: '2026-12-20',
+      creditUgx: 30_000,
+    }),
   });
   await dispatchAt(h, '2026-11-27T12:00:00Z', 'usr-clerk', {
     type: 'wholesale.return_posted',
@@ -312,7 +470,12 @@ async function seed(): Promise<TestHarness> {
   });
   await dispatchAt(h, '2026-11-27T17:00:00Z', 'usr-a', {
     type: 'shift.closed',
-    payload: { shiftId: 'sh1', closedAt: '2026-11-27T17:00:00Z', countedCashUgx: 109_000, expectedCashUgx: 110_000 },
+    payload: {
+      shiftId: 'sh1',
+      closedAt: '2026-11-27T17:00:00Z',
+      countedCashUgx: 109_000,
+      expectedCashUgx: 110_000,
+    },
   });
   return h;
 }
@@ -367,7 +530,11 @@ describe('M13 report maths on a seeded pharmacy', () => {
       // The return is credited to the cashier who made the original invoice.
       expect(byStaff.rows.find((x) => x.key === 'usr-clerk')?.revenueUgx).toBe(88_000);
       expect(byStaff.rows.find((x) => x.key === 'usr-a')?.revenueUgx).toBe(63_900);
-      const wholesaleOnly = await salesReport(h.db, { ...RANGE, groupBy: 'day', channel: 'wholesale' });
+      const wholesaleOnly = await salesReport(h.db, {
+        ...RANGE,
+        groupBy: 'day',
+        channel: 'wholesale',
+      });
       expect(wholesaleOnly.totals.revenueUgx).toBe(88_000);
       const retailOnly = await salesReport(h.db, { ...RANGE, groupBy: 'day', channel: 'retail' });
       expect(retailOnly.totals.revenueUgx).toBe(71_900);
@@ -389,24 +556,45 @@ describe('M13 report maths on a seeded pharmacy', () => {
         cashVarianceUgx: -1_000,
         userName: 'usr-a',
       });
-      expect(z.cash).toMatchObject({ expectedUgx: 110_000, countedUgx: 109_000, varianceUgx: -1_000, openShifts: 0 });
+      expect(z.cash).toMatchObject({
+        expectedUgx: 110_000,
+        countedUgx: 109_000,
+        varianceUgx: -1_000,
+        openShifts: 0,
+      });
       // S2 (8,000 momo) + S3 (60,000 cash) + three credit invoices.
       expect(z.sales.count).toBe(5);
       expect(z.sales.netUgx).toBe(8_000 + 60_000 + 56_000 + 30_000 + 30_000);
-      expect(z.sales.paymentsByMethod).toMatchObject({ cash: 60_000, momo_mtn: 8_000, credit: 116_000 });
+      expect(z.sales.paymentsByMethod).toMatchObject({
+        cash: 60_000,
+        momo_mtn: 8_000,
+        credit: 116_000,
+      });
       expect(z.sales.byChannel).toEqual({ retail: 2, wholesale: 3 });
       expect(z.voids).toEqual({ count: 1, totalUgx: 2_000 });
       expect(z.refunds).toEqual({ count: 1, totalUgx: 4_000 });
       const byUser = new Map(z.byUser.map((u) => [u.userId, u]));
-      expect(byUser.get('usr-b')).toMatchObject({ voidedCount: 1, voidedUgx: 2_000, refundedCount: 0 });
-      expect(byUser.get('usr-a')).toMatchObject({ refundedCount: 1, refundedUgx: 4_000, voidedCount: 0 });
+      expect(byUser.get('usr-b')).toMatchObject({
+        voidedCount: 1,
+        voidedUgx: 2_000,
+        refundedCount: 0,
+      });
+      expect(byUser.get('usr-a')).toMatchObject({
+        refundedCount: 1,
+        refundedUgx: 4_000,
+        voidedCount: 0,
+      });
       expect(z.receivedOnAccount).toEqual({ totalUgx: 10_000, byMethod: { momo_mtn: 10_000 } });
       // The day before has the change-giving sale and a discount, and no shift.
       const prev = await dayCloseReport(h.db, { day: '2026-11-26' });
       expect(prev.shifts).toHaveLength(0);
       expect(prev.sales.discountsUgx).toBe(100);
       expect(prev.sales.paymentsByMethod.cash).toBe(3_900);
-      expect(prev.byUser[0]).toMatchObject({ userId: 'usr-a', discountsUgx: 100, netSalesUgx: 3_900 });
+      expect(prev.byUser[0]).toMatchObject({
+        userId: 'usr-a',
+        discountsUgx: 100,
+        netSalesUgx: 3_900,
+      });
     } finally {
       h.close();
     }
@@ -421,19 +609,33 @@ describe('M13 report maths on a seeded pharmacy', () => {
       const p2 = v.rows.find((r) => r.key === 'p2');
       const p3 = v.rows.find((r) => r.key === 'p3');
       // b1: 1000 - 10 - 200 = 790. b2: 500 - 5 + 5 (void) - 200 - 100 - 100 = 100. qb-R1: 100.
-      expect(p1).toMatchObject({ batches: 3, qtyBase: 990, costUgx: 790 * 200 + 100 * 250 + 100 * 250, retailUgx: 990 * 400 });
+      expect(p1).toMatchObject({
+        batches: 3,
+        qtyBase: 990,
+        costUgx: 790 * 200 + 100 * 250 + 100 * 250,
+        retailUgx: 990 * 400,
+      });
       // b3: 2000 - 30 (damage) - 20 + (10 sold, 10 refunded) = 1950; b4 written off to 0 (not listed).
-      expect(p2).toMatchObject({ batches: 1, qtyBase: 1_950, costUgx: 195_000, retailUgx: 780_000 });
+      expect(p2).toMatchObject({
+        batches: 1,
+        qtyBase: 1_950,
+        costUgx: 195_000,
+        retailUgx: 780_000,
+      });
       expect(p3).toMatchObject({ qtyBase: 50, costUgx: 5_000, retailUgx: 20_000 });
       expect(v.totals.costUgx).toBe((p1?.costUgx ?? 0) + 195_000 + 5_000);
       expect(v.totals.retailUgx).toBe(990 * 400 + 780_000 + 20_000);
-      expect(v.totals.potentialProfitUgx).toBe((v.totals.retailUgx) - (v.totals.costUgx ?? 0));
+      expect(v.totals.potentialProfitUgx).toBe(v.totals.retailUgx - (v.totals.costUgx ?? 0));
       // The returned (quarantined) batch is on hand but not sellable.
       expect(v.unsellable.blockedCostUgx).toBe(25_000);
       expect(v.unsellable.blockedRetailUgx).toBe(40_000);
       expect(v.unsellable.expiredCostUgx).toBe(0);
       const cat = await stockValuationReport(h.db, { groupBy: 'category', asOfDay: '2026-11-28' });
-      expect(cat.rows.map((r) => r.key).sort()).toEqual(['Analgesic', 'Antibiotic', 'Uncategorised']);
+      expect(cat.rows.map((r) => r.key).sort()).toEqual([
+        'Analgesic',
+        'Antibiotic',
+        'Uncategorised',
+      ]);
       expect(cat.totals.costUgx).toBe(v.totals.costUgx);
       // After the clock passes b3's expiry, its stock counts as expired.
       const later = await stockValuationReport(h.db, { asOfDay: '2026-12-20' });
@@ -449,10 +651,25 @@ describe('M13 report maths on a seeded pharmacy', () => {
       const r = await expiryRiskReport(h.db, { asOfDay: '2026-11-28', horizonMonths: 12 });
       const m = new Map(r.months.map((x) => [x.month, x]));
       expect(m.get('expired')).toMatchObject({ batches: 0, costUgx: 0, retailUgx: 0 });
-      expect(m.get('2026-12')).toMatchObject({ batches: 1, qtyBase: 1_950, costUgx: 195_000, retailUgx: 780_000 });
-      expect(m.get('2027-01')).toMatchObject({ batches: 1, qtyBase: 790, costUgx: 158_000, retailUgx: 316_000 });
+      expect(m.get('2026-12')).toMatchObject({
+        batches: 1,
+        qtyBase: 1_950,
+        costUgx: 195_000,
+        retailUgx: 780_000,
+      });
+      expect(m.get('2027-01')).toMatchObject({
+        batches: 1,
+        qtyBase: 790,
+        costUgx: 158_000,
+        retailUgx: 316_000,
+      });
       expect(m.get('2027-03')).toMatchObject({ batches: 1, qtyBase: 50, costUgx: 5_000 });
-      expect(m.get('2027-06')).toMatchObject({ batches: 2, qtyBase: 200, costUgx: 50_000, retailUgx: 80_000 });
+      expect(m.get('2027-06')).toMatchObject({
+        batches: 2,
+        qtyBase: 200,
+        costUgx: 50_000,
+        retailUgx: 80_000,
+      });
       // Every month of the horizon is listed, even when empty.
       expect(r.months.filter((x) => /^\d/.test(x.month))).toHaveLength(12);
       const total = await stockValuationReport(h.db, { asOfDay: '2026-11-28' });
@@ -461,7 +678,12 @@ describe('M13 report maths on a seeded pharmacy', () => {
 
       const detail = await expiryRiskBatches(h.db, { month: '2026-12', asOfDay: '2026-11-28' });
       expect(detail).toHaveLength(1);
-      expect(detail[0]).toMatchObject({ batchNo: 'B3', product: 'Amoxicillin', supplier: 'Nile Wholesalers', returnByDay: null });
+      expect(detail[0]).toMatchObject({
+        batchNo: 'B3',
+        product: 'Amoxicillin',
+        supplier: 'Nile Wholesalers',
+        returnByDay: null,
+      });
       const june = await expiryRiskBatches(h.db, { month: '2027-06', asOfDay: '2026-11-28' });
       // s1 takes returns up to 3 months before expiry.
       expect(june.find((b) => b.batchNo === 'B2')?.returnByDay).toBe('2027-03-30');
@@ -500,16 +722,35 @@ describe('M13 report maths on a seeded pharmacy', () => {
       // W3: 30,000 not yet due.
       const acme = r.customers.find((c) => c.customer === 'Acme Pharmacy');
       expect(acme).toMatchObject({ invoices: 2, totalUgx: 48_000 });
-      expect(acme?.buckets).toEqual({ current: 0, d1_30: 20_000, d31_60: 28_000, d61_90: 0, d90_plus: 0 });
+      expect(acme?.buckets).toEqual({
+        current: 0,
+        d1_30: 20_000,
+        d31_60: 28_000,
+        d61_90: 0,
+        d90_plus: 0,
+      });
       expect(r.customers.find((c) => c.customer === 'Bukoto Clinic')?.buckets.current).toBe(30_000);
       expect(r.totals.totalUgx).toBe(78_000);
-      expect(r.totals.buckets).toEqual({ current: 30_000, d1_30: 20_000, d31_60: 28_000, d61_90: 0, d90_plus: 0 });
+      expect(r.totals.buckets).toEqual({
+        current: 30_000,
+        d1_30: 20_000,
+        d31_60: 28_000,
+        d61_90: 0,
+        d90_plus: 0,
+      });
       expect(r.invoices.find((i) => i.number === 'INV-T-W1')?.daysPastDue).toBe(39);
       // Later, the same money sits in an older bucket.
       const later = await receivablesAgeingReport(h.db, { asOfDay: '2027-03-01' });
       expect(later.totals.buckets.d90_plus).toBe(48_000);
       expect([0, 1, 30, 31, 60, 61, 90, 91].map(ageingBucket)).toEqual([
-        'current', 'd1_30', 'd1_30', 'd31_60', 'd31_60', 'd61_90', 'd61_90', 'd90_plus',
+        'current',
+        'd1_30',
+        'd1_30',
+        'd31_60',
+        'd31_60',
+        'd61_90',
+        'd61_90',
+        'd90_plus',
       ]);
     } finally {
       h.close();
@@ -522,16 +763,37 @@ describe('M13 report maths on a seeded pharmacy', () => {
       const r = await supplierPriceReport(h.db, { fromDay: '2026-01-01', toDay: '2026-12-31' });
       const p1 = r.rows.find((x) => x.productId === 'p1');
       // b1 200 (Sep), b2 250 (Oct) from Kampala Pharma. Returned goods (qb-R1) are not purchases.
-      expect(p1).toMatchObject({ supplier: 'Kampala Pharma', receipts: 2, firstCostUgx: 200, lastCostUgx: 250, increases: 1, changeBps: 2500 });
+      expect(p1).toMatchObject({
+        supplier: 'Kampala Pharma',
+        receipts: 2,
+        firstCostUgx: 200,
+        lastCostUgx: 250,
+        increases: 1,
+        changeBps: 2500,
+      });
       const sup = r.suppliers.find((s) => s.supplierId === 's1');
-      expect(sup).toMatchObject({ receipts: 2, products: 1, receivedUgx: 1000 * 200 + 500 * 250, increases: 1 });
+      expect(sup).toMatchObject({
+        receipts: 2,
+        products: 1,
+        receivedUgx: 1000 * 200 + 500 * 250,
+        increases: 1,
+      });
       expect(sup?.increaseBps).toBe(10_000);
-      const hist = await supplierPriceHistory(h.db, { fromDay: '2026-01-01', toDay: '2026-12-31', supplierId: 's1', productId: 'p1' });
+      const hist = await supplierPriceHistory(h.db, {
+        fromDay: '2026-01-01',
+        toDay: '2026-12-31',
+        supplierId: 's1',
+        productId: 'p1',
+      });
       expect(hist.map((x) => [x.day, x.costPerBaseUgx, x.changeBps])).toEqual([
         ['2026-09-01', 200, null],
         ['2026-10-15', 250, 2500],
       ]);
-      const onlyS2 = await supplierPriceReport(h.db, { fromDay: '2026-01-01', toDay: '2026-12-31', supplierId: 's2' });
+      const onlyS2 = await supplierPriceReport(h.db, {
+        fromDay: '2026-01-01',
+        toDay: '2026-12-31',
+        supplierId: 's2',
+      });
       expect(onlyS2.rows.every((x) => x.supplierId === 's2')).toBe(true);
     } finally {
       h.close();
@@ -572,10 +834,16 @@ describe('M13 report maths on a seeded pharmacy', () => {
           await receivablesAgeingReport(h.db, { asOfDay: '2026-11-28' }),
           await dayCloseReport(h.db, { day: '2026-11-27' }),
         ]);
-      const opsBefore = await h.db.selectFrom('ops').select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirst();
+      const opsBefore = await h.db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirst();
       const a = await run();
       expect(await run()).toBe(a);
-      const opsAfter = await h.db.selectFrom('ops').select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirst();
+      const opsAfter = await h.db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirst();
       expect(opsAfter?.n).toBe(opsBefore?.n);
       await rebuildProjections(h.db);
       expect(await run()).toBe(a);
@@ -593,10 +861,103 @@ describe('M13 report maths on a seeded pharmacy', () => {
   });
 });
 
+describe('M13 negative-stock variance', () => {
+  it('lists unreconciled no-stock sales, drops voided ones and clears on the next delivery', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'pn', { brandName: 'Zinc' });
+      const noStock = async (id: string, day: string, qty: number) => {
+        await dispatchAt(h, `${day}T08:00:00Z`, 'usr-a', {
+          type: 'sale.completed',
+          payload: {
+            saleId: `sale-${id}`,
+            number: `RCP-N-${id}`,
+            channel: 'retail',
+            cashierId: 'usr-a',
+            shiftId: null,
+            subtotalUgx: qty * 400,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: qty * 400,
+            roundingUgx: 0,
+            createdAt: `${day}T08:00:00Z`,
+            lines: [
+              {
+                lineId: `ln-${id}`,
+                movementId: `mov-${id}`,
+                productId: 'pn',
+                batchId: null,
+                unitLevel: 'tablet',
+                qty,
+                qtyBase: qty,
+                unitPriceUgx: 400,
+                discountUgx: 0,
+                costBaseUgx: 0,
+              },
+            ],
+            payments: [{ paymentId: `pay-${id}`, method: 'cash', amountUgx: qty * 400 }],
+          },
+        });
+      };
+      await noStock('n1', '2026-11-20', 5);
+      await noStock('n2', '2026-11-25', 7);
+      await noStock('n3', '2026-11-26', 3);
+      await dispatchAt(h, '2026-11-26T09:00:00Z', 'usr-a', {
+        type: 'sale.voided',
+        payload: {
+          voidId: 'void-n3',
+          originalSaleId: 'sale-n3',
+          reason: 'Cancelled',
+          voidedAt: '2026-11-26T09:00:00Z',
+          lines: [
+            {
+              movementId: 'mov-void-n3',
+              originalMovementId: 'mov-n3',
+              batchId: null,
+              productId: 'pn',
+              qtyBase: 3,
+            },
+          ],
+        },
+      });
+      const r = await negativeStockReport(h.db, {});
+      expect(r.rows).toHaveLength(1);
+      expect(r.rows[0]).toMatchObject({
+        product: 'Zinc',
+        qtyBase: 12,
+        lines: 2,
+        oldestDay: '2026-11-20',
+        latestDay: '2026-11-25',
+        onHandQtyBase: 0,
+      });
+      expect(r.totals).toEqual({ products: 1, lines: 2, qtyBase: 12 });
+      // A delivery that covers the shortfall clears it.
+      await receive(h, {
+        id: 'bn',
+        productId: 'pn',
+        cost: 100,
+        qty: 50,
+        expiry: '2028-01-31',
+        supplier: 's1',
+        at: '2026-11-27T08:00:00Z',
+      });
+      const after = await negativeStockReport(h.db, {});
+      expect(after.rows).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+});
+
 describe('M13 permissions: cost and profit only with costs.view', () => {
   async function staffed(): Promise<TestHarness> {
     const h = await seed();
-    const mk = async (id: string, role: 'owner' | 'cashier' | 'pharmacist' | 'stock_clerk', pin: string, actor: string) => {
+    const mk = async (
+      id: string,
+      role: 'owner' | 'cashier' | 'pharmacist' | 'stock_clerk',
+      pin: string,
+      actor: string,
+    ) => {
       const payload = await buildUserCreatedPayload(
         {
           userId: id,
@@ -649,13 +1010,21 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       expect(JSON.stringify(val)).not.toMatch(/"costUgx":\d/);
       const risk = await expiryRiskReport(h.db, { actorUserId: 'pharm', asOfDay: '2026-11-28' });
       expect(risk.totals.costUgx).toBeNull();
-      const batches = await expiryRiskBatches(h.db, { month: '2026-12', actorUserId: 'pharm', asOfDay: '2026-11-28' });
+      const batches = await expiryRiskBatches(h.db, {
+        month: '2026-12',
+        actorUserId: 'pharm',
+        asOfDay: '2026-11-28',
+      });
       expect(batches[0]?.costUgx).toBeNull();
       const losses = await expiryLossesReport(h.db, { ...RANGE, actorUserId: 'pharm' });
       expect(losses.totals.totalCostUgx).toBeNull();
       // Supplier price history is nothing but cost.
       await expect(
-        supplierPriceReport(h.db, { fromDay: '2026-01-01', toDay: '2026-12-31', actorUserId: 'pharm' }),
+        supplierPriceReport(h.db, {
+          fromDay: '2026-01-01',
+          toDay: '2026-12-31',
+          actorUserId: 'pharm',
+        }),
       ).rejects.toMatchObject({ permission: 'costs.view' });
       const movers = await moversReport(h.db, { ...RANGE, actorUserId: 'pharm' });
       expect(movers.dead[0]?.onHandCostUgx).toBeNull();
@@ -674,10 +1043,16 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       await expect(
         dayCloseReport(h.db, { day: '2026-11-27', actorUserId: null }),
       ).rejects.toMatchObject({ code: 'unknown_actor' });
-      expect(await resolveReportAccess(h.db, 'cash')).toEqual({ canView: false, canViewCosts: false });
+      expect(await resolveReportAccess(h.db, 'cash')).toEqual({
+        canView: false,
+        canViewCosts: false,
+      });
       expect(await resolveReportAccess(h.db, 'own')).toEqual({ canView: true, canViewCosts: true });
       // The pharmacist holds both by default.
-      expect(await resolveReportAccess(h.db, 'pharm')).toEqual({ canView: true, canViewCosts: true });
+      expect(await resolveReportAccess(h.db, 'pharm')).toEqual({
+        canView: true,
+        canViewCosts: true,
+      });
     } finally {
       h.close();
     }

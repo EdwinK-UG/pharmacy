@@ -44,3 +44,6 @@ apps/web/public/zxing/
 licence-signing.secret.hex
 *.secret.hex
 e2e/.keys/
+
+# Local demo databases and scratch output (scripts/generate-demo-db.mjs defaults here)
+tmp/
