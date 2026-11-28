@@ -2115,6 +2115,8 @@ export interface LedgerIntegrityReport {
   checkedOps: number;
   /** Credential ops restored from a backup, verified by chain link only (ADR-011 §4). */
   linkOnlyOps: number;
+  /** Restores whose database was replaced but whose `ledger.restored` op is not appended yet. */
+  unfinishedRestores: number;
   hashChainErrors: HashChainError[];
   stockMismatches: Array<{
     batchId: string;
@@ -2128,14 +2130,6 @@ export async function verifyOpChain(
   db: Kysely<LedgerDatabase>,
   options: VerifyChainOptions = {},
 ): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
-  const redacted = await db
-    .selectFrom('redacted_ops')
-    .select(['op_id', 'payload_digest'])
-    .execute();
-  const linkOnlyOps = new Map<string, string>([
-    ...redacted.map((r) => [r.op_id, r.payload_digest] as const),
-    ...(options.linkOnlyOps ?? []),
-  ]);
   const opRows = await db
     .selectFrom('ops')
     .selectAll()
@@ -2157,6 +2151,17 @@ export async function verifyOpChain(
     prevHash: row.prev_hash,
     hash: row.hash,
   }));
+  // Which credential ops may be checked by link and digest comes ONLY from the `ledger.restored`
+  // ops: they are themselves fully content-verified (not a redactable type), so their digests are
+  // as trustworthy as the chain. The `redacted_ops` table is a projection anyone with write access
+  // could edit together with a forged op, so it is never consulted here.
+  const linkOnlyOps = new Map<string, string>();
+  for (const op of chainedOps) {
+    if (op.type !== 'ledger.restored') continue;
+    const redacted = (op.payload as { redactedOps?: Record<string, string> }).redactedOps ?? {};
+    for (const [id, digest] of Object.entries(redacted)) linkOnlyOps.set(id, digest);
+  }
+  for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
   return verifyHashChain(chainedOps, undefined, { linkOnlyOps });
 }
 
@@ -2166,7 +2171,10 @@ export async function verifyOpChain(
  */
 export async function verifyLedgerIntegrity(
   db: Kysely<LedgerDatabase>,
-  options: VerifyChainOptions = {},
+  options: VerifyChainOptions & {
+    /** The restore itself calls this before it can append its record. */
+    allowUnfinishedRestore?: boolean;
+  } = {},
 ): Promise<LedgerIntegrityReport> {
   const chainResult = await verifyOpChain(db, options);
 
@@ -2190,10 +2198,30 @@ export async function verifyLedgerIntegrity(
     }
   }
 
+  // A restore replaced the database but its chained record is not appended yet: until it is, the
+  // redactions it vouches for cannot be authenticated, so the ledger is not reported as valid.
+  const restoreRows = await db.selectFrom('ledger_restores').select('restore_id').execute();
+  let unfinishedRestores = 0;
+  if (restoreRows.length > 0) {
+    const ops = await db
+      .selectFrom('ops')
+      .select('payload')
+      .where('type', '=', 'ledger.restored')
+      .execute();
+    const done = new Set(
+      ops.map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId),
+    );
+    unfinishedRestores = restoreRows.filter((r) => !done.has(r.restore_id)).length;
+  }
+
   return {
-    valid: chainResult.valid && stockMismatches.length === 0,
+    valid:
+      chainResult.valid &&
+      stockMismatches.length === 0 &&
+      (unfinishedRestores === 0 || options.allowUnfinishedRestore === true),
     checkedOps: chainResult.checkedCount,
     linkOnlyOps: chainResult.linkOnlyCount,
+    unfinishedRestores,
     hashChainErrors: chainResult.errors,
     stockMismatches,
   };

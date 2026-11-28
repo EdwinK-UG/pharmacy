@@ -96,10 +96,15 @@ those ops cannot be recomputed after a restore. Three rules keep this from weake
    (nothing else can hold a credential hash). Before one is redacted its OWN hash is recomputed
    from the stored row; if it does not match, the backup (and the op segment) is refused with a
    plain "the ledger failed its integrity check at ..." message and nothing is recorded.
-2. **The redaction is committed to.** Each redacted op's id is recorded with the sha256 of its
-   placeholder payload (`redactedOps`, in the manifest, in segments, and in the hash-chained
-   `ledger.restored` op, from which the `redacted_ops` projection is rebuilt). `verifyHashChain`
-   takes `linkOnlyOps` (id to digest): for those ops, and **only if their type is a credential
+2. **The redaction is committed to, and only the chain is believed.** Each redacted op's id is
+   recorded with the sha256 of its placeholder payload (`redactedOps`, in the manifest, in segments,
+   and in the hash-chained `ledger.restored` op). The integrity check reads these digests ONLY from
+   the `ledger.restored` ops in the ledger (themselves fully content-verified: not a redactable
+   type); the `redacted_ops` table is a projection that anyone with write access could edit along
+   with a forged op, so it is never consulted for verification (tested: forged op plus a matching
+   row is still caught, on a never-restored ledger and on a restored one, and a second-generation
+   backup of a forged ledger refuses to restore). `verifyHashChain` takes `linkOnlyOps` (id to
+   digest): for those ops, and **only if their type is a credential
    type**, it checks `seq`, `prevHash`, a well-formed stored hash that the next op links to, AND
    that the payload still hashes to the recorded digest. Editing a restored sign-in op later (a
    cashier made owner) is therefore detected, because the digest sits in a chained op. A sale in
@@ -130,11 +135,14 @@ checked by link and digest only.
    with the digests) are written in the SAME transaction as the replacement, after it was
    verified. So at every instant the database is either the old one or a restored one that knows
    it was restored: step 1 is true, the same screen returns on the next start and demands the key,
-   the integrity check is valid, and the proof needs nothing from this PC's local storage (it
+   the integrity check **fails closed** ("restore not finished": until the chained record exists
+   the redactions cannot be authenticated; it turns valid the moment the record is appended), and the proof needs nothing from this PC's local storage (it
    unwraps the recorded key wraps; it then rebuilds the local keyset, saves it and appends the
    `ledger.restored` op if the interruption came before it, idempotently). Slow steps (Drive
-   segments, an older-schema rebuild) run after that commit and may be cut short without harm: the
-   missing segments are simply not applied. There is no state in which a PC with a restored
+   segments, an older-schema rebuild) run after that commit and may be cut short without harm: each
+   segment's redacted credential ops are recorded in the same transaction that ingests the
+   segment, so the repaired record covers the segments that were applied, and the ones that were
+   not are simply missing. Repair also resets the Drive cursor (§7). There is no state in which a PC with a restored
    database lets anyone in without the key, and none in which nobody can get in.
 6. `ledger.restored` and `backup.completed` are accepted from the reserved `system:upkeep`
    principal (Q52). A restore is proven by the key, not by a sign-in, and scheduled backups must run

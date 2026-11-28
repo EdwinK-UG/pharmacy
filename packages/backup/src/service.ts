@@ -172,7 +172,7 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
   });
   const bus = await input.makeBus();
   const segs = input.segmentsFor ? await input.segmentsFor(snap.meta, opened.dataKey) : [];
-  const segmentReport = segs.length > 0 ? await applySegments(bus, segs, nowMs) : null;
+  const segmentReport = segs.length > 0 ? await applySegments(bus, segs, nowMs, restoreId) : null;
   await recordRestore(input.db, bus, {
     restoreId,
     meta: snap.meta,

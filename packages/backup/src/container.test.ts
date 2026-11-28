@@ -187,13 +187,21 @@ describe('recovery key parsing', () => {
     } catch (e) {
       expect(e).toMatchObject({ reason: 'unknown_words', unknownWords: ['pharmacyx'] });
     }
-    // swapping two words keeps every word valid but breaks the checksum
-    const swapped = [...recoveryWords];
-    const [a, b] = [swapped[0], swapped[1]];
-    if (a !== b) {
-      swapped[0] = b as string;
-      swapped[1] = a as string;
-      expect(() => parseRecoveryKey(swapped.join(' '))).toThrowError(/not a valid recovery key/);
+    // swapping two words keeps every word valid but (almost always) breaks the checksum: a single
+    // swap passes it by chance 1 time in 256, so try every neighbouring swap and expect failures
+    let caught = 0;
+    for (let i = 0; i < recoveryWords.length - 1; i += 1) {
+      const swapped = [...recoveryWords];
+      const [a, b] = [swapped[i], swapped[i + 1]];
+      if (a === b) continue;
+      swapped[i] = b as string;
+      swapped[i + 1] = a as string;
+      try {
+        parseRecoveryKey(swapped.join(' '));
+      } catch (e) {
+        if (e instanceof RecoveryKeyError && e.reason === 'bad_checksum') caught += 1;
+      }
     }
+    expect(caught).toBeGreaterThan(15);
   });
 });

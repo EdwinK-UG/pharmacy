@@ -141,7 +141,10 @@ export async function replaceDatabase(
           'The restored data does not match the backup (checksum differs). Nothing was changed',
         );
       }
-      integrity = await verifyLedgerIntegrity(trx, { linkOnlyOps: redacted });
+      integrity = await verifyLedgerIntegrity(trx, {
+        linkOnlyOps: redacted,
+        allowUnfinishedRestore: true,
+      });
       if (!integrity.valid) {
         throw new RestoreVerificationError(
           `The backup failed its integrity check (${describeIntegrity(integrity)}). Nothing was changed`,
@@ -157,7 +160,10 @@ export async function replaceDatabase(
     // The rebuild empties the restore rows (they are projections of an op that is not appended yet):
     // write them again inside the rebuild's own transaction.
     await rebuildProjections(db, stamp);
-    const integrity = await verifyLedgerIntegrity(db, { linkOnlyOps: redacted });
+    const integrity = await verifyLedgerIntegrity(db, {
+      linkOnlyOps: redacted,
+      allowUnfinishedRestore: true,
+    });
     if (!integrity.valid) {
       throw new RestoreVerificationError(
         `The restored ledger failed its integrity check (${describeIntegrity(integrity)})`,

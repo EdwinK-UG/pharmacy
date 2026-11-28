@@ -123,6 +123,12 @@ export async function applySegments(
   bus: CommandBus,
   segments: readonly { name: string; payload: SegmentPayload }[],
   nowMs: number,
+  /**
+   * The restore these segments belong to. Each segment's redacted credential ops are recorded
+   * (with `restoreId`) in the SAME transaction that ingests the segment, so a restore cut short
+   * after some segments still knows what it redacted and can finish its chained record.
+   */
+  restoreId?: string,
 ): Promise<SegmentApplyReport> {
   const ordered = [...segments].sort(
     (a, b) =>
@@ -138,6 +144,16 @@ export async function applySegments(
     try {
       const { inserted } = await bus.ingestRemoteOps(seg.payload.ops, nowMs, {
         linkOnlyOps: new Map(Object.entries(seg.payload.redactedOps ?? {})),
+        afterApply: async (trx) => {
+          if (!restoreId) return;
+          for (const [opId, digest] of Object.entries(seg.payload.redactedOps ?? {})) {
+            await trx
+              .insertInto('redacted_ops')
+              .values({ op_id: opId, restore_id: restoreId, payload_digest: digest })
+              .onConflict((oc) => oc.column('op_id').doNothing())
+              .execute();
+          }
+        },
       });
       report.applied += 1;
       report.opsInserted += inserted;

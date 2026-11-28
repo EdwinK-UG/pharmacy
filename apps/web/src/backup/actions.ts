@@ -9,6 +9,7 @@ import {
   createBackupKeys,
   createFileBackup,
   driveStateAfterRestore,
+  EMPTY_DRIVE_STATE,
   GDriveTransport,
   repairRestoreRecords,
   RestDriveApi,
@@ -223,12 +224,27 @@ async function afterRestore(result: RestoreResult, deviceId: string): Promise<Re
  */
 export async function finishRestoreRecords(): Promise<void> {
   const { db, bus, deviceId } = await getAppLedger();
-  await repairRestoreRecords(db, bus, {
+  const repaired = await repairRestoreRecords(db, bus, {
     tenantId: 'ten-local',
     branchId: 'br-main',
     deviceId,
     nowMs: Date.now(),
   });
+  if (repaired > 0) {
+    // The restore was cut short before `afterRestore` could reset Drive: do it now. Cursor at this
+    // device's current head (everything up to it is in the restored data), fresh snapshot due.
+    const head = await db
+      .selectFrom('ops')
+      .select((eb) => eb.fn.max('seq').as('m'))
+      .where('device_id', '=', deviceId)
+      .executeTakeFirst();
+    saveDriveState({
+      ...EMPTY_DRIVE_STATE,
+      uploadedSeq: Number(head?.m ?? 0),
+      lastSnapshotAtMs: null,
+    });
+    publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
+  }
 }
 
 export function restoreFromFileBytes(

@@ -15,7 +15,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { fromUtf8 } from './bytes.js';
 import { createBackupKeys, keyringOf, openBackup, unlockKeyring } from './container.js';
 import { dataKeyCheck } from './crypto.js';
-import { buildSegment } from './segments.js';
+import { applySegments, buildSegment } from './segments.js';
+import { canonicalJson, sha256Hex } from '@dawa/core';
 import { RestoreVerificationError } from './errors.js';
 import { repairRestoreRecords, replaceDatabase } from './restore.js';
 import { createFileBackup, driveStateAfterRestore, restoreFromBackup } from './service.js';
@@ -472,7 +473,10 @@ describe('review fixes: durable restore record, no laundering, key proof without
     expect(pending.pending).toBe(true);
     expect(pending.owners.map((o) => o.id)).toEqual(['usr-owner']);
     expect(pending.keyCheck).toBe(dataKeyCheck(opened.dataKey));
-    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    // fail closed: until the chained record exists the redactions cannot be authenticated
+    const window = await verifyLedgerIntegrity(target.db);
+    expect(window.valid).toBe(false);
+    expect(window.unfinishedRestores).toBe(1);
 
     // the key is proven from the ledger's record alone (no local keyset needed) ...
     const proof = await unlockKeyring(pending.keyring as never, { passphrase: PASS });
@@ -519,6 +523,14 @@ describe('review fixes: durable restore record, no laundering, key proof without
       new AttemptLimiter({ get: () => null, set: () => undefined }),
     );
     expect((await auth.restorePending()).pending).toBe(true);
+    expect((await verifyLedgerIntegrity(target.db)).unfinishedRestores).toBe(1);
+    const ids = {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: 'dev-new',
+      nowMs: Date.now(),
+    };
+    expect(await repairRestoreRecords(target.db, target.bus, ids)).toBe(1);
     expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
   });
 
@@ -574,6 +586,131 @@ describe('review fixes: durable restore record, no laundering, key proof without
     expect(
       report.hashChainErrors.some((e) => e.opId === cara.id && e.reason === 'hash_mismatch'),
     ).toBe(true);
+  });
+
+  it('the redacted_ops TABLE is never trusted: a forged owner plus a matching row is still caught (never-restored ledger)', async () => {
+    const { l } = await source();
+    const cara = (
+      await l.db
+        .selectFrom('ops')
+        .select(['id', 'payload'])
+        .where('type', '=', 'user.created')
+        .execute()
+    ).find((r) => r.payload.includes('usr-cara'));
+    if (!cara) throw new Error('no cara op');
+    const forged = cara.payload.replace('"role":"cashier"', '"role":"owner"');
+    await l.db.updateTable('ops').set({ payload: forged }).where('id', '=', cara.id).execute();
+    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(false);
+    await l.db
+      .insertInto('redacted_ops')
+      .values({
+        op_id: cara.id,
+        restore_id: 'rs-fake',
+        payload_digest: await sha256Hex(canonicalJson(JSON.parse(forged))),
+      })
+      .execute();
+    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(false);
+  });
+
+  it('a restored ledger: editing the op AND its redacted_ops digest is still caught (the digest in the chained restore op wins), also across a second backup', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const second = await freshInstall();
+    await restoreInto(second, taken.bytes, { passphrase: PASS });
+    const cara = (
+      await second.db
+        .selectFrom('ops')
+        .select(['id', 'payload'])
+        .where('type', '=', 'user.created')
+        .execute()
+    ).find((r) => r.payload.includes('usr-cara'));
+    if (!cara) throw new Error('no cara op');
+    const forged = cara.payload.replace('"role":"cashier"', '"role":"owner"');
+    await second.db.updateTable('ops').set({ payload: forged }).where('id', '=', cara.id).execute();
+    await second.db
+      .updateTable('redacted_ops')
+      .set({ payload_digest: await sha256Hex(canonicalJson(JSON.parse(forged))) })
+      .where('op_id', '=', cara.id)
+      .execute();
+    expect((await verifyLedgerIntegrity(second.db)).valid).toBe(false);
+
+    // a second-generation backup of the forged ledger cannot be restored on a third device
+    const keys2 = {
+      keyset: keys.keyset,
+      recoveryWords: keys.recoveryWords,
+      recoveryQrText: '',
+    } as typeof keys;
+    const again = await createFileBackup({
+      db: second.db,
+      bus: second.bus,
+      deviceId: 'dev-new',
+      keyset: keys2.keyset,
+      actorUserId: 'usr-owner',
+    });
+    const third = await freshInstall('dev-third');
+    await expect(restoreInto(third, again.bytes, { passphrase: PASS })).rejects.toBeInstanceOf(
+      RestoreVerificationError,
+    );
+  });
+
+  it('a Drive restore cut short AFTER some segments were applied still finishes with a valid ledger', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    // a new user with a real PIN after the snapshot, then an op segment holding it
+    const { buildUserCreatedPayload } = await import('@dawa/core');
+    await l.bus.dispatch(
+      {
+        type: 'user.created',
+        payload: await buildUserCreatedPayload(
+          {
+            userId: 'usr-new',
+            displayName: 'Nina New',
+            role: 'cashier',
+            pin: '5656',
+            createdAt: new Date().toISOString(),
+          },
+          { pin: { N: 1024, r: 8, p: 1 }, password: { N: 1024, r: 8, p: 1 } },
+        ),
+      },
+      l.ctx(),
+    );
+    const head = taken.meta.chainHeads.find((h) => h.deviceId === 'dev-old');
+    const built = await buildSegment(l.db, 'dev-old', head?.seq ?? 0, Date.now());
+    if (!built) throw new Error('no segment');
+    expect(Object.keys(built.payload.redactedOps).length).toBeGreaterThan(0);
+
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const target = await freshInstall();
+    const rid = 'rs-cut';
+    await replaceDatabase(target.db, parseSnapshot(opened.plaintext), {
+      restoreId: rid,
+      restoredAtMs: Date.now(),
+      destination: 'gdrive',
+      keyCheck: dataKeyCheck(opened.dataKey),
+      keyring: keyringOf(keys.keyset),
+    });
+    const bus = await CommandBus.open(target.db, 'dev-new', 'unenforced');
+    const applied = await applySegments(
+      bus,
+      [{ name: 's1', payload: built.payload }],
+      Date.now(),
+      rid,
+    );
+    expect(applied.applied).toBe(1);
+    // ... and the restore stops here (power cut)
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(false);
+    const ids = {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: 'dev-new',
+      nowMs: Date.now(),
+    };
+    expect(await repairRestoreRecords(target.db, bus, ids)).toBe(1);
+    const report = await verifyLedgerIntegrity(target.db);
+    expect(report.valid).toBe(true);
+    expect(report.linkOnlyOps).toBe(4); // 3 from the snapshot + the new user
+    await rebuildProjections(target.db);
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
   });
 
   it('only credential ops are redacted: a hash-shaped string in any other op is left alone', async () => {
