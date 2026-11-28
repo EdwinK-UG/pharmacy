@@ -1,7 +1,9 @@
 import {
   addMonthsIso,
+  buildUserCreatedPayload,
   formatUgx,
   quickAddProduct,
+  ROLE_LABELS,
   SEED_GENERICS,
   toKampalaIsoDate,
   ugx,
@@ -12,6 +14,13 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { QuickAddProductModal } from './components/QuickAddProductModal.js';
 import { AlertsView } from './alerts/AlertsView.js';
 import { useAlertsEngine } from './alerts/useAlertsEngine.js';
+import { AuditView } from './auth/AuditView.js';
+import { AuthProvider } from './auth/AuthProvider.js';
+import { useAuth } from './auth/context.js';
+import { DutyControl } from './auth/DutyControl.js';
+import { actorId, actorIdOr } from './auth/session.js';
+import { hashCosts } from './auth/storage.js';
+import { UsersView } from './auth/UsersView.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
@@ -23,7 +32,7 @@ const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
   : null;
 
-type DeskMode = 'retail_pos' | 'receiving' | 'wholesale_desk' | 'alerts';
+type DeskMode = 'retail_pos' | 'receiving' | 'wholesale_desk' | 'alerts' | 'users' | 'audit';
 
 interface CataloguePreviewItem {
   id: string;
@@ -36,15 +45,37 @@ interface CataloguePreviewItem {
   barcode: string | null;
 }
 
+/**
+ * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
+ * the owner is created on first run, then each person picks their name and enters a PIN.
+ */
 export function App() {
+  const spike =
+    __DAWA_ENABLE_SPIKES__ &&
+    SpikeHarness !== null &&
+    typeof window !== 'undefined' &&
+    window.location.search.includes('spike=1');
+  if (spike && SpikeHarness) {
+    return (
+      <Suspense fallback={null}>
+        <SpikeHarness />
+      </Suspense>
+    );
+  }
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
+  );
+}
+
+function AppShell() {
+  const auth = useAuth();
   const brand = __DAWA_BRAND__;
   const tenant = getActiveTenantIdentity();
   const retailEnabled = hasRetailPos(brand.licenceProfile);
   const wholesaleEnabled = hasWholesaleDesk(brand.licenceProfile);
-  const showSpikeHarness =
-    SpikeHarness !== null &&
-    typeof window !== 'undefined' &&
-    window.location.search.includes('spike=1');
+  const showSpikeHarness = false;
 
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
@@ -138,6 +169,7 @@ export function App() {
       __DAWA_TEST_SEED_POS__?: () => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
     };
     win.__DAWA_TEST_SEED_POS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -146,7 +178,7 @@ export function App() {
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId,
-        actorUserId: 'usr-e2e-seed',
+        actorUserId: actorIdOr('usr-e2e-seed'),
       };
       const items = [
         {
@@ -241,7 +273,7 @@ export function App() {
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId,
-        actorUserId: 'usr-e2e-seed',
+        actorUserId: actorIdOr('usr-e2e-seed'),
       };
       await quickAddProduct(
         bus,
@@ -293,6 +325,42 @@ export function App() {
     };
     // E2E only: a batch 20 days from expiry (critical under the built-in 6/3/1-month rule) and a
     // product whose stock sits below a 5-box minimum rule the test sets through the UI.
+    // E2E only: a cashier, pharmacist, stock clerk and dispenser with known PINs (4321, 2468, 1357, 8642),
+    // created by the signed-in owner with the cheap test hash cost.
+    win.__DAWA_TEST_SEED_USERS__ = async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const people = [
+        { name: 'Cara Cashier', role: 'cashier', pin: '4321', password: null, initials: 'CC' },
+        {
+          name: 'Pam Pharmacist',
+          role: 'pharmacist',
+          pin: '2468',
+          password: 'pharmacist-pass',
+          initials: 'PP',
+        },
+        { name: 'Sam Stock', role: 'stock_clerk', pin: '1357', password: null, initials: 'SS' },
+        { name: 'Dina Dispenser', role: 'dispenser', pin: '8642', password: null, initials: 'DD' },
+      ] as const;
+      for (const [i, p] of people.entries()) {
+        const payload = await buildUserCreatedPayload(
+          {
+            userId: `usr-e2e-${String(i)}`,
+            displayName: p.name,
+            role: p.role,
+            initials: p.initials,
+            pin: p.pin,
+            password: p.password,
+            createdAt: new Date().toISOString(),
+          },
+          hashCosts(),
+        );
+        await bus.dispatch(
+          { type: 'user.created', payload },
+          { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+        );
+      }
+      await auth.refresh();
+    };
     win.__DAWA_TEST_SEED_ALERTS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
       const baseNow = Date.now();
@@ -300,7 +368,7 @@ export function App() {
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId,
-        actorUserId: 'usr-e2e-seed',
+        actorUserId: actorIdOr('usr-e2e-seed'),
       };
       const expiring = new Date(baseNow + 20 * 86_400_000).toISOString().slice(0, 10);
       for (const [i, p] of [
@@ -350,8 +418,9 @@ export function App() {
       delete win.__DAWA_TEST_SEED_POS__;
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
+      delete win.__DAWA_TEST_SEED_USERS__;
     };
-  }, [refreshCatalogue]);
+  }, [refreshCatalogue, auth]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -382,14 +451,14 @@ export function App() {
       tenantId: 'ten-local',
       branchId: 'br-main',
       deviceId,
-      actorUserId: 'usr-counter',
+      actorUserId: actorId(),
     });
     await refreshCatalogue();
     setCatalogVersion((v) => v + 1);
   }
 
   // Service worker updates apply ONLY when idle (no open modal, no active cart/sale) per PLAN §13.
-  const isIdle = !quickAddOpen && !posActive;
+  const isIdle = !quickAddOpen && !posActive && !auth.approvalOpen && auth.user !== null;
   const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   return (
@@ -405,6 +474,36 @@ export function App() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <DutyControl />
+          {auth.user && (
+            <div
+              data-testid="session-chip"
+              className="flex items-center gap-2 rounded-full bg-teal-900/50 px-3 py-1 text-xs"
+            >
+              <span data-testid="session-user" className="font-semibold">
+                {auth.user.displayName}
+              </span>
+              <span data-testid="session-role" className="opacity-80">
+                {ROLE_LABELS[auth.user.role]}
+              </span>
+              <button
+                type="button"
+                data-testid="session-switch"
+                onClick={auth.switchUser}
+                className="underline"
+              >
+                Switch user
+              </button>
+              <button
+                type="button"
+                data-testid="session-lock"
+                onClick={auth.lock}
+                className="underline"
+              >
+                Lock
+              </button>
+            </div>
+          )}
           {offlineReady && (
             <span
               data-testid="offline-badge"
@@ -476,6 +575,28 @@ export function App() {
                 Wholesale Desk (Alt+W)
               </button>
             )}
+            <button
+              type="button"
+              data-testid="nav-users"
+              onClick={() => setDesk('users')}
+              className={`px-3 py-1 rounded-md font-medium transition ${
+                desk === 'users' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+              }`}
+            >
+              Users
+            </button>
+            {auth.can('audit.view') && (
+              <button
+                type="button"
+                data-testid="nav-audit"
+                onClick={() => setDesk('audit')}
+                className={`px-3 py-1 rounded-md font-medium transition ${
+                  desk === 'audit' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+                }`}
+              >
+                Audit
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -493,6 +614,10 @@ export function App() {
             />
           ) : desk === 'alerts' ? (
             <AlertsView engine={alerts} />
+          ) : desk === 'users' ? (
+            <UsersView />
+          ) : desk === 'audit' ? (
+            <AuditView />
           ) : desk === 'receiving' ? (
             <ReceivingView
               catalogVersion={catalogVersion}

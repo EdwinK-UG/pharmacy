@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openApp, signInOwner } from './auth-helpers.js';
 
 async function guardExternalRequests(page: Page): Promise<string[]> {
   const external: string[] = [];
@@ -19,7 +20,7 @@ async function guardExternalRequests(page: Page): Promise<string[]> {
 }
 
 async function boot(page: Page): Promise<void> {
-  await page.goto('/');
+  await openApp(page);
   await expect(page.getByTestId('pos-search-input')).toBeVisible();
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) {
@@ -73,6 +74,7 @@ test.describe('M08 alerts & notifications', () => {
     // survives a reload (it is in the ledger, not in memory)
     await context.setOffline(false);
     await page.reload();
+    await signInOwner(page);
     await expect(page.getByTestId('pos-search-input')).toBeVisible();
     await page.getByTestId('nav-alerts').click();
     await expect(page.locator(EXPIRY_ROW)).toHaveAttribute('data-read', 'true');

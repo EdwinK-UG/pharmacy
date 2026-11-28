@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openApp, signInOwner, waitForSearchReady } from './auth-helpers.js';
 
 interface Captured {
   kind: 'receipt' | 'label';
@@ -33,13 +34,14 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
     }
   });
 
-  await page.goto('/');
+  await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
     const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
     if (!win.__DAWA_TEST_SEED_POS__) throw new Error('__DAWA_TEST_SEED_POS__ not available');
     await win.__DAWA_TEST_SEED_POS__();
   });
+  await waitForSearchReady(page);
   await context.setOffline(true);
 
   const search = page.getByTestId('pos-search-input');
@@ -112,6 +114,7 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
 
   // the device print setup survives a reload
   await page.reload();
+  await signInOwner(page);
   await page.getByTestId('print-setup-btn').click();
   await expect(page.getByTestId('print-label-size')).toHaveValue('off');
 

@@ -10,7 +10,7 @@ import {
 import { getAppLedger } from '../db/client.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { getEmailTransport } from './transport.js';
-import { CURRENT_USER_ID } from './user.js';
+import { currentUserId } from './user.js';
 
 export interface AlertsCycleResult {
   raised: number;
@@ -35,7 +35,7 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
       tenantId: 'ten-local',
       branchId: 'br-main',
       deviceId,
-      actorUserId: 'usr-system',
+      actorUserId: currentUserId(),
       nowMs: Date.now(),
     });
     const pharmacyName = getActiveTenantIdentity().tradingName;
@@ -47,7 +47,7 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
     const delivery = await deliverDueOutbox(db, bus, ctx(), getEmailTransport(), {
       pharmacyName,
     });
-    const centre = await loadNotificationCentre(db, CURRENT_USER_ID);
+    const centre = await loadNotificationCentre(db, currentUserId());
     return {
       raised: evaluation.raised.length,
       resolved: evaluation.resolved.length,

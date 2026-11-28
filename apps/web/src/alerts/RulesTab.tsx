@@ -3,7 +3,7 @@ import type { Severity } from '@dawa/notify';
 import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { DAYS_PER_MONTH, leadsFromMonths } from './leads.js';
-import { CURRENT_USER_ID } from './user.js';
+import { currentUserId } from './user.js';
 
 interface RuleView {
   kind: 'expiry' | 'stock';
@@ -130,8 +130,7 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId: handle.deviceId,
-        actorUserId: CURRENT_USER_ID,
-        approverUserId: 'usr-manager',
+        actorUserId: currentUserId(),
         nowMs: Date.now(),
       },
     };

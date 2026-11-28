@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { openApp, signInOwner } from './auth-helpers.js';
 
 test('quick-add product flow works completely offline with integer UGX pricing', async ({
   page,
   context,
 }) => {
-  await page.goto('/');
+  await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) {
       await navigator.serviceWorker.ready;
@@ -29,6 +30,7 @@ test('quick-add product flow works completely offline with integer UGX pricing',
 
   // Reload while still offline and verify persistence from OPFS SQLite ledger
   await page.reload();
+  await signInOwner(page);
   const listAfterReload = page.getByTestId('catalogue-list');
   await expect(listAfterReload).toContainText('Panadol Extra');
   await expect(listAfterReload).toContainText('UGX 2,500');

@@ -215,6 +215,9 @@ export {
   type BuyerCheckMode,
   type RuleFinding,
   type SignedOrderMode,
+  isPomRegClass,
+  PHARMACIST_ON_DUTY_CITE,
+  PHARMACIST_ON_DUTY_RULE_ID,
 } from '@dawa/rules';
 
 export { NotificationStateError } from './alert-guards.js';

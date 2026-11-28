@@ -1,6 +1,8 @@
+import { actorId } from '../auth/session.js';
+
 /**
- * The person whose notification centre and preferences the UI shows. A stand-in until M10 gives
- * every user a login: preferences and read state are already stored per user id in the ledger,
- * so switching to the signed-in user is a one-line change.
+ * The person whose notification centre and preferences the UI shows: whoever is signed in. Read
+ * state and preferences are stored per user id in the ledger, so each person has their own. While
+ * the till is locked nobody is signed in and this throws, which pauses the alerts engine.
  */
-export const CURRENT_USER_ID = 'usr-owner';
+export const currentUserId = actorId;

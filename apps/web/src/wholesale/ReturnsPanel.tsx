@@ -11,7 +11,8 @@ import {
 import type { SalesDocumentsTable } from '@dawa/db';
 import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
-import { MANAGER_PIN } from '../manager-pin.js';
+import { useAuth } from '../auth/context.js';
+import { runWithApproval } from '../auth/with-approval.js';
 import type { WsCustomer } from './data.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
 
@@ -50,7 +51,7 @@ export function ReturnsPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [quarantine, setQuarantine] = useState<QuarantineRow[]>([]);
-  const [pin, setPin] = useState('');
+  const { requestApproval } = useAuth();
 
   const loadInvoices = useCallback(async () => {
     if (!customerKey) {
@@ -195,42 +196,41 @@ export function ReturnsPanel({
 
   const inspect = async (row: QuarantineRow, action: 'release' | 'writeoff') => {
     setError(null);
-    if (pin !== MANAGER_PIN) {
-      setError('Manager PIN required to release or write off quarantined stock.');
-      return;
-    }
     try {
-      const { handle, ctx } = await deskContext({ approverUserId: 'usr-manager' });
-      if (action === 'release') {
-        await handle.bus.dispatch(
-          {
-            type: 'batch.status_changed',
-            payload: {
-              batchId: row.batchId,
-              status: 'available',
-              reason: 'Inspected: fit for sale',
-            },
-          },
-          ctx,
-        );
-      } else {
-        await handle.bus.dispatch(
-          {
-            type: 'stock.moved',
-            payload: {
-              movementId: `mov-${generateUlid()}`,
-              batchId: row.batchId,
-              productId: row.productId,
-              qtyBase: -row.qtyBase,
-              movementType: 'dispose',
-              refType: 'quarantine_writeoff',
-              reason: 'Inspected: not fit for sale',
-            },
-          },
-          ctx,
-        );
-      }
-      onLedgerChanged();
+      // Releasing or writing off quarantined stock is a role permission (stock.adjust /
+      // stock.writeoff). Someone who may only request it is asked for an approver's PIN.
+      const { handle, ctx } = await deskContext();
+      const done = await runWithApproval(requestApproval, (approverUserId): Promise<unknown> => {
+        const withApprover = approverUserId ? { ...ctx, approverUserId } : ctx;
+        return action === 'release'
+          ? handle.bus.dispatch(
+              {
+                type: 'batch.status_changed',
+                payload: {
+                  batchId: row.batchId,
+                  status: 'available',
+                  reason: 'Inspected: fit for sale',
+                },
+              },
+              withApprover,
+            )
+          : handle.bus.dispatch(
+              {
+                type: 'stock.moved',
+                payload: {
+                  movementId: `mov-${generateUlid()}`,
+                  batchId: row.batchId,
+                  productId: row.productId,
+                  qtyBase: -row.qtyBase,
+                  movementType: 'dispose',
+                  refType: 'quarantine_writeoff',
+                  reason: 'Inspected: not fit for sale',
+                },
+              },
+              withApprover,
+            );
+      });
+      if (done) onLedgerChanged();
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -368,17 +368,6 @@ export function ReturnsPanel({
 
       <section>
         <h3 className="mb-1 font-semibold">Quarantine (awaiting inspection)</h3>
-        <div className="mb-2 flex items-center gap-2 text-sm">
-          <input
-            type="password"
-            inputMode="numeric"
-            placeholder="Manager PIN"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            className="w-32 rounded border border-slate-300 px-2 py-1"
-          />
-          <span className="text-xs text-slate-500">needed to release or write off</span>
-        </div>
         <ul data-testid="ws-quarantine-list" className="divide-y divide-slate-100 text-sm">
           {quarantine.map((q) => (
             <li key={q.batchId} className="flex items-center justify-between py-1.5">

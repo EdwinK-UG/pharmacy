@@ -1,7 +1,8 @@
 import type { CommandContext } from '@dawa/core';
+import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 
-/** Command context for desk actions. Replaced by the signed-in user from M10. */
+/** Command context for desk actions, issued as the signed-in user (M10). */
 export async function deskContext(
   extra: Partial<CommandContext> = {},
 ): Promise<{ ctx: CommandContext; handle: Awaited<ReturnType<typeof getAppLedger>> }> {
@@ -12,7 +13,7 @@ export async function deskContext(
       tenantId: 'ten-local',
       branchId: 'br-main',
       deviceId: handle.deviceId,
-      actorUserId: 'usr-counter',
+      actorUserId: actorId(),
       ...extra,
     },
   };

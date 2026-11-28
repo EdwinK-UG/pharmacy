@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { openApp, signInOwner } from './auth-helpers.js';
 
 test('precaches app shell via service worker and reloads cleanly while offline', async ({
   page,
   context,
 }) => {
-  await page.goto('/');
+  await openApp(page);
 
   // Wait for the service worker to activate and control the page
   await page.waitForFunction(
@@ -25,6 +26,8 @@ test('precaches app shell via service worker and reloads cleanly while offline',
   // Disconnect network and RELOAD the page from the precache
   await context.setOffline(true);
   await page.reload({ waitUntil: 'domcontentloaded' });
+  // the till signs out on reload: the PIN works offline too
+  await signInOwner(page);
 
   await expect(page.getByRole('heading', { name: 'Titanium Family Medicare' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Retail Counter POS' })).toBeVisible();

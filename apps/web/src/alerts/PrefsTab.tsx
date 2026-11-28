@@ -10,7 +10,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { getSmtpTransport } from './transport.js';
-import { CURRENT_USER_ID } from './user.js';
+import { currentUserId } from './user.js';
 
 type PrefType = '*' | 'expiry' | 'low_stock';
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -372,7 +372,7 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
     const rows = await db
       .selectFrom('notification_prefs')
       .selectAll()
-      .where('user_id', '=', CURRENT_USER_ID)
+      .where('user_id', '=', currentUserId())
       .execute();
     const parse = (t: string) => {
       const r = rows.find((x) => x.alert_type === t);
@@ -395,13 +395,13 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId: handle.deviceId,
-        actorUserId: CURRENT_USER_ID,
+        actorUserId: currentUserId(),
         nowMs: Date.now(),
       });
       await handle.bus.dispatch(
         {
           type: 'notification_pref.set',
-          payload: { userId: CURRENT_USER_ID, alertType: '*', prefs: all },
+          payload: { userId: currentUserId(), alertType: '*', prefs: all },
         },
         ctx(),
       );
@@ -409,7 +409,7 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
         const existing = await handle.db
           .selectFrom('notification_prefs')
           .select('alert_type')
-          .where('user_id', '=', CURRENT_USER_ID)
+          .where('user_id', '=', currentUserId())
           .where('alert_type', '=', t)
           .executeTakeFirst();
         const next = overrides[t];
@@ -417,7 +417,7 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
           await handle.bus.dispatch(
             {
               type: 'notification_pref.set',
-              payload: { userId: CURRENT_USER_ID, alertType: t, prefs: next },
+              payload: { userId: currentUserId(), alertType: t, prefs: next },
             },
             ctx(),
           );

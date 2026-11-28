@@ -13,6 +13,7 @@ import {
   isPermission,
   isRole,
   PASSWORD_ROLES,
+  PHARMACIST_ROLES,
   resolveRolePermissions,
   roleCan,
   type Permission,
@@ -169,6 +170,21 @@ export class AuthService {
 
   verifyPassword(userId: string, password: string): Promise<VerifyResult> {
     return this.verify(userId, password, 'password');
+  }
+
+  /** Is a registered pharmacist present at this till: the signed-in user, or one on duty here? */
+  async pharmacistPresent(deviceId: string, actor: SignInUser | null): Promise<boolean> {
+    if (actor && PHARMACIST_ROLES.includes(actor.role)) return true;
+    const rows = await this.db
+      .selectFrom('duty_sessions')
+      .innerJoin('users', 'users.id', 'duty_sessions.user_id')
+      .select(['users.role as role', 'users.active as active'])
+      .where('duty_sessions.device_id', '=', deviceId)
+      .where('duty_sessions.ended_at', 'is', null)
+      .execute();
+    return rows.some(
+      (r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role),
+    );
   }
 
   /**

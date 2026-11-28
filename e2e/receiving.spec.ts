@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openApp, signInOwner } from './auth-helpers.js';
 
 const SAMPLE_CSV = [
   'Item Code,Item Description,Pack,Batch No,Expiry,Qty,Free,Unit Cost,Amount',
@@ -77,7 +78,7 @@ test('M06 Receiving: offline CSV wizard (remembered per supplier), verification 
     return route.abort();
   });
 
-  await page.goto('/');
+  await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) {
       await navigator.serviceWorker.ready;
@@ -143,6 +144,7 @@ test('M06 Receiving: offline CSV wizard (remembered per supplier), verification 
 
   // Reload while still offline and verify GRN persisted in OPFS SQLite
   await page.reload();
+  await signInOwner(page);
   await page.getByTestId('nav-receiving').click();
   await expect(page.getByTestId('recent-grns-list')).toContainText('INV-E2E-0418');
 
