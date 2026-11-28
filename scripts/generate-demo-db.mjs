@@ -3,7 +3,7 @@
  * Deterministic 2,000-product + 2-year sales demo database generator CLI (M04).
  *
  * Usage:
- *   node scripts/generate-demo-db.mjs [output.sqlite3] [--products 2000] [--days 730] [--seed 20260418]
+ *   node scripts/generate-demo-db.mjs [output.sqlite3] [--products 2000] [--days 730] [--sales-per-day 5] [--seed 20260418]
  */
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -26,6 +26,7 @@ const dbPath = positional ?? 'tmp/dawa-demo-2k.sqlite3';
 const productCount = getNumArg('--products', 2000);
 const daysOfSales = getNumArg('--days', 730);
 const seed = getNumArg('--seed', 20260418);
+const salesPerDay = getNumArg('--sales-per-day', 5);
 
 if (dbPath !== ':memory:') {
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -38,6 +39,7 @@ try {
   const summary = await generateDemoCatalogueAndSales(db, {
     productCount,
     daysOfSales,
+    salesPerDay,
     seed,
   });
   const integrity = await verifyLedgerIntegrity(db);

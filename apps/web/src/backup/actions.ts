@@ -222,24 +222,28 @@ async function afterRestore(result: RestoreResult, deviceId: string): Promise<Re
  * Finishes a restore that was interrupted before its ledger record was appended (the rows that
  * make the restore durable are written with the replacement itself). Safe to call any time.
  */
-export async function finishRestoreRecords(): Promise<void> {
-  const { db, bus, deviceId } = await getAppLedger();
-  await repairRestoreRecords(db, bus, {
-    tenantId: 'ten-local',
-    branchId: 'br-main',
-    deviceId,
-    nowMs: Date.now(),
+export function finishRestoreRecords(): Promise<void> {
+  // Serialised with every other backup/restore action (M12 review carry-over): it reads the head
+  // of the chain and resets the Drive cursor, which must not interleave with a snapshot or restore.
+  return serial(async () => {
+    const { db, bus, deviceId } = await getAppLedger();
+    await repairRestoreRecords(db, bus, {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId,
+      nowMs: Date.now(),
+    });
+    // Whenever the key is proven after a restore (nobody can have written ops yet): reset Drive to a
+    // new timeline. This covers a restore cut short before `afterRestore` ran, and a cut in the small
+    // window after the record was appended. Cursor at this device's current head, fresh snapshot due.
+    const head = await db
+      .selectFrom('ops')
+      .select((eb) => eb.fn.max('seq').as('m'))
+      .where('device_id', '=', deviceId)
+      .executeTakeFirst();
+    saveDriveState(driveStateAtHead(Number(head?.m ?? 0)));
+    publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
   });
-  // Whenever the key is proven after a restore (nobody can have written ops yet): reset Drive to a
-  // new timeline. This covers a restore cut short before `afterRestore` ran, and a cut in the small
-  // window after the record was appended. Cursor at this device's current head, fresh snapshot due.
-  const head = await db
-    .selectFrom('ops')
-    .select((eb) => eb.fn.max('seq').as('m'))
-    .where('device_id', '=', deviceId)
-    .executeTakeFirst();
-  saveDriveState(driveStateAtHead(Number(head?.m ?? 0)));
-  publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
 }
 
 export function restoreFromFileBytes(

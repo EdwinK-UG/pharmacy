@@ -162,6 +162,12 @@ export interface SaleLinesTable {
   discount: number;
   cost_base: number;
   label_instructions: string | null;
+  /**
+   * The id of the stock movement this line wrote (M13). A negative-stock line has no batch; the
+   * delivery that later covers it books `negative_reconcile` movements whose `ref_id` is this id,
+   * which is how a report finds the batch cost of a sale made on no stock.
+   */
+  movement_id: string | null;
 }
 
 export interface PaymentsTable {
@@ -841,7 +847,8 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       unit_price INTEGER NOT NULL,
       discount INTEGER NOT NULL,
       cost_base INTEGER NOT NULL,
-      label_instructions TEXT
+      label_instructions TEXT,
+      movement_id TEXT
     )
   `.execute(db);
 
@@ -1295,6 +1302,52 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       payload_digest TEXT NOT NULL
     )
   `.execute(db);
+  // ---- M13: `sale_lines.movement_id` (review fix: cost of negative-stock sales) ---------------
+  const saleLineCols = await sql<{ name: string }>`PRAGMA table_info(sale_lines)`.execute(db);
+  if (!saleLineCols.rows.some((c) => c.name === 'movement_id')) {
+    await sql`ALTER TABLE sale_lines ADD COLUMN movement_id TEXT`.execute(db);
+    // A ledger written before M13: link each no-stock line to its unallocated movement where that
+    // is unambiguous (one such line and one unallocated row for the product in that sale). A
+    // rebuild from the ops fills every row exactly; this only spares an upgrade the rebuild.
+    await sql`
+      UPDATE sale_lines SET movement_id = (
+        SELECT u.id FROM unallocated_stock_movements u
+        JOIN sales s ON s.id = sale_lines.sale_id
+        WHERE u.product_id = sale_lines.product_id AND u.created_at = s.created_at)
+      WHERE batch_id IS NULL AND movement_id IS NULL
+        AND (SELECT COUNT(*) FROM unallocated_stock_movements u
+             JOIN sales s ON s.id = sale_lines.sale_id
+             WHERE u.product_id = sale_lines.product_id AND u.created_at = s.created_at) = 1
+        AND (SELECT COUNT(*) FROM sale_lines l2
+             WHERE l2.sale_id = sale_lines.sale_id AND l2.product_id = sale_lines.product_id
+               AND l2.batch_id IS NULL) = 1`.execute(db);
+  }
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_movement ON sale_lines (movement_id) WHERE batch_id IS NULL`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_ref ON stock_movements (ref_type, ref_id)`.execute(
+    db,
+  );
+  // ---- M13 (reports): indexes the report queries range-scan (no new projection tables) ------
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales (created_at)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales (shift_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_sale ON sale_lines (sale_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_product ON sale_lines (product_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments (sale_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_type ON stock_movements (type, batch_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_credit_note_lines_doc ON credit_note_lines (document_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_open ON sales_documents (kind, created_at)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_batches_supplier_product ON batches (supplier_id, product_id, received_at)`.execute(
+    db,
+  );
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_type ON ops (type, hlc)`.execute(db);
 }
