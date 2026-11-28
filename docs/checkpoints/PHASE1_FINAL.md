@@ -55,6 +55,14 @@ machine (the CI runner has different hardware; the CI job prints its own numbers
 
 Seeding the reference pharmacy took 3.6 minutes in the browser.
 
+**Same run on the GitHub CI runner** (ubuntu-24.04, job "PLAN §4.1 budgets", commit `b7fbd37`, 20,000
+products): search p95 6 ms unthrottled, 22 ms main thread throttled, 24 ms uniform-4x bound; scan max
+2 ms, 9 ms, 8 ms; 3-item sale 0.54 s; cold start 2.4 s unthrottled, 3.7 s throttled, 9.6 s uniform-4x
+bound (flagged at risk). The runner and the development machine agree within noise. (Earlier
+versions of this job were green without measuring anything, because the packages were not built
+and the exit status was hidden by `tee`; the review caught it, and the job now fails if it produces
+no numbers.)
+
 Reading the cold-start row honestly: 3.7 s with the main thread throttled is inside the 4 s PWA
 budget, but that figure leaves out the slowdown of the work done in workers, which is most of it.
 Cold start includes typing the PIN and, above all, building the 20,000-product search index, which
