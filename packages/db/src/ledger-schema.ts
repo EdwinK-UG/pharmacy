@@ -425,6 +425,8 @@ export interface AlertsTable {
   body: string;
   data_json: string;
   raised_at: string;
+  /** HLC of the op that last raised it: a clock-safe order for "raised after X". */
+  raised_hlc: string;
   resolved_at: string | null;
   dismissed_at: string | null;
 }
@@ -440,8 +442,11 @@ export interface NotificationPrefsTable {
   user_id: string;
   alert_type: string;
   prefs_json: string;
-  /** When these preferences were last set (ISO, from the op's HLC). Limits e-mail backfill. */
-  updated_at: string;
+  /**
+   * HLC of the op that last set these preferences. Compared with `alerts.raised_hlc` (the same
+   * monotonic order, never the wall clock) so turning e-mail on does not mail the backlog.
+   */
+  updated_hlc: string;
 }
 
 /**
@@ -1027,6 +1032,7 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       body TEXT NOT NULL,
       data_json TEXT NOT NULL,
       raised_at TEXT NOT NULL,
+      raised_hlc TEXT NOT NULL DEFAULT '',
       resolved_at TEXT,
       dismissed_at TEXT
     )
@@ -1048,7 +1054,7 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       user_id TEXT NOT NULL,
       alert_type TEXT NOT NULL,
       prefs_json TEXT NOT NULL,
-      updated_at TEXT NOT NULL DEFAULT '',
+      updated_hlc TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (user_id, alert_type)
     )
   `.execute(db);

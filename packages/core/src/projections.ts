@@ -1,6 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
-import { parseHlc } from './hlc.js';
 import { verifyHashChain, type ChainedOp, type HashChainError } from './hash-chain.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 
@@ -1610,6 +1609,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           product_id: p.productId,
           batch_id: p.batchId,
           raised_at: p.raisedAt,
+          raised_hlc: op.hlc,
           resolved_at: null,
           dismissed_at: null,
           ...body,
@@ -1622,6 +1622,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             product_id: p.productId,
             batch_id: p.batchId,
             raised_at: p.raisedAt,
+            raised_hlc: op.hlc,
             resolved_at: null,
             dismissed_at: null,
             ...body,
@@ -1667,7 +1668,6 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'notification_pref.set': {
       const p = validateOpPayload('notification_pref.set', op.payload);
-      const updatedAt = new Date(parseHlc(op.hlc).wallMs).toISOString();
       if (
         await shouldApplyField(
           trx,
@@ -1692,12 +1692,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             user_id: p.userId,
             alert_type: p.alertType,
             prefs_json: JSON.stringify(p.prefs),
-            updated_at: updatedAt,
+            updated_hlc: op.hlc,
           })
           .onConflict((oc) =>
             oc
               .columns(['user_id', 'alert_type'])
-              .doUpdateSet({ prefs_json: JSON.stringify(p.prefs), updated_at: updatedAt }),
+              .doUpdateSet({ prefs_json: JSON.stringify(p.prefs), updated_hlc: op.hlc }),
           )
           .execute();
       }

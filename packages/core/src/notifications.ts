@@ -23,20 +23,20 @@ type Db = Kysely<LedgerDatabase>;
 
 interface UserPrefs {
   rows: StoredPrefs[];
-  /** When each preference row was last set (ISO). */
-  updatedAt: Map<string, string>;
+  /** HLC of the op that last set each preference row. */
+  updatedHlc: Map<string, string>;
 }
 
 async function loadPrefsByUser(db: Db): Promise<Map<string, UserPrefs>> {
   const rows = await db.selectFrom('notification_prefs').selectAll().execute();
   const map = new Map<string, UserPrefs>();
   for (const r of rows) {
-    const entry: UserPrefs = map.get(r.user_id) ?? { rows: [], updatedAt: new Map() };
+    const entry: UserPrefs = map.get(r.user_id) ?? { rows: [], updatedHlc: new Map() };
     entry.rows.push({
       alertType: r.alert_type as StoredPrefs['alertType'],
       prefs: JSON.parse(r.prefs_json) as NotificationPrefs,
     });
-    entry.updatedAt.set(r.alert_type, r.updated_at);
+    entry.updatedHlc.set(r.alert_type, r.updated_hlc);
     map.set(r.user_id, entry);
   }
   return map;
@@ -46,9 +46,13 @@ function wantsEmail(prefs: NotificationPrefs): boolean {
   return prefs.channels.includes('email') && prefs.emailAddress !== null;
 }
 
-/** The newest change among the rows that decide this alert type's preferences. */
+/**
+ * The newest change among the rows that decide this alert type's preferences, as an HLC. HLCs
+ * are monotonic per device even if the PC clock is wrong or later corrected, so "raised after
+ * the preferences were set" is compared on HLCs only, never on wall-clock times.
+ */
 function prefsSince(entry: UserPrefs, type: AlertType): string {
-  const times = [entry.updatedAt.get('*'), entry.updatedAt.get(type)].filter(
+  const times = [entry.updatedHlc.get('*'), entry.updatedHlc.get(type)].filter(
     (t): t is string => t !== undefined,
   );
   return times.sort().at(-1) ?? '';
@@ -145,18 +149,20 @@ export async function queueImmediateNotifications(
         wantsEmail(prefs) &&
         prefs.delivery === 'immediate' &&
         meetsMinSeverity(prefs, a.severity as Severity) &&
-        a.raised_at >= prefsSince(entry, type)
+        a.raised_hlc >= prefsSince(entry, type)
       );
     });
     if (wanted.length === 0) continue;
 
-    const earliest = wanted.map((a) => a.raised_at).sort()[0] ?? '';
+    // Which alert ids already have a message? No time filter (wall clocks can go backwards);
+    // the newest rows bound the work.
     const sent = await db
       .selectFrom('notification_outbox')
       .select('alert_ids_json')
       .where('user_id', '=', userId)
       .where('kind', '=', 'alert')
-      .where('created_at', '>=', earliest)
+      .orderBy('created_at', 'desc')
+      .limit(2000)
       .execute();
     const covered = new Set(sent.flatMap((r) => JSON.parse(r.alert_ids_json) as string[]));
     const owed = wanted.filter((a) => !covered.has(a.id));
@@ -370,8 +376,6 @@ export async function deliverDueOutbox(
   const status = await transport.status();
   if (!status.available) {
     report.unavailableReason = status.reason ?? 'E-mail delivery is not available on this device';
-    report.waiting = (await mine().execute()).length;
-    return report;
   }
   const due = await mine()
     .where('not_before', '<=', nowIso)
@@ -383,6 +387,7 @@ export async function deliverDueOutbox(
     const rendered = await renderOutboxMessage(db, row, { pharmacyName: opts.pharmacyName, nowMs });
     if (!rendered) {
       // Everything it was about has since been resolved or dismissed: do not send stale news.
+      // Cancelling sends nothing, so it is done even where this device cannot send mail.
       await bus.dispatch(
         {
           type: 'outbox.status_changed',
@@ -399,6 +404,7 @@ export async function deliverDueOutbox(
       report.cancelled += 1;
       continue;
     }
+    if (!status.available) continue; // waits, with no op churn
     const result = await transport.send({
       to: row.to_address,
       subject: rendered.subject,

@@ -389,6 +389,47 @@ describe('notification preferences and outbox', () => {
     }
   });
 
+  it('cancels a stale message even where SMTP is unavailable (PWA)', async () => {
+    const h = await setupHarness();
+    try {
+      await seedExpiring(h);
+      await setPrefs(h, 'usr-owner', '*', {
+        channels: ['email'],
+        emailAddress: 'owner@example.ug',
+      });
+      await evaluate(h);
+      await queueNow(h);
+      for (const [b, q] of [
+        ['b-1', -300],
+        ['b-2', -100],
+      ] as const) {
+        await h.bus.dispatch(
+          {
+            type: 'stock.moved',
+            payload: {
+              movementId: `m-${b}`,
+              batchId: b,
+              productId: 'p-pcm',
+              qtyBase: q,
+              movementType: 'dispose',
+              reason: 'expired',
+            },
+          },
+          h.ctx(),
+        );
+      }
+      await evaluate(h, T0 + 1000); // both alerts resolve
+      const t = new FakeTransport();
+      t.available = false;
+      const rep = await deliver(h, t, T0 + 2000);
+      expect(rep).toMatchObject({ sent: 0, cancelled: 1, waiting: 0 });
+      expect(rep.unavailableReason).toMatch(/Desktop app required/);
+      expect((await outboxRows(h))[0]?.status).toBe('cancelled');
+    } finally {
+      h.close();
+    }
+  });
+
   it('retries with back-off and gives up after the maximum attempts; requeue restarts', async () => {
     const h = await setupHarness();
     try {
@@ -472,6 +513,39 @@ describe('e-mail is derived from stored state (survives a crash)', () => {
       expect((await evaluate(h, T0 + 60_000)).raised).toHaveLength(0);
       expect((await queueNow(h, T0 + 60_000)).queued).toBe(1);
       expect((await queueNow(h, T0 + 120_000)).queued).toBe(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('still mails a new alert after the PC clock was wrong and then corrected', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p-a', { brandName: 'Panadol' });
+      await receiveBatch(h, {
+        batchId: 'b-1',
+        productId: 'p-a',
+        expiryDate: '2026-12-20',
+        qtyBase: 100,
+      });
+      // while the clock was 7 days fast an op was recorded, so the HLC is now a week ahead
+      await h.bus.dispatch(
+        {
+          type: 'supplier.upserted',
+          payload: { supplierId: 's1', fields: { name: 'Quality Chemicals' } },
+        },
+        h.ctx({ nowMs: T0 + 7 * DAY }),
+      );
+      // the clock is corrected; the owner turns e-mail on; an alert is raised an hour later
+      await setPrefs(h, 'usr-owner', '*', {
+        channels: ['email'],
+        emailAddress: 'owner@example.ug',
+      });
+      await evaluate(h, T0 + 3_600_000);
+      expect((await queueNow(h, T0 + 3_600_000)).queued).toBe(1);
+      // ...and it is still mailed exactly once, a month later
+      expect((await queueNow(h, T0 + 30 * DAY)).queued).toBe(0);
+      expect(await outboxRows(h)).toHaveLength(1);
     } finally {
       h.close();
     }
@@ -653,7 +727,8 @@ describe('alerts survive a projection rebuild', () => {
       const before = await snap();
       expect(before.alerts.length).toBeGreaterThan(0);
       expect(before.outbox.length).toBeGreaterThan(0);
-      expect(before.prefs[0]?.updated_at).not.toBe('');
+      expect(before.prefs[0]?.updated_hlc).not.toBe('');
+      expect(before.alerts[0]?.raised_hlc).not.toBe('');
       await rebuildProjections(h.db);
       expect(await snap()).toEqual(before);
       expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);

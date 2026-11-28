@@ -58,14 +58,16 @@ forecasting (§8.3) is a later milestone.
      open alert (its current id, new or escalated) with no `alert` outbox row for that user is
      still owed, so a power cut or error between `alert.raised` and `outbox.queued` loses nothing
      (review SHOULD 2). Only alerts raised after the user's preferences were last set count
-     (`notification_prefs.updated_at`, taken from the op's HLC), so turning e-mail on does not
-     mail the backlog. Alerts that are owed together reach a user as one message per release time
+     (`alerts.raised_hlc` against `notification_prefs.updated_hlc`: both are op HLCs, one monotonic
+     order, never the wall clock, so a wrong or later-corrected PC clock cannot suppress mail), so
+     turning e-mail on does not mail the backlog. Alerts that are owed together reach a user as one message per release time
      and address (quiet hours, per-type addresses), in chunks of at most 100.
    - A digest is queued once per period (`digest:<user>:daily:<date>`), never when nothing is open,
      and lists the open alerts at delivery. Quiet hours set `not_before`; delivery retries with
      back-off (5 min doubling, cap 6 h) and gives up after 5 attempts (`failed`, retry button).
      Delivery is by the device that queued the row. Status changes are ops. While a device cannot
-     send, rows are left alone (no op churn) and the UI says why.
+     send, rows are left alone (no op churn) and the UI says why; a message with nothing left to
+     report is still cancelled there, since that sends nothing.
 7. **E-mail transport.** `EmailTransport` (in `@dawa/notify`) has two implementations: the
    desktop app calls Rust commands (`smtp_save_config`, `smtp_status`, `smtp_clear_config`,
    `smtp_send`) built on **lettre 0.11** (`smtp-transport`, `rustls-tls` with `ring`,
