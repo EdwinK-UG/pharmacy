@@ -8,7 +8,9 @@ import {
 import {
   createBackupKeys,
   createFileBackup,
+  driveStateAfterRestore,
   GDriveTransport,
+  repairRestoreRecords,
   RestDriveApi,
   restoreFromBackup,
   restoreFromDrive,
@@ -205,10 +207,28 @@ export async function readLastBackups(): Promise<LastBackups> {
 
 // ---- restore -----------------------------------------------------------------------------------
 
-async function afterRestore(result: RestoreResult): Promise<RestoreResult> {
+async function afterRestore(result: RestoreResult, deviceId: string): Promise<RestoreResult> {
   // This PC carries on backing up under the same passphrase and recovery key.
   saveKeyset(result.keyset);
+  // What Drive holds is the pre-restore timeline: start a new one (cursor at the restored head,
+  // a fresh snapshot due), so the next ops are uploaded and a Drive restore is never stale.
+  saveDriveState(driveStateAfterRestore(result.meta, deviceId));
+  publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
   return result;
+}
+
+/**
+ * Finishes a restore that was interrupted before its ledger record was appended (the rows that
+ * make the restore durable are written with the replacement itself). Safe to call any time.
+ */
+export async function finishRestoreRecords(): Promise<void> {
+  const { db, bus, deviceId } = await getAppLedger();
+  await repairRestoreRecords(db, bus, {
+    tenantId: 'ten-local',
+    branchId: 'br-main',
+    deviceId,
+    nowMs: Date.now(),
+  });
 }
 
 export function restoreFromFileBytes(
@@ -225,7 +245,7 @@ export function restoreFromFileBytes(
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
     });
-    return afterRestore(result);
+    return afterRestore(result, handle.deviceId);
   });
 }
 
@@ -244,7 +264,7 @@ export function restoreFromGoogleDrive(
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
     });
-    await afterRestore(result);
+    await afterRestore(result, handle.deviceId);
     return result;
   });
 }

@@ -139,6 +139,9 @@ test.describe('M12 backup & restore', () => {
     await expect(fresh.getByTestId('restore-done')).toBeVisible({ timeout: 60_000 });
     // DB hash equality: the restored data hashes to what the backup said (and the source had)
     await expect(fresh.getByTestId('restore-digest')).toHaveText(before);
+    // Interrupted restore: this PC's local copy of the backup keys is lost before the next start.
+    // The proof below must not depend on it (the key wraps are recorded in the ledger).
+    await fresh.evaluate(() => window.localStorage.removeItem('dawa.backup.keyset.v1'));
     await fresh.getByTestId('restore-continue').click();
 
     // ---- credentials: backups never carry them, so the key holder sets the owner's ---------------

@@ -238,17 +238,39 @@ export async function unwrapDataKey(
   }
 }
 
+/** The non-secret part of a keyset: what a backup header (and the `ledger.restored` op) carries. */
+export interface BackupKeyring {
+  kdf: KdfParams;
+  wraps: { passphrase: Wrap; recovery: Wrap };
+  rkid: string;
+}
+
+export function keyringOf(source: BackupKeyset | BackupHeader): BackupKeyring {
+  return { kdf: source.kdf, wraps: source.wraps, rkid: source.rkid };
+}
+
 /**
- * Proves the person holds the passphrase or recovery key of THIS device's keyset, without a
- * backup file: unwraps the stored wrap and returns the key check. Used after a restore, before
- * the owner may set new credentials (ADR-011 §5). Throws `WrongKeyError`.
+ * Proves the person holds the passphrase or recovery key, from the key wraps alone (no backup
+ * file, no local state), and rebuilds this PC's keyset from them. Used after a restore, before the
+ * owner may set new credentials (ADR-011 §5). Throws `WrongKeyError`.
  */
-export async function proveKey(
-  keyset: BackupKeyset,
+export async function unlockKeyring(
+  keyring: BackupKeyring,
   credential: { passphrase: string } | { recoveryKey: Uint8Array },
-): Promise<string> {
-  const header = { kdf: keyset.kdf, wraps: keyset.wraps } as BackupHeader;
-  return dataKeyCheck(await unwrapDataKey(header, credential));
+  nowMs: number = Date.now(),
+): Promise<{ keyCheck: string; keyset: BackupKeyset }> {
+  validateKdf(keyring.kdf);
+  const dataKey = await unwrapDataKey(keyring as unknown as BackupHeader, credential);
+  return {
+    keyCheck: dataKeyCheck(dataKey),
+    keyset: {
+      dataKeyHex: bytesToHex(dataKey),
+      kdf: keyring.kdf,
+      wraps: keyring.wraps,
+      rkid: keyring.rkid,
+      createdAt: new Date(nowMs).toISOString(),
+    },
+  };
 }
 
 export interface OpenedBackup {

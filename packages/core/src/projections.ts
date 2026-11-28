@@ -1974,14 +1974,15 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           source_device_id: p.source.deviceId,
           content_digest: p.contentDigest,
           key_check: p.keyCheck,
+          keyring_json: JSON.stringify(p.keyring),
           op_count: p.opCount,
         })
         .onConflict((oc) => oc.column('restore_id').doNothing())
         .execute();
-      for (const opId of p.redactedOpIds) {
+      for (const [opId, digest] of Object.entries(p.redactedOps)) {
         await trx
           .insertInto('redacted_ops')
-          .values({ op_id: opId, restore_id: p.restoreId })
+          .values({ op_id: opId, restore_id: p.restoreId, payload_digest: digest })
           .onConflict((oc) => oc.column('op_id').doNothing())
           .execute();
       }
@@ -2044,6 +2045,8 @@ function rowToOp(row: LedgerDatabase['ops']): Op {
  */
 export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
+  /** Runs inside the rebuild transaction after the replay (a restore uses it to keep its record). */
+  afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
     await trx.deleteFrom('redacted_ops').execute();
@@ -2101,6 +2104,7 @@ export async function rebuildProjections(
     for (const row of rows) {
       await applyOpToProjections(trx, rowToOp(row));
     }
+    if (afterReplay) await afterReplay(trx);
 
     return { replayedOps: rows.length };
   });
@@ -2124,10 +2128,13 @@ export async function verifyOpChain(
   db: Kysely<LedgerDatabase>,
   options: VerifyChainOptions = {},
 ): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
-  const redacted = await db.selectFrom('redacted_ops').select('op_id').execute();
-  const linkOnlyOpIds = new Set<string>([
-    ...redacted.map((r) => r.op_id),
-    ...(options.linkOnlyOpIds ?? []),
+  const redacted = await db
+    .selectFrom('redacted_ops')
+    .select(['op_id', 'payload_digest'])
+    .execute();
+  const linkOnlyOps = new Map<string, string>([
+    ...redacted.map((r) => [r.op_id, r.payload_digest] as const),
+    ...(options.linkOnlyOps ?? []),
   ]);
   const opRows = await db
     .selectFrom('ops')
@@ -2150,7 +2157,7 @@ export async function verifyOpChain(
     prevHash: row.prev_hash,
     hash: row.hash,
   }));
-  return verifyHashChain(chainedOps, undefined, { linkOnlyOpIds });
+  return verifyHashChain(chainedOps, undefined, { linkOnlyOps });
 }
 
 /**

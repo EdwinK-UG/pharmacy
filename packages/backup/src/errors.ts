@@ -26,6 +26,14 @@ export class BackupCorruptError extends Error {
   }
 }
 
+/** The ledger already fails its hash check, so a backup would hide the damage: refused. */
+export class BackupIntegrityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackupIntegrityError';
+  }
+}
+
 /** The restored data did not match what the backup said it held; nothing was changed. */
 export class RestoreVerificationError extends Error {
   constructor(message: string) {

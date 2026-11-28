@@ -3,6 +3,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import {
   keysetFromOpened,
+  keyringOf,
   openBackup,
   parseContainer,
   sealBackup,
@@ -159,17 +160,26 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
     );
   }
   const snap = parseSnapshot(opened.plaintext);
-  const summary = await replaceDatabase(input.db, snap);
+  const restoreId = `rs-${generateUlid(nowMs)}`;
+  const keyring = keyringOf(opened.header);
+  const keyCheck = dataKeyCheck(opened.dataKey);
+  const summary = await replaceDatabase(input.db, snap, {
+    restoreId,
+    restoredAtMs: nowMs,
+    destination: input.destination,
+    keyCheck,
+    keyring,
+  });
   const bus = await input.makeBus();
   const segs = input.segmentsFor ? await input.segmentsFor(snap.meta, opened.dataKey) : [];
   const segmentReport = segs.length > 0 ? await applySegments(bus, segs, nowMs) : null;
-  const restoreId = `rs-${generateUlid(nowMs)}`;
   await recordRestore(input.db, bus, {
     restoreId,
     meta: snap.meta,
     destination: input.destination,
-    keyCheck: dataKeyCheck(opened.dataKey),
-    redactedOpIds: [...snap.meta.redactedOpIds, ...(segmentReport?.redactedOpIds ?? [])],
+    keyCheck,
+    keyring,
+    redactedOps: { ...snap.meta.redactedOps, ...(segmentReport?.redactedOps ?? {}) },
     tenantId: input.tenantId ?? 'ten-local',
     branchId: input.branchId ?? 'br-main',
     deviceId: input.deviceId,
@@ -207,6 +217,17 @@ export const EMPTY_DRIVE_STATE: DriveState = {
   lastOkAtMs: null,
   lastError: null,
 };
+
+/**
+ * Drive bookkeeping after a restore. What Drive holds belongs to the timeline BEFORE the restore:
+ * this device's cursor goes back to the restored head and the next pass takes a fresh snapshot,
+ * so the new timeline's ops are sent (a segment chains onto a snapshot of the same timeline) and
+ * a Drive restore never starts from the pre-restore snapshot.
+ */
+export function driveStateAfterRestore(meta: SnapshotMeta, deviceId: string): DriveState {
+  const head = meta.chainHeads.find((h) => h.deviceId === deviceId);
+  return { ...EMPTY_DRIVE_STATE, uploadedSeq: head?.seq ?? 0, lastSnapshotAtMs: null };
+}
 
 export interface DriveCycleOptions {
   segmentMinutes: number;

@@ -3,16 +3,18 @@ export {
   createBackupKeys,
   dataKeyOf,
   keysetFromOpened,
+  keyringOf,
   keysetKeyCheck,
   MIN_PASSPHRASE_LENGTH,
   openBackup,
   parseContainer,
   passphraseProblem,
-  proveKey,
+  unlockKeyring,
   sealBackup,
   unwrapDataKey,
   type BackupCredential,
   type BackupHeader,
+  type BackupKeyring,
   type BackupKeyset,
   type BackupKind,
   type OpenedBackup,
@@ -50,6 +52,7 @@ export {
 export {
   BackupCorruptError,
   BackupFormatError,
+  BackupIntegrityError,
   RestoreVerificationError,
   WrongKeyError,
 } from './errors.js';
@@ -64,9 +67,11 @@ export {
 } from './recovery-key.js';
 export {
   recordRestore,
+  repairRestoreRecords,
   replaceDatabase,
   type ReplaceSummary,
   type RestoreRecordInput,
+  type RestoreStamp,
 } from './restore.js';
 export {
   applySegments,
@@ -78,6 +83,7 @@ export {
 } from './segments.js';
 export {
   createFileBackup,
+  driveStateAfterRestore,
   EMPTY_DRIVE_STATE,
   planDriveRestore,
   restoreFromBackup,

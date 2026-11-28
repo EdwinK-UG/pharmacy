@@ -802,8 +802,9 @@ export const BackupCompletedPayloadSchema = z.object({
  * The whole database was replaced from a backup. It records where the data came from, what was
  * deliberately left out (credentials) and a key check, so the owner can prove they hold the
  * backup key again if the app is closed before the owner credentials are re-created.
- * `redactedOpIds` lists the credential ops whose payload the backup replaced with the locked
- * placeholder: the integrity check verifies those ops by chain link only (ADR-011 §4).
+ * `redactedOps` maps each credential op whose payload the backup replaced with the locked
+ * placeholder to the sha256 of that placeholder payload: the integrity check verifies those ops by
+ * chain link plus that digest (ADR-011 §4).
  */
 export const LedgerRestoredPayloadSchema = z.object({
   restoreId: z.string().min(1),
@@ -818,7 +819,28 @@ export const LedgerRestoredPayloadSchema = z.object({
   opCount: safeInt.nonnegative(),
   /** `sha256("dawa-bak-keycheck-v1" || dataKey)`: proves possession of the backup key, nothing else. */
   keyCheck: z.string().regex(/^[0-9a-f]{64}$/),
-  redactedOpIds: z.array(z.string().min(1)).max(20_000),
+  /**
+   * The non-secret key wraps from the backup header (the data key wrapped under the passphrase and
+   * under the recovery key, with their Argon2id settings). They let the owner prove they hold the
+   * backup key after an interrupted restore even if this PC's local keyset is gone (ADR-011 §5).
+   */
+  keyring: z.object({
+    kdf: z.object({
+      alg: z.literal('argon2id'),
+      m: safeInt.positive(),
+      t: safeInt.positive(),
+      p: safeInt.positive(),
+      salt: z.string().min(1),
+    }),
+    wraps: z.object({
+      passphrase: z.object({ nonce: z.string().min(1), ct: z.string().min(1) }),
+      recovery: z.object({ nonce: z.string().min(1), ct: z.string().min(1) }),
+    }),
+    rkid: z.string().min(1),
+  }),
+  redactedOps: z
+    .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
+    .refine((r) => Object.keys(r).length <= 20_000, 'too many redacted ops'),
 });
 
 export const OP_PAYLOAD_SCHEMAS = {

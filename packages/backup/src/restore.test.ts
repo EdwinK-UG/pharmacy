@@ -3,6 +3,7 @@ import {
   AttemptLimiter,
   CommandBus,
   hasUsableCredentialHash,
+  hashSecret,
   LOCKED_CREDENTIAL_HASH,
   rebuildProjections,
   verifyLedgerIntegrity,
@@ -12,10 +13,12 @@ import { NodeSqliteExecutor } from '@dawa/db/node';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fromUtf8 } from './bytes.js';
-import { createBackupKeys, openBackup } from './container.js';
+import { createBackupKeys, keyringOf, openBackup, unlockKeyring } from './container.js';
+import { dataKeyCheck } from './crypto.js';
+import { buildSegment } from './segments.js';
 import { RestoreVerificationError } from './errors.js';
-import { replaceDatabase } from './restore.js';
-import { createFileBackup, restoreFromBackup } from './service.js';
+import { repairRestoreRecords, replaceDatabase } from './restore.js';
+import { createFileBackup, driveStateAfterRestore, restoreFromBackup } from './service.js';
 import { createSnapshot, dbContentDigest, parseSnapshot } from './snapshot.js';
 import { CHEAP_KDF, newLedger, populate, type Ledger } from './testkit.js';
 
@@ -83,7 +86,7 @@ describe('snapshot: credentials never leave the device', () => {
     expect(new Set(hashes)).toEqual(new Set([LOCKED_CREDENTIAL_HASH]));
     expect(snap.meta.credentialsExcluded).toBe(true);
     // user.created x2 and user.credential_set x1 carried hashes
-    expect(snap.meta.redactedOpIds).toHaveLength(3);
+    expect(Object.keys(snap.meta.redactedOps)).toHaveLength(3);
   });
 
   it('carries the licence-ID watermark the same way every export does', async () => {
@@ -153,7 +156,7 @@ describe('restore on a fresh install', () => {
     expect(rec.source_device_id).toBe('dev-old');
     expect(rec.content_digest).toBe(taken.meta.contentDigest);
     const redacted = await target.db.selectFrom('redacted_ops').select('op_id').execute();
-    expect(redacted.map((r) => r.op_id).sort()).toEqual([...taken.meta.redactedOpIds].sort());
+    expect(redacted.map((r) => r.op_id).sort()).toEqual(Object.keys(taken.meta.redactedOps).sort());
     const restoredOp = await target.db
       .selectFrom('ops')
       .selectAll()
@@ -381,7 +384,7 @@ describe('restore is atomic and verified', () => {
       .execute();
     await target.db
       .insertInto('redacted_ops')
-      .values({ op_id: sale.id, restore_id: 'rs-x' })
+      .values({ op_id: sale.id, restore_id: 'rs-x', payload_digest: 'a'.repeat(64) })
       .execute();
     const report = await verifyLedgerIntegrity(target.db);
     expect(report.valid).toBe(false);
@@ -437,6 +440,180 @@ describe('restoring over a database that already has data (in-place restore)', (
     expect(devices.map((d) => d.device_id).sort()).toEqual(
       ['dev-new'.replace('new', 'other'), 'dev-old', 'dev-old-demo'].sort(),
     );
+  });
+});
+
+describe('review fixes: durable restore record, no laundering, key proof without local state', () => {
+  const stamp = (keys: Awaited<ReturnType<typeof createBackupKeys>>, check: string) => ({
+    restoreId: 'rs-test',
+    restoredAtMs: Date.now(),
+    destination: 'file' as const,
+    keyCheck: check,
+    keyring: keyringOf(keys.keyset),
+  });
+
+  it('a restore interrupted right after the replacement still asks for the key, and the ledger verifies', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const target = await freshInstall();
+    // stop here: the replacement committed, nothing after it ran (no segments, no op, no keyset saved)
+    await replaceDatabase(
+      target.db,
+      parseSnapshot(opened.plaintext),
+      stamp(keys, dataKeyCheck(opened.dataKey)),
+    );
+
+    const auth = new AuthService(
+      target.db,
+      new AttemptLimiter({ get: () => null, set: () => undefined }),
+    );
+    const pending = await auth.restorePending();
+    expect(pending.pending).toBe(true);
+    expect(pending.owners.map((o) => o.id)).toEqual(['usr-owner']);
+    expect(pending.keyCheck).toBe(dataKeyCheck(opened.dataKey));
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+
+    // the key is proven from the ledger's record alone (no local keyset needed) ...
+    const proof = await unlockKeyring(pending.keyring as never, { passphrase: PASS });
+    expect(proof.keyCheck).toBe(pending.keyCheck);
+    expect(proof.keyset.dataKeyHex).toBe(keys.keyset.dataKeyHex);
+    await expect(
+      unlockKeyring(pending.keyring as never, { passphrase: 'nope nope nope' }),
+    ).rejects.toMatchObject({
+      name: 'WrongKeyError',
+    });
+
+    // ... and the missing op is appended once, idempotently, without breaking anything
+    const ids = {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: 'dev-new',
+      nowMs: Date.now(),
+    };
+    expect(await repairRestoreRecords(target.db, target.bus, ids)).toBe(1);
+    expect(await repairRestoreRecords(target.db, target.bus, ids)).toBe(0);
+    const ops = await target.db
+      .selectFrom('ops')
+      .select('type')
+      .where('type', '=', 'ledger.restored')
+      .execute();
+    expect(ops).toHaveLength(1);
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    // a rebuild from the ops reproduces the restore rows
+    await rebuildProjections(target.db);
+    expect(await target.db.selectFrom('redacted_ops').selectAll().execute()).toHaveLength(3);
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+  });
+
+  it('the same holds for a backup from an older schema (rows survive the projection rebuild)', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const snap = parseSnapshot(opened.plaintext);
+    snap.meta.schemaFingerprint = 'an-older-schema';
+    const target = await freshInstall();
+    await replaceDatabase(target.db, snap, stamp(keys, dataKeyCheck(opened.dataKey)));
+    const auth = new AuthService(
+      target.db,
+      new AttemptLimiter({ get: () => null, set: () => undefined }),
+    );
+    expect((await auth.restorePending()).pending).toBe(true);
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+  });
+
+  it('refuses to back up a ledger whose credential op was edited, instead of laundering the edit', async () => {
+    const { l, keys } = await source();
+    // forge: the cashier's creation record now says owner
+    const row = await l.db
+      .selectFrom('ops')
+      .select(['id', 'payload'])
+      .where('type', '=', 'user.created')
+      .orderBy('seq')
+      .execute();
+    const cara = row.find((r) => r.payload.includes('usr-cara'));
+    if (!cara) throw new Error('no cara op');
+    await l.db
+      .updateTable('ops')
+      .set({ payload: cara.payload.replace('"role":"cashier"', '"role":"owner"') })
+      .where('id', '=', cara.id)
+      .execute();
+    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(false);
+
+    await expect(backupOf(l, keys)).rejects.toMatchObject({ name: 'BackupIntegrityError' });
+    await expect(backupOf(l, keys)).rejects.toThrow(/changed after it was written/);
+    // nothing was recorded as a backup
+    expect(await l.db.selectFrom('backup_status').selectAll().execute()).toEqual([]);
+    // op segments refuse the same way
+    await expect(buildSegment(l.db, 'dev-old', 0, Date.now())).rejects.toMatchObject({
+      name: 'BackupIntegrityError',
+    });
+  });
+
+  it('a restored credential op that is edited afterwards is detected (its digest is in the chained restore op)', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    const cara = (
+      await target.db
+        .selectFrom('ops')
+        .select(['id', 'payload'])
+        .where('type', '=', 'user.created')
+        .execute()
+    ).find((r) => r.payload.includes('usr-cara'));
+    if (!cara) throw new Error('no cara op');
+    await target.db
+      .updateTable('ops')
+      .set({ payload: cara.payload.replace('"role":"cashier"', '"role":"owner"') })
+      .where('id', '=', cara.id)
+      .execute();
+    const report = await verifyLedgerIntegrity(target.db);
+    expect(report.valid).toBe(false);
+    expect(
+      report.hashChainErrors.some((e) => e.opId === cara.id && e.reason === 'hash_mismatch'),
+    ).toBe(true);
+  });
+
+  it('only credential ops are redacted: a hash-shaped string in any other op is left alone', async () => {
+    const { l } = await source();
+    const hashLike = await hashSecret('x', { N: 1024, r: 8, p: 1 });
+    await l.bus
+      .dispatch(
+        {
+          type: 'customer.upserted',
+          payload: { customerId: 'c-1', fields: { name: 'Note', notes: hashLike } } as never,
+        },
+        l.ctx(),
+      )
+      .catch(() => undefined);
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-old',
+      nowMs: Date.now(),
+      backupId: 'bk-x',
+    });
+    // whatever happened to that op, no non-credential op is in the redacted list
+    const types = await l.db.selectFrom('ops').select(['id', 'type']).execute();
+    const credIds = new Set(
+      types
+        .filter((t) => t.type === 'user.created' || t.type === 'user.credential_set')
+        .map((t) => t.id),
+    );
+    expect(Object.keys(snap.meta.redactedOps).every((id) => credIds.has(id))).toBe(true);
+  });
+
+  it('after a restore Drive starts a new timeline: cursor at the restored head, a fresh snapshot is due', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const head = taken.meta.chainHeads.find((h) => h.deviceId === 'dev-old');
+    const state = driveStateAfterRestore(taken.meta, 'dev-old');
+    expect(state).toMatchObject({
+      uploadedSeq: head?.seq,
+      lastSnapshotAtMs: null,
+      lastSegmentAtMs: null,
+    });
+    expect(driveStateAfterRestore(taken.meta, 'dev-unknown').uploadedSeq).toBe(0);
   });
 });
 

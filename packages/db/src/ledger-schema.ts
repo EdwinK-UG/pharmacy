@@ -570,6 +570,8 @@ export interface LedgerRestoresTable {
   source_device_id: string;
   content_digest: string;
   key_check: string;
+  /** JSON of the non-secret key wraps (kdf, wraps, rkid) so the key can be proven without local state. */
+  keyring_json: string;
   op_count: number;
 }
 
@@ -577,6 +579,8 @@ export interface LedgerRestoresTable {
 export interface RedactedOpsTable {
   op_id: string;
   restore_id: string;
+  /** sha256 (hex) of the canonical placeholder payload the backup recorded. */
+  payload_digest: string;
 }
 
 export interface LedgerDatabase {
@@ -1280,13 +1284,15 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       source_device_id TEXT NOT NULL,
       content_digest TEXT NOT NULL,
       key_check TEXT NOT NULL,
+      keyring_json TEXT NOT NULL,
       op_count INTEGER NOT NULL
     )
   `.execute(db);
   await sql`
     CREATE TABLE IF NOT EXISTS redacted_ops (
       op_id TEXT PRIMARY KEY NOT NULL,
-      restore_id TEXT NOT NULL
+      restore_id TEXT NOT NULL,
+      payload_digest TEXT NOT NULL
     )
   `.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);

@@ -131,18 +131,28 @@ export class AuthService {
   async restorePending(): Promise<{
     pending: boolean;
     keyCheck: string | null;
+    keyring: {
+      kdf: unknown;
+      wraps: unknown;
+      rkid: string;
+    } | null;
     owners: SignInUser[];
   }> {
     const restore = await this.db
       .selectFrom('ledger_restores')
-      .select(['key_check'])
+      .select(['key_check', 'keyring_json'])
       .orderBy('restored_at', 'desc')
       .limit(1)
       .executeTakeFirst();
-    if (!restore) return { pending: false, keyCheck: null, owners: [] };
+    if (!restore) return { pending: false, keyCheck: null, keyring: null, owners: [] };
     const owners = (await this.listUsers({ activeOnly: true })).filter((u) => u.role === 'owner');
     const pending = owners.length > 0 && owners.every((o) => !o.hasPin || !o.hasPassword);
-    return { pending, keyCheck: restore.key_check, owners };
+    return {
+      pending,
+      keyCheck: restore.key_check,
+      keyring: JSON.parse(restore.keyring_json) as { kdf: unknown; wraps: unknown; rkid: string },
+      owners,
+    };
   }
 
   async can(userId: string, permission: Permission): Promise<boolean> {

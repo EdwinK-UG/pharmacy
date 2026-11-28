@@ -1,13 +1,9 @@
-import {
-  exportMetadata,
-  LOCKED_CREDENTIAL_HASH,
-  redactCredentials,
-  type ExportMetadata,
-} from '@dawa/core';
+import { exportMetadata, LOCKED_CREDENTIAL_HASH, type ExportMetadata } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { sql, type Kysely } from 'kysely';
 import { bytesToHex, fromUtf8, utf8 } from './bytes.js';
+import { redactOpForBackup } from './redaction.js';
 import { BackupFormatError } from './errors.js';
 
 /**
@@ -47,8 +43,11 @@ export interface SnapshotMeta {
   chainHeads: ChainHead[];
   /** `sha256:<hex>` of the credential-free table lines, in order. */
   contentDigest: string;
-  /** Credential ops whose hashes were replaced by the locked placeholder in THIS snapshot. */
-  redactedOpIds: string[];
+  /**
+   * Credential ops whose hashes were replaced by the locked placeholder in THIS snapshot, with the
+   * sha256 of each placeholder payload (`op id -> digest`, ADR-011 §4).
+   */
+  redactedOps: Record<string, string>;
   /** PIN and password hashes are never in a backup (ADR-011 §3). */
   credentialsExcluded: true;
 }
@@ -117,7 +116,7 @@ export interface DumpResult {
   tables: Record<string, { columns: string[]; rows: number }>;
   schemaFingerprint: string;
   contentDigest: string;
-  redactedOpIds: string[];
+  redactedOps: Record<string, string>;
   opCount: number;
   chainHeads: ChainHead[];
 }
@@ -136,7 +135,7 @@ export async function dumpDatabase(
   const hasher = sha256.create();
   const lines: string[] = [];
   const tables: DumpResult['tables'] = {};
-  const redactedOpIds: string[] = [];
+  const redactedOps: Record<string, string> = {};
   const enc = new TextEncoder();
   const emit = (line: string) => {
     hasher.update(enc.encode(line));
@@ -169,13 +168,24 @@ export async function dumpDatabase(
           }
         }
         if (iPayload >= 0 && typeof values[iPayload] === 'string') {
-          const r = redactCredentials(
-            JSON.parse(values[iPayload]) as unknown,
-            LOCKED_CREDENTIAL_HASH,
-          );
-          if (r.redacted) {
-            values[iPayload] = JSON.stringify(r.value);
-            redactedOpIds.push(String(values[iOpId]));
+          const r = await redactOpForBackup({
+            id: String(row['id']),
+            tenantId: String(row['tenant_id']),
+            branchId: String(row['branch_id']),
+            deviceId: String(row['device_id']),
+            seq: Number(row['seq']),
+            hlc: String(row['hlc']),
+            actorUserId: String(row['actor_user_id']),
+            approverUserId: (row['approver_user_id'] as string | null) ?? null,
+            type: String(row['type']),
+            payload: JSON.parse(values[iPayload]) as unknown,
+            schemaVersion: Number(row['schema_version']),
+            prevHash: String(row['prev_hash']),
+            hash: String(row['hash']),
+          });
+          if (r.digest !== null) {
+            values[iPayload] = JSON.stringify(r.payload);
+            redactedOps[String(values[iOpId])] = r.digest;
           }
         }
         emit(JSON.stringify(values));
@@ -198,7 +208,7 @@ export async function dumpDatabase(
     tables,
     schemaFingerprint: schemaFingerprintOf(defs),
     contentDigest: `sha256:${bytesToHex(hasher.digest())}`,
-    redactedOpIds,
+    redactedOps,
     opCount: tables['ops']?.rows ?? 0,
     chainHeads: heads.rows.map((h) => ({
       deviceId: h.device_id,
@@ -255,7 +265,7 @@ export async function createSnapshot(db: Runner, ctx: CreateSnapshotContext): Pr
       opCount: dump.opCount,
       chainHeads: dump.chainHeads,
       contentDigest: dump.contentDigest,
-      redactedOpIds: dump.redactedOpIds,
+      redactedOps: dump.redactedOps,
       credentialsExcluded: true,
     };
     return { meta, plaintext: utf8([JSON.stringify(meta), ...dump.lines].join('\n')) };

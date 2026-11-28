@@ -89,15 +89,27 @@ a backup. Backups hold every customer, sale and price, so they are always encryp
 ### 4. The hash chain and redacted ops
 
 Replacing a hash inside a payload changes the bytes the op's hash covered, so the content hash of
-those ops cannot be recomputed after a restore. Chosen design: `verifyHashChain` takes
-`linkOnlyOpIds`. For those ops, and **only if their type is `user.created` or
-`user.credential_set`**, it still checks `seq`, `prevHash` and that the stored hash is well-formed
-and is the next op's `prevHash`, and skips only the content recomputation. Everything else, a sale,
-a stock movement, a price, is fully verified, and putting a sale's id in the list does not hide an
-edit (tested). The list is the `redacted_ops` projection, filled from the `ledger.restored` op, so
-a `rebuildProjections` reproduces it. Honest limit: someone with write access to the database could
-alter a restored sign-in op's payload undetected; they could equally edit the `users` table, so
-nothing is lost. The audit page says how many records are checked by link only.
+those ops cannot be recomputed after a restore. Three rules keep this from weakening the chain
+(first review of PR #14 found the first two missing):
+
+1. **A backup never launders an edit.** Only `user.created` and `user.credential_set` are redacted
+   (nothing else can hold a credential hash). Before one is redacted its OWN hash is recomputed
+   from the stored row; if it does not match, the backup (and the op segment) is refused with a
+   plain "the ledger failed its integrity check at ..." message and nothing is recorded.
+2. **The redaction is committed to.** Each redacted op's id is recorded with the sha256 of its
+   placeholder payload (`redactedOps`, in the manifest, in segments, and in the hash-chained
+   `ledger.restored` op, from which the `redacted_ops` projection is rebuilt). `verifyHashChain`
+   takes `linkOnlyOps` (id to digest): for those ops, and **only if their type is a credential
+   type**, it checks `seq`, `prevHash`, a well-formed stored hash that the next op links to, AND
+   that the payload still hashes to the recorded digest. Editing a restored sign-in op later (a
+   cashier made owner) is therefore detected, because the digest sits in a chained op. A sale in
+   the list gets no exemption (tested).
+3. Everything else is fully verified, inside the restore transaction, before it commits.
+
+Honest limit: someone who can rewrite BOTH a restored credential op and the chained
+`ledger.restored` op and everything after it can still do so, as with any hash chain held by one
+device; they could equally edit the `users` table. The audit page says how many records are
+checked by link and digest only.
 
 ### 5. Credentials across a restore: how the owner always gets back in
 
@@ -113,9 +125,17 @@ nothing is lost. The audit page says how many records are checked by link only.
    `user.credential_set` command (self-service for that owner), so it is in the ledger and the
    audit trail like any credential change. They are signed in at once.
 4. The owner re-creates other people's PINs from Users ("Set PIN"), which already exists.
-5. **If the app is closed halfway, nothing is lost or opened up:** step 1 is derived from the
-   database, so the same screen returns on the next start, still demanding the key. There is no
-   state in which a PC with a restored database lets anyone in without the key.
+5. **If the app is closed halfway, nothing is lost or opened up.** The rows that make a restore
+   durable (`ledger_restores` with the key check and the NON-SECRET key wraps, and `redacted_ops`
+   with the digests) are written in the SAME transaction as the replacement, after it was
+   verified. So at every instant the database is either the old one or a restored one that knows
+   it was restored: step 1 is true, the same screen returns on the next start and demands the key,
+   the integrity check is valid, and the proof needs nothing from this PC's local storage (it
+   unwraps the recorded key wraps; it then rebuilds the local keyset, saves it and appends the
+   `ledger.restored` op if the interruption came before it, idempotently). Slow steps (Drive
+   segments, an older-schema rebuild) run after that commit and may be cut short without harm: the
+   missing segments are simply not applied. There is no state in which a PC with a restored
+   database lets anyone in without the key, and none in which nobody can get in.
 6. `ledger.restored` and `backup.completed` are accepted from the reserved `system:upkeep`
    principal (Q52). A restore is proven by the key, not by a sign-in, and scheduled backups must run
    while the till is locked. The principal is still refused everything else, and never an approver.
@@ -129,7 +149,8 @@ nothing is lost. The audit page says how many records are checked by link only.
 
 `replaceDatabase` deletes every row of every table and inserts the backup's, in ONE transaction.
 Before it commits it reads the content back and checks (a) the digest equals the manifest's and
-(b) the hash chain and stock levels verify (credential ops by link). Any failure rolls back, so the
+(b) the hash chain and stock levels verify (credential ops by link and digest), then writes the
+restore record (§5.5). Any failure rolls back, so the
 database is exactly as it was or exactly the backup. A backup from a different (older) schema loads
 the columns both know, then `rebuildProjections` re-derives the projections from the ops, after the
 chain was verified inside the transaction. Nothing in restore goes through the command bus except
@@ -145,7 +166,8 @@ A wrong passphrase, a damaged file or an unsupported version fails before the fi
 - **What goes up.** Every `segmentMinutes` (default 15) the ops THIS device wrote since the last
   upload, as one encrypted `.dawaseg` (credential hashes replaced); once a day (`snapshotHours`,
   default 24) a full `.dawabak` snapshot, after which up to 14 snapshots and the segments older
-  than the oldest kept are pruned. `backup.completed` is written only for snapshots (a ledger op
+  than the oldest kept are pruned. After a restore the device's cursor goes back to the restored
+  head and a fresh snapshot is due, so Drive follows the new timeline. `backup.completed` is written only for snapshots (a ledger op
   every 15 minutes would be noise) and only after the upload succeeded, so "last backup" never
   claims what Drive lacks.
 - **Offline.** Segments are derived from the ledger past a device-local cursor, so "the queue" is

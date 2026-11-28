@@ -16,8 +16,10 @@ import {
   verifyHashChain,
   computeOpHash,
   GENESIS_HASH,
+  sha256Hex,
   type ChainedOp,
 } from './hash-chain.js';
+import { canonicalJson } from './canonical.js';
 import { READ_ONLY_ALLOWED_OPS } from './licence-gate.js';
 import { SYSTEM_PRINCIPAL_ID } from './permissions.js';
 import { rebuildProjections } from './projections.js';
@@ -254,18 +256,29 @@ describe('hash chain: link-only verification is narrow', () => {
     return ops;
   }
 
-  it('skips the content hash only for credential op types, still checks seq and links', async () => {
+  it('skips the content hash only for credential op types, still checks seq, links and the recorded payload digest', async () => {
     expect([...REDACTABLE_OP_TYPES].sort()).toEqual(['user.created', 'user.credential_set']);
     const ops = await chain(['user.created', 'sale.completed', 'user.credential_set']);
-    // edit both payloads
+    // the backup replaced the payloads; it recorded their digest
     const edited = ops.map((o) => ({ ...o, payload: { n: 99 } }));
-    const only = new Set(['op-0', 'op-1', 'op-2']);
-    const res = await verifyHashChain(edited, undefined, { linkOnlyOpIds: only });
+    const digest = await sha256Hex(canonicalJson({ n: 99 }));
+    const only = new Map([
+      ['op-0', digest],
+      ['op-1', digest],
+      ['op-2', digest],
+    ]);
+    const res = await verifyHashChain(edited, undefined, { linkOnlyOps: only });
     expect(res.linkOnlyCount).toBe(2);
     expect(res.errors.map((e) => e.opId)).toEqual(['op-1']); // the sale edit is still caught
     // a broken link on a link-only op is caught
     const broken = ops.map((o, i) => (i === 1 ? { ...o, prevHash: 'e'.repeat(64) } : o));
-    const res2 = await verifyHashChain(broken, undefined, { linkOnlyOpIds: only });
+    const res2 = await verifyHashChain(broken, undefined, { linkOnlyOps: only });
     expect(res2.valid).toBe(false);
+    // editing a restored credential op AFTER the restore changes its digest: caught
+    const forged = edited.map((o, i) =>
+      i === 0 ? { ...o, payload: { n: 99, role: 'owner' } } : o,
+    );
+    const res3 = await verifyHashChain(forged, undefined, { linkOnlyOps: only });
+    expect(res3.errors.some((e) => e.opId === 'op-0' && e.reason === 'hash_mismatch')).toBe(true);
   });
 });

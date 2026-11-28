@@ -45,6 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [restoreInfo, setRestoreInfo] = useState<{
     owners: SignInUser[];
     keyCheck: string | null;
+    keyring: unknown;
   } | null>(null);
   const lastActivity = useRef(Date.now());
   const userRef = useRef<SignInUser | null>(null);
@@ -68,7 +69,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // holder sets the owner's PIN and password first (ADR-011 §5).
       const restore = await svc.restorePending();
       if (restore.pending) {
-        setRestoreInfo({ owners: restore.owners, keyCheck: restore.keyCheck });
+        setRestoreInfo({
+          owners: restore.owners,
+          keyCheck: restore.keyCheck,
+          keyring: restore.keyring,
+        });
         setPhase('restore_credentials');
         return;
       }
@@ -279,6 +284,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       <RestoreCredentialsScreen
         owners={restoreInfo.owners}
         keyCheck={restoreInfo.keyCheck}
+        keyring={restoreInfo.keyring}
         service={service}
         onDone={async (userId, pin) => {
           await load();

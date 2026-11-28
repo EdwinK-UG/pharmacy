@@ -5,12 +5,13 @@ import {
   type AuthService,
   type SignInUser,
 } from '@dawa/core';
-import { parseRecoveryKey, proveKey } from '@dawa/backup';
+import { parseRecoveryKey, unlockKeyring, type BackupKeyring } from '@dawa/backup';
 import { useState } from 'react';
 import { hashCosts } from '../auth/storage.js';
 import { getAppLedger } from '../db/client.js';
 import { BrandMark } from '../brand/BrandMark.js';
-import { loadKeyset } from './keystore.js';
+import { finishRestoreRecords } from './actions.js';
+import { saveKeyset } from './keystore.js';
 import { CREDENTIALS_NOTE, describeBackupError, LOSS_WARNING } from './wording.js';
 
 /**
@@ -23,10 +24,13 @@ import { CREDENTIALS_NOTE, describeBackupError, LOSS_WARNING } from './wording.j
 export function RestoreCredentialsScreen({
   owners,
   keyCheck,
+  keyring,
   onDone,
 }: {
   owners: readonly SignInUser[];
   keyCheck: string | null;
+  /** The non-secret key wraps the restore recorded in the ledger. */
+  keyring: unknown;
   service: AuthService;
   onDone: (userId: string, pin: string) => Promise<void>;
 }) {
@@ -47,20 +51,17 @@ export function RestoreCredentialsScreen({
     setError(null);
     setBusy(true);
     try {
-      const keyset = loadKeyset();
-      if (!keyset) {
-        throw new Error(
-          'This computer no longer holds the backup keys. Restore the backup file again to continue',
-        );
-      }
+      // The proof needs nothing from this PC's local storage: the key wraps are in the ledger.
       const credential =
         proof === 'passphrase' ? { passphrase } : { recoveryKey: parseRecoveryKey(words) };
-      const check = await proveKey(keyset, credential);
-      // Both the device's keyset and the ledger's restore record must agree: the record is what a
-      // swapped keyset on this PC cannot forge.
+      const { keyCheck: check, keyset } = await unlockKeyring(keyring as BackupKeyring, credential);
+      // The ledger's record is what a swapped or missing local keyset cannot forge.
       if (keyCheck !== null && check !== keyCheck) {
         throw new Error('That key does not match the backup that was restored here');
       }
+      // This PC keeps making backups under the same keys, and an interrupted restore is finished.
+      saveKeyset(keyset);
+      await finishRestoreRecords();
       setProved(true);
       setPassphrase('');
       setWords('');

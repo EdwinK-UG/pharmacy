@@ -4,10 +4,11 @@ import {
   type SyncOpEnvelope,
   type SyncTransport,
 } from '@dawa/sync';
-import { LOCKED_CREDENTIAL_HASH, redactCredentials, type Op } from '@dawa/core';
+import type { Op } from '@dawa/core';
 import { concatBytes, utf8 } from './bytes.js';
 import { openBackup, sealBackup, type BackupKeyset } from './container.js';
 import { BackupFormatError } from './errors.js';
+import { redactOpForBackup } from './redaction.js';
 import { parseSegment, SEGMENT_FORMAT, type SegmentPayload } from './segments.js';
 
 /**
@@ -374,12 +375,27 @@ export class GDriveTransport implements SyncTransport {
     if (chained.some((o) => o.deviceId !== first.deviceId)) {
       throw new Error('One segment holds the ops of one device');
     }
-    const redactedOpIds: string[] = [];
-    const redactedOps = chained.map((o) => {
-      const r = redactCredentials(o.payload, LOCKED_CREDENTIAL_HASH);
-      if (r.redacted) redactedOpIds.push(o.id);
-      return { ...o, payload: r.value } as unknown as Op;
-    });
+    const redactedOps: Record<string, string> = {};
+    const redactedList: Op[] = [];
+    for (const o of chained) {
+      const r = await redactOpForBackup({
+        id: o.id,
+        tenantId: o.tenantId,
+        branchId: o.branchId,
+        deviceId: o.deviceId,
+        seq: o.seq,
+        hlc: o.hlc,
+        actorUserId: o.actorUserId,
+        approverUserId: o.approverUserId ?? null,
+        type: o.type,
+        payload: o.payload,
+        schemaVersion: o.schemaVersion,
+        prevHash: o.prevHash,
+        hash: o.hash,
+      });
+      if (r.digest !== null) redactedOps[o.id] = r.digest;
+      redactedList.push({ ...o, payload: r.payload } as unknown as Op);
+    }
     const payload: SegmentPayload = {
       format: SEGMENT_FORMAT,
       formatVersion: 1,
@@ -387,8 +403,8 @@ export class GDriveTransport implements SyncTransport {
       fromSeq: first.seq,
       toSeq: last.seq,
       createdAt: new Date((this.options.nowMs ?? Date.now)()).toISOString(),
-      redactedOpIds,
-      ops: redactedOps,
+      redactedOps,
+      ops: redactedList,
     };
     const sealed = await sealBackup({
       kind: 'segment',

@@ -1,8 +1,9 @@
-import { LOCKED_CREDENTIAL_HASH, redactCredentials, type CommandBus, type Op } from '@dawa/core';
+import type { CommandBus, Op } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { type Kysely } from 'kysely';
 import { fromUtf8, utf8 } from './bytes.js';
 import { BackupFormatError } from './errors.js';
+import { redactOpForBackup } from './redaction.js';
 
 type Runner = Kysely<LedgerDatabase>;
 
@@ -20,7 +21,8 @@ export interface SegmentPayload {
   fromSeq: number;
   toSeq: number;
   createdAt: string;
-  redactedOpIds: string[];
+  /** `op id -> sha256 of the placeholder payload` for the credential ops in this segment. */
+  redactedOps: Record<string, string>;
   ops: Op[];
 }
 
@@ -42,11 +44,26 @@ export async function buildSegment(
     .limit(MAX_OPS_PER_SEGMENT)
     .execute();
   if (rows.length === 0) return null;
-  const redactedOpIds: string[] = [];
-  const ops = rows.map((r) => {
-    const parsed = redactCredentials(JSON.parse(r.payload) as unknown, LOCKED_CREDENTIAL_HASH);
-    if (parsed.redacted) redactedOpIds.push(r.id);
-    return {
+  const redactedOps: Record<string, string> = {};
+  const ops: Op[] = [];
+  for (const r of rows) {
+    const red = await redactOpForBackup({
+      id: r.id,
+      tenantId: r.tenant_id,
+      branchId: r.branch_id,
+      deviceId: r.device_id,
+      seq: r.seq,
+      hlc: r.hlc,
+      actorUserId: r.actor_user_id,
+      approverUserId: r.approver_user_id,
+      type: r.type,
+      payload: JSON.parse(r.payload) as unknown,
+      schemaVersion: r.schema_version,
+      prevHash: r.prev_hash,
+      hash: r.hash,
+    });
+    if (red.digest !== null) redactedOps[r.id] = red.digest;
+    ops.push({
       id: r.id,
       tenantId: r.tenant_id,
       branchId: r.branch_id,
@@ -56,12 +73,12 @@ export async function buildSegment(
       actorUserId: r.actor_user_id,
       ...(r.approver_user_id ? { approverUserId: r.approver_user_id } : {}),
       type: r.type,
-      payload: parsed.value,
+      payload: red.payload,
       schemaVersion: r.schema_version,
       prevHash: r.prev_hash,
       hash: r.hash,
-    } as unknown as Op;
-  });
+    } as unknown as Op);
+  }
   const payload: SegmentPayload = {
     format: SEGMENT_FORMAT,
     formatVersion: 1,
@@ -69,7 +86,7 @@ export async function buildSegment(
     fromSeq: rows[0]?.seq ?? afterSeq + 1,
     toSeq: rows[rows.length - 1]?.seq ?? afterSeq,
     createdAt: new Date(nowMs).toISOString(),
-    redactedOpIds,
+    redactedOps,
     ops,
   };
   return { payload, plaintext: utf8(JSON.stringify(payload)) };
@@ -93,7 +110,7 @@ export interface SegmentApplyReport {
   opsInserted: number;
   /** A segment that did not fit the chain (missing earlier ops): later ones were not applied. */
   stoppedAt: string | null;
-  redactedOpIds: string[];
+  redactedOps: Record<string, string>;
 }
 
 /**
@@ -115,16 +132,16 @@ export async function applySegments(
     applied: 0,
     opsInserted: 0,
     stoppedAt: null,
-    redactedOpIds: [],
+    redactedOps: {},
   };
   for (const seg of ordered) {
     try {
       const { inserted } = await bus.ingestRemoteOps(seg.payload.ops, nowMs, {
-        linkOnlyOpIds: new Set(seg.payload.redactedOpIds),
+        linkOnlyOps: new Map(Object.entries(seg.payload.redactedOps ?? {})),
       });
       report.applied += 1;
       report.opsInserted += inserted;
-      report.redactedOpIds.push(...seg.payload.redactedOpIds);
+      Object.assign(report.redactedOps, seg.payload.redactedOps ?? {});
     } catch {
       report.stoppedAt = seg.name;
       break;

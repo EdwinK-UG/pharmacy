@@ -7,7 +7,8 @@ import {
   type LedgerIntegrityReport,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
+import type { BackupKeyring } from './container.js';
 import { RestoreVerificationError } from './errors.js';
 import {
   dumpDatabase,
@@ -56,9 +57,21 @@ function describeIntegrity(r: LedgerIntegrityReport): string {
  * A backup from an older schema is loaded table by table (columns it lacks take their defaults),
  * and the projections are then rebuilt from the ops, which are the source of truth.
  */
-export async function replaceDatabase(db: Runner, snap: ParsedSnapshot): Promise<ReplaceSummary> {
+export async function replaceDatabase(
+  db: Runner,
+  snap: ParsedSnapshot,
+  /**
+   * What makes the restore durable: written in the SAME transaction as the replacement (after the
+   * verification), so a power cut can never leave a restored database with no record of the
+   * restore (which would lock everyone out and fail the integrity check). The `ledger.restored`
+   * op is appended afterwards and fills the same rows idempotently.
+   */
+  record?: RestoreStamp,
+): Promise<ReplaceSummary> {
   const { meta } = snap;
-  const redacted = new Set(meta.redactedOpIds);
+  const redacted = new Map(Object.entries(meta.redactedOps));
+  const stamp = (trx: Transaction<LedgerDatabase>) =>
+    record ? writeRestoreRows(trx, snap.meta, record) : Promise.resolve();
   let summary!: Omit<ReplaceSummary, 'integrity'> & { integrity: LedgerIntegrityReport | null };
 
   await db.transaction().execute(async (trx) => {
@@ -115,7 +128,7 @@ export async function replaceDatabase(db: Runner, snap: ParsedSnapshot): Promise
     if (schemaChanged) {
       // The projections cannot be checked yet (they are rebuilt after commit), but the ledger
       // itself can: a tampered or broken chain is refused before anything is committed.
-      const chain = await verifyOpChain(trx, { linkOnlyOpIds: redacted });
+      const chain = await verifyOpChain(trx, { linkOnlyOps: redacted });
       if (!chain.valid) {
         throw new RestoreVerificationError(
           `The backup failed its integrity check (${String(chain.errors.length)} ledger chain error(s), first: ${chain.errors[0]?.reason ?? '?'}). Nothing was changed`,
@@ -128,20 +141,23 @@ export async function replaceDatabase(db: Runner, snap: ParsedSnapshot): Promise
           'The restored data does not match the backup (checksum differs). Nothing was changed',
         );
       }
-      integrity = await verifyLedgerIntegrity(trx, { linkOnlyOpIds: redacted });
+      integrity = await verifyLedgerIntegrity(trx, { linkOnlyOps: redacted });
       if (!integrity.valid) {
         throw new RestoreVerificationError(
           `The backup failed its integrity check (${describeIntegrity(integrity)}). Nothing was changed`,
         );
       }
     }
+    await stamp(trx);
     summary = { rowsRestored, schemaChanged, droppedTables, droppedColumns, integrity };
   });
 
   if (summary.schemaChanged) {
     // An older backup: the ops are intact and verified below; projections are re-derived.
-    await rebuildProjections(db);
-    const integrity = await verifyLedgerIntegrity(db, { linkOnlyOpIds: redacted });
+    // The rebuild empties the restore rows (they are projections of an op that is not appended yet):
+    // write them again inside the rebuild's own transaction.
+    await rebuildProjections(db, stamp);
+    const integrity = await verifyLedgerIntegrity(db, { linkOnlyOps: redacted });
     if (!integrity.valid) {
       throw new RestoreVerificationError(
         `The restored ledger failed its integrity check (${describeIntegrity(integrity)})`,
@@ -152,13 +168,53 @@ export async function replaceDatabase(db: Runner, snap: ParsedSnapshot): Promise
   return summary as ReplaceSummary;
 }
 
+export interface RestoreStamp {
+  restoreId: string;
+  restoredAtMs: number;
+  destination: 'file' | 'gdrive';
+  keyCheck: string;
+  keyring: BackupKeyring;
+}
+
+async function writeRestoreRows(
+  trx: Transaction<LedgerDatabase>,
+  meta: SnapshotMeta,
+  r: RestoreStamp,
+): Promise<void> {
+  const opCount = await countOps(trx);
+  await trx
+    .insertInto('ledger_restores')
+    .values({
+      restore_id: r.restoreId,
+      restored_at: new Date(r.restoredAtMs).toISOString(),
+      source_backup_id: meta.backupId,
+      source_destination: r.destination,
+      source_created_at: meta.createdAt,
+      source_device_id: meta.deviceId,
+      content_digest: meta.contentDigest,
+      key_check: r.keyCheck,
+      keyring_json: JSON.stringify(r.keyring),
+      op_count: opCount,
+    })
+    .onConflict((oc) => oc.column('restore_id').doNothing())
+    .execute();
+  for (const [opId, digest] of Object.entries(meta.redactedOps)) {
+    await trx
+      .insertInto('redacted_ops')
+      .values({ op_id: opId, restore_id: r.restoreId, payload_digest: digest })
+      .onConflict((oc) => oc.column('op_id').doNothing())
+      .execute();
+  }
+}
+
 export interface RestoreRecordInput {
   restoreId: string;
   meta: SnapshotMeta;
   destination: 'file' | 'gdrive';
   keyCheck: string;
-  /** Redacted ids from the snapshot and from any op segments applied after it. */
-  redactedOpIds: readonly string[];
+  keyring: BackupKeyring;
+  /** Redacted ops from the snapshot and from any op segments applied after it. */
+  redactedOps: Readonly<Record<string, string>>;
   tenantId: string;
   branchId: string;
   deviceId: string;
@@ -176,13 +232,20 @@ export async function recordRestore(
   input: RestoreRecordInput,
 ): Promise<void> {
   const { meta } = input;
-  const opCount = await countOps(db);
+  // The rows written with the replacement are the record; the op repeats them exactly, so a
+  // rebuild from the ops reproduces the same rows.
+  const row = await db
+    .selectFrom('ledger_restores')
+    .select(['op_count', 'restored_at'])
+    .where('restore_id', '=', input.restoreId)
+    .executeTakeFirst();
+  const opCount = row?.op_count ?? (await countOps(db));
   await bus.dispatch(
     {
       type: 'ledger.restored',
       payload: {
         restoreId: input.restoreId,
-        restoredAt: new Date(input.nowMs).toISOString(),
+        restoredAt: row?.restored_at ?? new Date(input.nowMs).toISOString(),
         source: {
           backupId: meta.backupId,
           destination: input.destination,
@@ -192,7 +255,8 @@ export async function recordRestore(
         contentDigest: meta.contentDigest as `sha256:${string}`,
         opCount,
         keyCheck: input.keyCheck,
-        redactedOpIds: [...new Set(input.redactedOpIds)],
+        keyring: input.keyring as never,
+        redactedOps: { ...input.redactedOps },
       },
     },
     {
@@ -205,7 +269,68 @@ export async function recordRestore(
   );
 }
 
-async function countOps(db: Runner): Promise<number> {
+/**
+ * Finishes a restore that was interrupted after the database was replaced but before the
+ * `ledger.restored` op was appended (power cut, closed tab, network stall on Drive segments):
+ * the restore rows are already there, so only the op is missing. Idempotent; call it at the start
+ * of the owner-credentials step. Returns how many records it repaired.
+ */
+export async function repairRestoreRecords(
+  db: Runner,
+  bus: CommandBus,
+  ids: { tenantId: string; branchId: string; deviceId: string; nowMs: number },
+): Promise<number> {
+  const restores = await db.selectFrom('ledger_restores').selectAll().execute();
+  if (restores.length === 0) return 0;
+  const existing = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'ledger.restored')
+    .execute();
+  const have = new Set(
+    existing.map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId),
+  );
+  let repaired = 0;
+  for (const r of restores) {
+    if (have.has(r.restore_id)) continue;
+    const redacted = await db
+      .selectFrom('redacted_ops')
+      .select(['op_id', 'payload_digest'])
+      .where('restore_id', '=', r.restore_id)
+      .execute();
+    await bus.dispatch(
+      {
+        type: 'ledger.restored',
+        payload: {
+          restoreId: r.restore_id,
+          restoredAt: r.restored_at,
+          source: {
+            backupId: r.source_backup_id,
+            destination: r.source_destination as 'file' | 'gdrive',
+            createdAt: r.source_created_at,
+            deviceId: r.source_device_id,
+          },
+          contentDigest: r.content_digest as `sha256:${string}`,
+          opCount: r.op_count,
+          keyCheck: r.key_check,
+          keyring: JSON.parse(r.keyring_json) as never,
+          redactedOps: Object.fromEntries(redacted.map((x) => [x.op_id, x.payload_digest])),
+        },
+      },
+      {
+        tenantId: ids.tenantId,
+        branchId: ids.branchId,
+        deviceId: ids.deviceId,
+        actorUserId: SYSTEM_PRINCIPAL_ID,
+        nowMs: ids.nowMs + repaired,
+      },
+    );
+    repaired += 1;
+  }
+  return repaired;
+}
+
+async function countOps(db: Kysely<LedgerDatabase>): Promise<number> {
   const row = await db
     .selectFrom('ops')
     .select((eb) => eb.fn.countAll<number>().as('n'))
