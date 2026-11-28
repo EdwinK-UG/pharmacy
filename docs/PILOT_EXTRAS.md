@@ -65,6 +65,26 @@ GitHub repo:
   a cheaper cloud signing service.
 - **Needs:** product brand name and a domain.
 
+## Free trial & sales demo (proposed 2026-11-28)
+
+- **Trial licence type** (`type: "trial"`):
+  - Full features on 1 device, valid for 7 days by default (configurable, e.g. 14).
+  - Issued **automatically by the activation service** when someone enters pharmacy name,
+    phone number and NDA licence number (optional) in the app.
+  - Anti-abuse: one trial per phone number and per device fingerprint, enforced centrally.
+- **During the trial:** a small "Trial: N days left" banner. Receipts and labels carry a
+  discreet "Trial version" footer.
+- **Clock protection:** the app remembers the latest time it has seen (it already has the
+  HLC) and refuses to treat a backwards-set PC clock as "still in trial".
+- **Trial end:** the same rule as a lapsed subscription. Read-only, sales blocked,
+  **export and backup always work**, and data is never held hostage. A "Buy / Subscribe"
+  screen shows how to pay.
+- **Converting keeps all data:** the vendor issues the real licence for the same pharmacy;
+  the app swaps the licence in place. The verified identity replaces the self-declared
+  trial name.
+- **Sales demo** (showing the app before any install): the staging site with "Load sample
+  data", on the vendor's laptop or phone.
+
 ## Printing follow-ups (product owner, 2026-11-28)
 
 - **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a
