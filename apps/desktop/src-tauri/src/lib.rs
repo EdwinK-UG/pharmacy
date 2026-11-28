@@ -1,4 +1,6 @@
 mod db;
+mod smtp;
+mod smtp_core;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -31,7 +33,11 @@ pub fn run() {
             db::db_commit,
             db::db_rollback,
             db::db_pragma_status,
-            db::db_close
+            db::db_close,
+            smtp::smtp_status,
+            smtp::smtp_save_config,
+            smtp::smtp_clear_config,
+            smtp::smtp_send
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -634,7 +634,15 @@ export const NotificationPrefsValueSchema = z.object({
 export const NotificationPrefSetPayloadSchema = z.object({
   userId: z.string().min(1),
   alertType: z.enum(['*', 'expiry', 'low_stock']),
-  prefs: NotificationPrefsValueSchema,
+  /** `null` removes that override, so the user's `*` default applies again. */
+  prefs: NotificationPrefsValueSchema.nullable(),
+});
+
+/** Removes a rule so the next broader rule (or the built-in default) applies again. */
+export const AlertRuleRemovedPayloadSchema = z.object({
+  kind: z.enum(['expiry', 'stock']),
+  scopeType: z.enum(['global', 'category', 'product']),
+  scopeId: z.string().min(1).nullable(),
 });
 
 export const OutboxQueuedPayloadSchema = z.object({
@@ -691,6 +699,7 @@ export const OP_PAYLOAD_SCHEMAS = {
   'wholesale.return_posted': WholesaleReturnPostedPayloadSchema,
   'wholesale.signed_order_received': WholesaleSignedOrderReceivedPayloadSchema,
   'alert_rule.set': AlertRuleSetPayloadSchema,
+  'alert_rule.removed': AlertRuleRemovedPayloadSchema,
   'alert.raised': AlertRaisedPayloadSchema,
   'alert.resolved': AlertResolvedPayloadSchema,
   'alert.read': AlertReadPayloadSchema,

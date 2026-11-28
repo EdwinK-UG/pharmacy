@@ -10,6 +10,8 @@ import {
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { QuickAddProductModal } from './components/QuickAddProductModal.js';
+import { AlertsView } from './alerts/AlertsView.js';
+import { useAlertsEngine } from './alerts/useAlertsEngine.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
@@ -21,7 +23,7 @@ const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
   : null;
 
-type DeskMode = 'retail_pos' | 'receiving' | 'wholesale_desk';
+type DeskMode = 'retail_pos' | 'receiving' | 'wholesale_desk' | 'alerts';
 
 interface CataloguePreviewItem {
   id: string;
@@ -55,6 +57,8 @@ export function App() {
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [catalogueItems, setCatalogueItems] = useState<CataloguePreviewItem[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
+  // Alerts follow stock: re-checked when the catalogue changes, every ten minutes and on reconnect.
+  const alerts = useAlertsEngine(catalogVersion, !showSpikeHarness);
 
   const refreshCatalogue = useCallback(async () => {
     if (showSpikeHarness) return;
@@ -129,6 +133,7 @@ export function App() {
     const win = window as unknown as {
       __DAWA_TEST_SEED_POS__?: () => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
+      __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
     };
     win.__DAWA_TEST_SEED_POS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -282,9 +287,65 @@ export function App() {
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
     };
+    // E2E only: a batch 20 days from expiry (critical under the built-in 6/3/1-month rule) and a
+    // product whose stock sits below a 5-box minimum rule the test sets through the UI.
+    win.__DAWA_TEST_SEED_ALERTS__ = async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const baseNow = Date.now();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: 'usr-e2e-seed',
+      };
+      const expiring = new Date(baseNow + 20 * 86_400_000).toISOString().slice(0, 10);
+      for (const [i, p] of [
+        { id: 'prod-e2e-expiring', name: 'Zincovit', batch: 'ZNC-NEAR', qty: 300 },
+        { id: 'prod-e2e-lowstock', name: 'Cetrizine', batch: 'CTZ-1', qty: 200 },
+      ].entries()) {
+        await quickAddProduct(
+          bus,
+          {
+            productId: p.id,
+            brandName: p.name,
+            regClass: 'OTC',
+            units: [
+              { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+              {
+                level: 'box',
+                name: 'Box (100)',
+                baseQty: 100,
+                sellPriceUgx: 25000,
+                splittable: true,
+              },
+            ],
+          },
+          { ...ctx, nowMs: baseNow + i * 40 },
+        );
+        await bus.dispatch(
+          {
+            type: 'batch.received',
+            payload: {
+              batchId: `batch-${p.id}`,
+              productId: p.id,
+              batchNo: p.batch,
+              expiryDate: p.id === 'prod-e2e-expiring' ? expiring : '2030-12-31',
+              costPerBaseUnit: 200,
+              receivedAt: new Date(baseNow).toISOString(),
+              qtyBase: p.qty,
+              movementId: `mov-rcv-${p.id}`,
+            },
+          },
+          { ...ctx, nowMs: baseNow + i * 40 + 20 },
+        );
+      }
+      await refreshCatalogue();
+      setCatalogVersion((v) => v + 1);
+    };
     return () => {
       delete win.__DAWA_TEST_SEED_POS__;
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
+      delete win.__DAWA_TEST_SEED_ALERTS__;
     };
   }, [refreshCatalogue]);
 
@@ -297,6 +358,9 @@ export function App() {
         // The wholesale desk is one key away from the retail POS home screen.
         e.preventDefault();
         setDesk('wholesale_desk');
+      } else if (e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setDesk('alerts');
       } else if (e.altKey && e.key.toLowerCase() === 'r' && retailEnabled) {
         e.preventDefault();
         setDesk('retail_pos');
@@ -354,6 +418,25 @@ export function App() {
               Update Ready (Idle)
             </button>
           )}
+          <button
+            type="button"
+            data-testid="nav-alerts"
+            onClick={() => setDesk('alerts')}
+            aria-label={`Alerts (Alt+A), ${String(alerts.unread)} unread`}
+            className={`relative rounded-lg px-3 py-1.5 text-sm font-medium ${
+              desk === 'alerts' ? 'bg-white text-teal-900' : 'bg-teal-900/40 text-teal-50'
+            }`}
+          >
+            Alerts
+            {alerts.unread > 0 && (
+              <span
+                data-testid="alerts-badge"
+                className="ml-1.5 rounded-full bg-red-600 px-1.5 py-0.5 text-xs font-semibold text-white"
+              >
+                {alerts.unread}
+              </span>
+            )}
+          </button>
           <div className="flex rounded-lg bg-teal-900/40 p-1 text-sm">
             {retailEnabled && (
               <button
@@ -403,6 +486,8 @@ export function App() {
                 void refreshCatalogue();
               }}
             />
+          ) : desk === 'alerts' ? (
+            <AlertsView engine={alerts} />
           ) : desk === 'receiving' ? (
             <ReceivingView
               catalogVersion={catalogVersion}

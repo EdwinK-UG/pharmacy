@@ -1551,6 +1551,29 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'alert_rule.removed': {
+      const p = validateOpPayload('alert_rule.removed', op.payload);
+      const scopeId = p.scopeId ?? '';
+      if (
+        await shouldApplyField(
+          trx,
+          'alert_rule',
+          `${p.kind}:${p.scopeType}:${scopeId}`,
+          'rule',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        await trx
+          .deleteFrom('alert_rules')
+          .where('kind', '=', p.kind)
+          .where('scope_type', '=', p.scopeType)
+          .where('scope_id', '=', scopeId)
+          .execute();
+      }
+      return;
+    }
+
     case 'alert.raised': {
       const p = validateOpPayload('alert.raised', op.payload);
       const existing = await trx
@@ -1653,6 +1676,14 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           op.id,
         )
       ) {
+        if (p.prefs === null) {
+          await trx
+            .deleteFrom('notification_prefs')
+            .where('user_id', '=', p.userId)
+            .where('alert_type', '=', p.alertType)
+            .execute();
+          return;
+        }
         await trx
           .insertInto('notification_prefs')
           .values({

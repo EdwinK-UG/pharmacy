@@ -555,6 +555,46 @@ describe('stock alerts', () => {
   });
 });
 
+describe('removing rules and preference overrides', () => {
+  it('a removed rule falls back to the broader one; a null preference to the default', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p-a', { brandName: 'Panadol' });
+      await receiveBatch(h, {
+        batchId: 'b-a',
+        productId: 'p-a',
+        expiryDate: '2026-12-20',
+        qtyBase: 100,
+      });
+      await setExpiryRule(h, 'product', 'p-a', [{ days: 5, severity: 'info' }]); // narrower than the default
+      expect((await evaluate(h)).raised).toHaveLength(0);
+      await h.bus.dispatch(
+        {
+          type: 'alert_rule.removed',
+          payload: { kind: 'expiry', scopeType: 'product', scopeId: 'p-a' },
+        },
+        h.ctx(),
+      );
+      expect(await h.db.selectFrom('alert_rules').selectAll().execute()).toHaveLength(0);
+      expect((await evaluate(h, T0 + 1000)).raised).toHaveLength(1); // built-in 6/3/1 months again
+
+      await setPrefs(h, 'usr-owner', 'expiry', { minSeverity: 'critical' });
+      await h.bus.dispatch(
+        {
+          type: 'notification_pref.set',
+          payload: { userId: 'usr-owner', alertType: 'expiry', prefs: null },
+        },
+        h.ctx(),
+      );
+      expect(await h.db.selectFrom('notification_prefs').selectAll().execute()).toHaveLength(0);
+      await rebuildProjections(h.db);
+      expect(await h.db.selectFrom('notification_prefs').selectAll().execute()).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+});
+
 describe('alert rule validation', () => {
   it('rejects bad scopes, unknown products and units', async () => {
     const h = await setupHarness();
