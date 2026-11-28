@@ -18,6 +18,11 @@ export interface AppLedgerHandle {
   db: DawaLedgerDb;
   bus: CommandBus;
   deviceId: string;
+  /**
+   * A fresh command bus on the same database. A restore replaces every row, so the old bus's
+   * clock and caches are stale; the restore opens a new one to append its own record.
+   */
+  reopenBus: () => Promise<CommandBus>;
 }
 
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
@@ -87,11 +92,14 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
       // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the
       // public keys this build was made with. A build with no keys trusts no licence.
-      const bus = await CommandBus.open(db, deviceId, {
-        trustedPublicKeys: await trustedLicenceKeys(tauriInvoke),
-        devicePublicKey: getDevicePublicKey(),
-        requiredEulaVersion: EULA_VERSION,
-      });
+      const trusted = await trustedLicenceKeys(tauriInvoke);
+      const openBus = () =>
+        CommandBus.open(db, deviceId, {
+          trustedPublicKeys: trusted,
+          devicePublicKey: getDevicePublicKey(),
+          requiredEulaVersion: EULA_VERSION,
+        });
+      const bus = await openBus();
 
       const existingGenerics = await db
         .selectFrom('generics')
@@ -107,7 +115,16 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         });
       }
 
-      return { db, bus, deviceId };
+      const handle: AppLedgerHandle = {
+        db,
+        bus,
+        deviceId,
+        reopenBus: async () => {
+          handle.bus = await openBus();
+          return handle.bus;
+        },
+      };
+      return handle;
     })().catch((err: unknown) => {
       ledgerPromise = null;
       throw err;

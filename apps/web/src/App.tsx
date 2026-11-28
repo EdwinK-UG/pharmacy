@@ -15,6 +15,10 @@ import { QuickAddProductModal } from './components/QuickAddProductModal.js';
 import { AlertsView } from './alerts/AlertsView.js';
 import { useAlertsEngine } from './alerts/useAlertsEngine.js';
 import { AuditView } from './auth/AuditView.js';
+import { BackupChip } from './backup/BackupChip.js';
+import { BackupView } from './backup/BackupView.js';
+import { currentContentDigest } from './backup/actions.js';
+import { useBackupScheduler } from './backup/useBackupScheduler.js';
 import { AuthProvider } from './auth/AuthProvider.js';
 import { useAuth } from './auth/context.js';
 import { DutyControl } from './auth/DutyControl.js';
@@ -45,7 +49,8 @@ type DeskMode =
   | 'alerts'
   | 'users'
   | 'audit'
-  | 'licence';
+  | 'licence'
+  | 'backup';
 
 interface CataloguePreviewItem {
   id: string;
@@ -119,6 +124,19 @@ function AppShell() {
     auth.user?.id ?? null,
   );
   const onStockChanged = useCallback(() => setStockVersion((v) => v + 1), []);
+  // Automatic Google Drive backup (when the owner turned it on). A finished backup re-checks the
+  // alerts so "backups are overdue" clears at once.
+  useBackupScheduler(!showSpikeHarness, onStockChanged);
+  // E2E builds only: the restore test compares the database's own content digest with the one a
+  // backup recorded (credentials excluded, so the two sides are comparable).
+  useEffect(() => {
+    if (!__DAWA_ENABLE_SPIKES__) return;
+    const win = window as unknown as { __DAWA_TEST_DB_DIGEST__?: () => Promise<string> };
+    win.__DAWA_TEST_DB_DIGEST__ = currentContentDigest;
+    return () => {
+      delete win.__DAWA_TEST_DB_DIGEST__;
+    };
+  }, []);
 
   const refreshCatalogue = useCallback(async () => {
     if (showSpikeHarness) return;
@@ -526,6 +544,9 @@ function AppShell() {
               </button>
             </div>
           )}
+          {auth.can('backup.manage') && (
+            <BackupChip onOpen={() => setDesk('backup')} refreshKey={stockVersion} />
+          )}
           {offlineReady && (
             <span
               data-testid="offline-badge"
@@ -617,6 +638,18 @@ function AppShell() {
             >
               Licence
             </button>
+            {auth.can('backup.manage') && (
+              <button
+                type="button"
+                data-testid="nav-backup"
+                onClick={() => setDesk('backup')}
+                className={`px-3 py-1 rounded-md font-medium transition ${
+                  desk === 'backup' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+                }`}
+              >
+                Backups
+              </button>
+            )}
             {auth.can('audit.view') && (
               <button
                 type="button"
@@ -653,6 +686,8 @@ function AppShell() {
             <AuditView />
           ) : desk === 'licence' ? (
             <LicencePanel />
+          ) : desk === 'backup' ? (
+            <BackupView onChanged={onStockChanged} />
           ) : desk === 'receiving' ? (
             <ReceivingView
               catalogVersion={catalogVersion}

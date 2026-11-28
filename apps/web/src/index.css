@@ -18,6 +18,23 @@
   --brand-on-primary: #ffffff;
 }
 
+/* Printing the recovery key: only the sheet appears on paper. */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .recovery-sheet,
+  .recovery-sheet * {
+    visibility: visible;
+  }
+  .recovery-sheet {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+  }
+}
+
 @theme {
   --color-teal-50: var(--brand-primary-50);
   --color-teal-100: var(--brand-primary-100);

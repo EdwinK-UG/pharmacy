@@ -1,0 +1,261 @@
+import {
+  AuthService,
+  AttemptLimiter,
+  loadSettings,
+  SYSTEM_PRINCIPAL_ID,
+  type AppSettings,
+} from '@dawa/core';
+import {
+  createBackupKeys,
+  createFileBackup,
+  GDriveTransport,
+  RestDriveApi,
+  restoreFromBackup,
+  restoreFromDrive,
+  runDriveCycle,
+  dbContentDigest,
+  type BackupCredential,
+  type BackupEnv,
+  type DriveCycleResult,
+  type RestoreResult,
+} from '@dawa/backup';
+import { getCurrentUser } from '../auth/session.js';
+import { getAppLedger } from '../db/client.js';
+import { getLicenceStatus } from '../licence/store.js';
+import { GoogleTokenProvider } from './driveAuth.js';
+import {
+  loadDriveLink,
+  loadDriveState,
+  loadKeyset,
+  saveDriveState,
+  saveKeyset,
+} from './keystore.js';
+import { publishBackupStatus } from './status.js';
+
+/**
+ * Backup and restore actions for the app. Everything runs against the app's own ledger handle;
+ * the heavy lifting (encryption, snapshot, restore, Drive) is in `@dawa/backup`.
+ *
+ * Only one snapshot or Drive pass runs at a time: they all read the whole database, and the
+ * single SQLite connection is held for the duration of the read (a second one just queues).
+ */
+let chain: Promise<unknown> = Promise.resolve();
+
+function serial<T>(work: () => Promise<T>): Promise<T> {
+  const run = chain.then(work, work);
+  chain = run.catch(() => undefined);
+  return run;
+}
+
+export class NoKeysError extends Error {
+  constructor() {
+    super('Set up your backup passphrase first');
+    this.name = 'NoKeysError';
+  }
+}
+
+async function env(actor: 'user' | 'system'): Promise<BackupEnv> {
+  const keyset = loadKeyset();
+  if (!keyset) throw new NoKeysError();
+  const { db, bus, deviceId } = await getAppLedger();
+  const user = getCurrentUser();
+  return {
+    db,
+    bus,
+    deviceId,
+    keyset,
+    actorUserId: actor === 'system' || !user ? SYSTEM_PRINCIPAL_ID : user.id,
+    verifiedLicenceId: getLicenceStatus()?.licenceId ?? null,
+  };
+}
+
+export function hasBackupKeys(): boolean {
+  return loadKeyset() !== null;
+}
+
+/** Creates the data key, wraps it under the passphrase and a new recovery key. Shown ONCE. */
+export async function setUpBackupKeys(
+  passphrase: string,
+): Promise<{ recoveryWords: string[]; recoveryQrText: string; rkid: string }> {
+  // E2E builds may ask for a cheap Argon2 cost so browser tests do not spend seconds on it. The
+  // cost is written into every backup header, so restore needs no such switch.
+  const testCost = __DAWA_ENABLE_SPIKES__
+    ? (window as unknown as { __DAWA_TEST_KDF_COST__?: { m: number; t: number; p: number } })
+        .__DAWA_TEST_KDF_COST__
+    : undefined;
+  const made = await createBackupKeys(passphrase, testCost ? { cost: testCost } : {});
+  saveKeyset(made.keyset);
+  publishBackupStatus({ keysReady: true });
+  return {
+    recoveryWords: made.recoveryWords,
+    recoveryQrText: made.recoveryQrText,
+    rkid: made.keyset.rkid,
+  };
+}
+
+function download(bytes: Uint8Array, fileName: string): void {
+  const url = URL.createObjectURL(
+    new Blob([bytes as unknown as ArrayBuffer], { type: 'application/octet-stream' }),
+  );
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** "Back up now": an encrypted `.dawabak` file. Needs no internet. */
+export function backupToFile(): Promise<{
+  fileName: string;
+  bytes: number;
+  opCount: number;
+  contentDigest: string;
+}> {
+  return serial(async () => {
+    const taken = await createFileBackup(await env('user'));
+    download(taken.bytes, taken.fileName);
+    publishBackupStatus({ changed: Date.now() });
+    return {
+      fileName: taken.fileName,
+      bytes: taken.bytes.length,
+      opCount: taken.meta.opCount,
+      contentDigest: taken.meta.contentDigest,
+    };
+  });
+}
+
+function driveTransport(): GDriveTransport | null {
+  const keyset = loadKeyset();
+  const link = loadDriveLink();
+  if (!keyset || !link) return null;
+  return new GDriveTransport(new RestDriveApi(driveTokens), keyset);
+}
+
+const driveTokens = new GoogleTokenProvider();
+
+export function resetDriveTokens(): void {
+  driveTokens.invalidate();
+}
+
+export function isDriveConnected(): boolean {
+  return loadDriveLink() !== null;
+}
+
+/**
+ * One Google Drive pass: a snapshot when one is due (daily), else an encrypted op segment of the
+ * changes since the last upload. Offline it fails quietly and is retried; nothing is lost.
+ */
+export function runDriveBackup(
+  settings: AppSettings['backup']['drive'],
+  force?: 'snapshot' | 'segment',
+): Promise<DriveCycleResult | null> {
+  return serial(async () => {
+    const transport = driveTransport();
+    if (!transport) return null;
+    publishBackupStatus({ driveRunning: true });
+    try {
+      const result = await runDriveCycle(await env('system'), transport, loadDriveState(), {
+        segmentMinutes: settings.segmentMinutes,
+        snapshotHours: settings.snapshotHours,
+        ...(force ? { force } : {}),
+      });
+      saveDriveState(result.state);
+      publishBackupStatus({
+        driveRunning: false,
+        driveError: null,
+        drivePending: result.pendingOps,
+        driveLastOkMs: result.state.lastOkAtMs,
+        changed: Date.now(),
+      });
+      return result;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      saveDriveState({ ...loadDriveState(), lastError: message });
+      publishBackupStatus({
+        driveRunning: false,
+        driveError: message,
+        driveErrorKind: err instanceof Error ? err.name : 'Error',
+      });
+      throw err;
+    }
+  });
+}
+
+export async function readBackupSettings(): Promise<AppSettings['backup']> {
+  const { db } = await getAppLedger();
+  return (await loadSettings(db)).backup;
+}
+
+export interface LastBackups {
+  file: { at: string; bytes: number } | null;
+  gdrive: { at: string; bytes: number } | null;
+}
+
+export async function readLastBackups(): Promise<LastBackups> {
+  const { db } = await getAppLedger();
+  const rows = await db.selectFrom('backup_status').selectAll().execute();
+  const pick = (d: string) => {
+    const r = rows.find((x) => x.destination === d);
+    return r ? { at: r.last_at, bytes: r.last_bytes } : null;
+  };
+  return { file: pick('file'), gdrive: pick('gdrive') };
+}
+
+// ---- restore -----------------------------------------------------------------------------------
+
+async function afterRestore(result: RestoreResult): Promise<RestoreResult> {
+  // This PC carries on backing up under the same passphrase and recovery key.
+  saveKeyset(result.keyset);
+  return result;
+}
+
+export function restoreFromFileBytes(
+  bytes: Uint8Array,
+  credential: BackupCredential,
+): Promise<RestoreResult> {
+  return serial(async () => {
+    const handle = await getAppLedger();
+    const result = await restoreFromBackup({
+      bytes,
+      credential,
+      destination: 'file',
+      db: handle.db,
+      makeBus: handle.reopenBus,
+      deviceId: handle.deviceId,
+    });
+    return afterRestore(result);
+  });
+}
+
+export function restoreFromGoogleDrive(
+  credential: BackupCredential,
+): Promise<RestoreResult & { snapshotName: string }> {
+  return serial(async () => {
+    const link = loadDriveLink();
+    if (!link) throw new Error('Connect Google Drive first');
+    const handle = await getAppLedger();
+    // No keyset yet on a fresh install: the restore reads it from the snapshot it opens.
+    const transport = new GDriveTransport(new RestDriveApi(driveTokens), null);
+    const result = await restoreFromDrive(transport, {
+      credential,
+      db: handle.db,
+      makeBus: handle.reopenBus,
+      deviceId: handle.deviceId,
+    });
+    await afterRestore(result);
+    return result;
+  });
+}
+
+/** Proof that the person holds the backup key, from the ledger's restore record (ADR-011 §5). */
+export async function makeAuthService(): Promise<AuthService> {
+  const { db } = await getAppLedger();
+  return new AuthService(db, new AttemptLimiter({ get: () => null, set: () => undefined }));
+}
+
+export async function currentContentDigest(): Promise<string> {
+  const { db } = await getAppLedger();
+  return dbContentDigest(db);
+}

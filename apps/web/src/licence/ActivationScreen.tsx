@@ -2,6 +2,7 @@ import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
 import { useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { BrandMark } from '../brand/BrandMark.js';
+import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
 
@@ -183,6 +184,26 @@ function EulaStep() {
  */
 export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
   const { status } = useLicence();
+  const [restoring, setRestoring] = useState(false);
+  if (restoring) {
+    // A new computer for an existing pharmacy: the backup brings the whole ledger, including the
+    // licence record, users and settings. The licence is then re-activated for THIS computer on
+    // the recovery screen, after the owner has set their sign-in (ADR-011 §5).
+    return (
+      <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
+        <div
+          data-testid="restore-screen"
+          className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        >
+          <div className="text-teal-800">
+            <BrandMark />
+            <p className="text-xs text-slate-500">{__DAWA_BRAND__.appName}</p>
+          </div>
+          <RestoreWizard mode="fresh" onCancel={() => setRestoring(false)} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
       <div
@@ -217,6 +238,16 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
           <p className="mt-1 text-xs text-slate-500">
             Your data is yours: export works whatever the state of your licence.
           </p>
+        </div>
+        <div className="border-t border-slate-100 pt-3">
+          <button
+            type="button"
+            data-testid="restore-from-backup-open"
+            onClick={() => setRestoring(true)}
+            className="text-sm font-medium text-teal-700 underline"
+          >
+            Already use this software? Restore from a backup
+          </button>
         </div>
       </div>
     </div>

@@ -18,10 +18,11 @@ import { AuthContext, type AuthContextValue } from './context.js';
 import { FirstRunSetup } from './FirstRunSetup.js';
 import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
-import { sessionContext, setCurrentUser } from './session.js';
+import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
+import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
 
-type Phase = 'loading' | 'first_run' | 'ready' | 'error';
+type Phase = 'loading' | 'first_run' | 'restore_credentials' | 'ready' | 'error';
 
 interface PendingApproval {
   req: ApprovalRequest;
@@ -41,6 +42,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [autoLockMinutes, setAutoLockMinutes] = useState(5);
   const [dutyMode, setDutyMode] = useState<AuthContextValue['dutyMode']>('off');
   const [pending, setPending] = useState<PendingApproval | null>(null);
+  const [restoreInfo, setRestoreInfo] = useState<{
+    owners: SignInUser[];
+    keyCheck: string | null;
+  } | null>(null);
   const lastActivity = useRef(Date.now());
   const userRef = useRef<SignInUser | null>(null);
 
@@ -59,12 +64,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const st = await loadSettings(db);
       setAutoLockMinutes(st.security.autoLockMinutes);
       setDutyMode(st.compliance.pharmacistOnDuty);
-      setPhase((await svc.hasUsers()) ? 'ready' : 'first_run');
+      // Right after a restore nobody has a credential (backups never hold them): the backup key
+      // holder sets the owner's PIN and password first (ADR-011 §5).
+      const restore = await svc.restorePending();
+      if (restore.pending) {
+        setRestoreInfo({ owners: restore.owners, keyCheck: restore.keyCheck });
+        setPhase('restore_credentials');
+        return;
+      }
+      setRestoreInfo(null);
+      const hasUsers = await svc.hasUsers();
+      // One sign-in is enough: when the licence gate swaps this provider for another (the owner
+      // just installed the licence on the recovery screen), the person already signed in stays so.
+      const carried = getCurrentUser();
+      if (hasUsers && carried) {
+        const fresh = await svc.getUser(carried.id);
+        if (fresh?.active && fresh.hasPin) {
+          lastActivity.current = Date.now();
+          setEverSignedIn(true);
+          apply(fresh);
+        }
+      }
+      setPhase(hasUsers ? 'ready' : 'first_run');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');
     }
-  }, []);
+  }, [apply]);
 
   useEffect(() => {
     void load();
@@ -246,6 +272,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       >
         Could not open the ledger: {error}
       </div>
+    );
+  }
+  if (phase === 'restore_credentials' && restoreInfo && service) {
+    return (
+      <RestoreCredentialsScreen
+        owners={restoreInfo.owners}
+        keyCheck={restoreInfo.keyCheck}
+        service={service}
+        onDone={async (userId, pin) => {
+          await load();
+          const res = await service.verifyPin(userId, pin);
+          if (res.ok) {
+            lastActivity.current = Date.now();
+            setEverSignedIn(true);
+            apply(res.user);
+          }
+        }}
+      />
     );
   }
   if (phase === 'first_run' || !value) {
