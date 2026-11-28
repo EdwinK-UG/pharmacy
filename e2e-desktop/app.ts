@@ -38,10 +38,33 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-async function waitForCdp(timeoutMs: number): Promise<void> {
+/** What was running and what Windows logged, printed when the app never showed its window. */
+function diagnoseWindows(): string {
+  if (process.platform !== 'win32') return '';
+  const script = [
+    "Write-Output '--- processes'",
+    "Get-Process | Where-Object { $_.Name -match 'dawa|webview2|msedge' } | Select-Object Name, Id, StartTime | Format-Table -AutoSize | Out-String",
+    "Write-Output '--- WebView2 runtime version'",
+    "Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty pv",
+    "Write-Output '--- application errors, last 10 minutes'",
+    "Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2; StartTime=(Get-Date).AddMinutes(-10)} -MaxEvents 8 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.ProviderName + ': ' + ($_.Message -split \"`n\")[0] }",
+    "Write-Output '--- listening ports'",
+    "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -match '127.0.0.1|::1' } | Select-Object LocalAddress, LocalPort, OwningProcess | Format-Table -AutoSize | Out-String",
+  ].join('; ');
+  const r = spawnSync('powershell', ['-NoProfile', '-Command', script], {
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  return `${r.stdout ?? ''}${r.stderr ?? ''}`;
+}
+
+async function waitForCdp(timeoutMs: number, exited: () => string | null): Promise<void> {
   const until = Date.now() + timeoutMs;
   let last = '';
   while (Date.now() < until) {
+    const gone = exited();
+    if (gone)
+      throw new Error(`The app closed before its window opened (${gone})\n${diagnoseWindows()}`);
     try {
       const res = await fetch(`http://127.0.0.1:${String(CDP_PORT)}/json/version`);
       if (res.ok) return;
@@ -51,7 +74,9 @@ async function waitForCdp(timeoutMs: number): Promise<void> {
     }
     await sleep(500);
   }
-  throw new Error(`The app's WebView2 did not open its debug port ${String(CDP_PORT)}: ${last}`);
+  throw new Error(
+    `The app's WebView2 did not open its debug port ${String(CDP_PORT)}: ${last}\n${diagnoseWindows()}`,
+  );
 }
 
 function killTree(child: ChildProcess): void {
@@ -110,8 +135,14 @@ async function startDesktop(exe: string): Promise<Smoke> {
       },
       stdio: 'ignore',
     });
-    child.on('error', (e) => console.error('app failed to start:', e));
-    await waitForCdp(60_000);
+    let gone: string | null = null;
+    child.on('error', (e) => {
+      gone = `could not start: ${e.message}`;
+    });
+    child.on('exit', (code, signal) => {
+      gone = `exit code ${String(code)}, signal ${String(signal)}`;
+    });
+    await waitForCdp(90_000, () => gone);
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${String(CDP_PORT)}`);
     const until = Date.now() + 60_000;
     for (;;) {
