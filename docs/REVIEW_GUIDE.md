@@ -194,6 +194,18 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
     - the Windows code-signing hook
   - NIT: after licence recovery the owner may have to sign in twice (`RecoveryScreen` has
     its own `AuthProvider`). Keep the session across the swap.
+- **From M12 review:**
+  - **M13 PR:** wrap `finishRestoreRecords` (`apps/web/src/backup/actions.ts`) in `serial()`.
+  - **M14 RUNBOOK:**
+    - Measure snapshot and restore time, and the Argon2id cost (64 MiB × 3, about 3 s in
+      Node), in the browser on the 4 GB pilot PC.
+    - Create the Google OAuth client (Desktop type) and test Drive once against live Google
+      (`docs/pilot/BACKUP.md`).
+  - **Phase 2:**
+    - change the passphrase / issue a new recovery key
+    - a streaming snapshot writer for large ledgers
+    - desktop "write backups to a chosen folder"
+    - a second device holding the chain head (ADR-011 §4)
 - **M14 RUNBOOK (M10):** measure scrypt PIN verification in the browser on the 4 GB PC
   (about 60 ms in Node) and tune `PIN_SCRYPT_PARAMS`. Document that a duty session stays open
   until the pharmacist signs out of duty.
