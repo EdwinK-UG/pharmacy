@@ -15,6 +15,7 @@
     "@dawa/db": "workspace:*",
     "@dawa/ingest": "workspace:*",
     "@dawa/licensing": "workspace:*",
+    "@dawa/notify": "workspace:*",
     "@dawa/print": "workspace:*",
     "@dawa/search": "workspace:*",
     "@paddleocr/paddleocr-js": "0.4.2",

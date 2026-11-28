@@ -502,6 +502,17 @@ export const WholesaleReturnPostedPayloadSchema = z.object({
   createdAt: z.string().min(1),
   /** Cash handed back to the customer now; the rest of the credit stays on their account. */
   cashRefundUgx: safeInt.nonnegative().default(0),
+  /**
+   * The open shift whose till paid the cash refund, so the Z-report nets it out (PLAN §10.4).
+   * Without it the refund cannot be attributed to a till.
+   */
+  shiftId: z.string().nullable().optional(),
+  /**
+   * Part of the credit that reduces the original invoice's outstanding amount. Computed by the
+   * command layer and carried in the payload so replays and syncs never depend on op order.
+   * Absent on ops written before M08 (the projection then derives it).
+   */
+  appliedToInvoiceUgx: safeInt.nonnegative().optional(),
   lines: z.array(WholesaleReturnLinePayloadSchema).min(1),
 });
 
@@ -509,6 +520,163 @@ export const WholesaleSignedOrderReceivedPayloadSchema = z.object({
   signedOrderId: z.string().min(1),
   ref: z.string().nullable().optional(),
   receivedAt: z.string().min(1),
+});
+
+// ---------------------------------------------------------------------------------------------
+// M08 alerts & notifications (PLAN §8)
+// ---------------------------------------------------------------------------------------------
+
+export const AlertSeveritySchema = z.enum(['info', 'warning', 'critical']);
+export const AlertKindSchema = z.enum(['expiry', 'low_stock']);
+export const NotificationChannelSchema = z.enum(['in_app', 'email', 'sms']);
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+
+/** Alert after `days` before expiry. The tightest lead reached decides the severity. */
+export const ExpiryLeadSchema = z.object({
+  days: safeInt.min(0).max(3650),
+  severity: AlertSeveritySchema,
+});
+
+const ruleScope = {
+  scopeType: z.enum(['global', 'category', 'product']),
+  /** NULL for global; the category (therapeutic class) or the product id otherwise. */
+  scopeId: z.string().min(1).nullable(),
+  /** An inactive rule mutes that scope (a product can opt out of a global rule). */
+  active: z.boolean(),
+};
+
+/**
+ * An owner alert rule (PLAN §8.1). Expiry: lead times in days ("6, 3 and 1 months" = 180/90/30).
+ * Stock: a fixed quantity in any unit ("below 5 boxes"), converted to base units on evaluation.
+ * Days-of-cover arrives with forecasting (§8.3); `kind` is the extension point.
+ */
+export const AlertRuleSetPayloadSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('expiry'),
+      ...ruleScope,
+      params: z.object({ leads: z.array(ExpiryLeadSchema).min(1).max(12) }),
+    }),
+    z.object({
+      kind: z.literal('stock'),
+      ...ruleScope,
+      params: z.object({ minQty: safeInt.nonnegative(), unitLevel: z.string().min(1) }),
+    }),
+  ])
+  .superRefine((p, ctx) => {
+    if ((p.scopeType === 'global') !== (p.scopeId === null)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A global rule has no scopeId; category and product rules need one',
+      });
+    }
+    if (p.kind === 'expiry') {
+      const days = p.params.leads.map((l) => l.days);
+      if (new Set(days).size !== days.length) {
+        ctx.addIssue({ code: 'custom', message: 'Each expiry lead time must be different' });
+      }
+    }
+  });
+
+const alertData = z.record(z.string(), z.union([z.string(), safeInt, z.boolean(), z.null()]));
+
+/**
+ * An alert fires on a state change. `change` is `new` (it was not open), `escalated` (a higher
+ * tier: it notifies again) or `downgraded` (a lower tier: details refresh silently, no notice).
+ */
+export const AlertRaisedPayloadSchema = z.object({
+  alertId: z.string().min(1),
+  /** One row per thing the alert is about, e.g. `expiry:<batchId>`, `low_stock:<productId>`. */
+  dedupeKey: z.string().min(1),
+  kind: AlertKindSchema,
+  change: z.enum(['new', 'escalated', 'downgraded']),
+  severity: AlertSeveritySchema,
+  tier: safeInt.positive(),
+  productId: z.string().nullable(),
+  batchId: z.string().nullable(),
+  title: z.string().min(1),
+  body: z.string(),
+  data: alertData,
+  raisedAt: z.string().min(1),
+});
+
+export const AlertResolvedPayloadSchema = z.object({
+  dedupeKey: z.string().min(1),
+  resolvedAt: z.string().min(1),
+  reason: z.string().nullable().optional(),
+});
+
+export const AlertReadPayloadSchema = z.object({
+  alertIds: z.array(z.string().min(1)).min(1),
+  userId: z.string().min(1),
+  readAt: z.string().min(1),
+});
+
+export const AlertDismissedPayloadSchema = z.object({
+  dedupeKey: z.string().min(1),
+  userId: z.string().min(1),
+  dismissedAt: z.string().min(1),
+});
+
+export const NotificationPrefsValueSchema = z.object({
+  channels: z.array(NotificationChannelSchema).min(1),
+  delivery: z.enum(['immediate', 'daily', 'weekly']),
+  digestTime: hhmm,
+  digestWeekday: safeInt.min(0).max(6),
+  quietStart: hhmm.nullable(),
+  quietEnd: hhmm.nullable(),
+  quietAllowCritical: z.boolean(),
+  minSeverity: AlertSeveritySchema,
+  emailAddress: z.string().trim().email().nullable(),
+});
+
+/** Preferences are per user and per alert type; `*` is the user's default (PLAN §8.2). */
+export const NotificationPrefSetPayloadSchema = z.object({
+  userId: z.string().min(1),
+  alertType: z.enum(['*', 'expiry', 'low_stock']),
+  /** `null` removes that override, so the user's `*` default applies again. */
+  prefs: NotificationPrefsValueSchema.nullable(),
+});
+
+/** Removes a rule so the next broader rule (or the built-in default) applies again. */
+export const AlertRuleRemovedPayloadSchema = z.object({
+  kind: z.enum(['expiry', 'stock']),
+  scopeType: z.enum(['global', 'category', 'product']),
+  scopeId: z.string().min(1).nullable(),
+});
+
+/**
+ * A message waiting to leave the device. The op holds REFERENCES only (alert ids, or the digest
+ * period): the subject and body are rendered from the alert rows at delivery time. Embedding the
+ * rendered HTML would put a copy of every digest (hundreds of KB on a big catalogue) into the
+ * append-only, hash-chained ledger, where it can never be removed.
+ */
+export const OutboxQueuedPayloadSchema = z.object({
+  outboxId: z.string().min(1),
+  userId: z.string().min(1),
+  channel: z.enum(['email', 'sms']),
+  toAddress: z.string().min(1),
+  kind: z.enum(['alert', 'digest']),
+  /** For a digest: how often it is sent. A digest lists the user's open alerts at delivery. */
+  period: z.enum(['daily', 'weekly']).nullable().optional(),
+  /** A logical message is queued once: a second request with the same key is rejected. */
+  dedupeKey: z.string().min(1),
+  /** The alerts an `alert` message is about (at most 100 per message; empty for a digest). */
+  alertIds: z.array(z.string().min(1)).max(100),
+  /** Do not send before this instant (quiet hours end, digest time). */
+  notBefore: z.string().min(1),
+  createdAt: z.string().min(1),
+});
+
+export const OutboxStatusChangedPayloadSchema = z.object({
+  outboxId: z.string().min(1),
+  /** `cancelled`: nothing left to report by the time it was due (the alerts were resolved). */
+  status: z.enum(['queued', 'sent', 'failed', 'cancelled']),
+  attempts: safeInt.nonnegative(),
+  error: z.string().nullable(),
+  /** New earliest send time (retry back-off); unchanged when absent. */
+  notBefore: z.string().min(1).optional(),
+  at: z.string().min(1),
 });
 
 export const OP_PAYLOAD_SCHEMAS = {
@@ -537,6 +705,15 @@ export const OP_PAYLOAD_SCHEMAS = {
   'wholesale.payment_received': WholesalePaymentReceivedPayloadSchema,
   'wholesale.return_posted': WholesaleReturnPostedPayloadSchema,
   'wholesale.signed_order_received': WholesaleSignedOrderReceivedPayloadSchema,
+  'alert_rule.set': AlertRuleSetPayloadSchema,
+  'alert_rule.removed': AlertRuleRemovedPayloadSchema,
+  'alert.raised': AlertRaisedPayloadSchema,
+  'alert.resolved': AlertResolvedPayloadSchema,
+  'alert.read': AlertReadPayloadSchema,
+  'alert.dismissed': AlertDismissedPayloadSchema,
+  'notification_pref.set': NotificationPrefSetPayloadSchema,
+  'outbox.queued': OutboxQueuedPayloadSchema,
+  'outbox.status_changed': OutboxStatusChangedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

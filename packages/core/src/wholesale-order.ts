@@ -188,6 +188,31 @@ export function deriveWholesaleOrder(params: DeriveOrderParams): DerivedOrder {
         failed = true;
         break;
       }
+      if (remainderBase > 0 && baseUnit) {
+        // The remainder is sold loose, so the pack must be allowed to be broken (a bottle or
+        // inhaler cannot be split across two batches).
+        try {
+          assertUnitSplittable(
+            {
+              ...baseUnit,
+              baseQty: baseQty(baseUnit.baseQty),
+              sellPrice: ugx(baseUnit.sellPriceUgx),
+            },
+            product.units.map((u) => ({
+              ...u,
+              baseQty: baseQty(u.baseQty),
+              sellPrice: ugx(u.sellPriceUgx),
+            })),
+          );
+        } catch {
+          errors.push({
+            itemKey: item.key,
+            message: `${product.brandName}: batch ${alloc.batchNo} would split a non-splittable pack; choose a quantity that matches the batches or receive whole packs`,
+          });
+          failed = true;
+          break;
+        }
+      }
       const parts: { lineUnit: CartUnitSpec; qty: number; price: number }[] = [];
       if (wholeQty > 0) parts.push({ lineUnit: unit, qty: wholeQty, price: unitPrice });
       if (remainderBase > 0 && baseUnit) {

@@ -216,3 +216,38 @@ export {
   type RuleFinding,
   type SignedOrderMode,
 } from '@dawa/rules';
+
+export { NotificationStateError } from './alert-guards.js';
+export {
+  computeDesiredAlerts,
+  DEFAULT_EXPIRY_LEADS,
+  expiryTier,
+  noForecast,
+  planAlertChanges,
+  resolveRule,
+  runAlertEvaluation,
+  type AlertPlan,
+  type DesiredAlert,
+  type EvaluationResult,
+  type ExpiryLead,
+  type RaisedAlert,
+  type ReorderPointProvider,
+} from './alerts.js';
+export {
+  deliverDueOutbox,
+  dismissAlert,
+  loadNotificationCentre,
+  markAlertsRead,
+  markOutboxSentManually,
+  MAX_ALERTS_PER_MESSAGE,
+  MAX_DELIVERY_ATTEMPTS,
+  queueDueDigests,
+  queueImmediateNotifications,
+  renderOutboxMessage,
+  requeueOutboxMessage,
+  retryDelayMs,
+  type CentreAlert,
+  type DeliveryReport,
+  type OutboxMessageRef,
+  type RenderedOutboxMessage,
+} from './notifications.js';

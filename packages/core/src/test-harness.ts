@@ -1,0 +1,97 @@
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
+import type { Kysely } from 'kysely';
+import { quickAddProduct } from './catalogue-seeds.js';
+import { CommandBus, type CommandContext } from './command-bus.js';
+
+/** Shared in-memory ledger harness for the M07+ test files. */
+export const TEST_NOW = 1_764_288_000_000; // 2025-11-28T00:00:00Z
+export const TEST_ASOF = '2026-11-28';
+
+export interface TestHarness {
+  db: Kysely<LedgerDatabase>;
+  bus: CommandBus;
+  ctx: (extra?: Partial<CommandContext>) => CommandContext;
+  close: () => void;
+}
+
+export async function setupHarness(deviceId = 'dev-t-1'): Promise<TestHarness> {
+  const executor = new NodeSqliteExecutor(':memory:');
+  const db = createDawaDb<LedgerDatabase>(executor);
+  await runLedgerMigrations(db);
+  const bus = await CommandBus.open(db, deviceId);
+  let n = 0;
+  const ctx = (extra: Partial<CommandContext> = {}): CommandContext => ({
+    tenantId: 'ten-pilot',
+    branchId: 'br-main',
+    deviceId,
+    actorUserId: 'usr-clerk',
+    asOfDateIso: TEST_ASOF,
+    nowMs: TEST_NOW + (n += 1) * 10,
+    ...extra,
+  });
+  return { db, bus, ctx, close: () => void db.destroy() };
+}
+
+export const TEST_UNITS = [
+  { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 400, splittable: true },
+  { level: 'box', name: 'Box (100)', baseQty: 100, sellPriceUgx: 30000, splittable: true },
+];
+
+export async function addProduct(
+  h: TestHarness,
+  productId: string,
+  fields: { brandName?: string; regClass?: 'OTC' | 'ClassB'; therapeuticClass?: string } = {},
+  units = TEST_UNITS,
+): Promise<void> {
+  await quickAddProduct(
+    h.bus,
+    {
+      productId,
+      brandName: fields.brandName ?? productId,
+      regClass: fields.regClass ?? 'OTC',
+      units,
+    },
+    h.ctx(),
+  );
+  if (fields.therapeuticClass) {
+    await h.bus.dispatch(
+      {
+        type: 'product.upserted',
+        payload: { productId, fields: { therapeuticClass: fields.therapeuticClass } },
+      },
+      h.ctx(),
+    );
+  }
+}
+
+export async function receiveBatch(
+  h: TestHarness,
+  batch: {
+    batchId: string;
+    productId: string;
+    batchNo?: string;
+    expiryDate: string;
+    qtyBase: number;
+    costPerBaseUnit?: number;
+    supplierId?: string | null;
+  },
+): Promise<void> {
+  await h.bus.dispatch(
+    {
+      type: 'batch.received',
+      payload: {
+        batchId: batch.batchId,
+        productId: batch.productId,
+        batchNo: batch.batchNo ?? batch.batchId.toUpperCase(),
+        expiryDate: batch.expiryDate,
+        costPerBaseUnit: batch.costPerBaseUnit ?? 200,
+        receivedAt: new Date(TEST_NOW).toISOString(),
+        qtyBase: batch.qtyBase,
+        movementId: `mov-rcv-${batch.batchId}`,
+        ...(batch.supplierId !== undefined ? { supplierId: batch.supplierId } : {}),
+      },
+    },
+    h.ctx(),
+  );
+}

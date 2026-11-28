@@ -385,6 +385,98 @@ export interface ComplianceOverridesTable {
   at: string;
 }
 
+/** Cash handed back at the till for a wholesale return; netted from the shift's expected cash. */
+export interface WholesaleCashRefundsTable {
+  credit_note_id: string;
+  /** The open shift whose till paid it (NULL when no shift was open). */
+  shift_id: string | null;
+  amount_ugx: number;
+  at: string;
+}
+
+/** An owner-set alert rule (PLAN §8.1). One row per (kind, scope); written via `alert_rule.set`. */
+export interface AlertRulesTable {
+  /** expiry | stock */
+  kind: string;
+  /** global | category | product */
+  scope_type: string;
+  /** '' for global; the category (therapeutic class) or the product id otherwise. */
+  scope_id: string;
+  active: number;
+  params_json: string;
+}
+
+/** Current state of one alert, keyed by its dedupe key (e.g. `expiry:<batchId>`). */
+export interface AlertsTable {
+  dedupe_key: string;
+  /** Id of the latest raise (a re-raise or escalation gets a new id, so it is unread again). */
+  id: string;
+  /** expiry | low_stock */
+  kind: string;
+  /** info | warning | critical */
+  severity: string;
+  /** Escalation rank: a higher tier re-alerts, the same or a lower one never does. */
+  tier: number;
+  /** open | resolved | dismissed */
+  status: string;
+  product_id: string | null;
+  batch_id: string | null;
+  title: string;
+  body: string;
+  data_json: string;
+  raised_at: string;
+  /** HLC of the op that last raised it: a clock-safe order for "raised after X". */
+  raised_hlc: string;
+  resolved_at: string | null;
+  dismissed_at: string | null;
+}
+
+export interface AlertReadsTable {
+  alert_id: string;
+  user_id: string;
+  read_at: string;
+}
+
+/** Per-user, per-alert-type delivery preferences (`*` = every alert type). */
+export interface NotificationPrefsTable {
+  user_id: string;
+  alert_type: string;
+  prefs_json: string;
+  /**
+   * HLC of the op that last set these preferences. Compared with `alerts.raised_hlc` (the same
+   * monotonic order, never the wall clock) so turning e-mail on does not mail the backlog.
+   */
+  updated_hlc: string;
+}
+
+/**
+ * Messages waiting to be delivered (PLAN §8.2). Delivery is by the device that queued the row;
+ * `status` says why a message has not gone out.
+ */
+export interface NotificationOutboxTable {
+  id: string;
+  user_id: string;
+  /** email | sms */
+  channel: string;
+  to_address: string;
+  /** alert | digest */
+  kind: string;
+  /** daily | weekly for a digest. The subject and body are rendered at delivery time. */
+  period: string | null;
+  /** Unique per logical message: a duplicate queue request is rejected. */
+  dedupe_key: string;
+  alert_ids_json: string;
+  /** queued | sent | failed | cancelled */
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  /** Do not send before this instant (quiet hours, digest time, retry back-off). */
+  not_before: string;
+  device_id: string;
+  created_at: string;
+  sent_at: string | null;
+}
+
 export interface LedgerDatabase {
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
@@ -417,6 +509,12 @@ export interface LedgerDatabase {
   customer_ledger: CustomerLedgerTable;
   signed_orders: SignedOrdersTable;
   compliance_overrides: ComplianceOverridesTable;
+  wholesale_cash_refunds: WholesaleCashRefundsTable;
+  alert_rules: AlertRulesTable;
+  alerts: AlertsTable;
+  alert_reads: AlertReadsTable;
+  notification_prefs: NotificationPrefsTable;
+  notification_outbox: NotificationOutboxTable;
 }
 
 export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<void> {
@@ -895,4 +993,92 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       at TEXT NOT NULL
     )
   `.execute(db);
+
+  // ---- M08 (alerts & notifications) ----------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS wholesale_cash_refunds (
+      credit_note_id TEXT PRIMARY KEY NOT NULL,
+      shift_id TEXT,
+      amount_ugx INTEGER NOT NULL,
+      at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_cash_refunds_shift ON wholesale_cash_refunds (shift_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alert_rules (
+      kind TEXT NOT NULL,
+      scope_type TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      params_json TEXT NOT NULL,
+      PRIMARY KEY (kind, scope_type, scope_id)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alerts (
+      dedupe_key TEXT PRIMARY KEY NOT NULL,
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      tier INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      product_id TEXT,
+      batch_id TEXT,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      raised_at TEXT NOT NULL,
+      raised_hlc TEXT NOT NULL DEFAULT '',
+      resolved_at TEXT,
+      dismissed_at TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts (status, kind)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_alerts_id ON alerts (id)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alert_reads (
+      alert_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (alert_id, user_id)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS notification_prefs (
+      user_id TEXT NOT NULL,
+      alert_type TEXT NOT NULL,
+      prefs_json TEXT NOT NULL,
+      updated_hlc TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (user_id, alert_type)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS notification_outbox (
+      id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      to_address TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      period TEXT,
+      dedupe_key TEXT NOT NULL UNIQUE,
+      alert_ids_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      not_before TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      sent_at TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_outbox_status ON notification_outbox (status, not_before)`.execute(
+    db,
+  );
 }

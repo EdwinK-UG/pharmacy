@@ -1456,8 +1456,10 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .execute();
 
       // The credit reduces what the customer still owes on the original invoice.
+      // `appliedToInvoiceUgx` is carried in the payload (order independent); ops written before
+      // M08 lack it, so those fall back to deriving it from the current invoice row.
       const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
-      const applied = Math.max(0, Math.min(totalCredit, outstanding));
+      const applied = p.appliedToInvoiceUgx ?? Math.max(0, Math.min(totalCredit, outstanding));
       if (applied > 0) {
         await trx
           .updateTable('sales_documents')
@@ -1465,6 +1467,21 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('id', '=', p.originalDocumentId)
           .execute();
         await refreshDocumentStatus(trx, p.originalDocumentId);
+      }
+
+      // Cash handed back from a till: remembered per shift so the Z-report nets it (walk-ins
+      // included, who have no customer ledger).
+      if (p.cashRefundUgx > 0) {
+        await trx
+          .insertInto('wholesale_cash_refunds')
+          .values({
+            credit_note_id: p.creditNoteId,
+            shift_id: p.shiftId ?? null,
+            amount_ugx: p.cashRefundUgx,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('credit_note_id').doNothing())
+          .execute();
       }
 
       if (p.customerId) {
@@ -1496,6 +1513,237 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             .onConflict((oc) => oc.column('id').doNothing())
             .execute();
         }
+      }
+      return;
+    }
+
+    // ---- M08 alerts & notifications (PLAN §8) -------------------------------------------
+    case 'alert_rule.set': {
+      const p = validateOpPayload('alert_rule.set', op.payload);
+      const scopeId = p.scopeId ?? '';
+      if (
+        await shouldApplyField(
+          trx,
+          'alert_rule',
+          `${p.kind}:${p.scopeType}:${scopeId}`,
+          'rule',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        await trx
+          .insertInto('alert_rules')
+          .values({
+            kind: p.kind,
+            scope_type: p.scopeType,
+            scope_id: scopeId,
+            active: p.active ? 1 : 0,
+            params_json: JSON.stringify(p.params),
+          })
+          .onConflict((oc) =>
+            oc.columns(['kind', 'scope_type', 'scope_id']).doUpdateSet({
+              active: p.active ? 1 : 0,
+              params_json: JSON.stringify(p.params),
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'alert_rule.removed': {
+      const p = validateOpPayload('alert_rule.removed', op.payload);
+      const scopeId = p.scopeId ?? '';
+      if (
+        await shouldApplyField(
+          trx,
+          'alert_rule',
+          `${p.kind}:${p.scopeType}:${scopeId}`,
+          'rule',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        await trx
+          .deleteFrom('alert_rules')
+          .where('kind', '=', p.kind)
+          .where('scope_type', '=', p.scopeType)
+          .where('scope_id', '=', scopeId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'alert.raised': {
+      const p = validateOpPayload('alert.raised', op.payload);
+      const existing = await trx
+        .selectFrom('alerts')
+        .selectAll()
+        .where('dedupe_key', '=', p.dedupeKey)
+        .executeTakeFirst();
+      const body = {
+        severity: p.severity,
+        tier: p.tier,
+        title: p.title,
+        body: p.body,
+        data_json: JSON.stringify(p.data),
+      };
+      if (existing && existing.status !== 'resolved') {
+        if (p.change === 'downgraded') {
+          // A lower tier refreshes the details silently: same id, so read state and a
+          // dismissal are kept and nobody is notified again.
+          await trx.updateTable('alerts').set(body).where('dedupe_key', '=', p.dedupeKey).execute();
+          return;
+        }
+        // Two devices may raise the same alert before they sync: the first one wins, and only a
+        // strictly higher tier changes an open alert.
+        if (p.tier <= existing.tier) return;
+      }
+      await trx
+        .insertInto('alerts')
+        .values({
+          dedupe_key: p.dedupeKey,
+          id: p.alertId,
+          kind: p.kind,
+          status: 'open',
+          product_id: p.productId,
+          batch_id: p.batchId,
+          raised_at: p.raisedAt,
+          raised_hlc: op.hlc,
+          resolved_at: null,
+          dismissed_at: null,
+          ...body,
+        })
+        .onConflict((oc) =>
+          oc.column('dedupe_key').doUpdateSet({
+            id: p.alertId,
+            kind: p.kind,
+            status: 'open',
+            product_id: p.productId,
+            batch_id: p.batchId,
+            raised_at: p.raisedAt,
+            raised_hlc: op.hlc,
+            resolved_at: null,
+            dismissed_at: null,
+            ...body,
+          }),
+        )
+        .execute();
+      return;
+    }
+
+    case 'alert.resolved': {
+      const p = validateOpPayload('alert.resolved', op.payload);
+      await trx
+        .updateTable('alerts')
+        .set({ status: 'resolved', resolved_at: p.resolvedAt })
+        .where('dedupe_key', '=', p.dedupeKey)
+        .where('status', '!=', 'resolved')
+        .execute();
+      return;
+    }
+
+    case 'alert.read': {
+      const p = validateOpPayload('alert.read', op.payload);
+      for (const alertId of p.alertIds) {
+        await trx
+          .insertInto('alert_reads')
+          .values({ alert_id: alertId, user_id: p.userId, read_at: p.readAt })
+          .onConflict((oc) => oc.columns(['alert_id', 'user_id']).doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'alert.dismissed': {
+      const p = validateOpPayload('alert.dismissed', op.payload);
+      await trx
+        .updateTable('alerts')
+        .set({ status: 'dismissed', dismissed_at: p.dismissedAt })
+        .where('dedupe_key', '=', p.dedupeKey)
+        .where('status', '=', 'open')
+        .execute();
+      return;
+    }
+
+    case 'notification_pref.set': {
+      const p = validateOpPayload('notification_pref.set', op.payload);
+      if (
+        await shouldApplyField(
+          trx,
+          'notification_pref',
+          `${p.userId}:${p.alertType}`,
+          'prefs',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        if (p.prefs === null) {
+          await trx
+            .deleteFrom('notification_prefs')
+            .where('user_id', '=', p.userId)
+            .where('alert_type', '=', p.alertType)
+            .execute();
+          return;
+        }
+        await trx
+          .insertInto('notification_prefs')
+          .values({
+            user_id: p.userId,
+            alert_type: p.alertType,
+            prefs_json: JSON.stringify(p.prefs),
+            updated_hlc: op.hlc,
+          })
+          .onConflict((oc) =>
+            oc
+              .columns(['user_id', 'alert_type'])
+              .doUpdateSet({ prefs_json: JSON.stringify(p.prefs), updated_hlc: op.hlc }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'outbox.queued': {
+      const p = validateOpPayload('outbox.queued', op.payload);
+      await trx
+        .insertInto('notification_outbox')
+        .values({
+          id: p.outboxId,
+          user_id: p.userId,
+          channel: p.channel,
+          to_address: p.toAddress,
+          kind: p.kind,
+          period: p.period ?? null,
+          dedupe_key: p.dedupeKey,
+          alert_ids_json: JSON.stringify(p.alertIds),
+          status: 'queued',
+          attempts: 0,
+          last_error: null,
+          not_before: p.notBefore,
+          device_id: op.deviceId,
+          created_at: p.createdAt,
+          sent_at: null,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+      return;
+    }
+
+    case 'outbox.status_changed': {
+      const p = validateOpPayload('outbox.status_changed', op.payload);
+      if (await shouldApplyField(trx, 'outbox', p.outboxId, 'status', op.hlc, op.id)) {
+        await trx
+          .updateTable('notification_outbox')
+          .set({
+            status: p.status,
+            attempts: p.attempts,
+            last_error: p.error,
+            ...(p.notBefore ? { not_before: p.notBefore } : {}),
+            sent_at: p.status === 'sent' ? p.at : null,
+          })
+          .where('id', '=', p.outboxId)
+          .execute();
       }
       return;
     }
@@ -1542,6 +1790,12 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('notification_outbox').execute();
+    await trx.deleteFrom('notification_prefs').execute();
+    await trx.deleteFrom('alert_reads').execute();
+    await trx.deleteFrom('alerts').execute();
+    await trx.deleteFrom('alert_rules').execute();
+    await trx.deleteFrom('wholesale_cash_refunds').execute();
     await trx.deleteFrom('compliance_overrides').execute();
     await trx.deleteFrom('signed_orders').execute();
     await trx.deleteFrom('customer_ledger').execute();

@@ -32,7 +32,7 @@ function getOrCreateDeviceId(): string {
   }
 }
 
-function getTauriInvoke(): TauriInvokeFn | null {
+export function getTauriInvoke(): TauriInvokeFn | null {
   const win = window as unknown as {
     __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
   };

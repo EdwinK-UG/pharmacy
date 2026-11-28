@@ -12,6 +12,7 @@ import {
   verifyHashChain,
   type DeviceChainHead,
 } from './hash-chain.js';
+import { guardNotificationOp } from './alert-guards.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
@@ -247,11 +248,14 @@ export class CommandBus {
           validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
         );
       } else if (cmd.type === 'wholesale.return_posted') {
-        await guardWholesaleReturn(
+        validatedPayload = (await guardWholesaleReturn(
           trx,
           validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'],
-        );
+          this.deviceId,
+        )) as typeof validatedPayload;
       }
+
+      await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
 
       const lastOp = await trx
         .selectFrom('ops')

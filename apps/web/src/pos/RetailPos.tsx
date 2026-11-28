@@ -1279,6 +1279,7 @@ export function RetailPos({
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
         setStatusBanner(`Voided sale ${sale.number}`);
+        onCatalogMutated(); // stock changed: alerts re-check
       },
     });
   };
@@ -1333,6 +1334,7 @@ export function RetailPos({
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
         setStatusBanner(`Refunded sale ${sale.number}`);
+        onCatalogMutated(); // stock changed: alerts re-check
       },
     });
   };
@@ -2095,6 +2097,11 @@ export function RetailPos({
                     <div>Opening Float: {formatUgx(zReport.openingFloatUgx)}</div>
                     <div>Completed Sales: {zReport.completedSalesCount}</div>
                     <div>Net Sales: {formatUgx(zReport.netSalesUgx)}</div>
+                    {(zReport.cashRefundsUgx as number) > 0 && (
+                      <div data-testid="z-cash-refunds">
+                        Wholesale cash refunds: −{formatUgx(zReport.cashRefundsUgx)}
+                      </div>
+                    )}
                     <div>Expected Cash: {formatUgx(zReport.expectedCashUgx)}</div>
                   </div>
                   <div className="flex items-end gap-2">
