@@ -44,6 +44,8 @@ function diagnoseWindows(): string {
   const script = [
     "Write-Output '--- processes'",
     "Get-Process | Where-Object { $_.Name -match 'dawa|webview2|msedge' } | Select-Object Name, Id, StartTime | Format-Table -AutoSize | Out-String",
+    "Write-Output '--- WebView2 browser process command lines'",
+    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine.Substring(0, [Math]::Min(700, $_.CommandLine.Length)) }",
     "Write-Output '--- WebView2 runtime version'",
     "Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty pv",
     "Write-Output '--- application errors, last 10 minutes'",
@@ -125,6 +127,17 @@ async function startDesktop(exe: string): Promise<Smoke> {
   let child: ChildProcess | null = null;
   let browser: Browser | null = null;
 
+  // The app (wry) sets its own WebView2 browser arguments, which can win over the environment
+  // variable. WebView2's documented per-app override is a policy value named after the exe: it is
+  // set for this run only (HKCU, no admin) and removed again when the app is stopped.
+  const policyKey =
+    'HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+  const exeName = exe.split(/[\\/]/).pop() ?? 'dawa-desktop.exe';
+  const debugArgs = `--remote-debugging-port=${String(CDP_PORT)}`;
+  spawnSync('reg', ['add', policyKey, '/v', exeName, '/t', 'REG_SZ', '/d', debugArgs, '/f'], {
+    stdio: 'ignore',
+  });
+
   const launch = async (): Promise<Page> => {
     child = spawn(exe, [], {
       env: {
@@ -170,8 +183,18 @@ async function startDesktop(exe: string): Promise<Smoke> {
     child = null;
     await sleep(2_000);
   };
+  const removePolicy = (): void => {
+    spawnSync('reg', ['delete', policyKey, '/v', exeName, '/f'], { stdio: 'ignore' });
+  };
 
-  let page = await launch();
+  let page: Page;
+  try {
+    page = await launch();
+  } catch (error) {
+    await stop();
+    removePolicy();
+    throw error;
+  }
   return {
     mode: 'desktop',
     get page() {
@@ -190,7 +213,10 @@ async function startDesktop(exe: string): Promise<Smoke> {
       page = await launch();
       return page;
     },
-    close: stop,
+    close: async () => {
+      await stop();
+      removePolicy();
+    },
   };
 }
 
