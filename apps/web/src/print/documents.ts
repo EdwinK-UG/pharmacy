@@ -11,6 +11,8 @@ import type { PrintSettings } from './print-settings.js';
 
 /** What a cart line needs to be printed. A subset of the POS cart line. */
 export interface PrintableCartLine {
+  /** The catalogue product: batch-split lines of one product share one dose label. */
+  productId?: string;
   brandName: string;
   strengthLabel: string;
   genericName?: string | null;
@@ -42,12 +44,19 @@ export function doseInstructionsFor(line: PrintableCartLine): string | null {
 }
 
 /**
- * "Name or phone" is one free field at the counter. Only a name goes on a label: a bare phone
- * number is customer data that has no business on a pack (HANDOFF §4 rule 11).
+ * "Name or phone" is one free field at the counter. Only a name goes on a label: a phone number
+ * is customer data that has no business on a pack (HANDOFF §4 rule 11). A bare number prints
+ * nothing, and a number typed after a name ("Mary 0772 123 456", "Mary (0701-234567)") is cut off
+ * so only "Mary" prints. Any run of seven or more digits, with the spaces, dashes, dots,
+ * brackets and leading + people type inside a number, counts as a phone number.
  */
 export function patientNameFrom(customerLabel: string): string | null {
-  const t = customerLabel.trim();
-  return /\p{L}/u.test(t) ? t : null;
+  const cleaned = customerLabel
+    .replace(/\+?\d(?:[\s().-]{0,2}\d){6,}/g, ' ')
+    .replace(/\(\s*\)|\[\s*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,;:/\-–]+|[\s,;:/\-–]+$/g, '');
+  return /\p{L}/u.test(cleaned) ? cleaned : null;
 }
 
 export interface BuildReceiptInput {
@@ -72,6 +81,7 @@ export interface BuildReceiptInput {
  */
 export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument {
   const lines: ReceiptLineItem[] = input.lines.map((l) => ({
+    productId: l.productId ?? null,
     name: `${l.brandName} ${l.strengthLabel}`.trim(),
     genericName: l.genericName ?? null,
     qty: l.qty,

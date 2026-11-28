@@ -158,10 +158,7 @@ export async function authorizeOp(
     throw new PermissionDeniedError('unknown_actor', 'Sign in to continue: this user is not known');
   }
   if (!actor.active) {
-    throw new PermissionDeniedError(
-      'inactive_actor',
-      `${actor.displayName} no longer has access`,
-    );
+    throw new PermissionDeniedError('inactive_actor', `${actor.displayName} no longer has access`);
   }
 
   let approver: AuthUser | null = null;
@@ -192,7 +189,7 @@ export async function authorizeOp(
     } else if (requirements.every((r) => r.permission !== 'users.manage')) {
       requirements = [
         ...requirements,
-        { permission: 'users.manage', reason: "Act for another user" },
+        { permission: 'users.manage', reason: 'Act for another user' },
       ];
     }
   }
@@ -248,10 +245,7 @@ export async function guardUserOp(
     if (PASSWORD_ROLES.includes(p.role) && !p.passwordHash) {
       throw new UserRuleError(`${ROLE_LABELS[p.role]} needs a password as well as a PIN`);
     }
-    const existing = await trx
-      .selectFrom('users')
-      .select(['id', 'display_name'])
-      .execute();
+    const existing = await trx.selectFrom('users').select(['id', 'display_name']).execute();
     if (existing.some((u) => u.id === p.userId)) {
       throw new UserRuleError(`User ${p.userId} already exists`);
     }
@@ -424,7 +418,9 @@ export async function guardDutyOp(
     auth.actor.id !== duty.user_id &&
     !roleCan(auth.table, auth.actor.role, 'users.manage')
   ) {
-    throw new PermissionDeniedError('denied', 'Only that pharmacist (or an owner) can end their duty');
+    throw new PermissionDeniedError(
+      'denied',
+      'Only that pharmacist (or an owner) can end their duty',
+    );
   }
 }
-

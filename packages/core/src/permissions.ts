@@ -286,9 +286,7 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     },
     'wholesale.payment_received': () => [need('wholesale.payment', 'Record a payment')],
     'wholesale.return_posted': () => [need('wholesale.return', 'Post a customer return')],
-    'wholesale.signed_order_received': () => [
-      need('wholesale.invoice', 'Record a signed order'),
-    ],
+    'wholesale.signed_order_received': () => [need('wholesale.invoice', 'Record a signed order')],
     'alert_rule.set': () => [need('alerts.configure', 'Set an alert rule')],
     'alert_rule.removed': () => [need('alerts.configure', 'Remove an alert rule')],
     'alert.raised': () => [need('alerts.use', 'Raise an alert')],

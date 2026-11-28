@@ -1807,16 +1807,28 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       const p = validateOpPayload('user.updated', op.payload);
       const f = p.fields;
       const set: Record<string, string | number | null> = {};
-      if (f.displayName !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'displayName', op.hlc, op.id))) {
+      if (
+        f.displayName !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'displayName', op.hlc, op.id))
+      ) {
         set['display_name'] = f.displayName;
       }
-      if (f.role !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'role', op.hlc, op.id))) {
+      if (
+        f.role !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'role', op.hlc, op.id))
+      ) {
         set['role'] = f.role;
       }
-      if (f.initials !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'initials', op.hlc, op.id))) {
+      if (
+        f.initials !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'initials', op.hlc, op.id))
+      ) {
         set['initials'] = f.initials?.trim() || null;
       }
-      if (f.active !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'active', op.hlc, op.id))) {
+      if (
+        f.active !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'active', op.hlc, op.id))
+      ) {
         set['active'] = f.active ? 1 : 0;
       }
       if (Object.keys(set).length > 0) {

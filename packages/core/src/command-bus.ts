@@ -127,7 +127,11 @@ export class CommandBus {
         approverUserId: ctx.approverUserId ?? null,
         deviceId: this.deviceId,
       });
-      if (cmd.type === 'user.created' || cmd.type === 'user.updated' || cmd.type === 'user.credential_set') {
+      if (
+        cmd.type === 'user.created' ||
+        cmd.type === 'user.updated' ||
+        cmd.type === 'user.credential_set'
+      ) {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
@@ -163,7 +167,10 @@ export class CommandBus {
           this.deviceId,
           saleSettings,
         );
-        validatedPayload = canonicalSaleOverrides(salePayload, saleSettings) as typeof validatedPayload;
+        validatedPayload = canonicalSaleOverrides(
+          salePayload,
+          saleSettings,
+        ) as typeof validatedPayload;
 
         for (const line of salePayload.lines) {
           if (!line.batchId) continue;

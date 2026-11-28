@@ -35,7 +35,8 @@ const MAX_SCRYPT_N = 2 ** 20;
 const KEY_BYTES = 32;
 const SALT_BYTES = 16;
 
-export const HASH_FORMAT = /^scrypt\$\d{1,8}\$\d{1,3}\$\d{1,3}\$[A-Za-z0-9_-]{16,}\$[A-Za-z0-9_-]{32,}$/;
+export const HASH_FORMAT =
+  /^scrypt\$\d{1,8}\$\d{1,3}\$\d{1,3}\$[A-Za-z0-9_-]{16,}\$[A-Za-z0-9_-]{32,}$/;
 
 const encoder = new TextEncoder();
 

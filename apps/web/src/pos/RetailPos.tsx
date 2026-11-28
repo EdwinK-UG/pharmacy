@@ -49,6 +49,7 @@ import {
   type PrintSettings,
 } from '../print/print-settings.js';
 import { createPrintQueue } from '../print/queue.js';
+import { buildCartLine } from './cart-line.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
@@ -557,29 +558,16 @@ export function RetailPos({
         expiryDate: string | null,
         costBaseUgx: number,
         unallocatedNegative: boolean,
-      ): CartLine => ({
-        lineKey: `${productId}-${generateUlid()}`,
-        productId: prod.id,
-        brandName: prod.brandName,
-        strengthLabel: prod.strengthValue
-          ? `${prod.strengthValue} ${prod.strengthUnit}`.trim()
-          : '',
-        dosageForm: prod.dosageForm,
-        unitLevel: unit.level,
-        unitName: unit.name,
-        unitBaseQty: unit.baseQty,
-        unitPriceUgx: unit.sellPriceUgx,
-        qty: lineQty,
-        discountUgx: 0,
-        batchId,
-        batchNo,
-        expiryDate,
-        costBaseUgx,
-        dosageShorthand: preservedMeta?.dosageShorthand ?? '',
-        labelInstructions: preservedMeta?.labelInstructions ?? null,
-        suggestedBaseQty: preservedMeta?.suggestedBaseQty ?? null,
-        unallocatedNegative,
-      });
+      ): CartLine =>
+        buildCartLine({
+          lineKey: `${productId}-${generateUlid()}`,
+          prod,
+          unit,
+          qty: lineQty,
+          batch: { batchId, batchNo, expiryDate, costBaseUgx },
+          unallocatedNegative,
+          preserved: preservedMeta,
+        });
 
       const applyLines = (newLines: CartLine[]) => {
         updateCart((prev) => {

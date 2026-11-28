@@ -437,3 +437,137 @@ describe('transports', () => {
     ]);
   });
 });
+
+describe('M09 carry-overs fixed in M10: batch splits and long identity headers', () => {
+  const splitReceipt = {
+    ...pilotReceipt,
+    lines: [
+      // One amoxicillin item that FEFO split across two batches: 8 + 4, same dose text.
+      {
+        productId: 'p-amox',
+        name: 'Amoxicillin 500mg',
+        genericName: 'Amoxicillin',
+        qty: 8,
+        unitLabel: 'capsule',
+        unitPriceUgx: 400,
+        lineTotalUgx: 3200,
+        labelInstructions: 'Take 1 capsule 3 times a day for 5 days',
+        warnings: ['keep_out_of_reach', 'complete_course'],
+      },
+      {
+        productId: 'p-amox',
+        name: 'Amoxicillin 500mg',
+        genericName: 'Amoxicillin',
+        qty: 4,
+        unitLabel: 'capsule',
+        unitPriceUgx: 400,
+        lineTotalUgx: 1600,
+        labelInstructions: 'Take 1 capsule 3 times a day for 5 days',
+        warnings: ['keep_out_of_reach', 'complete_course'],
+      },
+      // A different product with the same dose text is a different label.
+      {
+        productId: 'p-pcm',
+        name: 'Panadol 500mg',
+        qty: 12,
+        unitLabel: 'tablet',
+        unitPriceUgx: 250,
+        lineTotalUgx: 3000,
+        labelInstructions: 'Take 1 capsule 3 times a day for 5 days',
+      },
+    ],
+  } as const;
+
+  it('prints ONE label for a FEFO batch split, with the quantities added up', () => {
+    const labels = labelDocumentsFromReceipt(splitReceipt);
+    expect(labels).toHaveLength(2);
+    expect(labels[0]).toMatchObject({ itemName: 'Amoxicillin 500mg', qty: 12 });
+    expect(labels[1]).toMatchObject({ itemName: 'Panadol 500mg', qty: 12 });
+  });
+
+  it('keeps per-batch lines on the receipt body but one tear-off slip per item', () => {
+    const { body, slips } = layoutReceipt(splitReceipt, { dose: 'tearOff' });
+    const bodyText = body.map((l) => l.text).join('\n');
+    expect(bodyText).toContain('8 capsule x');
+    expect(bodyText).toContain('4 capsule x');
+    expect(slips).toHaveLength(2);
+    const slip = slips[0]?.map((l) => l.text).join('\n') ?? '';
+    expect(slip).toContain('Qty: 12 capsule');
+    expect(slip).not.toContain('Qty: 8 ');
+    const list = layoutReceipt(splitReceipt, { dose: 'list' }).body.map((l) => l.text);
+    expect(list.filter((t) => t.startsWith('Amoxicillin 500mg:'))).toHaveLength(1);
+  });
+
+  it('does not merge lines that differ in unit, dose text or warnings', () => {
+    const base = splitReceipt.lines[0];
+    const doc = {
+      ...splitReceipt,
+      lines: [
+        base,
+        { ...base, unitLabel: 'strip' },
+        { ...base, labelInstructions: 'Take 2 capsules twice a day for 5 days' },
+        { ...base, warnings: ['keep_out_of_reach'] },
+      ],
+    } as const;
+    expect(labelDocumentsFromReceipt(doc)).toHaveLength(4);
+  });
+
+  const LONG = {
+    ...longDoseLabel,
+    tradingName: 'The Very Long Named Community Pharmacy And Wholesale Medical Supplies Company',
+    address:
+      'Plot 1234, Block 56, Off Some Very Long Road Name Close To The Market, Masanafu, Kampala',
+    phone: '0700 000 000',
+    tin: '1000123456',
+    instructions: 'Take 1 tablet 3 times a day for 5 days',
+  } satisfies LabelDocument;
+
+  it('on 50x30 a very long name plus address plus TIN is cut with "...", never the TIN or the dose', () => {
+    const pages = paginateLabel(LONG, '50x30');
+    const { maxLines, cols } = LABEL_SPECS['50x30'];
+    for (const p of pages) {
+      expect(p.length).toBeLessThanOrEqual(maxLines);
+      for (const l of p) expect(l.text.length).toBeLessThanOrEqual(cols);
+      // every page still carries the pharmacy name (even cut), the address and the TIN
+      const text = p.map((l) => l.text).join('\n');
+      expect(text).toContain('THE VERY LONG NAMED');
+      expect(text).toContain('Plot 1234');
+      expect(text).toContain('TIN: 1000123456');
+    }
+    const all = pages.map((p) => p.map((l) => l.text).join(' ')).join(' ');
+    expect(all).toContain('Take 1 tablet 3 times a day for 5 days');
+    expect(all).toContain('...'); // the cut is visible, not silent
+    expect(pages.length).toBeLessThanOrEqual(3);
+  });
+
+  it('a long dose still pages without losing a word when the header is long', () => {
+    const words = Array.from({ length: 40 }, (_, i) => `dose${String(i)}`);
+    const pages = paginateLabel({ ...LONG, instructions: words.join(' ') }, '50x30');
+    for (const p of pages) expect(p.length).toBeLessThanOrEqual(LABEL_SPECS['50x30'].maxLines);
+    const text = pages.map((p) => p.map((l) => l.text).join(' ')).join(' ');
+    for (const w of words) expect(text).toContain(w);
+  });
+
+  it('a normal header is untouched (the pilot label keeps its full name and address)', () => {
+    const l = labelDocumentsFromReceipt(pilotReceipt)[0] as LabelDocument;
+    const text = paginateLabel(l, '50x30')
+      .flat()
+      .map((x) => x.text)
+      .join('\n');
+    expect(text).toContain('TITANIUM FAMILY MEDICARE');
+    expect(text).toContain('Masanafu, Sentema Road, Kampala');
+    expect(text).not.toContain('...');
+  });
+
+  it('a very long item name cannot push the dose off a continuation label', () => {
+    const doc = {
+      ...LONG,
+      itemName: 'An Extremely Long Brand Name Of A Medicine With Strength And Pack Details 500mg',
+      instructions: Array.from({ length: 30 }, (_, i) => `w${String(i)}`).join(' '),
+    };
+    const pages = paginateLabel(doc, '50x30');
+    for (const p of pages) expect(p.length).toBeLessThanOrEqual(LABEL_SPECS['50x30'].maxLines);
+    const text = pages.map((p) => p.map((l) => l.text).join(' ')).join(' ');
+    for (let i = 0; i < 30; i += 1) expect(text).toContain(`w${String(i)}`);
+  });
+});

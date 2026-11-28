@@ -75,7 +75,10 @@ export class AttemptLimiter {
     let lockedUntilMs = 0;
     if (failures >= this.policy.freeAttempts) {
       const doublings = failures - this.policy.freeAttempts;
-      const lockMs = Math.min(this.policy.baseLockMs * 2 ** Math.min(doublings, 20), this.policy.maxLockMs);
+      const lockMs = Math.min(
+        this.policy.baseLockMs * 2 ** Math.min(doublings, 20),
+        this.policy.maxLockMs,
+      );
       lockedUntilMs = this.now() + lockMs;
     }
     this.store.set(key, { failures, lockedUntilMs });

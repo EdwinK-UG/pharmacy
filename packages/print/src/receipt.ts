@@ -13,6 +13,8 @@ import {
 } from './text.js';
 
 export interface ReceiptLineItem {
+  /** The catalogue product. Lines of one product (FEFO batch splits) share one dose label. */
+  productId?: string | null;
   /** Brand and strength, e.g. "Panadol 500mg". */
   name: string;
   /** Generic (INN) name, printed on the dose label / slip when known. */
@@ -73,31 +75,41 @@ export interface ReceiptLayout {
   slips: PrintLine[][];
 }
 
-/** One label document per receipt line that has dose instructions. */
+/**
+ * One label document per ITEM that has dose instructions. FEFO may split one item across batches
+ * (two receipt lines, e.g. 8 + 4 strips); the patient still takes one course, so those lines share
+ * ONE label with the quantities added up (a label reading 8 on one pack and 4 on another would
+ * be wrong). Lines are the same item when product (or name), unit, dose text and warnings match.
+ * The receipt body keeps its per-batch lines.
+ */
 export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[] {
-  const out: LabelDocument[] = [];
+  const groups = new Map<string, { line: ReceiptLineItem; instructions: string; qty: number }>();
   for (const l of doc.lines) {
     const instructions = presentOrNull(l.labelInstructions);
     if (!instructions) continue;
-    out.push({
-      tradingName: doc.tradingName,
-      legalName: doc.legalName ?? null,
-      address: doc.address,
-      phone: doc.phone ?? null,
-      tin: doc.tin ?? null,
-      patientName: doc.patientName ?? null,
-      itemName: l.name,
-      genericName: l.genericName ?? null,
-      instructions,
-      qty: l.qty,
-      unitLabel: l.unitLabel,
-      issuedAtIso: doc.issuedAtIso,
-      dispenserInitials: doc.dispenserInitials ?? null,
-      ...(l.warnings ? { warnings: l.warnings } : {}),
-      receiptNumber: doc.receiptNumber,
-    });
+    const warnings = [...(l.warnings ?? [])].sort().join(',');
+    const key = JSON.stringify([l.productId ?? l.name, l.unitLabel, instructions, warnings]);
+    const existing = groups.get(key);
+    if (existing) existing.qty += l.qty;
+    else groups.set(key, { line: l, instructions, qty: l.qty });
   }
-  return out;
+  return [...groups.values()].map(({ line: l, instructions, qty }) => ({
+    tradingName: doc.tradingName,
+    legalName: doc.legalName ?? null,
+    address: doc.address,
+    phone: doc.phone ?? null,
+    tin: doc.tin ?? null,
+    patientName: doc.patientName ?? null,
+    itemName: l.name,
+    genericName: l.genericName ?? null,
+    instructions,
+    qty,
+    unitLabel: l.unitLabel,
+    issuedAtIso: doc.issuedAtIso,
+    dispenserInitials: doc.dispenserInitials ?? null,
+    ...(l.warnings ? { warnings: l.warnings } : {}),
+    receiptNumber: doc.receiptNumber,
+  }));
 }
 
 export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): ReceiptLayout {

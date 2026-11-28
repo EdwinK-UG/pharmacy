@@ -182,9 +182,7 @@ export class AuthService {
       .where('duty_sessions.device_id', '=', deviceId)
       .where('duty_sessions.ended_at', 'is', null)
       .execute();
-    return rows.some(
-      (r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role),
-    );
+    return rows.some((r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
   }
 
   /**

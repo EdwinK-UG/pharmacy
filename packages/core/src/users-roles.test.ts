@@ -1,16 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import {
-  AttemptLimiter,
-  MemoryAttemptStore,
-  type AttemptPolicy,
-} from './attempt-limiter.js';
+import { AttemptLimiter, MemoryAttemptStore, type AttemptPolicy } from './attempt-limiter.js';
 import { AuthService, buildCredentialPayload, buildUserCreatedPayload } from './auth.js';
 import { listAuditEntries } from './audit.js';
-import {
-  PermissionDeniedError,
-  PharmacistRequiredError,
-  UserRuleError,
-} from './authorization.js';
+import { PermissionDeniedError, PharmacistRequiredError, UserRuleError } from './authorization.js';
 import type { CommandContext } from './command-bus.js';
 import {
   hashSecret,
@@ -63,7 +55,8 @@ async function addUser(
       displayName: extra.name ?? id,
       role,
       pin,
-      password: extra.password ?? (role === 'owner' || role === 'pharmacist' ? 'password-123' : null),
+      password:
+        extra.password ?? (role === 'owner' || role === 'pharmacist' ? 'password-123' : null),
       createdAt: new Date(TEST_NOW).toISOString(),
     },
     COSTS,
@@ -76,8 +69,18 @@ async function setupStaffed(): Promise<TestHarness> {
   const h = await setupHarness();
   await addProduct(h, 'p-otc', { regClass: 'OTC' });
   await addProduct(h, 'p-pom', { regClass: 'ClassB' });
-  await receiveBatch(h, { batchId: 'b-otc', productId: 'p-otc', expiryDate: '2028-12-31', qtyBase: 1000 });
-  await receiveBatch(h, { batchId: 'b-pom', productId: 'p-pom', expiryDate: '2028-12-31', qtyBase: 1000 });
+  await receiveBatch(h, {
+    batchId: 'b-otc',
+    productId: 'p-otc',
+    expiryDate: '2028-12-31',
+    qtyBase: 1000,
+  });
+  await receiveBatch(h, {
+    batchId: 'b-pom',
+    productId: 'p-pom',
+    expiryDate: '2028-12-31',
+    qtyBase: 1000,
+  });
   await addUser(h, OWNER, 'owner', '1111', 'anyone-in-bootstrap');
   await addUser(h, PHARM, 'pharmacist', '2222', OWNER);
   await addUser(h, CASH, 'cashier', '3333', OWNER);
@@ -206,7 +209,8 @@ describe('M10 permission table (PLAN §2.1)', () => {
       expect(set.allow.filter((p) => set.request.includes(p))).toEqual([]);
     }
     // Owner holds everything; only the owner manages users, roles and settings.
-    for (const p of PERMISSIONS) expect(roleDecision(resolveRolePermissions(undefined), 'owner', p)).toBe('allow');
+    for (const p of PERMISSIONS)
+      expect(roleDecision(resolveRolePermissions(undefined), 'owner', p)).toBe('allow');
     const t = resolveRolePermissions(undefined);
     for (const role of ROLES.filter((r) => r !== 'owner')) {
       for (const p of ['users.manage', 'roles.manage', 'settings.manage'] as const) {
@@ -215,7 +219,12 @@ describe('M10 permission table (PLAN §2.1)', () => {
     }
     // The cashier: sales and tender only; voids, refunds, discounts and negative stock need approval.
     expect(roleDecision(t, 'cashier', 'sale.create')).toBe('allow');
-    for (const p of ['sale.void', 'sale.refund', 'sale.discount', 'stock.negative_override'] as const) {
+    for (const p of [
+      'sale.void',
+      'sale.refund',
+      'sale.discount',
+      'stock.negative_override',
+    ] as const) {
       expect(roleDecision(t, 'cashier', p)).toBe('needs_approval');
     }
     expect(roleDecision(t, 'cashier', 'stock.receive')).toBe('deny');
@@ -227,9 +236,13 @@ describe('M10 permission table (PLAN §2.1)', () => {
 
   it('derives requirements from the payload (discount, negative stock, write-off)', () => {
     const base = salePayload({ productId: 'p-otc', batchId: 'b-otc' });
-    expect(requiredPermissions('sale.completed', base).map((r) => r.permission)).toEqual(['sale.create']);
+    expect(requiredPermissions('sale.completed', base).map((r) => r.permission)).toEqual([
+      'sale.create',
+    ]);
     const disc = salePayload({ productId: 'p-otc', batchId: 'b-otc', discountUgx: 100 });
-    expect(requiredPermissions('sale.completed', disc).map((r) => r.permission)).toContain('sale.discount');
+    expect(requiredPermissions('sale.completed', disc).map((r) => r.permission)).toContain(
+      'sale.discount',
+    );
     const neg = salePayload({ productId: 'p-otc', batchId: null });
     expect(requiredPermissions('sale.completed', neg).map((r) => r.permission)).toContain(
       'stock.negative_override',
@@ -273,17 +286,17 @@ describe('M10 command-layer enforcement', () => {
     const h = await setupHarness();
     try {
       await expect(
-        buildUserCreatedPayload({ userId: 'o', displayName: 'O', role: 'owner', pin: '1111', createdAt: 'x' }, COSTS),
+        buildUserCreatedPayload(
+          { userId: 'o', displayName: 'O', role: 'owner', pin: '1111', createdAt: 'x' },
+          COSTS,
+        ),
       ).rejects.toThrow(/password/);
       const noPw = await buildUserCreatedPayload(
         { userId: 'o', displayName: 'O', role: 'cashier', pin: '1111', createdAt: 'x' },
         COSTS,
       );
       await expect(
-        h.bus.dispatch(
-          { type: 'user.created', payload: { ...noPw, role: 'owner' } },
-          h.ctx(),
-        ),
+        h.bus.dispatch({ type: 'user.created', payload: { ...noPw, role: 'owner' } }, h.ctx()),
       ).rejects.toThrow(/password/);
     } finally {
       h.close();
@@ -355,7 +368,10 @@ describe('M10 command-layer enforcement', () => {
       const need = await denied(
         h.bus.dispatch({ type: 'sale.completed', payload: sale }, h.ctx({ actorUserId: CASH })),
       );
-      expect(need).toMatchObject({ code: 'approval_required', approvalPermission: 'sale.discount' });
+      expect(need).toMatchObject({
+        code: 'approval_required',
+        approvalPermission: 'sale.discount',
+      });
       expect(await h.db.selectFrom('sales').select('id').execute()).toHaveLength(0);
 
       // A stock clerk cannot approve a discount; neither can the cashier approve themselves.
@@ -384,7 +400,11 @@ describe('M10 command-layer enforcement', () => {
         h.ctx({ actorUserId: CASH, approverUserId: PHARM }),
       );
       expect(op).toMatchObject({ actorUserId: CASH, approverUserId: PHARM });
-      const row = await h.db.selectFrom('ops').select('approver_user_id').where('id', '=', op.id).executeTakeFirstOrThrow();
+      const row = await h.db
+        .selectFrom('ops')
+        .select('approver_user_id')
+        .where('id', '=', op.id)
+        .executeTakeFirstOrThrow();
       expect(row.approver_user_id).toBe(PHARM);
 
       // An owner needs no approver at all.
@@ -400,7 +420,10 @@ describe('M10 command-layer enforcement', () => {
     const h = await setupStaffed();
     try {
       const plain = salePayload({ productId: 'p-otc', batchId: 'b-otc' });
-      await h.bus.dispatch({ type: 'sale.completed', payload: plain }, h.ctx({ actorUserId: CASH }));
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: plain },
+        h.ctx({ actorUserId: CASH }),
+      );
       const voidCmd = {
         type: 'sale.voided' as const,
         payload: {
@@ -408,22 +431,31 @@ describe('M10 command-layer enforcement', () => {
           originalSaleId: plain.saleId,
           reason: 'wrong item',
           voidedAt: '2026-11-28T09:00:00.000Z',
-          lines: [
-            { movementId: 'mv-void-1', batchId: 'b-otc', productId: 'p-otc', qtyBase: 10 },
-          ],
+          lines: [{ movementId: 'mv-void-1', batchId: 'b-otc', productId: 'p-otc', qtyBase: 10 }],
         },
       };
       expect(
         (await denied(h.bus.dispatch(voidCmd, h.ctx({ actorUserId: CASH })))).approvalPermission,
       ).toBe('sale.void');
       await h.bus.dispatch(voidCmd, h.ctx({ actorUserId: CASH, approverUserId: OWNER }));
-      expect((await h.db.selectFrom('sales').select('status').where('id', '=', plain.saleId).executeTakeFirstOrThrow()).status).toBe('voided');
+      expect(
+        (
+          await h.db
+            .selectFrom('sales')
+            .select('status')
+            .where('id', '=', plain.saleId)
+            .executeTakeFirstOrThrow()
+        ).status,
+      ).toBe('voided');
 
       // Selling into negative stock (no batch) is the same kind of approval.
       const neg = salePayload({ productId: 'p-otc', batchId: null });
       expect(
-        (await denied(h.bus.dispatch({ type: 'sale.completed', payload: neg }, h.ctx({ actorUserId: CASH }))))
-          .approvalPermission,
+        (
+          await denied(
+            h.bus.dispatch({ type: 'sale.completed', payload: neg }, h.ctx({ actorUserId: CASH })),
+          )
+        ).approvalPermission,
       ).toBe('stock.negative_override');
       await h.bus.dispatch(
         { type: 'sale.completed', payload: neg },
@@ -484,7 +516,10 @@ describe('M10 command-layer enforcement', () => {
       };
       // The dispenser may issue invoices, but credit over the limit needs credit_override.
       await expect(
-        h.bus.dispatch({ type: 'wholesale.invoice_issued', payload: invoice }, h.ctx({ actorUserId: 'usr-disp' })),
+        h.bus.dispatch(
+          { type: 'wholesale.invoice_issued', payload: invoice },
+          h.ctx({ actorUserId: 'usr-disp' }),
+        ),
       ).rejects.toThrow(/Credit limit exceeded/);
       // A cashier-level approver is refused; a pharmacist (request-only by default) too.
       for (const who of [CASH, PHARM]) {
@@ -516,14 +551,21 @@ describe('M10 command-layer enforcement', () => {
       // Only the owner may edit roles.
       await denied(
         h.bus.dispatch(
-          { type: 'role.permissions_set', payload: { role: 'cashier', allow: ['catalogue.price'], request: [] } },
+          {
+            type: 'role.permissions_set',
+            payload: { role: 'cashier', allow: ['catalogue.price'], request: [] },
+          },
           h.ctx({ actorUserId: PHARM }),
         ),
       );
       await h.bus.dispatch(
         {
           type: 'role.permissions_set',
-          payload: { role: 'cashier', allow: ['sale.create', 'catalogue.price'], request: ['sale.void'] },
+          payload: {
+            role: 'cashier',
+            allow: ['sale.create', 'catalogue.price'],
+            request: ['sale.void'],
+          },
         },
         h.ctx({ actorUserId: OWNER }),
       );
@@ -533,7 +575,10 @@ describe('M10 command-layer enforcement', () => {
         (
           await denied(
             h.bus.dispatch(
-              { type: 'sale.completed', payload: salePayload({ productId: 'p-otc', batchId: 'b-otc', discountUgx: 100 }) },
+              {
+                type: 'sale.completed',
+                payload: salePayload({ productId: 'p-otc', batchId: 'b-otc', discountUgx: 100 }),
+              },
               h.ctx({ actorUserId: CASH, approverUserId: OWNER }),
             ),
           )
@@ -542,7 +587,10 @@ describe('M10 command-layer enforcement', () => {
       // The owner role cannot be edited (rejected by the payload schema).
       await expect(
         h.bus.dispatch(
-          { type: 'role.permissions_set', payload: { role: 'owner', allow: [], request: [] } as never },
+          {
+            type: 'role.permissions_set',
+            payload: { role: 'owner', allow: [], request: [] } as never,
+          },
           h.ctx({ actorUserId: OWNER }),
         ),
       ).rejects.toThrow();
@@ -575,13 +623,35 @@ describe('M10 command-layer enforcement', () => {
         ),
       ).rejects.toThrow(/at least one active owner/);
       // Duplicate display names are refused.
-      await expect(addUser(h, 'usr-dup', 'cashier', '6666', OWNER, { name: usrName(CASH) })).rejects.toThrow(/already a user named/);
+      await expect(
+        addUser(h, 'usr-dup', 'cashier', '6666', OWNER, { name: usrName(CASH) }),
+      ).rejects.toThrow(/already a user named/);
 
       // A cashier may change their own PIN, not somebody else's.
-      const own = await buildCredentialPayload(CASH, 'pin', '9999', new Date(TEST_NOW).toISOString(), COSTS);
-      await h.bus.dispatch({ type: 'user.credential_set', payload: own }, h.ctx({ actorUserId: CASH }));
-      const other = await buildCredentialPayload(PHARM, 'pin', '9999', new Date(TEST_NOW).toISOString(), COSTS);
-      await denied(h.bus.dispatch({ type: 'user.credential_set', payload: other }, h.ctx({ actorUserId: CASH })));
+      const own = await buildCredentialPayload(
+        CASH,
+        'pin',
+        '9999',
+        new Date(TEST_NOW).toISOString(),
+        COSTS,
+      );
+      await h.bus.dispatch(
+        { type: 'user.credential_set', payload: own },
+        h.ctx({ actorUserId: CASH }),
+      );
+      const other = await buildCredentialPayload(
+        PHARM,
+        'pin',
+        '9999',
+        new Date(TEST_NOW).toISOString(),
+        COSTS,
+      );
+      await denied(
+        h.bus.dispatch(
+          { type: 'user.credential_set', payload: other },
+          h.ctx({ actorUserId: CASH }),
+        ),
+      );
 
       // A deactivated user is shut out at once.
       await h.bus.dispatch(
@@ -592,7 +662,10 @@ describe('M10 command-layer enforcement', () => {
         (
           await denied(
             h.bus.dispatch(
-              { type: 'sale.completed', payload: salePayload({ productId: 'p-otc', batchId: 'b-otc' }) },
+              {
+                type: 'sale.completed',
+                payload: salePayload({ productId: 'p-otc', batchId: 'b-otc' }),
+              },
               h.ctx({ actorUserId: CASH }),
             ),
           )
@@ -606,7 +679,11 @@ describe('M10 command-layer enforcement', () => {
   it('never stores a PIN or password in the ledger, only the salted hash', async () => {
     const h = await setupStaffed();
     try {
-      const rows = await h.db.selectFrom('ops').select(['payload']).where('type', '=', 'user.created').execute();
+      const rows = await h.db
+        .selectFrom('ops')
+        .select(['payload'])
+        .where('type', '=', 'user.created')
+        .execute();
       expect(rows).toHaveLength(4);
       for (const r of rows) {
         expect(r.payload).not.toMatch(/"pin":|"password":|1111|2222|3333|4444|password-123/);
@@ -640,11 +717,16 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
         batchId: 'b-pom',
         extra: { complianceOverrides: [{ ruleId: 'pharmacist_on_duty', reason: 'busy' }] },
       });
-      const op = await h.bus.dispatch({ type: 'sale.completed', payload: sale }, h.ctx({ actorUserId: CASH }));
+      const op = await h.bus.dispatch(
+        { type: 'sale.completed', payload: sale },
+        h.ctx({ actorUserId: CASH }),
+      );
       expect(op.payload.complianceOverrides).toBeUndefined();
       expect(await h.db.selectFrom('compliance_overrides').selectAll().execute()).toHaveLength(0);
       // Duty tracking cannot even be started while the owner has not switched the rule on.
-      await expect(h.bus.dispatch(dutyStart(PHARM), h.ctx({ actorUserId: PHARM }))).rejects.toBeInstanceOf(UserRuleError);
+      await expect(
+        h.bus.dispatch(dutyStart(PHARM), h.ctx({ actorUserId: PHARM })),
+      ).rejects.toBeInstanceOf(UserRuleError);
       expect(await h.db.selectFrom('duty_sessions').selectAll().execute()).toHaveLength(0);
     } finally {
       h.close();
@@ -655,7 +737,10 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
     const h = await setupStaffed();
     try {
       await h.bus.dispatch(
-        { type: 'setting.changed', payload: { key: 'compliance.pharmacistOnDuty', value: 'block' } },
+        {
+          type: 'setting.changed',
+          payload: { key: 'compliance.pharmacistOnDuty', value: 'block' },
+        },
         h.ctx({ actorUserId: OWNER }),
       );
       const pom = () => salePayload({ productId: 'p-pom', batchId: 'b-pom' });
@@ -665,7 +750,10 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
       await expect(
         h.bus.dispatch({ type: 'sale.completed', payload: pom() }, h.ctx({ actorUserId: CASH })),
       ).rejects.toBeInstanceOf(PharmacistRequiredError);
-      await h.bus.dispatch({ type: 'sale.completed', payload: otc() }, h.ctx({ actorUserId: CASH }));
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: otc() },
+        h.ctx({ actorUserId: CASH }),
+      );
 
       // The owner is not a pharmacist unless they are one: still refused.
       await expect(
@@ -673,7 +761,10 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
       ).rejects.toBeInstanceOf(PharmacistRequiredError);
 
       // A pharmacist selling, or approving at the counter, satisfies the rule.
-      await h.bus.dispatch({ type: 'sale.completed', payload: pom() }, h.ctx({ actorUserId: PHARM }));
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: pom() },
+        h.ctx({ actorUserId: PHARM }),
+      );
       await h.bus.dispatch(
         { type: 'sale.completed', payload: pom() },
         h.ctx({ actorUserId: CASH, approverUserId: PHARM }),
@@ -685,11 +776,17 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
         /Only an active pharmacist/,
       );
       await h.bus.dispatch(dutyStart(PHARM), h.ctx({ actorUserId: PHARM }));
-      await h.bus.dispatch({ type: 'sale.completed', payload: pom() }, h.ctx({ actorUserId: CASH }));
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: pom() },
+        h.ctx({ actorUserId: CASH }),
+      );
 
       // When the pharmacist signs out, POM sales are refused again.
       await h.bus.dispatch(
-        { type: 'duty.ended', payload: { dutyId: `duty-${PHARM}`, endedAt: '2026-11-28T17:00:00.000Z' } },
+        {
+          type: 'duty.ended',
+          payload: { dutyId: `duty-${PHARM}`, endedAt: '2026-11-28T17:00:00.000Z' },
+        },
         h.ctx({ actorUserId: PHARM }),
       );
       await expect(
@@ -698,7 +795,10 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
       // A pharmacist cannot be left signed in once ended: ending twice is an error.
       await expect(
         h.bus.dispatch(
-          { type: 'duty.ended', payload: { dutyId: `duty-${PHARM}`, endedAt: '2026-11-28T18:00:00.000Z' } },
+          {
+            type: 'duty.ended',
+            payload: { dutyId: `duty-${PHARM}`, endedAt: '2026-11-28T18:00:00.000Z' },
+          },
           h.ctx({ actorUserId: PHARM }),
         ),
       ).rejects.toThrow(/already ended/);
@@ -711,7 +811,10 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
     const h = await setupStaffed();
     try {
       await h.bus.dispatch(
-        { type: 'setting.changed', payload: { key: 'compliance.pharmacistOnDuty', value: 'block' } },
+        {
+          type: 'setting.changed',
+          payload: { key: 'compliance.pharmacistOnDuty', value: 'block' },
+        },
         h.ctx({ actorUserId: OWNER }),
       );
       await h.bus.dispatch(dutyStart(PHARM), h.ctx({ actorUserId: PHARM }));
@@ -719,7 +822,10 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
       const ctx: CommandContext = { ...h.ctx({ actorUserId: CASH }), deviceId: 'dev-other' };
       await expect(
         otherTill.dispatch(
-          { type: 'sale.completed', payload: salePayload({ productId: 'p-pom', batchId: 'b-pom' }) },
+          {
+            type: 'sale.completed',
+            payload: salePayload({ productId: 'p-pom', batchId: 'b-pom' }),
+          },
           ctx,
         ),
       ).rejects.toBeInstanceOf(PharmacistRequiredError);
@@ -731,8 +837,14 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
   it('warn allows the sale; the override is recorded only when logOverrides is also on', async () => {
     const h = await setupStaffed();
     try {
-      const set = (key: 'compliance.pharmacistOnDuty' | 'compliance.logOverrides', value: string | boolean) =>
-        h.bus.dispatch({ type: 'setting.changed', payload: { key, value } }, h.ctx({ actorUserId: OWNER }));
+      const set = (
+        key: 'compliance.pharmacistOnDuty' | 'compliance.logOverrides',
+        value: string | boolean,
+      ) =>
+        h.bus.dispatch(
+          { type: 'setting.changed', payload: { key, value } },
+          h.ctx({ actorUserId: OWNER }),
+        );
       await set('compliance.pharmacistOnDuty', 'warn');
       const withOverride = () =>
         salePayload({
@@ -740,16 +852,25 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
           batchId: 'b-pom',
           extra: { complianceOverrides: [{ ruleId: 'pharmacist_on_duty', reason: 'queue' }] },
         });
-      const quiet = await h.bus.dispatch({ type: 'sale.completed', payload: withOverride() }, h.ctx({ actorUserId: CASH }));
+      const quiet = await h.bus.dispatch(
+        { type: 'sale.completed', payload: withOverride() },
+        h.ctx({ actorUserId: CASH }),
+      );
       expect(quiet.payload.complianceOverrides).toBeUndefined();
       expect(await h.db.selectFrom('compliance_overrides').selectAll().execute()).toHaveLength(0);
 
       await set('compliance.logOverrides', true);
-      const logged = await h.bus.dispatch({ type: 'sale.completed', payload: withOverride() }, h.ctx({ actorUserId: CASH }));
+      const logged = await h.bus.dispatch(
+        { type: 'sale.completed', payload: withOverride() },
+        h.ctx({ actorUserId: CASH }),
+      );
       expect(logged.payload.complianceOverrides).toHaveLength(1);
       const rows = await h.db.selectFrom('compliance_overrides').selectAll().execute();
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ document_id: logged.payload.saleId, rule_id: 'pharmacist_on_duty' });
+      expect(rows[0]).toMatchObject({
+        document_id: logged.payload.saleId,
+        rule_id: 'pharmacist_on_duty',
+      });
     } finally {
       h.close();
     }
@@ -766,7 +887,11 @@ describe('M10 sign-in service (PIN switching, lockout, approvals)', () => {
   it('verifies PINs, lists sign-in users, and locks a user out after repeated wrong PINs', async () => {
     const h = await setupStaffed();
     try {
-      const { auth, advance } = await service(h, { freeAttempts: 3, baseLockMs: 30_000, maxLockMs: 60_000 });
+      const { auth, advance } = await service(h, {
+        freeAttempts: 3,
+        baseLockMs: 30_000,
+        maxLockMs: 60_000,
+      });
       expect(await auth.hasUsers()).toBe(true);
       expect((await auth.listUsers({ activeOnly: true })).map((u) => u.id).sort()).toEqual(
         [CASH, CLERK, OWNER, PHARM].sort(),
@@ -774,8 +899,16 @@ describe('M10 sign-in service (PIN switching, lockout, approvals)', () => {
       const ok = await auth.verifyPin(CASH, '3333');
       expect(ok.ok && ok.user.role).toBe('cashier');
 
-      expect(await auth.verifyPin(CASH, '0000')).toMatchObject({ ok: false, reason: 'wrong', attemptsLeft: 2 });
-      expect(await auth.verifyPin(CASH, '0001')).toMatchObject({ ok: false, reason: 'wrong', attemptsLeft: 1 });
+      expect(await auth.verifyPin(CASH, '0000')).toMatchObject({
+        ok: false,
+        reason: 'wrong',
+        attemptsLeft: 2,
+      });
+      expect(await auth.verifyPin(CASH, '0001')).toMatchObject({
+        ok: false,
+        reason: 'wrong',
+        attemptsLeft: 1,
+      });
       const locked = await auth.verifyPin(CASH, '0002');
       expect(locked).toMatchObject({ ok: false, reason: 'locked', retryAfterMs: 30_000 });
       // Even the RIGHT PIN is refused while locked.
@@ -785,11 +918,17 @@ describe('M10 sign-in service (PIN switching, lockout, approvals)', () => {
       advance(30_001);
       expect((await auth.verifyPin(CASH, '3333')).ok).toBe(true);
 
-      expect(await auth.verifyPin('usr-ghost', '1234')).toMatchObject({ ok: false, reason: 'unknown' });
+      expect(await auth.verifyPin('usr-ghost', '1234')).toMatchObject({
+        ok: false,
+        reason: 'unknown',
+      });
       // Passwords have their own counter and hash.
       expect((await auth.verifyPassword(OWNER, 'password-123')).ok).toBe(true);
       expect((await auth.verifyPassword(OWNER, 'nope')).ok).toBe(false);
-      expect(await auth.verifyPassword(CASH, 'anything')).toMatchObject({ ok: false, reason: 'no_credential' });
+      expect(await auth.verifyPassword(CASH, 'anything')).toMatchObject({
+        ok: false,
+        reason: 'no_credential',
+      });
     } finally {
       h.close();
     }
@@ -801,8 +940,14 @@ describe('M10 sign-in service (PIN switching, lockout, approvals)', () => {
       const { auth } = await service(h);
       const voidApprovers = (await auth.listApprovers('sale.void', CASH)).map((u) => u.id).sort();
       expect(voidApprovers).toEqual([OWNER, PHARM].sort());
-      expect(await auth.approve(CLERK, '4444', 'sale.void')).toMatchObject({ ok: false, reason: 'cannot_approve' });
-      expect(await auth.approve(CASH, '3333', 'sale.void', CASH)).toMatchObject({ ok: false, reason: 'cannot_approve' });
+      expect(await auth.approve(CLERK, '4444', 'sale.void')).toMatchObject({
+        ok: false,
+        reason: 'cannot_approve',
+      });
+      expect(await auth.approve(CASH, '3333', 'sale.void', CASH)).toMatchObject({
+        ok: false,
+        reason: 'cannot_approve',
+      });
       const ok = await auth.approve(PHARM, '2222', 'sale.void', CASH);
       expect(ok.ok).toBe(true);
       expect((await auth.approve(OWNER, '9999', 'sale.void', CASH)).ok).toBe(false);
@@ -822,7 +967,13 @@ describe('M10 sign-in service (PIN switching, lockout, approvals)', () => {
     const h = await setupStaffed();
     try {
       const { auth } = await service(h);
-      const payload = await buildCredentialPayload(CASH, 'pin', '8080', new Date(TEST_NOW).toISOString(), COSTS);
+      const payload = await buildCredentialPayload(
+        CASH,
+        'pin',
+        '8080',
+        new Date(TEST_NOW).toISOString(),
+        COSTS,
+      );
       await h.bus.dispatch({ type: 'user.credential_set', payload }, h.ctx({ actorUserId: CASH }));
       expect((await auth.verifyPin(CASH, '8080')).ok).toBe(true);
       expect((await auth.verifyPin(CASH, '3333')).ok).toBe(false);
