@@ -5,6 +5,7 @@ import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
 import {
   isPermission,
   isRole,
+  isSystemPrincipal,
   PASSWORD_ROLES,
   PHARMACIST_ROLES,
   requiredPermissions,
@@ -14,6 +15,7 @@ import {
   ROLE_LABELS,
   PERMISSION_LABELS,
   selfTarget,
+  SYSTEM_PRINCIPAL_OPS,
   type Permission,
   type PermissionRequirement,
   type Role,
@@ -154,6 +156,17 @@ export async function authorizeOp(
     };
   }
 
+  if (isSystemPrincipal(ctx.actorUserId)) {
+    // Background upkeep only. Never a sign-in, an approval or anything else (REVIEW_GUIDE §7).
+    if (ctx.approverUserId || !SYSTEM_PRINCIPAL_OPS.includes(type)) {
+      throw new PermissionDeniedError(
+        'denied',
+        'The system principal may only raise and resolve alerts and queue or update notifications',
+      );
+    }
+    return { bootstrap: false, actor: null, approver: null, table, holds: () => false };
+  }
+
   const actor = await loadUser(trx, ctx.actorUserId);
   if (!actor) {
     throw new PermissionDeniedError('unknown_actor', 'Sign in to continue: this user is not known');
@@ -196,6 +209,7 @@ export async function authorizeOp(
   }
 
   requirements = await refinePriceRequirements(trx, type, payload, requirements);
+  requirements = await refineReleaseRequirements(trx, type, payload, requirements);
 
   for (const req of requirements) {
     const decision = roleDecision(table, actor.role, req.permission);
@@ -274,7 +288,49 @@ async function refinePriceRequirements(
   return requirements;
 }
 
+/**
+ * Moving a batch OUT of a blocked status (recalled, quarantined, expired, damaged) back to
+ * `available` puts stock the system had stopped selling on the shelf again. That is a patient
+ * safety decision, so it needs `stock.release` on top of `stock.adjust`: owner and pharmacist
+ * outright, a stock clerk only with an approver, nobody else. Quarantining or recalling a batch
+ * stays an ordinary `stock.adjust`.
+ */
+export const BLOCKED_BATCH_STATUSES: readonly string[] = [
+  'recalled',
+  'quarantined',
+  'expired',
+  'damaged',
+];
+
+async function refineReleaseRequirements(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  requirements: PermissionRequirement[],
+): Promise<PermissionRequirement[]> {
+  if (type !== 'batch.status_changed') return requirements;
+  const p = payload as LedgerOpPayloadMap['batch.status_changed'];
+  if (p.status !== 'available') return requirements;
+  const batch = await trx
+    .selectFrom('batches')
+    .select('status')
+    .where('id', '=', p.batchId)
+    .executeTakeFirst();
+  if (!batch || !BLOCKED_BATCH_STATUSES.includes(batch.status)) return requirements;
+  return [
+    ...requirements,
+    { permission: 'stock.release', reason: `Release a ${batch.status} batch back to sale` },
+  ];
+}
+
 // ---- user-management guards --------------------------------------------------------------
+
+/** The actor, or the person approving, must be an owner (the owner role is the root of trust). */
+function requireOwner(auth: AuthorizationResult, message: string): void {
+  if (auth.bootstrap) return;
+  if (auth.actor?.role === 'owner' || auth.approver?.role === 'owner') return;
+  throw new PermissionDeniedError('denied', message, 'users.manage');
+}
 
 /** Rules that keep the user list safe: a first owner, no duplicates, nobody locked out. */
 export async function guardUserOp(
@@ -289,6 +345,10 @@ export async function guardUserOp(
     if (auth.bootstrap && p.role !== 'owner') {
       throw new UserRuleError('The first user must be the owner');
     }
+    if (isSystemPrincipal(p.userId)) {
+      throw new UserRuleError('That user id is reserved for the system');
+    }
+    if (p.role === 'owner' && !auth.bootstrap) requireOwner(auth, 'Only an owner can add an owner');
     if (PASSWORD_ROLES.includes(p.role) && !p.passwordHash) {
       throw new UserRuleError(`${ROLE_LABELS[p.role]} needs a password as well as a PIN`);
     }
@@ -312,6 +372,12 @@ export async function guardUserOp(
       .executeTakeFirst();
     if (!row) throw new UserRuleError(`Unknown user: ${p.userId}`);
     const f = p.fields;
+    if (f.role === 'owner' && row.role !== 'owner') {
+      requireOwner(auth, 'Only an owner can make someone an owner');
+    }
+    if (row.role === 'owner' && (f.role !== undefined || f.active !== undefined)) {
+      requireOwner(auth, "Only an owner can change an owner's role or access");
+    }
     if (f.displayName !== undefined) {
       const clash = await trx
         .selectFrom('users')
@@ -353,11 +419,15 @@ export async function guardUserOp(
     const p = payload as LedgerOpPayloadMap['user.credential_set'];
     const row = await trx
       .selectFrom('users')
-      .select(['id', 'active'])
+      .select(['id', 'active', 'role'])
       .where('id', '=', p.userId)
       .executeTakeFirst();
     if (!row) throw new UserRuleError(`Unknown user: ${p.userId}`);
     if (row.active !== 1) throw new UserRuleError('That user is inactive');
+    // A user changes their own PIN or password; anyone else's owner credentials need an owner.
+    if (row.role === 'owner' && auth.actor?.id !== p.userId) {
+      requireOwner(auth, "Only an owner can reset an owner's PIN or password");
+    }
   }
 }
 

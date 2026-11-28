@@ -112,7 +112,7 @@ describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Repo
     const db = createDawaDb<LedgerDatabase>(executor);
     try {
       await runLedgerMigrations(db);
-      const bus = await CommandBus.open(db, 'dev-pos-1');
+      const bus = await CommandBus.open(db, 'dev-pos-1', 'unenforced');
       const ctx: CommandContext = {
         tenantId: 'ten-pilot',
         branchId: 'br-main',
@@ -327,7 +327,7 @@ describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Repo
     const db = createDawaDb<LedgerDatabase>(executor);
     try {
       await runLedgerMigrations(db);
-      const bus = await CommandBus.open(db, 'dev-pos-2');
+      const bus = await CommandBus.open(db, 'dev-pos-2', 'unenforced');
       const ctx: CommandContext = {
         tenantId: 'ten-pilot',
         branchId: 'br-main',
@@ -659,7 +659,7 @@ describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Repo
     const db = createDawaDb<LedgerDatabase>(executor);
     try {
       await runLedgerMigrations(db);
-      const bus = await CommandBus.open(db, 'dev-pos-3');
+      const bus = await CommandBus.open(db, 'dev-pos-3', 'unenforced');
       const ctx: CommandContext = {
         tenantId: 'ten-pilot',
         branchId: 'br-main',

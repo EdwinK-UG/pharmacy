@@ -47,6 +47,11 @@ export class HlcClock {
   private lastWallMs = 0;
   private counter = 0;
 
+  /** Highest wall time this clock has issued or seen: a floor for "now" that a wrong PC clock cannot undercut. */
+  get highestWallMs(): number {
+    return this.lastWallMs;
+  }
+
   constructor(private readonly deviceId: string) {
     if (!deviceId) throw new Error('HlcClock requires a non-empty deviceId');
   }

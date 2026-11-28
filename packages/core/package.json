@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@dawa/db": "workspace:*",
+    "@dawa/licensing": "workspace:*",
     "@dawa/notify": "workspace:*",
     "@dawa/rules": "workspace:*",
     "@noble/hashes": "2.2.0",

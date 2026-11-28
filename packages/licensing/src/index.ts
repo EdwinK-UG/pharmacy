@@ -1,6 +1,7 @@
 export * from './activation.js';
 export * from './brand.js';
 export { canonicalJson } from './canonical.js';
+export * from './eula.js';
 export * from './issue.js';
 export {
   generateKeyPair,

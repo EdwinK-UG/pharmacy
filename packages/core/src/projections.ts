@@ -1887,6 +1887,57 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'licence.installed': {
+      const p = validateOpPayload('licence.installed', op.payload);
+      if (await shouldApplyField(trx, 'licence', 'current', 'file', op.hlc, op.id)) {
+        let licenceId = 'unknown';
+        let revision = 0;
+        try {
+          const parsed = JSON.parse(p.licenceJson) as { licenceId?: unknown; revision?: unknown };
+          if (typeof parsed.licenceId === 'string') licenceId = parsed.licenceId;
+          if (typeof parsed.revision === 'number') revision = parsed.revision;
+        } catch {
+          // The command bus verified the file; a damaged row simply fails verification on read.
+        }
+        await trx
+          .insertInto('licence_state')
+          .values({
+            id: 'current',
+            licence_id: licenceId,
+            revision,
+            raw_json: p.licenceJson,
+            installed_at: p.installedAt,
+          })
+          .onConflict((oc) =>
+            oc.column('id').doUpdateSet({
+              licence_id: licenceId,
+              revision,
+              raw_json: p.licenceJson,
+              installed_at: p.installedAt,
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'eula.accepted': {
+      const p = validateOpPayload('eula.accepted', op.payload);
+      await trx
+        .insertInto('eula_acceptances')
+        .values({
+          id: op.id,
+          eula_version: p.eulaVersion,
+          text_hash: p.textHash,
+          licence_id: p.licenceId,
+          accepted_by: p.acceptedByName,
+          accepted_at: p.acceptedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
     case 'duty.ended': {
       const p = validateOpPayload('duty.ended', op.payload);
       await trx
@@ -1928,6 +1979,8 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('eula_acceptances').execute();
+    await trx.deleteFrom('licence_state').execute();
     await trx.deleteFrom('duty_sessions').execute();
     await trx.deleteFrom('role_permissions').execute();
     await trx.deleteFrom('users').execute();

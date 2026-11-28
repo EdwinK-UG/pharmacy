@@ -12,7 +12,7 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
     const db = createDawaDb<LedgerDatabase>(executor);
     try {
       await runLedgerMigrations(db);
-      const bus = await CommandBus.open(db, 'dev-rcv-1');
+      const bus = await CommandBus.open(db, 'dev-rcv-1', 'unenforced');
       const ctx: CommandContext = {
         tenantId: 'ten-pilot',
         branchId: 'br-main',
@@ -346,7 +346,7 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
     const db = createDawaDb<LedgerDatabase>(executor);
     try {
       await runLedgerMigrations(db);
-      const bus = await CommandBus.open(db, 'dev-rcv-2');
+      const bus = await CommandBus.open(db, 'dev-rcv-2', 'unenforced');
       const ctx: CommandContext = {
         tenantId: 'ten-pilot',
         branchId: 'br-main',

@@ -33,7 +33,7 @@ describe('@dawa/core M04 Catalogue, Seeds, Importers & 2k/2yr Demo Generator', (
   it('seeds WHO INN generics and default locations through CommandBus with rebuild parity', async () => {
     const { db } = await createTestLedger();
     try {
-      const bus = await CommandBus.open(db, 'dev-cat-1');
+      const bus = await CommandBus.open(db, 'dev-cat-1', 'unenforced');
       const seeded = await seedBaseCatalogue(bus, ctx);
 
       expect(seeded.genericsCount).toBe(SEED_GENERICS.length);
@@ -66,7 +66,7 @@ describe('@dawa/core M04 Catalogue, Seeds, Importers & 2k/2yr Demo Generator', (
   it('quick-adds a product with multi-level units, barcodes, and suppliers (TIN optional)', async () => {
     const { db } = await createTestLedger();
     try {
-      const bus = await CommandBus.open(db, 'dev-cat-1');
+      const bus = await CommandBus.open(db, 'dev-cat-1', 'unenforced');
       await bus.dispatch(
         {
           type: 'supplier.upserted',

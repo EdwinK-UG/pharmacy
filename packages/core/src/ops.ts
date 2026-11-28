@@ -752,7 +752,32 @@ export const DutyEndedPayloadSchema = z.object({
   endedAt: z.string().min(1),
 });
 
+// ---------------------------------------------------------------------------------------------
+// M11 licensing & EULA (PLAN §14)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Installs (or renews, or activates a device on) the licence. The payload is the licence FILE as
+ * issued: the command bus verifies its Ed25519 signature before accepting it, and every later
+ * read verifies it again, so nothing here can be edited to change identity, dates or seats.
+ */
+export const LicenceInstalledPayloadSchema = z.object({
+  licenceJson: z.string().min(2).max(50_000),
+  installedAt: z.string().min(1),
+});
+
+/** A person accepted the end-user licence agreement (click-through, PLAN §14.3 layer 6). */
+export const EulaAcceptedPayloadSchema = z.object({
+  eulaVersion: z.string().min(1).max(40),
+  textHash: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  licenceId: z.string().nullable(),
+  acceptedByName: z.string().trim().min(1).max(100),
+  acceptedAt: z.string().min(1),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
+  'licence.installed': LicenceInstalledPayloadSchema,
+  'eula.accepted': EulaAcceptedPayloadSchema,
   'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
   'product_unit.upserted': ProductUnitUpsertedPayloadSchema,

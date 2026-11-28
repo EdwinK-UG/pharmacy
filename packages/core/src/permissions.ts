@@ -14,6 +14,24 @@ import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
  *   extra: the op ledger already records who acted and who approved (REVIEW_GUIDE §2).
  */
 
+/**
+ * The reserved principal for background upkeep (alerts and the e-mail outbox) so they keep
+ * running while the till is locked. It is not a user, can never sign in or approve, and
+ * `authorizeOp` accepts it only for `SYSTEM_PRINCIPAL_OPS`.
+ */
+export const SYSTEM_PRINCIPAL_ID = 'system:upkeep';
+
+export const SYSTEM_PRINCIPAL_OPS: readonly LedgerOpType[] = [
+  'alert.raised',
+  'alert.resolved',
+  'outbox.queued',
+  'outbox.status_changed',
+];
+
+export function isSystemPrincipal(userId: string): boolean {
+  return userId === SYSTEM_PRINCIPAL_ID;
+}
+
 export const ROLES = [
   'owner',
   'pharmacist',
@@ -57,6 +75,7 @@ export const PERMISSIONS = [
   'stock.receive',
   'stock.adjust',
   'stock.writeoff',
+  'stock.release',
   'wholesale.invoice',
   'wholesale.payment',
   'wholesale.return',
@@ -89,6 +108,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'stock.receive': 'Receive stock (GRN)',
   'stock.adjust': 'Count and adjust stock, quarantine batches',
   'stock.writeoff': 'Write off expired or damaged stock',
+  'stock.release': 'Release a recalled, quarantined, expired or damaged batch back to sale',
   'wholesale.invoice': 'Issue wholesale invoices and delivery notes',
   'wholesale.payment': 'Record payments on account',
   'wholesale.return': 'Post customer returns',
@@ -151,7 +171,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, RolePermissionSet> = {
   },
   stock_clerk: {
     allow: ['catalogue.edit', 'stock.receive', 'stock.adjust', 'alerts.use'],
-    request: ['stock.writeoff'],
+    request: ['stock.writeoff', 'stock.release'],
   },
   sales_rep: {
     allow: ['wholesale.invoice', 'customer.edit', 'alerts.use'],
@@ -302,6 +322,8 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'role.permissions_set': () => [need('roles.manage', 'Edit role permissions')],
     'duty.started': () => [need('duty.sign_in', 'Sign in as pharmacist on duty')],
     'duty.ended': () => [],
+    'licence.installed': () => [need('settings.manage', 'Install or renew the licence')],
+    'eula.accepted': () => [need('settings.manage', 'Accept the licence agreement')],
   };
   return reqs[type]();
 }

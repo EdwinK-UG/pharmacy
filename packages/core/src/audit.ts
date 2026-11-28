@@ -21,7 +21,8 @@ export type AuditCategory =
   | 'settings'
   | 'users'
   | 'alerts'
-  | 'duty';
+  | 'duty'
+  | 'licence';
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   sales: 'Sales, voids and refunds',
@@ -32,6 +33,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   users: 'Users and roles',
   alerts: 'Alerts',
   duty: 'Pharmacist on duty',
+  licence: 'Licence and agreement',
 };
 
 const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
@@ -75,6 +77,8 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'role.permissions_set': 'users',
   'duty.started': 'duty',
   'duty.ended': 'duty',
+  'licence.installed': 'licence',
+  'eula.accepted': 'licence',
 };
 
 /** Alert engine chatter is hidden from the default view (it is still in the ledger). */
@@ -177,6 +181,19 @@ export function describeOp(type: string, payload: unknown): string {
       return `Pharmacist ${(p as LedgerOpPayloadMap['duty.started']).userId} signed in on duty`;
     case 'duty.ended':
       return 'Pharmacist signed out of duty';
+    case 'licence.installed': {
+      const raw = (p as LedgerOpPayloadMap['licence.installed']).licenceJson;
+      try {
+        const l = JSON.parse(raw) as { licenceId?: string; revision?: number };
+        return `Licence ${l.licenceId ?? '?'} installed (revision ${String(l.revision ?? '?')})`;
+      } catch {
+        return 'Licence file installed';
+      }
+    }
+    case 'eula.accepted': {
+      const e = p as LedgerOpPayloadMap['eula.accepted'];
+      return `Licence agreement ${e.eulaVersion} accepted by ${e.acceptedByName}`;
+    }
     case 'alert.raised':
       return `Alert: ${(p as LedgerOpPayloadMap['alert.raised']).title}`;
     default:
