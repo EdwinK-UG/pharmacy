@@ -242,3 +242,38 @@ describe('SHOULD 7: cost values need costs.view', () => {
     }
   });
 });
+
+// ---- SHOULD 8: "as at" reports -----------------------------------------------------------------
+
+describe('SHOULD 8: as-at reports refuse a past date instead of showing today under an old date', () => {
+  it('stock valuation, expiry exposure and receivables ageing accept today and later, never earlier', async () => {
+    const { ReportRangeError, stockValuationReport, expiryRiskReport, expiryRiskBatches } =
+      await import('./reports/index.js');
+    const { receivablesAgeingReport } = await import('./reports/receivables.js');
+    const h = await setupHarness();
+    try {
+      const nowMs = Date.UTC(2026, 10, 28, 9, 0); // 2026-11-28 12:00 in Kampala
+      const reports = [
+        (asOfDay?: string) => stockValuationReport(h.db, { asOfDay, nowMs }),
+        (asOfDay?: string) => expiryRiskReport(h.db, { asOfDay, nowMs }),
+        (asOfDay?: string) => expiryRiskBatches(h.db, { month: 'expired', asOfDay, nowMs }),
+        (asOfDay?: string) => receivablesAgeingReport(h.db, { asOfDay, nowMs }),
+      ];
+      for (const run of reports) {
+        await expect(run('2026-11-27')).rejects.toBeInstanceOf(ReportRangeError);
+        await expect(run('2026-11-27')).rejects.toThrow(/before today \(2026-11-28\)/);
+        await expect(run('2026-11-28')).resolves.toBeDefined();
+        await expect(run('2026-12-31')).resolves.toBeDefined();
+        await expect(run(undefined)).resolves.toBeDefined(); // today
+      }
+      // late evening in Kampala is still "today" there, even though the UTC date has not moved on
+      const lateNight = Date.UTC(2026, 10, 28, 20, 59); // 23:59 Kampala
+      await expect(stockValuationReport(h.db, { asOfDay: '2026-11-28', nowMs: lateNight })).resolves.toBeDefined();
+      await expect(stockValuationReport(h.db, { asOfDay: '2026-11-28', nowMs: lateNight + 120_000 })).rejects.toThrow(
+        /before today \(2026-11-29\)/,
+      );
+    } finally {
+      h.close();
+    }
+  });
+});

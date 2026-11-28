@@ -6,12 +6,12 @@ import { requireReportAccess } from './access.js';
 import {
   addDaysIso,
   addMonthsToMonth,
-  assertIsoDay,
   diffDaysIso,
   hlcBounds,
   monthOf,
   rangeBounds,
   ratioBps,
+  resolveAsOfDay,
   SQL_KAMPALA_MONTH,
   type DayRange,
 } from './dates.js';
@@ -85,13 +85,18 @@ interface ValRow {
  */
 export async function stockValuationReport(
   db: Kysely<LedgerDatabase>,
-  params: { groupBy?: ValuationGroupBy; asOfDay?: string; actorUserId?: string | null },
+  params: {
+    groupBy?: ValuationGroupBy;
+    asOfDay?: string;
+    actorUserId?: string | null;
+    /** For tests: the clock the "not before today" rule reads. */
+    nowMs?: number;
+  },
 ): Promise<StockValuationReport> {
   const access = await requireReportAccess(db, params.actorUserId);
   const costsHidden = !access.canViewCosts;
   const groupBy = params.groupBy ?? 'product';
-  const asOfDay = params.asOfDay ?? toKampalaIsoDate(Date.now());
-  assertIsoDay(asOfDay, 'date');
+  const asOfDay = resolveAsOfDay(params.asOfDay, params.nowMs);
 
   const cat = "COALESCE(NULLIF(p.therapeutic_class, ''), 'Uncategorised')";
   const keyExpr = groupBy === 'product' ? 'p.id' : cat;
@@ -227,12 +232,16 @@ export interface ExpiryRiskBatch {
  */
 export async function expiryRiskReport(
   db: Kysely<LedgerDatabase>,
-  params: { asOfDay?: string; horizonMonths?: number; actorUserId?: string | null },
+  params: {
+    asOfDay?: string;
+    horizonMonths?: number;
+    actorUserId?: string | null;
+    nowMs?: number;
+  },
 ): Promise<ExpiryRiskReport> {
   const access = await requireReportAccess(db, params.actorUserId);
   const costsHidden = !access.canViewCosts;
-  const asOfDay = params.asOfDay ?? toKampalaIsoDate(Date.now());
-  assertIsoDay(asOfDay, 'date');
+  const asOfDay = resolveAsOfDay(params.asOfDay, params.nowMs);
   const horizon = Math.min(Math.max(Math.trunc(params.horizonMonths ?? 12), 1), 60);
   const thisMonth = monthOf(asOfDay);
   const lastMonth = addMonthsToMonth(thisMonth, horizon - 1);
@@ -367,11 +376,11 @@ export async function expiryRiskBatches(
     horizonMonths?: number;
     actorUserId?: string | null;
     limit?: number;
+    nowMs?: number;
   },
 ): Promise<ExpiryRiskBatch[]> {
   const access = await requireReportAccess(db, params.actorUserId);
-  const asOfDay = params.asOfDay ?? toKampalaIsoDate(Date.now());
-  assertIsoDay(asOfDay, 'date');
+  const asOfDay = resolveAsOfDay(params.asOfDay, params.nowMs);
   const horizon = Math.min(Math.max(Math.trunc(params.horizonMonths ?? 12), 1), 60);
   const thisMonth = monthOf(asOfDay);
   const lastMonth = addMonthsToMonth(thisMonth, horizon - 1);

@@ -2,7 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { toKampalaIsoDate } from '../fefo.js';
 import { requireReportAccess } from './access.js';
-import { assertIsoDay, diffDaysIso } from './dates.js';
+import { diffDaysIso, resolveAsOfDay } from './dates.js';
 
 export const AGEING_BUCKETS = ['current', 'd1_30', 'd31_60', 'd61_90', 'd90_plus'] as const;
 export type AgeingBucket = (typeof AGEING_BUCKETS)[number];
@@ -71,11 +71,10 @@ const emptyBuckets = (): Record<AgeingBucket, number> => ({
  */
 export async function receivablesAgeingReport(
   db: Kysely<LedgerDatabase>,
-  params: { asOfDay?: string; actorUserId?: string | null },
+  params: { asOfDay?: string; actorUserId?: string | null; nowMs?: number },
 ): Promise<ReceivablesAgeingReport> {
   await requireReportAccess(db, params.actorUserId);
-  const asOfDay = params.asOfDay ?? toKampalaIsoDate(Date.now());
-  assertIsoDay(asOfDay, 'date');
+  const asOfDay = resolveAsOfDay(params.asOfDay, params.nowMs);
 
   const res = await sql<{
     id: string;

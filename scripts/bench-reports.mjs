@@ -23,6 +23,8 @@ import { NodeSqliteExecutor } from '../packages/db/dist/node-executor.js';
 
 const path = process.argv[2] ?? 'tmp/dawa-demo-20k.sqlite3';
 const END = '2026-11-27';
+// The benchmark ledger ends on END, so "today" for the as-at rule is END.
+const NOW = Date.UTC(2026, 10, 27, 9, 0);
 const TWO_YEARS = { fromDay: '2024-11-28', toDay: END };
 
 const db = createDawaDb(new NodeSqliteExecutor(path));
@@ -42,14 +44,14 @@ try {
     ['Sales by channel (2 years)', () => salesReport(db, { ...TWO_YEARS, groupBy: 'channel' })],
     [
       'Stock valuation by category',
-      () => stockValuationReport(db, { asOfDay: END, groupBy: 'category' }),
+      () => stockValuationReport(db, { asOfDay: END, nowMs: NOW, groupBy: 'category' }),
     ],
     [
       'Stock valuation by product',
-      () => stockValuationReport(db, { asOfDay: END, groupBy: 'product' }),
+      () => stockValuationReport(db, { asOfDay: END, nowMs: NOW, groupBy: 'product' }),
     ],
-    ['Expiry value at risk', () => expiryRiskReport(db, { asOfDay: END })],
-    ['Receivables ageing', () => receivablesAgeingReport(db, { asOfDay: END })],
+    ['Expiry value at risk', () => expiryRiskReport(db, { asOfDay: END, nowMs: NOW })],
+    ['Receivables ageing', () => receivablesAgeingReport(db, { asOfDay: END, nowMs: NOW })],
     [
       'Movers and dead stock (90 days)',
       () => moversReport(db, { fromDay: '2026-08-30', toDay: END }),
