@@ -18,6 +18,23 @@ started**.
 
 Estimated **5–7 extra milestones**.
 
+## Hosted demo (after Fix PRs A and B are merged)
+
+The product owner wants a hosted web version to test.
+
+- **Demo build** (brand `demo`):
+  - a built-in demo licence signed by a demo-only key
+  - every receipt and label stamped "DEMO — NOT FOR SALE"
+  - optional sample data from the demo generator
+  - it must never sell under a real licence
+- **Hosting** on the product owner's **existing Cloudflare account**, as a separate **Cloudflare
+  Pages** project connected to the private GitHub repo and auto-built from the default
+  branch. Optionally protected with Cloudflare Access (free tier) so only invited emails can
+  open it.
+- **The product owner does:** the Cloudflare dashboard clicks (Workers & Pages → Create →
+  Pages → Connect to Git), using exact steps from a short doc. Agents must not receive
+  Cloudflare credentials.
+
 ## Printing follow-ups (product owner, 2026-11-28)
 
 - **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a
