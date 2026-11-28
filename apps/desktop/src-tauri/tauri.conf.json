@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Dawa POS",
+  "productName": "DawaTill",
   "version": "0.1.0",
   "identifier": "ug.dawa.pharmacy.pos",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Dawa POS",
+        "title": "DawaTill",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,

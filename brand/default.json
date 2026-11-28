@@ -1,7 +1,7 @@
 {
   "id": "default",
-  "appName": "Dawa Pharmacy POS",
-  "shortName": "Dawa POS",
+  "appName": "DawaTill",
+  "shortName": "DawaTill",
   "description": "Offline-first pharmacy POS and inventory management system",
   "colors": { "primary": "#0f766e", "accent": "#f59e0b", "background": "#f8fafc" },
   "logo": null,

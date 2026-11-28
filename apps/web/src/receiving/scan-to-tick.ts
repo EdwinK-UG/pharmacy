@@ -83,7 +83,13 @@ function fillBlanksPatch(line: ScanTickLine, scan: ScanTickScan): Partial<DraftI
   if (scan.expiryDateIso && !line.expiryDate) patch.expiryDate = scan.expiryDateIso;
   // A month-end invoice date ("06/2027") and the precise date on the box agree on the month, but
   // the box is the truth and the batch must never be sellable past it: keep the EARLIER of the two.
-  else if (scan.expiryDateIso && line.expiryDate && scan.expiryDateIso < line.expiryDate) {
+  // Only when both dates agree (sameExpiry); a different date is a conflict the caller must show.
+  else if (
+    scan.expiryDateIso &&
+    line.expiryDate &&
+    scan.expiryDateIso < line.expiryDate &&
+    sameExpiry(line.expiryDate, scan.expiryDateIso)
+  ) {
     patch.expiryDate = scan.expiryDateIso;
   }
   if (scan.gtin && !line.gtin) patch.gtin = scan.gtin;
@@ -147,6 +153,16 @@ export function resolveScanToTick(
     // Plain barcode / GS1 without a batch: tick the first unverified line, change nothing else.
     const first = unverified[0];
     if (first) {
+      const ec = expiryConflict(first.l, scan);
+      if (ec) {
+        return {
+          kind: 'conflict',
+          reason: 'expiry-mismatch',
+          lineIndex: first.i,
+          conflicts: [ec],
+          message: `Line ${String(first.i + 1)} has expiry ${ec.lineValue} but the box shows ${ec.scannedValue}.`,
+        };
+      }
       return {
         kind: 'verified',
         lineIndex: first.i,

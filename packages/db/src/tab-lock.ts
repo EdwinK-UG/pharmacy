@@ -1,6 +1,6 @@
 export class SingleTabLockError extends Error {
   constructor(
-    message = 'Dawa POS is already open in another browser tab. Close the other tab before continuing.',
+    message = 'DawaTill is already open in another browser tab. Close the other tab before continuing.',
   ) {
     super(message);
     this.name = 'SingleTabLockError';
