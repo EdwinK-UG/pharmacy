@@ -29,3 +29,5 @@ export const DEFAULT_COMPLIANCE_SETTINGS: ComplianceSettings = {
   classifiedDrugsBook: 'off',
   controlledRegister: 'off',
 };
+
+export * from './wholesale.js';

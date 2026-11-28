@@ -17,8 +17,10 @@ export default defineConfig({
     },
   ],
   webServer: {
+    // E2E runs on the pilot brand (profile wholesale_and_retail, one stock pool, retail home
+    // screen) so the retail POS and the wholesale desk are both exercised (HANDOFF §7).
     command:
-      'VITE_ENABLE_SPIKES=true pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
+      'DAWA_BRAND=titanium VITE_ENABLE_SPIKES=true pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env['CI'],
     timeout: 120_000,

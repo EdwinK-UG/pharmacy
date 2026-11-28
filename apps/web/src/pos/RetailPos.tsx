@@ -32,6 +32,8 @@ import {
 import type { IndexedProduct, SearchHit } from '@dawa/search';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
+import { isWholesaleDraftId } from '../db/draft-ids.js';
+import { MANAGER_PIN } from '../manager-pin.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
@@ -100,7 +102,6 @@ interface RecentSaleRecord {
 }
 
 const ACTIVE_DRAFT_CART_ID = 'active-draft-cart';
-const MANAGER_PIN = '1234'; // Replaced by per-user hashed PINs in M10
 
 export interface RetailPosProps {
   catalogVersion: number;
@@ -248,7 +249,12 @@ export function RetailPos({
         db.selectFrom('product_barcodes').selectAll().execute(),
         db.selectFrom('batches').selectAll().execute(),
         db.selectFrom('stock_levels').selectAll().execute(),
-        db.selectFrom('parked_carts').selectAll().orderBy('updated_at', 'desc').execute(),
+        db
+          .selectFrom('parked_carts')
+          .selectAll()
+          .orderBy('updated_at', 'desc')
+          .execute()
+          .then((rows) => rows.filter((r) => !isWholesaleDraftId(r.id))),
         db
           .selectFrom('shifts')
           .selectAll()
@@ -256,7 +262,13 @@ export function RetailPos({
           .orderBy('opened_at', 'desc')
           .limit(1)
           .executeTakeFirst(),
-        db.selectFrom('sales').selectAll().orderBy('created_at', 'desc').limit(10).execute(),
+        db
+          .selectFrom('sales')
+          .selectAll()
+          .where('channel', '=', 'retail')
+          .orderBy('created_at', 'desc')
+          .limit(10)
+          .execute(),
       ]);
 
       const genericMap = new Map(generics.map((g) => [g.id, g]));

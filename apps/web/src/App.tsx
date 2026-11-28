@@ -1,7 +1,9 @@
 import {
+  addMonthsIso,
   formatUgx,
   quickAddProduct,
   SEED_GENERICS,
+  toKampalaIsoDate,
   ugx,
   type QuickAddProductInput,
 } from '@dawa/core';
@@ -13,6 +15,7 @@ import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
 import { ReceivingView } from './receiving/ReceivingView.js';
 import { getActiveTenantIdentity } from './tenant.js';
+import { WholesaleDesk } from './wholesale/WholesaleDesk.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -125,6 +128,7 @@ export function App() {
     if (!__DAWA_ENABLE_SPIKES__) return;
     const win = window as unknown as {
       __DAWA_TEST_SEED_POS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
     };
     win.__DAWA_TEST_SEED_POS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -220,8 +224,67 @@ export function App() {
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
     };
+    // E2E only: a Class B product with a long-dated and a short-dated batch (wholesale guards).
+    win.__DAWA_TEST_SEED_WHOLESALE__ = async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const baseNow = Date.now();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: 'usr-e2e-seed',
+      };
+      await quickAddProduct(
+        bus,
+        {
+          productId: 'prod-e2e-amoxforte',
+          brandName: 'Amoxyl Forte',
+          genericId: 'gen-amoxicillin',
+          strengthValue: '875',
+          strengthUnit: 'mg',
+          dosageForm: 'tablet',
+          regClass: 'ClassB',
+          units: [
+            { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 500, splittable: true },
+            {
+              level: 'box',
+              name: 'Box (100)',
+              baseQty: 100,
+              sellPriceUgx: 40000,
+              splittable: true,
+            },
+          ],
+        },
+        { ...ctx, nowMs: baseNow },
+      );
+      const shortExpiry = addMonthsIso(toKampalaIsoDate(baseNow), 3);
+      for (const [i, b] of [
+        { id: 'batch-e2e-amoxforte-long', no: 'AMF-LONG', expiry: '2028-12-31', qty: 300 },
+        { id: 'batch-e2e-amoxforte-short', no: 'AMF-SHORT', expiry: shortExpiry, qty: 300 },
+      ].entries()) {
+        await bus.dispatch(
+          {
+            type: 'batch.received',
+            payload: {
+              batchId: b.id,
+              productId: 'prod-e2e-amoxforte',
+              batchNo: b.no,
+              expiryDate: b.expiry,
+              costPerBaseUnit: 200,
+              receivedAt: new Date(baseNow).toISOString(),
+              qtyBase: b.qty,
+              movementId: `mov-rcv-${b.id}`,
+            },
+          },
+          { ...ctx, nowMs: baseNow + 10 * (i + 1) },
+        );
+      }
+      await refreshCatalogue();
+      setCatalogVersion((v) => v + 1);
+    };
     return () => {
       delete win.__DAWA_TEST_SEED_POS__;
+      delete win.__DAWA_TEST_SEED_WHOLESALE__;
     };
   }, [refreshCatalogue]);
 
@@ -230,13 +293,20 @@ export function App() {
       if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setQuickAddOpen(true);
+      } else if (e.altKey && e.key.toLowerCase() === 'w' && wholesaleEnabled) {
+        // The wholesale desk is one key away from the retail POS home screen.
+        e.preventDefault();
+        setDesk('wholesale_desk');
+      } else if (e.altKey && e.key.toLowerCase() === 'r' && retailEnabled) {
+        e.preventDefault();
+        setDesk('retail_pos');
       } else if (e.key === 'Escape') {
         setQuickAddOpen(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [wholesaleEnabled, retailEnabled]);
 
   async function handleQuickAddSave(input: QuickAddProductInput): Promise<void> {
     const { bus, deviceId } = await getAppLedger();
@@ -316,7 +386,7 @@ export function App() {
                   desk === 'wholesale_desk' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
                 }`}
               >
-                Wholesale Desk
+                Wholesale Desk (Alt+W)
               </button>
             )}
           </div>
@@ -342,22 +412,13 @@ export function App() {
               }}
             />
           ) : (
-            <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-semibold">Wholesale Desk</h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    B2B invoicing with batch &amp; expiry per line · Owner opt-in compliance checks
-                  </p>
-                </div>
-                <div className="text-right">
-                  <div className="text-xs uppercase tracking-wider text-slate-500">Order Total</div>
-                  <div data-testid="cart-total" className="text-2xl font-bold font-mono">
-                    {formatUgx(ugx(0))}
-                  </div>
-                </div>
-              </div>
-            </section>
+            <WholesaleDesk
+              catalogVersion={catalogVersion}
+              onActiveChange={setPosActive}
+              onCatalogMutated={() => {
+                void refreshCatalogue();
+              }}
+            />
           ))}
 
         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">

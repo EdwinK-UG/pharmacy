@@ -1,0 +1,186 @@
+import type { LedgerDatabase } from '@dawa/db';
+import {
+  BUYER_CLASS_KEYS,
+  DEFAULT_BUYER_LICENCE_SETTINGS,
+  type BuyerClassKey,
+  type BuyerLicenceSettings,
+  type SignedOrderMode,
+} from '@dawa/rules';
+import type { Kysely } from 'kysely';
+import { z } from 'zod';
+
+/**
+ * Owner-controlled settings (PLAN §10.5, HANDOFF §7).
+ *
+ * Every regulatory rule defaults to `off`: with a rule off there is no prompt and nothing is
+ * recorded. Settings are changed only through the typed `setting.changed` op, so they are
+ * synced, hash-chained and rebuilt like every other projection.
+ */
+
+export const BuyerCheckModeSchema = z.enum(['off', 'warn', 'require']);
+export const SignedOrderModeSchema = z.enum(['off', 'follow_up', 'require']);
+export const CreditLimitModeSchema = z.enum(['block', 'warn', 'pin']);
+export type CreditLimitMode = z.infer<typeof CreditLimitModeSchema>;
+
+const buyerKey = (c: BuyerClassKey) => `wholesale.buyerLicenceCheck.${c}` as const;
+
+export const SETTING_SCHEMAS = {
+  'wholesale.buyerLicenceCheck.classA': BuyerCheckModeSchema,
+  'wholesale.buyerLicenceCheck.classB': BuyerCheckModeSchema,
+  'wholesale.buyerLicenceCheck.classC2': BuyerCheckModeSchema,
+  'wholesale.buyerLicenceCheck.pom': BuyerCheckModeSchema,
+  'wholesale.buyerLicenceCheck.otc': BuyerCheckModeSchema,
+  'wholesale.signedOrder': SignedOrderModeSchema,
+  'wholesale.creditLimitMode': CreditLimitModeSchema,
+  'wholesale.minShelfLifeMonths': z.number().int().min(0).max(120),
+  'wholesale.minMarginPercent': z.number().int().min(0).max(100),
+  'compliance.logOverrides': z.boolean(),
+  'compliance.preset': z.enum(['off', 'compliance']),
+  'stock.separateWholesalePool': z.boolean(),
+} as const;
+
+export type SettingKey = keyof typeof SETTING_SCHEMAS;
+export const SETTING_KEYS = Object.keys(SETTING_SCHEMAS) as SettingKey[];
+
+export function isSettingKey(key: string): key is SettingKey {
+  return Object.prototype.hasOwnProperty.call(SETTING_SCHEMAS, key);
+}
+
+export type SettingValue = string | number | boolean;
+
+/** Validates a setting value for its key. Throws a descriptive error on invalid values. */
+export function parseSettingValue(key: string, value: unknown): SettingValue {
+  if (!isSettingKey(key)) {
+    throw new Error(`Unknown setting key: ${key}`);
+  }
+  return SETTING_SCHEMAS[key].parse(value) as SettingValue;
+}
+
+export interface AppSettings {
+  wholesale: {
+    buyerLicenceCheck: BuyerLicenceSettings;
+    signedOrder: SignedOrderMode;
+    creditLimitMode: CreditLimitMode;
+    /** Minimum remaining shelf life (months) for wholesale picking; 0 disables the guard. */
+    minShelfLifeMonths: number;
+    /** Minimum margin over batch cost, in whole percent; 0 disables the guard. */
+    minMarginPercent: number;
+  };
+  compliance: {
+    preset: 'off' | 'compliance';
+    /** Default false: no override logging unless the owner asks (REVIEW_GUIDE §2). */
+    logOverrides: boolean;
+  };
+  stock: {
+    separateWholesalePool: boolean;
+  };
+}
+
+/** Defaults: every compliance check is off (REVIEW_GUIDE §2); Q07 for the business guards. */
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  wholesale: {
+    buyerLicenceCheck: { ...DEFAULT_BUYER_LICENCE_SETTINGS },
+    signedOrder: 'off',
+    creditLimitMode: 'pin',
+    minShelfLifeMonths: 6,
+    minMarginPercent: 5,
+  },
+  compliance: { preset: 'off', logOverrides: false },
+  stock: { separateWholesalePool: false },
+};
+
+export function cloneDefaultSettings(): AppSettings {
+  return {
+    wholesale: {
+      ...DEFAULT_APP_SETTINGS.wholesale,
+      buyerLicenceCheck: { ...DEFAULT_APP_SETTINGS.wholesale.buyerLicenceCheck },
+    },
+    compliance: { ...DEFAULT_APP_SETTINGS.compliance },
+    stock: { ...DEFAULT_APP_SETTINGS.stock },
+  };
+}
+
+/** Builds typed settings from stored `settings` rows; unknown or invalid rows are ignored. */
+export function settingsFromRows(
+  rows: readonly { key: string; value_json: string }[],
+): AppSettings {
+  const settings = cloneDefaultSettings();
+  for (const row of rows) {
+    if (!isSettingKey(row.key)) continue;
+    let value: SettingValue;
+    try {
+      value = parseSettingValue(row.key, JSON.parse(row.value_json) as unknown);
+    } catch {
+      continue;
+    }
+    applySettingValue(settings, row.key, value);
+  }
+  return settings;
+}
+
+export function applySettingValue(
+  settings: AppSettings,
+  key: SettingKey,
+  value: SettingValue,
+): void {
+  for (const cls of BUYER_CLASS_KEYS) {
+    if (key === buyerKey(cls)) {
+      settings.wholesale.buyerLicenceCheck[cls] = value as BuyerLicenceSettings[BuyerClassKey];
+      return;
+    }
+  }
+  switch (key) {
+    case 'wholesale.signedOrder':
+      settings.wholesale.signedOrder = value as SignedOrderMode;
+      return;
+    case 'wholesale.creditLimitMode':
+      settings.wholesale.creditLimitMode = value as CreditLimitMode;
+      return;
+    case 'wholesale.minShelfLifeMonths':
+      settings.wholesale.minShelfLifeMonths = value as number;
+      return;
+    case 'wholesale.minMarginPercent':
+      settings.wholesale.minMarginPercent = value as number;
+      return;
+    case 'compliance.logOverrides':
+      settings.compliance.logOverrides = value as boolean;
+      return;
+    case 'compliance.preset':
+      settings.compliance.preset = value as 'off' | 'compliance';
+      return;
+    case 'stock.separateWholesalePool':
+      settings.stock.separateWholesalePool = value as boolean;
+      return;
+    default:
+      return;
+  }
+}
+
+type SettingsReader = Pick<Kysely<LedgerDatabase>, 'selectFrom'>;
+
+export async function loadSettings(db: SettingsReader): Promise<AppSettings> {
+  const rows = await db.selectFrom('settings').select(['key', 'value_json']).execute();
+  return settingsFromRows(rows);
+}
+
+export interface SettingChange {
+  key: SettingKey;
+  value: SettingValue;
+}
+
+/**
+ * The wholesale part of the "Compliance mode" preset (PLAN §4.4). It switches on a sensible set
+ * of checks as `warn` / `follow_up` (never `require`) so the owner stays in control; turning the
+ * preset off returns every wholesale check to `off`. Other rules (books, class restrictions,
+ * pharmacist-on-duty) arrive with their own milestones.
+ */
+export function compliancePresetChanges(on: boolean): SettingChange[] {
+  const checked: readonly BuyerClassKey[] = ['classA', 'classB', 'classC2'];
+  const changes: SettingChange[] = BUYER_CLASS_KEYS.map((cls) => ({
+    key: buyerKey(cls) as SettingKey,
+    value: on && checked.includes(cls) ? 'warn' : 'off',
+  }));
+  changes.push({ key: 'wholesale.signedOrder', value: on ? 'follow_up' : 'off' });
+  changes.push({ key: 'compliance.preset', value: on ? 'compliance' : 'off' });
+  return changes;
+}

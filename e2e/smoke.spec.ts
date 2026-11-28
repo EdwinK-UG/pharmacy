@@ -19,14 +19,14 @@ test('precaches app shell via service worker and reloads cleanly while offline',
 
   // Offline-First Ready badge appears only once the service worker is active
   await expect(page.getByTestId('offline-badge')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Dawa Pharmacy' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Titanium Family Medicare' })).toBeVisible();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
 
   // Disconnect network and RELOAD the page from the precache
   await context.setOffline(true);
   await page.reload({ waitUntil: 'domcontentloaded' });
 
-  await expect(page.getByRole('heading', { name: 'Dawa Pharmacy' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Titanium Family Medicare' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Retail Counter POS' })).toBeVisible();
   await expect(page.getByTestId('offline-badge')).toBeVisible();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');

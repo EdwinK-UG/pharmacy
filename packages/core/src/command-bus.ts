@@ -17,6 +17,11 @@ import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op 
 import { applyOpToProjections } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
+import {
+  guardWholesaleInvoice,
+  guardWholesalePayment,
+  guardWholesaleReturn,
+} from './wholesale-guards.js';
 
 export interface CommandContext {
   tenantId: string;
@@ -100,7 +105,7 @@ export class CommandBus {
       );
     }
 
-    const validatedPayload = validateOpPayload(cmd.type, cmd.payload);
+    let validatedPayload = validateOpPayload(cmd.type, cmd.payload);
 
     return this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
@@ -164,11 +169,16 @@ export class CommandBus {
         const voidPayload = validatedPayload as LedgerOpPayloadMap['sale.voided'];
         const target = await trx
           .selectFrom('sales')
-          .select(['id', 'status'])
+          .select(['id', 'status', 'channel'])
           .where('id', '=', voidPayload.originalSaleId)
           .executeTakeFirst();
         if (!target) {
           throw new Error(`Cannot void unknown sale: ${voidPayload.originalSaleId}`);
+        }
+        if (target.channel === 'wholesale') {
+          throw new Error(
+            'Wholesale invoices cannot be voided from the retail till; post a customer return (credit note) instead',
+          );
         }
         if (target.status !== 'completed') {
           throw new Error(
@@ -179,11 +189,16 @@ export class CommandBus {
         const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
         const target = await trx
           .selectFrom('sales')
-          .select(['id', 'status'])
+          .select(['id', 'status', 'channel'])
           .where('id', '=', refundPayload.originalSaleId)
           .executeTakeFirst();
         if (!target) {
           throw new Error(`Cannot refund unknown sale: ${refundPayload.originalSaleId}`);
+        }
+        if (target.channel === 'wholesale') {
+          throw new Error(
+            'Wholesale invoices cannot be refunded from the retail till; post a customer return (credit note) instead',
+          );
         }
         if (target.status !== 'completed') {
           throw new Error(
@@ -215,6 +230,27 @@ export class CommandBus {
             );
           }
         }
+      }
+
+      if (cmd.type === 'wholesale.invoice_issued') {
+        validatedPayload = (await guardWholesaleInvoice(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'],
+          {
+            approverUserId: ctx.approverUserId ?? null,
+            ...(ctx.asOfDateIso ? { asOfDateIso: ctx.asOfDateIso } : {}),
+          },
+        )) as typeof validatedPayload;
+      } else if (cmd.type === 'wholesale.payment_received') {
+        await guardWholesalePayment(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
+        );
+      } else if (cmd.type === 'wholesale.return_posted') {
+        await guardWholesaleReturn(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'],
+        );
       }
 
       const lastOp = await trx
