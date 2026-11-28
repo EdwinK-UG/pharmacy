@@ -1,0 +1,284 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import {
+  activateDevice,
+  ActivationError,
+  decodeLicenceInput,
+  encodeLicenceCode,
+  parseActivationRequestCode,
+  removeDevice,
+  reissue,
+} from './activation.js';
+import { brandPackHash, parseBrandPack } from './brand.js';
+import { issueLicence } from './issue.js';
+import { generateKeyPair, isHex32, publicKeyFromSecret } from './keys.js';
+import { LICENCE_PROFILES, verifyLicence, type Licence, type LicenceProfile } from './licence.js';
+import { evaluateLicence } from './status.js';
+
+/**
+ * Offline licence issuer (Phase 1; the Cloudflare licensing service is Phase 3, PLAN §14.4).
+ * The SECRET signing key is read from a file outside the repository (or `DAWA_LICENCE_SECRET_KEY`
+ * in CI). `keygen` refuses to write a secret key inside a git working tree so a key can never be
+ * committed by accident.
+ */
+export interface CliIo {
+  out: (line: string) => void;
+  err: (line: string) => void;
+  /** Overridable for tests. */
+  nowMs?: number;
+  env?: Record<string, string | undefined>;
+}
+
+const USAGE = `dawa-licence <command> [options]
+
+  keygen           --out <dir>                       Create a signing key pair (keep the secret OFFLINE)
+  issue            --key <secret-file> --type perpetual|subscription --legal-name <s>
+                   --trading-name <s> --premises-licence-no <s> --address <s> [--tin <s>]
+                   --profile <${LICENCE_PROFILES.join('|')}> --seats <n> [--branches <n>]
+                   [--maintenance-until YYYY-MM-DD | --valid-until YYYY-MM-DD]
+                   [--brand <brand-pack.json>] [--no-attribution] --out <file>
+  verify           --pub <public-key-or-file> <licence-file-or-code>
+  sign-activation  --key <secret-file> --licence <file> --request <code-or-file> --out <file>
+  remove-device    --key <secret-file> --licence <file> --device-id <id> --out <file>
+  renew            --key <secret-file> --licence <file> [--maintenance-until D | --valid-until D] --out <file>
+
+The secret key can also come from the DAWA_LICENCE_SECRET_KEY environment variable.`;
+
+function insideGitTree(dir: string): boolean {
+  let cur = resolve(dir);
+  for (;;) {
+    if (existsSync(join(cur, '.git'))) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function readHexKey(spec: string | undefined, env: CliIo['env'], what: string): string {
+  const fromEnv = what === 'secret' ? env?.['DAWA_LICENCE_SECRET_KEY'] : undefined;
+  const raw = spec ? (existsSync(spec) ? readFileSync(spec, 'utf8') : spec) : fromEnv;
+  const hex = raw?.trim();
+  if (!hex || !isHex32(hex)) {
+    throw new Error(
+      `Missing or invalid ${what} key (expected 64 hex characters, or a file holding it)`,
+    );
+  }
+  return hex;
+}
+
+function readTextOrFile(spec: string): string {
+  return existsSync(spec) ? readFileSync(spec, 'utf8') : spec;
+}
+
+function required(values: Record<string, unknown>, name: string): string {
+  const v = values[name];
+  if (typeof v !== 'string' || v.trim() === '') throw new Error(`--${name} is required`);
+  return v.trim();
+}
+
+function writeOut(path: string, text: string, mode?: number): void {
+  mkdirSync(dirname(resolve(path)), { recursive: true });
+  writeFileSync(path, text, mode === undefined ? undefined : { mode });
+}
+
+function loadLicenceFile(path: string, publicKeyHex: string): Licence {
+  const v = verifyLicence(decodeLicenceInput(readFileSync(path, 'utf8')), [publicKeyHex]);
+  if (!v.ok) throw new Error(`Licence file is not valid: ${v.detail}`);
+  return v.licence;
+}
+
+export function runCli(argv: readonly string[], io: CliIo): number {
+  const nowMs = io.nowMs ?? Date.now();
+  const [command, ...rest] = argv;
+  try {
+    switch (command) {
+      case 'keygen': {
+        const { values } = parseArgs({ args: rest, options: { out: { type: 'string' } } });
+        const out = required(values, 'out');
+        if (insideGitTree(out)) {
+          throw new Error(
+            'Refusing to write a signing key inside a git working tree. Choose a folder outside the repository.',
+          );
+        }
+        const kp = generateKeyPair();
+        const secretPath = join(out, 'licence-signing.secret.hex');
+        if (existsSync(secretPath))
+          throw new Error(`${secretPath} already exists; not overwriting`);
+        writeOut(secretPath, `${kp.secretKeyHex}\n`, 0o600);
+        writeOut(join(out, 'licence-signing.public.hex'), `${kp.publicKeyHex}\n`);
+        io.out(`Public key (embed in the app build as VITE_LICENCE_PUBKEYS):\n${kp.publicKeyHex}`);
+        io.out(
+          `Secret key written to ${secretPath}. Keep it offline and back it up. Never commit it.`,
+        );
+        return 0;
+      }
+      case 'issue': {
+        const { values } = parseArgs({
+          args: rest,
+          options: {
+            key: { type: 'string' },
+            type: { type: 'string' },
+            'legal-name': { type: 'string' },
+            'trading-name': { type: 'string' },
+            'premises-licence-no': { type: 'string' },
+            address: { type: 'string' },
+            tin: { type: 'string' },
+            profile: { type: 'string' },
+            seats: { type: 'string' },
+            branches: { type: 'string' },
+            'maintenance-until': { type: 'string' },
+            'valid-until': { type: 'string' },
+            brand: { type: 'string' },
+            'no-attribution': { type: 'boolean' },
+            out: { type: 'string' },
+          },
+        });
+        const secret = readHexKey(values.key, io.env, 'secret');
+        const type = required(values, 'type');
+        if (type !== 'perpetual' && type !== 'subscription') {
+          throw new Error('--type must be perpetual or subscription');
+        }
+        const profile = required(values, 'profile') as LicenceProfile;
+        if (!LICENCE_PROFILES.includes(profile)) throw new Error('Unknown --profile');
+        const brandPath = values.brand;
+        const licence = issueLicence(
+          {
+            type,
+            tenant: {
+              legalName: required(values, 'legal-name'),
+              tradingName: required(values, 'trading-name'),
+              premisesLicenceNo: required(values, 'premises-licence-no'),
+              address: required(values, 'address'),
+              // The TIN is optional: omitted means null and nothing prints (PLAN §3.1).
+              tin: values.tin?.trim() ? values.tin.trim() : null,
+            },
+            licenceProfile: profile,
+            seats: Number(required(values, 'seats')),
+            ...(values.branches ? { branches: Number(values.branches) } : {}),
+            ...(values['maintenance-until']
+              ? { maintenanceUntil: values['maintenance-until'] }
+              : {}),
+            ...(values['valid-until'] ? { validUntil: values['valid-until'] } : {}),
+            ...(brandPath
+              ? {
+                  brandPackHash: brandPackHash(
+                    parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')) as unknown),
+                  ),
+                }
+              : {}),
+            showAttribution: !values['no-attribution'],
+            nowMs,
+          },
+          secret,
+        );
+        writeOut(required(values, 'out'), `${JSON.stringify(licence, null, 2)}\n`);
+        io.out(`Issued ${licence.licenceId} (${licence.type}) to ${licence.tenant.legalName}.`);
+        return 0;
+      }
+      case 'verify': {
+        const { values, positionals } = parseArgs({
+          args: rest,
+          options: { pub: { type: 'string' }, device: { type: 'string' } },
+          allowPositionals: true,
+        });
+        const pub = readHexKey(values.pub, io.env, 'public');
+        const input = positionals[0];
+        if (!input) throw new Error('Give a licence file or DAWA-LIC code');
+        const verification = verifyLicence(decodeLicenceInput(readTextOrFile(input)), [pub]);
+        const status = evaluateLicence({
+          verification,
+          nowMs,
+          ...(values.device ? { deviceId: values.device } : {}),
+        });
+        io.out(JSON.stringify(status, null, 2));
+        return verification.ok && status.canSell ? 0 : 1;
+      }
+      case 'sign-activation': {
+        const { values } = parseArgs({
+          args: rest,
+          options: {
+            key: { type: 'string' },
+            licence: { type: 'string' },
+            request: { type: 'string' },
+            out: { type: 'string' },
+          },
+        });
+        const secret = readHexKey(values.key, io.env, 'secret');
+        const pub = publicKeyFromSecret(secret);
+        const licence = loadLicenceFile(required(values, 'licence'), pub);
+        const request = parseActivationRequestCode(readTextOrFile(required(values, 'request')));
+        const next = activateDevice(licence, request, secret, { nowMs, signerPublicKeyHex: pub });
+        writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
+        io.out(
+          `Activated ${request.deviceId} on ${next.licenceId} (${String(next.devices.length)}/${String(next.seats)} seats). Send the file, or this code:`,
+        );
+        io.out(encodeLicenceCode(next));
+        return 0;
+      }
+      case 'remove-device': {
+        const { values } = parseArgs({
+          args: rest,
+          options: {
+            key: { type: 'string' },
+            licence: { type: 'string' },
+            'device-id': { type: 'string' },
+            out: { type: 'string' },
+          },
+        });
+        const secret = readHexKey(values.key, io.env, 'secret');
+        const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
+        const next = removeDevice(licence, required(values, 'device-id'), secret, nowMs);
+        writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
+        io.out(
+          `Removed device; ${String(next.devices.length)}/${String(next.seats)} seats in use.`,
+        );
+        return 0;
+      }
+      case 'renew': {
+        const { values } = parseArgs({
+          args: rest,
+          options: {
+            key: { type: 'string' },
+            licence: { type: 'string' },
+            'maintenance-until': { type: 'string' },
+            'valid-until': { type: 'string' },
+            out: { type: 'string' },
+          },
+        });
+        const secret = readHexKey(values.key, io.env, 'secret');
+        const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
+        if (values['maintenance-until'] && licence.type !== 'perpetual') {
+          throw new Error('--maintenance-until applies to perpetual licences only');
+        }
+        if (values['valid-until'] && licence.type !== 'subscription') {
+          throw new Error('--valid-until applies to subscription licences only');
+        }
+        const next = reissue(
+          licence,
+          {
+            ...(values['maintenance-until'] && licence.type === 'perpetual'
+              ? { maintenanceUntil: values['maintenance-until'] }
+              : {}),
+            ...(values['valid-until'] && licence.type === 'subscription'
+              ? { validUntil: values['valid-until'] }
+              : {}),
+          },
+          secret,
+          nowMs,
+        );
+        writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
+        io.out(`Renewed ${next.licenceId} to revision ${String(next.revision)}.`);
+        return 0;
+      }
+      default:
+        io.err(USAGE);
+        return command === undefined || command === 'help' || command === '--help' ? 0 : 2;
+    }
+  } catch (e) {
+    io.err(
+      e instanceof ActivationError || e instanceof Error ? `Error: ${e.message}` : 'Unknown error',
+    );
+    return 1;
+  }
+}
