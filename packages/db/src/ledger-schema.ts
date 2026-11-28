@@ -1295,6 +1295,24 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       payload_digest TEXT NOT NULL
     )
   `.execute(db);
+  // ---- M13 (reports): indexes the report queries range-scan (no new projection tables) ------
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales (created_at)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales (shift_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_sale ON sale_lines (sale_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_product ON sale_lines (product_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments (sale_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_type ON stock_movements (type, batch_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_credit_note_lines_doc ON credit_note_lines (document_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_open ON sales_documents (kind, created_at)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_batches_supplier_product ON batches (supplier_id, product_id, received_at)`.execute(
+    db,
+  );
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_type ON ops (type, hlc)`.execute(db);
 }

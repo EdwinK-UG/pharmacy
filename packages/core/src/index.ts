@@ -358,3 +358,4 @@ export {
   type RolePermissionSet,
   type RolePermissionTable,
 } from './permissions.js';
+export * from './reports/index.js';
