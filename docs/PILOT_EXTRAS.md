@@ -18,22 +18,25 @@ started**.
 
 Estimated **5–7 extra milestones**.
 
-## Hosted demo (after Fix PRs A and B are merged)
+## Hosting the real web app on Cloudflare (after Fix PRs A and B are merged)
 
-The product owner wants a hosted web version to test.
+This is the real app, not a separate demo. It runs on the product owner's **existing
+Cloudflare account** as a separate **Cloudflare Pages** project connected to the private
+GitHub repo:
 
-- **Demo build** (brand `demo`):
-  - a built-in demo licence signed by a demo-only key
-  - every receipt and label stamped "DEMO — NOT FOR SALE"
-  - optional sample data from the demo generator
-  - it must never sell under a real licence
-- **Hosting** on the product owner's **existing Cloudflare account**, as a separate **Cloudflare
-  Pages** project connected to the private GitHub repo and auto-built from the default
-  branch. Optionally protected with Cloudflare Access (free tier) so only invited emails can
-  open it.
-- **The product owner does:** the Cloudflare dashboard clicks (Workers & Pages → Create →
-  Pages → Connect to Git), using exact steps from a short doc. Agents must not receive
-  Cloudflare credentials.
+- **Preview deployments:** every pull request automatically gets its own preview URL, so
+  the owner can try any change before it is merged.
+- **Staging:** the default branch auto-deploys to a staging URL. It is built with a
+  **test** licence key and has an optional "Load sample data" button. Prints are stamped
+  "TEST: NOT FOR SALE", so the owner can test selling without issuing real licences.
+- **Production:** built with the **real** vendor public key. This is what subscription
+  customers will open later. Their data stays in their browser or desktop. Cloud sync
+  and backup (Cloudflare Workers + Durable Objects, PLAN §3.4) is Phase 3.
+- **Access control:** optionally protect staging and previews with Cloudflare Access (free
+  tier), invited emails only.
+- **Owner does:** the Cloudflare dashboard clicks (Workers & Pages → Create → Pages →
+  Connect to Git, build command, environment variables), using exact steps from a short
+  doc. Agents never receive Cloudflare credentials.
 
 ## Printing follow-ups (product owner, 2026-11-28)
 
