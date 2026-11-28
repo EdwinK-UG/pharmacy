@@ -175,6 +175,62 @@ describe('M07 carry-over: cash refunds in the shift Z-report', () => {
         ),
       ).rejects.toThrow(/Unknown shift/);
 
+      // a cash refund needs an open shift: none given, or one that is closed, is refused
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'wholesale.return_posted',
+            payload: ret('1', {
+              customerId: null,
+              docId: 'doc-1',
+              lineId: 'ln-1',
+              credit: 28_000,
+              cash: 28_000,
+            }),
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/open shift/);
+      await h.bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-closed',
+            userId: 'usr-clerk',
+            openingFloatUgx: 0,
+            openedAt: '2026-11-27T06:00:00.000Z',
+          },
+        },
+        h.ctx(),
+      );
+      await h.bus.dispatch(
+        {
+          type: 'shift.closed',
+          payload: {
+            shiftId: 'shift-closed',
+            closedAt: '2026-11-27T20:00:00.000Z',
+            countedCashUgx: 0,
+            expectedCashUgx: 0,
+          },
+        },
+        h.ctx(),
+      );
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'wholesale.return_posted',
+            payload: ret('1', {
+              customerId: null,
+              docId: 'doc-1',
+              lineId: 'ln-1',
+              credit: 28_000,
+              cash: 28_000,
+              shiftId: 'shift-closed',
+            }),
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/open on this device/);
       await h.bus.dispatch(
         {
           type: 'wholesale.return_posted',

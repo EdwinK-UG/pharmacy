@@ -47,12 +47,25 @@ forecasting (§8.3) is a later milestone.
    immediate / daily / weekly, digest time and weekday, quiet hours (may wrap midnight, Africa/
    Kampala fixed UTC+3), minimum severity, optional "let critical through". Resolution lives in
    `@dawa/notify` as pure functions with tests. Nobody is e-mailed until they opt in.
-6. **Outbox.** Alerts raised in one pass reach a user as one grouped message (`imm:<user>:<first
-   alertId>` dedupe key); a digest is queued once per period (`digest:<user>:daily:<date>`) and
-   never empty. Quiet hours set `not_before`; delivery retries with back-off (5 min doubling,
-   cap 6 h) and gives up after 5 attempts (`failed`, retry button). Delivery is by the device
-   that queued the row. Status changes are ops, so the outbox always shows what happened. While
-   a device cannot send, rows are left alone (no op churn) and the UI says why.
+6. **Outbox.** `outbox.queued` holds **references only** (user, address, kind, period, dedupe
+   key, at most 100 alert ids); the subject and body are **rendered from the alert rows when the
+   message is delivered** (or previewed in the Outbox tab). Embedding the rendered HTML would
+   have put a copy of every digest (about 215 KB for 243 alerts) into the append-only,
+   hash-chained ledger forever (review SHOULD 1); a test bounds each op below 5 KB. A message
+   whose alerts were all resolved, dismissed or superseded by the time it is due is `cancelled`
+   instead of sent stale.
+   - **Immediate mail is derived from stored state**, not from the evaluator's in-memory list: an
+     open alert (its current id, new or escalated) with no `alert` outbox row for that user is
+     still owed, so a power cut or error between `alert.raised` and `outbox.queued` loses nothing
+     (review SHOULD 2). Only alerts raised after the user's preferences were last set count
+     (`notification_prefs.updated_at`, taken from the op's HLC), so turning e-mail on does not
+     mail the backlog. Alerts that are owed together reach a user as one message per release time
+     and address (quiet hours, per-type addresses), in chunks of at most 100.
+   - A digest is queued once per period (`digest:<user>:daily:<date>`), never when nothing is open,
+     and lists the open alerts at delivery. Quiet hours set `not_before`; delivery retries with
+     back-off (5 min doubling, cap 6 h) and gives up after 5 attempts (`failed`, retry button).
+     Delivery is by the device that queued the row. Status changes are ops. While a device cannot
+     send, rows are left alone (no op churn) and the UI says why.
 7. **E-mail transport.** `EmailTransport` (in `@dawa/notify`) has two implementations: the
    desktop app calls Rust commands (`smtp_save_config`, `smtp_status`, `smtp_clear_config`,
    `smtp_send`) built on **lettre 0.11** (`smtp-transport`, `rustls-tls` with `ring`,
@@ -68,7 +81,9 @@ forecasting (§8.3) is a later milestone.
    shows it disabled.
 9. **Also in this PR (M07 review carry-overs).** Wholesale cash refunds carry `shiftId` and are
    netted from the Z-report's expected cash (`wholesale_cash_refunds`); `guardWholesaleInvoice`
-   enforces the minimum shelf life (reason required) in the command layer; the invoice credit
+   enforces the minimum shelf life (reason required) in the command layer; a cash refund must be
+   paid from a shift that is **open on this device** (`shiftId` required, checked in the guard; the
+   returns panel says so); the invoice credit
    applied by a return is computed in the guard and carried in the payload
    (`appliedToInvoiceUgx`), so it no longer depends on op order; a walk-in return must be
    refunded in full; a pack split at a batch boundary on a non-splittable pack is an error.
@@ -96,7 +111,8 @@ link that opens the share sheet with the summary. See Q28.
 ## Consequences
 
 - Schema: new tables only (`CREATE TABLE IF NOT EXISTS`).
-- The evaluator runs at start-up, on catalogue changes, every 10 minutes and when the device comes
+- The evaluator runs at start-up, on catalogue changes and every stock-moving action at the counter
+  (sale, void, refund, wholesale invoice or return), every 10 minutes and when the device comes
   back online; it is a cheap read (one query for expiry, one grouped query for stock).
 - Multi-device: only the queueing device sends a row; if two devices queue the same logical
   message before they sync, both send. Sync (Phase 2) should elect one notifier.

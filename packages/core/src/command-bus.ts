@@ -251,6 +251,7 @@ export class CommandBus {
         validatedPayload = (await guardWholesaleReturn(
           trx,
           validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'],
+          this.deviceId,
         )) as typeof validatedPayload;
       }
 

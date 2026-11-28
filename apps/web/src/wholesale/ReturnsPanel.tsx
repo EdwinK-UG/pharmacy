@@ -148,13 +148,22 @@ export function ReturnsPanel({
       const refund = inv.customer_id
         ? Math.min(totalCredit, Math.max(0, Number.parseInt(cashRefund, 10) || 0))
         : totalCredit;
+      // Cash handed back comes out of a till: it must be paid from a shift open on THIS device so
+      // the Z-report nets it. Without a cash refund no shift is needed.
       const openShift = await db
         .selectFrom('shifts')
         .select('id')
         .where('status', '=', 'open')
+        .where('device_id', '=', handle.deviceId)
         .orderBy('opened_at', 'desc')
         .limit(1)
         .executeTakeFirst();
+      if (refund > 0 && !openShift) {
+        setError(
+          'A cash refund must be paid from an open shift. Open a shift on the Retail POS first, then post the return.',
+        );
+        return;
+      }
       await handle.bus.dispatch(
         {
           type: 'wholesale.return_posted',

@@ -440,6 +440,8 @@ export interface NotificationPrefsTable {
   user_id: string;
   alert_type: string;
   prefs_json: string;
+  /** When these preferences were last set (ISO, from the op's HLC). Limits e-mail backfill. */
+  updated_at: string;
 }
 
 /**
@@ -452,15 +454,14 @@ export interface NotificationOutboxTable {
   /** email | sms */
   channel: string;
   to_address: string;
-  subject: string;
-  body_text: string;
-  body_html: string | null;
   /** alert | digest */
   kind: string;
+  /** daily | weekly for a digest. The subject and body are rendered at delivery time. */
+  period: string | null;
   /** Unique per logical message: a duplicate queue request is rejected. */
   dedupe_key: string;
   alert_ids_json: string;
-  /** queued | sent | failed */
+  /** queued | sent | failed | cancelled */
   status: string;
   attempts: number;
   last_error: string | null;
@@ -1047,6 +1048,7 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       user_id TEXT NOT NULL,
       alert_type TEXT NOT NULL,
       prefs_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (user_id, alert_type)
     )
   `.execute(db);
@@ -1057,10 +1059,8 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       user_id TEXT NOT NULL,
       channel TEXT NOT NULL,
       to_address TEXT NOT NULL,
-      subject TEXT NOT NULL,
-      body_text TEXT NOT NULL,
-      body_html TEXT,
       kind TEXT NOT NULL,
+      period TEXT,
       dedupe_key TEXT NOT NULL UNIQUE,
       alert_ids_json TEXT NOT NULL,
       status TEXT NOT NULL,

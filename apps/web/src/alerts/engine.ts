@@ -40,11 +40,13 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
     });
     const pharmacyName = getActiveTenantIdentity().tradingName;
     const evaluation = await runAlertEvaluation(db, bus, ctx());
-    const imm = await queueImmediateNotifications(db, bus, ctx(), evaluation.raised, {
+    // Mail is queued from what is STORED (not from this pass's list), so a crash between the
+    // alert and its e-mail loses nothing: the next pass queues what is still owed.
+    const imm = await queueImmediateNotifications(db, bus, ctx());
+    const dig = await queueDueDigests(db, bus, ctx());
+    const delivery = await deliverDueOutbox(db, bus, ctx(), getEmailTransport(), {
       pharmacyName,
     });
-    const dig = await queueDueDigests(db, bus, ctx(), { pharmacyName });
-    const delivery = await deliverDueOutbox(db, bus, ctx(), getEmailTransport());
     const centre = await loadNotificationCentre(db, CURRENT_USER_ID);
     return {
       raised: evaluation.raised.length,

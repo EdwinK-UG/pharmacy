@@ -290,6 +290,7 @@ export async function guardWholesalePayment(
 export async function guardWholesaleReturn(
   trx: Trx,
   payload: LedgerOpPayloadMap['wholesale.return_posted'],
+  deviceId: string,
 ): Promise<LedgerOpPayloadMap['wholesale.return_posted']> {
   const doc = await trx
     .selectFrom('sales_documents')
@@ -361,13 +362,25 @@ export async function guardWholesaleReturn(
       'A walk-in return must be refunded in full: there is no customer account to hold credit',
     );
   }
-  if (payload.shiftId) {
+  // Cash leaving the till must be on a shift's Z-report: it has to be paid from a shift that is
+  // open on THIS device (a drawer belongs to the device it sits at).
+  if (cashBack > 0) {
+    if (!payload.shiftId) {
+      throw new WholesaleValidationError(
+        'A cash refund must be paid from an open shift: open a shift on the retail POS first',
+      );
+    }
     const shift = await trx
       .selectFrom('shifts')
-      .select('id')
+      .select(['status', 'device_id'])
       .where('id', '=', payload.shiftId)
       .executeTakeFirst();
     if (!shift) throw new WholesaleValidationError(`Unknown shift: ${payload.shiftId}`);
+    if (shift.status !== 'open' || shift.device_id !== deviceId) {
+      throw new WholesaleValidationError(
+        'A cash refund must be paid from a shift that is open on this device',
+      );
+    }
   }
 
   // The credit that reduces the invoice is fixed here and carried in the payload, so the result

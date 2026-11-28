@@ -10,27 +10,34 @@ import {
   type AlertType,
   type EmailTransport,
   type NotificationPrefs,
+  type RenderedEmail,
   type Severity,
   type StoredPrefs,
 } from '@dawa/notify';
 import type { Kysely } from 'kysely';
 import { NotificationStateError } from './alert-guards.js';
-import type { RaisedAlert } from './alerts.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import { generateUlid } from './ulid.js';
 
 type Db = Kysely<LedgerDatabase>;
 
-async function loadPrefsByUser(db: Db): Promise<Map<string, StoredPrefs[]>> {
+interface UserPrefs {
+  rows: StoredPrefs[];
+  /** When each preference row was last set (ISO). */
+  updatedAt: Map<string, string>;
+}
+
+async function loadPrefsByUser(db: Db): Promise<Map<string, UserPrefs>> {
   const rows = await db.selectFrom('notification_prefs').selectAll().execute();
-  const map = new Map<string, StoredPrefs[]>();
+  const map = new Map<string, UserPrefs>();
   for (const r of rows) {
-    const list = map.get(r.user_id) ?? [];
-    list.push({
+    const entry: UserPrefs = map.get(r.user_id) ?? { rows: [], updatedAt: new Map() };
+    entry.rows.push({
       alertType: r.alert_type as StoredPrefs['alertType'],
       prefs: JSON.parse(r.prefs_json) as NotificationPrefs,
     });
-    map.set(r.user_id, list);
+    entry.updatedAt.set(r.alert_type, r.updated_at);
+    map.set(r.user_id, entry);
   }
   return map;
 }
@@ -38,6 +45,19 @@ async function loadPrefsByUser(db: Db): Promise<Map<string, StoredPrefs[]>> {
 function wantsEmail(prefs: NotificationPrefs): boolean {
   return prefs.channels.includes('email') && prefs.emailAddress !== null;
 }
+
+/** The newest change among the rows that decide this alert type's preferences. */
+function prefsSince(entry: UserPrefs, type: AlertType): string {
+  const times = [entry.updatedAt.get('*'), entry.updatedAt.get(type)].filter(
+    (t): t is string => t !== undefined,
+  );
+  return times.sort().at(-1) ?? '';
+}
+
+/** Alerts per immediate message. Keeps every `outbox.queued` op small and bounded. */
+export const MAX_ALERTS_PER_MESSAGE = 100;
+
+const SEVERITY_ORDER: Record<string, number> = { critical: 0, warning: 1, info: 2 };
 
 async function queueEmail(
   bus: CommandBus,
@@ -50,18 +70,9 @@ async function queueEmail(
     alertIds: string[];
     notBeforeMs: number;
     period?: 'daily' | 'weekly';
-    items: AlertMessageItem[];
-    pharmacyName: string;
   },
 ): Promise<boolean> {
   const nowMs = ctx.nowMs ?? Date.now();
-  const email = renderAlertEmail({
-    pharmacyName: msg.pharmacyName,
-    kind: msg.kind,
-    ...(msg.period ? { period: msg.period } : {}),
-    items: msg.items,
-    nowMs,
-  });
   try {
     await bus.dispatch(
       {
@@ -71,10 +82,8 @@ async function queueEmail(
           userId: msg.userId,
           channel: 'email',
           toAddress: msg.to,
-          subject: email.subject,
-          bodyText: email.text,
-          bodyHtml: email.html,
           kind: msg.kind,
+          ...(msg.period ? { period: msg.period } : {}),
           dedupeKey: msg.dedupeKey,
           alertIds: msg.alertIds,
           notBefore: new Date(msg.notBeforeMs).toISOString(),
@@ -91,87 +100,145 @@ async function queueEmail(
   }
 }
 
-function toMessageItem(r: RaisedAlert): AlertMessageItem {
+type AlertRow = LedgerDatabase['alerts'];
+
+function toMessageItem(a: AlertRow): AlertMessageItem {
   return {
-    id: r.alertId,
-    kind: r.desired.kind === 'expiry' ? 'expiry' : 'low_stock',
-    severity: r.desired.severity,
-    title: r.desired.title,
-    body: r.desired.body,
-    data: r.desired.data,
+    id: a.id,
+    kind: a.kind as AlertType,
+    severity: a.severity as Severity,
+    title: a.title,
+    body: a.body,
+    data: JSON.parse(a.data_json) as Record<string, unknown>,
   };
 }
 
 /**
- * Queues e-mail for newly raised or escalated alerts, per user preferences: channel, immediate
- * delivery, minimum severity and quiet hours (a message in quiet hours waits for them to end).
- * Alerts raised together reach a user as ONE grouped message. Users on a digest are not mailed
- * here; `queueDueDigests` covers them. Without any saved preference nobody is e-mailed (opt-in).
+ * Queues e-mail for the open alerts each user has not been told about yet, per preferences:
+ * channel, immediate delivery, minimum severity and quiet hours (a message in quiet hours waits
+ * for them to end). Alerts that came up together reach a user as one grouped message.
+ *
+ * The queue is DERIVED FROM STORED STATE, not from what the evaluator just raised: an open alert
+ * (its current id, new or escalated) with no `alert` outbox row for that user is still owed. So a
+ * power cut or error between raising an alert and queueing its e-mail loses nothing; the next
+ * pass queues it. Only alerts raised after the user's preferences were last set are considered,
+ * so turning e-mail on does not mail the whole backlog. Users on a digest are covered by
+ * `queueDueDigests`. Without a saved preference nobody is e-mailed (opt-in).
  */
 export async function queueImmediateNotifications(
   db: Db,
   bus: CommandBus,
   ctx: CommandContext,
-  raised: readonly RaisedAlert[],
-  opts: { pharmacyName: string },
 ): Promise<{ queued: number }> {
-  if (raised.length === 0) return { queued: 0 };
   const nowMs = ctx.nowMs ?? Date.now();
   const byUser = await loadPrefsByUser(db);
+  if (byUser.size === 0) return { queued: 0 };
+  const open = await db.selectFrom('alerts').selectAll().where('status', '=', 'open').execute();
+  if (open.length === 0) return { queued: 0 };
+
   let queued = 0;
-  for (const [userId, rows] of byUser) {
-    // group by release time so quiet hours (and the critical exception) apply per alert
-    const groups = new Map<number, { to: string; items: RaisedAlert[] }>();
-    for (const r of raised) {
-      const type: AlertType = r.desired.kind;
-      const prefs = resolvePrefs(rows, type);
-      if (!wantsEmail(prefs) || prefs.delivery !== 'immediate') continue;
-      if (!meetsMinSeverity(prefs, r.desired.severity)) continue;
-      const at = releaseTime(prefs, r.desired.severity, nowMs);
-      const g = groups.get(at) ?? { to: prefs.emailAddress ?? '', items: [] };
-      g.items.push(r);
-      groups.set(at, g);
+  for (const [userId, entry] of byUser) {
+    const wanted = open.filter((a) => {
+      const type = a.kind as AlertType;
+      const prefs = resolvePrefs(entry.rows, type);
+      return (
+        wantsEmail(prefs) &&
+        prefs.delivery === 'immediate' &&
+        meetsMinSeverity(prefs, a.severity as Severity) &&
+        a.raised_at >= prefsSince(entry, type)
+      );
+    });
+    if (wanted.length === 0) continue;
+
+    const earliest = wanted.map((a) => a.raised_at).sort()[0] ?? '';
+    const sent = await db
+      .selectFrom('notification_outbox')
+      .select('alert_ids_json')
+      .where('user_id', '=', userId)
+      .where('kind', '=', 'alert')
+      .where('created_at', '>=', earliest)
+      .execute();
+    const covered = new Set(sent.flatMap((r) => JSON.parse(r.alert_ids_json) as string[]));
+    const owed = wanted.filter((a) => !covered.has(a.id));
+
+    // group by when (quiet hours) and where (a per-type address) the message goes
+    const groups = new Map<string, { at: number; to: string; alerts: AlertRow[] }>();
+    for (const a of owed) {
+      const prefs = resolvePrefs(entry.rows, a.kind as AlertType);
+      const at = releaseTime(prefs, a.severity as Severity, nowMs);
+      const to = prefs.emailAddress ?? '';
+      const key = `${String(at)}|${to}`;
+      const g = groups.get(key) ?? { at, to, alerts: [] };
+      g.alerts.push(a);
+      groups.set(key, g);
     }
-    for (const [at, g] of groups) {
-      const ids = g.items.map((i) => i.alertId).sort();
-      const ok = await queueEmail(bus, ctx, {
-        userId,
-        to: g.to,
-        kind: 'alert',
-        dedupeKey: `imm:${userId}:email:${ids[0] ?? ''}`,
-        alertIds: ids,
-        notBeforeMs: at,
-        items: g.items.map(toMessageItem),
-        pharmacyName: opts.pharmacyName,
-      });
-      if (ok) queued += 1;
+    for (const g of groups.values()) {
+      g.alerts.sort(
+        (x, y) =>
+          (SEVERITY_ORDER[x.severity] ?? 3) - (SEVERITY_ORDER[y.severity] ?? 3) ||
+          x.id.localeCompare(y.id),
+      );
+      for (let i = 0; i < g.alerts.length; i += MAX_ALERTS_PER_MESSAGE) {
+        const ids = g.alerts.slice(i, i + MAX_ALERTS_PER_MESSAGE).map((a) => a.id);
+        const first = [...ids].sort()[0] ?? '';
+        const ok = await queueEmail(bus, ctx, {
+          userId,
+          to: g.to,
+          kind: 'alert',
+          dedupeKey: `imm:${userId}:email:${first}`,
+          alertIds: ids,
+          notBeforeMs: g.at,
+        });
+        if (ok) queued += 1;
+      }
     }
   }
   return { queued };
 }
 
+/** The open alerts a user's digest of this cadence lists: subscribed types, at or above min severity. */
+async function digestAlerts(
+  db: Db,
+  rows: readonly StoredPrefs[],
+  mode: 'daily' | 'weekly',
+): Promise<AlertRow[]> {
+  const types = ALERT_TYPES.filter((t) => {
+    const p = resolvePrefs(rows, t);
+    return wantsEmail(p) && p.delivery === mode;
+  });
+  if (types.length === 0) return [];
+  const open = await db
+    .selectFrom('alerts')
+    .selectAll()
+    .where('status', '=', 'open')
+    .where('kind', 'in', types)
+    .execute();
+  return open.filter((a) =>
+    meetsMinSeverity(resolvePrefs(rows, a.kind as AlertType), a.severity as Severity),
+  );
+}
+
 /**
  * Queues each user's daily / weekly digest once per period (the period is part of the dedupe
- * key), listing the alerts that are open now. No open alerts means no message.
+ * key). The message lists the alerts that are open when it is delivered, so it is never empty or
+ * stale; no open alerts means none is queued.
  */
 export async function queueDueDigests(
   db: Db,
   bus: CommandBus,
   ctx: CommandContext,
-  opts: { pharmacyName: string },
 ): Promise<{ queued: number }> {
   const nowMs = ctx.nowMs ?? Date.now();
   const byUser = await loadPrefsByUser(db);
   let queued = 0;
-  for (const [userId, rows] of byUser) {
+  for (const [userId, entry] of byUser) {
     for (const mode of ['daily', 'weekly'] as const) {
-      const types = ALERT_TYPES.filter((t) => {
-        const p = resolvePrefs(rows, t);
+      const first = ALERT_TYPES.find((t) => {
+        const p = resolvePrefs(entry.rows, t);
         return wantsEmail(p) && p.delivery === mode;
       });
-      const first = types[0];
       if (!first) continue;
-      const slotPrefs = resolvePrefs(rows, first);
+      const slotPrefs = resolvePrefs(entry.rows, first);
       const slot = latestDigestSlot(slotPrefs, mode, nowMs);
       if (slot.dueAtMs > nowMs) continue;
       const dedupeKey = `digest:${userId}:${slot.key}`;
@@ -181,41 +248,72 @@ export async function queueDueDigests(
         .where('dedupe_key', '=', dedupeKey)
         .executeTakeFirst();
       if (exists) continue;
-
-      const open = await db
-        .selectFrom('alerts')
-        .selectAll()
-        .where('status', '=', 'open')
-        .where('kind', 'in', types)
-        .execute();
-      const items: AlertMessageItem[] = open
-        .filter((a) =>
-          meetsMinSeverity(resolvePrefs(rows, a.kind as AlertType), a.severity as Severity),
-        )
-        .map((a) => ({
-          id: a.id,
-          kind: a.kind as AlertType,
-          severity: a.severity as Severity,
-          title: a.title,
-          body: a.body,
-          data: JSON.parse(a.data_json) as Record<string, unknown>,
-        }));
-      if (items.length === 0) continue;
+      if ((await digestAlerts(db, entry.rows, mode)).length === 0) continue;
       const ok = await queueEmail(bus, ctx, {
         userId,
         to: slotPrefs.emailAddress ?? '',
         kind: 'digest',
         period: mode,
         dedupeKey,
-        alertIds: items.map((i) => i.id).sort(),
+        alertIds: [],
         notBeforeMs: releaseTime(slotPrefs, 'info', nowMs),
-        items,
-        pharmacyName: opts.pharmacyName,
       });
       if (ok) queued += 1;
     }
   }
   return { queued };
+}
+
+export interface OutboxMessageRef {
+  user_id: string;
+  kind: string;
+  period: string | null;
+  alert_ids_json: string;
+}
+
+export interface RenderedOutboxMessage extends RenderedEmail {
+  itemCount: number;
+}
+
+/**
+ * Renders a queued message from the CURRENT alert rows. An `alert` message lists the alerts it
+ * was queued for that are still open; a digest lists the user's open alerts. Returns null when
+ * nothing is left to report (everything was resolved or dismissed in the meantime).
+ */
+export async function renderOutboxMessage(
+  db: Db,
+  msg: OutboxMessageRef,
+  opts: { pharmacyName: string; nowMs: number },
+): Promise<RenderedOutboxMessage | null> {
+  let alerts: AlertRow[];
+  if (msg.kind === 'digest') {
+    const entry = (await loadPrefsByUser(db)).get(msg.user_id);
+    alerts = entry
+      ? await digestAlerts(db, entry.rows, msg.period === 'weekly' ? 'weekly' : 'daily')
+      : [];
+  } else {
+    const ids = JSON.parse(msg.alert_ids_json) as string[];
+    alerts =
+      ids.length === 0
+        ? []
+        : await db
+            .selectFrom('alerts')
+            .selectAll()
+            .where('id', 'in', ids)
+            .where('status', '=', 'open')
+            .execute();
+  }
+  if (alerts.length === 0) return null;
+  const email = renderAlertEmail({
+    pharmacyName: opts.pharmacyName,
+    kind: msg.kind === 'digest' ? 'digest' : 'alert',
+    ...(msg.kind === 'digest'
+      ? { period: msg.period === 'weekly' ? ('weekly' as const) : ('daily' as const) }
+      : {}),
+    items: alerts.map(toMessageItem),
+    nowMs: opts.nowMs,
+  });
+  return { ...email, itemCount: alerts.length };
 }
 
 export const MAX_DELIVERY_ATTEMPTS = 5;
@@ -226,6 +324,8 @@ export interface DeliveryReport {
   retrying: number;
   /** Gave up after the maximum number of attempts. */
   failed: number;
+  /** Dropped because nothing was left to report by the time it was due. */
+  cancelled: number;
   /** Queued messages this device could not try (no SMTP here, or not yet due). */
   waiting: number;
   /** Set when the transport cannot send at all (the PWA, or SMTP not set up). */
@@ -247,7 +347,7 @@ export async function deliverDueOutbox(
   bus: CommandBus,
   ctx: CommandContext,
   transport: EmailTransport,
-  opts: { limit?: number } = {},
+  opts: { pharmacyName: string; limit?: number },
 ): Promise<DeliveryReport> {
   const nowMs = ctx.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -255,6 +355,7 @@ export async function deliverDueOutbox(
     sent: 0,
     retrying: 0,
     failed: 0,
+    cancelled: 0,
     waiting: 0,
     unavailableReason: null,
   };
@@ -279,11 +380,30 @@ export async function deliverDueOutbox(
     .execute();
   let step = 0;
   for (const row of due) {
+    const rendered = await renderOutboxMessage(db, row, { pharmacyName: opts.pharmacyName, nowMs });
+    if (!rendered) {
+      // Everything it was about has since been resolved or dismissed: do not send stale news.
+      await bus.dispatch(
+        {
+          type: 'outbox.status_changed',
+          payload: {
+            outboxId: row.id,
+            status: 'cancelled',
+            attempts: row.attempts,
+            error: 'No longer applies: nothing left to report',
+            at: new Date(nowMs + step).toISOString(),
+          },
+        },
+        { ...ctx, nowMs: nowMs + step++ },
+      );
+      report.cancelled += 1;
+      continue;
+    }
     const result = await transport.send({
       to: row.to_address,
-      subject: row.subject,
-      text: row.body_text,
-      html: row.body_html,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
     });
     const attempts = row.attempts + 1;
     const at = new Date(nowMs + step).toISOString();

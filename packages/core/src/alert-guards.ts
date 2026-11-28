@@ -17,15 +17,6 @@ export class NotificationStateError extends Error {
   }
 }
 
-export const NOTIFICATION_OP_TYPES: readonly LedgerOpType[] = [
-  'alert_rule.set',
-  'alert.raised',
-  'alert.resolved',
-  'alert.dismissed',
-  'outbox.queued',
-  'outbox.status_changed',
-];
-
 /** Validates the alert / outbox ops against the current projections (inside the dispatch txn). */
 export async function guardNotificationOp(
   trx: Trx,
@@ -127,8 +118,8 @@ export async function guardNotificationOp(
       if (row.device_id !== deviceId) {
         throw new NotificationStateError('Only the device that queued a message can deliver it');
       }
-      if (row.status === 'sent') {
-        throw new NotificationStateError('A sent message cannot change state');
+      if (row.status === 'sent' || row.status === 'cancelled') {
+        throw new NotificationStateError(`A ${row.status} message cannot change state`);
       }
       return;
     }

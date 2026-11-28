@@ -58,7 +58,11 @@ export function App() {
   const [catalogueItems, setCatalogueItems] = useState<CataloguePreviewItem[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   // Alerts follow stock: re-checked when the catalogue changes, every ten minutes and on reconnect.
-  const alerts = useAlertsEngine(catalogVersion, !showSpikeHarness);
+  // `stockVersion` bumps on every stock-moving action at the counter (sale, void, refund,
+  // wholesale invoice or return), so "out of stock" is raised right after the last sale.
+  const [stockVersion, setStockVersion] = useState(0);
+  const alerts = useAlertsEngine(catalogVersion + stockVersion, !showSpikeHarness);
+  const onStockChanged = useCallback(() => setStockVersion((v) => v + 1), []);
 
   const refreshCatalogue = useCallback(async () => {
     if (showSpikeHarness) return;
@@ -484,6 +488,7 @@ export function App() {
               onCartActiveChange={setPosActive}
               onCatalogMutated={() => {
                 void refreshCatalogue();
+                onStockChanged();
               }}
             />
           ) : desk === 'alerts' ? (
@@ -502,6 +507,7 @@ export function App() {
               onActiveChange={setPosActive}
               onCatalogMutated={() => {
                 void refreshCatalogue();
+                onStockChanged();
               }}
             />
           ))}

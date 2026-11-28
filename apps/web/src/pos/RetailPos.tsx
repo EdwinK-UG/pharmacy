@@ -1279,6 +1279,7 @@ export function RetailPos({
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
         setStatusBanner(`Voided sale ${sale.number}`);
+        onCatalogMutated(); // stock changed: alerts re-check
       },
     });
   };
@@ -1333,6 +1334,7 @@ export function RetailPos({
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
         setStatusBanner(`Refunded sale ${sale.number}`);
+        onCatalogMutated(); // stock changed: alerts re-check
       },
     });
   };

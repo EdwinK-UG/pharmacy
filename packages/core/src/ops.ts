@@ -645,18 +645,24 @@ export const AlertRuleRemovedPayloadSchema = z.object({
   scopeId: z.string().min(1).nullable(),
 });
 
+/**
+ * A message waiting to leave the device. The op holds REFERENCES only (alert ids, or the digest
+ * period): the subject and body are rendered from the alert rows at delivery time. Embedding the
+ * rendered HTML would put a copy of every digest (hundreds of KB on a big catalogue) into the
+ * append-only, hash-chained ledger, where it can never be removed.
+ */
 export const OutboxQueuedPayloadSchema = z.object({
   outboxId: z.string().min(1),
   userId: z.string().min(1),
   channel: z.enum(['email', 'sms']),
   toAddress: z.string().min(1),
-  subject: z.string().min(1),
-  bodyText: z.string().min(1),
-  bodyHtml: z.string().nullable(),
   kind: z.enum(['alert', 'digest']),
+  /** For a digest: how often it is sent. A digest lists the user's open alerts at delivery. */
+  period: z.enum(['daily', 'weekly']).nullable().optional(),
   /** A logical message is queued once: a second request with the same key is rejected. */
   dedupeKey: z.string().min(1),
-  alertIds: z.array(z.string().min(1)),
+  /** The alerts an `alert` message is about (at most 100 per message; empty for a digest). */
+  alertIds: z.array(z.string().min(1)).max(100),
   /** Do not send before this instant (quiet hours end, digest time). */
   notBefore: z.string().min(1),
   createdAt: z.string().min(1),
@@ -664,7 +670,8 @@ export const OutboxQueuedPayloadSchema = z.object({
 
 export const OutboxStatusChangedPayloadSchema = z.object({
   outboxId: z.string().min(1),
-  status: z.enum(['queued', 'sent', 'failed']),
+  /** `cancelled`: nothing left to report by the time it was due (the alerts were resolved). */
+  status: z.enum(['queued', 'sent', 'failed', 'cancelled']),
   attempts: safeInt.nonnegative(),
   error: z.string().nullable(),
   /** New earliest send time (retry back-off); unchanged when absent. */
