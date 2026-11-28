@@ -1,0 +1,111 @@
+import { parseDosageShorthand } from '@dawa/core';
+import type { TenantIdentity } from '@dawa/licensing';
+import type {
+  ReceiptDocument,
+  ReceiptLineItem,
+  ReceiptOptions,
+  ReceiptPaymentItem,
+  WarningCode,
+} from '@dawa/print';
+import type { PrintSettings } from './print-settings.js';
+
+/** What a cart line needs to be printed. A subset of the POS cart line. */
+export interface PrintableCartLine {
+  brandName: string;
+  strengthLabel: string;
+  genericName?: string | null;
+  dosageForm: string;
+  unitName: string;
+  qty: number;
+  unitPriceUgx: number;
+  discountUgx: number;
+  /** The counter shorthand as typed, e.g. `1x3x5`. */
+  dosageShorthand: string;
+  /** Instruction text stored with the line when it was entered (used if the shorthand is gone). */
+  labelInstructions: string | null;
+  labelWarnings?: readonly WarningCode[] | undefined;
+}
+
+/** "ml" for liquids, otherwise the dosage form ("tablet", "capsule"...), as in the dose text. */
+export function doseUnitWord(dosageForm: string): string {
+  return dosageForm === 'syrup' || dosageForm === 'suspension' ? 'ml' : dosageForm;
+}
+
+/**
+ * The dose text printed on a label: always generated from the 1x3x5 shorthand (so what the
+ * pharmacist typed is what prints). Falls back to the stored text only when there is no valid
+ * shorthand. Never free-typed clinical content (HANDOFF §4 rule 8).
+ */
+export function doseInstructionsFor(line: PrintableCartLine): string | null {
+  const parsed = parseDosageShorthand(line.dosageShorthand, doseUnitWord(line.dosageForm));
+  return parsed?.instructions ?? line.labelInstructions?.trim() ?? null;
+}
+
+/**
+ * "Name or phone" is one free field at the counter. Only a name goes on a label: a bare phone
+ * number is customer data that has no business on a pack (HANDOFF §4 rule 11).
+ */
+export function patientNameFrom(customerLabel: string): string | null {
+  const t = customerLabel.trim();
+  return /\p{L}/u.test(t) ? t : null;
+}
+
+export interface BuildReceiptInput {
+  tenant: TenantIdentity;
+  receiptNumber: string;
+  issuedAtIso: string;
+  cashierName: string;
+  customerLabel: string;
+  settings: PrintSettings;
+  lines: readonly PrintableCartLine[];
+  subtotalUgx: number;
+  discountUgx: number;
+  roundingUgx: number;
+  totalUgx: number;
+  payments: readonly ReceiptPaymentItem[];
+  changeUgx: number;
+}
+
+/**
+ * The printed sale. Pharmacy identity comes from the single tenant source only (`tenant.ts`, the
+ * verified licence from M11): trading name, legal name and address always, TIN only if set.
+ */
+export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument {
+  const lines: ReceiptLineItem[] = input.lines.map((l) => ({
+    name: `${l.brandName} ${l.strengthLabel}`.trim(),
+    genericName: l.genericName ?? null,
+    qty: l.qty,
+    unitLabel: l.unitName,
+    unitPriceUgx: l.unitPriceUgx,
+    lineTotalUgx: l.qty * l.unitPriceUgx - l.discountUgx,
+    labelInstructions: doseInstructionsFor(l),
+    // "Keep out of reach of children" always prints; the dispenser adds Shake well / Complete the course.
+    warnings: ['keep_out_of_reach', ...(l.labelWarnings ?? [])],
+  }));
+  return {
+    tradingName: input.tenant.tradingName,
+    legalName: input.tenant.legalName,
+    address: input.tenant.address,
+    tin: input.tenant.tin,
+    receiptNumber: input.receiptNumber,
+    issuedAtIso: input.issuedAtIso,
+    cashierName: input.cashierName,
+    patientName: patientNameFrom(input.customerLabel),
+    dispenserInitials: input.settings.dispenserInitials || null,
+    lines,
+    subtotalUgx: input.subtotalUgx,
+    discountUgx: input.discountUgx,
+    roundingUgx: input.roundingUgx,
+    totalUgx: input.totalUgx,
+    payments: input.payments,
+    changeUgx: input.changeUgx,
+  };
+}
+
+/**
+ * With a label printer the labels carry the dose and the receipt keeps a compact copy as backup;
+ * without one the receipt carries tear-off slips (PLAN §9.6 "Budget" setup).
+ */
+export function receiptOptionsFor(settings: PrintSettings): ReceiptOptions {
+  return { dose: settings.labelSize === 'off' ? 'tearOff' : 'list' };
+}

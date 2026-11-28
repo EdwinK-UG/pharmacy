@@ -8,3 +8,4 @@ apps/web/public/ort/
 apps/web/public/ocr-models/
 docs/
 data/fixtures-private/
+packages/print/src/__golden__/

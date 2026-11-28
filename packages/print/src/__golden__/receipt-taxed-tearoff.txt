@@ -1,0 +1,34 @@
+            DAWA DEMO PHARMACY
+        DAWA DEMO PHARMACY LIMITED
+      Plot 12, Kampala Road, Kampala
+          Tel: +256 700 000 000
+             TIN: 1000123456
+------------------------------------------
+Receipt: RCP-T1-000001    06/01/2026 00:30
+Cashier: Cashier 1
+------------------------------------------
+Coartem 20/120mg
+  24 tablet x UGX 1,500         UGX 36,000
+------------------------------------------
+Subtotal                        UGX 36,000
+Rounding                           UGX -50
+TOTAL                           UGX 35,950
+------------------------------------------
+cash                            UGX 40,000
+CHANGE                           UGX 4,050
+------------------------------------------
+        Thank you. Get well soon!
+          - - - tear here - - -
+DAWA DEMO PHARMACY
+Plot 12, Kampala Road, Kampala
+Tel: +256 700 000 000
+TIN: 1000123456
+------------------------------------------
+Coartem 20/120mg
+(Artemether/Lumefantrine)
+Qty: 24 tablet | 06/01/2026
+Dispensed by: ____
+Take 4 tablets twice a day for 3 days
+! Keep out of reach of children
+! Shake well
+! Complete the course

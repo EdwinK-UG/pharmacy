@@ -23,17 +23,26 @@ import {
   type UgxRoundingStep,
 } from '@dawa/core';
 import {
-  BackgroundPrintQueue,
-  BrowserPrintTransport,
-  MockPrinterTransport,
+  labelDocumentsFromReceipt,
+  LABEL_SIZES,
+  type BackgroundPrintQueue,
   type PrintJobStatus,
-  type ReceiptDocument,
+  type WarningCode,
 } from '@dawa/print';
 import type { IndexedProduct, SearchHit } from '@dawa/search';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { MANAGER_PIN } from '../manager-pin.js';
+import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
+import {
+  loadPrintSettings,
+  sanitizePrintSettings,
+  savePrintSettings,
+  type LabelMode,
+  type PrintSettings,
+} from '../print/print-settings.js';
+import { createPrintQueue } from '../print/queue.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
@@ -82,6 +91,8 @@ export interface CartLine {
   costBaseUgx: number;
   dosageShorthand: string;
   labelInstructions: string | null;
+  /** Standard label warnings for this item (default: keep out of reach of children). */
+  labelWarnings?: WarningCode[];
   suggestedBaseQty?: number | null;
   unallocatedNegative: boolean;
 }
@@ -128,13 +139,14 @@ export function RetailPos({
     new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>(),
   );
 
-  const printQueueRef = useRef<BackgroundPrintQueue>(
-    new BackgroundPrintQueue(
-      typeof navigator !== 'undefined' && navigator.webdriver
-        ? new MockPrinterTransport()
-        : new BrowserPrintTransport(),
-    ),
-  );
+  // One print queue per tab, created on first use (never during render of a later sale).
+  const printQueueRef = useRef<BackgroundPrintQueue | null>(null);
+  const getPrintQueue = useCallback(() => {
+    printQueueRef.current ??= createPrintQueue();
+    return printQueueRef.current;
+  }, []);
+  const [printSettings, setPrintSettings] = useState<PrintSettings>(() => loadPrintSettings());
+  const [printSetupOpen, setPrintSetupOpen] = useState(false);
 
   const [productsById, setProductsById] = useState<Map<string, PosProductRecord>>(new Map());
   const [barcodeToProductId, setBarcodeToProductId] = useState<Map<string, string>>(new Map());
@@ -152,7 +164,13 @@ export function RetailPos({
 
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
-  const [lastPrintJob, setLastPrintJob] = useState<PrintJobStatus | null>(null);
+  // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
+  const [lastSaleJobs, setLastSaleJobs] = useState<{
+    receipt: PrintJobStatus;
+    labels: PrintJobStatus | null;
+  } | null>(null);
+  const [, setPrintTick] = useState(0);
+  useEffect(() => getPrintQueue().subscribe(() => setPrintTick((n) => n + 1)), [getPrintQueue]);
 
   // Tender modal state
   const [tenderOpen, setTenderOpen] = useState(false);
@@ -815,35 +833,44 @@ export function RetailPos({
           },
         );
 
-        const receiptDoc: ReceiptDocument = {
-          tradingName: tenant.tradingName,
-          legalName: tenant.legalName,
-          address: tenant.address,
-          tin: null, // Pilot has no TIN
-          receiptNumber,
-          issuedAtIso: createdAt,
-          cashierName: 'Counter Cashier',
-          lines: cart.map((l) => ({
-            name: `${l.brandName} ${l.strengthLabel}`.trim(),
-            qty: l.qty,
-            unitLabel: l.unitName,
-            unitPriceUgx: l.unitPriceUgx,
-            lineTotalUgx: l.qty * l.unitPriceUgx - l.discountUgx,
-            labelInstructions: l.labelInstructions,
-          })),
-          subtotalUgx: summary.subtotalUgx as number,
-          discountUgx: summary.discountUgx as number,
-          roundingUgx: summary.roundingDeltaUgx as number,
-          totalUgx: summary.payableTotalUgx as number,
-          payments: effectivePayments.map((p) => ({
-            method: p.method,
-            amountUgx: p.amountUgx as number,
-            ref: p.ref ?? null,
-          })),
-          changeUgx: summary.changeDueUgx as number,
-        };
-        const job = printQueueRef.current.enqueue(receiptDoc);
-        setLastPrintJob(job);
+        // The sale is committed. Printing is best effort: a printer problem is shown in the
+        // status line with a retry and can never undo, delay or fail the sale.
+        let printNote = '';
+        try {
+          const settings = printSettings;
+          const receiptDoc = buildReceiptDocument({
+            tenant,
+            receiptNumber,
+            issuedAtIso: createdAt,
+            cashierName: 'Counter Cashier',
+            customerLabel,
+            settings,
+            lines: cart.map((l) => ({
+              ...l,
+              genericName: productsById.get(l.productId)?.genericName ?? null,
+            })),
+            subtotalUgx: summary.subtotalUgx as number,
+            discountUgx: summary.discountUgx as number,
+            roundingUgx: summary.roundingDeltaUgx as number,
+            totalUgx: summary.payableTotalUgx as number,
+            payments: effectivePayments.map((p) => ({
+              method: p.method,
+              amountUgx: p.amountUgx as number,
+              ref: p.ref ?? null,
+            })),
+            changeUgx: summary.changeDueUgx as number,
+          });
+          const queue = getPrintQueue();
+          const receipt = queue.enqueue(receiptDoc, receiptOptionsFor(settings));
+          const labelDocs = labelDocumentsFromReceipt(receiptDoc);
+          const labels =
+            settings.labelSize !== 'off' && labelDocs.length > 0
+              ? queue.enqueueLabels(labelDocs, settings.labelSize, receiptNumber)
+              : null;
+          setLastSaleJobs({ receipt, labels });
+        } catch (err) {
+          printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
+        }
 
         setCart([]);
         await persistActiveDraft([]);
@@ -852,7 +879,7 @@ export function RetailPos({
         setCustomerOpen(false);
         setTenderOpen(false);
         setStatusBanner(
-          `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}`,
+          `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}${printNote}`,
         );
         const soldProductIds = [...new Set(cart.map((l) => l.productId))];
         await loadPosState({ incrementalStockProductIds: soldProductIds });
@@ -874,6 +901,9 @@ export function RetailPos({
       customerLabel,
       activeShiftId,
       tenant,
+      printSettings,
+      productsById,
+      getPrintQueue,
       persistActiveDraft,
       loadPosState,
       onCatalogMutated,
@@ -1377,11 +1407,45 @@ export function RetailPos({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          {lastPrintJob && (
-            <span data-testid="print-status" className="text-teal-700 font-medium">
-              Receipt {lastPrintJob.receiptNumber}: {lastPrintJob.status}
+          {lastSaleJobs && (
+            <span className="flex items-center gap-2">
+              <span data-testid="print-status" className="text-teal-700 font-medium">
+                Receipt {lastSaleJobs.receipt.receiptNumber}: {lastSaleJobs.receipt.status}
+              </span>
+              {lastSaleJobs.labels && (
+                <span data-testid="print-status-labels" className="text-teal-700 font-medium">
+                  Labels: {lastSaleJobs.labels.status}
+                </span>
+              )}
+              {[lastSaleJobs.receipt, lastSaleJobs.labels].some((j) => j?.status === 'failed') && (
+                <span data-testid="print-error" className="text-red-700">
+                  {[lastSaleJobs.receipt, lastSaleJobs.labels]
+                    .map((j) => j?.error)
+                    .find((e) => e) ?? 'Printer problem'}
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="print-reprint"
+                onClick={() => {
+                  const q = getPrintQueue();
+                  q.retry(lastSaleJobs.receipt.id);
+                  if (lastSaleJobs.labels) q.retry(lastSaleJobs.labels.id);
+                }}
+                className="rounded border border-slate-300 px-2 py-0.5 text-slate-700 hover:bg-slate-50"
+              >
+                Reprint
+              </button>
             </span>
           )}
+          <button
+            type="button"
+            data-testid="print-setup-btn"
+            onClick={() => setPrintSetupOpen((o) => !o)}
+            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50"
+          >
+            Print setup
+          </button>
           <button
             type="button"
             data-testid="shift-zreport-btn"
@@ -1394,6 +1458,60 @@ export function RetailPos({
           </button>
         </div>
       </div>
+
+      {printSetupOpen && (
+        <div
+          data-testid="print-setup-panel"
+          className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-end gap-4 text-xs"
+        >
+          <label className="flex flex-col gap-1 font-semibold text-slate-700">
+            Label printer on this device
+            <select
+              data-testid="print-label-size"
+              value={printSettings.labelSize}
+              onChange={(e) => {
+                const next = sanitizePrintSettings({
+                  ...printSettings,
+                  labelSize: e.target.value as LabelMode,
+                });
+                setPrintSettings(next);
+                savePrintSettings(next);
+              }}
+              className="rounded border border-slate-300 px-2 py-1 font-normal"
+            >
+              <option value="off">None: print dose slips on the receipt</option>
+              {LABEL_SIZES.map((size) => (
+                <option key={size} value={size}>
+                  {size.replace('x', ' × ')} mm labels
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 font-semibold text-slate-700">
+            Dispenser initials
+            <input
+              data-testid="print-initials"
+              type="text"
+              maxLength={6}
+              value={printSettings.dispenserInitials}
+              onChange={(e) => {
+                const next = sanitizePrintSettings({
+                  ...printSettings,
+                  dispenserInitials: e.target.value,
+                });
+                setPrintSettings(next);
+                savePrintSettings(next);
+              }}
+              placeholder="blank = write-in line"
+              className="w-40 rounded border border-slate-300 px-2 py-1 font-normal"
+            />
+          </label>
+          <p className="max-w-md text-slate-500">
+            Pharmacy name, address and TIN (if any) come from the licence. Instructions come from
+            the dose shorthand on each line (e.g. 1x3x5). Setting is kept on this device only.
+          </p>
+        </div>
+      )}
 
       {/* Optional Customer Bar (F2) */}
       {customerOpen && (
@@ -1578,10 +1696,7 @@ export function RetailPos({
             ) : (
               <ul data-testid="pos-cart-lines" className="divide-y divide-slate-100 space-y-2">
                 {cart.map((line, idx) => {
-                  const unitWord =
-                    line.dosageForm === 'syrup' || line.dosageForm === 'suspension'
-                      ? 'ml'
-                      : line.dosageForm;
+                  const unitWord = doseUnitWord(line.dosageForm);
                   return (
                     <li
                       key={line.lineKey}
@@ -1699,6 +1814,44 @@ export function RetailPos({
                         {line.labelInstructions && (
                           <span className="text-teal-800">{line.labelInstructions}</span>
                         )}
+                        {line.labelInstructions &&
+                          (
+                            [
+                              ['shake_well', 'Shake well'],
+                              ['complete_course', 'Complete the course'],
+                            ] as const
+                          ).map(([code, text]) => {
+                            const on = (line.labelWarnings ?? []).includes(code);
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                data-testid={`warn-${code}-${String(idx)}`}
+                                aria-pressed={on}
+                                onClick={() => {
+                                  updateCart((prev) =>
+                                    prev.map((l, i) => {
+                                      if (i !== idx) return l;
+                                      const cur = l.labelWarnings ?? [];
+                                      return {
+                                        ...l,
+                                        labelWarnings: cur.includes(code)
+                                          ? cur.filter((c) => c !== code)
+                                          : [...cur, code],
+                                      };
+                                    }),
+                                  );
+                                }}
+                                className={`rounded px-1.5 py-0.5 text-[11px] ${
+                                  on
+                                    ? 'bg-amber-200 text-amber-900'
+                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                }`}
+                              >
+                                {text}
+                              </button>
+                            );
+                          })}
                         {line.suggestedBaseQty && line.unitBaseQty === 1 && (
                           <button
                             type="button"

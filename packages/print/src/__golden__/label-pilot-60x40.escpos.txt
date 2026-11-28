@@ -1,0 +1,11 @@
+<INIT><CP437><FONT-B><SPACING 20><BOLD>TITANIUM FAMILY MEDICARE</BOLD>
+Masanafu, Sentema Road, Kampala
+-------------------------------------------------
+Patient: Nakato Sarah
+<BOLD>Amoxicillin 500mg</BOLD>
+(Amoxicillin)
+Qty: 15 capsule | 28/11/2026 | Dispensed by: EK
+<BOLD>Take 1 capsule 3 times a day for 5 days</BOLD>
+! Keep out of reach of children
+! Complete the course
+<FF>

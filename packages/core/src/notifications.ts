@@ -58,6 +58,30 @@ function prefsSince(entry: UserPrefs, type: AlertType): string {
   return times.sort().at(-1) ?? '';
 }
 
+/** SQLite caps bound parameters per statement (999 on older builds): look ids up in chunks. */
+const LOOKUP_CHUNK = 500;
+
+/** The subset of `alertIds` that already has an `alert` message queued or sent for this user. */
+export async function coveredAlertIds(
+  db: Db,
+  userId: string,
+  alertIds: readonly string[],
+): Promise<Set<string>> {
+  const covered = new Set<string>();
+  for (let i = 0; i < alertIds.length; i += LOOKUP_CHUNK) {
+    const chunk = alertIds.slice(i, i + LOOKUP_CHUNK);
+    const rows = await db
+      .selectFrom('notification_outbox_alerts')
+      .select('alert_id')
+      .where('user_id', '=', userId)
+      .where('kind', '=', 'alert')
+      .where('alert_id', 'in', chunk)
+      .execute();
+    for (const r of rows) covered.add(r.alert_id);
+  }
+  return covered;
+}
+
 /** Alerts per immediate message. Keeps every `outbox.queued` op small and bounded. */
 export const MAX_ALERTS_PER_MESSAGE = 100;
 
@@ -154,17 +178,13 @@ export async function queueImmediateNotifications(
     });
     if (wanted.length === 0) continue;
 
-    // Which alert ids already have a message? No time filter (wall clocks can go backwards);
-    // the newest rows bound the work.
-    const sent = await db
-      .selectFrom('notification_outbox')
-      .select('alert_ids_json')
-      .where('user_id', '=', userId)
-      .where('kind', '=', 'alert')
-      .orderBy('created_at', 'desc')
-      .limit(2000)
-      .execute();
-    const covered = new Set(sent.flatMap((r) => JSON.parse(r.alert_ids_json) as string[]));
+    // Which of these alert ids already have a message? An indexed lookup by alert id (no wall-
+    // clock window, so a long history or a PC clock that jumped cannot hide a sent message).
+    const covered = await coveredAlertIds(
+      db,
+      userId,
+      wanted.map((a) => a.id),
+    );
     const owed = wanted.filter((a) => !covered.has(a.id));
 
     // group by when (quiet hours) and where (a per-type address) the message goes
@@ -377,11 +397,12 @@ export async function deliverDueOutbox(
   if (!status.available) {
     report.unavailableReason = status.reason ?? 'E-mail delivery is not available on this device';
   }
-  const due = await mine()
-    .where('not_before', '<=', nowIso)
-    .orderBy('not_before', 'asc')
-    .limit(opts.limit ?? 20)
-    .execute();
+  // Where this device can send, a batch is bounded and every row in it leaves the due set (sent,
+  // cancelled, failed, or pushed back by retry back-off), so the next pass reaches the rest.
+  // Where it cannot send (the PWA), nothing leaves the due set except by cancelling, so a limit
+  // would let 20 live rows hide every stale one behind them: check ALL due rows.
+  const dueQuery = mine().where('not_before', '<=', nowIso).orderBy('not_before', 'asc');
+  const due = await (status.available ? dueQuery.limit(opts.limit ?? 20) : dueQuery).execute();
   let step = 0;
   for (const row of due) {
     const rendered = await renderOutboxMessage(db, row, { pharmacyName: opts.pharmacyName, nowMs });

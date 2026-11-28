@@ -10,7 +10,9 @@ import {
 import { describe, expect, it } from 'vitest';
 import { NotificationStateError } from './alert-guards.js';
 import { noForecast, runAlertEvaluation } from './alerts.js';
+import { runLedgerMigrations } from '@dawa/db';
 import {
+  coveredAlertIds,
   deliverDueOutbox,
   dismissAlert,
   markAlertsRead,
@@ -732,6 +734,183 @@ describe('alerts survive a projection rebuild', () => {
       await rebuildProjections(h.db);
       expect(await snap()).toEqual(before);
       expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('M08 carry-overs: outbox coverage by alert id and PWA cancel sweep', () => {
+  const queueRaw = (
+    h: TestHarness,
+    i: number,
+    alertIds: string[],
+    notBeforeMs: number,
+    kind: 'alert' | 'digest' = 'alert',
+  ) =>
+    h.bus.dispatch(
+      {
+        type: 'outbox.queued',
+        payload: {
+          outboxId: `ob-raw-${String(i)}`,
+          userId: 'usr-owner',
+          channel: 'email',
+          toAddress: 'owner@example.ug',
+          kind,
+          ...(kind === 'digest' ? { period: 'daily' as const } : {}),
+          dedupeKey: `raw:${String(i)}`,
+          alertIds,
+          notBefore: new Date(notBeforeMs).toISOString(),
+          createdAt: new Date(T0 + i).toISOString(),
+        },
+      },
+      h.ctx({ nowMs: T0 + i }),
+    );
+
+  it('finds coverage by alert id however many newer messages exist or whatever their clocks say', async () => {
+    const h = await setupHarness();
+    try {
+      await seedExpiring(h);
+      await setPrefs(h, 'usr-owner', '*', OWNER);
+      await evaluate(h);
+      expect((await queueNow(h)).queued).toBe(1);
+      const alertIds = (await h.db.selectFrom('alerts').select('id').execute()).map((a) => a.id);
+      expect(alertIds.length).toBeGreaterThan(0);
+
+      // 2,100 newer messages for the same user (the old query only looked at the newest 2,000),
+      // written straight into the projection tables to keep the test fast.
+      const filler = Array.from({ length: 2100 }, (_, i) => ({
+        id: `ob-filler-${String(i)}`,
+        user_id: 'usr-owner',
+        channel: 'email',
+        to_address: 'owner@example.ug',
+        kind: 'alert',
+        period: null,
+        dedupe_key: `filler:${String(i)}`,
+        alert_ids_json: JSON.stringify([`other-${String(i)}`]),
+        status: 'sent',
+        attempts: 1,
+        last_error: null,
+        not_before: new Date(T0).toISOString(),
+        device_id: 'x',
+        // a PC clock that jumped far ahead made these look "newer" than the real message
+        created_at: new Date(T0 + 365 * DAY + i).toISOString(),
+        sent_at: null,
+      }));
+      for (let i = 0; i < filler.length; i += 200) {
+        await h.db
+          .insertInto('notification_outbox')
+          .values(filler.slice(i, i + 200))
+          .execute();
+      }
+      const covered = await coveredAlertIds(h.db, 'usr-owner', alertIds);
+      expect([...covered].sort()).toEqual([...alertIds].sort());
+      // and the evaluator does not queue the same alerts again
+      expect((await queueNow(h, T0 + 1000)).queued).toBe(0);
+      // other users and digests do not count as coverage
+      expect((await coveredAlertIds(h.db, 'usr-other', alertIds)).size).toBe(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('looks up more ids than one SQL statement can bind', async () => {
+    const h = await setupHarness();
+    try {
+      await queueRaw(
+        h,
+        1,
+        Array.from({ length: 100 }, (_, i) => `a-${String(i)}`),
+        T0,
+      );
+      const ids = Array.from({ length: 1300 }, (_, i) => `a-${String(i)}`);
+      expect((await coveredAlertIds(h.db, 'usr-owner', ids)).size).toBe(100);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('rebuilds the coverage projection identically and backfills a database that predates it', async () => {
+    const h = await setupHarness();
+    try {
+      await seedExpiring(h);
+      await setPrefs(h, 'usr-owner', '*', OWNER);
+      await evaluate(h);
+      await queueNow(h);
+      const read = () =>
+        h.db
+          .selectFrom('notification_outbox_alerts')
+          .selectAll()
+          .orderBy('outbox_id')
+          .orderBy('alert_id')
+          .execute();
+      const before = await read();
+      expect(before.length).toBeGreaterThan(0);
+      await rebuildProjections(h.db);
+      expect(await read()).toEqual(before);
+
+      // an older database: outbox rows exist, the new table does not
+      await h.db.deleteFrom('notification_outbox_alerts').execute();
+      await runLedgerMigrations(h.db);
+      expect(await read()).toEqual(before);
+      await runLedgerMigrations(h.db); // idempotent
+      expect(await read()).toEqual(before);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('counts only alert messages (not digests) as coverage', async () => {
+    const h = await setupHarness();
+    try {
+      await queueRaw(h, 1, ['a-1'], T0, 'digest');
+      await queueRaw(h, 2, ['a-2'], T0, 'alert');
+      expect([...(await coveredAlertIds(h.db, 'usr-owner', ['a-1', 'a-2']))]).toEqual(['a-2']);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('cancels every stale message where SMTP is unavailable, even behind 20+ live ones (PWA)', async () => {
+    const h = await setupHarness();
+    try {
+      await seedExpiring(h);
+      await setPrefs(h, 'usr-owner', '*', {
+        channels: ['email'],
+        emailAddress: 'owner@example.ug',
+      });
+      await evaluate(h);
+      const alerts = await h.db.selectFrom('alerts').selectAll().execute();
+      const b1 = alerts.find((a) => a.dedupe_key === 'expiry:b-1');
+      const b2 = alerts.find((a) => a.dedupe_key === 'expiry:b-2');
+      expect(b1 && b2).toBeTruthy();
+      // 25 messages for the alert that stays open, due EARLIER than the stale ones...
+      for (let i = 0; i < 25; i += 1) await queueRaw(h, i, [b2?.id ?? ''], T0 - 2 * DAY + i);
+      // ...then 5 for the alert that gets resolved
+      for (let i = 100; i < 105; i += 1) await queueRaw(h, i, [b1?.id ?? ''], T0 - DAY + i);
+      await h.bus.dispatch(
+        {
+          type: 'stock.moved',
+          payload: {
+            movementId: 'm-b1',
+            batchId: 'b-1',
+            productId: 'p-pcm',
+            qtyBase: -300,
+            movementType: 'dispose',
+            reason: 'expired',
+          },
+        },
+        h.ctx(),
+      );
+      await evaluate(h, T0 + 1000);
+      const t = new FakeTransport();
+      t.available = false;
+      const rep = await deliver(h, t, T0 + 2000);
+      expect(rep.cancelled).toBe(5);
+      expect(rep.waiting).toBe(25);
+      const rows = await outboxRows(h);
+      expect(rows.filter((r) => r.status === 'cancelled')).toHaveLength(5);
+      expect(rows.filter((r) => r.status === 'queued')).toHaveLength(25);
     } finally {
       h.close();
     }

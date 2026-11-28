@@ -56,9 +56,13 @@ export const DOSAGE_SHORTHAND_PRESETS: readonly DosagePreset[] = [
   },
 ];
 
+/** Measures that are written the same in singular and plural ("5 ml", never "5 mls"). */
+const INVARIANT_UNITS = new Set(['ml', 'mg', 'g', 'mcg', 'iu', 'cc']);
+
 function pluralizeUnit(unitName: string, count: number): string {
   if (count === 1) return unitName;
   if (unitName.endsWith('s')) return unitName;
+  if (INVARIANT_UNITS.has(unitName.toLowerCase())) return unitName;
   if (unitName === 'suppository') return 'suppositories';
   return `${unitName}s`;
 }

@@ -477,6 +477,18 @@ export interface NotificationOutboxTable {
   sent_at: string | null;
 }
 
+/**
+ * One row per (outbox message, alert it covers): lets "which alerts already have a message for
+ * this user?" be an indexed lookup by alert id instead of parsing `alert_ids_json` of recent rows.
+ */
+export interface NotificationOutboxAlertsTable {
+  outbox_id: string;
+  alert_id: string;
+  user_id: string;
+  /** alert | digest (only `alert` rows count as "already told") */
+  kind: string;
+}
+
 export interface LedgerDatabase {
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
@@ -515,6 +527,7 @@ export interface LedgerDatabase {
   alert_reads: AlertReadsTable;
   notification_prefs: NotificationPrefsTable;
   notification_outbox: NotificationOutboxTable;
+  notification_outbox_alerts: NotificationOutboxAlertsTable;
 }
 
 export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<void> {
@@ -1081,4 +1094,43 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   await sql`CREATE INDEX IF NOT EXISTS idx_outbox_status ON notification_outbox (status, not_before)`.execute(
     db,
   );
+  await sql`
+    CREATE TABLE IF NOT EXISTS notification_outbox_alerts (
+      outbox_id TEXT NOT NULL,
+      alert_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      PRIMARY KEY (outbox_id, alert_id)
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_outbox_alerts_lookup ON notification_outbox_alerts (user_id, kind, alert_id)`.execute(
+    db,
+  );
+  await backfillOutboxAlerts(db);
+}
+
+/**
+ * Databases created before `notification_outbox_alerts` existed hold outbox rows without
+ * projection rows. Fill them in once (a no-op when the projection already has rows, or when
+ * there is nothing to fill). `INSERT OR IGNORE` makes a half-finished run safe to repeat.
+ */
+async function backfillOutboxAlerts(db: Kysely<LedgerDatabase>): Promise<void> {
+  const has = await db
+    .selectFrom('notification_outbox_alerts')
+    .select('outbox_id')
+    .limit(1)
+    .execute();
+  if (has.length > 0) return;
+  const rows = await db
+    .selectFrom('notification_outbox')
+    .select(['id', 'user_id', 'kind', 'alert_ids_json'])
+    .execute();
+  for (const r of rows) {
+    for (const alertId of JSON.parse(r.alert_ids_json) as string[]) {
+      await sql`
+        INSERT OR IGNORE INTO notification_outbox_alerts (outbox_id, alert_id, user_id, kind)
+        VALUES (${r.id}, ${alertId}, ${r.user_id}, ${r.kind})
+      `.execute(db);
+    }
+  }
 }
