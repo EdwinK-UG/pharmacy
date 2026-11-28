@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBrandPack, windowsSigningConfig } from '../../../packages/licensing/dist/index.js';
+import { buildBrandOverlay } from './brand-overlay.mjs';
 
 /**
  * Runs the Tauri CLI with a brand overlay (PLAN §14.2 "branded builds"): the installer and window
@@ -31,6 +32,10 @@ if (!existsSync(brandPath)) {
 }
 const brand = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')));
 
+const baseConfig = JSON.parse(
+  readFileSync(resolve(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'),
+);
+
 const assetDir = resolve(brandRoot, brandName);
 const icons = ['icon.ico', 'icon.png'].map((f) => join(assetDir, f)).filter((f) => existsSync(f));
 
@@ -47,14 +52,7 @@ const overlayPath = join(tempDir, 'brand.tauri.conf.json');
 writeFileSync(
   overlayPath,
   JSON.stringify(
-    {
-      productName: brand.appName,
-      app: { windows: [{ title: brand.appName }] },
-      bundle: {
-        ...(icons.length > 0 ? { icon: icons } : {}),
-        ...(signing ? signing.bundle : {}),
-      },
-    },
+    buildBrandOverlay({ brand, baseConfig, icons, signingBundle: signing ? signing.bundle : null }),
     null,
     2,
   ),

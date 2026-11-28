@@ -16,6 +16,7 @@
     "test": "turbo run test",
     "test:e2e": "playwright test",
     "check:dist": "node scripts/check-dist-no-external-urls.mjs",
+    "test:scripts": "node --test \"scripts/*.test.mjs\" \"apps/desktop/scripts/*.test.mjs\"",
     "seed:import": "node scripts/import-seed-catalogue.mjs",
     "demo:generate": "node scripts/generate-demo-db.mjs"
   },
