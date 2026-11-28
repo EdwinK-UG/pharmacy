@@ -11,13 +11,23 @@
    LICENSING). The `@dawa/*` scope and `.dawabak` stay. A branded pack (Titanium) keeps its own name.
 2. **The built installer is launched in CI.** `desktop-windows.yml` installs the NSIS installer
    silently on `windows-latest`, starts the app with WebView2 remote debugging
-   (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`) and drives it with Playwright over CDP
+   and drives it with Playwright over CDP
    (`e2e-desktop/smoke.spec.ts`): first run, activation with a test licence, owner, product and stock,
    a sale printed RAW to a test printer, an Excel export, a capture-kit export, a backup file, a
    restore on a wiped install, and observations of `window.print()` and the Google opener scope. It
    runs on a push to `dev/phase-1`, a manual run, or a pull request labelled `run-windows` (to save Actions minutes, product-owner approved 2026-11-28; a plain pull request builds the default installer only and `perf.yml` has no pull-request trigger), and only for the ephemeral-key build of the default brand (the run keeps the secret half of
    its throw-away key to sign the test licence; a real-key build is never smoke-tested). The same spec
    runs in Chromium against the production web build (`DAWA_SMOKE_URL`) as a dry run anywhere.
+   **How the debug port is opened.** The environment variable and the registry policy for extra
+   WebView2 arguments do not apply, because the window's own `additionalBrowserArgs` replace them
+   (run 3 showed a browser command line with no debug port). So the port is part of the window
+   config, in the **smoke build only**: `DAWA_SMOKE_DEBUG_PORT` makes `brand-overlay.mjs` add
+   `additionalBrowserArgs` (the WebView2 defaults, kept, plus `--remote-debugging-port=<n>`) to the
+   generated config overlay. The workflow sets it only for the ephemeral-key default-brand build; the
+   tracked `tauri.conf.json` never contains it, the build prints "SMOKE BUILD, do not ship", and a
+   build with real licence keys or a branded pack cannot be given a port (the overlay refuses a bad
+   port, and the workflow expression is false there). A remote debugging port lets anything on the
+   machine drive the app, which is why it never goes into an installer a pharmacy receives.
 3. **Files are saved by the shell, not by a `blob:` link.** `save_download` (Tauri) writes the bytes
    (raw request body, so a large backup is not inflated into JSON) to `Downloads\DawaTill\` under a
    sanitised, never-overwriting name, via a `.part` file and a rename, and returns the path; the

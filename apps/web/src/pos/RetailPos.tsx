@@ -816,13 +816,37 @@ export function RetailPos({
         onCatalogMutated();
         searchInputRef.current?.focus();
       } catch (err) {
-        setSafetyAlert(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        setSafetyAlert(message);
+        // A sale the core refused for stock or batch reasons means the numbers on screen are old
+        // (stock moved elsewhere). Read them again and re-check the cart against them, so the
+        // cashier is never stuck on a batch that is gone.
+        if (/batch|stock|expired|recalled|quarantin|damag/i.test(message)) {
+          void catalogue
+            .reloadAll()
+            .then((fresh) => {
+              const re = reallocateCart(
+                cart,
+                fresh.productsById,
+                toKampalaIsoDate(Date.now()),
+                () => `restored-${generateUlid()}`,
+              );
+              if (re.changed) {
+                updateCart(() => re.cart);
+                setStatusBanner(
+                  'Stock had changed: the cart was checked against what is on the shelf now. Check it and try again.',
+                );
+              }
+            })
+            .catch(() => undefined);
+        }
       } finally {
         setSubmittingSale(false);
       }
     },
     [
       cart,
+      updateCart,
       submittingSale,
       payments,
       subtotalUgx,

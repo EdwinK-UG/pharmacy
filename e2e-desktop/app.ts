@@ -127,22 +127,14 @@ async function startDesktop(exe: string): Promise<Smoke> {
   let child: ChildProcess | null = null;
   let browser: Browser | null = null;
 
-  // The app (wry) sets its own WebView2 browser arguments, which can win over the environment
-  // variable. WebView2's documented per-app override is a policy value named after the exe: it is
-  // set for this run only (HKCU, no admin) and removed again when the app is stopped.
-  const policyKey =
-    'HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
-  const exeName = exe.split(/[\\/]/).pop() ?? 'dawa-desktop.exe';
-  const debugArgs = `--remote-debugging-port=${String(CDP_PORT)}`;
-  spawnSync('reg', ['add', policyKey, '/v', exeName, '/t', 'REG_SZ', '/d', debugArgs, '/f'], {
-    stdio: 'ignore',
-  });
+  // The debug port is part of the SMOKE BUILD's window arguments (brand-overlay.mjs): neither the
+  // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable nor the policy value is honoured, because the
+  // shell sets its own arguments.
 
   const launch = async (): Promise<Page> => {
     child = spawn(exe, [], {
       env: {
         ...process.env,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${String(CDP_PORT)}`,
         WEBVIEW2_USER_DATA_FOLDER: webview,
         DAWA_DOWNLOAD_DIR: downloads,
       },
@@ -183,16 +175,12 @@ async function startDesktop(exe: string): Promise<Smoke> {
     child = null;
     await sleep(2_000);
   };
-  const removePolicy = (): void => {
-    spawnSync('reg', ['delete', policyKey, '/v', exeName, '/f'], { stdio: 'ignore' });
-  };
 
   let page: Page;
   try {
     page = await launch();
   } catch (error) {
     await stop();
-    removePolicy();
     throw error;
   }
   return {
@@ -215,7 +203,6 @@ async function startDesktop(exe: string): Promise<Smoke> {
     },
     close: async () => {
       await stop();
-      removePolicy();
     },
   };
 }

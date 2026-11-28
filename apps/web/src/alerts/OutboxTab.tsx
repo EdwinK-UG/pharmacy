@@ -1,4 +1,5 @@
 import {
+  loadRecipientAccess,
   markOutboxSentManually,
   renderOutboxMessage,
   requeueOutboxMessage,
@@ -54,13 +55,18 @@ export function OutboxTab({ version, onChanged }: { version: number; onChanged: 
       .execute();
     const pharmacyName = getActiveTenantIdentity().tradingName;
     const nowMs = Date.now();
+    const access = await loadRecipientAccess(db);
     setRows(
       await Promise.all(
         list.map(async (r) => {
           // The subject and body are not stored: they are rendered from the alerts when needed.
           const preview =
             r.status === 'queued'
-              ? await renderOutboxMessage(db, r, { pharmacyName, nowMs })
+              ? await renderOutboxMessage(db, r, {
+                  pharmacyName,
+                  nowMs,
+                  showCosts: access(r.user_id).canSeeCosts,
+                })
               : null;
           const count = (JSON.parse(r.alert_ids_json) as string[]).length;
           return {

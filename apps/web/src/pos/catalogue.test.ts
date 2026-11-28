@@ -241,3 +241,36 @@ describe('the POS catalogue as an app-level service', () => {
     expect(calls).toBe(2);
   });
 });
+
+describe('stock that moves outside the POS (wholesale desk, returns)', () => {
+  it('a stale catalogue is read again the next time the screen opens, with the same catalogue version', async () => {
+    const { l, store, search } = await setup();
+    await store.ensureLoaded(0);
+    await store.ensureCurrent(0);
+    expect(search.builds).toBe(1);
+
+    // the wholesale desk takes 90 of the 100 tablets: nothing tells the POS store yet
+    await l.sell('p-pcm', 'b-pcm', 90);
+    expect(store.snapshot().productsById.get('p-pcm')?.totalSellableBase).toBe(100);
+
+    store.markStale();
+    expect(store.isStale).toBe(true);
+    await store.ensureCurrent(0); // same version: only the stale mark brings the reload
+    expect(store.snapshot().productsById.get('p-pcm')?.totalSellableBase).toBe(10);
+    expect(store.isStale).toBe(false);
+    expect(search.builds).toBe(2);
+
+    // and not again until something marks it stale
+    await store.ensureCurrent(0);
+    expect(search.builds).toBe(2);
+  });
+
+  it('a mark made before a queued reload starts is covered by that reload', async () => {
+    const { store } = await setup();
+    await store.ensureLoaded(0);
+    const running = store.reloadAll(0);
+    store.markStale(); // the queued read has not started yet, so it will see the new stock
+    await running;
+    expect(store.isStale).toBe(false);
+  });
+});

@@ -192,6 +192,8 @@ export class PosCatalogueStore {
   private readonly listeners = new Set<() => void>();
   /** The last catalogue version (AppShell's counter) a full load was made for. */
   private fullFor = -1;
+  /** Stock moved somewhere other than this screen (wholesale desk, returns): reload on next use. */
+  private stale = false;
   private search_: SearchPort | null = null;
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -235,6 +237,8 @@ export class PosCatalogueStore {
   }
 
   private async loadAll(version: number): Promise<PosCatalogue> {
+    // Cleared BEFORE reading: a change that lands while this load runs marks it stale again.
+    this.stale = false;
     const db = await this.deps.getDb();
     const { catalogue, searchable } = await loadWholeCatalogue(db, this.today());
     await this.port().build(searchable);
@@ -265,8 +269,22 @@ export class PosCatalogueStore {
    */
   async ensureCurrent(version: number): Promise<PosCatalogue> {
     await this.ensureLoaded(version).catch(() => undefined);
-    if (version > this.fullFor) return this.reloadAll(version);
+    if (version > this.fullFor || this.stale)
+      return this.reloadAll(Math.max(version, this.fullFor));
     return this.current;
+  }
+
+  /**
+   * Stock moved outside the POS (a wholesale invoice or return, which share this stock pool): the
+   * numbers held here are no longer true. The next time the POS screen opens, or the next sale fails
+   * for stock, it reads everything again. Cheap to call; reads nothing now.
+   */
+  markStale(): void {
+    this.stale = true;
+  }
+
+  get isStale(): boolean {
+    return this.stale;
   }
 
   /** Reads everything again (after a catalogue edit, a void or a refund). */

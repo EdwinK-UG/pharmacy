@@ -16,6 +16,8 @@ export interface SavedFile {
   fileName: string;
   /** The full path on this computer (desktop app only). */
   savedTo: string | null;
+  /** Desktop only: why the app's own save failed and the browser download was used instead. */
+  fallbackReason?: string;
 }
 
 type RawInvoke = (
@@ -58,21 +60,30 @@ export async function saveFile(
   env: SaveEnv = defaultEnv(),
 ): Promise<SavedFile> {
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  let fallbackReason: string | undefined;
   if (env.isDesktop && env.invoke) {
     try {
       const path = await env.invoke('save_download', bytes, {
         headers: { 'x-file-name': encodeURIComponent(fileName) },
       });
       if (typeof path === 'string' && path !== '') return { fileName, savedTo: path };
-    } catch {
-      // fall through to the browser download below
+    } catch (err) {
+      // fall through to the browser download below, but keep the reason for the screen
+      fallbackReason = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
     }
   }
   env.download(fileName, bytes, mime);
-  return { fileName, savedTo: null };
+  return fallbackReason === undefined
+    ? { fileName, savedTo: null }
+    : { fileName, savedTo: null, fallbackReason };
 }
 
 /** "saved to C:\Users\..." for the screen, or just the file name when the browser handled it. */
 export function describeSaved(saved: SavedFile): string {
-  return saved.savedTo ? `${saved.fileName} (saved to ${saved.savedTo})` : saved.fileName;
+  if (saved.savedTo) return `${saved.fileName} (saved to ${saved.savedTo})`;
+  if (saved.fallbackReason !== undefined) {
+    const why = saved.fallbackReason === '' ? '' : `: ${saved.fallbackReason}`;
+    return `${saved.fileName} (could not save it to this computer${why}; it was downloaded by the browser instead)`;
+  }
+  return saved.fileName;
 }

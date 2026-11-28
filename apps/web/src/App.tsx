@@ -15,6 +15,7 @@ import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { QuickAddProductModal } from './components/QuickAddProductModal.js';
 import { AlertsView } from './alerts/AlertsView.js';
+import { getPosCatalogue } from './pos/catalogue-app.js';
 import { BackgroundServices } from './background/BackgroundServices.js';
 import { useBackground } from './background/context.js';
 import { AuditView } from './auth/AuditView.js';
@@ -815,6 +816,8 @@ function AppShell() {
               onActiveChange={setPosActive}
               onCatalogMutated={() => {
                 void refreshCatalogue();
+                // wholesale and retail share one stock pool: the POS must read it again
+                getPosCatalogue().markStale();
                 onStockChanged();
               }}
             />

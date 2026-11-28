@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildBrandOverlay, mergePatch } from './brand-overlay.mjs';
+import {
+  buildBrandOverlay,
+  mergePatch,
+  smokeBrowserArgs,
+  WEBVIEW2_DEFAULT_ARGS,
+} from './brand-overlay.mjs';
 
 const base = JSON.parse(
   readFileSync(fileURLToPath(new URL('../src-tauri/tauri.conf.json', import.meta.url)), 'utf8'),
@@ -48,4 +53,28 @@ test('icons and the signing bundle are added only when present', () => {
 test('the base config really has a full window to carry over', () => {
   const w = base.app.windows[0];
   assert.ok(w.width && w.height && w.minWidth && w.minHeight);
+});
+
+test('the debug port is added to the window only for a smoke build, after the default arguments', () => {
+  const shipping = buildBrandOverlay({ brand: { appName: 'A' }, baseConfig: base });
+  assert.equal(shipping.app.windows[0].additionalBrowserArgs, undefined);
+  assert.ok(!JSON.stringify(shipping).includes('remote-debugging'));
+
+  const smoke = buildBrandOverlay({
+    brand: { appName: 'A' },
+    baseConfig: base,
+    smokeDebugPort: 9222,
+  });
+  const args = mergePatch(base, smoke).app.windows[0].additionalBrowserArgs;
+  assert.equal(args, `${WEBVIEW2_DEFAULT_ARGS} --remote-debugging-port=9222`);
+  assert.ok(args.startsWith('--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection'));
+  // the rest of the window is untouched
+  assert.equal(mergePatch(base, smoke).app.windows[0].minWidth, base.app.windows[0].minWidth);
+});
+
+test('a bad debug port is refused', () => {
+  for (const bad of ['0', '80', '70000', '9222; calc', '--x', '']) {
+    assert.throws(() => smokeBrowserArgs(bad), /Bad smoke debug port/, bad);
+  }
+  assert.equal(smokeBrowserArgs('9333').endsWith('--remote-debugging-port=9333'), true);
 });

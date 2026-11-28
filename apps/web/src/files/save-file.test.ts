@@ -57,6 +57,9 @@ describe('saving a produced file (final review B, MUST 2)', () => {
     const saved = await saveFile('x.dawabak', new Uint8Array([1]), 'application/octet-stream', e);
     expect(e.download).toHaveBeenCalledTimes(1);
     expect(saved.savedTo).toBeNull();
+    expect(saved.fallbackReason).toBe('This computer has no Downloads folder');
+    expect(describeSaved(saved)).toContain('This computer has no Downloads folder');
+    expect(describeSaved(saved)).toContain('downloaded by the browser instead');
   });
 
   it('an old shell without the command also falls back', async () => {

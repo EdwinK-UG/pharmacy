@@ -16,6 +16,7 @@ import { buildBrandOverlay } from './brand-overlay.mjs';
  *   DAWA_BRAND               pack name under brand/<name>.json (default "default")
  *   VITE_LICENCE_PUBKEYS     trusted licence PUBLIC keys for the web bundle (hex, comma separated)
  *   DAWA_LICENCE_PUBKEYS     the same keys, compiled into the Rust binary (the desktop trust root)
+ *   DAWA_SMOKE_DEBUG_PORT    SMOKE BUILD ONLY. Opens WebView2's debug port for the CI smoke test.
  *   DAWA_LICENCE_ID          the client's licence id, embedded in the build for traceability
  *   DAWA_WINDOWS_CERT_THUMBPRINT  OPTIONAL. Thumbprint of a code-signing certificate already in
  *                            the Windows certificate store: the installer is then signed (M14, Q12).
@@ -46,13 +47,28 @@ console.log(
     : 'Windows code signing: OFF (no DAWA_WINDOWS_CERT_THUMBPRINT): unsigned installer',
 );
 
+// SMOKE BUILD ONLY: opens WebView2's debug port so the CI smoke test can drive the app. Set by the
+// workflow for the throw-away-key build; never for a real-key (shipping) build.
+const smokeDebugPort = process.env['DAWA_SMOKE_DEBUG_PORT']?.trim() ?? '';
+if (smokeDebugPort) {
+  console.warn(
+    `SMOKE BUILD: WebView2 remote debugging is ON (port ${smokeDebugPort}). Do not ship this installer.`,
+  );
+}
+
 const tempDir = mkdtempSync(join(tmpdir(), 'dawa-tauri-brand-'));
 const overlayPath = join(tempDir, 'brand.tauri.conf.json');
 
 writeFileSync(
   overlayPath,
   JSON.stringify(
-    buildBrandOverlay({ brand, baseConfig, icons, signingBundle: signing ? signing.bundle : null }),
+    buildBrandOverlay({
+      brand,
+      baseConfig,
+      icons,
+      signingBundle: signing ? signing.bundle : null,
+      smokeDebugPort: smokeDebugPort || null,
+    }),
     null,
     2,
   ),

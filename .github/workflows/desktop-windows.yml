@@ -179,6 +179,11 @@ jobs:
           Write-Host "Code-signing certificate imported."
 
       - name: Build Tauri Windows installer
+        env:
+          # SMOKE BUILD ONLY: the throw-away-key installer of the default brand that the smoke test
+          # drives opens WebView2's debug port (apps/desktop/scripts/brand-overlay.mjs). A build
+          # with a real licence key never does.
+          DAWA_SMOKE_DEBUG_PORT: ${{ (steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows'))) && '9222' || '' }}
         run: pnpm --filter @dawa/desktop build:windows
 
       - name: Verify the installer signature (only when signing is on)
