@@ -1,4 +1,5 @@
 import { runLedgerMigrations } from '@dawa/db';
+import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { setupHarness, type TestHarness } from './test-harness.js';
 
@@ -26,6 +27,11 @@ async function legacyOutboxRow(h: TestHarness, id: string, alertIdsJson: string)
     .execute();
 }
 
+/** Makes the database look like one written before migration 2 (the outbox projection backfill). */
+const asVersion1 = async (h: TestHarness): Promise<void> => {
+  await sql`PRAGMA user_version = 1`.execute(h.db);
+};
+
 const covered = async (h: TestHarness): Promise<string[]> =>
   (await h.db.selectFrom('notification_outbox_alerts').select(['outbox_id', 'alert_id']).execute())
     .map((r) => `${r.outbox_id}:${r.alert_id}`)
@@ -37,6 +43,7 @@ describe('M09 carry-over: the outbox backfill is transactional and resumable', (
     try {
       await legacyOutboxRow(h, 'o1', '["a1","a2"]');
       await legacyOutboxRow(h, 'o2', '["a3"]');
+      await asVersion1(h);
       await runLedgerMigrations(h.db);
       expect(await covered(h)).toEqual(['o1:a1', 'o1:a2', 'o2:a3']);
       // running it again changes nothing
@@ -57,6 +64,7 @@ describe('M09 carry-over: the outbox backfill is transactional and resumable', (
         .insertInto('notification_outbox_alerts')
         .values({ outbox_id: 'o1', alert_id: 'a1', user_id: 'u1', kind: 'alert' })
         .execute();
+      await asVersion1(h);
       await runLedgerMigrations(h.db);
       expect(await covered(h)).toEqual(['o1:a1', 'o2:a2']);
     } finally {
@@ -69,6 +77,7 @@ describe('M09 carry-over: the outbox backfill is transactional and resumable', (
     try {
       await legacyOutboxRow(h, 'o1', '["a1"]');
       await legacyOutboxRow(h, 'o2', 'not json'); // breaks the run after o1 was handled
+      await asVersion1(h);
       await expect(runLedgerMigrations(h.db)).rejects.toThrow();
       expect(await covered(h)).toEqual([]); // o1's rows were rolled back with the rest
 
@@ -77,6 +86,11 @@ describe('M09 carry-over: the outbox backfill is transactional and resumable', (
         .set({ alert_ids_json: '["a2"]' })
         .where('id', '=', 'o2')
         .execute();
+      // the failed run rolled back its version bump too: the database is still at version 1
+      expect(
+        (await sql<{ user_version: number }>`PRAGMA user_version`.execute(h.db)).rows[0]
+          ?.user_version,
+      ).toBe(1);
       await runLedgerMigrations(h.db);
       expect(await covered(h)).toEqual(['o1:a1', 'o2:a2']);
     } finally {

@@ -1,4 +1,4 @@
-import { CommandBus, seedBaseCatalogue } from '@dawa/core';
+import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
 import {
   createDawaDb,
   runLedgerMigrations,
@@ -87,7 +87,9 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
       }
 
       const db = createDawaDb<LedgerDatabase>(executor);
-      await runLedgerMigrations(db);
+      // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
+      // is followed by a full rebuild from the ops before the version is recorded.
+      await runLedgerMigrations(db, { rebuild: async (d) => void (await rebuildProjections(d)) });
       const deviceId = getOrCreateDeviceId();
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
       // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the
