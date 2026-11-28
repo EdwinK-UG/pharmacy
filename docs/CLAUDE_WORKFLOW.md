@@ -30,9 +30,10 @@ this repo. This replaces the Antigravity/Carbon flow in `docs/REVIEW_PROTOCOL.md
    orchestrator a message: `REVIEW NEEDED: PR #N @ <sha>`. Then end your turn. The reviewer
    messages you when it has posted.
 5. **Act on the result** (the PR comment starting `REVIEW RESULT`):
-   - `APPROVED`: merge the PR (`gh api -X PUT repos/EdwinK-UG/pharmacy/pulls/N/merge -f merge_method=merge`).
-     Send the orchestrator `MILESTONE DONE: MNN, PR #N merged`, plus a three-line summary.
-     Then stop.
+   - `APPROVED`: don't merge it yourself. The product owner has authorised the orchestrator
+     to merge approved PRs into `dev/phase-1`. Send the orchestrator
+     `APPROVED: MNN, PR #N @ <head sha>`, plus a three-line summary and any SHOULD/NIT
+     carry-overs. Then stop.
    - `CHANGES REQUESTED`: fix, push, wait for green CI, and start a **new** reviewer (step 4).
    - `NEEDS PRODUCT OWNER`: send the orchestrator `PRODUCT OWNER NEEDED: PR #N: <question>`,
      continue on unaffected work, and wait.
@@ -61,6 +62,10 @@ code. Review it critically and independently.
 
 ## Orchestrator
 
-The orchestrator starts the next milestone's implementer when it receives `MILESTONE DONE`.
+When the orchestrator receives `APPROVED`, it verifies three things: a `REVIEW RESULT: APPROVED` covering the
+head sha, all CI checks green, and that the PR is mergeable. It then merges the PR into `dev/phase-1`
+(the product owner authorised this on 2026-11-28; this covers only `dev/phase-1`, never the
+default branch), records the carry-overs in `docs/REVIEW_GUIDE.md` §7, and starts the next
+milestone's implementer.
 It relays `PRODUCT OWNER NEEDED` questions to the product owner. After M14 it runs the final
 Phase 1 review from commit `2b9f3d4`.

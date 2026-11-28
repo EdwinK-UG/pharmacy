@@ -138,6 +138,13 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
   - PWA runtime caching (CacheFirst) or a "download OCR pack" step for `/ocr-models/` and
     `/ort/`.
   - Negative-stock reconciliation on the next GRN (FEFO).
+- **From M07 review (fix in M08's PR):**
+  - Cash refunds on wholesale returns must be netted in the shift Z-report (add `shiftId` to
+    the return payload).
+  - Enforce `meetsMinShelfLife` (short-dated "reason required") in `guardWholesaleInvoice`,
+    not only in the UI.
+  - NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in
+    partial refunds, unapplied account credit.
 - **M11:** Identity fields move from `brand/*.json` to the verified licence. Licence lapse
   rules as in §2.
 - **M14:** Performance under 4× CPU throttling, plus a manual "measure on pilot PC" step in
