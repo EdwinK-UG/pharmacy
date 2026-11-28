@@ -22,7 +22,8 @@ export type AuditCategory =
   | 'users'
   | 'alerts'
   | 'duty'
-  | 'licence';
+  | 'licence'
+  | 'backup';
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   sales: 'Sales, voids and refunds',
@@ -34,6 +35,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   alerts: 'Alerts',
   duty: 'Pharmacist on duty',
   licence: 'Licence and agreement',
+  backup: 'Backups and restores',
 };
 
 const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
@@ -79,6 +81,8 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'duty.ended': 'duty',
   'licence.installed': 'licence',
   'eula.accepted': 'licence',
+  'backup.completed': 'backup',
+  'ledger.restored': 'backup',
 };
 
 /** Alert engine chatter is hidden from the default view (it is still in the ledger). */
@@ -189,6 +193,14 @@ export function describeOp(type: string, payload: unknown): string {
       } catch {
         return 'Licence file installed';
       }
+    }
+    case 'backup.completed': {
+      const b = p as LedgerOpPayloadMap['backup.completed'];
+      return `Backup finished (${b.destination === 'gdrive' ? 'Google Drive' : 'file'}), ${String(b.opCount)} records, ${String(b.bytes)} bytes`;
+    }
+    case 'ledger.restored': {
+      const r = p as LedgerOpPayloadMap['ledger.restored'];
+      return `Restored from a ${r.source.destination === 'gdrive' ? 'Google Drive' : 'file'} backup made ${r.source.createdAt} (${String(r.opCount)} records). PINs and passwords were not part of the backup and were set again`;
     }
     case 'eula.accepted': {
       const e = p as LedgerOpPayloadMap['eula.accepted'];

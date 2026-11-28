@@ -8,6 +8,7 @@ export {
 export { createDawaDb, DawaSqliteDialect } from './kysely-dialect.js';
 export {
   runLedgerMigrations,
+  type BackupStatusTable,
   type BatchesTable,
   type ComplianceOverridesTable,
   type CreditNoteLinesTable,
@@ -29,6 +30,8 @@ export {
   type GrnLinesTable,
   type GrnsTable,
   type LedgerDatabase,
+  type LedgerRestoresTable,
+  type RedactedOpsTable,
   type LocationsTable,
   type OpsTable,
   type ParkedCartsTable,

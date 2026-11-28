@@ -11,6 +11,7 @@ import {
   GENESIS_HASH,
   verifyHashChain,
   type DeviceChainHead,
+  type VerifyChainOptions,
 } from './hash-chain.js';
 import { guardNotificationOp } from './alert-guards.js';
 import {
@@ -419,6 +420,7 @@ export class CommandBus {
   async ingestRemoteOps(
     remoteOps: readonly Op[],
     nowMs: number = Date.now(),
+    options: VerifyChainOptions = {},
   ): Promise<{ inserted: number }> {
     if (remoteOps.length === 0) return { inserted: 0 };
 
@@ -465,7 +467,7 @@ export class CommandBus {
 
       if (newOps.length === 0) return { inserted: 0 };
 
-      const check = await verifyHashChain(newOps, storedHeads);
+      const check = await verifyHashChain(newOps, storedHeads, options);
       if (!check.valid) {
         throw new Error(
           `Remote op hash-chain verification failed (${check.errors.length} error(s): ${check.errors[0]?.reason ?? 'unknown'})`,

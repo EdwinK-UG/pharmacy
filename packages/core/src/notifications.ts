@@ -527,7 +527,7 @@ export async function markOutboxSentManually(
 export interface CentreAlert {
   dedupeKey: string;
   id: string;
-  kind: 'expiry' | 'low_stock';
+  kind: 'expiry' | 'low_stock' | 'backup';
   severity: Severity;
   tier: number;
   status: 'open' | 'dismissed' | 'resolved';

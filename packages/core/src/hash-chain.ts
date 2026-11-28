@@ -26,6 +26,27 @@ export interface DeviceChainHead {
   hash: string;
 }
 
+/**
+ * Ops a backup may carry with the credential hashes replaced by the locked placeholder
+ * (ADR-011 §4). Only these two types can ever be link-verified: nothing else (a sale, a stock
+ * movement, a price) can hide behind the redaction list.
+ */
+export const REDACTABLE_OP_TYPES: ReadonlySet<string> = new Set([
+  'user.created',
+  'user.credential_set',
+]);
+
+export interface VerifyChainOptions {
+  /**
+   * Ids of ops restored from a backup with their credential hashes replaced. Their content hash
+   * cannot be recomputed (the original hash string is gone, on purpose), so for these ops, and only
+   * if they are redactable credential ops, the check is: correct `seq`, `prevHash` links to the
+   * op before, and the stored `hash` is a well-formed digest that the NEXT op links to. A forged
+   * credential op is caught only where its neighbours disagree; nothing else changes.
+   */
+  linkOnlyOpIds?: ReadonlySet<string>;
+}
+
 export interface HashChainError {
   opId: string;
   deviceId: string;
@@ -75,7 +96,13 @@ export async function computeOpHash(op: OpHashInput): Promise<string> {
 export async function verifyHashChain(
   ops: readonly ChainedOp[],
   initialHeads?: ReadonlyMap<string, DeviceChainHead>,
-): Promise<{ valid: boolean; checkedCount: number; errors: HashChainError[] }> {
+  options: VerifyChainOptions = {},
+): Promise<{
+  valid: boolean;
+  checkedCount: number;
+  linkOnlyCount: number;
+  errors: HashChainError[];
+}> {
   const byDevice = new Map<string, ChainedOp[]>();
   for (const op of ops) {
     let list = byDevice.get(op.deviceId);
@@ -88,6 +115,7 @@ export async function verifyHashChain(
 
   const errors: HashChainError[] = [];
   let checkedCount = 0;
+  let linkOnlyCount = 0;
 
   for (const [deviceId, deviceOps] of byDevice) {
     deviceOps.sort((a, b) => {
@@ -119,6 +147,21 @@ export async function verifyHashChain(
           actual: op.prevHash,
         });
       }
+      if (options.linkOnlyOpIds?.has(op.id) && REDACTABLE_OP_TYPES.has(op.type)) {
+        linkOnlyCount += 1;
+        if (!/^[0-9a-f]{64}$/.test(op.hash)) {
+          errors.push({
+            opId: op.id,
+            deviceId,
+            reason: 'hash_mismatch',
+            expected: '64 hex digits',
+            actual: op.hash,
+          });
+        }
+        expectedSeq = op.seq + 1;
+        expectedPrev = op.hash;
+        continue;
+      }
       const computed = await computeOpHash(op);
       if (op.hash !== computed) {
         errors.push({
@@ -137,6 +180,7 @@ export async function verifyHashChain(
   return {
     valid: errors.length === 0,
     checkedCount,
+    linkOnlyCount,
     errors,
   };
 }

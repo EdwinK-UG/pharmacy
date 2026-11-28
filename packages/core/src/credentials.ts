@@ -38,6 +38,25 @@ const SALT_BYTES = 16;
 export const HASH_FORMAT =
   /^scrypt\$\d{1,8}\$\d{1,3}\$\d{1,3}\$[A-Za-z0-9_-]{16,}\$[A-Za-z0-9_-]{32,}$/;
 
+/**
+ * The placeholder that stands in for a PIN or password hash wherever credentials must not travel:
+ * in backups (ADR-011) and in anything restored from one. It has the exact format of a real hash,
+ * so every op payload schema and projection rebuild still accepts it, but it can never match any
+ * PIN or password (`verifySecret` refuses it outright, and its key is all zeros). A user whose
+ * credential is this value has no usable credential: the owner sets a new one.
+ */
+export const LOCKED_CREDENTIAL_HASH =
+  'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+export function isLockedCredentialHash(hash: string | null | undefined): boolean {
+  return hash === LOCKED_CREDENTIAL_HASH;
+}
+
+/** A real (not placeholder, not missing) credential hash is stored. */
+export function hasUsableCredentialHash(hash: string | null | undefined): hash is string {
+  return typeof hash === 'string' && hash !== '' && hash !== LOCKED_CREDENTIAL_HASH;
+}
+
 const encoder = new TextEncoder();
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -106,6 +125,7 @@ export async function hashSecret(
 
 /** True when `secret` matches the stored hash. A malformed hash never matches. */
 export async function verifySecret(secret: string, encoded: string): Promise<boolean> {
+  if (isLockedCredentialHash(encoded)) return false;
   const parsed = parseCredentialHash(encoded);
   if (!parsed) return false;
   const key = await derive(secret, parsed.salt, parsed);

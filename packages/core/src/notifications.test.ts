@@ -33,7 +33,7 @@ const NAME = 'Titanium';
 
 const at = (h: TestHarness, nowMs: number) => h.ctx({ nowMs, asOfDateIso: undefined });
 const evaluate = (h: TestHarness, nowMs = T0) =>
-  runAlertEvaluation(h.db, h.bus, at(h, nowMs), { forecast: noForecast });
+  runAlertEvaluation(h.db, h.bus, at(h, nowMs), { forecast: noForecast, backup: false });
 const queueNow = (h: TestHarness, nowMs = T0) =>
   queueImmediateNotifications(h.db, h.bus, at(h, nowMs));
 const deliver = (h: TestHarness, t: EmailTransport, nowMs: number) =>

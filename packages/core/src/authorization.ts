@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { evaluatePharmacistOnDuty } from '@dawa/rules';
 import type { Transaction } from 'kysely';
+import { hasUsableCredentialHash } from './credentials.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
 import {
   isPermission,
@@ -407,7 +408,11 @@ export async function guardUserOp(
     if (f.active === false && p.userId === actorUserId) {
       throw new UserRuleError('You cannot deactivate your own account');
     }
-    if (f.role !== undefined && PASSWORD_ROLES.includes(f.role) && !row.password_hash) {
+    if (
+      f.role !== undefined &&
+      PASSWORD_ROLES.includes(f.role) &&
+      !hasUsableCredentialHash(row.password_hash)
+    ) {
       throw new UserRuleError(
         `Set a password for ${row.display_name} before making them ${ROLE_LABELS[f.role]}`,
       );

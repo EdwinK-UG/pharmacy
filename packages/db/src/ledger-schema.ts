@@ -548,7 +548,41 @@ export interface EulaAcceptancesTable {
   accepted_at: string;
 }
 
+/** Latest finished backup per destination (`file`, `gdrive`), from `backup.completed`. */
+export interface BackupStatusTable {
+  destination: string;
+  backup_id: string;
+  /** When the snapshot was taken (ISO). */
+  last_at: string;
+  last_bytes: number;
+  last_op_count: number;
+  last_digest: string;
+  device_id: string;
+}
+
+/** One row per restore (`ledger.restored`): where the data came from and the key check. */
+export interface LedgerRestoresTable {
+  restore_id: string;
+  restored_at: string;
+  source_backup_id: string;
+  source_destination: string;
+  source_created_at: string;
+  source_device_id: string;
+  content_digest: string;
+  key_check: string;
+  op_count: number;
+}
+
+/** Credential ops whose payload a backup replaced with the locked placeholder (link-verified only). */
+export interface RedactedOpsTable {
+  op_id: string;
+  restore_id: string;
+}
+
 export interface LedgerDatabase {
+  backup_status: BackupStatusTable;
+  ledger_restores: LedgerRestoresTable;
+  redacted_ops: RedactedOpsTable;
   licence_state: LicenceStateTable;
   eula_acceptances: EulaAcceptancesTable;
   users: UsersTable;
@@ -1222,6 +1256,37 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       licence_id TEXT,
       accepted_by TEXT NOT NULL,
       accepted_at TEXT NOT NULL
+    )
+  `.execute(db);
+  // ---- M12 (backup & restore) ----------------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS backup_status (
+      destination TEXT PRIMARY KEY NOT NULL,
+      backup_id TEXT NOT NULL,
+      last_at TEXT NOT NULL,
+      last_bytes INTEGER NOT NULL,
+      last_op_count INTEGER NOT NULL,
+      last_digest TEXT NOT NULL,
+      device_id TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS ledger_restores (
+      restore_id TEXT PRIMARY KEY NOT NULL,
+      restored_at TEXT NOT NULL,
+      source_backup_id TEXT NOT NULL,
+      source_destination TEXT NOT NULL,
+      source_created_at TEXT NOT NULL,
+      source_device_id TEXT NOT NULL,
+      content_digest TEXT NOT NULL,
+      key_check TEXT NOT NULL,
+      op_count INTEGER NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS redacted_ops (
+      op_id TEXT PRIMARY KEY NOT NULL,
+      restore_id TEXT NOT NULL
     )
   `.execute(db);
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);

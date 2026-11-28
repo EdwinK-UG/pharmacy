@@ -1,6 +1,11 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
-import { verifyHashChain, type ChainedOp, type HashChainError } from './hash-chain.js';
+import {
+  verifyHashChain,
+  type ChainedOp,
+  type HashChainError,
+  type VerifyChainOptions,
+} from './hash-chain.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
@@ -1921,6 +1926,68 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'backup.completed': {
+      const p = validateOpPayload('backup.completed', op.payload);
+      const existing = await trx
+        .selectFrom('backup_status')
+        .select('last_at')
+        .where('destination', '=', p.destination)
+        .executeTakeFirst();
+      // Latest snapshot wins, by the time it was taken; a replay in any order gives the same row.
+      if (!existing || existing.last_at <= p.at) {
+        await trx
+          .insertInto('backup_status')
+          .values({
+            destination: p.destination,
+            backup_id: p.backupId,
+            last_at: p.at,
+            last_bytes: p.bytes,
+            last_op_count: p.opCount,
+            last_digest: p.contentDigest,
+            device_id: op.deviceId,
+          })
+          .onConflict((oc) =>
+            oc.column('destination').doUpdateSet({
+              backup_id: p.backupId,
+              last_at: p.at,
+              last_bytes: p.bytes,
+              last_op_count: p.opCount,
+              last_digest: p.contentDigest,
+              device_id: op.deviceId,
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'ledger.restored': {
+      const p = validateOpPayload('ledger.restored', op.payload);
+      await trx
+        .insertInto('ledger_restores')
+        .values({
+          restore_id: p.restoreId,
+          restored_at: p.restoredAt,
+          source_backup_id: p.source.backupId,
+          source_destination: p.source.destination,
+          source_created_at: p.source.createdAt,
+          source_device_id: p.source.deviceId,
+          content_digest: p.contentDigest,
+          key_check: p.keyCheck,
+          op_count: p.opCount,
+        })
+        .onConflict((oc) => oc.column('restore_id').doNothing())
+        .execute();
+      for (const opId of p.redactedOpIds) {
+        await trx
+          .insertInto('redacted_ops')
+          .values({ op_id: opId, restore_id: p.restoreId })
+          .onConflict((oc) => oc.column('op_id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
     case 'eula.accepted': {
       const p = validateOpPayload('eula.accepted', op.payload);
       await trx
@@ -1979,6 +2046,9 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('redacted_ops').execute();
+    await trx.deleteFrom('ledger_restores').execute();
+    await trx.deleteFrom('backup_status').execute();
     await trx.deleteFrom('eula_acceptances').execute();
     await trx.deleteFrom('licence_state').execute();
     await trx.deleteFrom('duty_sessions').execute();
@@ -2039,6 +2109,8 @@ export async function rebuildProjections(
 export interface LedgerIntegrityReport {
   valid: boolean;
   checkedOps: number;
+  /** Credential ops restored from a backup, verified by chain link only (ADR-011 §4). */
+  linkOnlyOps: number;
   hashChainErrors: HashChainError[];
   stockMismatches: Array<{
     batchId: string;
@@ -2047,20 +2119,22 @@ export interface LedgerIntegrityReport {
   }>;
 }
 
-/**
- * Verifies per-device SHA-256 hash chains across `ops` (in seq order) AND verifies that every
- * `stock_levels` row equals SUM(stock_movements.qty_base) (PLAN §13, HANDOFF §3 M03).
- */
-export async function verifyLedgerIntegrity(
+/** The hash-chain half of the integrity check (ops only; no projections are read). */
+export async function verifyOpChain(
   db: Kysely<LedgerDatabase>,
-): Promise<LedgerIntegrityReport> {
+  options: VerifyChainOptions = {},
+): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
+  const redacted = await db.selectFrom('redacted_ops').select('op_id').execute();
+  const linkOnlyOpIds = new Set<string>([
+    ...redacted.map((r) => r.op_id),
+    ...(options.linkOnlyOpIds ?? []),
+  ]);
   const opRows = await db
     .selectFrom('ops')
     .selectAll()
     .orderBy('device_id', 'asc')
     .orderBy('seq', 'asc')
     .execute();
-
   const chainedOps: ChainedOp[] = opRows.map((row) => ({
     id: row.id,
     tenantId: row.tenant_id,
@@ -2076,8 +2150,18 @@ export async function verifyLedgerIntegrity(
     prevHash: row.prev_hash,
     hash: row.hash,
   }));
+  return verifyHashChain(chainedOps, undefined, { linkOnlyOpIds });
+}
 
-  const chainResult = await verifyHashChain(chainedOps);
+/**
+ * Verifies per-device SHA-256 hash chains across `ops` (in seq order) AND verifies that every
+ * `stock_levels` row equals SUM(stock_movements.qty_base) (PLAN §13, HANDOFF §3 M03).
+ */
+export async function verifyLedgerIntegrity(
+  db: Kysely<LedgerDatabase>,
+  options: VerifyChainOptions = {},
+): Promise<LedgerIntegrityReport> {
+  const chainResult = await verifyOpChain(db, options);
 
   const projectedLevels = await db.selectFrom('stock_levels').selectAll().execute();
   const computedRows = await db
@@ -2102,6 +2186,7 @@ export async function verifyLedgerIntegrity(
   return {
     valid: chainResult.valid && stockMismatches.length === 0,
     checkedOps: chainResult.checkedCount,
+    linkOnlyOps: chainResult.linkOnlyCount,
     hashChainErrors: chainResult.errors,
     stockMismatches,
   };
