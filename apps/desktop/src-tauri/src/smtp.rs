@@ -41,7 +41,7 @@ fn read_password() -> Option<String> {
     entry().ok().and_then(|e| e.get_password().ok())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn smtp_status(app: AppHandle) -> Result<SmtpConfigStatus, String> {
     Ok(match read_config(&app)? {
         Some(cfg) => SmtpConfigStatus::from_config(&cfg, read_password().is_some()),
@@ -51,7 +51,7 @@ pub fn smtp_status(app: AppHandle) -> Result<SmtpConfigStatus, String> {
 
 /// Saves the SMTP settings. `password` of `None` or "" keeps the stored password (so the owner
 /// can change the host without retyping it).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn smtp_save_config(
     app: AppHandle,
     config: SmtpConfig,
@@ -67,7 +67,7 @@ pub fn smtp_save_config(
     std::fs::write(config_path(&app)?, json).map_err(|e| format!("could not save settings: {e}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn smtp_clear_config(app: AppHandle) -> Result<(), String> {
     if let Ok(e) = entry() {
         let _ = e.delete_credential();

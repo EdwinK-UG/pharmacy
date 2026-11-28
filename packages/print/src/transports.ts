@@ -10,6 +10,7 @@ import {
   type ReceiptDocument,
   type ReceiptOptions,
 } from './receipt.js';
+import { formatTsplLabels, type TsplOptions } from './tspl.js';
 
 /**
  * Where a print job goes. Implementations: in-memory (tests, no printer), the browser print
@@ -51,11 +52,21 @@ export class MockPrinterTransport implements PrinterTransport {
  * platform-specific part (a Tauri command, WebUSB `transferOut`, WebSerial `write`), so the
  * formatting is tested here and the pilot only has to wire the writer to the real device.
  */
+export interface RawBytesOptions {
+  /**
+   * The command language of the LABEL printer: `escpos` for printers that take ESC/POS labels,
+   * `tspl` for label printers such as the Xprinter XP-365B. Receipts are always ESC/POS.
+   */
+  labelLanguage?: 'escpos' | 'tspl';
+  tspl?: TsplOptions;
+}
+
 export class RawBytesTransport implements PrinterTransport {
   readonly kind = 'raw-escpos';
 
   constructor(
     private readonly write: (bytes: Uint8Array, target: 'receipt' | 'label') => Promise<void>,
+    private readonly options: RawBytesOptions = {},
   ) {}
 
   printReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): Promise<void> {
@@ -63,7 +74,46 @@ export class RawBytesTransport implements PrinterTransport {
   }
 
   printLabels(docs: readonly LabelDocument[], size: LabelSize): Promise<void> {
-    return this.write(formatEscPosLabels(docs, size), 'label');
+    return this.write(
+      this.options.labelLanguage === 'tspl'
+        ? formatTsplLabels(docs, size, this.options.tspl)
+        : formatEscPosLabels(docs, size),
+      'label',
+    );
+  }
+}
+
+/**
+ * Tries `primary` (direct printing) and, when it throws (printer not found, off, not installed),
+ * prints the same document through `fallback` (the browser print dialog). `onFallback` tells the
+ * screen why, so the first failure is not silent.
+ */
+export class FallbackTransport implements PrinterTransport {
+  readonly kind = 'fallback';
+
+  constructor(
+    private readonly primary: PrinterTransport,
+    private readonly fallback: PrinterTransport,
+    private readonly onFallback: (error: unknown, kind: 'receipt' | 'label') => void = () =>
+      undefined,
+  ) {}
+
+  async printReceipt(doc: ReceiptDocument, opts?: ReceiptOptions): Promise<void> {
+    try {
+      await this.primary.printReceipt(doc, opts);
+    } catch (err) {
+      this.onFallback(err, 'receipt');
+      await this.fallback.printReceipt(doc, opts);
+    }
+  }
+
+  async printLabels(docs: readonly LabelDocument[], size: LabelSize): Promise<void> {
+    try {
+      await this.primary.printLabels(docs, size);
+    } catch (err) {
+      this.onFallback(err, 'label');
+      await this.fallback.printLabels(docs, size);
+    }
   }
 }
 

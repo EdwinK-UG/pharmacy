@@ -112,7 +112,9 @@ export async function loadUser(trx: Trx, userId: string): Promise<AuthUser | nul
   return row ? toAuthUser(row) : null;
 }
 
-export async function loadRoleTable(trx: Trx | Kysely<LedgerDatabase>): Promise<RolePermissionTable> {
+export async function loadRoleTable(
+  trx: Trx | Kysely<LedgerDatabase>,
+): Promise<RolePermissionTable> {
   const rows = await trx.selectFrom('role_permissions').selectAll().execute();
   const overrides = new Map<string, RolePermissionSet>();
   for (const r of rows) {

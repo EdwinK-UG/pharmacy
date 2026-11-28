@@ -54,7 +54,11 @@ describe('restore version safety', () => {
   it('a snapshot records the schema version and the op types it holds', async () => {
     const l = await ledger('dev-a');
     await populate(l);
-    const snap = await createSnapshot(l.db, { deviceId: 'dev-a', nowMs: Date.now(), backupId: 'b1' });
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-a',
+      nowMs: Date.now(),
+      backupId: 'b1',
+    });
     expect(snap.meta.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     expect(snap.meta.opTypes).toContain('user.created');
     expect([...(snap.meta.opTypes ?? [])]).toEqual([...(snap.meta.opTypes ?? [])].sort());
@@ -63,7 +67,11 @@ describe('restore version safety', () => {
   it('refuses a backup from a newer schema, naming "Update the app first"', async () => {
     const l = await ledger('dev-a');
     await populate(l);
-    const snap = await createSnapshot(l.db, { deviceId: 'dev-a', nowMs: Date.now(), backupId: 'b1' });
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-a',
+      nowMs: Date.now(),
+      backupId: 'b1',
+    });
     const newer = withMeta(fromUtf8(snap.plaintext).split('\n'), {
       schemaVersion: LATEST_SCHEMA_VERSION + 1,
     }).join('\n');
@@ -76,7 +84,11 @@ describe('restore version safety', () => {
   it('refuses unknown op types, whether the manifest lists them or only the ops table holds them', async () => {
     const l = await ledger('dev-a');
     await populate(l);
-    const snap = await createSnapshot(l.db, { deviceId: 'dev-a', nowMs: Date.now(), backupId: 'b1' });
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-a',
+      nowMs: Date.now(),
+      backupId: 'b1',
+    });
     const lines = fromUtf8(snap.plaintext).split('\n');
 
     // (1) listed in the manifest

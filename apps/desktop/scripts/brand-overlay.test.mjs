@@ -9,7 +9,10 @@ const base = JSON.parse(
 );
 
 test('the branded window keeps its size and minimum size; only the title changes', () => {
-  const overlay = buildBrandOverlay({ brand: { appName: 'Titanium Family Medicare POS' }, baseConfig: base });
+  const overlay = buildBrandOverlay({
+    brand: { appName: 'Titanium Family Medicare POS' },
+    baseConfig: base,
+  });
   const merged = mergePatch(base, overlay);
   const w = merged.app.windows[0];
   const original = base.app.windows[0];

@@ -666,7 +666,11 @@ describe('M13 report maths on a seeded pharmacy', () => {
       expect(v.unsellable.blockedCostUgx).toBe(25_000);
       expect(v.unsellable.blockedRetailUgx).toBe(40_000);
       expect(v.unsellable.expiredCostUgx).toBe(0);
-      const cat = await stockValuationReport(h.db, { groupBy: 'category', asOfDay: '2026-11-28', nowMs: AS_AT_NOW });
+      const cat = await stockValuationReport(h.db, {
+        groupBy: 'category',
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
+      });
       expect(cat.rows.map((r) => r.key).sort()).toEqual([
         'Analgesic',
         'Antibiotic',
@@ -684,7 +688,11 @@ describe('M13 report maths on a seeded pharmacy', () => {
   it('shows expiry value at risk by month, with the batches behind each month', async () => {
     const h = await seed();
     try {
-      const r = await expiryRiskReport(h.db, { asOfDay: '2026-11-28', nowMs: AS_AT_NOW, horizonMonths: 12 });
+      const r = await expiryRiskReport(h.db, {
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
+        horizonMonths: 12,
+      });
       const m = new Map(r.months.map((x) => [x.month, x]));
       expect(m.get('expired')).toMatchObject({ batches: 0, costUgx: 0, retailUgx: 0 });
       expect(m.get('2026-12')).toMatchObject({
@@ -712,7 +720,11 @@ describe('M13 report maths on a seeded pharmacy', () => {
       expect(r.totals.costUgx).toBe(total.totals.costUgx);
       expect(r.totals.retailUgx).toBe(total.totals.retailUgx);
 
-      const detail = await expiryRiskBatches(h.db, { month: '2026-12', asOfDay: '2026-11-28', nowMs: AS_AT_NOW });
+      const detail = await expiryRiskBatches(h.db, {
+        month: '2026-12',
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
+      });
       expect(detail).toHaveLength(1);
       expect(detail[0]).toMatchObject({
         batchNo: 'B3',
@@ -720,7 +732,11 @@ describe('M13 report maths on a seeded pharmacy', () => {
         supplier: 'Nile Wholesalers',
         returnByDay: null,
       });
-      const june = await expiryRiskBatches(h.db, { month: '2027-06', asOfDay: '2026-11-28', nowMs: AS_AT_NOW });
+      const june = await expiryRiskBatches(h.db, {
+        month: '2027-06',
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
+      });
       // s1 takes returns up to 3 months before expiry.
       expect(june.find((b) => b.batchNo === 'B2')?.returnByDay).toBe('2027-03-30');
 
@@ -776,7 +792,10 @@ describe('M13 report maths on a seeded pharmacy', () => {
       });
       expect(r.invoices.find((i) => i.number === 'INV-T-W1')?.daysPastDue).toBe(39);
       // Later, the same money sits in an older bucket.
-      const later = await receivablesAgeingReport(h.db, { asOfDay: '2027-03-01', nowMs: AS_AT_NOW });
+      const later = await receivablesAgeingReport(h.db, {
+        asOfDay: '2027-03-01',
+        nowMs: AS_AT_NOW,
+      });
       expect(later.totals.buckets.d90_plus).toBe(48_000);
       expect([0, 1, 30, 31, 60, 61, 90, 91].map(ageingBucket)).toEqual([
         'current',
@@ -1227,11 +1246,16 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
         expect(row.profitUgx).toBeNull();
         expect(row.marginBps).toBeNull();
       }
-      const val = await stockValuationReport(h.db, { actorUserId: 'pharm', asOfDay: '2026-11-28', nowMs: AS_AT_NOW });
+      const val = await stockValuationReport(h.db, {
+        actorUserId: 'pharm',
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
+      });
       // Even the order must not reveal cost: categories are ranked by retail value instead.
       const byCat = await stockValuationReport(h.db, {
         actorUserId: 'pharm',
-        asOfDay: '2026-11-28', nowMs: AS_AT_NOW,
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
         groupBy: 'category',
       });
       expect(byCat.rows.map((r) => r.retailUgx)).toEqual(
@@ -1240,12 +1264,17 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       expect(val.totals.costUgx).toBeNull();
       expect(val.totals.retailUgx).toBeGreaterThan(0);
       expect(JSON.stringify(val)).not.toMatch(/"costUgx":\d/);
-      const risk = await expiryRiskReport(h.db, { actorUserId: 'pharm', asOfDay: '2026-11-28', nowMs: AS_AT_NOW });
+      const risk = await expiryRiskReport(h.db, {
+        actorUserId: 'pharm',
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
+      });
       expect(risk.totals.costUgx).toBeNull();
       const batches = await expiryRiskBatches(h.db, {
         month: '2026-12',
         actorUserId: 'pharm',
-        asOfDay: '2026-11-28', nowMs: AS_AT_NOW,
+        asOfDay: '2026-11-28',
+        nowMs: AS_AT_NOW,
       });
       expect(batches[0]?.costUgx).toBeNull();
       const losses = await expiryLossesReport(h.db, { ...RANGE, actorUserId: 'pharm' });

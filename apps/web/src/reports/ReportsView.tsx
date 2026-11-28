@@ -301,9 +301,12 @@ export function ReportsView() {
                   onChange={(e) => e.target.value && set('day', e.target.value)}
                 />
                 {uses('asOf') && (
-                  <span data-testid="rpt-asof-note" className="mt-0.5 block max-w-56 text-[11px] text-slate-500">
-                    Shows the position as it stands now. A later date projects it forward; past dates are
-                    not kept.
+                  <span
+                    data-testid="rpt-asof-note"
+                    className="mt-0.5 block max-w-56 text-[11px] text-slate-500"
+                  >
+                    Shows the position as it stands now. A later date projects it forward; past
+                    dates are not kept.
                   </span>
                 )}
               </label>

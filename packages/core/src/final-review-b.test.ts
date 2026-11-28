@@ -137,7 +137,6 @@ async function staffedWithExpiry(): Promise<TestHarness> {
   return h;
 }
 
-
 describe('SHOULD 7: inactive users and roles without alerts.use are not e-mailed', () => {
   it('queues nothing for a switched-off user or a role without alerts.use, and cancels what was queued', async () => {
     const h = await staffedWithExpiry();
@@ -173,10 +172,17 @@ describe('SHOULD 7: inactive users and roles without alerts.use are not e-mailed
       expect(t.sent.map((m) => m.to)).toEqual(['usr-owner@example.ug']);
       const rows = await h.db.selectFrom('notification_outbox').selectAll().execute();
       const byUser = Object.fromEntries(rows.map((r) => [r.user_id, r.status]));
-      expect(byUser).toEqual({ 'usr-owner': 'sent', 'usr-cash': 'cancelled', 'usr-pharm': 'cancelled' });
+      expect(byUser).toEqual({
+        'usr-owner': 'sent',
+        'usr-cash': 'cancelled',
+        'usr-pharm': 'cancelled',
+      });
 
       // And nothing new is queued for them, immediate or digest, on later passes.
-      await runAlertEvaluation(h.db, h.bus, at(h, T0 + DAY), { forecast: noForecast, backup: false });
+      await runAlertEvaluation(h.db, h.bus, at(h, T0 + DAY), {
+        forecast: noForecast,
+        backup: false,
+      });
       const later = await queueImmediateNotifications(h.db, h.bus, at(h, T0 + DAY));
       const digests = await queueDueDigests(h.db, h.bus, at(h, T0 + 8 * DAY));
       expect(later.queued + digests.queued).toBeLessThanOrEqual(1); // only the owner may be mailed
@@ -268,10 +274,12 @@ describe('SHOULD 8: as-at reports refuse a past date instead of showing today un
       }
       // late evening in Kampala is still "today" there, even though the UTC date has not moved on
       const lateNight = Date.UTC(2026, 10, 28, 20, 59); // 23:59 Kampala
-      await expect(stockValuationReport(h.db, { asOfDay: '2026-11-28', nowMs: lateNight })).resolves.toBeDefined();
-      await expect(stockValuationReport(h.db, { asOfDay: '2026-11-28', nowMs: lateNight + 120_000 })).rejects.toThrow(
-        /before today \(2026-11-29\)/,
-      );
+      await expect(
+        stockValuationReport(h.db, { asOfDay: '2026-11-28', nowMs: lateNight }),
+      ).resolves.toBeDefined();
+      await expect(
+        stockValuationReport(h.db, { asOfDay: '2026-11-28', nowMs: lateNight + 120_000 }),
+      ).rejects.toThrow(/before today \(2026-11-29\)/);
     } finally {
       h.close();
     }

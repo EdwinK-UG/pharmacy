@@ -651,7 +651,11 @@ export async function loadNotificationCentre(
       tier: r.tier,
       status: r.status as CentreAlert['status'],
       title: r.title,
-      ...shapeAlertForViewer(r.body, JSON.parse(r.data_json) as Record<string, unknown>, canSeeCosts),
+      ...shapeAlertForViewer(
+        r.body,
+        JSON.parse(r.data_json) as Record<string, unknown>,
+        canSeeCosts,
+      ),
       productId: r.product_id,
       batchId: r.batch_id,
       raisedAt: r.raised_at,

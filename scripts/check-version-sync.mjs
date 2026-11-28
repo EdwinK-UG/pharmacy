@@ -13,7 +13,9 @@ const root = resolve(fileURLToPath(import.meta.url), '../..');
 const read = (p) => readFileSync(resolve(root, p), 'utf8');
 
 export function readVersions() {
-  const cargoToml = read('apps/desktop/src-tauri/Cargo.toml').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+  const cargoToml = read('apps/desktop/src-tauri/Cargo.toml').match(
+    /^version\s*=\s*"([^"]+)"/m,
+  )?.[1];
   const lock = read('apps/desktop/src-tauri/Cargo.lock').match(
     /name = "dawa-desktop"\s*\nversion = "([^"]+)"/,
   )?.[1];

@@ -153,10 +153,10 @@ describe('what goes on a pack', () => {
 
 describe('print setup', () => {
   it('tears off on the receipt without a label printer, and keeps a backup list with one', () => {
-    expect(receiptOptionsFor({ labelSize: 'off', dispenserInitials: '' })).toEqual({
+    expect(receiptOptionsFor({ ...DEFAULT_PRINT_SETTINGS, labelSize: 'off' })).toEqual({
       dose: 'tearOff',
     });
-    expect(receiptOptionsFor({ labelSize: '50x30', dispenserInitials: '' })).toEqual({
+    expect(receiptOptionsFor({ ...DEFAULT_PRINT_SETTINGS, labelSize: '50x30' })).toEqual({
       dose: 'list',
     });
   });
@@ -168,9 +168,25 @@ describe('print setup', () => {
     );
     expect(
       sanitizePrintSettings({ labelSize: '60x40', dispenserInitials: ' E.K<script> ' }),
-    ).toEqual({
-      labelSize: '60x40',
-      dispenserInitials: 'E.Kscr',
+    ).toEqual({ ...DEFAULT_PRINT_SETTINGS, labelSize: '60x40', dispenserInitials: 'E.Kscr' });
+  });
+
+  it('keeps a printer name for direct printing, cleaned, and defaults to the print dialog', () => {
+    expect(DEFAULT_PRINT_SETTINGS.receiptPrinter).toBe('');
+    expect(DEFAULT_PRINT_SETTINGS.labelPrinter).toBe('');
+    expect(DEFAULT_PRINT_SETTINGS.labelLanguage).toBe('tspl');
+    const s = sanitizePrintSettings({
+      receiptPrinter: '  EPSON TM-T20\u0000\n ',
+      labelPrinter: 'Xprinter XP-365B',
+      labelLanguage: 'escpos',
     });
+    expect(s.receiptPrinter).toBe('EPSON TM-T20');
+    expect(s.labelPrinter).toBe('Xprinter XP-365B');
+    expect(s.labelLanguage).toBe('escpos');
+    expect(sanitizePrintSettings({ labelLanguage: 'zpl' }).labelLanguage).toBe('tspl');
+    expect(sanitizePrintSettings({ receiptPrinter: 'x'.repeat(400) }).receiptPrinter).toHaveLength(
+      256,
+    );
+    expect(sanitizePrintSettings({ receiptPrinter: 5 }).receiptPrinter).toBe('');
   });
 });

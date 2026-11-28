@@ -49,6 +49,7 @@ import {
   type LabelMode,
   type PrintSettings,
 } from '../print/print-settings.js';
+import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
   doseUnitIsBaseUnit,
@@ -1587,6 +1588,13 @@ export function RetailPos({
               className="w-40 rounded border border-slate-300 px-2 py-1 font-normal"
             />
           </label>
+          <DirectPrintSetup
+            settings={printSettings}
+            onChange={(next) => {
+              setPrintSettings(next);
+              savePrintSettings(next);
+            }}
+          />
           <p className="max-w-md text-slate-500">
             Pharmacy name, address and TIN (if any) come from the licence. Instructions come from
             the dose shorthand on each line (e.g. 1x3x5). Setting is kept on this device only.

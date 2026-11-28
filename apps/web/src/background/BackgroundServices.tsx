@@ -1,25 +1,9 @@
-import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { useAlertsEngine, type AlertsEngineState } from '../alerts/useAlertsEngine.js';
+import { useAlertsEngine } from '../alerts/useAlertsEngine.js';
 import { getCurrentUser, subscribeCurrentUser } from '../auth/session.js';
 import { useBackupScheduler } from '../backup/useBackupScheduler.js';
-
-export interface BackgroundValue {
-  alerts: AlertsEngineState;
-  /** Bumps on every stock-moving action; views use it to refresh. */
-  stockVersion: number;
-  onStockChanged: () => void;
-  /** AppShell reports catalogue changes so alerts are re-checked. */
-  reportCatalogVersion: (version: number) => void;
-}
-
-const BackgroundContext = createContext<BackgroundValue | null>(null);
-
-export function useBackground(): BackgroundValue {
-  const v = useContext(BackgroundContext);
-  if (!v) throw new Error('useBackground must be used inside BackgroundServices');
-  return v;
-}
+import { BackgroundContext, type BackgroundValue } from './context.js';
 
 const currentUserId = (): string | null => getCurrentUser()?.id ?? null;
 
