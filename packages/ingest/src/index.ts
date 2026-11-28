@@ -8,6 +8,8 @@ export {
   type ProductMatchResult,
 } from './matcher.js';
 export {
+  batchNoKey,
+  batchNosEqual,
   normalizeBatchNo,
   normalizeDescriptionKey,
   normalizeExpiry,

@@ -31,6 +31,19 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
+import {
+  GS1_FNC1,
+  isGroupSeparatorKey,
+  mapGroupSeparatorSubstitute,
+  readGroupSeparatorSubstitute,
+} from '../pos/hid-scanner.js';
+import {
+  buildNewBatchLine,
+  buildUseScannedPatch,
+  resolveScanToTick,
+  type ScanTickOutcome,
+  type ScanTickScan,
+} from './scan-to-tick.js';
 
 interface SupplierOption {
   id: string;
@@ -109,6 +122,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
 
   // Scan-to-tick input
   const [scanTickInput, setScanTickInput] = useState('');
+  // A scan whose batch/expiry disagrees with the line: the user must choose before anything changes.
+  const [scanConflict, setScanConflict] = useState<{
+    outcome: Extract<ScanTickOutcome, { kind: 'conflict' }>;
+    scan: ScanTickScan;
+  } | null>(null);
 
   // Status / error banners
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
@@ -534,25 +552,63 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
     }
 
     const matchedProd = catalogue.find((p) => p.barcodes.includes(code));
-    const targetIdx = draft.lines.findIndex(
-      (l) =>
-        (matchedProd && l.matchedProductId === matchedProd.id) ||
-        (parsed.kind === 'gs1' && parsed.batchNo && l.batchNo === parsed.batchNo),
-    );
+    const scan: ScanTickScan = {
+      productId: matchedProd?.id ?? null,
+      gtin: parsed.kind === 'gs1' ? parsed.gtin14 : null,
+      batchNo: parsed.kind === 'gs1' ? parsed.batchNo : null,
+      expiryDateIso: parsed.kind === 'gs1' ? parsed.expiryDateIso : null,
+    };
+    setScanConflict(null);
+    const outcome = resolveScanToTick(draft.lines, scan);
 
-    if (targetIdx < 0) {
-      setErrorBanner(`Scan-to-tick: no draft GRN line matched barcode ${code}.`);
+    if (outcome.kind === 'no-match') {
+      setErrorBanner(`Scan-to-tick: ${outcome.message}`);
       return;
     }
-
-    const patch: Partial<DraftInvoiceLine> = { verified: true };
-    if (parsed.kind === 'gs1') {
-      if (parsed.batchNo) patch.batchNo = normalizeBatchNo(parsed.batchNo);
-      if (parsed.expiryDateIso) patch.expiryDate = parsed.expiryDateIso;
-      if (parsed.gtin14) patch.gtin = parsed.gtin14;
+    if (outcome.kind === 'conflict') {
+      setStatusBanner(null);
+      setErrorBanner(`Scan-to-tick: ${outcome.message} Nothing was changed; choose below.`);
+      setScanConflict({ outcome, scan });
+      return;
     }
-    updateLine(targetIdx, patch);
-    setStatusBanner(`Scan-to-tick: verified line ${String(targetIdx + 1)}.`);
+    updateLine(outcome.lineIndex, outcome.patch);
+    setErrorBanner(null);
+    setStatusBanner(
+      outcome.alreadyVerified
+        ? `Scan-to-tick: line ${String(outcome.lineIndex + 1)} was already verified.`
+        : `Scan-to-tick: verified line ${String(outcome.lineIndex + 1)}.`,
+    );
+  }
+
+  function resolveScanConflict(choice: 'use-scanned' | 'add-line' | 'keep') {
+    const pending = scanConflict;
+    setScanConflict(null);
+    setErrorBanner(null);
+    if (!pending || choice === 'keep') {
+      setStatusBanner('Scan-to-tick: kept the invoice line unchanged.');
+      return;
+    }
+    const { outcome, scan } = pending;
+    if (choice === 'use-scanned' && outcome.lineIndex !== null) {
+      updateLine(outcome.lineIndex, buildUseScannedPatch(scan));
+      setStatusBanner(
+        `Scan-to-tick: line ${String(outcome.lineIndex + 1)} now uses the scanned batch and expiry.`,
+      );
+      return;
+    }
+    if (choice === 'add-line') {
+      const ref =
+        draft.lines[outcome.lineIndex ?? -1] ??
+        draft.lines.find((l) => l.matchedProductId === scan.productId);
+      if (!ref) return;
+      setDraft((prev) => ({
+        ...prev,
+        lines: [...prev.lines, buildNewBatchLine(ref, scan, generateUlid(), prev.lines.length)],
+      }));
+      setStatusBanner(
+        'Scan-to-tick: added a new line for the scanned batch. Enter the received quantity.',
+      );
+    }
   }
 
   async function handlePostGrn() {
@@ -835,6 +891,55 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
           {errorBanner}
         </div>
       )}
+      {scanConflict && (
+        <div
+          role="alertdialog"
+          aria-label="Scanned batch does not match the invoice line"
+          data-testid="grn-scan-conflict"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 space-y-2"
+        >
+          <p className="font-semibold">Scanned box does not match the invoice line</p>
+          <ul className="list-disc pl-5">
+            {scanConflict.outcome.conflicts.map((c) => (
+              <li key={c.field}>
+                {c.field === 'batchNo' ? 'Batch' : 'Expiry'}: invoice line has{' '}
+                <strong>{c.lineValue || '(blank)'}</strong>, box shows{' '}
+                <strong>{c.scannedValue}</strong>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            {scanConflict.outcome.lineIndex !== null && (
+              <button
+                type="button"
+                data-testid="grn-scan-use-scanned"
+                onClick={() => resolveScanConflict('use-scanned')}
+                className="rounded-md bg-amber-700 px-2.5 py-1 font-medium text-white"
+              >
+                Use scanned batch (replace line {String(scanConflict.outcome.lineIndex + 1)})
+              </button>
+            )}
+            {scanConflict.scan.batchNo && (
+              <button
+                type="button"
+                data-testid="grn-scan-add-line"
+                onClick={() => resolveScanConflict('add-line')}
+                className="rounded-md border border-amber-700 px-2.5 py-1 font-medium text-amber-900"
+              >
+                Add scanned batch as new line
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="grn-scan-keep"
+              onClick={() => resolveScanConflict('keep')}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700"
+            >
+              Keep line as is
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Invoice header metadata */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3.5 border border-slate-200">
@@ -916,8 +1021,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
             data-testid="grn-scan-tick"
             placeholder="Scan box GS1 DataMatrix + Enter"
             value={scanTickInput}
-            onChange={(e) => setScanTickInput(e.target.value)}
+            onChange={(e) =>
+              setScanTickInput(
+                mapGroupSeparatorSubstitute(e.target.value, readGroupSeparatorSubstitute()),
+              )
+            }
             onKeyDown={(e) => {
+              // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
+              if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
+                e.preventDefault();
+                setScanTickInput((v) => v + GS1_FNC1);
+                return;
+              }
               if (e.key === 'Enter') {
                 e.preventDefault();
                 handleScanToTick(scanTickInput);
