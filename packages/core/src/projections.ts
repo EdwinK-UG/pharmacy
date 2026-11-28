@@ -1706,7 +1706,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'outbox.queued': {
       const p = validateOpPayload('outbox.queued', op.payload);
-      await trx
+      const inserted = await trx
         .insertInto('notification_outbox')
         .values({
           id: p.outboxId,
@@ -1726,7 +1726,18 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           sent_at: null,
         })
         .onConflict((oc) => oc.doNothing())
-        .execute();
+        .executeTakeFirst();
+      // Coverage rows only for a message that was really stored (a duplicate dedupe key from
+      // another device is dropped above and must not mark alerts as already told).
+      if (Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0) {
+        for (const alertId of p.alertIds) {
+          await trx
+            .insertInto('notification_outbox_alerts')
+            .values({ outbox_id: p.outboxId, alert_id: alertId, user_id: p.userId, kind: p.kind })
+            .onConflict((oc) => oc.doNothing())
+            .execute();
+        }
+      }
       return;
     }
 
@@ -1790,6 +1801,7 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('notification_outbox_alerts').execute();
     await trx.deleteFrom('notification_outbox').execute();
     await trx.deleteFrom('notification_prefs').execute();
     await trx.deleteFrom('alert_reads').execute();
