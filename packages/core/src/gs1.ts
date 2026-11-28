@@ -107,16 +107,49 @@ function parseParenthesizedGs1(input: string): Gs1ParsedData | null {
   };
 }
 
+/**
+ * GS1 General Specifications fixed-length Application Identifiers: the number of data
+ * characters following the AI. Fixed-length elements are NOT terminated by FNC1, so the parser
+ * must skip exactly this many characters.
+ */
+function fixedAiLength(s: string, pos: number): { aiLen: number; dataLen: number } | null {
+  const ai2 = s.slice(pos, pos + 2);
+  if (ai2 === '00') return { aiLen: 2, dataLen: 18 }; // SSCC
+  if (ai2 === '01' || ai2 === '02') return { aiLen: 2, dataLen: 14 }; // GTIN / content GTIN
+  if (/^1[1-7]$/.test(ai2)) return { aiLen: 2, dataLen: 6 }; // 11 prod, 12 due, 13 pack, 15 best-before, 16 sell-by, 17 expiry
+  if (ai2 === '20') return { aiLen: 2, dataLen: 2 }; // variant
+  if (/^3[1-6]$/.test(ai2)) return { aiLen: 4, dataLen: 6 }; // 31nn-36nn measures
+  const ai3 = s.slice(pos, pos + 3);
+  if (/^41[0-7]$/.test(ai3)) return { aiLen: 3, dataLen: 13 }; // GLNs
+  const ai4 = s.slice(pos, pos + 4);
+  if (ai4 === '7001') return { aiLen: 4, dataLen: 13 }; // NSN
+  if (ai4 === '8001') return { aiLen: 4, dataLen: 14 }; // roll products
+  if (ai4 === '8005') return { aiLen: 4, dataLen: 6 }; // price per unit
+  if (/^80(?:06|17|18|26)$/.test(ai4)) return { aiLen: 4, dataLen: 18 };
+  return null;
+}
+
+/** Known variable-length AIs (value runs to the next FNC1 or end of string). */
+function variableAiLength(s: string, pos: number): number | null {
+  const ai2 = s.slice(pos, pos + 2);
+  if (/^(?:10|21|22|30|37|9\d)$/.test(ai2)) return 2;
+  const ai3 = s.slice(pos, pos + 3);
+  if (/^(?:24[0-3]|25[0-4]|40[0-3]|42\d)$/.test(ai3)) return 3;
+  const ai4 = s.slice(pos, pos + 4);
+  if (/^(?:39[0-3]\d|7\d{3}|8\d{3})$/.test(ai4)) return 4;
+  return null;
+}
+
 function parseRawGs1(raw: string): Gs1ParsedData | null {
   // Strip optional GS1 AIM symbology identifier (e.g. ]d2 for DataMatrix, ]C1 for GS1-128)
   let s = raw.replace(/^\](?:d2|C1|e0|Q3)/, '');
   if (s.startsWith(FNC1)) s = s.slice(1);
 
-  // Must start with a recognized GS1 AI (01, 17, 10, 21) and be longer than a plain EAN-13
+  // Must start with a recognized GS1 AI and be longer than a plain EAN-13
   if (s.length <= 14 && !s.includes(FNC1)) {
     return null;
   }
-  if (!/^(?:01\d{14}|17\d{6}|10|21)/.test(s)) {
+  if (!/^(?:00\d{18}|0[12]\d{14}|1[1-7]\d{6}|10|21)/.test(s)) {
     return null;
   }
 
@@ -132,22 +165,29 @@ function parseRawGs1(raw: string): Gs1ParsedData | null {
       continue;
     }
     const ai2 = s.slice(pos, pos + 2);
-    if (ai2 === '01' && pos + 16 <= s.length && /^\d{14}$/.test(s.slice(pos + 2, pos + 16))) {
-      gtin14 = s.slice(pos + 2, pos + 16);
-      pos += 16;
-      continue;
-    }
-    if (ai2 === '17' && pos + 8 <= s.length && /^\d{6}$/.test(s.slice(pos + 2, pos + 8))) {
-      expiryDateIso = parseGs1ExpiryDate(s.slice(pos + 2, pos + 8));
-      pos += 8;
-      continue;
-    }
     if (ai2 === '10' || ai2 === '21') {
       pos += 2;
       const nextFnc1 = s.indexOf(FNC1, pos);
       const val = nextFnc1 === -1 ? s.slice(pos) : s.slice(pos, nextFnc1);
       if (ai2 === '10') batchNo = val || null;
       else serialNo = val || null;
+      pos = nextFnc1 === -1 ? s.length : nextFnc1 + 1;
+      continue;
+    }
+    const fixed = fixedAiLength(s, pos);
+    if (fixed) {
+      const dataStart = pos + fixed.aiLen;
+      const data = s.slice(dataStart, dataStart + fixed.dataLen);
+      if (data.length !== fixed.dataLen || !/^\d+$/.test(data)) break; // malformed: stop
+      if (ai2 === '01') gtin14 = data;
+      else if (ai2 === '17') expiryDateIso = parseGs1ExpiryDate(data);
+      pos = dataStart + fixed.dataLen;
+      continue;
+    }
+    const varLen = variableAiLength(s, pos);
+    if (varLen !== null) {
+      // Known variable-length AI we do not use: skip its value up to the next FNC1.
+      const nextFnc1 = s.indexOf(FNC1, pos + varLen);
       pos = nextFnc1 === -1 ? s.length : nextFnc1 + 1;
       continue;
     }
