@@ -110,7 +110,8 @@ function modeOf(table: ReturnType<typeof useAuth>['roleTable'], role: Role, p: P
 
 /** Owner-only administration: users, role permissions and security settings (PLAN §2.1, §13). */
 function Admin() {
-  const { user, service, roleTable, context, refresh, autoLockMinutes, dutyMode } = useAuth();
+  const { user, service, roleTable, context, refresh, autoLockMinutes, dutyMode, dutyScope } =
+    useAuth();
   const [users, setUsers] = useState<SignInUser[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
@@ -221,7 +222,10 @@ function Admin() {
     );
 
   const setSetting = (
-    key: 'security.autoLockMinutes' | 'compliance.pharmacistOnDuty',
+    key:
+      | 'security.autoLockMinutes'
+      | 'compliance.pharmacistOnDuty'
+      | 'compliance.pharmacistOnDutyScope',
     value: string | number,
   ) => run('Setting saved.', () => dispatch({ type: 'setting.changed', payload: { key, value } }));
 
@@ -456,7 +460,7 @@ function Admin() {
           idle minutes
         </label>
         <label className="flex items-center gap-2 text-sm">
-          Pharmacist on duty for prescription-only sales
+          Pharmacist on duty for restricted medicines
           <select
             data-testid="duty-mode"
             className={f}
@@ -466,6 +470,19 @@ function Admin() {
             <option value="off">Off (default: no prompts, nothing recorded)</option>
             <option value="warn">Warn</option>
             <option value="block">Block</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          Which medicines need a pharmacist
+          <select
+            data-testid="duty-scope"
+            className={f}
+            value={dutyScope}
+            disabled={dutyMode === 'off'}
+            onChange={(e) => void setSetting('compliance.pharmacistOnDutyScope', e.target.value)}
+          >
+            <option value="classes_a_b">Class A and B (and controlled)</option>
+            <option value="classes_a_b_c">Class A, B and C (and controlled)</option>
           </select>
         </label>
         <p className="text-xs text-slate-500">

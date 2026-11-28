@@ -3,8 +3,10 @@ import {
   BUYER_CLASS_KEYS,
   type ComplianceRuleMode,
   DEFAULT_BUYER_LICENCE_SETTINGS,
+  DEFAULT_PHARMACIST_DUTY_SCOPE,
   type BuyerClassKey,
   type BuyerLicenceSettings,
+  type PharmacistDutyScope,
   type SignedOrderMode,
 } from '@dawa/rules';
 import type { Kysely } from 'kysely';
@@ -23,6 +25,10 @@ export const SignedOrderModeSchema = z.enum(['off', 'follow_up', 'require']);
 export const CreditLimitModeSchema = z.enum(['block', 'warn', 'pin']);
 export type CreditLimitMode = z.infer<typeof CreditLimitModeSchema>;
 export const ComplianceRuleModeSchema = z.enum(['off', 'warn', 'block']);
+export const PharmacistDutyScopeSchema = z.enum(['classes_a_b', 'classes_a_b_c']);
+/** Q23: `pay_back` (default) returns the excess in cash or the original method; `account_credit` keeps it on the account. */
+export const ReturnExcessSchema = z.enum(['pay_back', 'account_credit']);
+export type ReturnExcess = z.infer<typeof ReturnExcessSchema>;
 /** Minutes of inactivity before a till locks (PLAN §13). */
 export const DEFAULT_AUTO_LOCK_MINUTES = 5;
 
@@ -40,6 +46,10 @@ export const SETTING_SCHEMAS = {
   'wholesale.minMarginPercent': z.number().int().min(0).max(100),
   'compliance.logOverrides': z.boolean(),
   'compliance.pharmacistOnDuty': ComplianceRuleModeSchema,
+  /** Q41: which classes need a pharmacist when the rule is on. */
+  'compliance.pharmacistOnDutyScope': PharmacistDutyScopeSchema,
+  /** Q23: what a wholesale return does with the amount beyond what the invoice still owes. */
+  'wholesale.returnExcess': ReturnExcessSchema,
   'security.autoLockMinutes': z.number().int().min(1).max(240),
   'compliance.preset': z.enum(['off', 'compliance']),
   'stock.separateWholesalePool': z.boolean(),
@@ -89,6 +99,8 @@ export interface AppSettings {
     minShelfLifeMonths: number;
     /** Minimum margin over batch cost, in whole percent; 0 disables the guard. */
     minMarginPercent: number;
+    /** Q23: default for the part of a return that exceeds the invoice balance. Default pay back. */
+    returnExcess: ReturnExcess;
   };
   compliance: {
     preset: 'off' | 'compliance';
@@ -96,6 +108,8 @@ export interface AppSettings {
     logOverrides: boolean;
     /** POM sales need a pharmacist signed in on duty (PLAN §4.4). Default off: no prompt, no record. */
     pharmacistOnDuty: ComplianceRuleMode;
+    /** Q41: which classes need a pharmacist when the rule is on. Default Class A and B. */
+    pharmacistOnDutyScope: PharmacistDutyScope;
   };
   security: {
     /** Lock the till after this many idle minutes; PIN to unlock (PLAN §13). */
@@ -123,8 +137,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     creditLimitMode: 'pin',
     minShelfLifeMonths: 6,
     minMarginPercent: 5,
+    returnExcess: 'pay_back',
   },
-  compliance: { preset: 'off', logOverrides: false, pharmacistOnDuty: 'off' },
+  compliance: {
+    preset: 'off',
+    logOverrides: false,
+    pharmacistOnDuty: 'off',
+    pharmacistOnDutyScope: DEFAULT_PHARMACIST_DUTY_SCOPE,
+  },
   security: { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES },
   stock: { separateWholesalePool: false },
   backup: {
@@ -196,6 +216,12 @@ export function applySettingValue(
       return;
     case 'compliance.pharmacistOnDuty':
       settings.compliance.pharmacistOnDuty = value as ComplianceRuleMode;
+      return;
+    case 'compliance.pharmacistOnDutyScope':
+      settings.compliance.pharmacistOnDutyScope = value as PharmacistDutyScope;
+      return;
+    case 'wholesale.returnExcess':
+      settings.wholesale.returnExcess = value as ReturnExcess;
       return;
     case 'security.autoLockMinutes':
       settings.security.autoLockMinutes = value as number;

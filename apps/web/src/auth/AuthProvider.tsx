@@ -41,6 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
   const [autoLockMinutes, setAutoLockMinutes] = useState(5);
   const [dutyMode, setDutyMode] = useState<AuthContextValue['dutyMode']>('off');
+  const [dutyScope, setDutyScope] = useState<AuthContextValue['dutyScope']>('classes_a_b');
   const [pending, setPending] = useState<PendingApproval | null>(null);
   const [restoreInfo, setRestoreInfo] = useState<{
     owners: SignInUser[];
@@ -65,6 +66,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const st = await loadSettings(db);
       setAutoLockMinutes(st.security.autoLockMinutes);
       setDutyMode(st.compliance.pharmacistOnDuty);
+      setDutyScope(st.compliance.pharmacistOnDutyScope);
+      setDutyScope(st.compliance.pharmacistOnDutyScope);
       // Right after a restore nobody has a credential (backups never hold them): the backup key
       // holder sets the owner's PIN and password first (ADR-011 §5).
       const restore = await svc.restorePending();
@@ -243,6 +246,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             context,
             autoLockMinutes,
             dutyMode,
+            dutyScope,
           }
         : null,
     [
@@ -259,6 +263,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       context,
       autoLockMinutes,
       dutyMode,
+      dutyScope,
     ],
   );
 

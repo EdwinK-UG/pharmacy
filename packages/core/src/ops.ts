@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
 import { PERMISSIONS, ROLES } from './permissions.js';
-import { parseSettingValue } from './settings.js';
+import { parseSettingValue, ReturnExcessSchema } from './settings.js';
 
 const safeInt = z.number().int().safe();
 
@@ -506,8 +506,20 @@ export const WholesaleReturnPostedPayloadSchema = z.object({
   /** A return reason is required (PLAN §10.4). */
   reason: z.string().trim().min(1),
   createdAt: z.string().min(1),
-  /** Cash handed back to the customer now; the rest of the credit stays on their account. */
+  /**
+   * Money paid back to the customer now (Q23). With `excessHandling = pay_back` it equals the part
+   * of the credit that the invoice no longer owes; with `account_credit` it is 0 and that part
+   * stays as credit on the customer account. The name is historical: see `refundMethod`.
+   */
   cashRefundUgx: safeInt.nonnegative().default(0),
+  /**
+   * Q23: pay the excess back, or keep it as account credit. Absent means the owner's setting
+   * `wholesale.returnExcess` (default pay back); the command layer stamps the resolved value.
+   * A walk-in has no account, so it is always `pay_back`.
+   */
+  excessHandling: ReturnExcessSchema.optional(),
+  /** How the money was paid back: cash from the till (default) or the original non-cash method. */
+  refundMethod: PaymentMethodSchema.exclude(['credit']).optional(),
   /**
    * The open shift whose till paid the cash refund, so the Z-report nets it out (PLAN §10.4).
    * Without it the refund cannot be attributed to a till.

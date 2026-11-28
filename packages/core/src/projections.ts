@@ -1490,8 +1490,9 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       }
 
       // Cash handed back from a till: remembered per shift so the Z-report nets it (walk-ins
-      // included, who have no customer ledger).
-      if (p.cashRefundUgx > 0) {
+      // included, who have no customer ledger). A refund by the original non-cash method (mobile
+      // money, card) never touched the drawer, so the Z-report does not see it.
+      if (p.cashRefundUgx > 0 && (p.refundMethod ?? 'cash') === 'cash') {
         await trx
           .insertInto('wholesale_cash_refunds')
           .values({

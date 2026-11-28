@@ -32,6 +32,8 @@ export interface AuthContextValue {
   autoLockMinutes: number;
   /** Owner setting compliance.pharmacistOnDuty (default off). */
   dutyMode: AppSettings['compliance']['pharmacistOnDuty'];
+  /** Owner setting (Q41): which classes need a pharmacist on duty. */
+  dutyScope: AppSettings['compliance']['pharmacistOnDutyScope'];
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

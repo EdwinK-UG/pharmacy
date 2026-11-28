@@ -143,6 +143,20 @@ export function SettingsPanel({
           </label>
           <label>
             <span className="block text-xs text-slate-500">
+              A customer return worth more than the invoice still owes
+            </span>
+            <select
+              data-testid="ws-set-return-excess"
+              className={sel}
+              value={w.returnExcess}
+              onChange={(e) => change('wholesale.returnExcess', e.target.value)}
+            >
+              <option value="pay_back">Pay the excess back (default)</option>
+              <option value="account_credit">Keep the excess as account credit</option>
+            </select>
+          </label>
+          <label>
+            <span className="block text-xs text-slate-500">
               Min shelf life when picking (months, 0 = off)
             </span>
             <input

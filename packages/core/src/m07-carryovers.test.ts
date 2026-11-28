@@ -281,17 +281,21 @@ describe('M07 carry-over: cash refunds in the shift Z-report', () => {
         expiry: '2028-12-31',
       });
       await h.bus.dispatch({ type: 'wholesale.invoice_issued', payload: inv }, h.ctx());
-      // paid in full, so nothing is outstanding on the invoice: the credit stays on the account
+      // paid in full, so nothing is outstanding on the invoice: the owner-chosen "keep as account
+      // credit" leaves the whole credit on the account (the default, pay back, is tested in M14)
       const op = await h.bus.dispatch(
         {
           type: 'wholesale.return_posted',
-          payload: ret('1', {
-            customerId: 'c1',
-            docId: 'doc-1',
-            lineId: 'ln-1',
-            credit: 28_000,
-            cash: 0,
-          }),
+          payload: {
+            ...ret('1', {
+              customerId: 'c1',
+              docId: 'doc-1',
+              lineId: 'ln-1',
+              credit: 28_000,
+              cash: 0,
+            }),
+            excessHandling: 'account_credit' as const,
+          },
         },
         h.ctx(),
       );

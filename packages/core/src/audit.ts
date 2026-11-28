@@ -156,7 +156,7 @@ export function describeOp(type: string, payload: unknown): string {
     }
     case 'wholesale.return_posted': {
       const w = p as LedgerOpPayloadMap['wholesale.return_posted'];
-      return `Credit note ${w.number}: ${w.reason}`;
+      return `Credit note ${w.number}: ${w.reason}${w.cashRefundUgx > 0 ? ` (paid back ${money(w.cashRefundUgx)}${w.refundMethod && w.refundMethod !== 'cash' ? ` by ${w.refundMethod}` : ''})` : w.excessHandling === 'account_credit' ? ' (kept as account credit)' : ''}`;
     }
     case 'setting.changed': {
       const s = p as LedgerOpPayloadMap['setting.changed'];

@@ -70,6 +70,13 @@ async function setupStaffed(): Promise<TestHarness> {
   const h = await setupHarness();
   await addProduct(h, 'p-otc', { regClass: 'OTC' });
   await addProduct(h, 'p-pom', { regClass: 'ClassB' });
+  await addProduct(h, 'p-c', { regClass: 'ClassC' });
+  await receiveBatch(h, {
+    batchId: 'b-c',
+    productId: 'p-c',
+    expiryDate: '2028-12-31',
+    qtyBase: 1000,
+  });
   await receiveBatch(h, {
     batchId: 'b-otc',
     productId: 'p-otc',
@@ -920,6 +927,88 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
         document_id: logged.payload.saleId,
         rule_id: 'pharmacist_on_duty',
       });
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('M14 Q41: the pharmacist-on-duty scope (owner setting)', () => {
+  const setting = (h: TestHarness, key: string, value: string) =>
+    h.bus.dispatch(
+      { type: 'setting.changed', payload: { key, value } as never },
+      h.ctx({ actorUserId: OWNER }),
+    );
+
+  it('defaults to Class A and B, and the rule itself stays off', async () => {
+    const h = await setupStaffed();
+    try {
+      const st = await loadSettings(h.db);
+      expect(st.compliance.pharmacistOnDuty).toBe('off');
+      expect(st.compliance.pharmacistOnDutyScope).toBe('classes_a_b');
+    } finally {
+      h.close();
+    }
+  });
+
+  it('Class C needs a pharmacist only when the owner widens the scope to A, B and C', async () => {
+    const h = await setupStaffed();
+    try {
+      await setting(h, 'compliance.pharmacistOnDuty', 'block');
+      const classC = () => salePayload({ productId: 'p-c', batchId: 'b-c' });
+      const classB = () => salePayload({ productId: 'p-pom', batchId: 'b-pom' });
+
+      // default scope: Class B is covered, Class C is not
+      await expect(
+        h.bus.dispatch({ type: 'sale.completed', payload: classB() }, h.ctx({ actorUserId: CASH })),
+      ).rejects.toBeInstanceOf(PharmacistRequiredError);
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: classC() },
+        h.ctx({ actorUserId: CASH }),
+      );
+
+      // widened scope: Class C now needs a pharmacist too
+      await setting(h, 'compliance.pharmacistOnDutyScope', 'classes_a_b_c');
+      await expect(
+        h.bus.dispatch({ type: 'sale.completed', payload: classC() }, h.ctx({ actorUserId: CASH })),
+      ).rejects.toBeInstanceOf(PharmacistRequiredError);
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: classC() },
+        h.ctx({ actorUserId: CASH, approverUserId: PHARM }),
+      );
+
+      // narrowed again
+      await setting(h, 'compliance.pharmacistOnDutyScope', 'classes_a_b');
+      await h.bus.dispatch(
+        { type: 'sale.completed', payload: classC() },
+        h.ctx({ actorUserId: CASH }),
+      );
+    } finally {
+      h.close();
+    }
+  });
+
+  it('with the rule off the scope changes nothing: no block, no prompt, nothing recorded', async () => {
+    const h = await setupStaffed();
+    try {
+      await setting(h, 'compliance.pharmacistOnDutyScope', 'classes_a_b_c');
+      await h.bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: salePayload({ productId: 'p-pom', batchId: 'b-pom' }),
+        },
+        h.ctx({ actorUserId: CASH }),
+      );
+      expect(await h.db.selectFrom('compliance_overrides').selectAll().execute()).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('rejects a scope value that is not one of the two', async () => {
+    const h = await setupStaffed();
+    try {
+      await expect(setting(h, 'compliance.pharmacistOnDutyScope', 'everything')).rejects.toThrow();
     } finally {
       h.close();
     }
