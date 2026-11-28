@@ -43,7 +43,8 @@ const USAGE = `dawa-licence <command> [options]
   remove-device    --key <secret-file> --licence <file> --device-id <id> --out <file>
   renew            --key <secret-file> --licence <file> [--maintenance-until D | --valid-until D] --out <file>
 
-The secret key can also come from the DAWA_LICENCE_SECRET_KEY environment variable.`;
+The secret key comes only from a file (--key) or the DAWA_LICENCE_SECRET_KEY environment
+variable; a key typed on the command line is refused (it would stay in the shell history).`;
 
 function insideGitTree(dir: string): boolean {
   let cur = resolve(dir);
@@ -57,6 +58,15 @@ function insideGitTree(dir: string): boolean {
 
 function readHexKey(spec: string | undefined, env: CliIo['env'], what: string): string {
   const fromEnv = what === 'secret' ? env?.['DAWA_LICENCE_SECRET_KEY'] : undefined;
+  // A secret key is read from a FILE or from the environment, never from the command line: an
+  // argument lands in the shell history and in the process list for every user on the machine.
+  if (what === 'secret' && spec && !existsSync(spec)) {
+    throw new Error(
+      isHex32(spec.trim())
+        ? 'Do not type the secret key on the command line (it stays in the shell history). Put it in a file and pass the file with --key, or set DAWA_LICENCE_SECRET_KEY'
+        : `Secret key file not found: ${spec}`,
+    );
+  }
   const raw = spec ? (existsSync(spec) ? readFileSync(spec, 'utf8') : spec) : fromEnv;
   const hex = raw?.trim();
   if (!hex || !isHex32(hex)) {

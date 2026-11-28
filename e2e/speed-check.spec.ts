@@ -13,9 +13,11 @@ test('the Speed check times the slow jobs and writes nothing to the ledger', asy
     'PIN check',
     'Search in 20,000 products',
     'Backup passphrase (Argon2id',
-    'Sales by day, last 2 years',
-    'Stock valuation by product',
+    'Sales by day, last 2 years, on your current data',
+    'Stock valuation by product, on your current data',
   ]) {
     await expect(table).toContainText(what);
   }
+  // The report rows say plainly that they run on the pharmacy's own (small) ledger.
+  await expect(page.getByTestId('speed-check-scope')).toContainText('your current data');
 });
