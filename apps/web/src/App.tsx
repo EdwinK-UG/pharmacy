@@ -219,7 +219,7 @@ function AppShell() {
   useEffect(() => {
     if (!__DAWA_ENABLE_SPIKES__) return;
     const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
@@ -235,7 +235,7 @@ function AppShell() {
         salesPerDay: number;
       }) => Promise<SeedProbe[]>;
     };
-    win.__DAWA_TEST_SEED_POS__ = async () => {
+    win.__DAWA_TEST_SEED_POS__ = async (opts) => {
       const { bus, deviceId } = await getAppLedger();
       const baseNow = Date.now();
       const ctx = {
@@ -326,19 +326,21 @@ function AppShell() {
         );
         offset += 10;
       }
-      // A sale needs an open shift on this till (final review A, item 6): the seeded till has one.
-      await bus.dispatch(
-        {
-          type: 'shift.opened',
-          payload: {
-            shiftId: 'shift-e2e-seed',
-            userId: ctx.actorUserId,
-            openingFloatUgx: 0,
-            openedAt: new Date(baseNow).toISOString(),
+      // A sale needs an open shift on this till (final review A, item 6): the seeded till has one
+      // unless a test asks for a till with none (`{ openShift: false }`).
+      if (opts?.openShift !== false)
+        await bus.dispatch(
+          {
+            type: 'shift.opened',
+            payload: {
+              shiftId: 'shift-e2e-seed',
+              userId: ctx.actorUserId,
+              openingFloatUgx: 0,
+              openedAt: new Date(baseNow).toISOString(),
+            },
           },
-        },
-        { ...ctx, nowMs: baseNow + offset },
-      );
+          { ...ctx, nowMs: baseNow + offset },
+        );
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
     };
@@ -454,24 +456,6 @@ function AppShell() {
         deviceId: 'dev-perf-seed',
         actorUserId: actorIdOr('usr-e2e-seed'),
       });
-      // The till measured below sells, so it needs an open shift of its own (final review A, item 6).
-      await handle.bus.dispatch(
-        {
-          type: 'shift.opened',
-          payload: {
-            shiftId: 'shift-perf-seed',
-            userId: actorIdOr('usr-e2e-seed'),
-            openingFloatUgx: 0,
-            openedAt: new Date().toISOString(),
-          },
-        },
-        {
-          tenantId: 'ten-local',
-          branchId: 'br-main',
-          deviceId: handle.deviceId,
-          actorUserId: actorIdOr('usr-e2e-seed'),
-        },
-      );
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
       // Products that can really be sold today: an available, in-date batch that covers one scan.

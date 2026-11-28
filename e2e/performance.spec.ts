@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, signInOwner, waitForSearchReady } from './auth-helpers.js';
+import { openApp, openShiftOnPos, signInOwner, waitForSearchReady } from './auth-helpers.js';
 
 /**
  * PLAN §4.1 performance budgets, measured in the REAL POS screen on the reference pharmacy
@@ -167,6 +167,7 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
   await signInOwner(page);
   const search = page.getByTestId('pos-search-input');
   await waitForSearchReady(page, probes[0]?.name.slice(0, 4) ?? 'pcm');
+  await openShiftOnPos(page); // a sale needs an open shift (final review A, item 6)
   await search.focus();
   const events = [...probes.slice(20, 23).map((p) => p.barcode), 'F9'];
   expect(events.length).toBeLessThanOrEqual(12);

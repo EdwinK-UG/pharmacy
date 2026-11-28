@@ -28,13 +28,14 @@ async function boot(page: Page, withWholesaleSeed = false): Promise<void> {
       await navigator.serviceWorker.ready;
     }
     const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
     };
     if (!win.__DAWA_TEST_SEED_POS__ || !win.__DAWA_TEST_SEED_WHOLESALE__) {
       throw new Error('test seed hooks not available');
     }
-    await win.__DAWA_TEST_SEED_POS__();
+    // No open shift: the wholesale tests check what cash does without one.
+    await win.__DAWA_TEST_SEED_POS__({ openShift: false });
     if (wholesale) await win.__DAWA_TEST_SEED_WHOLESALE__();
   }, withWholesaleSeed);
 }
