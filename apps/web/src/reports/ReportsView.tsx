@@ -11,6 +11,7 @@ import { getAppLedger } from '../db/client.js';
 import { useTenantIdentity } from '../tenant.js';
 import { formatCell } from './format.js';
 import type { ExportIdentity, ReportDocument, ReportKind, ReportTable } from './model.js';
+import { describeSaved } from '../files/save-file.js';
 import { defaultParams, defaultRange, REPORTS, runReport, type ReportParams } from './runner.js';
 
 const PAGE_ROWS = 200;
@@ -208,8 +209,8 @@ export function ReportsView() {
         // The writers are loaded only now, on the first export.
         const { exportReport, saveExportedFile } = await import('./export/index.js');
         const file = await exportReport(doc, format, identity, rangeSlug);
-        saveExportedFile(file);
-        setNotice(`Saved ${file.fileName}`);
+        const saved = await saveExportedFile(file);
+        setNotice(`Saved ${describeSaved(saved)}`);
       } catch (e) {
         setError(`Export failed: ${errorMessage(e)}`);
       } finally {

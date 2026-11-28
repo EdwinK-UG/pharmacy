@@ -1,3 +1,4 @@
+import { saveFile, type SavedFile } from '../../files/save-file.js';
 import type { ExportIdentity, ReportDocument } from '../model.js';
 import { formatStamp, reportFileName } from '../format.js';
 import { reportExportMetadata } from './watermark.js';
@@ -39,15 +40,10 @@ export async function exportReport(
   return { fileName, mime: MIME.pdf, bytes: await buildPdf(report, identity, meta, stamp) };
 }
 
-/** Hands the file to the browser as a download. */
-export function saveExportedFile(file: ExportedFile): void {
-  const blob = new Blob([file.bytes as BlobPart], { type: file.mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = file.fileName;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+/**
+ * Saves the file: to `Downloads\DawaTill\` in the desktop app, or as a browser download. Returns
+ * where it went, for the screen to show.
+ */
+export function saveExportedFile(file: ExportedFile): Promise<SavedFile> {
+  return saveFile(file.fileName, file.bytes, file.mime);
 }

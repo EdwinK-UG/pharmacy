@@ -1,5 +1,6 @@
 import { buildDataExport } from '@dawa/core';
 import { getCurrentUser } from '../auth/session.js';
+import { saveFile } from '../files/save-file.js';
 import { getAppLedger } from '../db/client.js';
 import { getLicenceStatus } from './store.js';
 
@@ -8,7 +9,11 @@ import { getLicenceStatus } from './store.js';
  * Reads the database directly (no command is dispatched), so no licence rule can refuse it, and
  * stamps the file with the licence-ID watermark.
  */
-export async function downloadAllData(): Promise<{ fileName: string; opCount: number }> {
+export async function downloadAllData(): Promise<{
+  fileName: string;
+  opCount: number;
+  savedTo: string | null;
+}> {
   const { db, deviceId } = await getAppLedger();
   const { fileName, json, opCount } = await buildDataExport(db, {
     deviceId,
@@ -18,14 +23,6 @@ export async function downloadAllData(): Promise<{ fileName: string; opCount: nu
     actorUserId: getCurrentUser()?.id ?? null,
     verifiedLicenceId: getLicenceStatus()?.licenceId ?? null,
   });
-  const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  return { fileName, opCount };
+  const saved = await saveFile(fileName, json, 'application/json');
+  return { fileName, opCount, savedTo: saved.savedTo };
 }

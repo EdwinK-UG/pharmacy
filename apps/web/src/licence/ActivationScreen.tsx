@@ -100,7 +100,11 @@ export function ExportDataButton({ className = '' }: { className?: string }) {
         onClick={() => {
           setNote(null);
           downloadAllData()
-            .then((r) => setNote(`Saved ${r.fileName} (${String(r.opCount)} records)`))
+            .then((r) =>
+              setNote(
+                `Saved ${r.fileName} (${String(r.opCount)} records)${r.savedTo ? ` to ${r.savedTo}` : ''}`,
+              ),
+            )
             .catch((e: unknown) => setNote(e instanceof Error ? e.message : String(e)));
         }}
         className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 hover:bg-slate-50"

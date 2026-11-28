@@ -1,3 +1,4 @@
+import { describeSaved, saveFile } from '../files/save-file.js';
 import {
   divRoundHalfUpUgx,
   formatUgx,
@@ -768,15 +769,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
         redacted: true,
       });
 
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `capture-${(draft.invoiceNo || 'grn').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const bundleName = `capture-${(draft.invoiceNo || 'grn').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+      const saved = await saveFile(bundleName, JSON.stringify(bundle, null, 2), 'application/json');
       setStatusBanner(
-        'Exported consented Data Capture Kit bundle (save into git-ignored data/fixtures-private/).',
+        `Exported consented Data Capture Kit bundle ${describeSaved(saved)} (save into git-ignored data/fixtures-private/).`,
       );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));

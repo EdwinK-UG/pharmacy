@@ -129,7 +129,7 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
                     const seconds = ((performance.now() - t0) / 1000).toFixed(1);
                     setDigest(r.contentDigest);
                     setNote(
-                      `Saved ${r.fileName} (${String(r.opCount)} records, ${(r.bytes / 1024 / 1024).toFixed(1)} MB, ${seconds} s). Keep a copy on a USB drive or another computer, not only on this one.`,
+                      `Saved ${r.fileName}${r.savedTo ? ` to ${r.savedTo}` : ''} (${String(r.opCount)} records, ${(r.bytes / 1024 / 1024).toFixed(1)} MB, ${seconds} s). Keep a copy on a USB drive or another computer, not only on this one.`,
                     );
                     await reload();
                     onChanged();
