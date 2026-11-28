@@ -16,7 +16,10 @@ import {
 } from '@dawa/notify';
 import type { Kysely } from 'kysely';
 import { NotificationStateError } from './alert-guards.js';
+import { shapeAlertForViewer } from './alerts.js';
+import { loadRoleTable } from './authorization.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
+import { isRole, roleCan } from './permissions.js';
 import { generateUlid } from './ulid.js';
 
 type Db = Kysely<LedgerDatabase>;
@@ -40,6 +43,42 @@ async function loadPrefsByUser(db: Db): Promise<Map<string, UserPrefs>> {
     map.set(r.user_id, entry);
   }
   return map;
+}
+
+/** What one user may receive: switched-off users and roles without `alerts.use` get nothing. */
+export interface RecipientAccess {
+  /** Active and allowed to use the notification centre (`alerts.use`). */
+  eligible: boolean;
+  /** May see cost values (`costs.view`). */
+  canSeeCosts: boolean;
+}
+
+/**
+ * Looks up what a user may receive. A ledger with no users at all is brand new (first-run set-up,
+ * tests): like the command bus's bootstrap rule, nobody is restricted there. Once users exist, an
+ * unknown id is not eligible and sees no costs.
+ */
+export type RecipientAccessLookup = (userId: string) => RecipientAccess;
+
+export async function loadRecipientAccess(db: Db): Promise<RecipientAccessLookup> {
+  const table = await loadRoleTable(db);
+  const users = await db.selectFrom('users').select(['id', 'role', 'active']).execute();
+  if (users.length === 0) return () => ({ eligible: true, canSeeCosts: true });
+  const out = new Map<string, RecipientAccess>();
+  for (const u of users) {
+    const role = u.role;
+    const live = u.active === 1 && isRole(role);
+    out.set(u.id, {
+      eligible: live && roleCan(table, role, 'alerts.use'),
+      canSeeCosts: live && roleCan(table, role, 'costs.view'),
+    });
+  }
+  return (userId) => out.get(userId) ?? { eligible: false, canSeeCosts: false };
+}
+
+/** True when this user may see cost values (`costs.view`, and switched on). */
+export async function userCanSeeCosts(db: Db, userId: string): Promise<boolean> {
+  return (await loadRecipientAccess(db))(userId).canSeeCosts;
 }
 
 function wantsEmail(prefs: NotificationPrefs): boolean {
@@ -161,11 +200,14 @@ export async function queueImmediateNotifications(
   const nowMs = ctx.nowMs ?? Date.now();
   const byUser = await loadPrefsByUser(db);
   if (byUser.size === 0) return { queued: 0 };
+  const access = await loadRecipientAccess(db);
   const open = await db.selectFrom('alerts').selectAll().where('status', '=', 'open').execute();
   if (open.length === 0) return { queued: 0 };
 
   let queued = 0;
   for (const [userId, entry] of byUser) {
+    // A user who is switched off, or whose role lacks `alerts.use`, is not mailed.
+    if (!access(userId).eligible) continue;
     const wanted = open.filter((a) => {
       const type = a.kind as AlertType;
       const prefs = resolvePrefs(entry.rows, type);
@@ -256,8 +298,10 @@ export async function queueDueDigests(
 ): Promise<{ queued: number }> {
   const nowMs = ctx.nowMs ?? Date.now();
   const byUser = await loadPrefsByUser(db);
+  const access = await loadRecipientAccess(db);
   let queued = 0;
   for (const [userId, entry] of byUser) {
+    if (!access(userId).eligible) continue;
     for (const mode of ['daily', 'weekly'] as const) {
       const first = ALERT_TYPES.find((t) => {
         const p = resolvePrefs(entry.rows, t);
@@ -309,7 +353,7 @@ export interface RenderedOutboxMessage extends RenderedEmail {
 export async function renderOutboxMessage(
   db: Db,
   msg: OutboxMessageRef,
-  opts: { pharmacyName: string; nowMs: number },
+  opts: { pharmacyName: string; nowMs: number; showCosts?: boolean },
 ): Promise<RenderedOutboxMessage | null> {
   let alerts: AlertRow[];
   if (msg.kind === 'digest') {
@@ -338,6 +382,7 @@ export async function renderOutboxMessage(
       : {}),
     items: alerts.map(toMessageItem),
     nowMs: opts.nowMs,
+    showCosts: opts.showCosts ?? false,
   });
   return { ...email, itemCount: alerts.length };
 }
@@ -401,11 +446,36 @@ export async function deliverDueOutbox(
   // cancelled, failed, or pushed back by retry back-off), so the next pass reaches the rest.
   // Where it cannot send (the PWA), nothing leaves the due set except by cancelling, so a limit
   // would let 20 live rows hide every stale one behind them: check ALL due rows.
+  const access = await loadRecipientAccess(db);
+  let step = 0;
+  // Messages queued for someone who has since been switched off, or lost `alerts.use`, are
+  // cancelled whether or not they are due yet (cancelling sends nothing, so it works anywhere).
+  const pending = await mine().execute();
+  for (const row of pending) {
+    if (access(row.user_id).eligible) continue;
+    await bus.dispatch(
+      {
+        type: 'outbox.status_changed',
+        payload: {
+          outboxId: row.id,
+          status: 'cancelled',
+          attempts: row.attempts,
+          error: 'No longer applies: the recipient is switched off or cannot use alerts',
+          at: new Date(nowMs + step).toISOString(),
+        },
+      },
+      { ...ctx, nowMs: nowMs + step++ },
+    );
+    report.cancelled += 1;
+  }
   const dueQuery = mine().where('not_before', '<=', nowIso).orderBy('not_before', 'asc');
   const due = await (status.available ? dueQuery.limit(opts.limit ?? 20) : dueQuery).execute();
-  let step = 0;
   for (const row of due) {
-    const rendered = await renderOutboxMessage(db, row, { pharmacyName: opts.pharmacyName, nowMs });
+    const rendered = await renderOutboxMessage(db, row, {
+      pharmacyName: opts.pharmacyName,
+      nowMs,
+      showCosts: access(row.user_id).canSeeCosts,
+    });
     if (!rendered) {
       // Everything it was about has since been resolved or dismissed: do not send stale news.
       // Cancelling sends nothing, so it is done even where this device cannot send mail.
@@ -549,6 +619,7 @@ export async function loadNotificationCentre(
   opts: { includeDismissed?: boolean } = {},
 ): Promise<CentreAlert[]> {
   const statuses = opts.includeDismissed ? ['open', 'dismissed'] : ['open'];
+  const canSeeCosts = await userCanSeeCosts(db, userId);
   const rows = await db
     .selectFrom('alerts as a')
     .leftJoin('alert_reads as r', (j) =>
@@ -580,8 +651,7 @@ export async function loadNotificationCentre(
       tier: r.tier,
       status: r.status as CentreAlert['status'],
       title: r.title,
-      body: r.body,
-      data: JSON.parse(r.data_json) as Record<string, unknown>,
+      ...shapeAlertForViewer(r.body, JSON.parse(r.data_json) as Record<string, unknown>, canSeeCosts),
       productId: r.product_id,
       batchId: r.batch_id,
       raisedAt: r.raised_at,

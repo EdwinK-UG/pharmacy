@@ -2,6 +2,7 @@ import {
   dismissAlert,
   loadNotificationCentre,
   markAlertsRead,
+  userCanSeeCosts,
   type CentreAlert,
   type CommandContext,
 } from '@dawa/core';
@@ -44,10 +45,14 @@ export function CentreTab({
   const [alerts, setAlerts] = useState<CentreAlert[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // Cost values (what stock is worth at cost) need `costs.view`; the centre already leaves them
+  // out of the alerts it returns, and the copied summary follows the same rule.
+  const [canSeeCosts, setCanSeeCosts] = useState(false);
 
   const load = useCallback(async () => {
     const { db } = await getAppLedger();
     setAlerts(await loadNotificationCentre(db, currentUserId(), { includeDismissed: true }));
+    setCanSeeCosts(await userCanSeeCosts(db, currentUserId()));
   }, []);
 
   useEffect(() => {
@@ -75,6 +80,7 @@ export function CentreTab({
       kind: 'digest',
       period: 'daily',
       nowMs: Date.now(),
+      showCosts: canSeeCosts,
       items: open.map((a) => ({
         id: a.id,
         kind: a.kind,

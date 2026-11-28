@@ -19,6 +19,11 @@ export interface RenderEmailInput {
   items: readonly AlertMessageItem[];
   /** Epoch ms used for the "generated" line. */
   nowMs: number;
+  /**
+   * Show what stock is worth at cost. Only for a recipient who may see costs (`costs.view`); the
+   * default is OFF, so a caller that forgets to decide never leaks a cost.
+   */
+  showCosts?: boolean;
 }
 
 export interface RenderedEmail {
@@ -73,7 +78,7 @@ function daysLabel(v: unknown): string {
   return `${String(d)} d`;
 }
 
-function columnsFor(kind: AlertType): Column[] {
+function columnsFor(kind: AlertType, showCosts: boolean): Column[] {
   if (kind === 'expiry') {
     return [
       { header: 'Product', cell: (i) => str(i.data['productName']) },
@@ -81,7 +86,15 @@ function columnsFor(kind: AlertType): Column[] {
       { header: 'Expiry', cell: (i) => formatExpiry(i.data['expiryDate']) },
       { header: 'Left', cell: (i) => daysLabel(i.data['daysLeft']) },
       { header: 'Qty', cell: (i) => str(i.data['qtyLabel']), alignRight: true },
-      { header: 'Value', cell: (i) => formatUgxPlain(i.data['valueUgx']), alignRight: true },
+      ...(showCosts
+        ? [
+            {
+              header: 'Value',
+              cell: (i: AlertMessageItem) => formatUgxPlain(i.data['valueUgx']),
+              alignRight: true,
+            },
+          ]
+        : []),
       {
         header: 'Supplier return',
         cell: (i) => {
@@ -200,7 +213,7 @@ export function renderAlertEmail(input: RenderEmailInput): RenderedEmail {
     `<p style="margin:0 0 12px;font-family:sans-serif;color:#475569">${escapeHtml(prefix)} · generated ${escapeHtml(generated)}</p>`,
   ];
   for (const [kind, list] of groups) {
-    const cols = columnsFor(kind);
+    const cols = columnsFor(kind, input.showCosts === true);
     textParts.push(
       `${SECTION_TITLE[kind].toUpperCase()} (${String(list.length)})`,
       textTable(cols, list),

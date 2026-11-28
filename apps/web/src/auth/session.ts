@@ -7,9 +7,19 @@ import type { CommandContext, SignInUser } from '@dawa/core';
  * sale under someone's name: `requireUser()` throws instead.
  */
 let current: SignInUser | null = null;
+const listeners = new Set<() => void>();
 
 export function setCurrentUser(user: SignInUser | null): void {
   current = user;
+  for (const l of [...listeners]) l();
+}
+
+/** For React's `useSyncExternalStore`: services that live above the sign-in need the user id. */
+export function subscribeCurrentUser(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function getCurrentUser(): SignInUser | null {
