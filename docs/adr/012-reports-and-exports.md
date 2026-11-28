@@ -103,10 +103,42 @@ Q21 hand-off) and cash handed back for wholesale returns (Q30). The POS shift pa
 
 ### 8. Performance
 
-Measured on the 20,000-product / 43,975-sale / 138,313-op demo database (2 years). Numbers are in the
-PR description and below.
+Demo database: 20,000 products, 43,975 sales (about 60 a day for 730 days), 138,313 ops, hash chain
+verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 years).
 
-PERF_TABLE_PLACEHOLDER
+| Report | Rows | Native SQLite | Browser (SQLite-WASM) | Browser, Chromium 4x CPU throttle |
+|---|---:|---:|---:|---:|
+| Day close (a busy day) | 17 | 1 ms | 12 ms | 13 ms |
+| Sales by day (2 years) | 730 | 289 ms | 1,940 ms | 1,816 ms |
+| Sales by product (2 years) | 19,717 | 537 ms | 2,500 ms | 2,385 ms |
+| Sales by category (2 years) | 27 | 442 ms | 2,202 ms | 2,577 ms |
+| Sales by staff (2 years) | 1 | 339 ms | 1,643 ms | 1,836 ms |
+| Sales by channel (2 years) | 1 | 290 ms | 1,838 ms | 1,822 ms |
+| Stock valuation by category | 29 | 97 ms | 141 ms | 204 ms |
+| Stock valuation by product | 20,002 | 217 ms | 361 ms | 416 ms |
+| Expiry value at risk | 14 | 49 ms | 73 ms | 88 ms |
+| Receivables ageing | 0 | 0 ms | 2 ms | 5 ms |
+| Movers and dead stock (90 days) | 150 | 524 ms | 1,850 ms | 1,888 ms |
+| Supplier prices (12 months) | 0 | 27 ms | 27 ms | 39 ms |
+| Expiry losses (2 years) | 25 | 96 ms | 799 ms | 836 ms |
+
+- Creating the nine M13 indexes on an existing 20k/2-year database: 0.56 s native, 65 ms for the
+  already-indexed re-run in the browser (one-off at upgrade).
+- Caveats, stated plainly: the demo has no wholesale invoices and no supplier on its batches, so
+  receivables ageing and supplier prices return no rows (their cost is the index lookup only; they
+  are covered by the seeded unit tests). Chromium's CPU throttle applies to the page's main thread:
+  the SQLite-WASM worker did not slow down measurably, so the "4x" column is mostly the main-thread
+  work (building rows) and the WASM column itself is the realistic cost on a slow PC (WASM SQLite
+  is 4 to 7x slower than native here, which is itself the 4x-throttle condition). The 4 GB pilot PC
+  still needs a real measurement (M14 RUNBOOK).
+- The slowest views are the whole-2-years sales groupings at about 2 to 2.6 s: a full scan of
+  about 130,000 sale lines. A 30-day or 1-year range is a proportional fraction of that. Reports
+  never block the till (they run on the single connection but are read-only and short; the POS
+  search is an in-memory index in its own worker).
+- Reproduce: `node scripts/generate-demo-db.mjs tmp/dawa-demo-20k.sqlite3 --products 20000 --days 730
+  --sales-per-day 60 && node scripts/bench-reports.mjs tmp/dawa-demo-20k.sqlite3` (native), and
+  `DAWA_REPORTS_PERF=1 pnpm test:e2e e2e/reports-perf.spec.ts` (browser, about 11 minutes, mostly
+  building the data).
 
 ## Deviations from PLAN.md
 
