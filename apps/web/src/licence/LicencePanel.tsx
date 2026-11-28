@@ -91,9 +91,11 @@ export function LicencePanel() {
           <p className="text-sm text-slate-500">Only the owner can install a licence.</p>
         )}
       </div>
-      <div className="border-t border-slate-100 pt-4">
-        <ExportDataButton />
-      </div>
+      {auth.can('data.export') && (
+        <div className="border-t border-slate-100 pt-4">
+          <ExportDataButton />
+        </div>
+      )}
     </section>
   );
 }

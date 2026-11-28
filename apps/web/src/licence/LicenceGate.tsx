@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { ActivationScreen } from './ActivationScreen.js';
+import { AuthProvider } from '../auth/AuthProvider.js';
+import { ActivationScreen, RecoveryScreen } from './ActivationScreen.js';
 import { useLicence } from './context.js';
 
 /**
@@ -31,7 +32,17 @@ export function LicenceGate({ children }: { children: ReactNode }) {
     status.state === 'unactivated' ||
     // A brand-new copy needs a working licence before anyone can even be created.
     ((status.state === 'invalid' || status.state === 'read_only') && !hasUsers);
-  if (needsLicence) return <ActivationScreen step="licence" />;
+  if (needsLicence) {
+    // A brand-new copy activates openly. A pharmacy that already has users must sign in first:
+    // the core refuses a bootstrap identity once any user exists, so recovery is owner-only.
+    return hasUsers ? (
+      <AuthProvider>
+        <RecoveryScreen />
+      </AuthProvider>
+    ) : (
+      <ActivationScreen step="licence" />
+    );
+  }
   if (!eulaAccepted && !hasUsers) return <ActivationScreen step="eula" />;
   return <>{children}</>;
 }

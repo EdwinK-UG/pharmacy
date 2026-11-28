@@ -89,6 +89,7 @@ export const PERMISSIONS = [
   'settings.manage',
   'users.manage',
   'roles.manage',
+  'data.export',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -122,6 +123,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'settings.manage': 'Change owner settings',
   'users.manage': 'Manage users and PINs',
   'roles.manage': 'Edit what each role may do',
+  'data.export': 'Export all pharmacy data (customers, sales and history)',
 };
 
 export interface RolePermissionSet {
@@ -146,6 +148,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, RolePermissionSet> = {
       (p) =>
         p !== 'users.manage' &&
         p !== 'roles.manage' &&
+        p !== 'data.export' &&
         p !== 'settings.manage' &&
         p !== 'wholesale.credit_override',
     ),

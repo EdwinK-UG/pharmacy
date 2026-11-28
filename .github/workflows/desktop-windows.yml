@@ -47,6 +47,15 @@ jobs:
     env:
       DAWA_BRAND: ${{ matrix.brand }}
     steps:
+      # The brand name comes from a workflow_dispatch input: it reaches scripts only through the
+      # DAWA_BRAND environment variable (never interpolated into a script) and must be a plain name.
+      - name: Validate the brand name
+        run: |
+          if ! printf '%s' "$DAWA_BRAND" | grep -Eq '^[a-z0-9_-]+$'; then
+            echo "Brand must match ^[a-z0-9_-]+$" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -103,7 +112,7 @@ jobs:
           node --input-type=module -e "
             const { parseBrandPack } = await import('./packages/licensing/dist/index.js');
             const fs = await import('node:fs');
-            const pack = parseBrandPack(JSON.parse(fs.readFileSync('brand/${{ matrix.brand }}.json', 'utf8')));
+            const pack = parseBrandPack(JSON.parse(fs.readFileSync(`brand/${process.env.DAWA_BRAND}.json`, 'utf8')));
             console.log('Brand pack OK:', pack.appName);
           "
 
@@ -118,7 +127,7 @@ jobs:
 
       - name: Check the installer carries the brand pack's name
         run: |
-          name="$(node -e "console.log(JSON.parse(require('fs').readFileSync('brand/${{ matrix.brand }}.json','utf8')).appName)")"
+          name="$(node -e "console.log(JSON.parse(require('fs').readFileSync('brand/' + process.env.DAWA_BRAND + '.json','utf8')).appName)")"
           ls apps/desktop/src-tauri/target/release/bundle/nsis/
           if ! ls apps/desktop/src-tauri/target/release/bundle/nsis/ | grep -qF "$name"; then
             echo "Installer file name does not contain the brand's app name: $name" >&2

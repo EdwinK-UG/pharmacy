@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { generateKeyPair, issueLicence } from '../packages/licensing/src/index.js';
-import { openApp } from './auth-helpers.js';
+import { CASHIER, openApp, OWNER, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
 import {
   PILOT_TENANT,
   installFromPanel,
@@ -39,6 +39,13 @@ async function sellOnePanadol(page: Page): Promise<void> {
   await page.keyboard.press('F9');
 }
 
+/** Sign-in on the licence recovery screen, which has no main-app header to wait for. */
+async function pickAndEnterPin(page: Page, name: string, pin: string): Promise<void> {
+  await page.getByTestId(`login-user-${name}`).click();
+  await page.getByTestId('login-pin').fill(pin);
+  await page.getByTestId('login-submit').click();
+}
+
 async function downloadExport(page: Page) {
   await page.getByTestId('nav-licence').click();
   const [download] = await Promise.all([
@@ -46,6 +53,8 @@ async function downloadExport(page: Page) {
     page.getByTestId('export-data').click(),
   ]);
   const text = readFileSync((await download.path()) ?? '', 'utf8');
+  // A PIN has few digits: credential hashes must never leave the device in an export.
+  expect(text).not.toContain('scrypt$');
   return JSON.parse(text) as {
     meta: { licence: { licenceId: string; verified: boolean }; watermark: { tag: string } };
     ops: { type: string }[];
@@ -223,5 +232,63 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
     await page.keyboard.press('F9');
     await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+  });
+  test('a pharmacy with users recovers a lost licence by signing in as the owner (cashier cannot), then sells again', async ({
+    page,
+  }) => {
+    const licence = await openApp(page);
+    await seedPos(page);
+    await seedUsers(page);
+    await sellOnePanadol(page);
+    await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+
+    // The licence row disappears (profile reset, restore, tampering).
+    await page.evaluate(async () => {
+      const win = window as unknown as { __DAWA_TEST_DELETE_LICENCE__?: () => Promise<void> };
+      if (!win.__DAWA_TEST_DELETE_LICENCE__) throw new Error('delete hook missing');
+      await win.__DAWA_TEST_DELETE_LICENCE__();
+    });
+
+    // Not the open first-run activation screen: after a reload, people sign in first.
+    await page.reload();
+    await expect(page.getByTestId('activation-screen')).toHaveCount(0);
+    await pickAndEnterPin(page, CASHIER.name, CASHIER.pin);
+    await expect(page.getByTestId('recovery-screen')).toBeVisible();
+    await expect(page.getByTestId('recovery-owner-only')).toBeVisible();
+    await expect(page.getByTestId('licence-input')).toHaveCount(0);
+    await expect(page.getByTestId('export-data')).toHaveCount(0);
+
+    await page.getByTestId('recovery-switch-user').click();
+    await pickAndEnterPin(page, OWNER.name, OWNER.pin);
+    await expect(page.getByTestId('licence-state-message')).toContainText(
+      'No licence is installed',
+    );
+    await page.getByTestId('licence-input').fill(JSON.stringify(licence));
+    await page.getByTestId('licence-install').click();
+
+    // Licence is back: the app returns (sign in again if asked), and selling works again.
+    const ownerLogin = page.getByTestId(`login-user-${OWNER.name}`);
+    await expect(ownerLogin.or(page.getByTestId('session-user'))).toBeVisible();
+    if (await ownerLogin.isVisible()) await signInOwner(page);
+    await page.getByTestId('nav-retail-pos').click();
+    await sellOnePanadol(page);
+    await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+  });
+
+  test('only the owner can export: a cashier is offered no export, the owner downloads a file without credentials', async ({
+    page,
+  }) => {
+    await openApp(page);
+    await seedUsers(page);
+    await switchTo(page, CASHIER.name, CASHIER.pin);
+    await page.getByTestId('nav-licence').click();
+    await expect(page.getByTestId('licence-panel')).toBeVisible();
+    await expect(page.getByTestId('export-data')).toHaveCount(0);
+    await expect(page.getByTestId('licence-input')).toHaveCount(0);
+
+    await page.getByTestId('session-switch').click();
+    await signInOwner(page);
+    const exp = await downloadExport(page); // asserts no credential hashes in the file
+    expect(exp.ops.some((o) => o.type === 'user.created')).toBe(true);
   });
 });

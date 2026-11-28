@@ -28,7 +28,9 @@ export {
 } from './catalogue-seeds.js';
 export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
 export {
+  assertMayExport,
   buildDataExport,
+  redactCredentials,
   exportMetadata,
   type ExportContext,
   type ExportMetadata,

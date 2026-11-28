@@ -65,6 +65,11 @@ traceability, white-label brand packs, and rules for what a lapsed or tampered l
     `makeWatermark`, `pdfInfoWatermark`); M12 backups and M13 PDFs use the same helpers.
     Even an unverified (tampered) licence's claimed id is recorded, marked `verified: false`.
 
+12. **Recovery and export safety (review round 1).** A pharmacy with users but no usable licence
+    gets a recovery screen inside the sign-in (owner-only install; Q55): the bootstrap identity is
+    never used once a user exists. The data export needs `data.export` (owner by default) once the
+    ledger has users, and credential hashes are redacted from op payloads (Q54).
+
 ## Consequences and known limits
 
 - A determined cracker can patch the web bundle; layers 1–4 of PLAN §14.3 (identity binding,

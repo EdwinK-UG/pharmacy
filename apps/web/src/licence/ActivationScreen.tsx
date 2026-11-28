@@ -1,5 +1,6 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
 import { useState } from 'react';
+import { useAuth } from '../auth/context.js';
 import { BrandMark } from '../brand/BrandMark.js';
 import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
@@ -216,6 +217,58 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
           <p className="mt-1 text-xs text-slate-500">
             Your data is yours: export works whatever the state of your licence.
           </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * For a pharmacy that already has users but no usable licence (licence row lost, a restored
+ * backup or a reset profile gave this PC a new device key). Rendered inside `AuthProvider`, so the
+ * person signs in first: only the owner can install a licence or export the data.
+ */
+export function RecoveryScreen() {
+  const { status } = useLicence();
+  const auth = useAuth();
+  return (
+    <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
+      <div
+        data-testid="recovery-screen"
+        className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+      >
+        <div className="text-teal-800">
+          <BrandMark />
+          <p className="text-xs text-slate-500">
+            {__DAWA_BRAND__.appName} &middot; signed in as {auth.user?.displayName}
+          </p>
+        </div>
+        <h2 className="text-lg font-semibold">Licence needed</h2>
+        {status && (
+          <p
+            data-testid="licence-state-message"
+            className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"
+          >
+            {status.message}
+          </p>
+        )}
+        {auth.can('settings.manage') ? (
+          <LicenceInstallForm />
+        ) : (
+          <p data-testid="recovery-owner-only" className="text-sm text-slate-700">
+            Only the owner can install a licence. Ask the owner to sign in (Switch user).
+          </p>
+        )}
+        <div className="flex items-center gap-3 border-t border-slate-100 pt-3">
+          {auth.can('data.export') && <ExportDataButton />}
+          <button
+            type="button"
+            data-testid="recovery-switch-user"
+            onClick={auth.switchUser}
+            className="text-sm text-teal-700 underline"
+          >
+            Switch user
+          </button>
         </div>
       </div>
     </div>

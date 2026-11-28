@@ -99,6 +99,14 @@ pnpm --filter @dawa/web dev
 # then issue + sign-activation with the dev secret key as above
 ```
 
+## Lost licence on an existing pharmacy
+
+If the licence row is lost, or a restore or profile reset gives the PC a new device key, the app
+shows **Licence needed** after the normal sign-in. Only the owner can install the licence (send the
+shown request code to the vendor as usual); the app never installs as an anonymous identity once
+users exist. The owner can export the data from the same screen (credential hashes are never
+included).
+
 ## Exports are watermarked
 
 Every data export (and, from M12/M13, backups and PDFs) carries the licence id and a derived

@@ -1,4 +1,5 @@
 import { buildDataExport } from '@dawa/core';
+import { getCurrentUser } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getLicenceStatus } from './store.js';
 
@@ -12,6 +13,9 @@ export async function downloadAllData(): Promise<{ fileName: string; opCount: nu
   const { fileName, json, opCount } = await buildDataExport(db, {
     deviceId,
     nowMs: Date.now(),
+    // Once the pharmacy has users, only a signed-in holder of `data.export` (the owner by default)
+    // may export: the file holds every customer and sale. Licence state is not consulted.
+    actorUserId: getCurrentUser()?.id ?? null,
     verifiedLicenceId: getLicenceStatus()?.licenceId ?? null,
   });
   const blob = new Blob([json], { type: 'application/json' });

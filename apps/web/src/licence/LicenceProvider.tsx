@@ -24,6 +24,20 @@ const POLL_MS = 60_000;
 /** Whoever installs the first licence is not a user yet (first-run order: licence, EULA, owner). */
 const BOOTSTRAP_ACTOR = 'usr-bootstrap';
 
+/**
+ * Who is acting on a licence op. Once ANY user exists the bootstrap identity is refused by the
+ * core, so a pharmacy that loses its licence (or restores on a new PC) must sign in as someone
+ * allowed to install it: never fall back to the bootstrap actor then.
+ */
+async function licenceActor(): Promise<string> {
+  const signedIn = getCurrentUser();
+  if (signedIn) return signedIn.id;
+  const { db } = await getAppLedger();
+  const anyUser = await db.selectFrom('users').select('id').limit(1).executeTakeFirst();
+  if (anyUser) throw new Error('Sign in as the owner first: only the owner can install a licence.');
+  return BOOTSTRAP_ACTOR;
+}
+
 function friendly(err: unknown): Error {
   if (
     err instanceof LicenceInstallError ||
@@ -133,7 +147,7 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
             tenantId: 'ten-local',
             branchId: 'br-main',
             deviceId: dev,
-            actorUserId: getCurrentUser()?.id ?? BOOTSTRAP_ACTOR,
+            actorUserId: await licenceActor(),
           },
         );
       } catch (err) {
@@ -165,7 +179,7 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
             tenantId: 'ten-local',
             branchId: 'br-main',
             deviceId: dev,
-            actorUserId: getCurrentUser()?.id ?? BOOTSTRAP_ACTOR,
+            actorUserId: await licenceActor(),
           },
         );
       } catch (err) {
