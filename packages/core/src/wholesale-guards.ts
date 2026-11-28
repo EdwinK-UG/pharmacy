@@ -7,6 +7,7 @@ import {
   type BatchStatus,
 } from './fefo.js';
 import type { LedgerOpPayloadMap } from './ops.js';
+import { effectiveMinShelfLifeMonths, meetsMinShelfLife } from './pricing.js';
 import { baseQty } from './units.js';
 import { loadSettings } from './settings.js';
 import {
@@ -81,6 +82,14 @@ export async function guardWholesaleInvoice(
     throw new WholesaleValidationError(`Unknown customer: ${payload.customerId}`);
   }
 
+  const settings = await loadSettings(trx);
+  // Short-dated stock (PLAN §10.4, Q07): below the effective minimum remaining shelf life a line
+  // needs a business reason. This is the owner's wholesale guard, enforced here, not in the UI.
+  const minShelfMonths = effectiveMinShelfLifeMonths(
+    customer?.min_shelf_life_months,
+    settings.wholesale.minShelfLifeMonths,
+  );
+
   // ---- lines: every line carries batch + expiry; built-in safety blocks; no negative stock -
   const neededByBatch = new Map<string, number>();
   const lineProducts: { productId: string; regClass: string }[] = [];
@@ -128,6 +137,14 @@ export async function guardWholesaleInvoice(
         `Blocked sale of batch ${batch.batch_no}: batch is ${sellable.reason}`,
       );
     }
+    if (
+      !meetsMinShelfLife(batch.expiry_date, asOfDate, minShelfMonths) &&
+      !line.shelfLifeOverrideReason?.trim()
+    ) {
+      throw new WholesaleValidationError(
+        `Batch ${batch.batch_no} expires ${batch.expiry_date}, inside the ${String(minShelfMonths)}-month minimum shelf life: a reason is required to sell it`,
+      );
+    }
     neededByBatch.set(line.batchId, (neededByBatch.get(line.batchId) ?? 0) + line.qtyBase);
 
     const product = await trx
@@ -154,7 +171,6 @@ export async function guardWholesaleInvoice(
   }
 
   // ---- owner-controlled compliance (all default off) --------------------------------------
-  const settings = await loadSettings(trx);
   const evaluation = evaluateWholesaleCompliance({
     settings,
     customer: customer
@@ -274,7 +290,7 @@ export async function guardWholesalePayment(
 export async function guardWholesaleReturn(
   trx: Trx,
   payload: LedgerOpPayloadMap['wholesale.return_posted'],
-): Promise<void> {
+): Promise<LedgerOpPayloadMap['wholesale.return_posted']> {
   const doc = await trx
     .selectFrom('sales_documents')
     .selectAll()
@@ -292,7 +308,6 @@ export async function guardWholesaleReturn(
     (await listReturnableLines(trx, payload.originalDocumentId)).map((l) => [l.lineId, l]),
   );
   const requestedByLine = new Map<string, number>();
-  let cashBack = 0;
   let totalCredit = 0;
   for (const line of payload.lines) {
     const orig = returnable.get(line.originalLineId);
@@ -336,12 +351,30 @@ export async function guardWholesaleReturn(
       );
     }
   }
-  cashBack = payload.cashRefundUgx;
+  const cashBack = payload.cashRefundUgx;
   if (cashBack > totalCredit) {
     throw new WholesaleValidationError('Cash refund cannot exceed the credit note total');
   }
-  if (cashBack > 0 && !payload.customerId) {
-    // Walk-in returns may be refunded in cash; ledger entries only exist for accounts.
-    return;
+  if (!payload.customerId && cashBack !== totalCredit) {
+    // A walk-in has no account to hold credit, so the whole credit goes back in cash.
+    throw new WholesaleValidationError(
+      'A walk-in return must be refunded in full: there is no customer account to hold credit',
+    );
   }
+  if (payload.shiftId) {
+    const shift = await trx
+      .selectFrom('shifts')
+      .select('id')
+      .where('id', '=', payload.shiftId)
+      .executeTakeFirst();
+    if (!shift) throw new WholesaleValidationError(`Unknown shift: ${payload.shiftId}`);
+  }
+
+  // The credit that reduces the invoice is fixed here and carried in the payload, so the result
+  // never depends on the order in which payments and credit notes sync (ADR-006 §6).
+  const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
+  return {
+    ...payload,
+    appliedToInvoiceUgx: Math.max(0, Math.min(totalCredit, outstanding)),
+  };
 }

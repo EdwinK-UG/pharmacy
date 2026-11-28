@@ -144,7 +144,17 @@ export function ReturnsPanel({
         }),
       }));
       const totalCredit = payloadLines.reduce((a, l) => a + l.creditUgx, 0);
-      const refund = Math.min(totalCredit, Math.max(0, Number.parseInt(cashRefund, 10) || 0));
+      // A walk-in has no account to hold credit, so the whole credit goes back in cash.
+      const refund = inv.customer_id
+        ? Math.min(totalCredit, Math.max(0, Number.parseInt(cashRefund, 10) || 0))
+        : totalCredit;
+      const openShift = await db
+        .selectFrom('shifts')
+        .select('id')
+        .where('status', '=', 'open')
+        .orderBy('opened_at', 'desc')
+        .limit(1)
+        .executeTakeFirst();
       await handle.bus.dispatch(
         {
           type: 'wholesale.return_posted',
@@ -156,6 +166,7 @@ export function ReturnsPanel({
             reason: reason.trim(),
             createdAt: new Date(nowMs).toISOString(),
             cashRefundUgx: refund,
+            shiftId: openShift?.id ?? null,
             lines: payloadLines,
           },
         },
@@ -309,14 +320,20 @@ export function ReturnsPanel({
                 onChange={(e) => setReason(e.target.value)}
                 className="w-72 rounded border border-slate-300 px-2 py-1.5 text-sm"
               />
-              <input
-                type="number"
-                min={0}
-                placeholder="Cash refund now (optional)"
-                value={cashRefund}
-                onChange={(e) => setCashRefund(e.target.value)}
-                className="w-52 rounded border border-slate-300 px-2 py-1.5 text-right font-mono text-sm"
-              />
+              {invoices.find((i) => i.id === invoiceId)?.customer_id ? (
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Cash refund now (optional)"
+                  value={cashRefund}
+                  onChange={(e) => setCashRefund(e.target.value)}
+                  className="w-52 rounded border border-slate-300 px-2 py-1.5 text-right font-mono text-sm"
+                />
+              ) : (
+                <span data-testid="ws-ret-walkin-note" className="text-xs text-slate-600">
+                  Walk-in: the full credit is refunded in cash.
+                </span>
+              )}
               <button
                 type="button"
                 data-testid="ws-ret-submit"

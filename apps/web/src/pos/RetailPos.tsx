@@ -2095,6 +2095,11 @@ export function RetailPos({
                     <div>Opening Float: {formatUgx(zReport.openingFloatUgx)}</div>
                     <div>Completed Sales: {zReport.completedSalesCount}</div>
                     <div>Net Sales: {formatUgx(zReport.netSalesUgx)}</div>
+                    {(zReport.cashRefundsUgx as number) > 0 && (
+                      <div data-testid="z-cash-refunds">
+                        Wholesale cash refunds: −{formatUgx(zReport.cashRefundsUgx)}
+                      </div>
+                    )}
                     <div>Expected Cash: {formatUgx(zReport.expectedCashUgx)}</div>
                   </div>
                   <div className="flex items-end gap-2">

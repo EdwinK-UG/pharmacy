@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import {
   roundUgx,
   subUgx,
@@ -116,6 +116,8 @@ export interface ShiftZReport {
   discountsUgx: Ugx;
   netSalesUgx: Ugx;
   paymentsByMethod: Record<string, Ugx>;
+  /** Cash handed back for wholesale returns during this shift (already netted from expected). */
+  cashRefundsUgx: Ugx;
   expectedCashUgx: Ugx;
   countedCashUgx: Ugx | null;
   cashVarianceUgx: Ugx | null;
@@ -196,7 +198,16 @@ export async function computeShiftZReport(
 
   const openingFloatUgx = ugx(shift.opening_float);
   const cashCollected = paymentsByMethod.cash ?? ZERO_UGX;
-  const expectedCashUgx = ugx((openingFloatUgx as number) + (cashCollected as number));
+  // Cash handed back at the till for wholesale returns left the drawer during this shift.
+  const refundRow = await db
+    .selectFrom('wholesale_cash_refunds')
+    .select(sql<number>`COALESCE(SUM(amount_ugx), 0)`.as('total'))
+    .where('shift_id', '=', shiftId)
+    .executeTakeFirst();
+  const cashRefundsUgx = ugx(Number(refundRow?.total ?? 0));
+  const expectedCashUgx = ugx(
+    (openingFloatUgx as number) + (cashCollected as number) - (cashRefundsUgx as number),
+  );
   const countedCashUgx = shift.counted_cash !== null ? ugx(shift.counted_cash) : null;
   const cashVarianceUgx = countedCashUgx !== null ? subUgx(countedCashUgx, expectedCashUgx) : null;
 
@@ -215,6 +226,7 @@ export async function computeShiftZReport(
     discountsUgx,
     netSalesUgx,
     paymentsByMethod,
+    cashRefundsUgx,
     expectedCashUgx,
     countedCashUgx,
     cashVarianceUgx,

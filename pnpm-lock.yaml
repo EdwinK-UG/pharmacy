@@ -290,6 +290,9 @@ importers:
       '@dawa/db':
         specifier: workspace:*
         version: link:../db
+      '@dawa/notify':
+        specifier: workspace:*
+        version: link:../notify
       '@dawa/rules':
         specifier: workspace:*
         version: link:../rules
