@@ -164,6 +164,27 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
   - The outbox backfill in `ledger-schema.ts` must run in one transaction, or be resumable
     (check for outbox rows with no projection row).
   - A long name plus TIN on 50×30 can exceed `maxLines`. Truncate or wrap safely.
+- **From M10 review (fix in M11's PR):**
+  - **(Patient safety)** `batch.status_changed` needs only `stock.adjust`, so a stock clerk
+    can release a recalled or quarantined batch with no approval. Add a `stock.release`
+    permission for transitions out of a blocked status: owner and pharmacist allowed, stock
+    clerk request-only. Add denied and approved tests, and record it in Q39.
+  - Alerts and e-mail delivery run as the signed-in user, so they stop while the till is
+    locked. Add a reserved system principal that `authorizeOp` accepts only for
+    `alert.raised`/`resolved` and `outbox.queued`/`status_changed`, never for sign-in or
+    approval. Add a locked-till test.
+  - `cartApproverRef` (RetailPos) and `creditApprover` (InvoiceBuilder) survive a user
+    switch. Clear them on switch, or drop an approver who is the current actor or inactive.
+    Add a test.
+  - NIT: only an owner may create or promote an owner, or reset an owner's PIN or password
+    (`guardUserOp`).
+  - NIT: a FEFO split across mixed pack and base units can still print two labels. Group by
+    base unit.
+- **M14 RUNBOOK (M10):** measure scrypt PIN verification in the browser on the 4 GB PC
+  (about 60 ms in Node) and tune `PIN_SCRYPT_PARAMS`. Document that a duty session stays open
+  until the pharmacist signs out of duty.
+- **Phase 2 sync (M10):** revisit per-field LWW for user fields and the last-owner rule under
+  concurrent edits.
 - **M14 RUNBOOK:** confirm real printer geometry (columns and lines per size, gap or black
   mark) and wire the `RawBytesTransport` device writer. Browser-print-only setups open two
   print dialogs.
