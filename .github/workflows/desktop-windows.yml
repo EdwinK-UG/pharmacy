@@ -108,13 +108,7 @@ jobs:
           echo "DAWA_LICENCE_ID=$INPUT_LICENCE_ID" >> "$GITHUB_ENV"
 
       - name: Validate the brand pack (no identity fields; colours; logo)
-        run: |
-          node --input-type=module -e "
-            const { parseBrandPack } = await import('./packages/licensing/dist/index.js');
-            const fs = await import('node:fs');
-            const pack = parseBrandPack(JSON.parse(fs.readFileSync(`brand/${process.env.DAWA_BRAND}.json`, 'utf8')));
-            console.log('Brand pack OK:', pack.appName);
-          "
+        run: node scripts/validate-brand-pack.mjs
 
       - name: Build workspace packages
         run: pnpm build
