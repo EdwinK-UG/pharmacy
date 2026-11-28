@@ -1115,7 +1115,11 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
  * there is nothing to fill). `INSERT OR IGNORE` makes a half-finished run safe to repeat.
  */
 async function backfillOutboxAlerts(db: Kysely<LedgerDatabase>): Promise<void> {
-  const has = await db.selectFrom('notification_outbox_alerts').select('outbox_id').limit(1).execute();
+  const has = await db
+    .selectFrom('notification_outbox_alerts')
+    .select('outbox_id')
+    .limit(1)
+    .execute();
   if (has.length > 0) return;
   const rows = await db
     .selectFrom('notification_outbox')

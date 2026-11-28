@@ -1,0 +1,50 @@
+<INIT><CP437><FONT-A><BOLD>         TITANIUM FAMILY MEDICARE</BOLD>
+     TITANIUM FAMILY MEDICARE LIMITED
+     Masanafu, Sentema Road, Kampala
+------------------------------------------
+Receipt: RCP-T1-000042    28/11/2026 12:15
+Cashier: Counter Cashier
+------------------------------------------
+Amoxicillin 500mg
+  15 capsule x UGX 400           UGX 6,000
+Panadol 500mg
+  10 tablet x UGX 250            UGX 2,500
+Surgical gloves (box)
+  1 box x UGX 12,000            UGX 12,000
+------------------------------------------
+Subtotal                        UGX 20,500
+Discount                          -UGX 500
+<BOLD>TOTAL                           UGX 20,000</BOLD>
+------------------------------------------
+cash                            UGX 15,000
+mobile money (MM123456)         UGX 10,000
+CHANGE                           UGX 5,000
+------------------------------------------
+        Thank you. Get well soon!
+          - - - tear here - - -
+<BOLD>TITANIUM FAMILY MEDICARE</BOLD>
+Masanafu, Sentema Road, Kampala
+------------------------------------------
+Patient: Nakato Sarah
+<BOLD>Amoxicillin 500mg</BOLD>
+(Amoxicillin)
+Qty: 15 capsule | 28/11/2026
+Dispensed by: EK
+<BOLD>Take 1 capsule 3 times a day for 5 days</BOLD>
+! Keep out of reach of children
+! Complete the course
+          - - - tear here - - -
+<BOLD>TITANIUM FAMILY MEDICARE</BOLD>
+Masanafu, Sentema Road, Kampala
+------------------------------------------
+Patient: Nakato Sarah
+<BOLD>Panadol 500mg</BOLD>
+(Paracetamol)
+Qty: 10 tablet | 28/11/2026
+Dispensed by: EK
+<BOLD>Take 2 tablets 3 times a day for 5 days</BOLD>
+! Keep out of reach of children
+
+
+
+<CUT>

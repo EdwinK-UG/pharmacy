@@ -18,3 +18,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [005](005-receiving-document-parsers.md) | Receiving Document Parsers (`xlsx` and `pdfjs-dist`) | Accepted | M06 |
 | [006](006-wholesale-desk-ledger-design.md) | Wholesale Desk Ledger Design (settings as ops, invoice rows, quarantined returns) | Accepted | M07 |
 | [007](007-alerts-notifications-design.md) | Alerts & Notifications Design (ops, dedupe, outbox, client-owned SMTP) | Accepted | M08 |
+| [008](008-labels-and-receipts.md) | Labels & Receipts (one layout, three outputs; tear-off slips; print never blocks) | Accepted | M09 |

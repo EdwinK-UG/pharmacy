@@ -78,6 +78,10 @@ describe('@dawa/core M05 GS1 DataMatrix, Dosage Shorthand, Tender & Shift Z-Repo
     });
 
     expect(parseDosageShorthand('not-valid')).toBeNull();
+    // measures are not pluralised: a syrup label says "5 ml", not "5 mls"
+    expect(parseDosageShorthand('5x3x5', 'ml')?.instructions).toBe(
+      'Take 5 ml 3 times a day for 5 days',
+    );
     expect(parseQtyPrefixedSearch('3*amox 500')).toEqual({ qty: 3, query: 'amox 500' });
     expect(parseQtyPrefixedSearch('pcm')).toEqual({ qty: 1, query: 'pcm' });
   });

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Labels RCP-T1-000042</title>
+<style>
+  @page { size: 60mm 40mm; margin: 0; }
+  html, body { margin: 0; padding: 0; color: #000; background: #fff; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 8pt; line-height: 1.15; }
+  .label { box-sizing: border-box; width: 60mm; min-height: 40mm; padding: 1.5mm 2mm; page-break-after: always; break-after: page; overflow: visible; }
+  .label:last-child { page-break-after: auto; break-after: auto; }
+  .label header { border-bottom: 0.2mm solid #000; margin-bottom: 0.6mm; padding-bottom: 0.4mm; }
+  .name { font-weight: 700; font-size: 8.5pt; }
+  .drug { font-weight: 700; font-size: 9pt; }
+  .dose { font-weight: 700; font-size: 8.5pt; margin: 0.5mm 0; }
+  .facts { margin-top: 0.3mm; }
+  .warn { font-size: 7.5pt; }
+</style>
+</head>
+<body>
+<section class="label" data-label="1/2">
+<header>
+<div class="name" data-field="pharmacy-name">TITANIUM FAMILY MEDICARE</div>
+<div class="addr" data-field="pharmacy-address"><div>Masanafu, Sentema Road, Kampala</div></div>
+</header>
+<div data-field="patient">Patient: Nakato Sarah</div>
+<div class="drug" data-field="drug">Amoxicillin 500mg</div><div data-field="generic">(Amoxicillin)</div>
+<div class="facts" data-field="facts">Qty: 15 capsule | 28/11/2026 | Dispensed by: <span data-field="initials">EK</span></div>
+<div class="dose" data-field="instructions">Take 1 capsule 3 times a day for 5 days</div>
+<div class="warn" data-field="warning">! Keep out of reach of children</div><div class="warn" data-field="warning">! Complete the course</div>
+</section>
+<section class="label" data-label="2/2">
+<header>
+<div class="name" data-field="pharmacy-name">TITANIUM FAMILY MEDICARE</div>
+<div class="addr" data-field="pharmacy-address"><div>Masanafu, Sentema Road, Kampala</div></div>
+</header>
+<div data-field="patient">Patient: Nakato Sarah</div>
+<div class="drug" data-field="drug">Panadol 500mg</div><div data-field="generic">(Paracetamol)</div>
+<div class="facts" data-field="facts">Qty: 10 tablet | 28/11/2026 | Dispensed by: <span data-field="initials">EK</span></div>
+<div class="dose" data-field="instructions">Take 2 tablets 3 times a day for 5 days</div>
+<div class="warn" data-field="warning">! Keep out of reach of children</div>
+</section>
+</body>
+</html>

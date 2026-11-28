@@ -817,7 +817,12 @@ describe('M08 carry-overs: outbox coverage by alert id and PWA cancel sweep', ()
   it('looks up more ids than one SQL statement can bind', async () => {
     const h = await setupHarness();
     try {
-      await queueRaw(h, 1, Array.from({ length: 100 }, (_, i) => `a-${String(i)}`), T0);
+      await queueRaw(
+        h,
+        1,
+        Array.from({ length: 100 }, (_, i) => `a-${String(i)}`),
+        T0,
+      );
       const ids = Array.from({ length: 1300 }, (_, i) => `a-${String(i)}`);
       expect((await coveredAlertIds(h.db, 'usr-owner', ids)).size).toBe(100);
     } finally {
@@ -870,7 +875,10 @@ describe('M08 carry-overs: outbox coverage by alert id and PWA cancel sweep', ()
     const h = await setupHarness();
     try {
       await seedExpiring(h);
-      await setPrefs(h, 'usr-owner', '*', { channels: ['email'], emailAddress: 'owner@example.ug' });
+      await setPrefs(h, 'usr-owner', '*', {
+        channels: ['email'],
+        emailAddress: 'owner@example.ug',
+      });
       await evaluate(h);
       const alerts = await h.db.selectFrom('alerts').selectAll().execute();
       const b1 = alerts.find((a) => a.dedupe_key === 'expiry:b-1');
