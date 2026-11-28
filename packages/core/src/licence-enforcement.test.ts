@@ -18,7 +18,13 @@ import { describe, expect, it } from 'vitest';
 import { buildDataExport } from './data-export.js';
 import { LicenceBlockedError, LicenceInstallError, type LicencePolicy } from './licence-gate.js';
 import { rebuildProjections } from './projections.js';
-import { addProduct, receiveBatch, setupHarness, TEST_NOW, type TestHarness } from './test-harness.js';
+import {
+  addProduct,
+  receiveBatch,
+  setupHarness,
+  TEST_NOW,
+  type TestHarness,
+} from './test-harness.js';
 
 const DEVICE = 'dev-t-1';
 const ISSUER = generateKeyPair(); // ephemeral: nothing is committed (Q11)
@@ -159,7 +165,12 @@ async function blockedBy(p: Promise<unknown>): Promise<LicenceBlockedError> {
 async function stocked(): Promise<TestHarness> {
   const h = await enforced();
   await addProduct(h, 'p-otc');
-  await receiveBatch(h, { batchId: 'b-otc', productId: 'p-otc', expiryDate: '2030-12-31', qtyBase: 5000 });
+  await receiveBatch(h, {
+    batchId: 'b-otc',
+    productId: 'p-otc',
+    expiryDate: '2030-12-31',
+    qtyBase: 5000,
+  });
   return h;
 }
 
@@ -180,7 +191,11 @@ describe('M11 licence enforcement in the command bus', () => {
     const op = await acceptEula(h);
     expect(op.type).toBe('eula.accepted');
     const row = await h.db.selectFrom('eula_acceptances').selectAll().executeTakeFirstOrThrow();
-    expect(row).toMatchObject({ eula_version: EULA_VERSION, text_hash: eulaTextHash(), accepted_by: 'Olivia Owner' });
+    expect(row).toMatchObject({
+      eula_version: EULA_VERSION,
+      text_hash: eulaTextHash(),
+      accepted_by: 'Olivia Owner',
+    });
     await trySell(h, day('2026-01-10')); // now allowed
     h.close();
   });
@@ -194,7 +209,11 @@ describe('M11 licence enforcement in the command bus', () => {
         await trySell(h, day(when));
       }
       const readout = await h.bus.readLicence(day('2045-01-01'));
-      expect(readout?.status).toMatchObject({ state: 'maintenance_lapsed', canSell: true, canUpdate: false });
+      expect(readout?.status).toMatchObject({
+        state: 'maintenance_lapsed',
+        canSell: true,
+        canUpdate: false,
+      });
       h.close();
     });
   });
@@ -232,8 +251,14 @@ describe('M11 licence enforcement in the command bus', () => {
           {
             type: 'batch.received',
             payload: {
-              batchId: 'b-late', productId: 'p-otc', batchNo: 'L1', expiryDate: '2031-01-01',
-              costPerBaseUnit: 100, receivedAt: new Date(late).toISOString(), qtyBase: 10, movementId: 'mov-late',
+              batchId: 'b-late',
+              productId: 'p-otc',
+              batchNo: 'L1',
+              expiryDate: '2031-01-01',
+              costPerBaseUnit: 100,
+              receivedAt: new Date(late).toISOString(),
+              qtyBase: 10,
+              movementId: 'mov-late',
             },
           },
           h.ctx({ nowMs: late }),
@@ -245,10 +270,18 @@ describe('M11 licence enforcement in the command bus', () => {
 
       // Alerts and outbox upkeep keep running; renewing restores everything.
       await h.bus.dispatch(
-        { type: 'notification_pref.set', payload: { userId: 'usr-clerk', alertType: '*', prefs: null } },
+        {
+          type: 'notification_pref.set',
+          payload: { userId: 'usr-clerk', alertType: '*', prefs: null },
+        },
         h.ctx({ nowMs: late }),
       );
-      const renewed = reissue(issue('subscription', { validUntil: '2025-12-31' }), { validUntil: '2026-12-31' }, ISSUER.secretKeyHex, late);
+      const renewed = reissue(
+        issue('subscription', { validUntil: '2025-12-31' }),
+        { validUntil: '2026-12-31' },
+        ISSUER.secretKeyHex,
+        late,
+      );
       await install(h, renewed, late);
       await trySell(h, late);
       h.close();
@@ -263,7 +296,10 @@ describe('M11 licence enforcement in the command bus', () => {
       await trySell(h, day('2026-01-10'));
 
       // An attacker edits the stored licence file (changes the pharmacy's identity).
-      const stored = await h.db.selectFrom('licence_state').select('raw_json').executeTakeFirstOrThrow();
+      const stored = await h.db
+        .selectFrom('licence_state')
+        .select('raw_json')
+        .executeTakeFirstOrThrow();
       const edited = stored.raw_json.replace('TITANIUM TEST LIMITED', 'RESOLD PHARMACY LIMITED');
       expect(edited).not.toBe(stored.raw_json);
       await sql`UPDATE licence_state SET raw_json = ${edited}`.execute(h.db);
@@ -287,7 +323,13 @@ describe('M11 licence enforcement in the command bus', () => {
 
       // A well-formed licence from some other vendor key written straight into the table.
       const foreign = issueLicence(
-        { type: 'perpetual', tenant: TENANT, licenceProfile: 'drug_shop', seats: 1, nowMs: TEST_NOW },
+        {
+          type: 'perpetual',
+          tenant: TENANT,
+          licenceProfile: 'drug_shop',
+          seats: 1,
+          nowMs: TEST_NOW,
+        },
         generateKeyPair().secretKeyHex,
       );
       await sql`INSERT INTO licence_state (id, licence_id, revision, raw_json, installed_at)
@@ -308,7 +350,12 @@ describe('M11 licence enforcement in the command bus', () => {
         devicePublicKey: publicKeyFromSecret(generateDeviceKeyPair().secretKeyHex),
       });
       await addProduct(clone, 'p-otc');
-      await receiveBatch(clone, { batchId: 'b-otc', productId: 'p-otc', expiryDate: '2030-12-31', qtyBase: 100 });
+      await receiveBatch(clone, {
+        batchId: 'b-otc',
+        productId: 'p-otc',
+        expiryDate: '2030-12-31',
+        qtyBase: 100,
+      });
       await install(clone, issue('perpetual', {}));
       await acceptEula(clone);
       expect((await blockedBy(trySell(clone, day('2026-01-10')))).code).toBe('unactivated');
@@ -337,9 +384,18 @@ describe('M11 licence enforcement in the command bus', () => {
               createdAt: '2026-01-10T08:00:00.000Z',
               lines: [
                 {
-                  lineId: 'ln-ws-1', productId: 'p-otc', batchId: 'b-otc', batchNo: 'B-OTC',
-                  expiryDate: '2030-12-31', movementId: 'mov-ws-1', unitLevel: 'tablet', qty: 10,
-                  qtyBase: 10, unitPriceUgx: 400, discountUgx: 0, costBaseUgx: 200,
+                  lineId: 'ln-ws-1',
+                  productId: 'p-otc',
+                  batchId: 'b-otc',
+                  batchNo: 'B-OTC',
+                  expiryDate: '2030-12-31',
+                  movementId: 'mov-ws-1',
+                  unitLevel: 'tablet',
+                  qty: 10,
+                  qtyBase: 10,
+                  unitPriceUgx: 400,
+                  discountUgx: 0,
+                  costBaseUgx: 200,
                 },
               ],
               payments: [{ paymentId: 'pay-ws-1', method: 'cash', amountUgx: 4000 }],
@@ -364,17 +420,32 @@ describe('M11 licence enforcement in the command bus', () => {
       await expect(install(h, edited)).rejects.toBeInstanceOf(LicenceInstallError);
       await expect(install(h, 'not json')).rejects.toBeInstanceOf(LicenceInstallError);
       const foreign = issueLicence(
-        { type: 'perpetual', tenant: TENANT, licenceProfile: 'drug_shop', seats: 1, nowMs: TEST_NOW },
+        {
+          type: 'perpetual',
+          tenant: TENANT,
+          licenceProfile: 'drug_shop',
+          seats: 1,
+          nowMs: TEST_NOW,
+        },
         generateKeyPair().secretKeyHex,
       );
       await expect(install(h, foreign)).rejects.toBeInstanceOf(LicenceInstallError);
 
       await install(h, good);
-      const renewed = reissue(good, { maintenanceUntil: '2031-01-01' }, ISSUER.secretKeyHex, TEST_NOW + 5);
+      const renewed = reissue(
+        good,
+        { maintenanceUntil: '2031-01-01' },
+        ISSUER.secretKeyHex,
+        TEST_NOW + 5,
+      );
       await install(h, renewed);
       await expect(install(h, good)).rejects.toThrow(/older/); // cannot roll back
 
-      const otherPharmacy = issue('perpetual', {}, { tenant: { ...TENANT, premisesLicenceNo: 'NDA/PRE/OTHER/1', legalName: 'OTHER LIMITED' } });
+      const otherPharmacy = issue(
+        'perpetual',
+        {},
+        { tenant: { ...TENANT, premisesLicenceNo: 'NDA/PRE/OTHER/1', legalName: 'OTHER LIMITED' } },
+      );
       await expect(install(h, otherPharmacy)).rejects.toThrow(/not for this pharmacy/);
 
       // A re-issue for the same premises under a new licence id is fine.
@@ -391,7 +462,9 @@ describe('M11 licence enforcement in the command bus', () => {
       await rebuildProjections(h.db);
       expect(await h.db.selectFrom('licence_state').selectAll().execute()).toEqual(before);
       expect(await h.db.selectFrom('eula_acceptances').selectAll().execute()).toHaveLength(1);
-      expect((await h.bus.readLicence(day('2026-01-10')))?.status.identity?.legalName).toBe('TITANIUM TEST LIMITED');
+      expect((await h.bus.readLicence(day('2026-01-10')))?.status.identity?.legalName).toBe(
+        'TITANIUM TEST LIMITED',
+      );
       h.close();
     });
   });
@@ -435,10 +508,17 @@ describe('M11 data export always works, and is watermarked with the licence id',
     expect(parsed1.ops.length).toBe(exp1.opCount);
 
     // 2) tampered (identity edited): still exports, still traceable to the claimed licence id
-    const stored = await h.db.selectFrom('licence_state').select('raw_json').executeTakeFirstOrThrow();
-    await sql`UPDATE licence_state SET raw_json = ${stored.raw_json.replace('TITANIUM TEST LIMITED', 'X')}`.execute(h.db);
+    const stored = await h.db
+      .selectFrom('licence_state')
+      .select('raw_json')
+      .executeTakeFirstOrThrow();
+    await sql`UPDATE licence_state SET raw_json = ${stored.raw_json.replace('TITANIUM TEST LIMITED', 'X')}`.execute(
+      h.db,
+    );
     const exp2 = await buildDataExport(h.db, { deviceId: DEVICE, nowMs: day('2026-06-02') });
-    const m2 = (JSON.parse(exp2.json) as { meta: { licence: { licenceId: string; verified: boolean } } }).meta;
+    const m2 = (
+      JSON.parse(exp2.json) as { meta: { licence: { licenceId: string; verified: boolean } } }
+    ).meta;
     expect(m2.licence).toEqual({ licenceId: licence.licenceId, verified: false });
 
     // 3) nothing installed at all
@@ -447,5 +527,23 @@ describe('M11 data export always works, and is watermarked with the licence id',
     expect(JSON.parse(exp3.json).meta.licence.licenceId).toBe('lic_unlicensed');
     expect(exp3.json).not.toMatch(/pin_hash|password_hash|scrypt\$/);
     h.close();
+  });
+});
+
+describe('the licence signature and the op hash chain use the same canonical JSON', () => {
+  it('core canonicalJson and @dawa/licensing canonicalJson agree on integers-only documents', async () => {
+    const { canonicalJson: licensing } = await import('@dawa/licensing');
+    const { canonicalJson: core } = await import('./canonical.js');
+    for (const v of [
+      null,
+      true,
+      0,
+      -7,
+      'a"b\\c\u0001é€😀',
+      [1, [2, { b: 1, a: [] }]],
+      { z: 1, a: { y: null, b: 'x' }, '': 2 },
+    ]) {
+      expect(licensing(v)).toBe(core(v));
+    }
   });
 });

@@ -1,0 +1,223 @@
+import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
+import { useState } from 'react';
+import { BrandMark } from '../brand/BrandMark.js';
+import { downloadAllData } from './export-data.js';
+import { useLicence } from './context.js';
+
+/** Request code, licence paste box and export: shared by the first-run gate and the Licence page. */
+export function LicenceInstallForm({ compact = false }: { compact?: boolean }) {
+  const { requestCode, install, status } = useLicence();
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  async function onInstall() {
+    setBusy(true);
+    setError(null);
+    try {
+      await install(text);
+      setText('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <section>
+        <h3 className="text-sm font-semibold text-slate-800">
+          1. Send this activation request code to your supplier
+        </h3>
+        <p className="mt-0.5 text-xs text-slate-500">
+          WhatsApp, SMS or a phone call all work: no internet is needed on this computer. They reply
+          with your licence.
+        </p>
+        <textarea
+          readOnly
+          data-testid="activation-request-code"
+          value={requestCode}
+          rows={compact ? 3 : 4}
+          onFocus={(e) => e.currentTarget.select()}
+          className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-50 p-2 font-mono text-[11px] break-all"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            void navigator.clipboard?.writeText(requestCode).then(() => setCopied(true));
+          }}
+          className="mt-1 text-xs font-medium text-teal-700 underline"
+        >
+          {copied ? 'Copied' : 'Copy code'}
+        </button>
+      </section>
+      <section>
+        <h3 className="text-sm font-semibold text-slate-800">
+          2. Paste the licence you receive{status?.state === 'read_only' ? ' (renewal)' : ''}
+        </h3>
+        <textarea
+          data-testid="licence-input"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={compact ? 3 : 5}
+          placeholder="Licence file text, or the DAWA-LIC-… code"
+          className="mt-2 w-full rounded-lg border border-slate-300 p-2 font-mono text-[11px]"
+        />
+        {error && (
+          <p
+            role="alert"
+            data-testid="licence-error"
+            className="mt-1 rounded bg-red-50 px-2 py-1 text-xs text-red-700"
+          >
+            {error}
+          </p>
+        )}
+        <button
+          type="button"
+          data-testid="licence-install"
+          disabled={busy || text.trim() === ''}
+          onClick={() => void onInstall()}
+          className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          {busy ? 'Checking…' : 'Install licence'}
+        </button>
+      </section>
+    </div>
+  );
+}
+
+export function ExportDataButton({ className = '' }: { className?: string }) {
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <span className={className}>
+      <button
+        type="button"
+        data-testid="export-data"
+        onClick={() => {
+          setNote(null);
+          downloadAllData()
+            .then((r) => setNote(`Saved ${r.fileName} (${String(r.opCount)} records)`))
+            .catch((e: unknown) => setNote(e instanceof Error ? e.message : String(e)));
+        }}
+        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 hover:bg-slate-50"
+      >
+        Export all my data
+      </button>
+      {note && (
+        <span data-testid="export-note" className="ml-2 text-xs text-slate-600">
+          {note}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function EulaStep() {
+  const { acceptEula, status } = useLicence();
+  const [agree, setAgree] = useState(false);
+  const [name, setName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-slate-700">
+        Licensed to <strong>{status?.identity?.legalName}</strong>. Please read and accept the
+        licence agreement to continue.
+      </p>
+      <pre
+        data-testid="eula-text"
+        className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-300 bg-slate-50 p-3 text-xs"
+      >
+        {EULA_TEXT}
+      </pre>
+      <p className="text-xs font-semibold text-amber-700">
+        {EULA_DRAFT_MARKER} (agreement version {EULA_VERSION})
+      </p>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          data-testid="eula-agree"
+          checked={agree}
+          onChange={(e) => setAgree(e.target.checked)}
+        />
+        I have read and accept the licence agreement on behalf of {status?.identity?.legalName}.
+      </label>
+      <label className="block text-sm">
+        Your name
+        <input
+          data-testid="eula-name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
+        />
+      </label>
+      {error && (
+        <p role="alert" className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">
+          {error}
+        </p>
+      )}
+      <button
+        type="button"
+        data-testid="eula-accept"
+        disabled={!agree || name.trim() === '' || busy}
+        onClick={() => {
+          setBusy(true);
+          acceptEula(name)
+            .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+            .finally(() => setBusy(false));
+        }}
+        className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+      >
+        Accept and continue
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Shown before first-run setup and whenever the licence is missing or this device is not
+ * activated. Data export is on this screen too: it works in every licence state.
+ */
+export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
+  const { status } = useLicence();
+  return (
+    <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
+      <div
+        data-testid="activation-screen"
+        className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+      >
+        <div className="text-teal-800">
+          <BrandMark />
+          <p className="text-xs text-slate-500">{__DAWA_BRAND__.appName}</p>
+        </div>
+        {step === 'licence' ? (
+          <>
+            <h2 className="text-lg font-semibold">Activate this computer</h2>
+            {status && (
+              <p
+                data-testid="licence-state-message"
+                className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                {status.message}
+              </p>
+            )}
+            <LicenceInstallForm />
+          </>
+        ) : (
+          <>
+            <h2 className="text-lg font-semibold">Licence agreement</h2>
+            <EulaStep />
+          </>
+        )}
+        <div className="border-t border-slate-100 pt-3">
+          <ExportDataButton />
+          <p className="mt-1 text-xs text-slate-500">
+            Your data is yours: export works whatever the state of your licence.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,5 +1,5 @@
 import { parseDosageShorthand } from '@dawa/core';
-import type { TenantIdentity } from '@dawa/licensing';
+import { makeWatermark, type TenantIdentity } from '@dawa/licensing';
 import type {
   ReceiptDocument,
   ReceiptLineItem,
@@ -64,6 +64,8 @@ export function patientNameFrom(customerLabel: string): string | null {
 
 export interface BuildReceiptInput {
   tenant: TenantIdentity;
+  /** The verified licence id (null when none): written into the document's metadata. */
+  licenceId?: string | null;
   receiptNumber: string;
   issuedAtIso: string;
   cashierName: string;
@@ -103,6 +105,14 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
     legalName: input.tenant.legalName,
     address: input.tenant.address,
     tin: input.tenant.tin,
+    watermark: input.licenceId
+      ? makeWatermark(
+          input.licenceId,
+          'receipt',
+          input.receiptNumber,
+          Date.parse(input.issuedAtIso),
+        )
+      : null,
     receiptNumber: input.receiptNumber,
     issuedAtIso: input.issuedAtIso,
     cashierName: input.cashierName,

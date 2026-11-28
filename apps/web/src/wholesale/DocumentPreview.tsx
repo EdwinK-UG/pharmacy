@@ -1,7 +1,7 @@
 import { formatExpiryMmYyyy, formatUgx, ugx } from '@dawa/core';
 import { useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
-import { getActiveTenantIdentity } from '../tenant.js';
+import { useTenantIdentity } from '../tenant.js';
 
 interface PreviewLine {
   id: string;
@@ -40,7 +40,7 @@ export function DocumentPreview({
   documentId: string;
   onClose: () => void;
 }) {
-  const tenant = getActiveTenantIdentity();
+  const tenant = useTenantIdentity();
   const [data, setData] = useState<PreviewData | null>(null);
   const [view, setView] = useState<'invoice' | 'delivery'>('invoice');
 

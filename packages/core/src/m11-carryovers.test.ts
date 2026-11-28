@@ -10,7 +10,13 @@ import {
   type Role,
 } from './permissions.js';
 import { resolveRolePermissions } from './permissions.js';
-import { addProduct, receiveBatch, setupHarness, TEST_NOW, type TestHarness } from './test-harness.js';
+import {
+  addProduct,
+  receiveBatch,
+  setupHarness,
+  TEST_NOW,
+  type TestHarness,
+} from './test-harness.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 const COSTS = { pin: FAST, password: FAST };
@@ -42,7 +48,12 @@ async function addUser(h: TestHarness, id: string, role: Role, actor: string, ap
 async function staffed(): Promise<TestHarness> {
   const h = await setupHarness();
   await addProduct(h, 'p-1');
-  await receiveBatch(h, { batchId: 'b-1', productId: 'p-1', expiryDate: '2030-12-31', qtyBase: 100 });
+  await receiveBatch(h, {
+    batchId: 'b-1',
+    productId: 'p-1',
+    expiryDate: '2030-12-31',
+    qtyBase: 100,
+  });
   await addUser(h, OWNER, 'owner', 'bootstrap');
   await addUser(h, PHARM, 'pharmacist', OWNER);
   await addUser(h, CASH, 'cashier', OWNER);
@@ -52,7 +63,10 @@ async function staffed(): Promise<TestHarness> {
 
 const setStatus = (h: TestHarness, status: string, actor: string, approver?: string) =>
   h.bus.dispatch(
-    { type: 'batch.status_changed', payload: { batchId: 'b-1', status: status as never, reason: 't' } },
+    {
+      type: 'batch.status_changed',
+      payload: { batchId: 'b-1', status: status as never, reason: 't' },
+    },
     h.ctx({ actorUserId: actor, ...(approver ? { approverUserId: approver } : {}) }),
   );
 
@@ -86,12 +100,16 @@ describe('M11 carry-over: stock.release (patient safety)', () => {
       const err = await deniedWith(setStatus(h, 'available', CLERK));
       expect(err.code).toBe('approval_required');
       expect(err.approvalPermission).toBe('stock.release');
-      expect((await h.db.selectFrom('batches').select('status').executeTakeFirstOrThrow()).status).toBe(blocked);
+      expect(
+        (await h.db.selectFrom('batches').select('status').executeTakeFirstOrThrow()).status,
+      ).toBe(blocked);
 
       // A cashier cannot approve (no stock.release); a pharmacist can.
       await deniedWith(setStatus(h, 'available', CLERK, CASH));
       await setStatus(h, 'available', CLERK, PHARM);
-      expect((await h.db.selectFrom('batches').select('status').executeTakeFirstOrThrow()).status).toBe('available');
+      expect(
+        (await h.db.selectFrom('batches').select('status').executeTakeFirstOrThrow()).status,
+      ).toBe('available');
 
       await setStatus(h, blocked, PHARM);
       await setStatus(h, 'available', PHARM); // pharmacist outright
@@ -174,7 +192,11 @@ describe('M11 carry-over: reserved system principal for alert and outbox upkeep'
       { type: 'alert.resolved', payload: { dedupeKey: 'expiry:b-1', resolvedAt: AT } },
       asSystem(h),
     );
-    const op = await h.db.selectFrom('ops').select('actor_user_id').where('type', '=', 'alert.raised').executeTakeFirstOrThrow();
+    const op = await h.db
+      .selectFrom('ops')
+      .select('actor_user_id')
+      .where('type', '=', 'alert.raised')
+      .executeTakeFirstOrThrow();
     expect(op.actor_user_id).toBe(SYSTEM_PRINCIPAL_ID);
     h.close();
   });
@@ -183,7 +205,10 @@ describe('M11 carry-over: reserved system principal for alert and outbox upkeep'
     const h = await staffed();
     const attempts: Promise<unknown>[] = [
       h.bus.dispatch(
-        { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 99, changedAt: AT } as never },
+        {
+          type: 'setting.changed',
+          payload: { key: 'security.autoLockMinutes', value: 99, changedAt: AT } as never,
+        },
         asSystem(h),
       ),
       h.bus.dispatch(
@@ -199,7 +224,10 @@ describe('M11 carry-over: reserved system principal for alert and outbox upkeep'
         asSystem(h),
       ),
       // even an allowed op is refused if it claims an approver
-      h.bus.dispatch({ type: 'alert.raised', payload: alert('expiry:b-2') }, asSystem(h, { approverUserId: OWNER })),
+      h.bus.dispatch(
+        { type: 'alert.raised', payload: alert('expiry:b-2') },
+        asSystem(h, { approverUserId: OWNER }),
+      ),
     ];
     for (const a of attempts) await deniedWith(a);
     h.close();
@@ -210,7 +238,9 @@ describe('M11 carry-over: reserved system principal for alert and outbox upkeep'
     await setStatus(h, 'quarantined', PHARM);
     const err = await deniedWith(setStatus(h, 'available', CLERK, SYSTEM_PRINCIPAL_ID));
     expect(err.code).toBe('invalid_approver');
-    await expect(addUser(h, SYSTEM_PRINCIPAL_ID, 'cashier', OWNER)).rejects.toBeInstanceOf(UserRuleError);
+    await expect(addUser(h, SYSTEM_PRINCIPAL_ID, 'cashier', OWNER)).rejects.toBeInstanceOf(
+      UserRuleError,
+    );
     h.close();
   });
 });
@@ -258,8 +288,16 @@ describe('M11 carry-over: only an owner may create, promote or reset an owner', 
     const h = await withManager();
     await addUser(h, OWNER2, 'owner', OWNER);
     for (const kind of ['pin', 'password'] as const) {
-      const payload = await buildCredentialPayload(OWNER, kind, kind === 'pin' ? '9999' : 'new-password-1', AT, COSTS);
-      await rule(h.bus.dispatch({ type: 'user.credential_set', payload }, h.ctx({ actorUserId: PHARM })));
+      const payload = await buildCredentialPayload(
+        OWNER,
+        kind,
+        kind === 'pin' ? '9999' : 'new-password-1',
+        AT,
+        COSTS,
+      );
+      await rule(
+        h.bus.dispatch({ type: 'user.credential_set', payload }, h.ctx({ actorUserId: PHARM })),
+      );
     }
     await rule(
       h.bus.dispatch(
@@ -284,9 +322,15 @@ describe('M11 carry-over: only an owner may create, promote or reset an owner', 
       h.ctx({ actorUserId: OWNER }),
     );
     const reset = await buildCredentialPayload(OWNER2, 'pin', '5555', AT, COSTS);
-    await h.bus.dispatch({ type: 'user.credential_set', payload: reset }, h.ctx({ actorUserId: OWNER }));
+    await h.bus.dispatch(
+      { type: 'user.credential_set', payload: reset },
+      h.ctx({ actorUserId: OWNER }),
+    );
     const own = await buildCredentialPayload(OWNER, 'pin', '6666', AT, COSTS);
-    await h.bus.dispatch({ type: 'user.credential_set', payload: own }, h.ctx({ actorUserId: OWNER }));
+    await h.bus.dispatch(
+      { type: 'user.credential_set', payload: own },
+      h.ctx({ actorUserId: OWNER }),
+    );
     // An owner standing next to a user manager can approve it too.
     await addUser(h, 'usr-owner-3', 'owner', PHARM, OWNER);
     h.close();

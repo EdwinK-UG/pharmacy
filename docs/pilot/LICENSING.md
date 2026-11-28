@@ -1,0 +1,105 @@
+# Licensing runbook (M11)
+
+How the vendor issues, activates and renews licences offline, and how a branded installer is
+built. Design background: [ADR-010](../adr/010-licensing-and-branding.md), PLAN §14.
+
+> **Never commit a signing key.** Generate the vendor key on a computer outside this repository,
+> back it up offline, and keep it off CI. `dawa-licence keygen` refuses to write inside a git
+> working tree. Only the PUBLIC key ever goes into a build.
+
+## One-time: create the vendor signing key
+
+```bash
+pnpm --filter @dawa/licensing build
+node packages/licensing/dist/cli.js keygen --out ~/dawa-vendor-keys
+# prints the PUBLIC key. Keep licence-signing.secret.hex offline and backed up.
+```
+
+Set the public key as the repository variable `LICENCE_PUBLIC_KEYS` (Settings → Secrets and
+variables → Actions → Variables) so the installer job trusts it.
+
+## Issue the pilot licence (Titanium Family Medicare, no TIN)
+
+```bash
+node packages/licensing/dist/cli.js issue \
+  --key ~/dawa-vendor-keys/licence-signing.secret.hex \
+  --type perpetual --maintenance-until 2027-12-01 \
+  --legal-name "TITANIUM FAMILY MEDICARE LIMITED" \
+  --trading-name "Titanium Family Medicare" \
+  --premises-licence-no "NDA/PRE/WHP/0020" \
+  --address "Masanafu, Sentema Road, Kampala" \
+  --profile wholesale_and_retail --seats 2 \
+  --brand brand/titanium.json --out titanium.licence.json
+```
+
+Omit `--tin` (the TIN is optional and prints only if given). `--no-attribution` removes the
+"Powered by" footer (a licence term). A subscription uses `--type subscription --valid-until D`.
+
+## Activate a computer (offline code exchange)
+
+1. On the PC, open the app: the activation screen shows an **activation request code**
+   (`DAWA-REQ-…`). The pharmacy sends it by WhatsApp, SMS or phone.
+2. The vendor signs the device into the licence (checks the device's signature and the seat limit):
+
+   ```bash
+   node packages/licensing/dist/cli.js sign-activation \
+     --key ~/dawa-vendor-keys/licence-signing.secret.hex \
+     --licence titanium.licence.json --request "<code or file>" --out titanium.licence.json
+   ```
+
+   It prints the updated licence as a `DAWA-LIC-…` code as well as writing the file.
+3. The pharmacy pastes the file text or code into the same screen and accepts the agreement
+   (the draft text is `[DRAFT — LEGAL REVIEW REQUIRED]` until counsel replaces it).
+
+Free a seat with `remove-device --device-id <id>`; renew with
+`renew --maintenance-until D` (perpetual) or `renew --valid-until D` (subscription), then send the
+new file: the owner installs it on the **Licence** page (works even when read-only).
+
+## Check a licence
+
+```bash
+node packages/licensing/dist/cli.js verify --pub <public key or file> titanium.licence.json
+# exit code 0 = valid and can sell; prints the full status as JSON
+```
+
+## What the rules mean in practice
+
+| Licence | State | Sales | Updates / content packs | Export |
+|---|---|---|---|---|
+| Perpetual, maintenance current | active | yes | yes | yes |
+| Perpetual, maintenance ended | maintenance_lapsed | **yes, forever** | no | yes |
+| Subscription, paid | active | yes | yes | yes |
+| Subscription, ≤ 30 days late | grace | yes | no | yes |
+| Subscription, > 30 days late | read_only | no (nothing can be written) | no | yes |
+| Edited, damaged or untrusted licence | invalid | no | no | yes |
+| No licence / device not activated | unlicensed / unactivated | no | no | yes |
+
+## Branded Windows installer
+
+GitHub Actions → **Windows Desktop Build** → *Run workflow*:
+
+- `brand`: a pack under `brand/<name>.json` (leave blank to build every pack). Optional assets:
+  `brand/<name>/icon.ico` and `icon.png` replace the installer/app icons.
+- `licence_public_keys`: the vendor PUBLIC key(s) the installer trusts (or the `LICENCE_PUBLIC_KEYS`
+  variable). They are compiled into the Rust binary and the web bundle.
+- `licence_id`: the client's licence id, embedded for traceability (the Licence page warns if a
+  different licence is installed).
+
+Pull requests build every pack with an ephemeral public key: the installer is branded and
+complete but trusts no real licence, so it cannot sell. Windows code signing is the M14 hook.
+
+## Local development
+
+A build with no trusted key cannot sell. To develop with selling enabled:
+
+```bash
+node packages/licensing/dist/cli.js keygen --out ~/dawa-dev-keys
+export VITE_LICENCE_PUBKEYS="$(cat ~/dawa-dev-keys/licence-signing.public.hex)"
+pnpm --filter @dawa/web dev
+# then issue + sign-activation with the dev secret key as above
+```
+
+## Exports are watermarked
+
+Every data export (and, from M12/M13, backups and PDFs) carries the licence id and a derived
+`wm_…` tag (`exportMetadata`, `pdfInfoWatermark`) so a leaked copy can be traced.

@@ -51,7 +51,8 @@ import {
 } from '../print/print-settings.js';
 import { createPrintQueue } from '../print/queue.js';
 import { buildCartLine } from './cart-line.js';
-import { getActiveTenantIdentity } from '../tenant.js';
+import { getLicenceStatus } from '../licence/store.js';
+import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
@@ -133,7 +134,7 @@ export function RetailPos({
   onCartActiveChange,
   onCatalogMutated,
 }: RetailPosProps) {
-  const tenant = getActiveTenantIdentity();
+  const tenant = useTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
   const momoRefInputRef = useRef<HTMLInputElement | null>(null);
@@ -885,6 +886,7 @@ export function RetailPos({
           };
           const receiptDoc = buildReceiptDocument({
             tenant,
+            licenceId: getLicenceStatus()?.licenceId ?? null,
             receiptNumber,
             issuedAtIso: createdAt,
             cashierName: cashier.displayName,

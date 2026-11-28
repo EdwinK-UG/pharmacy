@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BrandConfig } from '@dawa/licensing';
+import { brandPackHash, parseBrandPack } from '@dawa/licensing';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
@@ -10,7 +10,16 @@ import { VitePWA } from 'vite-plugin-pwa';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
 const brandPath = resolve(__dirname, '../../brand', `${brandName}.json`);
-const brand = JSON.parse(readFileSync(brandPath, 'utf8')) as BrandConfig;
+const brand = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')) as unknown);
+/**
+ * The licence PUBLIC keys this build trusts (comma-separated hex, `VITE_LICENCE_PUBKEYS`). They are
+ * public by nature and set by the build job; the signing key never enters this repository.
+ * A build with none trusts no licence, so it cannot sell (Q11).
+ */
+const licencePublicKeys = (process.env['VITE_LICENCE_PUBKEYS'] ?? '')
+  .split(',')
+  .map((k) => k.trim().toLowerCase())
+  .filter((k) => /^[0-9a-f]{64}$/.test(k));
 const enableSpikes = process.env['VITE_ENABLE_SPIKES'] === 'true';
 
 /**
@@ -81,6 +90,10 @@ function spikeHarnessGatePlugin(): Plugin {
 export default defineConfig({
   define: {
     __DAWA_BRAND__: JSON.stringify(brand),
+    __DAWA_BRAND_HASH__: JSON.stringify(brandPackHash(brand)),
+    __DAWA_LICENCE_PUBKEYS__: JSON.stringify(licencePublicKeys),
+    /** The licence id a branded installer was built for (traceability only). */
+    __DAWA_BUILD_LICENCE_ID__: JSON.stringify(process.env['DAWA_LICENCE_ID']?.trim() || null),
     __DAWA_ENABLE_SPIKES__: JSON.stringify(enableSpikes),
   },
   optimizeDeps: {
@@ -100,7 +113,7 @@ export default defineConfig({
       transformIndexHtml(html) {
         return html
           .replace(/__DAWA_APP_NAME__/g, brand.appName)
-          .replace(/__DAWA_THEME_COLOR__/g, brand.themeColor);
+          .replace(/__DAWA_THEME_COLOR__/g, brand.colors.primary);
       },
     },
     VitePWA({
@@ -113,8 +126,8 @@ export default defineConfig({
         description: brand.description,
         start_url: '/',
         display: 'standalone',
-        background_color: brand.backgroundColor,
-        theme_color: brand.themeColor,
+        background_color: brand.colors.background,
+        theme_color: brand.colors.primary,
       },
       workbox: {
         clientsClaim: true,

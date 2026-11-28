@@ -362,7 +362,8 @@ export function InvoiceBuilder({
     setError(null);
     try {
       const { handle, ctx } = await deskContext(
-        creditEval.outcome === 'pin' && usableCarriedApprover(creditApprover, signedInUser?.id ?? null)
+        creditEval.outcome === 'pin' &&
+          usableCarriedApprover(creditApprover, signedInUser?.id ?? null)
           ? { approverUserId: creditApprover as string }
           : {},
       );

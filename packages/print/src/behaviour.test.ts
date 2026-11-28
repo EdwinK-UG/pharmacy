@@ -622,10 +622,40 @@ describe('M11 carry-over: a FEFO split across pack and loose units prints ONE la
       lines: [
         base({ qty: 1, unitLabel: 'box (100)', baseQty: 100 }),
         base({ qty: 5, unitLabel: 'tablet', labelInstructions: 'Take 2 tablets daily' }),
-        base({ qty: 2, unitLabel: 'bottle', baseQty: 100, baseUnitLabel: 'ml', productId: 'p-syr' }),
+        base({
+          qty: 2,
+          unitLabel: 'bottle',
+          baseQty: 100,
+          baseUnitLabel: 'ml',
+          productId: 'p-syr',
+        }),
         { ...base({ qty: 3, unitLabel: 'tablet' }), baseQty: 0 },
       ],
     });
     expect(labels).toHaveLength(4);
+  });
+});
+
+describe('M11: the licence-ID watermark rides in the metadata, never on the paper', () => {
+  const marked = {
+    ...pilotReceipt,
+    watermark: { licenceId: 'lic_abc1234567', tag: 'wm_0123456789abcdef' },
+  };
+
+  it('is written into receipt and label HTML as meta tags, and not into the printed text', () => {
+    const html = formatReceiptHtml(marked, { dose: 'list' });
+    expect(html).toContain('<meta name="dawa-licence-id" content="lic_abc1234567" />');
+    expect(html).toContain('<meta name="dawa-watermark" content="wm_0123456789abcdef" />');
+    const labels = labelDocumentsFromReceipt(marked);
+    expect(labels[0]?.watermark).toEqual(marked.watermark);
+    expect(formatLabelsHtml(labels, '50x30')).toContain('dawa-licence-id');
+    expect(formatReceiptText(marked, { dose: 'tearOff' })).not.toMatch(/lic_abc|wm_0123/);
+    expect(describeEscPos(formatEscPosReceipt(marked, { dose: 'list' }))).not.toMatch(
+      /lic_abc|wm_0123/,
+    );
+  });
+
+  it('a document with no licence has no watermark tags', () => {
+    expect(formatReceiptHtml(pilotReceipt, { dose: 'list' })).not.toContain('dawa-licence-id');
   });
 });

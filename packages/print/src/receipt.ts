@@ -1,6 +1,12 @@
 import { EscPosBuilder } from './escpos.js';
 import { EN_MESSAGES, type PrintMessages, type WarningCode } from './i18n.js';
-import { labelLines, type LabelDocument, type PrintIdentity, type PrintLine } from './label.js';
+import {
+  labelLines,
+  watermarkMeta,
+  type LabelDocument,
+  type PrintIdentity,
+  type PrintLine,
+} from './label.js';
 import {
   centerLine,
   centerWrapped,
@@ -110,7 +116,8 @@ export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[]
     const existing = groups.get(key);
     if (existing) {
       existing.qty += l.qty;
-      existing.baseTotal = existing.baseTotal !== null && base !== null ? existing.baseTotal + base : null;
+      existing.baseTotal =
+        existing.baseTotal !== null && base !== null ? existing.baseTotal + base : null;
       existing.unitLabels.add(l.unitLabel);
     } else {
       groups.set(key, {
@@ -131,6 +138,7 @@ export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[]
       address: doc.address,
       phone: doc.phone ?? null,
       tin: doc.tin ?? null,
+      watermark: doc.watermark ?? null,
       patientName: doc.patientName ?? null,
       itemName: l.name,
       genericName: l.genericName ?? null,
@@ -277,7 +285,7 @@ export function formatReceiptHtml(doc: ReceiptDocument, opts: ReceiptOptions = {
 <html lang="${escapeHtml(m.locale)}">
 <head>
 <meta charset="utf-8" />
-<title>${escapeHtml(m.receipt.receipt)} ${escapeHtml(doc.receiptNumber)}</title>
+${watermarkMeta(doc.watermark)}<title>${escapeHtml(m.receipt.receipt)} ${escapeHtml(doc.receiptNumber)}</title>
 <style>
   @page { size: 80mm auto; margin: 4mm; }
   body { font-family: monospace; font-size: 12px; width: 72mm; margin: 0 auto; color: #000; }

@@ -25,14 +25,27 @@ import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
 import { ReceivingView } from './receiving/ReceivingView.js';
-import { getActiveTenantIdentity } from './tenant.js';
+import { BrandMark } from './brand/BrandMark.js';
+import { LicenceBanner } from './licence/LicenceBanner.js';
+import { LicenceGate } from './licence/LicenceGate.js';
+import { LicencePanel } from './licence/LicencePanel.js';
+import { useLicence } from './licence/context.js';
+import { LicenceProvider } from './licence/LicenceProvider.js';
+import { useTenantIdentity } from './tenant.js';
 import { WholesaleDesk } from './wholesale/WholesaleDesk.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
   : null;
 
-type DeskMode = 'retail_pos' | 'receiving' | 'wholesale_desk' | 'alerts' | 'users' | 'audit';
+type DeskMode =
+  | 'retail_pos'
+  | 'receiving'
+  | 'wholesale_desk'
+  | 'alerts'
+  | 'users'
+  | 'audit'
+  | 'licence';
 
 interface CataloguePreviewItem {
   id: string;
@@ -63,18 +76,26 @@ export function App() {
     );
   }
   return (
-    <AuthProvider>
-      <AppShell />
-    </AuthProvider>
+    <LicenceProvider>
+      <LicenceGate>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </LicenceGate>
+    </LicenceProvider>
   );
 }
 
 function AppShell() {
   const auth = useAuth();
   const brand = __DAWA_BRAND__;
-  const tenant = getActiveTenantIdentity();
-  const retailEnabled = hasRetailPos(brand.licenceProfile);
-  const wholesaleEnabled = hasWholesaleDesk(brand.licenceProfile);
+  const tenant = useTenantIdentity();
+  const licence = useLicence();
+  // The licensed profile decides which counters exist. Until a licence is verified both show,
+  // and the core refuses sales anyway.
+  const profile = licence.status?.profile ?? 'wholesale_and_retail';
+  const retailEnabled = hasRetailPos(profile);
+  const wholesaleEnabled = hasWholesaleDesk(profile);
   const showSpikeHarness = false;
 
   const [desk, setDesk] = useState<DeskMode>(() => {
@@ -466,13 +487,10 @@ function AppShell() {
   const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   return (
-    <div
-      className="min-h-screen flex flex-col bg-slate-50 text-slate-900"
-      style={{ '--brand-primary': brand.themeColor } as React.CSSProperties}
-    >
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <header className="bg-[var(--brand-primary)] text-white px-6 py-4 flex items-center justify-between shadow-sm">
         <div>
-          <h1 className="text-xl font-bold tracking-tight">{tenant.tradingName}</h1>
+          <BrandMark />
           <p className="text-xs text-teal-100">
             {tenant.legalName} &middot; {tenant.premisesLicenceNo} &middot; {tenant.address}
           </p>
@@ -589,6 +607,16 @@ function AppShell() {
             >
               Users
             </button>
+            <button
+              type="button"
+              data-testid="nav-licence"
+              onClick={() => setDesk('licence')}
+              className={`px-3 py-1 rounded-md font-medium transition ${
+                desk === 'licence' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+              }`}
+            >
+              Licence
+            </button>
             {auth.can('audit.view') && (
               <button
                 type="button"
@@ -604,6 +632,7 @@ function AppShell() {
           </div>
         </div>
       </header>
+      <LicenceBanner onOpenLicence={() => setDesk('licence')} />
 
       <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-6">
         {!showSpikeHarness &&
@@ -622,6 +651,8 @@ function AppShell() {
             <UsersView />
           ) : desk === 'audit' ? (
             <AuditView />
+          ) : desk === 'licence' ? (
+            <LicencePanel />
           ) : desk === 'receiving' ? (
             <ReceivingView
               catalogVersion={catalogVersion}
@@ -694,6 +725,12 @@ function AppShell() {
           )}
         </section>
       </main>
+
+      {licence.status?.showAttribution !== false && (
+        <footer data-testid="attribution" className="px-6 py-3 text-center text-xs text-slate-400">
+          Powered by Dawa
+        </footer>
+      )}
 
       <QuickAddProductModal
         open={quickAddOpen}

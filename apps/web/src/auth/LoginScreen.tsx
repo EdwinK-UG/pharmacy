@@ -1,6 +1,6 @@
 import { ROLE_LABELS, type AuthService, type SignInUser, type VerifyResult } from '@dawa/core';
 import { useEffect, useRef, useState } from 'react';
-import { getActiveTenantIdentity } from '../tenant.js';
+import { useTenantIdentity } from '../tenant.js';
 
 function describeFailure(res: Extract<VerifyResult, { ok: false }>): string {
   switch (res.reason) {
@@ -36,7 +36,7 @@ export function LoginScreen({
   onSignIn: (userId: string, pin: string) => Promise<VerifyResult>;
   overlay: boolean;
 }) {
-  const tenant = getActiveTenantIdentity();
+  const tenant = useTenantIdentity();
   const [users, setUsers] = useState<SignInUser[]>([]);
   const [selected, setSelected] = useState<string | null>(lockedUser?.id ?? null);
   const [pin, setPin] = useState('');

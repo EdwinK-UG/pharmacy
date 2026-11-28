@@ -195,6 +195,27 @@ pub fn verify_licence_with(raw: &str, trusted: &[String]) -> LicenceCheck {
     }
 }
 
+/// The licence id this installer was built for (PLAN §14.2: "that client's licence ID is embedded
+/// in the build"), or none for a generic build. Traceability only; the licence FILE decides.
+pub fn build_licence_id() -> Option<String> {
+    option_env!("DAWA_LICENCE_ID")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+#[tauri::command]
+pub fn licence_build_id() -> Option<String> {
+    build_licence_id()
+}
+
+/// Tauri command: the public keys compiled into this binary. The web layer uses THESE as its
+/// trust roots in the desktop app, so a modified web bundle cannot add its own signer.
+#[tauri::command]
+pub fn licence_trusted_keys() -> Vec<String> {
+    embedded_public_keys()
+}
+
 /// Tauri command: verify a licence against the keys compiled into this binary.
 #[tauri::command]
 pub fn licence_verify(raw: String) -> LicenceCheck {

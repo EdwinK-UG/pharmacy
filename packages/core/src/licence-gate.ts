@@ -136,7 +136,9 @@ export async function readLicence(
   nowMs: number,
 ): Promise<LicenceReadout> {
   const stored = await readStoredLicence(db);
-  const verification = stored ? verifyLicenceCached(stored.rawJson, policy.trustedPublicKeys) : null;
+  const verification = stored
+    ? verifyLicenceCached(stored.rawJson, policy.trustedPublicKeys)
+    : null;
   const status = evaluateLicence({
     verification,
     nowMs,
