@@ -411,8 +411,60 @@ describe('SHOULD 7: refunds and voids across shifts', () => {
       await sell(h, { batchId: 'b1' }, 'sale-a');
       await sell(h, { batchId: 'b1' }, 'sale-b');
       await expect(voidSale(h, 'sale-a', 'nope')).rejects.toThrow(/not an open shift/);
-      await voidSale(h, 'sale-b', null); // an op written before the field existed
+      await voidSale(h, 'sale-b', null); // no shift named, but the sale's own shift is still open
       expect((await computeShiftZReport(h.db, 'shift-1')).voidedSalesCount).toBe(1);
+      await expectRebuildParity(h);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('SHOULD 7 (review): a reversal of a closed-shift sale must name an open shift', () => {
+  it('rejects a void or refund with no shiftId once the sale shift is closed', async () => {
+    const h = await setup();
+    try {
+      await receiveBatch(h, {
+        batchId: 'b1',
+        productId: 'p1',
+        expiryDate: '2028-12-31',
+        qtyBase: 100,
+      });
+      await sell(h, { batchId: 'b1', qty: 10, price: 1000 }, 'sale-a');
+      await sell(h, { batchId: 'b1', qty: 5, price: 1000 }, 'sale-b');
+      await closeShift(h, 'shift-1');
+      const closed = await computeShiftZReport(h.db, 'shift-1');
+      await expect(voidSale(h, 'sale-a', null)).rejects.toThrow(/closed shift/);
+      const lines = await h.db
+        .selectFrom('sale_lines')
+        .selectAll()
+        .where('sale_id', '=', 'sale-b')
+        .execute();
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'sale.refunded',
+            payload: {
+              refundId: 'ref-x',
+              originalSaleId: 'sale-b',
+              reason: 'returned',
+              createdAt: '2026-11-28T10:00:00.000Z',
+              lines: lines.map((l) => ({
+                movementId: `mov-ref-${l.id}`,
+                batchId: l.batch_id as string,
+                productId: l.product_id,
+                qtyBase: l.qty_base,
+              })),
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/closed shift/);
+      expect(await computeShiftZReport(h.db, 'shift-1')).toEqual(closed);
+      // naming an open shift is the way through
+      await openShift(h, 'shift-2');
+      await voidSale(h, 'sale-a', 'shift-2');
+      expect(await computeShiftZReport(h.db, 'shift-1')).toEqual(closed);
       await expectRebuildParity(h);
     } finally {
       h.close();

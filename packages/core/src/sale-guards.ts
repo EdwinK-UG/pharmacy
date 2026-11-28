@@ -90,14 +90,39 @@ export async function guardRetailSale(
   }
 }
 
-/** A void or refund names its shift only when given; if given it must be open on this device. */
+/**
+ * A void or refund names the open shift it happens in, so the cash is netted there. Without a
+ * `shiftId` it would be netted in the sale's own shift: allowed only while that shift is still
+ * open (the same shift's Z-report is still being counted). If the sale's shift is already closed,
+ * a reversal with no shift would change a closed Z-report, so `dispatch` refuses it (final review
+ * A, item 7). The schema field stays optional so ops written earlier still replay; only dispatch
+ * enforces this.
+ */
 export async function guardSaleReversal(
   trx: Trx,
   payload: LedgerOpPayloadMap['sale.voided'] | LedgerOpPayloadMap['sale.refunded'],
   deviceId: string,
 ): Promise<void> {
-  if (!payload.shiftId) return;
-  await requireOpenShift(trx, payload.shiftId, deviceId, 'A void or refund');
+  if (payload.shiftId) {
+    await requireOpenShift(trx, payload.shiftId, deviceId, 'A void or refund');
+    return;
+  }
+  const sale = await trx
+    .selectFrom('sales')
+    .select('shift_id')
+    .where('id', '=', payload.originalSaleId)
+    .executeTakeFirst();
+  if (!sale?.shift_id) return;
+  const shift = await trx
+    .selectFrom('shifts')
+    .select('status')
+    .where('id', '=', sale.shift_id)
+    .executeTakeFirst();
+  if (shift && shift.status !== 'open') {
+    throw new SaleValidationError(
+      `Sale ${payload.originalSaleId} belongs to a closed shift: a void or refund must name the open shift it happens in, so the closed Z-report does not change`,
+    );
+  }
 }
 
 /** A no-stock void line must point at a line of the sale being voided. */

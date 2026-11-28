@@ -81,6 +81,11 @@ function fillBlanksPatch(line: ScanTickLine, scan: ScanTickScan): Partial<DraftI
   const patch: Partial<DraftInvoiceLine> = { verified: true };
   if (scan.batchNo && !line.batchNo.trim()) patch.batchNo = normalizeBatchNo(scan.batchNo);
   if (scan.expiryDateIso && !line.expiryDate) patch.expiryDate = scan.expiryDateIso;
+  // A month-end invoice date ("06/2027") and the precise date on the box agree on the month, but
+  // the box is the truth and the batch must never be sellable past it: keep the EARLIER of the two.
+  else if (scan.expiryDateIso && line.expiryDate && scan.expiryDateIso < line.expiryDate) {
+    patch.expiryDate = scan.expiryDateIso;
+  }
   if (scan.gtin && !line.gtin) patch.gtin = scan.gtin;
   return patch;
 }

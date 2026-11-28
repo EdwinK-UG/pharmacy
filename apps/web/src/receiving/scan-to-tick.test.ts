@@ -124,6 +124,27 @@ describe('resolveScanToTick', () => {
     expect(out.kind).toBe('verified');
   });
 
+  it('keeps the EARLIER expiry when a month-end invoice date meets a precise date on the box', () => {
+    // "EXP 06/2027" on the invoice is stored as 2027-06-30; the box says 15/06/2027.
+    for (const [lineBatch, scanBatch] of [
+      ['A1', 'A1'], // exact batch match
+      ['', 'A1'], // blank-batch line filled from the scan
+    ] as const) {
+      const out = resolveScanToTick(
+        [line({ batchNo: lineBatch, expiryDate: '2027-06-30' })],
+        scan({ batchNo: scanBatch, expiryDateIso: '2027-06-15' }),
+      );
+      expect(out.kind).toBe('verified');
+      if (out.kind === 'verified') expect(out.patch.expiryDate).toBe('2027-06-15');
+    }
+    // the line already has the earlier date: it is never moved later
+    const later = resolveScanToTick(
+      [line({ batchNo: 'A1', expiryDate: '2027-06-15' })],
+      scan({ batchNo: 'A1', expiryDateIso: '2027-06-30' }),
+    );
+    if (later.kind === 'verified') expect(later.patch.expiryDate).toBeUndefined();
+  });
+
   it('ticks the first unverified product line for a plain barcode without touching batch/expiry', () => {
     const lines = [
       line({ batchNo: 'A1', verified: true }),
