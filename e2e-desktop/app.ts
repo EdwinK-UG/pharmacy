@@ -45,7 +45,7 @@ function diagnoseWindows(): string {
     "Write-Output '--- processes'",
     "Get-Process | Where-Object { $_.Name -match 'dawa|webview2|msedge' } | Select-Object Name, Id, StartTime | Format-Table -AutoSize | Out-String",
     "Write-Output '--- WebView2 browser process command lines'",
-    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine.Substring(0, [Math]::Min(700, $_.CommandLine.Length)) }",
+    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId.ToString() + ' ' + ($_.CommandLine -replace ' --', \"`n    --\") }",
     "Write-Output '--- WebView2 runtime version'",
     "Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty pv",
     "Write-Output '--- application errors, last 10 minutes'",
