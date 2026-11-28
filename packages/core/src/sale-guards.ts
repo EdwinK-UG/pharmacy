@@ -45,12 +45,23 @@ export async function guardShiftOpened(
   payload: LedgerOpPayloadMap['shift.opened'],
   deviceId: string,
 ): Promise<void> {
+  // The id is a new shift's name: reusing the id of any shift (even a closed one) would be logged
+  // but change nothing, because the projection keeps the first row.
+  const same = await trx
+    .selectFrom('shifts')
+    .select('id')
+    .where('id', '=', payload.shiftId)
+    .executeTakeFirst();
+  if (same) {
+    throw new SaleValidationError(
+      `Shift ${payload.shiftId} already exists: a new shift needs a new id`,
+    );
+  }
   const open = await trx
     .selectFrom('shifts')
     .select('id')
     .where('device_id', '=', deviceId)
     .where('status', '=', 'open')
-    .where('id', '!=', payload.shiftId)
     .executeTakeFirst();
   if (open) {
     throw new SaleValidationError(

@@ -96,7 +96,13 @@ test('returning to the till right after a wholesale invoice never offers a secon
     // straight onto a payment attempt, as fast as the keyboard goes
     await page.getByTestId('pos-search-input').fill('pcm');
     await page.keyboard.press('Enter');
-    await page.keyboard.press('F9');
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500'); // the cart is not empty
+    await expect(async () => {
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('pos-status-banner')).toContainText('completed', {
+        timeout: 2_000,
+      });
+    }).toPass({ timeout: 20_000 });
     await expect(page.getByRole('dialog', { name: 'Shift & Z-Report' })).toHaveCount(0);
     await expect(page.getByTestId('shift-zreport-btn')).toContainText('Shift Open');
   }

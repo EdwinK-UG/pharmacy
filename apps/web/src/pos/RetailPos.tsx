@@ -239,6 +239,10 @@ export function RetailPos({
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
   // False until the first read of the shift: the till must not decide "no shift is open" before then.
   const [viewReady, setViewReady] = useState(false);
+  // Set when the first read of the shift failed: the button then offers a retry instead of hanging.
+  const [viewError, setViewError] = useState<string | null>(null);
+  // A refused open-shift, shown inside the shift dialog (it covers the page behind it).
+  const [shiftError, setShiftError] = useState<string | null>(null);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [openingFloatStr, setOpeningFloatStr] = useState('50000');
   const [countedCashStr, setCountedCashStr] = useState('');
@@ -299,6 +303,7 @@ export function RetailPos({
     setActiveShiftId(openShift?.id ?? null);
     // From here on the till knows whether a shift is open (until then F9 waits, never guesses)
     setViewReady(true);
+    setViewError(null);
     setRecentSales(
       salesRows.map((s) => ({
         id: s.id,
@@ -312,7 +317,8 @@ export function RetailPos({
 
   /** The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue). */
   const restoreDraft = useCallback(
-    (view: Awaited<ReturnType<typeof readPosView>>) => {
+    (view: Awaited<ReturnType<typeof readPosView>> | null) => {
+      if (!view) return;
       const draftRow = view.parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
       if (!draftRow) return;
       try {
@@ -357,9 +363,11 @@ export function RetailPos({
       // The shift is read at once, in parallel with the catalogue: a slow catalogue reload must
       // never leave the till believing that no shift is open.
       const viewRead = readPosView();
-      void viewRead.then(applyPosView).catch(() => undefined);
+      void viewRead.then(applyPosView).catch((err: unknown) => {
+        setViewError(err instanceof Error ? err.message : String(err));
+      });
       await catalogue.ensureCurrent(catalogVersion);
-      restoreDraft(await viewRead);
+      restoreDraft(await viewRead.catch(() => null));
     })();
   }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
 
@@ -642,13 +650,17 @@ export function RetailPos({
     setTenderOpen(false);
     if (!viewReady) {
       // The till has not finished reading its shift: wait, never offer to open a second one.
-      setStatusBanner('The till is still loading its shift. Try again in a moment.');
+      setStatusBanner(
+        viewError
+          ? `The till could not read its shift (${viewError}). Press "Retry shift check" and try again.`
+          : 'The till is still loading its shift. Try again in a moment.',
+      );
       return false;
     }
     setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
     setShiftModalOpen(true);
     return false;
-  }, [activeShiftId, viewReady]);
+  }, [activeShiftId, viewReady, viewError]);
 
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
@@ -1219,14 +1231,21 @@ export function RetailPos({
   };
 
   const openShiftModal = async () => {
-    setShiftModalOpen(true);
     let shiftId = activeShiftId;
     if (!viewReady) {
-      // Not read yet: ask the ledger, so the dialog never offers to open a shift that exists
-      const view = await readPosView();
-      applyPosView(view);
-      shiftId = view.openShift?.id ?? null;
+      // The first read failed (the button is only enabled then): read again. The dialog opens only
+      // once the ledger has answered, so it never offers to open a shift that already exists.
+      try {
+        const view = await readPosView();
+        applyPosView(view);
+        shiftId = view.openShift?.id ?? null;
+      } catch (err) {
+        setViewError(err instanceof Error ? err.message : String(err));
+        return;
+      }
     }
+    setShiftError(null);
+    setShiftModalOpen(true);
     if (shiftId) {
       const { db } = await getAppLedger();
       setZReport(await computeShiftZReport(db, shiftId));
@@ -1236,34 +1255,40 @@ export function RetailPos({
   };
 
   const handleOpenShift = async () => {
+    setShiftError(null);
     const floatAmt = Number(openingFloatStr);
     if (!Number.isSafeInteger(floatAmt) || floatAmt < 0) return;
-    const { bus, db, deviceId } = await getAppLedger();
-    // Ask the ledger again right before opening: if this till already has an open shift (the screen
-    // was out of date), show that one instead of opening a second.
-    const existing = await readPosView();
-    if (existing.openShift) {
-      applyPosView(existing);
-      setZReport(await computeShiftZReport(db, existing.openShift.id));
-      setStatusBanner('A shift was already open on this till: showing it.');
-      return;
-    }
-    const shiftId = `shift-${generateUlid()}`;
-    await bus.dispatch(
-      {
-        type: 'shift.opened',
-        payload: {
-          shiftId,
-          userId: actorId(),
-          openingFloatUgx: floatAmt,
-          openedAt: new Date().toISOString(),
+    try {
+      const { bus, db, deviceId } = await getAppLedger();
+      // Ask the ledger again right before opening: if this till already has an open shift (the screen
+      // was out of date), show that one instead of opening a second.
+      const existing = await readPosView();
+      if (existing.openShift) {
+        applyPosView(existing);
+        setZReport(await computeShiftZReport(db, existing.openShift.id));
+        setStatusBanner('A shift was already open on this till: showing it.');
+        return;
+      }
+      const shiftId = `shift-${generateUlid()}`;
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId,
+            userId: actorId(),
+            openingFloatUgx: floatAmt,
+            openedAt: new Date().toISOString(),
+          },
         },
-      },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
-    );
-    setActiveShiftId(shiftId);
-    setZReport(await computeShiftZReport(db, shiftId));
-    await loadPosView();
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+      setActiveShiftId(shiftId);
+      setZReport(await computeShiftZReport(db, shiftId));
+      await loadPosView();
+    } catch (err) {
+      // a refusal (for example a shift already open) must be visible to the cashier
+      setShiftError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleCloseShift = async () => {
@@ -1487,14 +1512,16 @@ export function RetailPos({
           <button
             type="button"
             data-testid="shift-zreport-btn"
-            disabled={!viewReady}
+            disabled={!viewReady && viewError === null}
             onClick={() => {
               void openShiftModal();
             }}
             className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
           >
             {!viewReady
-              ? 'Checking shift…'
+              ? viewError === null
+                ? 'Checking shift…'
+                : 'Retry shift check'
               : activeShiftId
                 ? 'Shift Open · Z-Report'
                 : 'Open Shift / Z-Report'}
@@ -2219,6 +2246,15 @@ export function RetailPos({
               </button>
             </div>
 
+            {shiftError && (
+              <p
+                role="alert"
+                data-testid="shift-error"
+                className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"
+              >
+                {shiftError}
+              </p>
+            )}
             {!activeShiftId ? (
               <div className="flex items-end gap-2">
                 <div className="flex-1">

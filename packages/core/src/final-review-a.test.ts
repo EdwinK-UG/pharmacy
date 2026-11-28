@@ -833,6 +833,23 @@ describe('one open shift per device (final review B round 2)', () => {
     expect(open).toHaveLength(1);
   });
 
+  it('refuses to open a shift with the id of an existing one, closed or not', async () => {
+    const h = await setupHarness();
+    const first = id('shift');
+    await openShift(h, first);
+    await expect(openShift(h, first)).rejects.toThrow(/already exists/);
+    await closeShift(h, first);
+    await expect(openShift(h, first)).rejects.toThrow(/already exists/);
+    const rows = await h.db.selectFrom('shifts').select('id').execute();
+    expect(rows).toHaveLength(1);
+    const ops = await h.db
+      .selectFrom('ops')
+      .select('id')
+      .where('type', '=', 'shift.opened')
+      .execute();
+    expect(ops).toHaveLength(1); // nothing was logged for the refused ones
+  });
+
   it('allows a new shift after the first is closed, and one open shift on another device', async () => {
     const h = await setupHarness();
     const first = id('shift');
