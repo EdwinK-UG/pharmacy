@@ -15,6 +15,7 @@
     "format:check": "prettier --check .",
     "test": "turbo run test",
     "test:e2e": "playwright test",
+    "test:desktop-smoke": "playwright test -c playwright.desktop.config.ts",
     "check:dist": "node scripts/check-dist-no-external-urls.mjs",
     "test:scripts": "node --test \"scripts/*.test.mjs\" \"apps/desktop/scripts/*.test.mjs\"",
     "seed:import": "node scripts/import-seed-catalogue.mjs",

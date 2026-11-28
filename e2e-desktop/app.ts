@@ -1,0 +1,204 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+
+/**
+ * The application under test, in one of two modes:
+ *
+ *  - **desktop** (`DAWA_DESKTOP_EXE` is the installed DawaTill.exe): the real app is started, its
+ *    WebView2 is opened to remote debugging on a port, and Playwright connects over CDP. Files go
+ *    to `DAWA_DOWNLOAD_DIR` (the shell's native save), RAW prints to the test printer's file.
+ *  - **browser** (`DAWA_SMOKE_URL` is a production build served locally): the same web app in
+ *    Chromium, for a dry run of the flow on any machine. Downloads are browser downloads.
+ */
+export type Mode = 'desktop' | 'browser';
+
+export interface SavedDownload {
+  /** Where the file is now (readable by the test). */
+  path: string;
+  /** The name it was saved under. */
+  name: string;
+}
+
+export interface Smoke {
+  mode: Mode;
+  page: Page;
+  /** Runs `trigger` (a click on an export button) and returns the file it produced. */
+  expectFile: (trigger: () => Promise<unknown>, namePattern: RegExp) => Promise<SavedDownload>;
+  /** Closes the app, wipes ALL its data (a new PC) and starts it again; returns the new page. */
+  restartFresh: () => Promise<Page>;
+  close: () => Promise<void>;
+}
+
+const CDP_PORT = Number(process.env['DAWA_CDP_PORT'] ?? 9222);
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitForCdp(timeoutMs: number): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  let last = '';
+  while (Date.now() < until) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${String(CDP_PORT)}/json/version`);
+      if (res.ok) return;
+      last = `HTTP ${String(res.status)}`;
+    } catch (e) {
+      last = e instanceof Error ? e.message : String(e);
+    }
+    await sleep(500);
+  }
+  throw new Error(`The app's WebView2 did not open its debug port ${String(CDP_PORT)}: ${last}`);
+}
+
+function killTree(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    child.kill('SIGKILL');
+  }
+}
+
+function listFiles(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).filter((f) => !f.endsWith('.part')) : [];
+}
+
+async function pollForNewFile(dir: string, before: Set<string>, pattern: RegExp): Promise<string> {
+  const until = Date.now() + 60_000;
+  while (Date.now() < until) {
+    const fresh = listFiles(dir).find((f) => !before.has(f) && pattern.test(f));
+    if (fresh) return fresh;
+    await sleep(250);
+  }
+  throw new Error(`No file matching ${String(pattern)} appeared in ${dir} within 60 s`);
+}
+
+export async function startSmoke(): Promise<Smoke> {
+  const exe = process.env['DAWA_DESKTOP_EXE'];
+  return exe ? startDesktop(exe) : startBrowser(process.env['DAWA_SMOKE_URL']);
+}
+
+// ---- desktop (WebView2) ------------------------------------------------------------------------
+
+async function startDesktop(exe: string): Promise<Smoke> {
+  if (!existsSync(exe)) throw new Error(`DAWA_DESKTOP_EXE does not exist: ${exe}`);
+  const work = process.env['DAWA_SMOKE_DIR'] ?? mkdtempSync(join(tmpdir(), 'dawa-smoke-'));
+  const downloads = join(work, 'downloads');
+  const webview = join(work, 'webview2');
+  const identifier = (
+    JSON.parse(readFileSync('apps/desktop/src-tauri/tauri.conf.json', 'utf8')) as {
+      identifier: string;
+    }
+  ).identifier;
+  const appData = join(process.env['APPDATA'] ?? '', identifier);
+  mkdirSync(downloads, { recursive: true });
+
+  let child: ChildProcess | null = null;
+  let browser: Browser | null = null;
+
+  const launch = async (): Promise<Page> => {
+    child = spawn(exe, [], {
+      env: {
+        ...process.env,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${String(CDP_PORT)}`,
+        WEBVIEW2_USER_DATA_FOLDER: webview,
+        DAWA_DOWNLOAD_DIR: downloads,
+      },
+      stdio: 'ignore',
+    });
+    child.on('error', (e) => console.error('app failed to start:', e));
+    await waitForCdp(60_000);
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${String(CDP_PORT)}`);
+    const until = Date.now() + 60_000;
+    for (;;) {
+      const page = browser
+        .contexts()
+        .flatMap((c: BrowserContext) => c.pages())
+        .find((p) => /^https?:\/\/tauri\.localhost|^tauri:\/\//.test(p.url()));
+      if (page) return page;
+      if (Date.now() > until) {
+        const urls = browser.contexts().flatMap((c) => c.pages().map((p) => p.url()));
+        throw new Error(`The app window never showed its page (saw: ${urls.join(', ') || 'none'})`);
+      }
+      await sleep(500);
+    }
+  };
+
+  const stop = async (): Promise<void> => {
+    try {
+      await browser?.close();
+    } catch {
+      // the app may already be gone
+    }
+    browser = null;
+    if (child) killTree(child);
+    child = null;
+    await sleep(2_000);
+  };
+
+  let page = await launch();
+  return {
+    mode: 'desktop',
+    get page() {
+      return page;
+    },
+    expectFile: async (trigger, pattern) => {
+      const before = new Set(listFiles(downloads));
+      await trigger();
+      const name = await pollForNewFile(downloads, before, pattern);
+      return { path: join(downloads, name), name };
+    },
+    restartFresh: async () => {
+      await stop();
+      rmSync(appData, { recursive: true, force: true });
+      rmSync(webview, { recursive: true, force: true });
+      page = await launch();
+      return page;
+    },
+    close: stop,
+  };
+}
+
+// ---- browser (dry run) --------------------------------------------------------------------------
+
+async function startBrowser(url: string | undefined): Promise<Smoke> {
+  if (!url) {
+    throw new Error(
+      'Set DAWA_DESKTOP_EXE (the installed app) or DAWA_SMOKE_URL (a production build)',
+    );
+  }
+  const browser = await chromium.launch();
+  const out = mkdtempSync(join(tmpdir(), 'dawa-smoke-dl-'));
+  let context = await browser.newContext({ acceptDownloads: true, baseURL: url });
+  let page = await context.newPage();
+  await page.goto('/');
+  return {
+    mode: 'browser',
+    get page() {
+      return page;
+    },
+    expectFile: async (trigger, pattern) => {
+      const [download] = await Promise.all([page.waitForEvent('download'), trigger()]);
+      const name = download.suggestedFilename();
+      if (!pattern.test(name)) throw new Error(`Downloaded ${name}, expected ${String(pattern)}`);
+      const path = join(out, name);
+      await download.saveAs(path);
+      return { path, name };
+    },
+    restartFresh: async () => {
+      await context.close();
+      context = await browser.newContext({ acceptDownloads: true, baseURL: url });
+      page = await context.newPage();
+      await page.goto('/');
+      return page;
+    },
+    close: async () => {
+      await context.close();
+      await browser.close();
+    },
+  };
+}
