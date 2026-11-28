@@ -2,6 +2,7 @@ name: Windows Desktop Build (Tauri 2)
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'apps/desktop/**'
       - 'apps/web/**'
@@ -18,6 +19,9 @@ on:
   push:
     branches:
       - dev/phase-1
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       brand:
@@ -45,10 +49,14 @@ jobs:
     name: Branded Windows installer (${{ matrix.brand }})
     runs-on: windows-latest
     timeout-minutes: 75
+    # a label other than run-windows must not start a Windows build
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'run-windows'
     strategy:
       fail-fast: false
       matrix:
-        brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || '["default","titanium"]') }}
+        # A pull request builds the default installer only; the titanium pack is built on push to
+        # dev/phase-1, on manual runs and on a pull request labelled run-windows.
+        brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) && '["default","titanium"]' || '["default"]')) }}
     defaults:
       run:
         shell: bash
@@ -198,7 +206,7 @@ jobs:
       # half of the key to sign its test licence, which a real build never has.
       - name: Smoke test, set up a RAW test printer (its port is a file)
         id: rawprinter
-        if: steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default'
+        if: steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows'))
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'dawa-smoke'
@@ -216,7 +224,7 @@ jobs:
           "DAWA_RAW_PRINT_FILE=$port" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Smoke test, install the built installer silently
-        if: steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default'
+        if: steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows'))
         shell: pwsh
         run: |
           $installer = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
@@ -232,11 +240,11 @@ jobs:
           "DAWA_SMOKE_DIR=$(Join-Path $env:RUNNER_TEMP 'dawa-smoke\work')" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Smoke test, launch the installed app and run the day
-        if: steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default'
+        if: steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows'))
         run: pnpm test:desktop-smoke
 
       - name: Upload the smoke test report
-        if: always() && steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default'
+        if: always() && steps.keys.outputs.ephemeral == 'true' && matrix.brand == 'default' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows'))
         uses: actions/upload-artifact@v4
         with:
           name: desktop-smoke-report

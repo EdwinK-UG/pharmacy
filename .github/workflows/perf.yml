@@ -6,30 +6,16 @@ name: Performance (20k products, main thread throttled 4x)
 # can (search, scan), and prints the cold-start bound. It does not prove the 4 GB PC: see
 # docs/pilot/RUNBOOK.md §11, which is the go/no-go. Seeding the
 # reference database takes a few minutes, so this is its own workflow:
-#   - pull requests that touch the code the budgets depend on, and every push to dev/phase-1;
-#   - any pull request carrying the `perf` label;
+#   - every push to dev/phase-1 (not pull requests: a run costs about an hour of Actions minutes);
 #   - every night (also runs the long M13 reports benchmark), and on demand.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
-    paths:
-      - 'apps/web/**'
-      - 'packages/core/**'
-      - 'packages/db/**'
-      - 'packages/search/**'
-      - 'packages/ui/**'
-      - 'packages/licensing/**'
-      - 'packages/rules/**'
-      - 'packages/print/**'
-      - 'packages/backup/**'
-      - 'e2e/performance.spec.ts'
-      - 'e2e/reports-perf.spec.ts'
-      - 'playwright.config.ts'
-      - '.github/workflows/perf.yml'
   push:
     branches:
       - dev/phase-1
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   schedule:
     - cron: '17 2 * * *' # 02:17 UTC, nightly
   workflow_dispatch:
@@ -56,8 +42,6 @@ jobs:
     name: PLAN §4.1 budgets (search, scan, sale, cold start)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # a `labeled` event for some other label should not start a 60-minute run
-    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'perf'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

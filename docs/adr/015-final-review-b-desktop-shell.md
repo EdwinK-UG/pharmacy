@@ -15,7 +15,7 @@
    (`e2e-desktop/smoke.spec.ts`): first run, activation with a test licence, owner, product and stock,
    a sale printed RAW to a test printer, an Excel export, a capture-kit export, a backup file, a
    restore on a wiped install, and observations of `window.print()` and the Google opener scope. It
-   runs only for the ephemeral-key build of the default brand (the run keeps the secret half of
+   runs on a push to `dev/phase-1`, a manual run, or a pull request labelled `run-windows` (to save Actions minutes, product-owner approved 2026-11-28; a plain pull request builds the default installer only and `perf.yml` has no pull-request trigger), and only for the ephemeral-key build of the default brand (the run keeps the secret half of
    its throw-away key to sign the test licence; a real-key build is never smoke-tested). The same spec
    runs in Chromium against the production web build (`DAWA_SMOKE_URL`) as a dry run anywhere.
 3. **Files are saved by the shell, not by a `blob:` link.** `save_download` (Tauri) writes the bytes

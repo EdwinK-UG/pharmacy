@@ -95,7 +95,7 @@ GitHub Actions → **Windows Desktop Build** → *Run workflow*:
 - `licence_id`: the client's licence id, embedded for traceability (the Licence page warns if a
   different licence is installed).
 
-**Pull request builds** (and any run with no public key supplied) make an **ephemeral** key pair for
+**Pull request builds** build the default installer only; the titanium pack, and the desktop smoke test, run on a push to `dev/phase-1`, on a manual run, or on a pull request labelled `run-windows` (this saves Actions minutes). Any run with no public key supplied makes an **ephemeral** key pair for
 that run only: the installer is branded and complete but trusts no real licence, so it cannot sell
 real licences. The secret half never leaves the build machine and is never uploaded: the same run
 uses it to sign a test licence for the **desktop smoke test**, which installs the built installer and
