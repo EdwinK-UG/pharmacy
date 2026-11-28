@@ -21,6 +21,13 @@ export interface ReceiptLineItem {
   genericName?: string | null;
   qty: number;
   unitLabel: string;
+  /**
+   * Base units (tablets, ml...) in ONE `unitLabel`, and the base unit's name. With both set, a
+   * FEFO split across a pack line and a loose-unit line (1 box + 20 tablets) still prints ONE
+   * label, with the quantity totalled in the base unit.
+   */
+  baseQty?: number;
+  baseUnitLabel?: string;
   unitPriceUgx: number;
   lineTotalUgx: number;
   /** Dose text from the counter shorthand (e.g. `1x3x5`). */
@@ -83,33 +90,59 @@ export interface ReceiptLayout {
  * The receipt body keeps its per-batch lines.
  */
 export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[] {
-  const groups = new Map<string, { line: ReceiptLineItem; instructions: string; qty: number }>();
+  interface Group {
+    line: ReceiptLineItem;
+    instructions: string;
+    qty: number;
+    baseTotal: number | null;
+    unitLabels: Set<string>;
+  }
+  const groups = new Map<string, Group>();
   for (const l of doc.lines) {
     const instructions = presentOrNull(l.labelInstructions);
     if (!instructions) continue;
     const warnings = [...(l.warnings ?? [])].sort().join(',');
-    const key = JSON.stringify([l.productId ?? l.name, l.unitLabel, instructions, warnings]);
+    // Group by BASE unit when known, so a pack line and a loose-unit line of the same item meet.
+    const canConvert = l.baseQty !== undefined && l.baseQty > 0 && !!l.baseUnitLabel;
+    const unitKey = canConvert ? `base:${l.baseUnitLabel as string}` : `unit:${l.unitLabel}`;
+    const key = JSON.stringify([l.productId ?? l.name, unitKey, instructions, warnings]);
+    const base = canConvert ? l.qty * (l.baseQty as number) : null;
     const existing = groups.get(key);
-    if (existing) existing.qty += l.qty;
-    else groups.set(key, { line: l, instructions, qty: l.qty });
+    if (existing) {
+      existing.qty += l.qty;
+      existing.baseTotal = existing.baseTotal !== null && base !== null ? existing.baseTotal + base : null;
+      existing.unitLabels.add(l.unitLabel);
+    } else {
+      groups.set(key, {
+        line: l,
+        instructions,
+        qty: l.qty,
+        baseTotal: base,
+        unitLabels: new Set([l.unitLabel]),
+      });
+    }
   }
-  return [...groups.values()].map(({ line: l, instructions, qty }) => ({
-    tradingName: doc.tradingName,
-    legalName: doc.legalName ?? null,
-    address: doc.address,
-    phone: doc.phone ?? null,
-    tin: doc.tin ?? null,
-    patientName: doc.patientName ?? null,
-    itemName: l.name,
-    genericName: l.genericName ?? null,
-    instructions,
-    qty,
-    unitLabel: l.unitLabel,
-    issuedAtIso: doc.issuedAtIso,
-    dispenserInitials: doc.dispenserInitials ?? null,
-    ...(l.warnings ? { warnings: l.warnings } : {}),
-    receiptNumber: doc.receiptNumber,
-  }));
+  return [...groups.values()].map(({ line: l, instructions, qty, baseTotal, unitLabels }) => {
+    // One unit throughout: keep it ("12 strips"). Mixed packs and loose units: total in base units.
+    const mixed = unitLabels.size > 1 && baseTotal !== null;
+    return {
+      tradingName: doc.tradingName,
+      legalName: doc.legalName ?? null,
+      address: doc.address,
+      phone: doc.phone ?? null,
+      tin: doc.tin ?? null,
+      patientName: doc.patientName ?? null,
+      itemName: l.name,
+      genericName: l.genericName ?? null,
+      instructions,
+      qty: mixed ? baseTotal : qty,
+      unitLabel: mixed ? (l.baseUnitLabel as string) : l.unitLabel,
+      issuedAtIso: doc.issuedAtIso,
+      dispenserInitials: doc.dispenserInitials ?? null,
+      ...(l.warnings ? { warnings: l.warnings } : {}),
+      receiptNumber: doc.receiptNumber,
+    };
+  });
 }
 
 export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): ReceiptLayout {

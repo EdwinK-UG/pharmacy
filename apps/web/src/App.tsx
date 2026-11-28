@@ -92,7 +92,11 @@ function AppShell() {
   // `stockVersion` bumps on every stock-moving action at the counter (sale, void, refund,
   // wholesale invoice or return), so "out of stock" is raised right after the last sale.
   const [stockVersion, setStockVersion] = useState(0);
-  const alerts = useAlertsEngine(catalogVersion + stockVersion, !showSpikeHarness);
+  const alerts = useAlertsEngine(
+    catalogVersion + stockVersion,
+    !showSpikeHarness,
+    auth.user?.id ?? null,
+  );
   const onStockChanged = useCallback(() => setStockVersion((v) => v + 1), []);
 
   const refreshCatalogue = useCallback(async () => {

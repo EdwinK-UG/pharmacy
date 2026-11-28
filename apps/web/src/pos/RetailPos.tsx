@@ -36,6 +36,7 @@ import type { IndexedProduct, SearchHit } from '@dawa/search';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
+import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
 import { actorId, requireUser } from '../auth/session.js';
@@ -193,8 +194,12 @@ export function RetailPos({
 
   // Overrides (negative stock, discounts, voids, refunds) go through the shared approval dialog:
   // no PIN is asked of someone who holds the permission; otherwise a second person approves.
-  const { requestApproval, approvalOpen, service: authService } = useAuth();
+  const { requestApproval, approvalOpen, service: authService, user: signedInUser } = useAuth();
   const cartApproverRef = useRef<string | null>(null);
+  // A manager's approval belongs to one person's session: a user switch or lock drops it.
+  useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
+    cartApproverRef.current = null;
+  });
   const askApproval = useCallback(
     (req: ApprovalRequest, onApprove: (o: ApprovalOutcome) => Promise<void> | void) => {
       void requestApproval(req).then(async (o) => {
@@ -859,7 +864,9 @@ export function RetailPos({
                 nowMs,
               },
             ),
-          hasManagerApproval ? cartApproverRef.current : null,
+          hasManagerApproval
+            ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
+            : null,
         );
         if (!sale) {
           setSubmittingSale(false);
@@ -886,6 +893,7 @@ export function RetailPos({
             lines: cart.map((l) => ({
               ...l,
               genericName: productsById.get(l.productId)?.genericName ?? null,
+              baseUnitName: productsById.get(l.productId)?.units.find((u) => u.baseQty === 1)?.name,
             })),
             subtotalUgx: summary.subtotalUgx as number,
             discountUgx: summary.discountUgx as number,
@@ -938,6 +946,7 @@ export function RetailPos({
       roundingStep,
       customerLabel,
       activeShiftId,
+      signedInUser?.id,
       tenant,
       printSettings,
       productsById,

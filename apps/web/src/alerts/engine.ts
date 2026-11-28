@@ -4,13 +4,14 @@ import {
   queueDueDigests,
   queueImmediateNotifications,
   runAlertEvaluation,
+  SYSTEM_PRINCIPAL_ID,
   type CommandContext,
   type DeliveryReport,
 } from '@dawa/core';
 import { getAppLedger } from '../db/client.js';
+import { getCurrentUser } from '../auth/session.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { getEmailTransport } from './transport.js';
-import { currentUserId } from './user.js';
 
 export interface AlertsCycleResult {
   raised: number;
@@ -35,7 +36,9 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
       tenantId: 'ten-local',
       branchId: 'br-main',
       deviceId,
-      actorUserId: currentUserId(),
+      // Alerts and e-mail are background upkeep: they run as the reserved system principal so they
+      // keep working while the till is locked (core accepts it only for alert/outbox ops).
+      actorUserId: SYSTEM_PRINCIPAL_ID,
       nowMs: Date.now(),
     });
     const pharmacyName = getActiveTenantIdentity().tradingName;
@@ -47,7 +50,9 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
     const delivery = await deliverDueOutbox(db, bus, ctx(), getEmailTransport(), {
       pharmacyName,
     });
-    const centre = await loadNotificationCentre(db, currentUserId());
+    // Unread counts are per person: with nobody signed in there is nobody to count for.
+    const me = getCurrentUser();
+    const centre = me ? await loadNotificationCentre(db, me.id) : [];
     return {
       raised: evaluation.raised.length,
       resolved: evaluation.resolved.length,

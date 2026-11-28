@@ -22,6 +22,7 @@ import {
   formatReceiptText,
   labelDocumentsFromReceipt,
   layoutReceipt,
+  type ReceiptLineItem,
 } from './receipt.js';
 import {
   formatKampalaDate,
@@ -569,5 +570,62 @@ describe('M09 carry-overs fixed in M10: batch splits and long identity headers',
     for (const p of pages) expect(p.length).toBeLessThanOrEqual(LABEL_SPECS['50x30'].maxLines);
     const text = pages.map((p) => p.map((l) => l.text).join(' ')).join(' ');
     for (let i = 0; i < 30; i += 1) expect(text).toContain(`w${String(i)}`);
+  });
+});
+
+describe('M11 carry-over: a FEFO split across pack and loose units prints ONE label in base units', () => {
+  const dose = 'Take 1 tablet 2 times a day for 5 days';
+  const base = (over: Partial<ReceiptLineItem>): ReceiptLineItem => ({
+    productId: 'p-pcm',
+    qty: 1,
+    unitLabel: 'tablet',
+    name: 'Panadol 500mg',
+    unitPriceUgx: 250,
+    lineTotalUgx: 0,
+    labelInstructions: dose,
+    baseQty: 1,
+    baseUnitLabel: 'tablet',
+    ...over,
+  });
+
+  it('one box (100 tablets) from one batch + 20 loose tablets from the next = one label of 120 tablets', () => {
+    const doc = {
+      ...pilotReceipt,
+      lines: [
+        base({ qty: 1, unitLabel: 'box (100)', baseQty: 100 }),
+        base({ qty: 20, unitLabel: 'tablet' }),
+      ],
+    };
+    const labels = labelDocumentsFromReceipt(doc);
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatchObject({ qty: 120, unitLabel: 'tablet', itemName: 'Panadol 500mg' });
+    // The receipt body still shows the two per-batch lines.
+    expect(formatReceiptText(doc, { dose: 'list' })).toContain('1 box (100) x');
+    expect(formatReceiptText(doc, { dose: 'list' })).toContain('20 tablet x');
+  });
+
+  it('a same-unit split keeps its own unit ("8 + 4 strips" is one label of 12 strips)', () => {
+    const labels = labelDocumentsFromReceipt({
+      ...pilotReceipt,
+      lines: [
+        base({ qty: 8, unitLabel: 'strip (10)', baseQty: 10 }),
+        base({ qty: 4, unitLabel: 'strip (10)', baseQty: 10 }),
+      ],
+    });
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatchObject({ qty: 12, unitLabel: 'strip (10)' });
+  });
+
+  it('different products, doses or base units never merge; lines without base info fall back to unit', () => {
+    const labels = labelDocumentsFromReceipt({
+      ...pilotReceipt,
+      lines: [
+        base({ qty: 1, unitLabel: 'box (100)', baseQty: 100 }),
+        base({ qty: 5, unitLabel: 'tablet', labelInstructions: 'Take 2 tablets daily' }),
+        base({ qty: 2, unitLabel: 'bottle', baseQty: 100, baseUnitLabel: 'ml', productId: 'p-syr' }),
+        { ...base({ qty: 3, unitLabel: 'tablet' }), baseQty: 0 },
+      ],
+    });
+    expect(labels).toHaveLength(4);
   });
 });

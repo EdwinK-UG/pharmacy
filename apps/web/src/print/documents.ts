@@ -18,6 +18,9 @@ export interface PrintableCartLine {
   genericName?: string | null;
   dosageForm: string;
   unitName: string;
+  /** Base units in one `unitName`, and the base unit's name (for one label per FEFO split). */
+  unitBaseQty?: number;
+  baseUnitName?: string | undefined;
   qty: number;
   unitPriceUgx: number;
   discountUgx: number;
@@ -86,6 +89,9 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
     genericName: l.genericName ?? null,
     qty: l.qty,
     unitLabel: l.unitName,
+    ...(l.unitBaseQty !== undefined && l.baseUnitName
+      ? { baseQty: l.unitBaseQty, baseUnitLabel: l.baseUnitName }
+      : {}),
     unitPriceUgx: l.unitPriceUgx,
     lineTotalUgx: l.qty * l.unitPriceUgx - l.discountUgx,
     labelInstructions: doseInstructionsFor(l),
