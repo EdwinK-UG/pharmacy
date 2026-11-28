@@ -116,19 +116,24 @@ node packages/licensing/dist/cli.js verify --pub <public key> titanium.licence.j
 
 (Exit code 0 and "can sell: true" means it is valid.)
 
-### 1.5 Optional, once: mirror the OCR models inside GitHub
+### 1.5 Optional, once: mirror the OCR models inside GitHub (one click)
 
 The invoice-photo reader needs two small model files. The build downloads them and checks their
 fingerprints; it prefers a copy stored in this repository's GitHub Releases and falls back to the
-original website. To make the build independent of that website (recommended), run once on any
-computer logged in to GitHub with the `gh` tool:
+original website. To make builds independent of that website (recommended), copy the files into
+GitHub once. No computer skills needed:
 
-```bash
-node scripts/mirror-ocr-models.mjs --publish
-```
+1. On GitHub open the repository, then the **Actions** tab.
+2. In the list on the left click **Mirror OCR models**.
+3. Click **Run workflow** (grey button on the right), leave the branch as it is, and click the green
+   **Run workflow**.
+4. After about a minute the run shows a green tick. (A red cross means a downloaded file did not
+   match its fingerprint: nothing was published; tell the vendor.)
+5. **Check:** on the repository's main page, on the right, click **Releases**. There must be a release
+   called **OCR models v1 (PP-OCRv6 tiny ONNX)** with two `.tar` files.
 
-It downloads both files, verifies the fingerprints, and creates the release `ocr-models-v1`.
-Nothing is needed at the pharmacy, and the pilot works without this step.
+Running it again is harmless: it only replaces the two files and checks them again. The pilot works
+without this step; it only protects future builds if the original website is down.
 
 ---
 

@@ -143,7 +143,7 @@ pull-forward of several of them:
   confirmed on the real label printer (RUNBOOK §7.2).
 - **Not yet done by the product owner:** the logo, the licence agreement text (a DRAFT is shown),
   the vendor licence key and `LICENCE_PUBLIC_KEYS`, the Google OAuth client and one live Drive test,
-  the OCR-model GitHub Release (`node scripts/mirror-ocr-models.mjs --publish`; creating releases is
+  the OCR-model GitHub Release (one click: Actions, "Mirror OCR models", Run workflow; creating releases is
   not permitted from the implementing session), a code-signing certificate (until then Windows
   SmartScreen warns on install).
 - **The Windows installer has only been built by CI** (the product owner has no Windows PC); it has
@@ -171,7 +171,7 @@ routed to a later milestone by `docs/REVIEW_GUIDE.md` §7. Status at the end of 
 | M08: a real migration/versioning mechanism before the pilot | **Fixed in M14** | ADR-013 |
 | M10: `batch.status_changed` release needs a permission; system principal; approver cleared on user switch | **Fixed in M11** (Q39, Q52 and tests) | |
 | M10/M09 NITs (label grouping by base unit, phone numbers on labels, `buildLine` warnings) | **Fixed in M10/M11** (Q33, Q53) | |
-| M06: mirror OCR models to a GitHub Release | **Code done in M14; the release itself is manual** | releases cannot be created from the implementing session; one command, RUNBOOK §1.5 |
+| M06: mirror OCR models to a GitHub Release | **Code done in M14; the release itself is manual** | releases cannot be created from the implementing session; one click, RUNBOOK §1.5 |
 | M06: PWA runtime caching for `/ocr-models/` and `/ort/` | **Done** (CacheFirst in `vite.config.ts`) | |
 | M11 NIT: after licence recovery the owner may have to sign in twice | **Open, not fixed** | `RecoveryScreen` has its own `AuthProvider`; the cost is one extra PIN entry in a rare recovery flow, and keeping the session across the swap risks the "no anonymous identity once users exist" rule that Q55 relies on. Revisit with sync |
 | M07 NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in partial refunds, unapplied account credit | **Fixed in M08/M14** | `appliedToInvoiceUgx` is carried in the payload; a walk-in is always paid back in full; account credit is now an explicit per-return choice (Q23) |
@@ -191,8 +191,8 @@ In order (the RUNBOOK has the exact steps):
    set the public key as the GitHub repository variable `LICENCE_PUBLIC_KEYS` (RUNBOOK §1.1 and §1.2).
 2. **Build the branded installer** (GitHub Actions: Windows Desktop Build, brand `titanium`) and
    issue the pilot licence (§1.3 and §1.4).
-3. **Optional, once:** run `node scripts/mirror-ocr-models.mjs --publish` so builds do not depend on
-   the original model website (§1.5).
+3. **Optional, once:** click **Actions, Mirror OCR models, Run workflow** so builds do not depend on
+   the original model website (RUNBOOK §1.5).
 4. **Decide about code signing** (§13): the pilot works with the SmartScreen warning ("More info",
    "Run anyway"); buy a certificate when you want it gone.
 5. **Replace the DRAFT licence agreement** with text a lawyer has reviewed (Q14), and supply the logo.

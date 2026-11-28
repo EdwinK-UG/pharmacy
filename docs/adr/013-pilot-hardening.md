@@ -110,8 +110,10 @@ timestamp server is contacted at **build** time only; the app never calls it.
 `scripts/prepare-ocr-assets.mjs` takes the models from this repository's `ocr-models-v1` GitHub
 Release first (through the API with the workflow token, so it also works while the repository is
 private), then the original CDN, always checking the pinned SHA-256; CI caches them by pin.
-`scripts/mirror-ocr-models.mjs` creates the release. Creating releases is not permitted from the
-implementing session, so that one step is manual (it is in the RUNBOOK and the PR notes).
+`scripts/mirror-ocr-models.mjs` creates or updates the release (idempotent, and it re-downloads and
+re-checks the assets). Creating releases is not permitted from the implementing session, so the
+owner clicks **Actions, Mirror OCR models, Run workflow** (`.github/workflows/mirror-ocr-models.yml`,
+`workflow_dispatch` only, `contents: write`), see RUNBOOK §1.5.
 
 ## Deviations from PLAN.md
 

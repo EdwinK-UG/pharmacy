@@ -1,0 +1,37 @@
+name: Mirror OCR models
+
+# One click, from the Actions tab: "Mirror OCR models" -> "Run workflow".
+# Downloads the two PaddleOCR PP-OCRv6 tiny model archives from the original website, checks their
+# pinned SHA-256 sums (the job FAILS on any mismatch), and creates or updates the GitHub Release
+# `ocr-models-v1` with them, so that builds no longer depend on a third-party host (ADR-004).
+# Safe to run twice: an existing release only has its two assets replaced, then re-checked.
+# Manual only: it never runs by itself.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-ocr-models
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror the OCR models to the ocr-models-v1 release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download, verify, publish and re-verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/mirror-ocr-models.mjs --publish
+      - name: Show the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release view ocr-models-v1 --repo "$GITHUB_REPOSITORY" --json tagName,assets -q '.tagName, (.assets[] | "\(.name)  \(.size) bytes")'
