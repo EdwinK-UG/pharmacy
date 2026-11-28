@@ -20,6 +20,7 @@ import { LicenceBlockedError, LicenceInstallError, type LicencePolicy } from './
 import { rebuildProjections } from './projections.js';
 import {
   addProduct,
+  openTestShift,
   receiveBatch,
   setupHarness,
   TEST_NOW,
@@ -123,6 +124,7 @@ function sale(extra: { channel?: 'retail' } = {}) {
     saleId: `sale-lic-${String(n)}`,
     number: `RCP-T1-${String(n).padStart(6, '0')}`,
     channel: extra.channel ?? ('retail' as const),
+    shiftId: 'shift-t',
     cashierId: 'usr-clerk',
     subtotalUgx: 4000,
     discountUgx: 0,
@@ -171,6 +173,7 @@ async function stocked(): Promise<TestHarness> {
     expiryDate: '2030-12-31',
     qtyBase: 5000,
   });
+  await openTestShift(h); // a sale needs an open shift on this till
   return h;
 }
 

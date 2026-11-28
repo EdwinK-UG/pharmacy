@@ -39,6 +39,22 @@ async function snapshotProjections(db: import('kysely').Kysely<LedgerDatabase>) 
   };
 }
 
+/** A sale needs an open shift on the till (final review A): open one on this bus's device. */
+function openShift(bus: CommandBus, ctx: CommandContext, shiftId = 'shift-t') {
+  return bus.dispatch(
+    {
+      type: 'shift.opened',
+      payload: {
+        shiftId,
+        userId: ctx.actorUserId,
+        openingFloatUgx: 0,
+        openedAt: '2026-11-27T07:00:00Z',
+      },
+    },
+    ctx,
+  );
+}
+
 describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge determinism', () => {
   const baseCtx = (deviceId: string, nowMs: number): CommandContext => ({
     tenantId: 'ten-pilot',
@@ -53,6 +69,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
     const { db } = await createTestLedger();
     try {
       const bus = new CommandBus(db, 'dev-t1', 'unenforced');
+      await openShift(bus, baseCtx('dev-t1', 1_764_268_799_000));
 
       await bus.dispatch(
         {
@@ -115,6 +132,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
               saleId: 'sale-blocked',
               number: 'RCP-T1-000001',
               channel: 'retail',
+              shiftId: 'shift-t',
               cashierId: 'usr-cashier',
               subtotalUgx: 3000,
               discountUgx: 0,
@@ -151,6 +169,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
             saleId: 'sale-1',
             number: 'RCP-T1-000001',
             channel: 'retail',
+            shiftId: 'shift-t',
             cashierId: 'usr-cashier',
             subtotalUgx: 3000,
             discountUgx: 0,
@@ -195,6 +214,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
               saleId: 'sale-qua-blocked',
               number: 'RCP-T1-000002',
               channel: 'retail',
+              shiftId: 'shift-t',
               cashierId: 'usr-cashier',
               subtotalUgx: 3000,
               discountUgx: 0,
@@ -226,14 +246,15 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       // Integrity passes
       const cleanIntegrity = await verifyLedgerIntegrity(db);
       expect(cleanIntegrity.valid).toBe(true);
-      expect(cleanIntegrity.checkedOps).toBe(5);
+      // 5 ops + the shift.opened every sale now needs
+      expect(cleanIntegrity.checkedOps).toBe(6);
 
       // Rebuild projections produces identical state
       const before = await snapshotProjections(db);
       expect(before.stockLevels.find((s) => s.batch_id === 'batch-good')?.qty_base).toBe(90);
 
       const rebuilt = await rebuildProjections(db);
-      expect(rebuilt.replayedOps).toBe(5);
+      expect(rebuilt.replayedOps).toBe(6);
       const after = await snapshotProjections(db);
       expect(after).toEqual(before);
 
@@ -265,6 +286,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
     const { db } = await createTestLedger();
     try {
       const bus = new CommandBus(db, 'dev-t1', 'unenforced');
+      await openShift(bus, baseCtx('dev-t1', 1_764_268_999_000));
 
       await bus.dispatch(
         {
@@ -273,6 +295,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
             saleId: 'sale-neg',
             number: 'RCP-T1-000010',
             channel: 'retail',
+            shiftId: 'shift-t',
             cashierId: 'usr-cashier',
             subtotalUgx: 5000,
             discountUgx: 0,
@@ -393,6 +416,10 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       // Sync seed ops to Device 2 before going offline
       await bus2.ingestRemoteOps([seedProd, seedBatch], 1_764_270_002_000);
 
+      // Each till opens its own shift (a sale needs an open shift on its own device)
+      const d1Shift = await openShift(bus1, baseCtx('dev-till-1', 1_764_270_003_000), 'shift-d1');
+      const d2Shift = await openShift(bus2, baseCtx('dev-till-2', 1_764_270_004_000), 'shift-d2');
+
       // --- OFFLINE DIVERGENCE ---
       // Device 1 updates dosageForm and sells 20 units
       const d1ProdEdit = await bus1.dispatch(
@@ -412,6 +439,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
             saleId: 'sale-d1',
             number: 'RCP-T1-000001',
             channel: 'retail',
+            shiftId: 'shift-d1',
             cashierId: 'usr-1',
             subtotalUgx: 10000,
             discountUgx: 0,
@@ -458,6 +486,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
             saleId: 'sale-d2',
             number: 'RCP-T2-000001',
             channel: 'retail',
+            shiftId: 'shift-d2',
             cashierId: 'usr-2',
             subtotalUgx: 12500,
             discountUgx: 0,
@@ -485,8 +514,8 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         baseCtx('dev-till-2', 1_764_270_021_000),
       );
 
-      const dev1Ops: Op[] = [seedProd, seedBatch, d1ProdEdit, d1Sale];
-      const dev2Ops: Op[] = [d2ProdEdit, d2Sale];
+      const dev1Ops: Op[] = [seedProd, seedBatch, d1Shift, d1ProdEdit, d1Sale];
+      const dev2Ops: Op[] = [d2Shift, d2ProdEdit, d2Sale];
 
       // Order A: all Device 1 ops, then all Device 2 ops
       const busA = new CommandBus(mergedOrderA.db, 'dev-hub-a', 'unenforced');
@@ -498,7 +527,16 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
 
       // Order C: interleaved
       const busC = new CommandBus(mergedInterleaved.db, 'dev-hub-c', 'unenforced');
-      await busC.ingestRemoteOps([seedProd, d2ProdEdit, seedBatch, d2Sale, d1ProdEdit, d1Sale]);
+      await busC.ingestRemoteOps([
+        seedProd,
+        d2ProdEdit,
+        d2Shift,
+        seedBatch,
+        d2Sale,
+        d1Shift,
+        d1ProdEdit,
+        d1Sale,
+      ]);
 
       const snapA = await snapshotProjections(mergedOrderA.db);
       const snapB = await snapshotProjections(mergedOrderB.db);
@@ -694,6 +732,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         actorUserId: 'usr-cashier',
         nowMs: Date.parse(oneAmKampalaUtc),
       };
+      await openShift(bus, ctxWithoutAsOf);
 
       await bus.dispatch(
         {
@@ -728,6 +767,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
               saleId: 'sale-kla-expired',
               number: 'RCP-KLA-0001',
               channel: 'retail',
+              shiftId: 'shift-t',
               cashierId: 'usr-cashier',
               subtotalUgx: 5000,
               discountUgx: 0,

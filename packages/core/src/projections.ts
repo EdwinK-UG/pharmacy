@@ -194,6 +194,104 @@ async function reconcileUnallocatedStockForBatch(
   }
 }
 
+/** Cash that stayed in the drawer for a sale: cash tendered minus the change handed back. */
+async function saleNetCashUgx(trx: DbOrTrx, saleId: string): Promise<number> {
+  const sale = await trx
+    .selectFrom('sales')
+    .select('total')
+    .where('id', '=', saleId)
+    .executeTakeFirst();
+  if (!sale) return 0;
+  const pays = await trx
+    .selectFrom('payments')
+    .select(['method', 'amount'])
+    .where('sale_id', '=', saleId)
+    .execute();
+  const tendered = pays.reduce((a, x) => a + x.amount, 0);
+  const cash = pays.filter((x) => x.method === 'cash').reduce((a, x) => a + x.amount, 0);
+  return Math.max(0, cash - Math.max(0, tendered - sale.total));
+}
+
+/**
+ * Remembers that a retail void or refund happened in `shiftId`, with the cash that left the drawer
+ * (final review A, item 7). Ops without a shift (written before the field existed) leave nothing:
+ * the Z-report then nets them in the sale's own shift as it always did.
+ */
+async function recordSaleReversalCash(
+  trx: DbOrTrx,
+  kind: 'sale_void' | 'sale_refund',
+  id: string,
+  saleId: string,
+  shiftId: string | null | undefined,
+  at: string,
+): Promise<void> {
+  if (!shiftId) return;
+  await trx
+    .insertInto('shift_cash_events')
+    .values({
+      id,
+      kind,
+      shift_id: shiftId,
+      sale_id: saleId,
+      amount_ugx: await saleNetCashUgx(trx, saleId),
+      at,
+    })
+    .onConflict((oc) => oc.column('id').doNothing())
+    .execute();
+}
+
+/**
+ * Voids one no-stock sale line (Q06). The line is found by `sale_lines.movement_id`, not by
+ * quantity. Every `negative_reconcile` movement a delivery already booked against it is
+ * compensated (the stock goes back into the batch that was charged), then whatever part is still
+ * open is cancelled so a later GRN does not charge it (final review A, MUST 2).
+ */
+async function voidUnallocatedSaleLine(
+  trx: DbOrTrx,
+  opId: string,
+  voidId: string,
+  reason: string,
+  saleId: string,
+  line: { movementId: string; originalMovementId: string },
+): Promise<void> {
+  const saleLine = await trx
+    .selectFrom('sale_lines')
+    .select(['id', 'product_id'])
+    .where('movement_id', '=', line.originalMovementId)
+    .where('sale_id', '=', saleId)
+    .executeTakeFirst();
+  if (!saleLine) return;
+
+  const covered = await trx
+    .selectFrom('stock_movements')
+    .select(['id', 'batch_id', 'product_id', 'qty_base'])
+    .where('ref_type', '=', 'negative_reconcile')
+    .where('ref_id', '=', line.originalMovementId)
+    .orderBy('id', 'asc')
+    .execute();
+  for (const m of covered) {
+    await recordMovement(trx, {
+      id: `${line.movementId}:${m.id}`,
+      opId,
+      batchId: m.batch_id,
+      productId: m.product_id,
+      qtyBase: -m.qty_base,
+      type: 'refund',
+      refType: 'sale_void',
+      refId: voidId,
+      reason,
+    });
+  }
+
+  // The part no delivery has covered yet is cancelled (a fully covered row is already settled).
+  await trx
+    .updateTable('unallocated_stock_movements')
+    .set({ qty_base: 0, reconciled_batch_id: 'VOIDED', reconciled_op_id: opId })
+    .where('id', '=', line.originalMovementId)
+    .where('reconciled_batch_id', 'is', null)
+    .execute();
+}
+
 /** Derives `sales_documents.status` from totals so replays and syncs converge identically. */
 async function refreshDocumentStatus(trx: DbOrTrx, documentId: string): Promise<void> {
   const doc = await trx
@@ -748,6 +846,14 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           reason: p.reason,
         });
       }
+      await recordSaleReversalCash(
+        trx,
+        'sale_refund',
+        p.refundId,
+        p.originalSaleId,
+        p.shiftId,
+        p.createdAt,
+      );
       return;
     }
 
@@ -782,18 +888,20 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             reason: p.reason,
           });
         } else if (line.originalMovementId) {
-          // Cancel unallocated negative-stock movement so it is NOT deducted on next GRN
-          await trx
-            .updateTable('unallocated_stock_movements')
-            .set({
-              reconciled_batch_id: 'VOIDED',
-              reconciled_op_id: op.id,
-            })
-            .where('id', '=', line.originalMovementId)
-            .where('reconciled_batch_id', 'is', null)
-            .execute();
+          await voidUnallocatedSaleLine(trx, op.id, p.voidId, p.reason, p.originalSaleId, {
+            movementId: line.movementId,
+            originalMovementId: line.originalMovementId,
+          });
         }
       }
+      await recordSaleReversalCash(
+        trx,
+        'sale_void',
+        p.voidId,
+        p.originalSaleId,
+        p.shiftId,
+        p.voidedAt,
+      );
       return;
     }
 
@@ -1370,6 +1478,21 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('id', '=', alloc.documentId)
           .execute();
         await refreshDocumentStatus(trx, alloc.documentId);
+      }
+      // Cash taken at a till is part of that shift's expected cash (final review A, item 8).
+      if (p.method === 'cash' && p.shiftId) {
+        await trx
+          .insertInto('shift_cash_events')
+          .values({
+            id: p.paymentId,
+            kind: 'wholesale_payment',
+            shift_id: p.shiftId,
+            sale_id: null,
+            amount_ugx: p.amountUgx,
+            at: p.receivedAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
       }
       return;
     }
@@ -2065,6 +2188,7 @@ export async function rebuildProjections(
     await trx.deleteFrom('alert_reads').execute();
     await trx.deleteFrom('alerts').execute();
     await trx.deleteFrom('alert_rules').execute();
+    await trx.deleteFrom('shift_cash_events').execute();
     await trx.deleteFrom('wholesale_cash_refunds').execute();
     await trx.deleteFrom('compliance_overrides').execute();
     await trx.deleteFrom('signed_orders').execute();

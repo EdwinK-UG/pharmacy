@@ -8,6 +8,8 @@ import {
   extractInvoiceFromTableRows,
   inferColumnMapping,
   matchInvoiceLine,
+  batchNoKey,
+  batchNosEqual,
   normalizeBatchNo,
   normalizeDescriptionKey,
   normalizeExpiry,
@@ -93,6 +95,40 @@ describe('@dawa/ingest M06 Normalisers, Extraction, Matching, Validation & Golde
     expect(normalizeBatchNo('Lot PCM9912')).toBe('PCM9912');
     expect(normalizeBatchNo('BN: CPR3310')).toBe('CPR3310');
     expect(normalizeBatchNo('Batch # OMP7784')).toBe('OMP7784');
+  });
+
+  it('keeps a real leading BN/LOT/BATCH and strips only unambiguous labels', () => {
+    expect(normalizeBatchNo('BN2301')).toBe('BN2301');
+    expect(normalizeBatchNo('bn2301')).toBe('BN2301');
+    expect(normalizeBatchNo('LOT42')).toBe('LOT42');
+    expect(normalizeBatchNo('BATCH7')).toBe('BATCH7');
+    expect(normalizeBatchNo('BNO123')).toBe('BNO123');
+    expect(normalizeBatchNo('BN: 2301')).toBe('2301');
+    expect(normalizeBatchNo('BN 2301')).toBe('2301');
+    expect(normalizeBatchNo('BN-2301')).toBe('2301');
+    expect(normalizeBatchNo('Batch No. 2301')).toBe('2301');
+    expect(normalizeBatchNo('Batch No 2301')).toBe('2301');
+    expect(normalizeBatchNo('BATCH NO: 2301')).toBe('2301');
+    expect(normalizeBatchNo('Lot No. AB1')).toBe('AB1');
+    expect(normalizeBatchNo('B.No 2301')).toBe('2301');
+    expect(normalizeBatchNo('B.NO. 2301')).toBe('2301');
+    expect(normalizeBatchNo('B/N 2301')).toBe('2301');
+    expect(normalizeBatchNo(' amx 26 04 ')).toBe('AMX2604');
+    // A label with nothing after it is not stripped to an empty batch.
+    expect(normalizeBatchNo('BN:')).toBe('BN:');
+  });
+
+  it('compares batch numbers case-, space- and dash-insensitively on both sides', () => {
+    expect(batchNoKey('AB-12')).toBe('AB12');
+    expect(batchNoKey(null)).toBe('');
+    expect(batchNosEqual('BN2301', 'bn2301')).toBe(true);
+    expect(batchNosEqual('BN2301', 'BN: 2301')).toBe(false); // "BN:" is a label, 2301 is the batch
+    expect(batchNosEqual('Batch No. 2301', '2301')).toBe(true);
+    expect(batchNosEqual('AB-12', 'ab 12')).toBe(true);
+    expect(batchNosEqual('BN2301', '2301')).toBe(false);
+    expect(batchNosEqual('A1', 'A2')).toBe(false);
+    expect(batchNosEqual('', '')).toBe(false);
+    expect(batchNosEqual(null, 'A1')).toBe(false);
   });
 
   it('passes golden-file regression for CSV, XLSX, and positioned-token (T0 PDF / T1 OCR) extraction', () => {

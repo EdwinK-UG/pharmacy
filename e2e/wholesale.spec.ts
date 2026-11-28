@@ -28,13 +28,14 @@ async function boot(page: Page, withWholesaleSeed = false): Promise<void> {
       await navigator.serviceWorker.ready;
     }
     const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
     };
     if (!win.__DAWA_TEST_SEED_POS__ || !win.__DAWA_TEST_SEED_WHOLESALE__) {
       throw new Error('test seed hooks not available');
     }
-    await win.__DAWA_TEST_SEED_POS__();
+    // No open shift: the wholesale tests check what cash does without one.
+    await win.__DAWA_TEST_SEED_POS__({ openShift: false });
     if (wholesale) await win.__DAWA_TEST_SEED_WHOLESALE__();
   }, withWholesaleSeed);
 }
@@ -168,6 +169,11 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await page.getByTestId('ws-recv-customer').selectOption({ label: 'Kisenyi Pharmacy' });
   await expect(page.getByTestId('ws-recv-balance')).toHaveText('UGX 25,000');
   await page.getByTestId('ws-pay-amount').fill('12000');
+  // Cash goes into a till: with no open shift the screen says so instead of recording it
+  // (final review A, item 8). Mobile money needs no shift.
+  await page.getByTestId('ws-pay-submit').click();
+  await expect(page.getByTestId('ws-pay-error')).toContainText('open shift');
+  await page.getByTestId('ws-pay-method').selectOption('momo_mtn');
   await page.getByTestId('ws-pay-submit').click();
   await expect(page.getByTestId('ws-pay-notice')).toContainText('Payment recorded');
   await expect(page.getByTestId('ws-recv-balance')).toHaveText('UGX 13,000');

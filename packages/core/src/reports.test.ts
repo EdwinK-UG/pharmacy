@@ -69,6 +69,23 @@ async function receive(
   });
 }
 
+/**
+ * A sale needs an open shift on the till (final review A). Sales that are not about a shift's cash
+ * go through this "technical" shift, dated in August: it is closed again once the seed is done and
+ * lies outside every report range, so the day-close Z-report assertions about sh1 are unchanged.
+ */
+const TECH_SHIFT = 'sh0';
+const openTechShift = (h: TestHarness): Promise<void> =>
+  dispatchAt(h, '2026-08-01T07:00:00Z', 'usr-a', {
+    type: 'shift.opened',
+    payload: {
+      shiftId: TECH_SHIFT,
+      userId: 'usr-a',
+      openingFloatUgx: 0,
+      openedAt: '2026-08-01T07:00:00Z',
+    },
+  });
+
 interface SaleSpec {
   id: string;
   at: string;
@@ -97,7 +114,7 @@ async function sell(h: TestHarness, s: SaleSpec): Promise<void> {
       number: `RCP-T-${s.id}`,
       channel: 'retail',
       cashierId: s.cashier,
-      shiftId: s.shiftId ?? null,
+      shiftId: s.shiftId ?? TECH_SHIFT,
       subtotalUgx: subtotal,
       discountUgx: discount,
       taxUgx: 0,
@@ -291,6 +308,8 @@ async function seed(): Promise<TestHarness> {
     },
   });
 
+  await openTechShift(h);
+
   // A shift on 2026-11-27 with a 50,000 float.
   await dispatchAt(h, '2026-11-27T05:00:00Z', 'usr-a', {
     type: 'shift.opened',
@@ -477,6 +496,16 @@ async function seed(): Promise<TestHarness> {
       closedAt: '2026-11-27T17:00:00Z',
       countedCashUgx: 109_000,
       expectedCashUgx: 110_000,
+    },
+  });
+  // The technical shift ends in August: no report range or Z-report sees it.
+  await dispatchAt(h, '2026-11-27T17:30:00Z', 'usr-a', {
+    type: 'shift.closed',
+    payload: {
+      shiftId: TECH_SHIFT,
+      closedAt: '2026-08-01T18:00:00Z',
+      countedCashUgx: 0,
+      expectedCashUgx: 0,
     },
   });
   return h;
@@ -870,6 +899,7 @@ describe('M13 negative-stock variance', () => {
     const h = await setupHarness();
     try {
       await addProduct(h, 'pn', { brandName: 'Zinc' });
+      await openTechShift(h);
       const noStock = async (id: string, day: string, qty: number) => {
         await dispatchAt(h, `${day}T08:00:00Z`, 'usr-a', {
           type: 'sale.completed',
@@ -878,7 +908,7 @@ describe('M13 negative-stock variance', () => {
             number: `RCP-N-${id}`,
             channel: 'retail',
             cashierId: 'usr-a',
-            shiftId: null,
+            shiftId: TECH_SHIFT,
             subtotalUgx: qty * 400,
             discountUgx: 0,
             taxUgx: 0,
@@ -962,7 +992,7 @@ describe('M13 review fix: sales made on no stock are costed once a delivery cove
         number: `RCP-N-${id}`,
         channel: 'retail',
         cashierId: 'usr-a',
-        shiftId: null,
+        shiftId: TECH_SHIFT,
         subtotalUgx: qty * 400,
         discountUgx: 0,
         taxUgx: 0,
@@ -992,6 +1022,7 @@ describe('M13 review fix: sales made on no stock are costed once a delivery cove
   async function seedNoStock(): Promise<TestHarness> {
     const h = await setupHarness();
     await addProduct(h, 'pn', { brandName: 'Zinc' });
+    await openTechShift(h);
     await noStockSale(h, 'n1', '2026-11-20', 5);
     await noStockSale(h, 'n2', '2026-11-25', 7);
     return h;
@@ -1064,7 +1095,7 @@ describe('M13 review fix: sales made on no stock are costed once a delivery cove
       await sql`DROP INDEX idx_sale_lines_movement`.execute(h.db);
       await sql`ALTER TABLE sale_lines DROP COLUMN movement_id`.execute(h.db);
       await sql`PRAGMA user_version = 2`.execute(h.db);
-      await runLedgerMigrations(h.db);
+      await runLedgerMigrations(h.db, { rebuild: async (d) => void (await rebuildProjections(d)) }); // migration 4 replays the ops
       const lines = await h.db
         .selectFrom('sale_lines')
         .select(['id', 'movement_id'])

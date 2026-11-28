@@ -4,14 +4,14 @@ import {
   generateUlid,
   listReturnableLines,
   loadSettings,
-  nextDocumentNumber,
+  AUTO_DOCUMENT_NUMBER,
   returnLineCreditUgx,
   ugx,
   type ReturnableLine,
   type ReturnExcess,
 } from '@dawa/core';
 import type { SalesDocumentsTable } from '@dawa/db';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { useAuth } from '../auth/context.js';
 import { runWithApproval } from '../auth/with-approval.js';
@@ -169,7 +169,12 @@ export function ReturnsPanel({
     return { totalCredit, applied, excess: totalCredit - applied, walkIn, handling };
   })();
 
+  // A second click or Enter while the return is being posted must not post it twice.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+
   const submit = async () => {
+    if (submittingRef.current) return;
     setError(null);
     setNotice(null);
     if (reason.trim() === '') {
@@ -183,13 +188,14 @@ export function ReturnsPanel({
       setError('Enter a quantity to return.');
       return;
     }
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
       const { handle, ctx } = await deskContext();
       const { db } = handle;
       const inv = invoices.find((i) => i.id === invoiceId);
       if (!inv) return;
       const nowMs = Date.now();
-      const number = await nextDocumentNumber(db, 'CN', handle.deviceId);
       const creditNoteId = `cn-${generateUlid(nowMs)}`;
       const payloadLines = picked.map(({ l, qty }, i) => ({
         lineId: `rl-${generateUlid(nowMs)}-${String(i)}`,
@@ -229,12 +235,12 @@ export function ReturnsPanel({
         );
         return;
       }
-      await handle.bus.dispatch(
+      const posted = await handle.bus.dispatch(
         {
           type: 'wholesale.return_posted',
           payload: {
             creditNoteId,
-            number,
+            number: AUTO_DOCUMENT_NUMBER,
             originalDocumentId: invoiceId,
             customerId: inv.customer_id,
             reason: reason.trim(),
@@ -249,7 +255,7 @@ export function ReturnsPanel({
         { ...ctx, nowMs },
       );
       setNotice(
-        `Credit note ${number} for ${formatUgx(ugx(totalCredit))}. Goods are in quarantine.`,
+        `Credit note ${posted.payload.number} for ${formatUgx(ugx(totalCredit))}. Goods are in quarantine.`,
       );
       setReason('');
       setExcessChoice(null);
@@ -257,6 +263,9 @@ export function ReturnsPanel({
       onLedgerChanged();
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -429,6 +438,7 @@ export function ReturnsPanel({
               <button
                 type="button"
                 data-testid="ws-ret-submit"
+                disabled={submitting}
                 onClick={() => void submit()}
                 className="rounded-lg bg-[var(--brand-primary)] px-3 py-2 text-sm font-medium text-white"
               >

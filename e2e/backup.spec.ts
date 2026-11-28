@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { CASHIER, openApp, OWNER, seedUsers, signIn } from './auth-helpers.js';
+import { CASHIER, openApp, openShiftOnPos, OWNER, seedUsers, signIn } from './auth-helpers.js';
 import { installMockDrive, newMockDrive } from './drive-mock.js';
 import { issueForRequest } from './licence-helpers.js';
 
@@ -37,6 +37,7 @@ async function seedPos(page: Page): Promise<void> {
 
 async function sellOnePanadol(page: Page): Promise<void> {
   await page.getByTestId('nav-retail-pos').click();
+  await openShiftOnPos(page); // a sale needs an open shift on this till
   const search = page.getByTestId('pos-search-input');
   await search.focus();
   await search.fill('pcm');

@@ -853,9 +853,9 @@ describe('M08 carry-overs: outbox coverage by alert id and PWA cancel sweep', ()
       // an older database: outbox rows exist, the new table does not
       await h.db.deleteFrom('notification_outbox_alerts').execute();
       await sql`PRAGMA user_version = 1`.execute(h.db);
-      await runLedgerMigrations(h.db);
+      await runLedgerMigrations(h.db, { rebuild: async (d) => void (await rebuildProjections(d)) }); // migration 4 replays the ops
       expect(await read()).toEqual(before);
-      await runLedgerMigrations(h.db); // idempotent
+      await runLedgerMigrations(h.db, { rebuild: async (d) => void (await rebuildProjections(d)) }); // idempotent
       expect(await read()).toEqual(before);
     } finally {
       h.close();

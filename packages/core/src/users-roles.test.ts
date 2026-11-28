@@ -27,6 +27,7 @@ import { quickAddProduct } from './catalogue-seeds.js';
 import { loadSettings } from './settings.js';
 import {
   addProduct,
+  openTestShift,
   receiveBatch,
   setupHarness,
   TEST_NOW,
@@ -93,6 +94,8 @@ async function setupStaffed(): Promise<TestHarness> {
   await addUser(h, PHARM, 'pharmacist', '2222', OWNER);
   await addUser(h, CASH, 'cashier', '3333', OWNER);
   await addUser(h, CLERK, 'stock_clerk', '4444', OWNER);
+  // A sale needs an open shift on this till (final review A); the owner opens it.
+  await openTestShift(h, 'shift-t', 0, OWNER);
   return h;
 }
 
@@ -112,6 +115,7 @@ function salePayload(opts: {
     saleId: `sale-${String(saleN)}`,
     number: `RCP-T1-${String(saleN).padStart(6, '0')}`,
     channel: 'retail' as const,
+    shiftId: 'shift-t',
     cashierId: CASH,
     subtotalUgx: price * qty,
     discountUgx: discount,
@@ -876,11 +880,28 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
         await import('./command-bus.js')
       ).CommandBus.open(h.db, 'dev-other', 'unenforced');
       const ctx: CommandContext = { ...h.ctx({ actorUserId: CASH }), deviceId: 'dev-other' };
+      // The other till needs its own open shift (a shift belongs to one device).
+      await otherTill.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-other',
+            userId: OWNER,
+            openingFloatUgx: 0,
+            openedAt: new Date(TEST_NOW).toISOString(),
+          },
+        },
+        { ...ctx, actorUserId: OWNER },
+      );
       await expect(
         otherTill.dispatch(
           {
             type: 'sale.completed',
-            payload: salePayload({ productId: 'p-pom', batchId: 'b-pom' }),
+            payload: salePayload({
+              productId: 'p-pom',
+              batchId: 'b-pom',
+              extra: { shiftId: 'shift-other' },
+            }),
           },
           ctx,
         ),

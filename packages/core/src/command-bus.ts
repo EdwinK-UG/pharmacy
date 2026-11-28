@@ -34,6 +34,13 @@ import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op 
 import { applyOpToProjections } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
+import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
+import {
+  guardRetailSale,
+  guardSaleReversal,
+  guardVoidLinks,
+  guardWholesaleCash,
+} from './sale-guards.js';
 import {
   guardWholesaleInvoice,
   guardWholesalePayment,
@@ -202,6 +209,13 @@ export class CommandBus {
 
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(salePayload.createdAt);
 
+        await guardRetailSale(
+          trx,
+          salePayload,
+          this.deviceId,
+          auth.bootstrap || auth.holds('stock.negative_override'),
+        );
+
         const saleSettings = await loadSettings(trx);
         await guardPharmacistOnDuty(
           trx,
@@ -266,6 +280,8 @@ export class CommandBus {
             `Cannot void sale ${voidPayload.originalSaleId}: current status is ${target.status}`,
           );
         }
+        await guardSaleReversal(trx, voidPayload, this.deviceId);
+        await guardVoidLinks(trx, voidPayload);
       } else if (cmd.type === 'sale.refunded') {
         const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
         const target = await trx
@@ -286,6 +302,7 @@ export class CommandBus {
             `Cannot refund sale ${refundPayload.originalSaleId}: current status is ${target.status}`,
           );
         }
+        await guardSaleReversal(trx, refundPayload, this.deviceId);
       } else if (cmd.type === 'grn.posted') {
         const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());
@@ -331,10 +348,24 @@ export class CommandBus {
           trx,
           validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
         );
+        await guardWholesaleCash(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
+          this.deviceId,
+        );
       } else if (cmd.type === 'wholesale.return_posted') {
+        let returnPayload = validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'];
+        // The credit note number is allocated here, in the same transaction as the write, so two
+        // quick submits can never take the same number (final review A, item 9).
+        if (returnPayload.number === AUTO_DOCUMENT_NUMBER) {
+          returnPayload = {
+            ...returnPayload,
+            number: await nextDocumentNumber(trx, 'CN', this.deviceId),
+          };
+        }
         validatedPayload = (await guardWholesaleReturn(
           trx,
-          validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'],
+          returnPayload,
           this.deviceId,
           await loadSettings(trx),
         )) as typeof validatedPayload;

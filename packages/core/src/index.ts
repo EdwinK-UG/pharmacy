@@ -2,6 +2,8 @@ export { canonicalJson } from './canonical.js';
 export {
   allocateProductForCart,
   computeRemainingBatches,
+  priceSplitPieces,
+  type PricedSegment,
   type CartAllocationResult,
   type CartUnitSpec,
   type ExistingCartBatchAllocation,
@@ -201,6 +203,7 @@ export {
   type Op,
 } from './ops.js';
 export {
+  AUTO_DOCUMENT_NUMBER,
   calculateTenderSummary,
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
@@ -360,3 +363,4 @@ export {
   type RolePermissionTable,
 } from './permissions.js';
 export * from './reports/index.js';
+export { SaleValidationError } from './sale-guards.js';

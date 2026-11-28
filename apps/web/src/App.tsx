@@ -219,7 +219,7 @@ function AppShell() {
   useEffect(() => {
     if (!__DAWA_ENABLE_SPIKES__) return;
     const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
@@ -235,7 +235,7 @@ function AppShell() {
         salesPerDay: number;
       }) => Promise<SeedProbe[]>;
     };
-    win.__DAWA_TEST_SEED_POS__ = async () => {
+    win.__DAWA_TEST_SEED_POS__ = async (opts) => {
       const { bus, deviceId } = await getAppLedger();
       const baseNow = Date.now();
       const ctx = {
@@ -326,6 +326,21 @@ function AppShell() {
         );
         offset += 10;
       }
+      // A sale needs an open shift on this till (final review A, item 6): the seeded till has one
+      // unless a test asks for a till with none (`{ openShift: false }`).
+      if (opts?.openShift !== false)
+        await bus.dispatch(
+          {
+            type: 'shift.opened',
+            payload: {
+              shiftId: 'shift-e2e-seed',
+              userId: ctx.actorUserId,
+              openingFloatUgx: 0,
+              openedAt: new Date(baseNow).toISOString(),
+            },
+          },
+          { ...ctx, nowMs: baseNow + offset },
+        );
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
     };

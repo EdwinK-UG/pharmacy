@@ -216,6 +216,12 @@ export const SaleRefundedPayloadSchema = z.object({
   originalSaleId: z.string().min(1),
   reason: z.string().min(1),
   createdAt: z.string().min(1),
+  /**
+   * The open shift whose till paid the refund, so a closed Z-report never changes afterwards
+   * (final review A, item 7). Optional: ops written before it was added have none, and are then
+   * netted in the sale's own shift as before.
+   */
+  shiftId: z.string().min(1).nullable().optional(),
   lines: z
     .array(
       z.object({
@@ -233,6 +239,8 @@ export const SaleVoidedPayloadSchema = z.object({
   originalSaleId: z.string().min(1),
   reason: z.string().min(1),
   voidedAt: z.string().min(1),
+  /** The open shift in which the void happened (see `sale.refunded`). Optional on old ops. */
+  shiftId: z.string().min(1).nullable().optional(),
   lines: z.array(
     z.object({
       movementId: z.string().min(1),
@@ -479,6 +487,11 @@ export const WholesalePaymentReceivedPayloadSchema = z.object({
   amountUgx: safeInt.positive(),
   ref: z.string().nullable().optional(),
   receivedAt: z.string().min(1),
+  /**
+   * The open shift whose till took a cash payment, so expected cash includes it (final review A,
+   * item 8). Required by the command layer for cash; optional here so old ops still replay.
+   */
+  shiftId: z.string().min(1).nullable().optional(),
   /** How the payment settles open invoices. Any remainder stays as customer credit. */
   allocations: z.array(z.object({ documentId: z.string().min(1), amountUgx: safeInt.positive() })),
 });

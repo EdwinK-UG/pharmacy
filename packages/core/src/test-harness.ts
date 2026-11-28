@@ -103,3 +103,37 @@ export async function receiveBatch(
     h.ctx(),
   );
 }
+
+/**
+ * Opens a shift on this harness's device (a sale needs an open shift on the till, final review A
+ * item 6). Idempotent: a second call with the same id does nothing. `userId` is both the shift's
+ * user and the actor that opens it.
+ */
+export async function openTestShift(
+  h: Pick<TestHarness, 'db' | 'bus' | 'ctx'>,
+  shiftId = 'shift-t',
+  openingFloatUgx = 0,
+  userId = 'usr-clerk',
+): Promise<string> {
+  const existing = await h.db
+    .selectFrom('shifts')
+    .select('id')
+    .where('id', '=', shiftId)
+    .executeTakeFirst();
+  if (!existing) {
+    await h.bus.dispatch(
+      {
+        type: 'shift.opened',
+        payload: {
+          shiftId,
+          userId,
+          openingFloatUgx,
+          openedAt: new Date(TEST_NOW).toISOString(),
+        },
+      },
+      // The shift's user opens it, so this works once the ledger has users and roles.
+      h.ctx({ actorUserId: userId }),
+    );
+  }
+  return shiftId;
+}

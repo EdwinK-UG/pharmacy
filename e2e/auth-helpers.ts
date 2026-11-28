@@ -85,3 +85,20 @@ export async function waitForSearchReady(page: Page, term = 'pcm'): Promise<void
   }).toPass({ timeout: 15_000 });
   await search.fill('');
 }
+
+/**
+ * A sale needs an open shift on the till (final review A), so the till must have one before the
+ * first payment. Opens one with the default float on the retail POS screen; does nothing if a
+ * shift is already open. Call it after navigating to the retail POS.
+ */
+export async function openShiftOnPos(page: Page): Promise<void> {
+  const shiftButton = page.getByTestId('shift-zreport-btn');
+  await expect(shiftButton).toBeVisible();
+  if ((await shiftButton.textContent())?.includes('Shift Open')) return;
+  await shiftButton.click();
+  const dialog = page.getByRole('dialog', { name: 'Shift & Z-Report' });
+  await dialog.getByRole('button', { name: 'Open Shift', exact: true }).click();
+  // The dialog stays open on the Z-report of the new shift: close it and check the till knows.
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(shiftButton).toContainText('Shift Open');
+}
