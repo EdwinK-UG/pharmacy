@@ -55,6 +55,11 @@ description's claims on trust; check them against the code and the CI results.
     `classes_a_b` or `classes_a_b_c`. The default scope is `classes_a_b`. The rule itself
     stays `off` by default.
 
+- **Product name (2026-11-28):** the product is **DawaTill**, at domain **dawatill.com** (the
+  owner registers it). The internal package scope `@dawa/*` and the `.dawabak` extension stay
+  as they are. User-facing names (`brand/default.json` appName/shortName, the generic
+  installer name, the download page, the activation service and e-mails) use "DawaTill".
+
 ## 3. How to review
 
 0. **Scope.** Review only what `docs/REVIEW_PROTOCOL.md` "Review scope" puts in scope. Don't
