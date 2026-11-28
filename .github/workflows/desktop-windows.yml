@@ -46,6 +46,12 @@ jobs:
         shell: bash
     env:
       DAWA_BRAND: ${{ matrix.brand }}
+      # Optional code signing (Q12): set these repository SECRETS once a certificate is bought, see
+      # docs/pilot/RUNBOOK.md. Without them the installer is built unsigned. Never commit a certificate.
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }} # base64 of the .pfx file
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      DAWA_WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       # The brand name comes from a workflow_dispatch input: it reaches scripts only through the
       # DAWA_BRAND environment variable (never interpolated into a script) and must be a plain name.
@@ -77,6 +83,31 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      # Env-gated: runs only when the certificate secret exists. The .pfx is decoded into the
+      # runner's temporary folder, imported into the user's certificate store, and deleted.
+      - name: Import Windows code-signing certificate (optional)
+        if: env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx -Force
+          "DAWA_WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Code-signing certificate imported."
+
+      - name: Note that the installer is unsigned
+        if: env.WINDOWS_CERTIFICATE == ''
+        run: |
+          echo "::notice::No WINDOWS_CERTIFICATE secret, so the installer is UNSIGNED and Windows SmartScreen will warn on first run."
 
       - name: Build licensing package (CLI, brand-pack validation)
         run: pnpm --filter @dawa/licensing build
@@ -118,6 +149,14 @@ jobs:
 
       - name: Build Tauri Windows installer
         run: pnpm --filter @dawa/desktop build:windows
+
+      - name: Verify the installer signature (only when signing is on)
+        if: env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          $bad = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
+          if ($bad) { Write-Error "Unsigned or invalid signature: $($bad.Name)"; exit 1 }
 
       - name: Check the installer carries the brand pack's name
         run: |
