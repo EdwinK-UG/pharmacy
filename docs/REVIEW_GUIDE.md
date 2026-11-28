@@ -180,6 +180,20 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
     (`guardUserOp`).
   - NIT: a FEFO split across mixed pack and base units can still print two labels. Group by
     base unit.
+- **From M11 review:**
+  - **M12:** backups must reuse `exportMetadata` and `redactCredentials` (no credential
+    hashes in backups). Restore on a fresh install goes through the owner-authenticated
+    `RecoveryScreen` path (Q55).
+  - **M13:** PDF and Excel exports use `pdfInfoWatermark` / `exportMetadata`. Add the
+    `<meta>` watermark to the wholesale invoice preview.
+  - **M14:**
+    - licence install and activation steps in `docs/pilot/RUNBOOK.md` (see
+      `docs/pilot/LICENSING.md`)
+    - first real branded-installer run with the vendor's real public key (repo variable
+      `LICENCE_PUBLIC_KEYS`) and the pilot licence
+    - the Windows code-signing hook
+  - NIT: after licence recovery the owner may have to sign in twice (`RecoveryScreen` has
+    its own `AuthProvider`). Keep the session across the swap.
 - **M14 RUNBOOK (M10):** measure scrypt PIN verification in the browser on the 4 GB PC
   (about 60 ms in Node) and tune `PIN_SCRYPT_PARAMS`. Document that a duty session stays open
   until the pharmacist signs out of duty.
