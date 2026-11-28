@@ -62,7 +62,7 @@ import {
 import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
-import { getPosCatalogue } from './catalogue.js';
+import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 
 export interface PosUnitOption {

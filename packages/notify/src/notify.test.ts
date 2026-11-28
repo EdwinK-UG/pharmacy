@@ -144,7 +144,13 @@ describe('email rendering', () => {
     },
   ];
   it('renders tables, escapes HTML and formats integer UGX', () => {
-    const r = renderAlertEmail({ pharmacyName: 'Titanium', kind: 'alert', items, nowMs: SAT_2230 });
+    const r = renderAlertEmail({
+      pharmacyName: 'Titanium',
+      kind: 'alert',
+      items,
+      nowMs: SAT_2230,
+      showCosts: true,
+    });
     expect(r.subject).toBe('[Titanium] Alert: 1 batch expiring, 1 item low');
     expect(r.text).toContain('UGX 1,200,000');
     expect(r.text).toContain('02/2027');
@@ -152,6 +158,24 @@ describe('email rendering', () => {
     expect(r.text).toContain('Suggested order');
     expect(r.html).toContain('Amox &lt;500&gt;');
     expect(r.html).not.toContain('Amox <500>');
+  });
+  it('leaves the value at cost out unless the recipient may see costs (costs.view)', () => {
+    for (const showCosts of [undefined, false]) {
+      const r = renderAlertEmail({
+        pharmacyName: 'Titanium',
+        kind: 'alert',
+        items,
+        nowMs: SAT_2230,
+        ...(showCosts === undefined ? {} : { showCosts }),
+      });
+      expect(r.text).not.toContain('UGX');
+      expect(r.text).not.toContain('1,200,000');
+      expect(r.text).not.toMatch(/Value/);
+      expect(r.html).not.toContain('UGX');
+      // everything else is still there
+      expect(r.text).toContain('02/2027');
+      expect(r.text).toContain('Suggested order');
+    }
   });
   it('labels digests and handles an empty list', () => {
     const d = renderAlertEmail({

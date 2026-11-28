@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useAlertsEngine } from '../alerts/useAlertsEngine.js';
 import { getCurrentUser, subscribeCurrentUser } from '../auth/session.js';
 import { useBackupScheduler } from '../backup/useBackupScheduler.js';
-import { startPosCatalogue } from '../pos/catalogue.js';
+import { startPosCatalogue } from '../pos/catalogue-app.js';
 import { BackgroundContext, type BackgroundValue } from './context.js';
 
 const currentUserId = (): string | null => getCurrentUser()?.id ?? null;
