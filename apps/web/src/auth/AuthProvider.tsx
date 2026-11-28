@@ -85,18 +85,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [service, apply]);
 
+  // An approval dialog left open must not survive a lock or a switch: it was opened for one person.
+  const dropPendingApproval = useCallback(() => {
+    setPending((prev) => {
+      prev?.resolve(null);
+      return null;
+    });
+  }, []);
+
   const lock = useCallback(() => {
     const me = userRef.current;
     if (!me) return;
+    dropPendingApproval();
     setLockedUser(me);
     apply(null);
-  }, [apply]);
+  }, [apply, dropPendingApproval]);
 
   const switchUser = useCallback(() => {
     const me = userRef.current;
+    dropPendingApproval();
     if (me) setLockedUser(me);
     apply(null);
-  }, [apply]);
+  }, [apply, dropPendingApproval]);
 
   const signIn = useCallback(
     async (userId: string, pin: string): Promise<VerifyResult> => {

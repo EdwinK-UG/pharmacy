@@ -23,6 +23,7 @@ import {
   roleDecision,
   ROLES,
 } from './permissions.js';
+import { quickAddProduct } from './catalogue-seeds.js';
 import { loadSettings } from './settings.js';
 import {
   addProduct,
@@ -535,6 +536,52 @@ describe('M10 command-layer enforcement', () => {
         h.ctx({ actorUserId: 'usr-disp', approverUserId: OWNER }),
       );
       expect(op.approverUserId).toBe(OWNER);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a first price is not a price change: a stock clerk can add a product, but not re-price an existing one', async () => {
+    const h = await setupStaffed();
+    try {
+      const unit = (price: number) => ({
+        type: 'product_unit.upserted' as const,
+        payload: {
+          productId: 'p-otc',
+          level: 'tablet',
+          name: 'Tablet',
+          baseQty: 1,
+          sellPriceUgx: price,
+          splittable: true,
+        },
+      });
+      // A brand-new product with its first prices (the quick-add path): catalogue.edit is enough.
+      await quickAddProduct(
+        h.bus,
+        {
+          productId: 'p-new',
+          brandName: 'New item',
+          regClass: 'OTC',
+          units: [
+            { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+          ],
+        },
+        h.ctx({ actorUserId: CLERK }),
+      );
+      // Re-sending the SAME price is not a change either.
+      await h.bus.dispatch(unit(400), h.ctx({ actorUserId: CLERK }));
+      // A different price is: the clerk is denied, the owner is not.
+      expect(
+        (await denied(h.bus.dispatch(unit(450), h.ctx({ actorUserId: CLERK })))).permission,
+      ).toBe('catalogue.price');
+      await h.bus.dispatch(unit(450), h.ctx({ actorUserId: OWNER }));
+      const row = await h.db
+        .selectFrom('product_units')
+        .select('sell_price')
+        .where('product_id', '=', 'p-otc')
+        .where('level', '=', 'tablet')
+        .executeTakeFirstOrThrow();
+      expect(row.sell_price).toBe(450);
     } finally {
       h.close();
     }

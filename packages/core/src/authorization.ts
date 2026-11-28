@@ -15,6 +15,7 @@ import {
   PERMISSION_LABELS,
   selfTarget,
   type Permission,
+  type PermissionRequirement,
   type Role,
   type RolePermissionSet,
   type RolePermissionTable,
@@ -194,6 +195,8 @@ export async function authorizeOp(
     }
   }
 
+  requirements = await refinePriceRequirements(trx, type, payload, requirements);
+
   for (const req of requirements) {
     const decision = roleDecision(table, actor.role, req.permission);
     if (decision === 'allow') continue;
@@ -225,6 +228,50 @@ export async function authorizeOp(
       roleCan(table, actor.role, permission) ||
       (approver !== null && roleCan(table, approver.role, permission)),
   };
+}
+
+/**
+ * A selling price is only a *change* when the unit already has a different price. Adding a new
+ * product or unit at the counter (quick-add, receiving a new item) sets a first price and needs
+ * only `catalogue.edit`; changing an existing price, including a GRN markup suggestion the owner
+ * accepted, needs `catalogue.price`. Price changes stay in the ledger as business records.
+ */
+async function refinePriceRequirements(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  requirements: PermissionRequirement[],
+): Promise<PermissionRequirement[]> {
+  if (type === 'product_unit.upserted') {
+    const p = payload as LedgerOpPayloadMap['product_unit.upserted'];
+    const existing = await trx
+      .selectFrom('product_units')
+      .select('sell_price')
+      .where('product_id', '=', p.productId)
+      .where('level', '=', p.level)
+      .executeTakeFirst();
+    const isChange = existing !== undefined && existing.sell_price !== p.sellPriceUgx;
+    return isChange ? requirements : requirements.filter((r) => r.permission !== 'catalogue.price');
+  }
+  if (type === 'grn.posted') {
+    const p = payload as LedgerOpPayloadMap['grn.posted'];
+    for (const line of p.lines) {
+      if (line.newSellPriceUgx === undefined || line.newSellPriceUgx === null) continue;
+      const existing = await trx
+        .selectFrom('product_units')
+        .select('sell_price')
+        .where('product_id', '=', line.productId)
+        .where('level', '=', line.unitLevel)
+        .executeTakeFirst();
+      if (existing && existing.sell_price !== line.newSellPriceUgx) {
+        return [
+          ...requirements,
+          { permission: 'catalogue.price', reason: 'Accept a new selling price' },
+        ];
+      }
+    }
+  }
+  return requirements;
 }
 
 // ---- user-management guards --------------------------------------------------------------
