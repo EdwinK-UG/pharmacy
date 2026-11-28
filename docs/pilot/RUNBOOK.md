@@ -408,9 +408,17 @@ Keep a tally: ____ of 40 invoices, ____ of 60 pack photos.
 
 ## 11. Measurements to take on the pilot PC
 
-The automated tests prove the speed budgets on a development computer slowed down 4×, which stands
-in for the 4 GB PC. **The only real proof is the pilot PC itself.** Do these once, with nothing else
-running, and write the numbers in. Send the page back to the vendor.
+The automated tests measure the speed budgets on a development computer. They slow only the
+screen's main thread (4×), **not** the database and search work that runs in the background, so they
+do not prove the 4 GB PC: the weakest budget is the **cold start** (about 9 s if the whole PC were 4×
+slower than the test computer, against a 4 s budget). **The only real proof is the pilot PC itself.**
+
+> **Go / no-go before go-live: rows 1 to 5 below.** If search or scan feels slow (over 50 ms or
+> 100 ms), the 3-item sale is over 10 s, the cold start is over 4 s, or the Speed check marks a row
+> red, do **not** go live: send the numbers to the vendor, who has a cheap fix for cold start
+> (building the search index before sign-in) and can lighten the rest.
+
+Do these once, with nothing else running, and write the numbers in. Send the page back to the vendor.
 
 | # | What | How | Budget | Measured |
 |---|---|---|---|---|
@@ -433,10 +441,12 @@ Notes:
 - **Argon2id** is paid once when you set the passphrase and once on a restore (about 3 s in Node;
   the browser figure on this PC is what we need).
 - **Not in the first minute.** The sales ledger is safe at every instant, but the browser keeps a few
-  first-run settings (this PC's licence key, the backup key set) in its own small store, which it
+  first-run settings (this PC's licence key, the backup key set and the ledger's device id) in its own small store, which it
   writes to disk several seconds late. If the power is cut within seconds of activating or of
   creating the backup keys, the app can forget them: it then shows **Licence needed** (the owner
-  re-installs the licence, §12) or asks for the backup keys again (use the printed recovery key).
+  re-installs the licence, §12) or asks for the backup keys again (use the printed recovery key), or
+  starts a new device number on the same data (a shift left open before cannot be closed: tell the
+  vendor; no sales are lost).
   So after activation and after backup set-up, wait about a minute before switching the PC off, and
   do the pull-the-plug test (10) later, not on day one at the first start.
 - The pull-the-plug check (10) is the one test the automatic tests cannot do: they kill the program

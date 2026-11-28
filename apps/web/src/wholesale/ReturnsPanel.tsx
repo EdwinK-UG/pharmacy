@@ -126,6 +126,24 @@ export function ReturnsPanel({
       const products = await db.selectFrom('products').select(['id', 'brand_name']).execute();
       setNames(new Map(products.map((p) => [p.id, p.brand_name])));
       setQtys({});
+      // Q23 "pay back by the original method": pre-select what the invoice was mostly paid with
+      // (cash when it was paid in cash, on credit or by insurance); the owner can still change it.
+      const doc = await db
+        .selectFrom('sales_documents')
+        .select('sale_id')
+        .where('id', '=', invoiceId)
+        .executeTakeFirst();
+      const paid = doc?.sale_id
+        ? await db
+            .selectFrom('payments')
+            .select(['method', 'amount'])
+            .where('sale_id', '=', doc.sale_id)
+            .execute()
+        : [];
+      const biggest = [...paid]
+        .filter((p) => REFUND_METHODS.some(([m]) => m === p.method))
+        .sort((a, b) => b.amount - a.amount)[0];
+      setRefundMethod((biggest?.method as RefundMethod | undefined) ?? 'cash');
     })();
   }, [invoiceId, version]);
 

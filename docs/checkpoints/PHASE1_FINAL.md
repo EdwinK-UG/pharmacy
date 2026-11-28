@@ -31,33 +31,42 @@ already reviewed), and the document the product owner reads before the pilot.
 
 ## 2. Measured numbers
 
-All "4x" figures are Chromium's 4x CPU throttle, the stand-in for the 4 GB Windows 10 pilot PC.
-**None of them is a measurement on the real PC**; that is the manual step in `docs/pilot/RUNBOOK.md`
-§11.
+**Read this before trusting any "4x" figure.** Chromium's CPU throttle (`Emulation.setCPUThrottlingRate`)
+slows the page's **main thread only**. This app runs SQLite-WASM and the POS search index in
+**dedicated workers, which the throttle does not slow**. So a "4x" figure is a *lower bound* for a PC
+that is really 4x slower, not a stand-in for it. To be honest about that, the performance spec also
+computes the **uniform-4x upper bound** (4 x the unthrottled figure, as if the workers were slowed
+too). **None of these is a measurement on the real 4 GB PC**; that is the go/no-go in
+`docs/pilot/RUNBOOK.md` §11, and the one budget at risk is **cold start** (§2.1).
 
 ### 2.1 PLAN §4.1 budgets, in the real POS screen (M14 performance CI, `e2e/performance.spec.ts`)
 
 Reference pharmacy: **20,000 products with stock and 2 years of sales** in the app's own
-SQLite-WASM database (OPFS), measured under 4x CPU throttle in headless Chromium on a development
+SQLite-WASM database (OPFS), measured with the main thread throttled 4x in headless Chromium on a development
 machine (the CI runner has different hardware; the CI job prints its own numbers in the run summary).
 
-| Budget (PLAN §4.1) | Target | Measured, unthrottled | Measured, 4x throttle |
-|---|---|---|---|
-| Keystroke to search results rendered | < 50 ms p95 | p95 4 ms (max 5 ms) | **p95 30 ms** (median 10 ms, max 32 ms) |
-| Scan to line added | < 100 ms | max 2 ms | **max 10 ms** (median 5 ms) |
-| 3-item cash sale, first scan to receipt printing | < 10 s, at most 12 keystrokes/scans, no mouse | n/a | **0.53 s** (scan, scan, scan, F9) (4 scans/keys) |
-| Cold start to ready-to-sell, including PIN and first search | < 3 s desktop, < 4 s PWA | 2.3 s | **3.7 s** |
-| Power cut mid-sale | completed sales never lost; cart restored | see 2.3 | see 2.3 |
+| Budget (PLAN §4.1) | Target | Unthrottled | Main thread throttled 4x (lower bound) | Uniform-4x upper bound (4 x unthrottled) |
+|---|---|---|---|---|
+| Keystroke to search results rendered | < 50 ms p95 | p95 4 ms (max 5 ms) | **p95 30 ms** (median 10 ms, max 32 ms) | p95 16 ms: **inside the budget** (asserted in CI) |
+| Scan to line added | < 100 ms | max 2 ms | **max 10 ms** (median 5 ms) | max 8 ms: **inside the budget** (asserted in CI) |
+| 3-item cash sale, first scan to receipt printing | < 10 s, at most 12 keystrokes/scans, no mouse | n/a | **0.53 s** (3 scans + F9 = 4 events) | not computed (the time is dominated by test driver round trips) |
+| Cold start to ready-to-sell, including PIN and first search | < 3 s desktop, < 4 s PWA | 2.3 s | 3.7 s | **9.1 s: over the budget; AT RISK** (not proven either way for the real PC) |
+| Power cut mid-sale | completed sales never lost; cart restored | see 2.3 | see 2.3 | see 2.3 |
 
 Seeding the reference pharmacy took 3.6 minutes in the browser.
 
-Reading the cold-start row honestly: 3.7 s at 4x is **inside the 4 s PWA budget but with little room**,
-and it is above the 3 s desktop target if the pilot PC is as slow as 4x. It includes typing the PIN
-and, above all, building the 20,000-product search index, which starts only after sign-in (about
-1.3 s unthrottled, 2.5 s at 4x). The pilot's real catalogue is far smaller than 20,000 products, so
-the pilot will start faster; if the pilot PC measures slow, starting the index build before sign-in
-(hiding it behind PIN entry) is the cheap fix. It is not done in Phase 1. Earlier spike (ADR-003): the search
-index alone builds 20,000 products in 159 ms and answers at 6.9 ms p95 in the worker.
+Reading the cold-start row honestly: 3.7 s with the main thread throttled is inside the 4 s PWA
+budget, but that figure leaves out the slowdown of the work done in workers, which is most of it.
+Cold start includes typing the PIN and, above all, building the 20,000-product search index, which
+starts only after sign-in (about 1.3 s unthrottled; the throttle moved it only to 2.5 s because most
+of it runs in a worker). If the PC really is about 4x slower than the development machine in every
+respect, cold start would be about 9 s: **over both the 4 s PWA and the 3 s desktop budget. CI
+cannot prove or disprove this; only the real PC can** (RUNBOOK §11 rows 1 to 5 are a go/no-go
+before go-live). Two things lower the risk: the pilot's real catalogue is far smaller than 20,000
+products, so its index is a fraction of this build; and a cheap fix exists if the pilot PC measures
+slow: start the index build before sign-in (hiding it behind PIN entry). It is not done in Phase 1.
+Earlier spike (ADR-003): the index alone builds 20,000 products in 159 ms and answers at 6.9 ms p95
+in the worker (on a faster machine).
 
 ### 2.2 Reports on the 20,000-product, 2-year database (ADR-012 §8, M13)
 
@@ -68,14 +77,14 @@ index alone builds 20,000 products in 159 ms and answers at 6.9 ms p95 in the wo
 ### 2.3 Crash safety (M14)
 
 - `packages/core/src/crash-recovery.test.ts`: a child process sells against a WAL, `synchronous =
-  FULL` file database and is SIGKILLed at random moments six times in a row. Every announced sale
+  FULL` file database and is SIGKILLed at varied moments six times in a row. Every announced sale
   is present and whole, `PRAGMA integrity_check` is ok, the hash chain verifies, projections equal a
   rebuild from the ops, and the till continues on the same chain. Repeated five times with no failure.
 - `e2e/crash.spec.ts`: the whole browser is SIGKILLed mid-cart on a persistent profile and started
   again; the committed sale is present, the ledger verifies and the half-built cart is back and can be
   paid. **Finding:** browser `localStorage` (this PC's device key and the backup key set, written once
   at first run) is flushed a few seconds late, so a kill within seconds of first run or key set-up
-  forgets them ("Licence needed"; recovery path exists). Documented in RUNBOOK §11 and ADR-013;
+  forgets them ("Licence needed"; recovery path exists); the ledger device id lives in the same store. Documented in RUNBOOK §11 and ADR-013;
   moving them into the database is Phase 2.
 - **What is not proven:** SIGKILL is not a power cut (the OS still flushes its cache). The pull-the-plug
   check on the real pilot PC is RUNBOOK §11 item 10.
@@ -154,6 +163,8 @@ pull-forward of several of them:
   backup passphrase or issue a new recovery key, a streaming snapshot writer for large ledgers,
   desktop "write backups to a chosen folder", and a second device holding the chain head (ADR-011);
   a rule for devices on different schema versions once sync exists (ADR-013).
+- **Cold start on the 4 GB PC is unproven and at risk** (§2.1): CI throttles only the main thread.
+  RUNBOOK §11 is the go/no-go.
 - A report that runs for 2 to 2.6 s on a large 2-year range holds the single SQLite connection, so a
   sale committed at that moment waits for it (ADR-012 §8, now stated plainly).
 
@@ -177,7 +188,7 @@ routed to a later milestone by `docs/REVIEW_GUIDE.md` §7. Status at the end of 
 | M07 NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in partial refunds, unapplied account credit | **Fixed in M08/M14** | `appliedToInvoiceUgx` is carried in the payload; a walk-in is always paid back in full; account credit is now an explicit per-return choice (Q23) |
 | M08: outbox coverage by alert id; PWA cancel sweep over all rows | **Fixed in M09** (test "even behind 20+ live ones") | |
 | M13 NIT carry-over: measure 2-year groupings and the largest export on the pilot PC | **Open: a manual pilot step** | RUNBOOK §11 items 5 and 9; the in-app Speed check times the groupings |
-| First-run browser settings (device key, backup key set) in `localStorage` can be lost by a hard kill within seconds of being written | **Open, documented** | Chromium flushes `localStorage` late; the consequence is the recovery paths (Q55, printed recovery key), not data loss; RUNBOOK §11 says to wait a minute. Fix in Phase 2 by storing them in the database |
+| First-run browser settings in `localStorage` (this PC's licence device key, the backup key set, **and the ledger device id** `dawa.deviceId`) can be lost by a hard kill within seconds of being written | **Open, documented** | Chromium flushes `localStorage` late. A lost device key gives "Licence needed" (Q55); a lost backup key set means using the printed recovery key; a lost device id starts a new device chain on the same ledger, so a shift opened under the old id cannot be closed on the new one (the owner/vendor resolves it). No sale data is lost. RUNBOOK §11 says to wait a minute after activation and key set-up. Fix in Phase 2: store them in the database (a device id row needs thought about restores, which replace every table) |
 | ADR-011 §4 "honest limit": a forged op chain with a forged `ledger.restored` op verifies on a never-restored ledger | **Open, documented** | needs a second device holding the chain head (Phase 2) |
 
 If the planning reviewer finds an item above that is not actually closed, it goes into a "Final
@@ -201,7 +212,8 @@ In order (the RUNBOOK has the exact steps):
    on any customised role (Q65), confirm printers and label geometry, print the recovery key and
    store it safely, and **make a restore test** on a second PC (§9.4).
 8. **Take the measurements** in RUNBOOK §11 on the real 4 GB PC (including the Speed check and the
-   pull-the-plug test) and send them back.
+   pull-the-plug test) and send them back. **Rows 1 to 5 are a go/no-go before go-live**; the budget at
+   risk is **cold start** (§2.1): if it is over, the vendor starts the index build before sign-in.
 9. **Start the data capture kit:** 40 supplier invoices and 60 pack photos with the consent box
    ticked; copy the files to a USB stick; never commit them (§10).
 10. **Answer the open product questions** marked `[VALIDATE]` in `docs/QUESTIONS.md` that matter to

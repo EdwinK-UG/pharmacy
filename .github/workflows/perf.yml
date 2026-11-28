@@ -1,7 +1,10 @@
-name: Performance (20k products, 4x CPU throttle)
+name: Performance (20k products, main thread throttled 4x)
 
 # PLAN §4.1 budgets on the reference pharmacy (20,000 products + 2 years of sales), in the real POS,
-# under Chromium's 4x CPU throttle (the stand-in for the 4 GB Windows 10 pilot PC). Seeding the
+# with Chromium's 4x CPU throttle on the page's main thread. NOTE: that throttle does not slow the
+# SQLite and search workers, so it is a lower bound; the spec also asserts a stricter bound where it
+# can (search, scan), and prints the cold-start bound. It does not prove the 4 GB PC: see
+# docs/pilot/RUNBOOK.md §11, which is the go/no-go. Seeding the
 # reference database takes a few minutes, so this is its own workflow:
 #   - pull requests that touch the code the budgets depend on, and every push to dev/phase-1;
 #   - any pull request carrying the `perf` label;
@@ -37,6 +40,9 @@ on:
         required: false
         default: false
 
+permissions:
+  contents: read
+
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -64,7 +70,7 @@ jobs:
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
-      - name: Run the budgets (20k products, 4x CPU throttle)
+      - name: Run the budgets (20k products, main thread throttled 4x)
         env:
           DAWA_PERF: '1'
           DAWA_PERF_PRODUCTS: ${{ inputs.products || '20000' }}
@@ -91,7 +97,7 @@ jobs:
           if-no-files-found: ignore
 
   reports:
-    name: Reports benchmark (20k products, 2 years of sales, 4x throttle)
+    name: Reports benchmark (20k products, 2 years of sales)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # long: nightly, on demand, or behind the `perf-reports` label

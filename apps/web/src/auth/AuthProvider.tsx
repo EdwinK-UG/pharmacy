@@ -67,7 +67,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAutoLockMinutes(st.security.autoLockMinutes);
       setDutyMode(st.compliance.pharmacistOnDuty);
       setDutyScope(st.compliance.pharmacistOnDutyScope);
-      setDutyScope(st.compliance.pharmacistOnDutyScope);
       // Right after a restore nobody has a credential (backups never hold them): the backup key
       // holder sets the owner's PIN and password first (ADR-011 §5).
       const restore = await svc.restorePending();
@@ -111,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const st = await loadSettings(db);
     setAutoLockMinutes(st.security.autoLockMinutes);
     setDutyMode(st.compliance.pharmacistOnDuty);
+    setDutyScope(st.compliance.pharmacistOnDutyScope);
     const me = userRef.current;
     if (me) {
       const fresh = await service.getUser(me.id);

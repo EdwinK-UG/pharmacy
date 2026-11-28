@@ -3,8 +3,18 @@ import { openApp, signInOwner, waitForSearchReady } from './auth-helpers.js';
 
 /**
  * PLAN §4.1 performance budgets, measured in the REAL POS screen on the reference pharmacy
- * (20,000 products with stock + 2 years of sales, in the app's own SQLite-WASM database) under
- * Chromium's 4x CPU throttle, the stand-in for the 4 GB Windows 10 pilot PC (M14, HANDOFF §4 rule 9).
+ * (20,000 products with stock + 2 years of sales, in the app's own SQLite-WASM database), with
+ * Chromium's 4x CPU throttle (M14, HANDOFF §4 rule 9).
+ *
+ * WHAT THE THROTTLE DOES AND DOES NOT DO. CDP `Emulation.setCPUThrottlingRate` slows the page's
+ * MAIN THREAD only. The SQLite-WASM worker and the search-index worker run at full speed. So the
+ * "4x" figures are a LOWER bound for a PC that is really 4x slower, and this spec says so in its
+ * numbers: besides the throttled figures it computes, for every budget, the UNIFORM-4x UPPER BOUND
+ * (4 x the unthrottled figure, as if the workers were slowed too).
+ *   - search p95 and scan-to-line are ASSERTED at the uniform-4x upper bound (they pass with room);
+ *   - the 3-item sale and the cold start are ASSERTED at the main-thread throttle only, and their
+ *     uniform-4x bound is printed and flagged: cold start is NOT proven for the 4 GB PC by CI.
+ * The only proof is the measurement on the real PC (docs/pilot/RUNBOOK.md §11, a go/no-go).
  *
  * Budgets (PLAN §4.1):
  *  - keystroke to search results rendered      < 50 ms at p95
@@ -128,7 +138,7 @@ async function installTimers(page: Page): Promise<void> {
   });
 }
 
-test('PLAN §4.1 budgets hold on the 20k-product / 2-year pharmacy at 4x CPU throttle', async ({
+test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throttled 4x, workers bounded)', async ({
   page,
   context,
 }) => {
@@ -218,9 +228,27 @@ test('PLAN §4.1 budgets hold on the 20k-product / 2-year pharmacy at 4x CPU thr
     };
     results[`x${String(rate)}`] = row;
     console.log(`[PERF_BUDGETS_X${String(rate)}]`, JSON.stringify(row));
-    if (rate === THROTTLE) {
-      expect(row.searchP95Ms, 'search p95 (budget 50 ms)').toBeLessThan(50);
-      expect(row.scanMaxMs, 'scan to line (budget 100 ms)').toBeLessThan(100);
+    if (rate === 1) {
+      // The uniform upper bound: as if the workers were slowed THROTTLE x as well.
+      const bound = {
+        searchP95Ms: row.searchP95Ms * THROTTLE,
+        scanMaxMs: row.scanMaxMs * THROTTLE,
+      };
+      results['uniformUpperBound'] = bound;
+      console.log(`[PERF_UNIFORM_X${String(THROTTLE)}_BOUND]`, JSON.stringify(bound));
+      expect(
+        bound.searchP95Ms,
+        'search p95 if every thread were 4x slower (budget 50 ms)',
+      ).toBeLessThan(50);
+      expect(
+        bound.scanMaxMs,
+        'scan to line if every thread were 4x slower (budget 100 ms)',
+      ).toBeLessThan(100);
+    } else {
+      expect(row.searchP95Ms, 'search p95, main thread throttled (budget 50 ms)').toBeLessThan(50);
+      expect(row.scanMaxMs, 'scan to line, main thread throttled (budget 100 ms)').toBeLessThan(
+        100,
+      );
     }
   }
 
@@ -254,9 +282,23 @@ test('PLAN §4.1 budgets hold on the 20k-product / 2-year pharmacy at 4x CPU thr
     JSON.stringify({ x1: coldUnthrottled, [`x${String(THROTTLE)}`]: coldThrottled }),
   );
   // Budget: ready-to-sell < 4 s (PWA). "Ready" here includes typing the PIN and the first search.
-  expect(coldThrottled.toReadyMs, 'cold start to ready-to-sell (budget 4 s PWA)').toBeLessThan(
-    4_000,
+  // Asserted with the main thread throttled only. If the whole PC were 4x slower (the workers that
+  // build the index and run SQLite too) the figure would be about 4x the unthrottled one: printed
+  // and flagged, because CI cannot prove it, only the real PC can (RUNBOOK §11).
+  const coldUniformBound = coldUnthrottled.toReadyMs * THROTTLE;
+  results['coldStartUniformBoundMs'] = coldUniformBound;
+  console.log(
+    '[PERF_COLD_UNIFORM_BOUND]',
+    JSON.stringify({
+      coldStartUniformBoundMs: coldUniformBound,
+      budgetMs: 4_000,
+      atRisk: coldUniformBound > 4_000,
+    }),
   );
+  expect(
+    coldThrottled.toReadyMs,
+    'cold start to ready-to-sell (budget 4 s PWA), main thread throttled',
+  ).toBeLessThan(4_000);
 
   console.log('[PERF_SUMMARY]', JSON.stringify(results));
 });

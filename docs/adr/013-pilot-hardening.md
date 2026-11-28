@@ -62,7 +62,7 @@ same result (tested).
 
 - **Native, real process kill** (`packages/core/src/crash-recovery.test.ts`): a child process
   sells against a FILE database opened as the desktop app does (WAL, `synchronous = FULL`) and
-  reports each commit; the test SIGKILLs it at random moments over six rounds. After each kill:
+  reports each commit; the test SIGKILLs it at varied moments over six rounds. After each kill:
   `PRAGMA integrity_check` is ok, every announced sale is present and whole (all lines, payments
   and movements), the hash chain verifies, projections equal a rebuild from the ops, stock equals
   the sales, and the till reopens and continues the same chain.
@@ -73,8 +73,9 @@ same result (tested).
   "the old page" from "the new page".)
 - **Found by the browser test:** the browser is killed with SIGKILL on a persistent profile and
   restarted. The ledger is intact at every instant, but Chromium writes `localStorage` a few
-  seconds late, so a kill within seconds of first run forgets the device key (`dawa.device.key.v1`)
-  and the backup key set. The test therefore pauses before the kill, and the RUNBOOK tells the owner
+  seconds late, so a kill within seconds of first run forgets the device key (`dawa.device.key.v1`),
+  the backup key set and the ledger device id (`dawa.deviceId`; a new id starts a new device chain on
+  the same ledger, and a shift opened under the old id cannot be closed on the new one). The test therefore pauses before the kill, and the RUNBOOK tells the owner
   not to cut the power in the first minute after activation or key set-up. Moving these two items
   into the database (restored by a backup) is Phase 2 work; the consequence today is the documented
   recovery path (Q55 for the licence, the printed recovery key for backups), not data loss.
@@ -87,13 +88,23 @@ same result (tested).
 
 `e2e/performance.spec.ts` seeds the app's own database with 20,000 products and 2 years of sales
 (the deterministic demo generator, written as a separate device chain, as history synced from
-another till would be), then measures the real POS screen under Chromium's 4x CPU throttle:
+another till would be), then measures the real POS screen with Chromium's 4x CPU throttle on the main thread:
 search p95 < 50 ms, scan to line < 100 ms, 3-item sale < 10 s with at most 12 keystrokes/scans,
 cold start to ready-to-sell < 4 s (PWA), including that a half-built cart survives the reload.
 `.github/workflows/perf.yml` runs it on relevant pull requests, on every push to `dev/phase-1`,
 nightly and on demand; the long `reports-perf.spec.ts` runs nightly, on demand or behind the
 `perf-reports` label. Retries are off: a budget that passes only the second time is not a pass.
 The measured numbers are in `docs/checkpoints/PHASE1_FINAL.md`.
+
+**What the throttle does and does not prove (M14 review).** CDP `Emulation.setCPUThrottlingRate`
+slows the page's main thread only; the SQLite-WASM worker and the search worker run at full speed.
+The "4x" column is therefore a lower bound for a PC that is really 4x slower. The spec also computes
+the uniform-4x upper bound (4 x the unthrottled figure) and **asserts it for search and scan**
+(16 ms and 8 ms against 50 ms and 100 ms). The 3-item sale and the cold start are asserted with the
+main thread throttled only, and the cold-start upper bound (about 9 s against 4 s) is printed and
+flagged as at risk. CI therefore enforces main-thread budgets plus the stricter bound for search
+and scan; it does **not** prove cold start for the 4 GB PC. The real-PC measurement (RUNBOOK §11) is
+the go/no-go.
 
 ### 5. Windows code-signing hook (env-gated)
 
@@ -138,6 +149,7 @@ None. §4.1 and §16 asked for performance budgets in CI and crash safety; this 
 
 ### Negative / Trade-offs
 - The perf job takes about 10 minutes (seeding dominates), so it is path-filtered.
+- CPU throttling does not slow workers (above): cold start on the 4 GB PC is unproven.
 - SIGKILL is not a power cut (see above).
 
 ### Follow-up / Validation

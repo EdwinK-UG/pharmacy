@@ -73,9 +73,9 @@ test('a SIGKILLed browser loses no committed sale and restores the cart being bu
     expect(totalBefore).toBe('UGX 23,500');
 
     // The ledger (SQLite, synchronous = FULL) is safe at every instant, which is what this test is
-    // about. Browser localStorage, which holds the device key and the backup key set written once at
+    // about. Browser localStorage, which holds the device key, the ledger device id and the backup key set written once at
     // first run, is flushed to disk a few seconds late by Chromium: found by this very test, a kill
-    // inside that window forgets the device key ("Licence needed", fixed by the owner's recovery path,
+    // inside that window forgets the device key and the ledger device id ("Licence needed", fixed by the owner's recovery path,
     // Q55). So the kill comes after a normal pause; RUNBOOK §11 tells the owner not to pull the plug in
     // the first minute after activation or key set-up.
     await page.waitForTimeout(12_000);

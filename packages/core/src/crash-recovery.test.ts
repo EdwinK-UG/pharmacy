@@ -14,7 +14,7 @@ import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
  * M14: kill-the-process crash test (HANDOFF §4 rule 10, PLAN §4.1 "power cut mid-sale").
  *
  * A child process opens a FILE ledger the way the desktop app does (WAL, synchronous = FULL) and
- * sells in a loop, telling us after each commit. We kill it with SIGKILL at a random moment (no
+ * sells in a loop, telling us after each commit. We kill it with SIGKILL at a varied moment (no
  * cleanup code runs, like a power cut), then reopen the file and check that:
  *  - every sale the till had announced as committed is there, complete (no half sale);
  *  - the database passes SQLite's own integrity check and the op hash chain verifies;
@@ -111,7 +111,7 @@ async function projectionFingerprint(db: Kysely<LedgerDatabase>): Promise<string
 }
 
 describe('M14 crash safety: SIGKILL mid-sale never loses a committed sale', () => {
-  it('survives repeated kills at random moments, and the till carries on afterwards', async () => {
+  it('survives repeated kills at varied moments, and the till carries on afterwards', async () => {
     const dbPath = join(dir, 'ledger.sqlite3');
     let nextSale = 1;
     const delays = [0, 3, 11, 29, 47, 83];

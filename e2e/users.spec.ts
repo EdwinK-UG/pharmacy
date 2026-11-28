@@ -189,6 +189,12 @@ test.describe('M10 users, roles & audit', () => {
     await expect(page.getByTestId('users-ok')).toContainText('Setting saved');
     await expect(page.getByTestId('duty-control')).toBeVisible();
     await expect(page.getByTestId('duty-off')).toBeVisible();
+    // Q41: the scope defaults to Class A and B; the choice sticks after it is saved
+    await expect(page.getByTestId('duty-scope')).toHaveValue('classes_a_b');
+    await page.getByTestId('duty-scope').selectOption('classes_a_b_c');
+    await expect(page.getByTestId('duty-scope')).toHaveValue('classes_a_b_c');
+    await page.getByTestId('duty-scope').selectOption('classes_a_b');
+    await expect(page.getByTestId('duty-scope')).toHaveValue('classes_a_b');
 
     await switchTo(page, CASHIER.name, CASHIER.pin);
     await page.getByTestId('nav-retail-pos').click();
