@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { priceSplitPieces } from './cart-alloc.js';
-import { computeShiftZReport } from './pos-rules.js';
+import { AUTO_DOCUMENT_NUMBER, computeShiftZReport } from './pos-rules.js';
 import { rebuildProjections } from './projections.js';
 import { SaleValidationError } from './sale-guards.js';
 import { addProduct, receiveBatch, setupHarness, type TestHarness } from './test-harness.js';
@@ -510,6 +510,53 @@ describe('SHOULD 8: cash taken on wholesale receivables', () => {
     }
   });
 
+  it('item 9: a return numbered AUTO gets its credit note number inside the dispatch, never twice the same', async () => {
+    const h = await setup();
+    try {
+      await receiveBatch(h, {
+        batchId: 'b1',
+        productId: 'p1',
+        expiryDate: '2028-12-31',
+        qtyBase: 1000,
+      });
+      await creditInvoice(h);
+      const ret = (n: string) =>
+        h.bus.dispatch(
+          {
+            type: 'wholesale.return_posted',
+            payload: {
+              creditNoteId: `cn-${n}`,
+              number: AUTO_DOCUMENT_NUMBER,
+              originalDocumentId: 'doc-1',
+              customerId: 'c1',
+              reason: 'Wrong item',
+              createdAt: '2026-11-28T10:00:00.000Z',
+              cashRefundUgx: 0,
+              lines: [
+                {
+                  lineId: `rl-${n}`,
+                  originalLineId: 'ln-w1',
+                  quarantineBatchId: `qb-${n}`,
+                  movementId: `mov-ret-${n}`,
+                  unitLevel: 'tablet',
+                  qty: 10,
+                  qtyBase: 10,
+                  creditUgx: 3_000,
+                },
+              ],
+            },
+          },
+          h.ctx(),
+        );
+      const [a, b] = await Promise.all([ret('a'), ret('b')]);
+      expect(a.payload.number).toMatch(/^CN-.+-000001$/);
+      expect(b.payload.number).toMatch(/^CN-.+-000002$/);
+      await expectRebuildParity(h);
+    } finally {
+      h.close();
+    }
+  });
+
   it('mobile money needs no shift and never touches the drawer', async () => {
     const h = await setup();
     try {
@@ -682,5 +729,39 @@ describe('item 10: pro-rated pack price across a batch boundary', () => {
     expect(() =>
       priceSplitPieces({ packBaseQty: 10, packPriceUgx: 100, piecesBase: [3, 3] }),
     ).toThrow();
+  });
+});
+
+describe('migration 4: shift_cash_events', () => {
+  it('upgrades a version-3 ledger by replaying its ops, and a void without a shift leaves no row', async () => {
+    const h = await setup();
+    try {
+      const { sql } = await import('kysely');
+      const { runLedgerMigrations } = await import('@dawa/db');
+      await receiveBatch(h, {
+        batchId: 'b1',
+        productId: 'p1',
+        expiryDate: '2028-12-31',
+        qtyBase: 100,
+      });
+      await sell(h, { batchId: 'b1' }, 'sale-a');
+      await sell(h, { batchId: 'b1' }, 'sale-b');
+      await openShift(h, 'shift-2');
+      await voidSale(h, 'sale-a', 'shift-2');
+      await voidSale(h, 'sale-b', null); // written before the field existed
+      const before = await projectionSnapshot(h);
+      expect(before.cashEvents).toHaveLength(1);
+
+      await sql`DROP TABLE shift_cash_events`.execute(h.db);
+      await sql`PRAGMA user_version = 3`.execute(h.db);
+      await expect(runLedgerMigrations(h.db)).rejects.toThrow(/rebuild/);
+      const r = await runLedgerMigrations(h.db, {
+        rebuild: async (d) => void (await rebuildProjections(d)),
+      });
+      expect(r.to).toBe(4);
+      expect(await projectionSnapshot(h)).toEqual(before);
+    } finally {
+      h.close();
+    }
   });
 });

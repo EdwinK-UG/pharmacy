@@ -326,6 +326,19 @@ function AppShell() {
         );
         offset += 10;
       }
+      // A sale needs an open shift on this till (final review A, item 6): the seeded till has one.
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-e2e-seed',
+            userId: ctx.actorUserId,
+            openingFloatUgx: 0,
+            openedAt: new Date(baseNow).toISOString(),
+          },
+        },
+        { ...ctx, nowMs: baseNow + offset },
+      );
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
     };
@@ -441,6 +454,24 @@ function AppShell() {
         deviceId: 'dev-perf-seed',
         actorUserId: actorIdOr('usr-e2e-seed'),
       });
+      // The till measured below sells, so it needs an open shift of its own (final review A, item 6).
+      await handle.bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-perf-seed',
+            userId: actorIdOr('usr-e2e-seed'),
+            openingFloatUgx: 0,
+            openedAt: new Date().toISOString(),
+          },
+        },
+        {
+          tenantId: 'ten-local',
+          branchId: 'br-main',
+          deviceId: handle.deviceId,
+          actorUserId: actorIdOr('usr-e2e-seed'),
+        },
+      );
       await refreshCatalogue();
       setCatalogVersion((v) => v + 1);
       // Products that can really be sold today: an available, in-date batch that covers one scan.

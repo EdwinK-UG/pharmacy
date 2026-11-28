@@ -101,6 +101,13 @@ export function parseQtyPrefixedSearch(input: string): { qty: number; query: str
   return { qty, query: m[2].trim() };
 }
 
+/**
+ * A document number the command layer allocates inside the dispatch transaction (wholesale returns
+ * today). Pass it as `number` instead of reading the next number first, so a double submit cannot
+ * produce two documents with the same number.
+ */
+export const AUTO_DOCUMENT_NUMBER = 'AUTO';
+
 export interface ShiftZReport {
   shiftId: string;
   userId: string;

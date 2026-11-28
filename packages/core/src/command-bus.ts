@@ -34,6 +34,7 @@ import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op 
 import { applyOpToProjections } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
+import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
   guardRetailSale,
   guardSaleReversal,
@@ -353,9 +354,18 @@ export class CommandBus {
           this.deviceId,
         );
       } else if (cmd.type === 'wholesale.return_posted') {
+        let returnPayload = validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'];
+        // The credit note number is allocated here, in the same transaction as the write, so two
+        // quick submits can never take the same number (final review A, item 9).
+        if (returnPayload.number === AUTO_DOCUMENT_NUMBER) {
+          returnPayload = {
+            ...returnPayload,
+            number: await nextDocumentNumber(trx, 'CN', this.deviceId),
+          };
+        }
         validatedPayload = (await guardWholesaleReturn(
           trx,
-          validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'],
+          returnPayload,
           this.deviceId,
           await loadSettings(trx),
         )) as typeof validatedPayload;

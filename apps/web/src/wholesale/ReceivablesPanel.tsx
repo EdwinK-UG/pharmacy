@@ -9,7 +9,7 @@ import {
   type OpenInvoiceRow,
 } from '@dawa/core';
 import type { CustomerLedgerTable } from '@dawa/db';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import type { WsCustomer } from './data.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
@@ -59,7 +59,12 @@ export function ReceivablesPanel({
     void load();
   }, [load, version]);
 
+  // A second click or Enter while the payment is being recorded must not record it twice.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+
   const receive = async () => {
+    if (submittingRef.current) return;
     setError(null);
     setNotice(null);
     const value = Number.parseInt(amount, 10);
@@ -67,8 +72,30 @@ export function ReceivablesPanel({
       setError('Enter a payment amount.');
       return;
     }
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
       const { handle, ctx } = await deskContext();
+      // Cash goes into a till: it is counted in the open shift of THIS device so the Z-report's
+      // expected cash includes it (final review A, item 8).
+      let shiftId: string | null = null;
+      if (method === 'cash') {
+        const shift = await handle.db
+          .selectFrom('shifts')
+          .select('id')
+          .where('status', '=', 'open')
+          .where('device_id', '=', handle.deviceId)
+          .orderBy('opened_at', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        if (!shift) {
+          setError(
+            'A cash payment must go into an open shift. Open a shift on the Retail POS first, then record the payment.',
+          );
+          return;
+        }
+        shiftId = shift.id;
+      }
       const { allocations, unallocatedUgx } = allocatePaymentOldestFirst(
         open.map((o) => ({
           documentId: o.documentId,
@@ -87,6 +114,7 @@ export function ReceivablesPanel({
             amountUgx: value,
             ref: ref.trim() || null,
             receivedAt: new Date().toISOString(),
+            ...(shiftId ? { shiftId } : {}),
             allocations,
           },
         },
@@ -103,6 +131,9 @@ export function ReceivablesPanel({
       await load();
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -172,6 +203,7 @@ export function ReceivablesPanel({
               className="w-40 rounded border border-slate-300 px-2 py-1.5 text-right font-mono text-sm"
             />
             <select
+              data-testid="ws-pay-method"
               value={method}
               onChange={(e) => setMethod(e.target.value as typeof method)}
               className="rounded border border-slate-300 px-2 py-1.5 text-sm"
@@ -190,6 +222,7 @@ export function ReceivablesPanel({
             <button
               type="button"
               data-testid="ws-pay-submit"
+              disabled={submitting}
               onClick={() => void receive()}
               className="rounded-lg bg-[var(--brand-primary)] px-3 py-2 text-sm font-medium text-white"
             >
@@ -197,7 +230,7 @@ export function ReceivablesPanel({
             </button>
           </section>
           {error && (
-            <div role="alert" className="text-sm text-red-700">
+            <div role="alert" data-testid="ws-pay-error" className="text-sm text-red-700">
               {error}
             </div>
           )}

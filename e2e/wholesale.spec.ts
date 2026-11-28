@@ -168,6 +168,11 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await page.getByTestId('ws-recv-customer').selectOption({ label: 'Kisenyi Pharmacy' });
   await expect(page.getByTestId('ws-recv-balance')).toHaveText('UGX 25,000');
   await page.getByTestId('ws-pay-amount').fill('12000');
+  // Cash goes into a till: with no open shift the screen says so instead of recording it
+  // (final review A, item 8). Mobile money needs no shift.
+  await page.getByTestId('ws-pay-submit').click();
+  await expect(page.getByTestId('ws-pay-error')).toContainText('open shift');
+  await page.getByTestId('ws-pay-method').selectOption('momo_mtn');
   await page.getByTestId('ws-pay-submit').click();
   await expect(page.getByTestId('ws-pay-notice')).toContainText('Payment recorded');
   await expect(page.getByTestId('ws-recv-balance')).toHaveText('UGX 13,000');

@@ -26,7 +26,7 @@ const batch = (id: string, expiry: string, qty: number): BatchCandidate => ({
   productId: 'p1',
   batchNo: id.toUpperCase(),
   expiryDate: expiry,
-  status: 'active',
+  status: 'available',
   qtyBase: baseQty(qty),
   costPerBaseUnit: ugx(200),
 });

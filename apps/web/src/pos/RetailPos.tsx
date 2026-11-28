@@ -2281,7 +2281,14 @@ export function RetailPos({
                     <div>Net Sales: {formatUgx(zReport.netSalesUgx)}</div>
                     {(zReport.cashRefundsUgx as number) > 0 && (
                       <div data-testid="z-cash-refunds">
-                        Wholesale cash refunds: −{formatUgx(zReport.cashRefundsUgx)}
+                        Cash paid out (returns, refunds of earlier shifts): −
+                        {formatUgx(zReport.cashRefundsUgx)}
+                      </div>
+                    )}
+                    {(zReport.wholesaleCashReceivedUgx as number) > 0 && (
+                      <div data-testid="z-wholesale-cash">
+                        Cash received on wholesale accounts: +
+                        {formatUgx(zReport.wholesaleCashReceivedUgx)}
                       </div>
                     )}
                     <div>Expected Cash: {formatUgx(zReport.expectedCashUgx)}</div>

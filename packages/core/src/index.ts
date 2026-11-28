@@ -203,6 +203,7 @@ export {
   type Op,
 } from './ops.js';
 export {
+  AUTO_DOCUMENT_NUMBER,
   calculateTenderSummary,
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
