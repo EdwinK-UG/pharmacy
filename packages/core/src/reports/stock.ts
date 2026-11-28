@@ -115,9 +115,12 @@ export async function stockValuationReport(
     LEFT JOIN base_price bp ON bp.product_id = sl.product_id
     WHERE sl.qty_base > 0
     GROUP BY k
-    ORDER BY ${sql.raw(groupBy === 'product' ? 'label ASC, k ASC' : 'cost DESC, k ASC')}`.execute(
-    db,
-  );
+    ORDER BY ${sql.raw(
+      groupBy === 'product'
+        ? 'label ASC, k ASC'
+        : // Without `costs.view` the order must not reveal which category cost most.
+          `${costsHidden ? 'retail' : 'cost'} DESC, k ASC`,
+    )}`.execute(db);
 
   const row = (
     key: string,
@@ -417,7 +420,7 @@ export async function expiryRiskBatches(
     LEFT JOIN suppliers s ON s.id = b.supplier_id
     LEFT JOIN base_price bp ON bp.product_id = sl.product_id
     WHERE sl.qty_base > 0 AND ${where}
-    ORDER BY cost DESC, b.expiry_date ASC, b.id ASC
+    ORDER BY ${sql.raw(access.canViewCosts ? 'cost' : 'retail')} DESC, b.expiry_date ASC, b.id ASC
     LIMIT ${limit}`.execute(db);
 
   return res.rows.map((r) => ({

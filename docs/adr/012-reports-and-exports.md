@@ -75,7 +75,9 @@ integers with a number format (`#,##0`), so a spreadsheet `SUM` equals the repor
 | zip edit | `fflate` | 0.8.3 | MIT | adds `docProps/core.xml` and `custom.xml` (the watermark) to the workbook |
 | PDF | `pdf-lib` | 1.17.1 | MIT | built-in Helvetica (no font files); simple table renderer |
 
-All three are bundled with the app; nothing is fetched at run time (`pnpm check:dist` still passes).
+Licences checked with `pnpm licenses list`: the transitive dependencies are `@pdf-lib/standard-fonts`
+(MIT), `@pdf-lib/upng` (MIT), `pako` (MIT AND Zlib) and `tslib` (0BSD); `write-excel-file` brings only
+`fflate`. All of them are bundled with the app; nothing is fetched at run time (`pnpm check:dist` still passes).
 `exportReport()` imports the writers with dynamic `import()`, so they are separate chunks
 (`xlsx` 79 kB, `pdf-lib` about 430 kB, both under 150 kB gzip) loaded on the first export only.
 

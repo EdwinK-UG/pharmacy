@@ -1005,6 +1005,15 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
         expect(row.marginBps).toBeNull();
       }
       const val = await stockValuationReport(h.db, { actorUserId: 'pharm', asOfDay: '2026-11-28' });
+      // Even the order must not reveal cost: categories are ranked by retail value instead.
+      const byCat = await stockValuationReport(h.db, {
+        actorUserId: 'pharm',
+        asOfDay: '2026-11-28',
+        groupBy: 'category',
+      });
+      expect(byCat.rows.map((r) => r.retailUgx)).toEqual(
+        [...byCat.rows.map((r) => r.retailUgx)].sort((a, b) => b - a),
+      );
       expect(val.totals.costUgx).toBeNull();
       expect(val.totals.retailUgx).toBeGreaterThan(0);
       expect(JSON.stringify(val)).not.toMatch(/"costUgx":\d/);
