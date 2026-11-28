@@ -5,7 +5,7 @@ implemented on the integration branch `dev/phase-1`. This is the document the pl
 uses for the final review of `dev/phase-1` as a whole (from commit `2b9f3d4`, which Claude had
 already reviewed), and the document the product owner reads before the pilot.
 
-> Status: written by the M14 implementer. The M14 PR is **#__M14_PR__**; its review result and merge
+> Status: written by the M14 implementer (numbers from the performance run on the final M14 code). The M14 PR is **#__M14_PR__**; its review result and merge
 > are recorded on that PR. Phase 1 is ready for final review once it is merged.
 
 ## 1. Milestone pull requests
@@ -37,19 +37,26 @@ All "4x" figures are Chromium's 4x CPU throttle, the stand-in for the 4 GB Windo
 
 ### 2.1 PLAN §4.1 budgets, in the real POS screen (M14 performance CI, `e2e/performance.spec.ts`)
 
-Reference pharmacy: **__PRODUCTS__ products with stock and 2 years of sales** in the app's own
+Reference pharmacy: **20,000 products with stock and 2 years of sales** in the app's own
 SQLite-WASM database (OPFS), measured under 4x CPU throttle in headless Chromium on a development
 machine (the CI runner has different hardware; the CI job prints its own numbers in the run summary).
 
 | Budget (PLAN §4.1) | Target | Measured, unthrottled | Measured, 4x throttle |
 |---|---|---|---|
-| Keystroke to search results rendered | < 50 ms p95 | __SEARCH_X1__ | __SEARCH_X4__ |
-| Scan to line added | < 100 ms | __SCAN_X1__ | __SCAN_X4__ |
-| 3-item cash sale, first scan to receipt printing | < 10 s, at most 12 keystrokes/scans, no mouse | n/a | __SALE_X4__ (4 scans/keys) |
-| Cold start to ready-to-sell, including PIN and first search | < 3 s desktop, < 4 s PWA | __COLD_X1__ | __COLD_X4__ |
+| Keystroke to search results rendered | < 50 ms p95 | p95 4 ms (max 5 ms) | **p95 30 ms** (median 10 ms, max 32 ms) |
+| Scan to line added | < 100 ms | max 2 ms | **max 10 ms** (median 5 ms) |
+| 3-item cash sale, first scan to receipt printing | < 10 s, at most 12 keystrokes/scans, no mouse | n/a | **0.53 s** (scan, scan, scan, F9) (4 scans/keys) |
+| Cold start to ready-to-sell, including PIN and first search | < 3 s desktop, < 4 s PWA | 2.3 s | **3.7 s** |
 | Power cut mid-sale | completed sales never lost; cart restored | see 2.3 | see 2.3 |
 
-Seeding the reference pharmacy took __SEED__ in the browser. Earlier spike (ADR-003): the search
+Seeding the reference pharmacy took 3.6 minutes in the browser.
+
+Reading the cold-start row honestly: 3.7 s at 4x is **inside the 4 s PWA budget but with little room**,
+and it is above the 3 s desktop target if the pilot PC is as slow as 4x. It includes typing the PIN
+and, above all, building the 20,000-product search index, which starts only after sign-in (about
+1.3 s unthrottled, 2.5 s at 4x). The pilot's real catalogue is far smaller than 20,000 products, so
+the pilot will start faster; if the pilot PC measures slow, starting the index build before sign-in
+(hiding it behind PIN entry) is the cheap fix. It is not done in Phase 1. Earlier spike (ADR-003): the search
 index alone builds 20,000 products in 159 ms and answers at 6.9 ms p95 in the worker.
 
 ### 2.2 Reports on the 20,000-product, 2-year database (ADR-012 §8, M13)
