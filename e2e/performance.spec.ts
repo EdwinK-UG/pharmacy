@@ -183,6 +183,11 @@ test('PLAN §4.1 budgets hold on the 20k-product / 2-year pharmacy at 4x CPU thr
     await page.goto('/');
     await signInOwner(page);
     await page.getByTestId('pos-search-input').waitFor();
+    // The index of 20,000 products is built once after start-up (that wait is part of the cold-start
+    // budget, measured below). The keystroke budget is about the warm index, so wait for it here.
+    const warm0 = Date.now();
+    await waitForSearchReady(page, probes[0]?.name.slice(0, 4) ?? 'pcm');
+    results[`indexReadyAfterSignInX${String(rate)}Ms`] = Date.now() - warm0;
     await installTimers(page);
 
     // search: words a counter assistant types (names, a typo, a strength, short aliases)
