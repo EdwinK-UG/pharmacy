@@ -149,6 +149,11 @@ export function RetailPos({
   const customerInputRef = useRef<HTMLInputElement | null>(null);
   const momoRefInputRef = useRef<HTMLInputElement | null>(null);
   const hitsQueryRef = useRef<string>('');
+  // The results the search box shows, kept in step with `hitsQueryRef` in the same instant. The
+  // Enter handler reads THESE, never the `hits` state: state lags a render behind the ref, and an
+  // Enter in that gap saw "results are for this query" with an older list and added nothing.
+  const hitsRef = useRef<SearchHit[]>([]);
+  const selectedHitIdxRef = useRef(0);
   const parkSeqRef = useRef(1);
 
   // One print queue per tab, created on first use (never during render of a later sale).
@@ -377,6 +382,8 @@ export function RetailPos({
     const { query: cleanQ } = parseQtyPrefixedSearch(query);
     if (!cleanQ) {
       hitsQueryRef.current = '';
+      hitsRef.current = [];
+      selectedHitIdxRef.current = 0;
       setHits([]);
       setSelectedHitIdx(0);
       return;
@@ -385,6 +392,8 @@ export function RetailPos({
     void catalogue.search(cleanQ, 8).then((res) => {
       if (!cancelled) {
         hitsQueryRef.current = cleanQ;
+        hitsRef.current = res;
+        selectedHitIdxRef.current = 0;
         setHits(res);
         setSelectedHitIdx(0);
       }
@@ -1063,9 +1072,14 @@ export function RetailPos({
   const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      selectedHitIdxRef.current = Math.min(
+        Math.max(hitsRef.current.length - 1, 0),
+        selectedHitIdxRef.current + 1,
+      );
       setSelectedHitIdx((i) => Math.min(Math.max(hits.length - 1, 0), i + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      selectedHitIdxRef.current = Math.max(0, selectedHitIdxRef.current - 1);
       setSelectedHitIdx((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -1087,12 +1101,14 @@ export function RetailPos({
       }
 
       const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
-      let activeHits = hits;
-      let idx = selectedHitIdx;
+      let activeHits = hitsRef.current;
+      let idx = selectedHitIdxRef.current;
       // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
       if (hitsQueryRef.current !== cleanQ) {
         activeHits = await catalogue.search(cleanQ, 8);
         hitsQueryRef.current = cleanQ;
+        hitsRef.current = activeHits;
+        selectedHitIdxRef.current = 0;
         setHits(activeHits);
         idx = 0;
       }
