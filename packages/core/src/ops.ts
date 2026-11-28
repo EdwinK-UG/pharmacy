@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseSettingValue } from './settings.js';
 
 const safeInt = z.number().int().safe();
 
@@ -252,6 +253,9 @@ export const ShiftClosedPayloadSchema = z.object({
 });
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+function isoDateOrNull() {
+  return isoDate.nullable();
+}
 
 export const GrnLinePayloadSchema = z.object({
   lineId: z.string().min(1),
@@ -314,6 +318,199 @@ export const SupplierTemplateSavedPayloadSchema = z.object({
   updatedAt: z.string().min(1),
 });
 
+// ---------------------------------------------------------------------------------------------
+// M07 wholesale desk (PLAN §10)
+// ---------------------------------------------------------------------------------------------
+
+export const CustomerTypeSchema = z.enum([
+  'pharmacy',
+  'drug_shop',
+  'clinic',
+  'hospital',
+  'ngo',
+  'individual',
+  'other',
+]);
+
+export const PriceListKindSchema = z.enum(['retail', 'wholesale', 'contract']);
+
+/** A settings change. The value is validated against the key's own schema (settings.ts). */
+export const SettingChangedPayloadSchema = z
+  .object({
+    key: z.string().min(1),
+    value: z.union([z.string(), safeInt, z.boolean()]),
+  })
+  .superRefine((p, ctx) => {
+    try {
+      parseSettingValue(p.key, p.value);
+    } catch (err) {
+      ctx.addIssue({
+        code: 'custom',
+        message: err instanceof Error ? err.message : 'invalid setting value',
+      });
+    }
+  });
+
+/** Every field is optional: no identifier (licence, TIN) is ever required (PLAN §3.1 #6). */
+export const CustomerUpsertedPayloadSchema = z.object({
+  customerId: z.string().min(1),
+  createdAt: z.string().min(1).optional(),
+  fields: z.object({
+    name: z.string().min(1).optional(),
+    type: CustomerTypeSchema.optional(),
+    contactName: z.string().nullable().optional(),
+    phone: z.string().nullable().optional(),
+    email: z.string().nullable().optional(),
+    address: z.string().nullable().optional(),
+    route: z.string().nullable().optional(),
+    tin: z.string().nullable().optional(),
+    licenceNo: z.string().nullable().optional(),
+    licenceExpiry: isoDateOrNull().optional(),
+    priceListId: z.string().nullable().optional(),
+    creditLimitUgx: safeInt.nonnegative().nullable().optional(),
+    termsDays: safeInt.nonnegative().max(365).optional(),
+    minShelfLifeMonths: safeInt.nonnegative().max(120).nullable().optional(),
+    repUserId: z.string().nullable().optional(),
+    active: z.boolean().optional(),
+  }),
+});
+
+export const PriceListUpsertedPayloadSchema = z.object({
+  priceListId: z.string().min(1),
+  fields: z.object({
+    name: z.string().min(1).optional(),
+    kind: PriceListKindSchema.optional(),
+    active: z.boolean().optional(),
+  }),
+});
+
+/** Sets (or, with `priceUgx: null`, removes) one quantity-break price. Changes are ledger ops. */
+export const PriceListItemSetPayloadSchema = z.object({
+  priceListId: z.string().min(1),
+  productId: z.string().min(1),
+  unitLevel: z.string().min(1),
+  minQty: safeInt.positive(),
+  priceUgx: safeInt.nonnegative().nullable(),
+});
+
+export const WholesaleInvoiceLinePayloadSchema = z.object({
+  lineId: z.string().min(1),
+  productId: z.string().min(1),
+  /** Required: every wholesale invoice line carries batch and expiry (PLAN §10.2). */
+  batchId: z.string().min(1),
+  batchNo: z.string().min(1),
+  expiryDate: isoDate,
+  movementId: z.string().min(1),
+  unitLevel: z.string().min(1),
+  qty: safeInt.positive(),
+  qtyBase: safeInt.positive(),
+  unitPriceUgx: safeInt.nonnegative(),
+  discountUgx: safeInt.nonnegative(),
+  costBaseUgx: safeInt.nonnegative(),
+  /** Business note when short-dated stock was deliberately included (not a compliance log). */
+  shelfLifeOverrideReason: z.string().nullable().optional(),
+});
+
+export const SignedOrderModeCaptureSchema = z.enum(['lpo_photo', 'signature', 'reference']);
+
+export const SignedOrderCapturePayloadSchema = z.object({
+  signedOrderId: z.string().min(1),
+  mode: SignedOrderModeCaptureSchema,
+  ref: z.string().nullable().optional(),
+  purchaserName: z.string().nullable().optional(),
+  purchaserAddress: z.string().nullable().optional(),
+  occupation: z.string().nullable().optional(),
+  purpose: z.string().nullable().optional(),
+});
+
+export const WholesaleInvoiceIssuedPayloadSchema = z.object({
+  documentId: z.string().min(1),
+  saleId: z.string().min(1),
+  /** `INV-<device>-<seq>` (Q08). */
+  number: z.string().min(1),
+  /** Delivery note issued together with the invoice. */
+  deliveryNoteNo: z.string().min(1),
+  /** NULL for walk-in cash sales (credit then is not allowed). */
+  customerId: z.string().nullable(),
+  /** Buyer name printed on the invoice. "Walk-in" is allowed for cash sales. */
+  customerName: z.string().min(1),
+  cashierId: z.string().min(1),
+  shiftId: z.string().nullable().optional(),
+  subtotalUgx: safeInt.nonnegative(),
+  discountUgx: safeInt.nonnegative(),
+  taxUgx: safeInt.nonnegative(),
+  totalUgx: safeInt.nonnegative(),
+  createdAt: z.string().min(1),
+  dueDate: isoDateOrNull().optional(),
+  lines: z.array(WholesaleInvoiceLinePayloadSchema).min(1),
+  /** Money received at the desk (never `credit`). */
+  payments: z.array(
+    z.object({
+      paymentId: z.string().min(1),
+      method: PaymentMethodSchema.exclude(['credit']),
+      amountUgx: safeInt.positive(),
+      ref: z.string().nullable().optional(),
+    }),
+  ),
+  /** The balance sold on account. payments + creditUgx must equal totalUgx exactly. */
+  creditUgx: safeInt.nonnegative(),
+  /** Signed order, captured only when `wholesale.signedOrder` is not `off` (stripped otherwise). */
+  signedOrder: SignedOrderCapturePayloadSchema.optional(),
+  /** Set by the command bus when `wholesale.signedOrder = follow_up`. */
+  signedOrderFollowUp: z
+    .object({ signedOrderId: z.string().min(1), dueBy: z.string().min(1) })
+    .optional(),
+  /** Kept only when `compliance.logOverrides` is on (stripped otherwise). */
+  complianceOverrides: z
+    .array(z.object({ ruleId: z.string().min(1), reason: z.string().nullable().optional() }))
+    .optional(),
+});
+
+export const WholesalePaymentReceivedPayloadSchema = z.object({
+  paymentId: z.string().min(1),
+  customerId: z.string().min(1),
+  method: PaymentMethodSchema.exclude(['credit']),
+  amountUgx: safeInt.positive(),
+  ref: z.string().nullable().optional(),
+  receivedAt: z.string().min(1),
+  /** How the payment settles open invoices. Any remainder stays as customer credit. */
+  allocations: z.array(z.object({ documentId: z.string().min(1), amountUgx: safeInt.positive() })),
+});
+
+export const WholesaleReturnLinePayloadSchema = z.object({
+  lineId: z.string().min(1),
+  /** The `sale_lines.id` of the invoice line being returned. */
+  originalLineId: z.string().min(1),
+  /** New quarantined batch (same product, batch no and expiry) that receives the goods. */
+  quarantineBatchId: z.string().min(1),
+  movementId: z.string().min(1),
+  unitLevel: z.string().min(1),
+  qty: safeInt.positive(),
+  qtyBase: safeInt.positive(),
+  /** Credit value of this line, computed by the command layer (returnLineCreditUgx). */
+  creditUgx: safeInt.nonnegative(),
+});
+
+export const WholesaleReturnPostedPayloadSchema = z.object({
+  creditNoteId: z.string().min(1),
+  /** `CN-<device>-<seq>` (Q08). */
+  number: z.string().min(1),
+  originalDocumentId: z.string().min(1),
+  customerId: z.string().nullable(),
+  /** A return reason is required (PLAN §10.4). */
+  reason: z.string().trim().min(1),
+  createdAt: z.string().min(1),
+  /** Cash handed back to the customer now; the rest of the credit stays on their account. */
+  cashRefundUgx: safeInt.nonnegative().default(0),
+  lines: z.array(WholesaleReturnLinePayloadSchema).min(1),
+});
+
+export const WholesaleSignedOrderReceivedPayloadSchema = z.object({
+  signedOrderId: z.string().min(1),
+  ref: z.string().nullable().optional(),
+  receivedAt: z.string().min(1),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
@@ -332,6 +529,14 @@ export const OP_PAYLOAD_SCHEMAS = {
   'grn.posted': GrnPostedPayloadSchema,
   'supplier.alias_learned': SupplierAliasLearnedPayloadSchema,
   'supplier.template_saved': SupplierTemplateSavedPayloadSchema,
+  'setting.changed': SettingChangedPayloadSchema,
+  'customer.upserted': CustomerUpsertedPayloadSchema,
+  'price_list.upserted': PriceListUpsertedPayloadSchema,
+  'price_list_item.set': PriceListItemSetPayloadSchema,
+  'wholesale.invoice_issued': WholesaleInvoiceIssuedPayloadSchema,
+  'wholesale.payment_received': WholesalePaymentReceivedPayloadSchema,
+  'wholesale.return_posted': WholesaleReturnPostedPayloadSchema,
+  'wholesale.signed_order_received': WholesaleSignedOrderReceivedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

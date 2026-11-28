@@ -237,23 +237,7 @@ export async function nextDocumentNumber(
     .padStart(4, 'X');
   const seriesPrefix = `${docType}-${prefix}-`;
 
-  const numbers: string[] =
-    docType === 'GRN'
-      ? (
-          await db
-            .selectFrom('grns')
-            .select('grn_no')
-            .where('grn_no', 'like', `${seriesPrefix}%`)
-            .execute()
-        ).map((r) => r.grn_no)
-      : (
-          await db
-            .selectFrom('sales')
-            .select('number')
-            .where('device_id', '=', deviceId)
-            .where('number', 'like', `${seriesPrefix}%`)
-            .execute()
-        ).map((r) => r.number);
+  const numbers: string[] = await listExistingDocumentNumbers(db, docType, deviceId, seriesPrefix);
 
   let maxSeq = 0;
   for (const num of numbers) {
@@ -264,4 +248,50 @@ export async function nextDocumentNumber(
     }
   }
   return `${seriesPrefix}${String(maxSeq + 1).padStart(6, '0')}`;
+}
+
+async function listExistingDocumentNumbers(
+  db: Kysely<LedgerDatabase>,
+  docType: 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN',
+  deviceId: string,
+  seriesPrefix: string,
+): Promise<string[]> {
+  switch (docType) {
+    case 'GRN':
+      return (
+        await db
+          .selectFrom('grns')
+          .select('grn_no')
+          .where('grn_no', 'like', `${seriesPrefix}%`)
+          .execute()
+      ).map((r) => r.grn_no);
+    case 'DN':
+      return (
+        await db
+          .selectFrom('sales_documents')
+          .select('delivery_note_no')
+          .where('device_id', '=', deviceId)
+          .where('delivery_note_no', 'like', `${seriesPrefix}%`)
+          .execute()
+      ).flatMap((r) => (r.delivery_note_no ? [r.delivery_note_no] : []));
+    case 'CN':
+      return (
+        await db
+          .selectFrom('sales_documents')
+          .select('number')
+          .where('kind', '=', 'credit_note')
+          .where('device_id', '=', deviceId)
+          .where('number', 'like', `${seriesPrefix}%`)
+          .execute()
+      ).map((r) => r.number);
+    default:
+      return (
+        await db
+          .selectFrom('sales')
+          .select('number')
+          .where('device_id', '=', deviceId)
+          .where('number', 'like', `${seriesPrefix}%`)
+          .execute()
+      ).map((r) => r.number);
+  }
 }

@@ -17,6 +17,11 @@ import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op 
 import { applyOpToProjections } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
+import {
+  guardWholesaleInvoice,
+  guardWholesalePayment,
+  guardWholesaleReturn,
+} from './wholesale-guards.js';
 
 export interface CommandContext {
   tenantId: string;
@@ -100,7 +105,7 @@ export class CommandBus {
       );
     }
 
-    const validatedPayload = validateOpPayload(cmd.type, cmd.payload);
+    let validatedPayload = validateOpPayload(cmd.type, cmd.payload);
 
     return this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
@@ -215,6 +220,27 @@ export class CommandBus {
             );
           }
         }
+      }
+
+      if (cmd.type === 'wholesale.invoice_issued') {
+        validatedPayload = (await guardWholesaleInvoice(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'],
+          {
+            approverUserId: ctx.approverUserId ?? null,
+            ...(ctx.asOfDateIso ? { asOfDateIso: ctx.asOfDateIso } : {}),
+          },
+        )) as typeof validatedPayload;
+      } else if (cmd.type === 'wholesale.payment_received') {
+        await guardWholesalePayment(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
+        );
+      } else if (cmd.type === 'wholesale.return_posted') {
+        await guardWholesaleReturn(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'],
+        );
       }
 
       const lastOp = await trx

@@ -262,6 +262,129 @@ export interface SupplierPayablesTable {
   created_at: string;
 }
 
+export interface SettingsTable {
+  key: string;
+  /** JSON-encoded value. Written only via the typed `setting.changed` op (LWW per HLC). */
+  value_json: string;
+}
+
+export interface CustomersTable {
+  id: string;
+  name: string;
+  /** pharmacy | drug_shop | clinic | hospital | ngo | individual | other */
+  type: string;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  route: string | null;
+  /** Optional everywhere (PLAN §3.1 principle 6). Printed only when set. */
+  tin: string | null;
+  licence_no: string | null;
+  /** ISO date or null. */
+  licence_expiry: string | null;
+  price_list_id: string | null;
+  /** Integer UGX. NULL = no limit configured. */
+  credit_limit: number | null;
+  terms_days: number;
+  /** Per-customer minimum remaining shelf life in months. NULL = use the global setting. */
+  min_shelf_life_months: number | null;
+  rep_user_id: string | null;
+  active: number;
+  created_at: string;
+}
+
+export interface PriceListsTable {
+  id: string;
+  name: string;
+  /** retail | wholesale | contract */
+  kind: string;
+  active: number;
+}
+
+export interface PriceListItemsTable {
+  price_list_id: string;
+  product_id: string;
+  unit_level: string;
+  /** Minimum quantity (in `unit_level` units) at which this price applies. */
+  min_qty: number;
+  price: number;
+}
+
+export interface SalesDocumentsTable {
+  id: string;
+  /** invoice | credit_note */
+  kind: string;
+  number: string;
+  /** Delivery note number, issued together with an invoice. */
+  delivery_note_no: string | null;
+  device_id: string;
+  customer_id: string | null;
+  /** Buyer name printed on the document ("Walk-in" allowed for cash sales). */
+  customer_name: string;
+  /** For invoices: the `sales.id`. For credit notes: NULL. */
+  sale_id: string | null;
+  /** For credit notes: the invoice document id. */
+  ref_document_id: string | null;
+  status: string;
+  total_ugx: number;
+  paid_ugx: number;
+  credited_ugx: number;
+  due_date: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface CreditNoteLinesTable {
+  id: string;
+  document_id: string;
+  original_line_id: string;
+  product_id: string;
+  /** Batch originally sold to the customer. */
+  original_batch_id: string;
+  /** Quarantine batch the returned goods were received into. */
+  quarantine_batch_id: string;
+  unit_level: string;
+  qty: number;
+  qty_base: number;
+  unit_price: number;
+  line_total: number;
+}
+
+export interface CustomerLedgerTable {
+  id: string;
+  customer_id: string;
+  doc_id: string;
+  /** invoice | payment | credit_note | refund */
+  kind: string;
+  debit: number;
+  credit: number;
+  at: string;
+}
+
+export interface SignedOrdersTable {
+  id: string;
+  document_id: string;
+  /** lpo_photo | signature | reference */
+  mode: string;
+  ref: string | null;
+  purchaser_name: string | null;
+  purchaser_address: string | null;
+  occupation: string | null;
+  purpose: string | null;
+  /** Set for `follow_up` mode: the written order is due within 24 h. */
+  due_by: string | null;
+  received_at: string | null;
+}
+
+export interface ComplianceOverridesTable {
+  id: string;
+  document_id: string;
+  rule_id: string;
+  reason: string | null;
+  at: string;
+}
+
 export interface LedgerDatabase {
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
@@ -285,6 +408,15 @@ export interface LedgerDatabase {
   supplier_aliases: SupplierAliasesTable;
   supplier_import_templates: SupplierImportTemplatesTable;
   supplier_payables: SupplierPayablesTable;
+  settings: SettingsTable;
+  customers: CustomersTable;
+  price_lists: PriceListsTable;
+  price_list_items: PriceListItemsTable;
+  sales_documents: SalesDocumentsTable;
+  credit_note_lines: CreditNoteLinesTable;
+  customer_ledger: CustomerLedgerTable;
+  signed_orders: SignedOrdersTable;
+  compliance_overrides: ComplianceOverridesTable;
 }
 
 export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<void> {
@@ -626,4 +758,141 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   await sql`CREATE INDEX IF NOT EXISTS idx_supplier_payables_supplier ON supplier_payables (supplier_id)`.execute(
     db,
   );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY NOT NULL,
+      value_json TEXT NOT NULL
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS customers (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'other',
+      contact_name TEXT,
+      phone TEXT,
+      email TEXT,
+      address TEXT,
+      route TEXT,
+      tin TEXT,
+      licence_no TEXT,
+      licence_expiry TEXT,
+      price_list_id TEXT,
+      credit_limit INTEGER,
+      terms_days INTEGER NOT NULL DEFAULT 0,
+      min_shelf_life_months INTEGER,
+      rep_user_id TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_customers_name ON customers (name)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS price_lists (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'wholesale',
+      active INTEGER NOT NULL DEFAULT 1
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS price_list_items (
+      price_list_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      unit_level TEXT NOT NULL,
+      min_qty INTEGER NOT NULL DEFAULT 1,
+      price INTEGER NOT NULL,
+      PRIMARY KEY (price_list_id, product_id, unit_level, min_qty)
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_price_list_items_product ON price_list_items (price_list_id, product_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS sales_documents (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      number TEXT NOT NULL,
+      delivery_note_no TEXT,
+      device_id TEXT NOT NULL,
+      customer_id TEXT,
+      customer_name TEXT NOT NULL,
+      sale_id TEXT,
+      ref_document_id TEXT,
+      status TEXT NOT NULL DEFAULT 'issued',
+      total_ugx INTEGER NOT NULL,
+      paid_ugx INTEGER NOT NULL DEFAULT 0,
+      credited_ugx INTEGER NOT NULL DEFAULT 0,
+      due_date TEXT,
+      reason TEXT,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_customer ON sales_documents (customer_id, kind)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS credit_note_lines (
+      id TEXT PRIMARY KEY NOT NULL,
+      document_id TEXT NOT NULL,
+      original_line_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      original_batch_id TEXT NOT NULL,
+      quarantine_batch_id TEXT NOT NULL,
+      unit_level TEXT NOT NULL,
+      qty INTEGER NOT NULL,
+      qty_base INTEGER NOT NULL,
+      unit_price INTEGER NOT NULL,
+      line_total INTEGER NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_credit_note_lines_original ON credit_note_lines (original_line_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS customer_ledger (
+      id TEXT PRIMARY KEY NOT NULL,
+      customer_id TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      debit INTEGER NOT NULL DEFAULT 0,
+      credit INTEGER NOT NULL DEFAULT 0,
+      at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_customer_ledger_customer ON customer_ledger (customer_id, at)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS signed_orders (
+      id TEXT PRIMARY KEY NOT NULL,
+      document_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      ref TEXT,
+      purchaser_name TEXT,
+      purchaser_address TEXT,
+      occupation TEXT,
+      purpose TEXT,
+      due_by TEXT,
+      received_at TEXT
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS compliance_overrides (
+      id TEXT PRIMARY KEY NOT NULL,
+      document_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      reason TEXT,
+      at TEXT NOT NULL
+    )
+  `.execute(db);
 }

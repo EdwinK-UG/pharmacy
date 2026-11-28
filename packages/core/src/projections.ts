@@ -189,6 +189,110 @@ async function reconcileUnallocatedStockForBatch(
   }
 }
 
+/** Derives `sales_documents.status` from totals so replays and syncs converge identically. */
+async function refreshDocumentStatus(trx: DbOrTrx, documentId: string): Promise<void> {
+  const doc = await trx
+    .selectFrom('sales_documents')
+    .select(['total_ugx', 'paid_ugx', 'credited_ugx'])
+    .where('id', '=', documentId)
+    .executeTakeFirst();
+  if (!doc) return;
+  const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
+  const status =
+    outstanding <= 0 ? 'paid' : doc.paid_ugx + doc.credited_ugx > 0 ? 'partial' : 'issued';
+  await trx.updateTable('sales_documents').set({ status }).where('id', '=', documentId).execute();
+}
+
+type SaleCompletedPayload = LedgerOpPayloadMap['sale.completed'];
+
+/** Inserts the `sales` / `sale_lines` / `payments` rows and stock movements for one sale. */
+async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload): Promise<void> {
+  await trx
+    .insertInto('sales')
+    .values({
+      id: p.saleId,
+      number: p.number,
+      branch_id: op.branchId,
+      device_id: op.deviceId,
+      cashier_id: p.cashierId,
+      customer_id: p.customerId ?? null,
+      channel: p.channel,
+      status: 'completed',
+      subtotal: p.subtotalUgx,
+      discount: p.discountUgx,
+      tax: p.taxUgx,
+      total: p.totalUgx,
+      rounding: p.roundingUgx,
+      created_at: p.createdAt,
+      shift_id: p.shiftId ?? null,
+      efris_fdn: p.efrisFdn ?? null,
+    })
+    .onConflict((oc) => oc.column('id').doNothing())
+    .execute();
+
+  for (const line of p.lines) {
+    await trx
+      .insertInto('sale_lines')
+      .values({
+        id: line.lineId,
+        sale_id: p.saleId,
+        product_id: line.productId,
+        batch_id: line.batchId,
+        unit_level: line.unitLevel,
+        qty: line.qty,
+        qty_base: line.qtyBase,
+        unit_price: line.unitPriceUgx,
+        discount: line.discountUgx,
+        cost_base: line.costBaseUgx,
+        label_instructions: line.labelInstructions ?? null,
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
+
+    if (line.batchId) {
+      await recordMovement(trx, {
+        id: line.movementId,
+        opId: op.id,
+        batchId: line.batchId,
+        productId: line.productId,
+        qtyBase: -line.qtyBase,
+        type: 'sale',
+        refType: 'sale',
+        refId: p.saleId,
+      });
+    } else {
+      // Unallocated negative-stock sale (Q06): tracked until reconciled on next GRN
+      await trx
+        .insertInto('unallocated_stock_movements')
+        .values({
+          id: line.movementId,
+          op_id: op.id,
+          product_id: line.productId,
+          qty_base: -line.qtyBase,
+          reconciled_batch_id: null,
+          reconciled_op_id: null,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+    }
+  }
+
+  for (const pay of p.payments) {
+    await trx
+      .insertInto('payments')
+      .values({
+        id: pay.paymentId,
+        sale_id: p.saleId,
+        method: pay.method,
+        amount: pay.amountUgx,
+        ref: pay.ref ?? null,
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
+  }
+}
+
 /**
  * Applies a single validated Op to SQLite projection tables inside an existing transaction.
  * Designed to be idempotent and order-independent (per-field LWW for attributes + commutative
@@ -590,90 +694,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'sale.completed': {
       const p = validateOpPayload('sale.completed', op.payload);
-      await trx
-        .insertInto('sales')
-        .values({
-          id: p.saleId,
-          number: p.number,
-          branch_id: op.branchId,
-          device_id: op.deviceId,
-          cashier_id: p.cashierId,
-          customer_id: p.customerId ?? null,
-          channel: p.channel,
-          status: 'completed',
-          subtotal: p.subtotalUgx,
-          discount: p.discountUgx,
-          tax: p.taxUgx,
-          total: p.totalUgx,
-          rounding: p.roundingUgx,
-          created_at: p.createdAt,
-          shift_id: p.shiftId ?? null,
-          efris_fdn: p.efrisFdn ?? null,
-        })
-        .onConflict((oc) => oc.column('id').doNothing())
-        .execute();
-
-      for (const line of p.lines) {
-        await trx
-          .insertInto('sale_lines')
-          .values({
-            id: line.lineId,
-            sale_id: p.saleId,
-            product_id: line.productId,
-            batch_id: line.batchId,
-            unit_level: line.unitLevel,
-            qty: line.qty,
-            qty_base: line.qtyBase,
-            unit_price: line.unitPriceUgx,
-            discount: line.discountUgx,
-            cost_base: line.costBaseUgx,
-            label_instructions: line.labelInstructions ?? null,
-          })
-          .onConflict((oc) => oc.column('id').doNothing())
-          .execute();
-
-        if (line.batchId) {
-          await recordMovement(trx, {
-            id: line.movementId,
-            opId: op.id,
-            batchId: line.batchId,
-            productId: line.productId,
-            qtyBase: -line.qtyBase,
-            type: 'sale',
-            refType: 'sale',
-            refId: p.saleId,
-          });
-        } else {
-          // Unallocated negative-stock sale (Q06): tracked until reconciled on next GRN
-          await trx
-            .insertInto('unallocated_stock_movements')
-            .values({
-              id: line.movementId,
-              op_id: op.id,
-              product_id: line.productId,
-              qty_base: -line.qtyBase,
-              reconciled_batch_id: null,
-              reconciled_op_id: null,
-              created_at: p.createdAt,
-            })
-            .onConflict((oc) => oc.column('id').doNothing())
-            .execute();
-        }
-      }
-
-      for (const pay of p.payments) {
-        await trx
-          .insertInto('payments')
-          .values({
-            id: pay.paymentId,
-            sale_id: p.saleId,
-            method: pay.method,
-            amount: pay.amountUgx,
-            ref: pay.ref ?? null,
-          })
-          .onConflict((oc) => oc.column('id').doNothing())
-          .execute();
-      }
+      await applySaleCompleted(trx, op, p);
       return;
     }
 
@@ -1004,6 +1025,492 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       }
       return;
     }
+
+    case 'setting.changed': {
+      const p = validateOpPayload('setting.changed', op.payload);
+      if (await shouldApplyField(trx, 'setting', p.key, 'value', op.hlc, op.id)) {
+        await trx
+          .insertInto('settings')
+          .values({ key: p.key, value_json: JSON.stringify(p.value) })
+          .onConflict((oc) => oc.column('key').doUpdateSet({ value_json: JSON.stringify(p.value) }))
+          .execute();
+      }
+      return;
+    }
+
+    case 'customer.upserted': {
+      const p = validateOpPayload('customer.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('customers')
+        .select('id')
+        .where('id', '=', p.customerId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('customers')
+          .values({
+            id: p.customerId,
+            name: p.fields.name ?? p.customerId,
+            type: p.fields.type ?? 'other',
+            contact_name: p.fields.contactName ?? null,
+            phone: p.fields.phone ?? null,
+            email: p.fields.email ?? null,
+            address: p.fields.address ?? null,
+            route: p.fields.route ?? null,
+            tin: p.fields.tin ?? null,
+            licence_no: p.fields.licenceNo ?? null,
+            licence_expiry: p.fields.licenceExpiry ?? null,
+            price_list_id: p.fields.priceListId ?? null,
+            credit_limit: p.fields.creditLimitUgx ?? null,
+            terms_days: p.fields.termsDays ?? 0,
+            min_shelf_life_months: p.fields.minShelfLifeMonths ?? null,
+            rep_user_id: p.fields.repUserId ?? null,
+            active: p.fields.active === false ? 0 : 1,
+            created_at: p.createdAt ?? op.hlc,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const f = p.fields;
+      const fieldMap: Array<[string, keyof LedgerDatabase['customers'], unknown]> = [
+        ['name', 'name', f.name],
+        ['type', 'type', f.type],
+        ['contactName', 'contact_name', f.contactName],
+        ['phone', 'phone', f.phone],
+        ['email', 'email', f.email],
+        ['address', 'address', f.address],
+        ['route', 'route', f.route],
+        ['tin', 'tin', f.tin],
+        ['licenceNo', 'licence_no', f.licenceNo],
+        ['licenceExpiry', 'licence_expiry', f.licenceExpiry],
+        ['priceListId', 'price_list_id', f.priceListId],
+        ['creditLimitUgx', 'credit_limit', f.creditLimitUgx],
+        ['termsDays', 'terms_days', f.termsDays],
+        ['minShelfLifeMonths', 'min_shelf_life_months', f.minShelfLifeMonths],
+        ['repUserId', 'rep_user_id', f.repUserId],
+        ['active', 'active', f.active === undefined ? undefined : f.active ? 1 : 0],
+      ];
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'customer', p.customerId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('customers').set(updates).where('id', '=', p.customerId).execute();
+      }
+      return;
+    }
+
+    case 'price_list.upserted': {
+      const p = validateOpPayload('price_list.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('price_lists')
+        .select('id')
+        .where('id', '=', p.priceListId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('price_lists')
+          .values({
+            id: p.priceListId,
+            name: p.fields.name ?? p.priceListId,
+            kind: p.fields.kind ?? 'wholesale',
+            active: p.fields.active === false ? 0 : 1,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      const fieldMap: Array<[string, keyof LedgerDatabase['price_lists'], unknown]> = [
+        ['name', 'name', p.fields.name],
+        ['kind', 'kind', p.fields.kind],
+        ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
+      ];
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'price_list', p.priceListId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('price_lists').set(updates).where('id', '=', p.priceListId).execute();
+      }
+      return;
+    }
+
+    case 'price_list_item.set': {
+      const p = validateOpPayload('price_list_item.set', op.payload);
+      const entityId = `${p.priceListId}:${p.productId}:${p.unitLevel}:${String(p.minQty)}`;
+      if (!(await shouldApplyField(trx, 'price_list_item', entityId, 'price', op.hlc, op.id))) {
+        return;
+      }
+      if (p.priceUgx === null) {
+        await trx
+          .deleteFrom('price_list_items')
+          .where('price_list_id', '=', p.priceListId)
+          .where('product_id', '=', p.productId)
+          .where('unit_level', '=', p.unitLevel)
+          .where('min_qty', '=', p.minQty)
+          .execute();
+      } else {
+        const price = p.priceUgx;
+        await trx
+          .insertInto('price_list_items')
+          .values({
+            price_list_id: p.priceListId,
+            product_id: p.productId,
+            unit_level: p.unitLevel,
+            min_qty: p.minQty,
+            price,
+          })
+          .onConflict((oc) =>
+            oc
+              .columns(['price_list_id', 'product_id', 'unit_level', 'min_qty'])
+              .doUpdateSet({ price }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'wholesale.invoice_issued': {
+      const p = validateOpPayload('wholesale.invoice_issued', op.payload);
+      const subtotal = p.lines.reduce((acc, l) => acc + l.qty * l.unitPriceUgx, 0);
+      // The sale rows (channel = 'wholesale') feed stock, Z-reports and gross-profit reports.
+      await applySaleCompleted(trx, op, {
+        saleId: p.saleId,
+        number: p.number,
+        channel: 'wholesale',
+        cashierId: p.cashierId,
+        customerId: p.customerId,
+        shiftId: p.shiftId ?? null,
+        subtotalUgx: subtotal,
+        discountUgx: p.discountUgx,
+        taxUgx: p.taxUgx,
+        totalUgx: p.totalUgx,
+        roundingUgx: 0,
+        createdAt: p.createdAt,
+        lines: p.lines.map((l) => ({
+          lineId: l.lineId,
+          productId: l.productId,
+          batchId: l.batchId,
+          movementId: l.movementId,
+          unitLevel: l.unitLevel,
+          qty: l.qty,
+          qtyBase: l.qtyBase,
+          unitPriceUgx: l.unitPriceUgx,
+          discountUgx: l.discountUgx,
+          costBaseUgx: l.costBaseUgx,
+        })),
+        payments: [
+          ...p.payments,
+          ...(p.creditUgx > 0
+            ? [
+                {
+                  paymentId: `${p.documentId}:credit`,
+                  method: 'credit' as const,
+                  amountUgx: p.creditUgx,
+                  ref: null,
+                },
+              ]
+            : []),
+        ],
+      });
+
+      const paidAtDesk = p.payments.reduce((acc, x) => acc + x.amountUgx, 0);
+      await trx
+        .insertInto('sales_documents')
+        .values({
+          id: p.documentId,
+          kind: 'invoice',
+          number: p.number,
+          delivery_note_no: p.deliveryNoteNo,
+          device_id: op.deviceId,
+          customer_id: p.customerId,
+          customer_name: p.customerName,
+          sale_id: p.saleId,
+          ref_document_id: null,
+          status: p.creditUgx === 0 ? 'paid' : paidAtDesk > 0 ? 'partial' : 'issued',
+          total_ugx: p.totalUgx,
+          paid_ugx: paidAtDesk,
+          credited_ugx: 0,
+          due_date: p.dueDate ?? null,
+          reason: null,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+
+      if (p.customerId) {
+        await trx
+          .insertInto('customer_ledger')
+          .values({
+            id: `${p.documentId}:inv`,
+            customer_id: p.customerId,
+            doc_id: p.documentId,
+            kind: 'invoice',
+            debit: p.totalUgx,
+            credit: 0,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        for (const pay of p.payments) {
+          await trx
+            .insertInto('customer_ledger')
+            .values({
+              id: `${pay.paymentId}:led`,
+              customer_id: p.customerId,
+              doc_id: p.documentId,
+              kind: 'payment',
+              debit: 0,
+              credit: pay.amountUgx,
+              at: p.createdAt,
+            })
+            .onConflict((oc) => oc.column('id').doNothing())
+            .execute();
+        }
+      }
+
+      const signed = p.signedOrder;
+      if (signed) {
+        await trx
+          .insertInto('signed_orders')
+          .values({
+            id: signed.signedOrderId,
+            document_id: p.documentId,
+            mode: signed.mode,
+            ref: signed.ref ?? null,
+            purchaser_name: signed.purchaserName ?? null,
+            purchaser_address: signed.purchaserAddress ?? null,
+            occupation: signed.occupation ?? null,
+            purpose: signed.purpose ?? null,
+            due_by: null,
+            received_at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      } else if (p.signedOrderFollowUp) {
+        await trx
+          .insertInto('signed_orders')
+          .values({
+            id: p.signedOrderFollowUp.signedOrderId,
+            document_id: p.documentId,
+            mode: 'reference',
+            ref: null,
+            purchaser_name: null,
+            purchaser_address: null,
+            occupation: null,
+            purpose: null,
+            due_by: p.signedOrderFollowUp.dueBy,
+            received_at: null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      for (const [i, o] of (p.complianceOverrides ?? []).entries()) {
+        await trx
+          .insertInto('compliance_overrides')
+          .values({
+            id: `${p.documentId}:ovr:${String(i)}`,
+            document_id: p.documentId,
+            rule_id: o.ruleId,
+            reason: o.reason ?? null,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'wholesale.payment_received': {
+      const p = validateOpPayload('wholesale.payment_received', op.payload);
+      await trx
+        .insertInto('customer_ledger')
+        .values({
+          id: `${p.paymentId}:led`,
+          customer_id: p.customerId,
+          doc_id: p.paymentId,
+          kind: 'payment',
+          debit: 0,
+          credit: p.amountUgx,
+          at: p.receivedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      for (const alloc of p.allocations) {
+        await trx
+          .updateTable('sales_documents')
+          .set((eb) => ({ paid_ugx: eb('paid_ugx', '+', alloc.amountUgx) }))
+          .where('id', '=', alloc.documentId)
+          .execute();
+        await refreshDocumentStatus(trx, alloc.documentId);
+      }
+      return;
+    }
+
+    case 'wholesale.return_posted': {
+      const p = validateOpPayload('wholesale.return_posted', op.payload);
+      const doc = await trx
+        .selectFrom('sales_documents')
+        .selectAll()
+        .where('id', '=', p.originalDocumentId)
+        .executeTakeFirst();
+      if (!doc?.sale_id) return;
+
+      let totalCredit = 0;
+      for (const line of p.lines) {
+        const original = await trx
+          .selectFrom('sale_lines')
+          .selectAll()
+          .where('id', '=', line.originalLineId)
+          .executeTakeFirst();
+        if (!original?.batch_id) continue;
+        const origBatch = await trx
+          .selectFrom('batches')
+          .selectAll()
+          .where('id', '=', original.batch_id)
+          .executeTakeFirst();
+        if (!origBatch) continue;
+
+        const lineCredit = line.creditUgx;
+        totalCredit += lineCredit;
+
+        // Returned goods are received into a NEW quarantined batch (same product, batch number
+        // and expiry) so the good stock of the original batch is never blocked (PLAN §10.4).
+        await trx
+          .insertInto('batches')
+          .values({
+            id: line.quarantineBatchId,
+            product_id: original.product_id,
+            batch_no: origBatch.batch_no,
+            expiry_date: origBatch.expiry_date,
+            gtin: origBatch.gtin,
+            supplier_id: origBatch.supplier_id,
+            cost_per_base_unit: origBatch.cost_per_base_unit,
+            received_at: p.createdAt,
+            status: 'quarantined',
+            location_id: null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        await shouldApplyField(trx, 'batch', line.quarantineBatchId, 'status', op.hlc, op.id);
+
+        await recordMovement(trx, {
+          id: line.movementId,
+          opId: op.id,
+          batchId: line.quarantineBatchId,
+          productId: original.product_id,
+          qtyBase: line.qtyBase,
+          type: 'refund',
+          refType: 'customer_return',
+          refId: p.creditNoteId,
+          reason: p.reason,
+        });
+
+        await trx
+          .insertInto('credit_note_lines')
+          .values({
+            id: line.lineId,
+            document_id: p.creditNoteId,
+            original_line_id: line.originalLineId,
+            product_id: original.product_id,
+            original_batch_id: original.batch_id,
+            quarantine_batch_id: line.quarantineBatchId,
+            unit_level: line.unitLevel,
+            qty: line.qty,
+            qty_base: line.qtyBase,
+            unit_price: original.unit_price,
+            line_total: lineCredit,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      await trx
+        .insertInto('sales_documents')
+        .values({
+          id: p.creditNoteId,
+          kind: 'credit_note',
+          number: p.number,
+          delivery_note_no: null,
+          device_id: op.deviceId,
+          customer_id: p.customerId,
+          customer_name: doc.customer_name,
+          sale_id: null,
+          ref_document_id: p.originalDocumentId,
+          status: 'issued',
+          total_ugx: totalCredit,
+          paid_ugx: 0,
+          credited_ugx: 0,
+          due_date: null,
+          reason: p.reason,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+
+      // The credit reduces what the customer still owes on the original invoice.
+      const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
+      const applied = Math.max(0, Math.min(totalCredit, outstanding));
+      if (applied > 0) {
+        await trx
+          .updateTable('sales_documents')
+          .set((eb) => ({ credited_ugx: eb('credited_ugx', '+', applied) }))
+          .where('id', '=', p.originalDocumentId)
+          .execute();
+        await refreshDocumentStatus(trx, p.originalDocumentId);
+      }
+
+      if (p.customerId) {
+        await trx
+          .insertInto('customer_ledger')
+          .values({
+            id: `${p.creditNoteId}:cn`,
+            customer_id: p.customerId,
+            doc_id: p.creditNoteId,
+            kind: 'credit_note',
+            debit: 0,
+            credit: totalCredit,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        if (p.cashRefundUgx > 0) {
+          await trx
+            .insertInto('customer_ledger')
+            .values({
+              id: `${p.creditNoteId}:refund`,
+              customer_id: p.customerId,
+              doc_id: p.creditNoteId,
+              kind: 'refund',
+              debit: p.cashRefundUgx,
+              credit: 0,
+              at: p.createdAt,
+            })
+            .onConflict((oc) => oc.column('id').doNothing())
+            .execute();
+        }
+      }
+      return;
+    }
+
+    case 'wholesale.signed_order_received': {
+      const p = validateOpPayload('wholesale.signed_order_received', op.payload);
+      if (await shouldApplyField(trx, 'signed_order', p.signedOrderId, 'received', op.hlc, op.id)) {
+        await trx
+          .updateTable('signed_orders')
+          .set({ received_at: p.receivedAt, ref: p.ref ?? null })
+          .where('id', '=', p.signedOrderId)
+          .execute();
+      }
+      return;
+    }
   }
 }
 
@@ -1035,6 +1542,15 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('compliance_overrides').execute();
+    await trx.deleteFrom('signed_orders').execute();
+    await trx.deleteFrom('customer_ledger').execute();
+    await trx.deleteFrom('credit_note_lines').execute();
+    await trx.deleteFrom('sales_documents').execute();
+    await trx.deleteFrom('price_list_items').execute();
+    await trx.deleteFrom('price_lists').execute();
+    await trx.deleteFrom('customers').execute();
+    await trx.deleteFrom('settings').execute();
     await trx.deleteFrom('supplier_payables').execute();
     await trx.deleteFrom('supplier_import_templates').execute();
     await trx.deleteFrom('supplier_aliases').execute();
