@@ -541,7 +541,7 @@ describe('SHOULD 12 and NIT 13: discounts and change', () => {
       // two lines: the first is discounted by more than it costs, the second hides it in the total
       const bad = salePayload({ batchId: 'b1', qty: 10, price: 400 });
       bad.lines.push({
-        ...bad.lines[0]!,
+        ...(bad.lines[0] as (typeof bad.lines)[number]),
         lineId: 'ln-small',
         movementId: 'mov-small',
         qty: 2,

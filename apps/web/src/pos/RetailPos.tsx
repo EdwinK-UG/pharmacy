@@ -1,5 +1,4 @@
 import {
-  allocateProductForCart,
   baseQty,
   calculateTenderSummary,
   checkBatchSellable,
@@ -34,6 +33,7 @@ import {
 } from '@dawa/print';
 import type { IndexedProduct, SearchHit } from '@dawa/search';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { batchNosEqual } from '@dawa/ingest';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
@@ -50,7 +50,16 @@ import {
   type PrintSettings,
 } from '../print/print-settings.js';
 import { createPrintQueue } from '../print/queue.js';
-import { buildCartLine } from './cart-line.js';
+import {
+  doseUnitIsBaseUnit,
+  groupQtyInUnit,
+  lineGroupKey,
+  planRequest,
+  reallocateCart,
+  replaceGroups,
+  requestUnitOf,
+  updateGroupMeta,
+} from './cart-model.js';
 import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
@@ -104,6 +113,8 @@ export interface CartLine {
   labelWarnings?: WarningCode[];
   suggestedBaseQty?: number | null;
   unallocatedNegative: boolean;
+  /** The unit the cashier asked in; FEFO may have split it into lines of another unit. */
+  requestUnitLevel?: string;
 }
 
 interface ParkedCartRecord {
@@ -172,6 +183,14 @@ export function RetailPos({
   const [customerLabel, setCustomerLabel] = useState('');
 
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
+  // A scanned pack whose batch is not on record: it may be a recalled or never-received batch, so
+  // the cashier decides instead of FEFO silently picking another batch (final review A, item 3).
+  const [unknownBatch, setUnknownBatch] = useState<{
+    productId: string;
+    brandName: string;
+    batchNo: string;
+    stockless: boolean;
+  } | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
   const [lastSaleJobs, setLastSaleJobs] = useState<{
@@ -264,7 +283,7 @@ export function RetailPos({
 
   const loadPosState = useCallback(
     async (options?: { incrementalStockProductIds?: string[] }) => {
-      const { db } = await getAppLedger();
+      const { db, deviceId } = await getAppLedger();
       const todayIso = toKampalaIsoDate(Date.now());
 
       const [
@@ -294,6 +313,7 @@ export function RetailPos({
           .selectFrom('shifts')
           .selectAll()
           .where('status', '=', 'open')
+          .where('device_id', '=', deviceId)
           .orderBy('opened_at', 'desc')
           .limit(1)
           .executeTakeFirst(),
@@ -417,7 +437,14 @@ export function RetailPos({
       if (draftRow) {
         try {
           const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-          setCart((prev) => (prev.length === 0 ? parsed : prev));
+          // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
+          const re = reallocateCart(parsed, nextMap, todayIso, () => `restored-${generateUlid()}`);
+          setCart((prev) => (prev.length === 0 ? re.cart : prev));
+          if (re.changed) {
+            setStatusBanner(
+              'Stock or prices changed since this cart was saved: its batches were checked again.',
+            );
+          }
         } catch {
           // ignore corrupt draft
         }
@@ -520,7 +547,13 @@ export function RetailPos({
       productId: string,
       qty = 1,
       overrideBatchId?: string,
-      options?: { targetUnitLevel?: string; replaceLineIndex?: number },
+      options?: {
+        targetUnitLevel?: string;
+        /** Rebuild every line of these requests (all lines of the product for "Set qty"). */
+        replaceKeys?: string[];
+        /** A request that already carries a no-stock line keeps that approval when it shrinks. */
+        keepNegativeApproval?: boolean;
+      },
     ) => {
       setSafetyAlert(null);
       setStatusBanner(null);
@@ -530,7 +563,7 @@ export function RetailPos({
         return;
       }
 
-      const defaultUnit = (options?.targetUnitLevel
+      const targetUnit = (options?.targetUnitLevel
         ? prod.units.find((u) => u.level === options.targetUnitLevel)
         : undefined) ??
         prod.units[0] ?? {
@@ -540,81 +573,39 @@ export function RetailPos({
           sellPriceUgx: 0,
           splittable: true,
         };
-      const baseUnit = prod.units.find((u) => u.baseQty === 1) ?? {
-        level: prod.dosageForm,
-        name: prod.dosageForm,
-        baseQty: 1,
-        sellPriceUgx: defaultUnit.sellPriceUgx,
-        splittable: defaultUnit.splittable,
-      };
 
-      const replaceIdx = options?.replaceLineIndex;
-      const preservedMeta = replaceIdx !== undefined ? cart[replaceIdx] : undefined;
+      const replaceKeys = options?.replaceKeys ?? [];
+      const replaced = cart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
       const existingAllocations = cart
-        .filter((l, i) => l.productId === productId && i !== replaceIdx)
+        .filter((l) => l.productId === productId && !replaceKeys.includes(lineGroupKey(l)))
         .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
-
       const todayIso = toKampalaIsoDate(Date.now());
 
-      const buildLine = (
-        unit: PosUnitOption,
-        lineQty: number,
-        batchId: string | null,
-        batchNo: string | null,
-        expiryDate: string | null,
-        costBaseUgx: number,
-        unallocatedNegative: boolean,
-      ): CartLine =>
-        buildCartLine({
-          lineKey: `${productId}-${generateUlid()}`,
-          prod,
-          unit,
-          qty: lineQty,
-          batch: { batchId, batchNo, expiryDate, costBaseUgx },
-          unallocatedNegative,
-          preserved: preservedMeta,
-        });
-
       const applyLines = (newLines: CartLine[]) => {
-        updateCart((prev) => {
-          if (replaceIdx !== undefined) {
-            return [...prev.slice(0, replaceIdx), ...newLines, ...prev.slice(replaceIdx + 1)];
-          }
-          return [...prev, ...newLines];
-        });
-        if (replaceIdx === undefined) {
+        updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
+        if (replaceKeys.length === 0) {
           setQuery('');
           searchInputRef.current?.focus();
         }
       };
 
       try {
-        const fefo = allocateProductForCart({
-          batches: prod.batches,
-          units: prod.units.length > 0 ? prod.units : [defaultUnit],
-          existingCartAllocations: existingAllocations,
-          targetUnit: defaultUnit,
-          requestedQty: qty,
-          asOfDateIso: todayIso,
-          ...(overrideBatchId ? { overrideBatchId } : {}),
+        const plan = planRequest({
+          prod,
+          targetUnit,
+          qty,
+          existing: existingAllocations,
+          asOfIso: todayIso,
+          overrideBatchId,
+          preserved: replaced[0],
+          carriedDiscountUgx: replaced.reduce((a, l) => a + l.discountUgx, 0),
+          carriedDiscountReason: replaced.find((l) => l.discountUgx > 0)?.discountReason ?? null,
+          lineKey: () => `${productId}-${generateUlid()}`,
         });
 
-        // Full FEFO allocation (including multi-batch splits — never truncate to first batch!)
-        if ((fefo.shortfallBase as number) === 0 && fefo.allocations.length > 0) {
-          const newLines: CartLine[] = fefo.allocations.map((alloc) => {
-            const allocBase = alloc.qtyBase as number;
-            const useDefault = allocBase % defaultUnit.baseQty === 0;
-            return buildLine(
-              useDefault ? defaultUnit : baseUnit,
-              useDefault ? allocBase / defaultUnit.baseQty : allocBase,
-              alloc.batchId,
-              alloc.batchNo,
-              alloc.expiryDate,
-              alloc.costPerBaseUnit as number,
-              false,
-            );
-          });
-          applyLines(newLines);
+        // Full FEFO allocation, including multi-batch splits (never truncated to the first batch)
+        if (plan.shortfallBase === 0 && plan.lines.length > 0) {
+          applyLines(plan.lines);
           return;
         }
 
@@ -635,41 +626,19 @@ export function RetailPos({
 
         // Negative-stock handling per pos.allowNegativeStock = 'pin_override' (Q06)
         if (DEFAULT_POS_SETTINGS.allowNegativeStock === 'pin_override') {
+          if (options?.keepNegativeApproval && replaced.some((l) => l.unallocatedNegative)) {
+            applyLines(plan.lines);
+            return;
+          }
           askApproval(
             {
               permission: 'stock.negative_override',
               title: 'Manager PIN Required — Negative Stock',
-              detail: `${prod.brandName} has insufficient sellable stock (short by ${String(fefo.shortfallBase)} base units). Approve selling it as unallocated negative stock (reconciled on next GRN).`,
+              detail: `${prod.brandName} has insufficient sellable stock (short by ${String(plan.shortfallBase)} base units). Approve selling it as unallocated negative stock (reconciled on next GRN).`,
             },
             (approval) => {
               cartApproverRef.current = approval.approverUserId ?? cartApproverRef.current;
-              const allocatedLines: CartLine[] = fefo.allocations.map((alloc) => {
-                const allocBase = alloc.qtyBase as number;
-                const useDefault = allocBase % defaultUnit.baseQty === 0;
-                return buildLine(
-                  useDefault ? defaultUnit : baseUnit,
-                  useDefault ? allocBase / defaultUnit.baseQty : allocBase,
-                  alloc.batchId,
-                  alloc.batchNo,
-                  alloc.expiryDate,
-                  alloc.costPerBaseUnit as number,
-                  false,
-                );
-              });
-              const shortBase = fefo.shortfallBase as number;
-              const useDefaultShort = shortBase % defaultUnit.baseQty === 0;
-              allocatedLines.push(
-                buildLine(
-                  useDefaultShort ? defaultUnit : baseUnit,
-                  useDefaultShort ? shortBase / defaultUnit.baseQty : shortBase,
-                  null,
-                  'UNALLOCATED',
-                  null,
-                  0,
-                  true,
-                ),
-              );
-              applyLines(allocatedLines);
+              applyLines(plan.lines);
             },
           );
         } else {
@@ -685,6 +654,7 @@ export function RetailPos({
   const handleBarcodeOrGs1Scan = useCallback(
     (raw: string) => {
       setSafetyAlert(null);
+      setUnknownBatch(null);
       try {
         const parsed = parseScanInput(raw);
         const todayIso = toKampalaIsoDate(Date.now());
@@ -709,7 +679,7 @@ export function RetailPos({
 
           const prod = productsById.get(prodId);
           const matchedBatch = parsed.batchNo
-            ? prod?.batches.find((b) => b.batchNo === parsed.batchNo)
+            ? prod?.batches.find((b) => batchNosEqual(b.batchNo, parsed.batchNo ?? ''))
             : undefined;
 
           if (matchedBatch) {
@@ -720,6 +690,16 @@ export function RetailPos({
               );
               return;
             }
+          }
+
+          if (parsed.batchNo && (!matchedBatch || (matchedBatch.qtyBase as number) <= 0)) {
+            setUnknownBatch({
+              productId: prodId,
+              brandName: prod?.brandName ?? prodId,
+              batchNo: parsed.batchNo,
+              stockless: Boolean(matchedBatch),
+            });
+            return;
           }
 
           // Only override FEFO when the scanned batch actually has local stock > 0
@@ -762,9 +742,19 @@ export function RetailPos({
     [subtotalUgx, discountUgx, payments, roundingStep],
   );
 
+  /** Every sale lands in a shift's Z-report (final review A, item 6): no shift, no payment. */
+  const ensureShiftOpen = useCallback((): boolean => {
+    if (activeShiftId) return true;
+    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
+    setTenderOpen(false);
+    setShiftModalOpen(true);
+    return false;
+  }, [activeShiftId]);
+
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
       if (cart.length === 0 || submittingSale) return;
+      if (!ensureShiftOpen()) return;
       const effectivePayments = explicitPayments ?? payments;
       const summary = calculateTenderSummary(
         subtotalUgx,
@@ -774,6 +764,18 @@ export function RetailPos({
       );
       if (!summary.isSettled) {
         setTenderError(`Payment short by ${formatUgx(summary.shortfallUgx)}`);
+        return;
+      }
+
+      // Only cash gives change: a mobile money or card amount above the total would leave change
+      // that no drawer holds and skew the Z-report (final review A, item 13).
+      const nonCashUgx = effectivePayments
+        .filter((p) => p.method !== 'cash')
+        .reduce((a, p) => a + (p.amountUgx as number), 0);
+      if (nonCashUgx > (summary.payableTotalUgx as number)) {
+        setTenderError(
+          `Mobile money, card or credit (${formatUgx(ugx(nonCashUgx))}) is more than the total: lower it to ${formatUgx(summary.payableTotalUgx)} or less and pay the rest in cash.`,
+        );
         return;
       }
 
@@ -964,6 +966,7 @@ export function RetailPos({
       onCatalogMutated,
       requestApproval,
       authService,
+      ensureShiftOpen,
     ],
   );
 
@@ -995,11 +998,22 @@ export function RetailPos({
     async (parked: ParkedCartRecord) => {
       const { db } = await getAppLedger();
       await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
-      updateCart(() => parked.lines);
+      const re = reallocateCart(
+        parked.lines,
+        productsById,
+        toKampalaIsoDate(Date.now()),
+        () => `restored-${generateUlid()}`,
+      );
+      updateCart(() => re.cart);
+      if (re.changed) {
+        setStatusBanner(
+          'Stock or prices changed since this cart was parked: its batches were checked again.',
+        );
+      }
       await loadPosState();
       searchInputRef.current?.focus();
     },
-    [updateCart, loadPosState],
+    [updateCart, loadPosState, productsById],
   );
 
   const cycleLineUnit = useCallback(
@@ -1009,14 +1023,20 @@ export function RetailPos({
       const prod = productsById.get(line.productId);
       if (!prod || prod.units.length <= 1) return;
 
-      const curIdx = prod.units.findIndex((u) => u.level === line.unitLevel);
+      const key = lineGroupKey(line);
+      const curIdx = prod.units.findIndex((u) => u.level === requestUnitOf(line));
       const nextUnit = prod.units[(curIdx + 1) % prod.units.length];
-      if (!nextUnit) return;
+      const curUnit = prod.units[curIdx];
+      if (!nextUnit || !curUnit) return;
+      const qty = groupQtyInUnit(
+        cart.filter((l) => lineGroupKey(l) === key),
+        curUnit,
+      );
 
-      // Re-allocate through allocateProductForCart to enforce splittability and FEFO stock checks
-      addProductToCart(line.productId, line.qty, undefined, {
+      // Re-allocate the whole request through the planner (splittability, FEFO, pro-rated price)
+      addProductToCart(line.productId, qty ?? line.qty, undefined, {
         targetUnitLevel: nextUnit.level,
-        replaceLineIndex: lineIdx,
+        replaceKeys: [key],
       });
     },
     [cart, productsById, addProductToCart],
@@ -1026,24 +1046,43 @@ export function RetailPos({
     (lineIdx: number, delta: number) => {
       const line = cart[lineIdx];
       if (!line) return;
-      const nextQty = line.qty + delta;
+      const prod = productsById.get(line.productId);
+      const key = lineGroupKey(line);
+      const group = cart.filter((l) => lineGroupKey(l) === key);
+      const unit = prod?.units.find((u) => u.level === requestUnitOf(line));
+      const current = unit ? groupQtyInUnit(group, unit) : null;
+      if (!prod || !unit || current === null) {
+        // A line from an older cart that is not a whole number of its unit: adjust it alone.
+        const nextQty = line.qty + delta;
+        updateCart((prev) =>
+          nextQty <= 0
+            ? prev.filter((_, i) => i !== lineIdx)
+            : prev.map((l, i) =>
+                i === lineIdx
+                  ? {
+                      ...l,
+                      qty: nextQty,
+                      discountUgx: Math.min(l.discountUgx, nextQty * l.unitPriceUgx),
+                    }
+                  : l,
+              ),
+        );
+        return;
+      }
+      const nextQty = current + delta;
       if (nextQty <= 0) {
-        updateCart((prev) => prev.filter((_, i) => i !== lineIdx));
+        updateCart((prev) => prev.filter((l) => lineGroupKey(l) !== key));
         return;
       }
-
-      if (delta > 0) {
-        // Re-allocate via allocateProductForCart (handles multi-batch split & PIN for negative stock)
-        addProductToCart(line.productId, nextQty, undefined, {
-          targetUnitLevel: line.unitLevel,
-          replaceLineIndex: lineIdx,
-        });
-        return;
-      }
-
-      updateCart((prev) => prev.map((l, i) => (i === lineIdx ? { ...l, qty: nextQty } : l)));
+      // The whole request is rebuilt: its batches are allocated together, a carried discount is
+      // clamped to the new gross, and the dose and label settings are kept on every line.
+      addProductToCart(line.productId, nextQty, undefined, {
+        targetUnitLevel: unit.level,
+        replaceKeys: [key],
+        keepNegativeApproval: delta < 0,
+      });
     },
-    [cart, updateCart, addProductToCart],
+    [cart, productsById, updateCart, addProductToCart],
   );
 
   const requestLineDiscount = (lineIdx: number) => {
@@ -1105,7 +1144,7 @@ export function RetailPos({
         void parkCurrentCart();
       } else if (e.key === 'F8') {
         e.preventDefault();
-        if (cart.length > 0) setTenderOpen(true);
+        if (cart.length > 0 && ensureShiftOpen()) setTenderOpen(true);
       } else if (e.key === 'F9') {
         e.preventDefault();
         if (cart.length > 0) {
@@ -1114,7 +1153,7 @@ export function RetailPos({
         }
       } else if (e.key === 'F10') {
         e.preventDefault();
-        if (cart.length > 0) {
+        if (cart.length > 0 && ensureShiftOpen()) {
           setTenderOpen(true);
           const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
           setMomoAmountStr(String(exactSummary.payableTotalUgx));
@@ -1152,6 +1191,7 @@ export function RetailPos({
     completeSale,
     cycleLineUnit,
     adjustLineQty,
+    ensureShiftOpen,
   ]);
 
   const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -1292,6 +1332,10 @@ export function RetailPos({
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {
+    if (!activeShiftId) {
+      setSafetyAlert('Open a shift first: a void is counted in the shift where it happens.');
+      return;
+    }
     askApproval(
       {
         permission: 'sale.void',
@@ -1301,26 +1345,11 @@ export function RetailPos({
       },
       async ({ reason, approverUserId }) => {
         const { bus, db, deviceId } = await getAppLedger();
-        const [lines, saleOp] = await Promise.all([
-          db.selectFrom('sale_lines').selectAll().where('sale_id', '=', sale.id).execute(),
-          db
-            .selectFrom('ops')
-            .select('id')
-            .where('type', '=', 'sale.completed')
-            .where('payload', 'like', `%"saleId":"${sale.id}"%`)
-            .limit(1)
-            .executeTakeFirst(),
-        ]);
-
-        const unallocRows = saleOp
-          ? await db
-              .selectFrom('unallocated_stock_movements')
-              .selectAll()
-              .where('op_id', '=', saleOp.id)
-              .where('reconciled_batch_id', 'is', null)
-              .execute()
-          : [];
-        const claimedUnallocIds = new Set<string>();
+        const lines = await db
+          .selectFrom('sale_lines')
+          .selectAll()
+          .where('sale_id', '=', sale.id)
+          .execute();
 
         await bus.dispatch(
           {
@@ -1330,25 +1359,18 @@ export function RetailPos({
               originalSaleId: sale.id,
               reason,
               voidedAt: new Date().toISOString(),
-              lines: lines.map((l) => {
-                const matchedUnalloc =
-                  l.batch_id === null
-                    ? unallocRows.find(
-                        (u) =>
-                          !claimedUnallocIds.has(u.id) &&
-                          u.product_id === l.product_id &&
-                          Math.abs(u.qty_base) === l.qty_base,
-                      )
-                    : undefined;
-                if (matchedUnalloc) claimedUnallocIds.add(matchedUnalloc.id);
-                return {
-                  movementId: `mov-void-${generateUlid()}`,
-                  ...(matchedUnalloc ? { originalMovementId: matchedUnalloc.id } : {}),
-                  batchId: l.batch_id,
-                  productId: l.product_id,
-                  qtyBase: l.qty_base,
-                };
-              }),
+              shiftId: activeShiftId,
+              lines: lines.map((l) => ({
+                movementId: `mov-void-${generateUlid()}`,
+                // A no-stock line is found by the movement it wrote, never by its quantity: a
+                // delivery may have covered it fully or in part since (final review A, MUST 2).
+                ...(l.batch_id === null && l.movement_id
+                  ? { originalMovementId: l.movement_id }
+                  : {}),
+                batchId: l.batch_id,
+                productId: l.product_id,
+                qtyBase: l.qty_base,
+              })),
             },
           },
           {
@@ -1370,6 +1392,10 @@ export function RetailPos({
   };
 
   const requestRefundSale = (sale: RecentSaleRecord) => {
+    if (!activeShiftId) {
+      setSafetyAlert('Open a shift first: a refund is counted in the shift where it happens.');
+      return;
+    }
     askApproval(
       {
         permission: 'sale.refund',
@@ -1397,6 +1423,7 @@ export function RetailPos({
               originalSaleId: sale.id,
               reason,
               createdAt: new Date().toISOString(),
+              shiftId: activeShiftId,
               lines: batchedLines.map((l) => ({
                 movementId: `mov-ref-${generateUlid()}`,
                 batchId: l.batch_id ?? '',
@@ -1600,6 +1627,43 @@ export function RetailPos({
           className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-medium text-red-800"
         >
           {safetyAlert}
+        </div>
+      )}
+      {unknownBatch && (
+        <div
+          role="alert"
+          data-testid="pos-unknown-batch"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <p className="font-medium">
+            {unknownBatch.stockless
+              ? `Batch ${unknownBatch.batchNo} of ${unknownBatch.brandName} shows no stock on this system.`
+              : `Batch ${unknownBatch.batchNo} of ${unknownBatch.brandName} is not on record here.`}{' '}
+            It could be a pack that was never received, or a recalled batch. Check the pack before
+            selling.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              data-testid="unknown-batch-sell"
+              onClick={() => {
+                const target = unknownBatch;
+                setUnknownBatch(null);
+                addProductToCart(target.productId, 1);
+              }}
+              className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white"
+            >
+              Sell from the next batch (FEFO)
+            </button>
+            <button
+              type="button"
+              data-testid="unknown-batch-cancel"
+              onClick={() => setUnknownBatch(null)}
+              className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       {statusBanner && (
@@ -1827,16 +1891,11 @@ export function RetailPos({
                             const rawVal = e.target.value;
                             const parsed = parseDosageShorthand(rawVal, unitWord);
                             updateCart((prev) =>
-                              prev.map((l, i) =>
-                                i === idx
-                                  ? {
-                                      ...l,
-                                      dosageShorthand: rawVal,
-                                      labelInstructions: parsed?.instructions ?? null,
-                                      suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
-                                    }
-                                  : l,
-                              ),
+                              updateGroupMeta(prev, lineGroupKey(line), () => ({
+                                dosageShorthand: rawVal,
+                                labelInstructions: parsed?.instructions ?? null,
+                                suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
+                              })),
                             );
                           }}
                           className="w-28 rounded border border-slate-200 px-2 py-0.5 text-xs font-mono"
@@ -1848,17 +1907,11 @@ export function RetailPos({
                             onClick={() => {
                               const parsed = parseDosageShorthand(preset.shorthand, unitWord);
                               updateCart((prev) =>
-                                prev.map((l, i) =>
-                                  i === idx
-                                    ? {
-                                        ...l,
-                                        dosageShorthand: preset.shorthand,
-                                        labelInstructions:
-                                          parsed?.instructions ?? preset.instructions,
-                                        suggestedBaseQty: preset.suggestedBaseQty,
-                                      }
-                                    : l,
-                                ),
+                                updateGroupMeta(prev, lineGroupKey(line), () => ({
+                                  dosageShorthand: preset.shorthand,
+                                  labelInstructions: parsed?.instructions ?? preset.instructions,
+                                  suggestedBaseQty: preset.suggestedBaseQty,
+                                })),
                               );
                             }}
                             className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-200"
@@ -1884,16 +1937,13 @@ export function RetailPos({
                                 data-testid={`warn-${code}-${String(idx)}`}
                                 aria-pressed={on}
                                 onClick={() => {
+                                  // The same set on every line of the request: ticked from this
+                                  // line's state, so all lines end up agreeing.
+                                  const turnOn = !on;
                                   updateCart((prev) =>
-                                    prev.map((l, i) => {
-                                      if (i !== idx) return l;
-                                      const cur = l.labelWarnings ?? [];
-                                      return {
-                                        ...l,
-                                        labelWarnings: cur.includes(code)
-                                          ? cur.filter((c) => c !== code)
-                                          : [...cur, code],
-                                      };
+                                    updateGroupMeta(prev, lineGroupKey(line), (l) => {
+                                      const cur = (l.labelWarnings ?? []).filter((c) => c !== code);
+                                      return { labelWarnings: turnOn ? [...cur, code] : cur };
                                     }),
                                   );
                                 }}
@@ -1907,21 +1957,36 @@ export function RetailPos({
                               </button>
                             );
                           })}
-                        {line.suggestedBaseQty && line.unitBaseQty === 1 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!line.suggestedBaseQty) return;
-                              addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
-                                targetUnitLevel: line.unitLevel,
-                                replaceLineIndex: idx,
-                              });
-                            }}
-                            className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-900"
-                          >
-                            Set qty {line.suggestedBaseQty}
-                          </button>
-                        )}
+                        {line.suggestedBaseQty &&
+                          doseUnitIsBaseUnit(
+                            unitWord,
+                            productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)
+                              ?.name,
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!line.suggestedBaseQty) return;
+                                const baseLevel = productsById
+                                  .get(line.productId)
+                                  ?.units.find((u) => u.baseQty === 1)?.level;
+                                // Replaces EVERY line of this product, whatever its unit.
+                                addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+                                  ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
+                                  replaceKeys: [
+                                    ...new Set(
+                                      cart
+                                        .filter((l) => l.productId === line.productId)
+                                        .map((l) => lineGroupKey(l)),
+                                    ),
+                                  ],
+                                });
+                              }}
+                              className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-900"
+                            >
+                              Set qty {line.suggestedBaseQty}
+                            </button>
+                          )}
                       </div>
                     </li>
                   );
@@ -1962,7 +2027,7 @@ export function RetailPos({
                 disabled={cart.length === 0 || submittingSale}
                 onClick={() => {
                   setTenderError(null);
-                  setTenderOpen(true);
+                  if (ensureShiftOpen()) setTenderOpen(true);
                 }}
                 className="rounded-lg bg-[var(--brand-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-40"
               >

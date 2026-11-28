@@ -47,7 +47,9 @@ describe('M14 schema versioning', () => {
     try {
       await addProduct(h, 'p1', { brandName: 'Keep me' });
       await setVersion(h, 0);
-      const r = await runLedgerMigrations(h.db, { rebuild: rebuildProjections }); // migration 4 replays the ops
+      const r = await runLedgerMigrations(h.db, {
+        rebuild: async (d) => void (await rebuildProjections(d)),
+      }); // migration 4 replays the ops
       expect(r.from).toBe(0);
       expect(r.applied).toHaveLength(LEDGER_MIGRATIONS.length);
       expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
@@ -209,7 +211,7 @@ describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atom
       await sql`DROP INDEX idx_sale_lines_movement`.execute(h.db);
       await sql`ALTER TABLE sale_lines DROP COLUMN movement_id`.execute(h.db);
       await setVersion(h, 2);
-      await runLedgerMigrations(h.db, { rebuild: rebuildProjections });
+      await runLedgerMigrations(h.db, { rebuild: async (d) => void (await rebuildProjections(d)) });
       expect(await links(h)).toEqual([
         { id: 'ln-1', movement_id: 'mov-1' },
         { id: 'ln-2', movement_id: 'mov-2' },
@@ -236,7 +238,7 @@ describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atom
       expect(await readSchemaVersion(h.db)).toBe(2);
 
       await sql`DROP TRIGGER m14_cut`.execute(h.db);
-      await runLedgerMigrations(h.db, { rebuild: rebuildProjections });
+      await runLedgerMigrations(h.db, { rebuild: async (d) => void (await rebuildProjections(d)) });
       expect(await links(h)).toEqual([
         { id: 'ln-1', movement_id: 'mov-1' },
         { id: 'ln-2', movement_id: 'mov-2' },

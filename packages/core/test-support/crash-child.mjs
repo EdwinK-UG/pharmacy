@@ -53,6 +53,19 @@ if (first === 1) {
     },
     ctx(0),
   );
+  // A sale needs an open shift on this till (final review A).
+  await bus.dispatch(
+    {
+      type: 'shift.opened',
+      payload: {
+        shiftId: 'shift-crash',
+        userId: 'usr-till',
+        openingFloatUgx: 0,
+        openedAt: '2026-11-28T07:30:00Z',
+      },
+    },
+    ctx(0),
+  );
 }
 console.log('READY');
 
@@ -65,6 +78,7 @@ for (let n = first; ; n += 1) {
         saleId: `sale-${n}`,
         number: `RCP-CR-${String(n).padStart(6, '0')}`,
         channel: 'retail',
+        shiftId: 'shift-crash',
         cashierId: 'usr-till',
         subtotalUgx: 4_000 + 800,
         discountUgx: 0,
