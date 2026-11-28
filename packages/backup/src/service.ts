@@ -226,7 +226,12 @@ export const EMPTY_DRIVE_STATE: DriveState = {
  */
 export function driveStateAfterRestore(meta: SnapshotMeta, deviceId: string): DriveState {
   const head = meta.chainHeads.find((h) => h.deviceId === deviceId);
-  return { ...EMPTY_DRIVE_STATE, uploadedSeq: head?.seq ?? 0, lastSnapshotAtMs: null };
+  return driveStateAtHead(head?.seq ?? 0);
+}
+
+/** Drive bookkeeping that starts a new timeline from this device's current head. */
+export function driveStateAtHead(headSeq: number): DriveState {
+  return { ...EMPTY_DRIVE_STATE, uploadedSeq: headSeq, lastSnapshotAtMs: null };
 }
 
 export interface DriveCycleOptions {

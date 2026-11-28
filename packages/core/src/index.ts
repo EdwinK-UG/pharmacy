@@ -216,6 +216,7 @@ export {
   applyOpToProjections,
   rebuildProjections,
   verifyLedgerIntegrity,
+  unfinishedRestoreIds,
   verifyOpChain,
   type LedgerIntegrityReport,
 } from './projections.js';

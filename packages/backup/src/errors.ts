@@ -26,6 +26,16 @@ export class BackupCorruptError extends Error {
   }
 }
 
+/** A restore on this PC was cut short: finish it (enter the backup key) before backing up. */
+export class RestoreUnfinishedError extends Error {
+  constructor() {
+    super(
+      'A restore on this computer was not finished. Finish it first (enter the backup passphrase or recovery key), then back up',
+    );
+    this.name = 'RestoreUnfinishedError';
+  }
+}
+
 /** The ledger already fails its hash check, so a backup would hide the damage: refused. */
 export class BackupIntegrityError extends Error {
   constructor(message: string) {

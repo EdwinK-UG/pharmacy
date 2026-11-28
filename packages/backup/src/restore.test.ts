@@ -19,7 +19,15 @@ import { applySegments, buildSegment } from './segments.js';
 import { canonicalJson, sha256Hex } from '@dawa/core';
 import { RestoreVerificationError } from './errors.js';
 import { repairRestoreRecords, replaceDatabase } from './restore.js';
-import { createFileBackup, driveStateAfterRestore, restoreFromBackup } from './service.js';
+import {
+  createFileBackup,
+  driveStateAfterRestore,
+  driveStateAtHead,
+  EMPTY_DRIVE_STATE,
+  restoreFromBackup,
+  runDriveCycle,
+} from './service.js';
+import { GDriveTransport, MemoryDriveApi } from './drive.js';
 import { createSnapshot, dbContentDigest, parseSnapshot } from './snapshot.js';
 import { CHEAP_KDF, newLedger, populate, type Ledger } from './testkit.js';
 
@@ -711,6 +719,60 @@ describe('review fixes: durable restore record, no laundering, key proof without
     expect(report.linkOnlyOps).toBe(4); // 3 from the snapshot + the new user
     await rebuildProjections(target.db);
     expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+  });
+
+  it('nothing is backed up while a restore is unfinished (file, snapshot or Drive segment); after the repair it is, and it restores', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const target = await freshInstall();
+    await replaceDatabase(target.db, parseSnapshot(opened.plaintext), {
+      restoreId: 'rs-half',
+      restoredAtMs: Date.now(),
+      destination: 'file',
+      keyCheck: dataKeyCheck(opened.dataKey),
+      keyring: keyringOf(keys.keyset),
+    });
+    const env = {
+      db: target.db,
+      bus: target.bus,
+      deviceId: 'dev-new',
+      keyset: keys.keyset,
+      actorUserId: 'system:upkeep',
+    };
+    await expect(createFileBackup(env)).rejects.toMatchObject({ name: 'RestoreUnfinishedError' });
+    await expect(buildSegment(target.db, 'dev-old', 0, Date.now())).rejects.toMatchObject({
+      name: 'RestoreUnfinishedError',
+    });
+    const api = new MemoryDriveApi();
+    await expect(
+      runDriveCycle(env, new GDriveTransport(api, keys.keyset), EMPTY_DRIVE_STATE, {
+        segmentMinutes: 15,
+        snapshotHours: 24,
+      }),
+    ).rejects.toMatchObject({ name: 'RestoreUnfinishedError' });
+    expect(api.files.size).toBe(0); // nothing uploaded, nothing recorded
+    expect(await target.db.selectFrom('backup_status').selectAll().execute()).toEqual([]);
+
+    const ids = {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: 'dev-new',
+      nowMs: Date.now(),
+    };
+    await repairRestoreRecords(target.db, target.bus, ids);
+    const again = await createFileBackup(env);
+    const third = await freshInstall('dev-third');
+    const res = await restoreInto(third, again.bytes, { passphrase: PASS });
+    expect(res.summary.integrity.valid).toBe(true);
+  });
+
+  it('driveStateAtHead starts a new timeline at the given head', () => {
+    expect(driveStateAtHead(42)).toMatchObject({
+      uploadedSeq: 42,
+      lastSnapshotAtMs: null,
+      lastSegmentAtMs: null,
+    });
   });
 
   it('only credential ops are redacted: a hash-shaped string in any other op is left alone', async () => {

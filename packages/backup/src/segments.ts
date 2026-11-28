@@ -1,8 +1,8 @@
-import type { CommandBus, Op } from '@dawa/core';
+import { unfinishedRestoreIds, type CommandBus, type Op } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { type Kysely } from 'kysely';
 import { fromUtf8, utf8 } from './bytes.js';
-import { BackupFormatError } from './errors.js';
+import { BackupFormatError, RestoreUnfinishedError } from './errors.js';
 import { redactOpForBackup } from './redaction.js';
 
 type Runner = Kysely<LedgerDatabase>;
@@ -35,6 +35,7 @@ export async function buildSegment(
   afterSeq: number,
   nowMs: number,
 ): Promise<{ payload: SegmentPayload; plaintext: Uint8Array } | null> {
+  if ((await unfinishedRestoreIds(db)).length > 0) throw new RestoreUnfinishedError();
   const rows = await db
     .selectFrom('ops')
     .selectAll()

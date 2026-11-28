@@ -53,6 +53,7 @@ export {
   BackupCorruptError,
   BackupFormatError,
   BackupIntegrityError,
+  RestoreUnfinishedError,
   RestoreVerificationError,
   WrongKeyError,
 } from './errors.js';
@@ -84,6 +85,7 @@ export {
 export {
   createFileBackup,
   driveStateAfterRestore,
+  driveStateAtHead,
   EMPTY_DRIVE_STATE,
   planDriveRestore,
   restoreFromBackup,

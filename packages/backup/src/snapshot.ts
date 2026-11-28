@@ -1,10 +1,15 @@
-import { exportMetadata, LOCKED_CREDENTIAL_HASH, type ExportMetadata } from '@dawa/core';
+import {
+  exportMetadata,
+  LOCKED_CREDENTIAL_HASH,
+  unfinishedRestoreIds,
+  type ExportMetadata,
+} from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { sql, type Kysely } from 'kysely';
 import { bytesToHex, fromUtf8, utf8 } from './bytes.js';
 import { redactOpForBackup } from './redaction.js';
-import { BackupFormatError } from './errors.js';
+import { BackupFormatError, RestoreUnfinishedError } from './errors.js';
 
 /**
  * A logical snapshot of the whole database (ADR-011 §1): every table, every row, read inside ONE
@@ -246,6 +251,9 @@ export interface Snapshot {
 
 export async function createSnapshot(db: Runner, ctx: CreateSnapshotContext): Promise<Snapshot> {
   return db.transaction().execute(async (trx) => {
+    // A snapshot of a half-finished restore would hold credential ops nothing vouches for, and
+    // could never be restored. Refuse until the restore record exists.
+    if ((await unfinishedRestoreIds(trx)).length > 0) throw new RestoreUnfinishedError();
     const dump = await dumpDatabase(trx);
     const exportMeta = await exportMetadata(trx, 'backup', ctx.backupId, {
       deviceId: ctx.deviceId,

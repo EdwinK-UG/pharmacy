@@ -111,10 +111,16 @@ those ops cannot be recomputed after a restore. Three rules keep this from weake
    the list gets no exemption (tested).
 3. Everything else is fully verified, inside the restore transaction, before it commits.
 
-Honest limit: someone who can rewrite BOTH a restored credential op and the chained
-`ledger.restored` op and everything after it can still do so, as with any hash chain held by one
-device; they could equally edit the `users` table. The audit page says how many records are
-checked by link and digest only.
+Honest limit, stated plainly: the chain has no key, and one device holds it. Someone with write
+access to the database can edit a sign-in op (a cashier made owner) and then append ONE
+`ledger.restored` op, with a correctly computed hash, that lists the edited op and its new digest.
+Every existing hash is untouched, so nothing has to be rewritten and the ledger then verifies. This
+is inherent to an unkeyed chain on one device (they could equally edit the `users` table); the
+tells are an audit entry "Restored from a ... backup" that never happened and a non-zero count of
+"checked by their place in the chain only" on the audit page. Phase 2 sync (a second device holding
+the chain head) is what closes it. Separately, **nothing is backed up while a restore is
+unfinished** (`RestoreUnfinishedError` in the snapshot and the segment builder): such a snapshot
+holds credential ops nothing vouches for and could never be restored.
 
 ### 5. Credentials across a restore: how the owner always gets back in
 

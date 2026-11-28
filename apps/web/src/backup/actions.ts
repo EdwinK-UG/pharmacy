@@ -9,7 +9,7 @@ import {
   createBackupKeys,
   createFileBackup,
   driveStateAfterRestore,
-  EMPTY_DRIVE_STATE,
+  driveStateAtHead,
   GDriveTransport,
   repairRestoreRecords,
   RestDriveApi,
@@ -224,27 +224,22 @@ async function afterRestore(result: RestoreResult, deviceId: string): Promise<Re
  */
 export async function finishRestoreRecords(): Promise<void> {
   const { db, bus, deviceId } = await getAppLedger();
-  const repaired = await repairRestoreRecords(db, bus, {
+  await repairRestoreRecords(db, bus, {
     tenantId: 'ten-local',
     branchId: 'br-main',
     deviceId,
     nowMs: Date.now(),
   });
-  if (repaired > 0) {
-    // The restore was cut short before `afterRestore` could reset Drive: do it now. Cursor at this
-    // device's current head (everything up to it is in the restored data), fresh snapshot due.
-    const head = await db
-      .selectFrom('ops')
-      .select((eb) => eb.fn.max('seq').as('m'))
-      .where('device_id', '=', deviceId)
-      .executeTakeFirst();
-    saveDriveState({
-      ...EMPTY_DRIVE_STATE,
-      uploadedSeq: Number(head?.m ?? 0),
-      lastSnapshotAtMs: null,
-    });
-    publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
-  }
+  // Whenever the key is proven after a restore (nobody can have written ops yet): reset Drive to a
+  // new timeline. This covers a restore cut short before `afterRestore` ran, and a cut in the small
+  // window after the record was appended. Cursor at this device's current head, fresh snapshot due.
+  const head = await db
+    .selectFrom('ops')
+    .select((eb) => eb.fn.max('seq').as('m'))
+    .where('device_id', '=', deviceId)
+    .executeTakeFirst();
+  saveDriveState(driveStateAtHead(Number(head?.m ?? 0)));
+  publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
 }
 
 export function restoreFromFileBytes(

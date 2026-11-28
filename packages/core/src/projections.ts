@@ -2110,6 +2110,24 @@ export async function rebuildProjections(
   });
 }
 
+/**
+ * Restores whose database was replaced but whose chained `ledger.restored` op is not appended yet
+ * (an interrupted restore). Until that record exists the redactions cannot be authenticated, so
+ * integrity reports not-valid and nothing may be backed up (a backup of this state could never be
+ * restored). `repairRestoreRecords` finishes them.
+ */
+export async function unfinishedRestoreIds(db: Kysely<LedgerDatabase>): Promise<string[]> {
+  const restoreRows = await db.selectFrom('ledger_restores').select('restore_id').execute();
+  if (restoreRows.length === 0) return [];
+  const ops = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'ledger.restored')
+    .execute();
+  const done = new Set(ops.map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId));
+  return restoreRows.map((r) => r.restore_id).filter((id) => !done.has(id));
+}
+
 export interface LedgerIntegrityReport {
   valid: boolean;
   checkedOps: number;
@@ -2200,19 +2218,7 @@ export async function verifyLedgerIntegrity(
 
   // A restore replaced the database but its chained record is not appended yet: until it is, the
   // redactions it vouches for cannot be authenticated, so the ledger is not reported as valid.
-  const restoreRows = await db.selectFrom('ledger_restores').select('restore_id').execute();
-  let unfinishedRestores = 0;
-  if (restoreRows.length > 0) {
-    const ops = await db
-      .selectFrom('ops')
-      .select('payload')
-      .where('type', '=', 'ledger.restored')
-      .execute();
-    const done = new Set(
-      ops.map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId),
-    );
-    unfinishedRestores = restoreRows.filter((r) => !done.has(r.restore_id)).length;
-  }
+  const unfinishedRestores = (await unfinishedRestoreIds(db)).length;
 
   return {
     valid:
