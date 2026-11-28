@@ -13,6 +13,7 @@ import {
   minimumMarginPriceUgx,
   resolveUnitPrice,
 } from './pricing.js';
+import { openTestShift } from './test-harness.js';
 import { baseQty } from './units.js';
 import { ugx } from './money.js';
 import { deriveWholesaleOrder, type OrderProductInput } from './wholesale-order.js';
@@ -1002,6 +1003,7 @@ describe('M07 wholesale desk: ledger flow', () => {
   it('rebuilds all wholesale projections identically from the op log', async () => {
     const h = await setup();
     try {
+      await openTestShift(h); // cash taken on a receivable needs an open shift
       await seedCatalogue(h);
       await setSetting(h, 'wholesale.signedOrder', 'follow_up');
       await setSetting(h, 'wholesale.creditLimitMode', 'warn');
@@ -1058,6 +1060,7 @@ describe('M07 wholesale desk: ledger flow', () => {
             paymentId: 'rcpt-1',
             customerId: 'c1',
             method: 'cash',
+            shiftId: 'shift-t',
             amountUgx: 20_000,
             receivedAt: '2026-12-01T09:00:00.000Z',
             allocations: [{ documentId: 'doc-1', amountUgx: 20_000 }],

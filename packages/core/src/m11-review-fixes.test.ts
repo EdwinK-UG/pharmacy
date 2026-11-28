@@ -99,6 +99,16 @@ const install = (h: TestHarness, licence: Licence, actor: string) =>
     h.ctx({ actorUserId: actor, nowMs: NOW }),
   );
 
+/** A sale needs an open shift on this till (final review A); the owner opens it. */
+const openShift = (h: TestHarness) =>
+  h.bus.dispatch(
+    {
+      type: 'shift.opened',
+      payload: { shiftId: 'shift-t', userId: 'usr-owner', openingFloatUgx: 0, openedAt: AT },
+    },
+    h.ctx({ actorUserId: 'usr-owner', nowMs: NOW }),
+  );
+
 let n = 0;
 const sale = () => {
   n += 1;
@@ -106,6 +116,7 @@ const sale = () => {
     saleId: `sale-rf-${String(n)}`,
     number: `RCP-T1-${String(n).padStart(6, '0')}`,
     channel: 'retail' as const,
+    shiftId: 'shift-t',
     cashierId: 'usr-owner',
     subtotalUgx: 4000,
     discountUgx: 0,
@@ -148,6 +159,7 @@ async function pharmacyWithUsers(policy: LicencePolicy = POLICY): Promise<TestHa
   await addUser(h, 'usr-owner', 'owner', 'bootstrap');
   await addUser(h, 'usr-cash', 'cashier', 'usr-owner');
   await addUser(h, 'usr-pharm', 'pharmacist', 'usr-owner');
+  await openShift(h);
   await install(h, licenceFor(DEVICE_KEY.secretKeyHex), 'usr-owner');
   await h.bus.dispatch(
     {
@@ -201,6 +213,7 @@ describe('M11 review: a pharmacy that already has users can always recover its l
       qtyBase: 5000,
     });
     await addUser(h, 'usr-owner', 'owner', 'bootstrap');
+    await openShift(h);
     await install(h, licenceFor(DEVICE_KEY.secretKeyHex), 'usr-owner'); // lists the OLD key
     await h.bus.dispatch(
       {

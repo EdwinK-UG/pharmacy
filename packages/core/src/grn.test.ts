@@ -53,6 +53,20 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
         { ...ctx, nowMs: (ctx.nowMs ?? 0) + 10 },
       );
 
+      // A sale needs an open shift on this till (final review A)
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-t',
+            userId: 'usr-clerk',
+            openingFloatUgx: 0,
+            openedAt: '2026-11-27T07:00:00Z',
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 15 },
+      );
+
       // Simulate an earlier negative-stock retail sale of 20 capsules (unallocated)
       await bus.dispatch(
         {
@@ -61,6 +75,7 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
             saleId: 'sale-neg-1',
             number: 'RCP-RCV1-000001',
             channel: 'retail',
+            shiftId: 'shift-t',
             cashierId: 'usr-cashier',
             subtotalUgx: 7000,
             discountUgx: 0,
@@ -381,6 +396,20 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
         { ...ctx, nowMs: (ctx.nowMs ?? 0) + 5 },
       );
 
+      // A sale needs an open shift on this till (final review A)
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId: 'shift-t',
+            userId: 'usr-clerk',
+            openingFloatUgx: 0,
+            openedAt: '2026-11-27T07:00:00Z',
+          },
+        },
+        { ...ctx, nowMs: (ctx.nowMs ?? 0) + 6 },
+      );
+
       // Record -50 unallocated sale on BOTH prod-spill and prod-partial
       await bus.dispatch(
         {
@@ -389,6 +418,7 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
             saleId: 'sale-neg-both',
             number: 'RCP-RCV2-000001',
             channel: 'retail',
+            shiftId: 'shift-t',
             cashierId: 'usr-cashier',
             subtotalUgx: 30000,
             discountUgx: 0,

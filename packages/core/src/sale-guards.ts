@@ -1,0 +1,132 @@
+import type { LedgerDatabase } from '@dawa/db';
+import type { Transaction } from 'kysely';
+import type { LedgerOpPayloadMap } from './ops.js';
+
+type Trx = Transaction<LedgerDatabase>;
+
+/** A till rule that the payload broke (no open shift, stock over the batch, bad discount ...). */
+export class SaleValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SaleValidationError';
+  }
+}
+
+/**
+ * The shift must be open and belong to this device. A sale, a cash refund or a cash payment that
+ * lands in a closed or foreign shift would change a Z-report that was already counted.
+ */
+export async function requireOpenShift(
+  trx: Trx,
+  shiftId: string | null | undefined,
+  deviceId: string,
+  what: string,
+): Promise<void> {
+  if (!shiftId) {
+    throw new SaleValidationError(`${what} needs an open shift on this device: open a shift first`);
+  }
+  const shift = await trx
+    .selectFrom('shifts')
+    .select(['status', 'device_id'])
+    .where('id', '=', shiftId)
+    .executeTakeFirst();
+  if (!shift || shift.device_id !== deviceId || shift.status !== 'open') {
+    throw new SaleValidationError(`${what}: shift ${shiftId} is not an open shift on this device`);
+  }
+}
+
+/**
+ * Money and stock invariants of a retail sale that the UI is not trusted to keep (Final review A):
+ *  - an open shift on this device (item 6), so every sale lands in a Z-report;
+ *  - a line discount never exceeds the line's gross (item 12);
+ *  - non-cash payments never exceed the total, so change comes only out of cash (item 13);
+ *  - a batched line may not take more than the batch holds unless the actor or the approver holds
+ *    `stock.negative_override` (item 5): a parked or restored cart must not skip that approval.
+ */
+export async function guardRetailSale(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['sale.completed'],
+  deviceId: string,
+  negativeStockApproved: boolean,
+): Promise<void> {
+  await requireOpenShift(trx, payload.shiftId, deviceId, 'A sale');
+
+  for (const line of payload.lines) {
+    const gross = line.qty * line.unitPriceUgx;
+    if (line.discountUgx > gross) {
+      throw new SaleValidationError(
+        `Line discount ${String(line.discountUgx)} is more than the line total ${String(gross)}`,
+      );
+    }
+  }
+
+  const nonCash = payload.payments
+    .filter((p) => p.method !== 'cash')
+    .reduce((a, p) => a + p.amountUgx, 0);
+  if (nonCash > payload.totalUgx) {
+    throw new SaleValidationError(
+      `Non-cash payments (${String(nonCash)}) are more than the sale total (${String(payload.totalUgx)}): only cash can give change`,
+    );
+  }
+
+  if (negativeStockApproved) return;
+  const wanted = new Map<string, number>();
+  for (const line of payload.lines) {
+    if (!line.batchId) continue;
+    wanted.set(line.batchId, (wanted.get(line.batchId) ?? 0) + line.qtyBase);
+  }
+  for (const [batchId, qty] of wanted) {
+    const level = await trx
+      .selectFrom('stock_levels')
+      .select('qty_base')
+      .where('batch_id', '=', batchId)
+      .executeTakeFirst();
+    const onHand = level?.qty_base ?? 0;
+    if (qty > onHand) {
+      throw new SaleValidationError(
+        `Batch ${batchId} has ${String(onHand)} in stock but the sale takes ${String(qty)}: selling more than the batch holds needs a manager's negative-stock approval`,
+      );
+    }
+  }
+}
+
+/** A void or refund names its shift only when given; if given it must be open on this device. */
+export async function guardSaleReversal(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['sale.voided'] | LedgerOpPayloadMap['sale.refunded'],
+  deviceId: string,
+): Promise<void> {
+  if (!payload.shiftId) return;
+  await requireOpenShift(trx, payload.shiftId, deviceId, 'A void or refund');
+}
+
+/** A no-stock void line must point at a line of the sale being voided. */
+export async function guardVoidLinks(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['sale.voided'],
+): Promise<void> {
+  for (const line of payload.lines) {
+    if (!line.originalMovementId) continue;
+    const found = await trx
+      .selectFrom('sale_lines')
+      .select('id')
+      .where('movement_id', '=', line.originalMovementId)
+      .where('sale_id', '=', payload.originalSaleId)
+      .executeTakeFirst();
+    if (!found) {
+      throw new SaleValidationError(
+        `Void line points at ${line.originalMovementId}, which is not a line of sale ${payload.originalSaleId}`,
+      );
+    }
+  }
+}
+
+/** Cash taken on a receivable goes into an open shift's drawer (item 8). */
+export async function guardWholesaleCash(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['wholesale.payment_received'],
+  deviceId: string,
+): Promise<void> {
+  if (payload.method !== 'cash') return;
+  await requireOpenShift(trx, payload.shiftId, deviceId, 'A cash payment');
+}

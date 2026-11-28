@@ -116,8 +116,15 @@ export interface ShiftZReport {
   discountsUgx: Ugx;
   netSalesUgx: Ugx;
   paymentsByMethod: Record<string, Ugx>;
-  /** Cash handed back for wholesale returns during this shift (already netted from expected). */
+  /**
+   * Cash that left the drawer during this shift for wholesale returns and for retail voids and
+   * refunds of sales made in an EARLIER shift (already netted from expected).
+   */
   cashRefundsUgx: Ugx;
+  /** Cash taken on wholesale receivables during this shift (already added to expected). */
+  wholesaleCashReceivedUgx: Ugx;
+  /** Voids and refunds done in this shift for sales of an earlier shift (cash is in `cashRefundsUgx`). */
+  earlierShiftReversalsCount: number;
   expectedCashUgx: Ugx;
   countedCashUgx: Ugx | null;
   cashVarianceUgx: Ugx | null;
@@ -142,9 +149,26 @@ export async function computeShiftZReport(
 
   const sales = await db.selectFrom('sales').selectAll().where('shift_id', '=', shiftId).execute();
 
-  const completedSales = sales.filter((s) => s.status === 'completed');
-  const voidedSalesCount = sales.filter((s) => s.status === 'voided').length;
-  const refundedSalesCount = sales.filter((s) => s.status === 'refunded').length;
+  // A sale voided or refunded in ANOTHER shift stays in its own shift's figures, so a closed
+  // Z-report never changes afterwards; the cash goes out in the shift where it happened (below).
+  const reversedElsewhere = new Set(
+    (
+      await sql<{ sale_id: string }>`
+        SELECT e.sale_id AS sale_id FROM shift_cash_events e
+        JOIN sales s ON s.id = e.sale_id
+        WHERE s.shift_id = ${shiftId} AND e.shift_id <> ${shiftId}
+          AND e.kind IN ('sale_void', 'sale_refund')`.execute(db)
+    ).rows.map((r) => r.sale_id),
+  );
+  const completedSales = sales.filter(
+    (s) => s.status === 'completed' || reversedElsewhere.has(s.id),
+  );
+  const voidedSalesCount = sales.filter(
+    (s) => s.status === 'voided' && !reversedElsewhere.has(s.id),
+  ).length;
+  const refundedSalesCount = sales.filter(
+    (s) => s.status === 'refunded' && !reversedElsewhere.has(s.id),
+  ).length;
 
   const grossSalesUgx = sumUgx(completedSales.map((s) => ugx(s.subtotal)));
   const discountsUgx = sumUgx(completedSales.map((s) => ugx(s.discount)));
@@ -204,9 +228,21 @@ export async function computeShiftZReport(
     .select(sql<number>`COALESCE(SUM(amount_ugx), 0)`.as('total'))
     .where('shift_id', '=', shiftId)
     .executeTakeFirst();
-  const cashRefundsUgx = ugx(Number(refundRow?.total ?? 0));
+  const earlier = await sql<{ n: number; total: number }>`
+    SELECT COUNT(*) AS n, COALESCE(SUM(e.amount_ugx), 0) AS total FROM shift_cash_events e
+    LEFT JOIN sales s ON s.id = e.sale_id
+    WHERE e.shift_id = ${shiftId} AND e.kind IN ('sale_void', 'sale_refund')
+      AND (s.shift_id IS NULL OR s.shift_id <> ${shiftId})`.execute(db);
+  const cashRefundsUgx = ugx(Number(refundRow?.total ?? 0) + Number(earlier.rows[0]?.total ?? 0));
+  const wholesaleIn = await sql<{ total: number }>`
+    SELECT COALESCE(SUM(amount_ugx), 0) AS total FROM shift_cash_events
+    WHERE shift_id = ${shiftId} AND kind = 'wholesale_payment'`.execute(db);
+  const wholesaleCashReceivedUgx = ugx(Number(wholesaleIn.rows[0]?.total ?? 0));
   const expectedCashUgx = ugx(
-    (openingFloatUgx as number) + (cashCollected as number) - (cashRefundsUgx as number),
+    (openingFloatUgx as number) +
+      (cashCollected as number) +
+      (wholesaleCashReceivedUgx as number) -
+      (cashRefundsUgx as number),
   );
   const countedCashUgx = shift.counted_cash !== null ? ugx(shift.counted_cash) : null;
   const cashVarianceUgx = countedCashUgx !== null ? subUgx(countedCashUgx, expectedCashUgx) : null;
@@ -227,6 +263,8 @@ export async function computeShiftZReport(
     netSalesUgx,
     paymentsByMethod,
     cashRefundsUgx,
+    wholesaleCashReceivedUgx,
+    earlierShiftReversalsCount: Number(earlier.rows[0]?.n ?? 0),
     expectedCashUgx,
     countedCashUgx,
     cashVarianceUgx,

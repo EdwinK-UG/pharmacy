@@ -2,6 +2,8 @@ export { canonicalJson } from './canonical.js';
 export {
   allocateProductForCart,
   computeRemainingBatches,
+  priceSplitPieces,
+  type PricedSegment,
   type CartAllocationResult,
   type CartUnitSpec,
   type ExistingCartBatchAllocation,
@@ -360,3 +362,4 @@ export {
   type RolePermissionTable,
 } from './permissions.js';
 export * from './reports/index.js';
+export { SaleValidationError } from './sale-guards.js';

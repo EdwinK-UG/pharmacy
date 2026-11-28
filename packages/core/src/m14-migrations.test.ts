@@ -8,7 +8,7 @@ import {
 import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { rebuildProjections } from './projections.js';
-import { addProduct, setupHarness, type TestHarness } from './test-harness.js';
+import { addProduct, openTestShift, setupHarness, type TestHarness } from './test-harness.js';
 
 /** M14 (ADR-013): the schema version, ordered transactional migrations, and the M13 carry-over. */
 
@@ -47,7 +47,7 @@ describe('M14 schema versioning', () => {
     try {
       await addProduct(h, 'p1', { brandName: 'Keep me' });
       await setVersion(h, 0);
-      const r = await runLedgerMigrations(h.db);
+      const r = await runLedgerMigrations(h.db, { rebuild: rebuildProjections }); // migration 4 replays the ops
       expect(r.from).toBe(0);
       expect(r.applied).toHaveLength(LEDGER_MIGRATIONS.length);
       expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
@@ -161,6 +161,7 @@ describe('M14 schema versioning', () => {
 describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atomic step', () => {
   async function seedTwoNoStockLines(h: TestHarness): Promise<void> {
     await addProduct(h, 'pn', { brandName: 'Zinc' });
+    await openTestShift(h, 'shift-t', 0, 'usr-a'); // a sale needs an open shift
     // ONE sale holding TWO no-stock lines of the same product: the old date-and-count guess could
     // not tell them apart and left both unlinked.
     const line = (n: number) => ({
@@ -183,7 +184,7 @@ describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atom
           number: 'RCP-N-1',
           channel: 'retail',
           cashierId: 'usr-a',
-          shiftId: null,
+          shiftId: 'shift-t',
           subtotalUgx: 2_800,
           discountUgx: 0,
           taxUgx: 0,
@@ -208,7 +209,7 @@ describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atom
       await sql`DROP INDEX idx_sale_lines_movement`.execute(h.db);
       await sql`ALTER TABLE sale_lines DROP COLUMN movement_id`.execute(h.db);
       await setVersion(h, 2);
-      await runLedgerMigrations(h.db);
+      await runLedgerMigrations(h.db, { rebuild: rebuildProjections });
       expect(await links(h)).toEqual([
         { id: 'ln-1', movement_id: 'mov-1' },
         { id: 'ln-2', movement_id: 'mov-2' },
@@ -235,7 +236,7 @@ describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atom
       expect(await readSchemaVersion(h.db)).toBe(2);
 
       await sql`DROP TRIGGER m14_cut`.execute(h.db);
-      await runLedgerMigrations(h.db);
+      await runLedgerMigrations(h.db, { rebuild: rebuildProjections });
       expect(await links(h)).toEqual([
         { id: 'ln-1', movement_id: 'mov-1' },
         { id: 'ln-2', movement_id: 'mov-2' },

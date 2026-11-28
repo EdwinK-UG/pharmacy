@@ -400,6 +400,24 @@ export interface WholesaleCashRefundsTable {
   at: string;
 }
 
+/**
+ * Cash that crossed the drawer of one shift outside `sale.completed` (Final review A, items 7
+ * and 8). One row per op: a retail void or refund (`sale_void` / `sale_refund`, with the sale it
+ * reversed) or a wholesale payment taken in cash (`wholesale_payment`). The Z-report reads it so a
+ * refund is netted in the shift where it happened and a closed Z-report never changes afterwards.
+ */
+export interface ShiftCashEventsTable {
+  /** The void id, refund id or payment id. */
+  id: string;
+  kind: string;
+  shift_id: string;
+  /** The reversed sale (void/refund only). */
+  sale_id: string | null;
+  /** Cash that left (void/refund) or entered (payment) the drawer, in UGX. */
+  amount_ugx: number;
+  at: string;
+}
+
 /** An owner-set alert rule (PLAN §8.1). One row per (kind, scope); written via `alert_rule.set`. */
 export interface AlertRulesTable {
   /** expiry | stock */
@@ -630,6 +648,7 @@ export interface LedgerDatabase {
   signed_orders: SignedOrdersTable;
   compliance_overrides: ComplianceOverridesTable;
   wholesale_cash_refunds: WholesaleCashRefundsTable;
+  shift_cash_events: ShiftCashEventsTable;
   alert_rules: AlertRulesTable;
   alerts: AlertsTable;
   alert_reads: AlertReadsTable;
@@ -1389,6 +1408,25 @@ async function writeSchemaVersion(
   await sql.raw(`PRAGMA user_version = ${version}`).execute(db);
 }
 
+async function addShiftCashEvents(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS shift_cash_events (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      shift_id TEXT NOT NULL,
+      sale_id TEXT,
+      amount_ugx INTEGER NOT NULL,
+      at TEXT NOT NULL
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_shift_cash_events_shift ON shift_cash_events (shift_id)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_shift_cash_events_sale ON shift_cash_events (sale_id)`.execute(
+    trx,
+  );
+}
+
 /**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
@@ -1408,6 +1446,13 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     id: 3,
     name: 'sale_lines.movement_id column, exact backfill and index (M13)',
     up: addSaleLineMovementId,
+  },
+  {
+    id: 4,
+    name: 'shift_cash_events projection (final review A: cross-shift refunds, wholesale cash)',
+    up: addShiftCashEvents,
+    // Rows for sales already in the ledger come from replaying the ops.
+    rebuildProjections: true,
   },
 ];
 
@@ -1439,7 +1484,12 @@ export async function runLedgerMigrations(
   }
   const applied: string[] = [];
   for (const m of list.slice(from)) {
-    if (m.rebuildProjections) {
+    // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
+    // function on a new database (the tests and the first start).
+    const hasOps =
+      m.rebuildProjections === true &&
+      (await sql<{ n: number }>`SELECT COUNT(*) AS n FROM ops`.execute(db)).rows[0]?.n !== 0;
+    if (m.rebuildProjections && (hasOps || options.rebuild)) {
       if (!options.rebuild) {
         throw new Error(`Migration ${m.id} (${m.name}) needs a projection rebuild, none was given`);
       }

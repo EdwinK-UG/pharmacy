@@ -100,3 +100,62 @@ export function allocateProductForCart(params: {
 
   return fefo;
 }
+
+/** One priced part of an allocation: `qty` units of the requested pack or of the base unit. */
+export interface PricedSegment {
+  /** `requested` = the pack the cashier asked for; `base` = the smallest unit. */
+  unit: 'requested' | 'base';
+  qty: number;
+  qtyBase: number;
+  /** Integer UGX per `unit`. */
+  unitPriceUgx: number;
+}
+
+/**
+ * Prices the pieces one cart request was split into (FEFO batch boundaries, the no-stock rest).
+ *
+ * A piece that is a whole number of the requested pack stays a pack line at the pack price. The
+ * pieces that are not (a pack straddling two batches) share the price of the packs they make up,
+ * pro-rated per base unit with the largest-remainder rule, so the lines add up to exactly
+ * `packs x pack price` and never to loose-unit prices (final review A, item 10). A piece gets at
+ * most two segments (one price and the next UGX up), so every line stays `qty x integer price`.
+ *
+ * Without a splittable pack (`packBaseQty` 1) every piece is a plain base-unit line at the pack
+ * price.
+ */
+export function priceSplitPieces(params: {
+  packBaseQty: number;
+  packPriceUgx: number;
+  piecesBase: readonly number[];
+}): PricedSegment[][] {
+  const { packBaseQty: n, packPriceUgx: price, piecesBase } = params;
+  if (!Number.isSafeInteger(n) || n < 1)
+    throw new RangeError('packBaseQty must be an integer >= 1');
+  for (const b of piecesBase) {
+    if (!Number.isSafeInteger(b) || b <= 0)
+      throw new RangeError('Every piece must be a positive integer');
+  }
+  const fractional = piecesBase.reduce((a, b) => a + (b % n === 0 ? 0 : b), 0);
+  // The request is a whole number of packs and the whole-pack pieces are too, so the rest is.
+  const packsInRest = fractional / n;
+  if (!Number.isInteger(packsInRest)) {
+    throw new RangeError('The pieces do not add up to a whole number of packs');
+  }
+  const perBase = Math.floor(price / n);
+  let extraLeft = packsInRest * (price - perBase * n);
+
+  return piecesBase.map((b) => {
+    if (b % n === 0) {
+      return [{ unit: 'requested', qty: b / n, qtyBase: b, unitPriceUgx: price }];
+    }
+    const upper = Math.min(b, extraLeft);
+    extraLeft -= upper;
+    const segments: PricedSegment[] = [];
+    if (upper > 0)
+      segments.push({ unit: 'base', qty: upper, qtyBase: upper, unitPriceUgx: perBase + 1 });
+    if (b - upper > 0) {
+      segments.push({ unit: 'base', qty: b - upper, qtyBase: b - upper, unitPriceUgx: perBase });
+    }
+    return segments;
+  });
+}
