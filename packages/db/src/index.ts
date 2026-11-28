@@ -46,6 +46,9 @@ export {
   type SupplierPayablesTable,
   type SuppliersTable,
   type UnallocatedStockMovementsTable,
+  type DutySessionsTable,
+  type RolePermissionsTable,
+  type UsersTable,
 } from './ledger-schema.js';
 export { runSpikeMigrations, type SpikeDatabase } from './spike-schema.js';
 export { acquireSingleTabLock, SingleTabLockError, type TabLockHandle } from './tab-lock.js';

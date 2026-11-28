@@ -251,3 +251,73 @@ export {
   type OutboxMessageRef,
   type RenderedOutboxMessage,
 } from './notifications.js';
+export {
+  AuthService,
+  buildCredentialPayload,
+  buildUserCreatedPayload,
+  loadRoleTableFrom,
+  type HashCosts,
+  type NewUserInput,
+  type SignInUser,
+  type VerifyResult,
+} from './auth.js';
+export {
+  AUDIT_CATEGORY_LABELS,
+  auditCategoryOf,
+  describeOp,
+  listAuditEntries,
+  type AuditCategory,
+  type AuditEntry,
+  type AuditFilter,
+  type AuditPage,
+} from './audit.js';
+export {
+  AttemptLimiter,
+  DEFAULT_ATTEMPT_POLICY,
+  MemoryAttemptStore,
+  type AttemptCheck,
+  type AttemptPolicy,
+  type AttemptState,
+  type AttemptStore,
+} from './attempt-limiter.js';
+export {
+  PermissionDeniedError,
+  PharmacistRequiredError,
+  UserRuleError,
+  type PermissionDeniedCode,
+} from './authorization.js';
+export {
+  hashSecret,
+  isValidCredentialHash,
+  isValidPassword,
+  isValidPin,
+  needsRehash,
+  passwordProblem,
+  PASSWORD_SCRYPT_PARAMS,
+  pinProblem,
+  PIN_SCRYPT_PARAMS,
+  verifySecret,
+  type ScryptParams,
+} from './credentials.js';
+export {
+  DEFAULT_ROLE_PERMISSIONS,
+  isPermission,
+  isRole,
+  PASSWORD_ROLES,
+  PERMISSION_LABELS,
+  PERMISSIONS,
+  PHARMACIST_ROLES,
+  requiredPermissions,
+  resolveRolePermissions,
+  roleCan,
+  roleDecision,
+  ROLE_LABELS,
+  ROLES,
+  rolesThatCan,
+  type Permission,
+  type PermissionDecision,
+  type PermissionRequirement,
+  type Role,
+  type RolePermissionSet,
+  type RolePermissionTable,
+} from './permissions.js';

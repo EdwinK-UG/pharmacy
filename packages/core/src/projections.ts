@@ -695,6 +695,20 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
     case 'sale.completed': {
       const p = validateOpPayload('sale.completed', op.payload);
       await applySaleCompleted(trx, op, p);
+      // Present only when the owner turned compliance.logOverrides on (the command layer strips it).
+      for (const [i, o] of (p.complianceOverrides ?? []).entries()) {
+        await trx
+          .insertInto('compliance_overrides')
+          .values({
+            id: `${p.saleId}:ovr:${String(i)}`,
+            document_id: p.saleId,
+            rule_id: o.ruleId,
+            reason: o.reason ?? null,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
       return;
     }
 
@@ -1770,6 +1784,107 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       }
       return;
     }
+    case 'user.created': {
+      const p = validateOpPayload('user.created', op.payload);
+      await trx
+        .insertInto('users')
+        .values({
+          id: p.userId,
+          display_name: p.displayName,
+          role: p.role,
+          initials: p.initials?.trim() || null,
+          active: 1,
+          pin_hash: p.pinHash,
+          password_hash: p.passwordHash ?? null,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'user.updated': {
+      const p = validateOpPayload('user.updated', op.payload);
+      const f = p.fields;
+      const set: Record<string, string | number | null> = {};
+      if (f.displayName !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'displayName', op.hlc, op.id))) {
+        set['display_name'] = f.displayName;
+      }
+      if (f.role !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'role', op.hlc, op.id))) {
+        set['role'] = f.role;
+      }
+      if (f.initials !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'initials', op.hlc, op.id))) {
+        set['initials'] = f.initials?.trim() || null;
+      }
+      if (f.active !== undefined && (await shouldApplyField(trx, 'user', p.userId, 'active', op.hlc, op.id))) {
+        set['active'] = f.active ? 1 : 0;
+      }
+      if (Object.keys(set).length > 0) {
+        await trx.updateTable('users').set(set).where('id', '=', p.userId).execute();
+      }
+      return;
+    }
+
+    case 'user.credential_set': {
+      const p = validateOpPayload('user.credential_set', op.payload);
+      const field = p.kind === 'pin' ? 'pinHash' : 'passwordHash';
+      if (await shouldApplyField(trx, 'user', p.userId, field, op.hlc, op.id)) {
+        await trx
+          .updateTable('users')
+          .set(p.kind === 'pin' ? { pin_hash: p.hash } : { password_hash: p.hash })
+          .where('id', '=', p.userId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'role.permissions_set': {
+      const p = validateOpPayload('role.permissions_set', op.payload);
+      if (await shouldApplyField(trx, 'role', p.role, 'permissions', op.hlc, op.id)) {
+        await trx
+          .insertInto('role_permissions')
+          .values({
+            role: p.role,
+            allow_json: JSON.stringify(p.allow),
+            request_json: JSON.stringify(p.request),
+          })
+          .onConflict((oc) =>
+            oc.column('role').doUpdateSet({
+              allow_json: JSON.stringify(p.allow),
+              request_json: JSON.stringify(p.request),
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'duty.started': {
+      const p = validateOpPayload('duty.started', op.payload);
+      await trx
+        .insertInto('duty_sessions')
+        .values({
+          id: p.dutyId,
+          user_id: p.userId,
+          device_id: op.deviceId,
+          started_at: p.startedAt,
+          ended_at: null,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'duty.ended': {
+      const p = validateOpPayload('duty.ended', op.payload);
+      await trx
+        .updateTable('duty_sessions')
+        .set({ ended_at: p.endedAt })
+        .where('id', '=', p.dutyId)
+        .where('ended_at', 'is', null)
+        .execute();
+      return;
+    }
   }
 }
 
@@ -1801,6 +1916,9 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('duty_sessions').execute();
+    await trx.deleteFrom('role_permissions').execute();
+    await trx.deleteFrom('users').execute();
     await trx.deleteFrom('notification_outbox_alerts').execute();
     await trx.deleteFrom('notification_outbox').execute();
     await trx.deleteFrom('notification_prefs').execute();
