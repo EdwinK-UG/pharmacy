@@ -85,8 +85,8 @@ jobs:
           keys="${INPUT_KEYS:-$REPO_KEYS}"
           if [ -z "$keys" ]; then
             dir="$RUNNER_TEMP/ephemeral-keys"
-            node packages/licensing/dist/cli.js keygen --out "$dir" > /dev/null
-            keys="$(cat "$dir/licence-signing.public.hex")"
+            # keygen prints the PUBLIC key on a line of its own; the secret half is discarded.
+            keys="$(node packages/licensing/dist/cli.js keygen --out "$dir" | grep -E '^[0-9a-f]{64}$')"
             rm -rf "$dir"
             echo "No licence public key supplied: using an ephemeral one (this installer cannot sell)."
           fi
