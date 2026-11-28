@@ -21,6 +21,9 @@ import {
   type ShiftZReport,
   type TenderPaymentLine,
   type UgxRoundingStep,
+  isPomRegClass,
+  loadSettings,
+  PHARMACIST_ON_DUTY_RULE_ID,
 } from '@dawa/core';
 import {
   labelDocumentsFromReceipt,
@@ -33,7 +36,10 @@ import type { IndexedProduct, SearchHit } from '@dawa/search';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
-import { MANAGER_PIN } from '../manager-pin.js';
+import { useAuth } from '../auth/context.js';
+import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
+import { actorId, requireUser } from '../auth/session.js';
+import { runWithApproval } from '../auth/with-approval.js';
 import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
 import {
   loadPrintSettings,
@@ -43,6 +49,7 @@ import {
   type PrintSettings,
 } from '../print/print-settings.js';
 import { createPrintQueue } from '../print/queue.js';
+import { buildCartLine } from './cart-line.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
@@ -184,18 +191,22 @@ export function RetailPos({
   const [tenderError, setTenderError] = useState<string | null>(null);
   const [submittingSale, setSubmittingSale] = useState(false);
 
-  // PIN prompt state (negative stock override / discount / void / refund)
-  const [pinPrompt, setPinPrompt] = useState<{
-    title: string;
-    detail: string;
-    requireReason?: boolean;
-    discountInput?: { maxUgx: number };
-    onApprove: (reason: string, discountUgx?: number) => Promise<void> | void;
-  } | null>(null);
-  const [pinInput, setPinInput] = useState('');
-  const [pinReason, setPinReason] = useState('');
-  const [pinDiscountStr, setPinDiscountStr] = useState('');
-  const [pinError, setPinError] = useState<string | null>(null);
+  // Overrides (negative stock, discounts, voids, refunds) go through the shared approval dialog:
+  // no PIN is asked of someone who holds the permission; otherwise a second person approves.
+  const { requestApproval, approvalOpen, service: authService } = useAuth();
+  const cartApproverRef = useRef<string | null>(null);
+  const askApproval = useCallback(
+    (req: ApprovalRequest, onApprove: (o: ApprovalOutcome) => Promise<void> | void) => {
+      void requestApproval(req).then(async (o) => {
+        if (o) await onApprove(o);
+      });
+    },
+    [requestApproval],
+  );
+  // An approval given for one cart never carries over to the next customer.
+  useEffect(() => {
+    if (cart.length === 0) cartApproverRef.current = null;
+  }, [cart.length]);
 
   // Shift & Z-report state
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
@@ -240,10 +251,10 @@ export function RetailPos({
     });
   }, []);
 
-  // Include pinPrompt in idle guard so SW updates never fire during Manager PIN dialogs
+  // Include the approval dialog in the idle guard so SW updates never fire during PIN dialogs
   useEffect(() => {
-    onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || pinPrompt !== null);
-  }, [cart.length, tenderOpen, shiftModalOpen, pinPrompt, onCartActiveChange]);
+    onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || approvalOpen);
+  }, [cart.length, tenderOpen, shiftModalOpen, approvalOpen, onCartActiveChange]);
 
   const loadPosState = useCallback(
     async (options?: { incrementalStockProductIds?: string[] }) => {
@@ -547,29 +558,16 @@ export function RetailPos({
         expiryDate: string | null,
         costBaseUgx: number,
         unallocatedNegative: boolean,
-      ): CartLine => ({
-        lineKey: `${productId}-${generateUlid()}`,
-        productId: prod.id,
-        brandName: prod.brandName,
-        strengthLabel: prod.strengthValue
-          ? `${prod.strengthValue} ${prod.strengthUnit}`.trim()
-          : '',
-        dosageForm: prod.dosageForm,
-        unitLevel: unit.level,
-        unitName: unit.name,
-        unitBaseQty: unit.baseQty,
-        unitPriceUgx: unit.sellPriceUgx,
-        qty: lineQty,
-        discountUgx: 0,
-        batchId,
-        batchNo,
-        expiryDate,
-        costBaseUgx,
-        dosageShorthand: preservedMeta?.dosageShorthand ?? '',
-        labelInstructions: preservedMeta?.labelInstructions ?? null,
-        suggestedBaseQty: preservedMeta?.suggestedBaseQty ?? null,
-        unallocatedNegative,
-      });
+      ): CartLine =>
+        buildCartLine({
+          lineKey: `${productId}-${generateUlid()}`,
+          prod,
+          unit,
+          qty: lineQty,
+          batch: { batchId, batchNo, expiryDate, costBaseUgx },
+          unallocatedNegative,
+          preserved: preservedMeta,
+        });
 
       const applyLines = (newLines: CartLine[]) => {
         updateCart((prev) => {
@@ -631,14 +629,14 @@ export function RetailPos({
 
         // Negative-stock handling per pos.allowNegativeStock = 'pin_override' (Q06)
         if (DEFAULT_POS_SETTINGS.allowNegativeStock === 'pin_override') {
-          setPinInput('');
-          setPinReason('');
-          setPinDiscountStr('');
-          setPinError(null);
-          setPinPrompt({
-            title: 'Manager PIN Required — Negative Stock',
-            detail: `${prod.brandName} has insufficient sellable stock (short by ${String(fefo.shortfallBase)} base units). Enter manager PIN to sell as unallocated negative stock (reconciled on next GRN).`,
-            onApprove: () => {
+          askApproval(
+            {
+              permission: 'stock.negative_override',
+              title: 'Manager PIN Required — Negative Stock',
+              detail: `${prod.brandName} has insufficient sellable stock (short by ${String(fefo.shortfallBase)} base units). Approve selling it as unallocated negative stock (reconciled on next GRN).`,
+            },
+            (approval) => {
+              cartApproverRef.current = approval.approverUserId ?? cartApproverRef.current;
               const allocatedLines: CartLine[] = fefo.allocations.map((alloc) => {
                 const allocBase = alloc.qtyBase as number;
                 const useDefault = allocBase % defaultUnit.baseQty === 0;
@@ -667,7 +665,7 @@ export function RetailPos({
               );
               applyLines(allocatedLines);
             },
-          });
+          );
         } else {
           setSafetyAlert(`Out of stock: ${prod.brandName}`);
         }
@@ -675,7 +673,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [cart, productsById, updateCart],
+    [cart, productsById, updateCart, askApproval],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
@@ -784,65 +782,105 @@ export function RetailPos({
         const receiptNumber = await nextDocumentNumber(db, 'RCP', deviceId);
 
         const hasManagerApproval = cart.some((l) => l.discountUgx > 0 || l.unallocatedNegative);
+        const cashier = requireUser();
 
-        await bus.dispatch(
-          {
-            type: 'sale.completed',
-            payload: {
-              saleId,
-              number: receiptNumber,
-              channel: 'retail',
-              cashierId: 'usr-cashier',
-              customerId: customerLabel.trim() || null,
-              shiftId: activeShiftId,
-              subtotalUgx: summary.subtotalUgx as number,
-              discountUgx: summary.discountUgx as number,
-              taxUgx: 0,
-              totalUgx: summary.payableTotalUgx as number,
-              roundingUgx: summary.roundingDeltaUgx as number,
-              createdAt,
-              lines: cart.map((l) => ({
-                lineId: `sl-${generateUlid(nowMs)}`,
-                productId: l.productId,
-                batchId: l.batchId,
-                movementId: `mov-${generateUlid(nowMs)}`,
-                unitLevel: l.unitLevel,
-                qty: l.qty,
-                qtyBase: l.qty * l.unitBaseQty,
-                unitPriceUgx: l.unitPriceUgx,
-                discountUgx: l.discountUgx,
-                discountReason: l.discountReason ?? null,
-                costBaseUgx: l.costBaseUgx,
-                labelInstructions: l.labelInstructions,
-              })),
-              payments: effectivePayments.map((p) => ({
-                paymentId: `pay-${generateUlid(nowMs)}`,
-                method: p.method,
-                amountUgx: p.amountUgx as number,
-                ref: p.ref ?? null,
-              })),
-            },
-          },
-          {
-            tenantId: 'ten-local',
-            branchId: 'br-main',
-            deviceId,
-            actorUserId: 'usr-cashier',
-            approverUserId: hasManagerApproval ? 'usr-manager' : null,
-            nowMs,
-          },
+        // Pharmacist on duty (owner setting, default off). Off: no prompt, nothing recorded. Warn:
+        // ask once before selling a prescription-only line with no pharmacist present. Block: the
+        // command bus refuses the sale (PharmacistRequiredError).
+        const dutyMode = (await loadSettings(db)).compliance.pharmacistOnDuty;
+        let complianceOverrides: { ruleId: string; reason: string | null }[] | undefined;
+        if (
+          dutyMode === 'warn' &&
+          cart.some((l) => isPomRegClass(productsById.get(l.productId)?.regClass ?? 'OTC')) &&
+          !(await authService.pharmacistPresent(deviceId, cashier))
+        ) {
+          const ok = await requestApproval({
+            permission: 'sale.create',
+            title: 'No pharmacist on duty',
+            detail:
+              'This sale has prescription-only items and no pharmacist is signed in on duty (Cap. 206 s.13). Sell anyway?',
+            confirmLabel: 'Sell anyway',
+          });
+          if (!ok) {
+            setSubmittingSale(false);
+            return;
+          }
+          complianceOverrides = [{ ruleId: PHARMACIST_ON_DUTY_RULE_ID, reason: ok.reason || null }];
+        }
+
+        const sale = await runWithApproval(
+          requestApproval,
+          (approverUserId) =>
+            bus.dispatch(
+              {
+                type: 'sale.completed',
+                payload: {
+                  saleId,
+                  number: receiptNumber,
+                  channel: 'retail',
+                  cashierId: cashier.id,
+                  customerId: customerLabel.trim() || null,
+                  shiftId: activeShiftId,
+                  subtotalUgx: summary.subtotalUgx as number,
+                  discountUgx: summary.discountUgx as number,
+                  taxUgx: 0,
+                  totalUgx: summary.payableTotalUgx as number,
+                  roundingUgx: summary.roundingDeltaUgx as number,
+                  createdAt,
+                  lines: cart.map((l) => ({
+                    lineId: `sl-${generateUlid(nowMs)}`,
+                    productId: l.productId,
+                    batchId: l.batchId,
+                    movementId: `mov-${generateUlid(nowMs)}`,
+                    unitLevel: l.unitLevel,
+                    qty: l.qty,
+                    qtyBase: l.qty * l.unitBaseQty,
+                    unitPriceUgx: l.unitPriceUgx,
+                    discountUgx: l.discountUgx,
+                    discountReason: l.discountReason ?? null,
+                    costBaseUgx: l.costBaseUgx,
+                    labelInstructions: l.labelInstructions,
+                  })),
+                  payments: effectivePayments.map((p) => ({
+                    paymentId: `pay-${generateUlid(nowMs)}`,
+                    method: p.method,
+                    amountUgx: p.amountUgx as number,
+                    ref: p.ref ?? null,
+                  })),
+                  ...(complianceOverrides ? { complianceOverrides } : {}),
+                },
+              },
+              {
+                tenantId: 'ten-local',
+                branchId: 'br-main',
+                deviceId,
+                actorUserId: cashier.id,
+                approverUserId,
+                nowMs,
+              },
+            ),
+          hasManagerApproval ? cartApproverRef.current : null,
         );
+        if (!sale) {
+          setSubmittingSale(false);
+          return;
+        }
+        cartApproverRef.current = null;
 
         // The sale is committed. Printing is best effort: a printer problem is shown in the
         // status line with a retry and can never undo, delay or fail the sale.
         let printNote = '';
         try {
-          const settings = printSettings;
+          // The dispenser's own initials print on the label; a blank falls back to the device setting.
+          const settings = {
+            ...printSettings,
+            dispenserInitials: cashier.initials ?? printSettings.dispenserInitials,
+          };
           const receiptDoc = buildReceiptDocument({
             tenant,
             receiptNumber,
             issuedAtIso: createdAt,
-            cashierName: 'Counter Cashier',
+            cashierName: cashier.displayName,
             customerLabel,
             settings,
             lines: cart.map((l) => ({
@@ -907,6 +945,8 @@ export function RetailPos({
       persistActiveDraft,
       loadPosState,
       onCatalogMutated,
+      requestApproval,
+      authService,
     ],
   );
 
@@ -993,33 +1033,32 @@ export function RetailPos({
     const line = cart[lineIdx];
     if (!line) return;
     const maxUgx = line.qty * line.unitPriceUgx;
-    setPinInput('');
-    setPinReason('');
-    setPinDiscountStr(String(line.discountUgx || ''));
-    setPinError(null);
-    setPinPrompt({
-      title: `Manager PIN — Line Discount (${line.brandName})`,
-      detail: `Enter discount amount in whole UGX (max ${formatUgx(ugx(maxUgx))}) and reason.`,
-      requireReason: true,
-      discountInput: { maxUgx },
-      onApprove: (reason, discountAmt) => {
-        const safeDisc = discountAmt ?? 0;
+    askApproval(
+      {
+        permission: 'sale.discount',
+        title: `Manager PIN — Line Discount (${line.brandName})`,
+        detail: `Enter discount amount in whole UGX (max ${formatUgx(ugx(maxUgx))}) and reason.`,
+        requireReason: true,
+        discountInput: { maxUgx, initial: String(line.discountUgx || '') },
+      },
+      (approval) => {
+        const safeDisc = approval.discountUgx ?? 0;
+        if (approval.approverUserId) cartApproverRef.current = approval.approverUserId;
         updateCart((prev) =>
           prev.map((l, i) =>
-            i === lineIdx ? { ...l, discountUgx: safeDisc, discountReason: reason } : l,
+            i === lineIdx ? { ...l, discountUgx: safeDisc, discountReason: approval.reason } : l,
           ),
         );
         setStatusBanner(`Applied ${formatUgx(ugx(safeDisc))} discount on ${line.brandName}`);
       },
-    });
+    );
   };
 
   // Global POS keyboard shortcuts (PLAN §4.3)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (pinPrompt || shiftModalOpen) {
+      if (approvalOpen || shiftModalOpen) {
         if (e.key === 'Escape') {
-          setPinPrompt(null);
           setShiftModalOpen(false);
         }
         return;
@@ -1081,7 +1120,7 @@ export function RetailPos({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    pinPrompt,
+    approvalOpen,
     shiftModalOpen,
     tenderOpen,
     tenderSummary.isSettled,
@@ -1201,12 +1240,12 @@ export function RetailPos({
         type: 'shift.opened',
         payload: {
           shiftId,
-          userId: 'usr-cashier',
+          userId: actorId(),
           openingFloatUgx: floatAmt,
           openedAt: new Date().toISOString(),
         },
       },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: 'usr-cashier' },
+      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
     );
     setActiveShiftId(shiftId);
     setZReport(await computeShiftZReport(db, shiftId));
@@ -1228,7 +1267,7 @@ export function RetailPos({
           expectedCashUgx: zReport.expectedCashUgx as number,
         },
       },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: 'usr-cashier' },
+      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
     );
     setZReport(await computeShiftZReport(db, activeShiftId));
     setActiveShiftId(null);
@@ -1236,15 +1275,14 @@ export function RetailPos({
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {
-    setPinInput('');
-    setPinReason('');
-    setPinDiscountStr('');
-    setPinError(null);
-    setPinPrompt({
-      title: `Manager PIN — Void Sale ${sale.number}`,
-      detail: `Cancels ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores stock.`,
-      requireReason: true,
-      onApprove: async (reason) => {
+    askApproval(
+      {
+        permission: 'sale.void',
+        title: `Manager PIN — Void Sale ${sale.number}`,
+        detail: `Cancels ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores stock.`,
+        requireReason: true,
+      },
+      async ({ reason, approverUserId }) => {
         const { bus, db, deviceId } = await getAppLedger();
         const [lines, saleOp] = await Promise.all([
           db.selectFrom('sale_lines').selectAll().where('sale_id', '=', sale.id).execute(),
@@ -1300,8 +1338,8 @@ export function RetailPos({
             tenantId: 'ten-local',
             branchId: 'br-main',
             deviceId,
-            actorUserId: 'usr-cashier',
-            approverUserId: 'usr-manager',
+            actorUserId: actorId(),
+            approverUserId,
           },
         );
         await loadPosState();
@@ -1311,19 +1349,18 @@ export function RetailPos({
         setStatusBanner(`Voided sale ${sale.number}`);
         onCatalogMutated(); // stock changed: alerts re-check
       },
-    });
+    );
   };
 
   const requestRefundSale = (sale: RecentSaleRecord) => {
-    setPinInput('');
-    setPinReason('');
-    setPinDiscountStr('');
-    setPinError(null);
-    setPinPrompt({
-      title: `Manager PIN — Refund Sale ${sale.number}`,
-      detail: `Records a customer refund for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores batched stock.`,
-      requireReason: true,
-      onApprove: async (reason) => {
+    askApproval(
+      {
+        permission: 'sale.refund',
+        title: `Manager PIN — Refund Sale ${sale.number}`,
+        detail: `Records a customer refund for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores batched stock.`,
+        requireReason: true,
+      },
+      async ({ reason, approverUserId }) => {
         const { bus, db, deviceId } = await getAppLedger();
         const lines = await db
           .selectFrom('sale_lines')
@@ -1355,8 +1392,8 @@ export function RetailPos({
             tenantId: 'ten-local',
             branchId: 'br-main',
             deviceId,
-            actorUserId: 'usr-cashier',
-            approverUserId: 'usr-manager',
+            actorUserId: actorId(),
+            approverUserId,
           },
         );
         await loadPosState();
@@ -1366,7 +1403,7 @@ export function RetailPos({
         setStatusBanner(`Refunded sale ${sale.number}`);
         onCatalogMutated(); // stock changed: alerts re-check
       },
-    });
+    );
   };
 
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
@@ -1731,6 +1768,7 @@ export function RetailPos({
                           </button>
                           <button
                             type="button"
+                            data-testid="cart-line-discount"
                             onClick={() => requestLineDiscount(idx)}
                             className="rounded border border-amber-300 px-1.5 py-0.5 text-xs text-amber-800 hover:bg-amber-50"
                             title="Line discount (Manager PIN)"
@@ -2110,97 +2148,6 @@ export function RetailPos({
         </div>
       )}
 
-      {/* Manager PIN Prompt Modal */}
-      {pinPrompt && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={pinPrompt.title}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3">
-            <h3 className="text-base font-semibold text-slate-900">{pinPrompt.title}</h3>
-            <p className="text-xs text-slate-600">{pinPrompt.detail}</p>
-            {pinError && <div className="text-xs text-red-700 font-medium">{pinError}</div>}
-            <input
-              type="password"
-              data-testid="manager-pin-input"
-              placeholder="Manager PIN"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-            />
-            {pinPrompt.discountInput && (
-              <input
-                type="number"
-                step="1"
-                min="0"
-                max={pinPrompt.discountInput.maxUgx}
-                placeholder="Discount amount (UGX)"
-                value={pinDiscountStr}
-                onChange={(e) => setPinDiscountStr(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-              />
-            )}
-            {pinPrompt.requireReason && (
-              <input
-                type="text"
-                data-testid="manager-pin-reason"
-                placeholder="Reason (required)"
-                value={pinReason}
-                onChange={(e) => setPinReason(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            )}
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPinPrompt(null)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                data-testid="manager-pin-approve"
-                onClick={() => {
-                  if (pinInput !== MANAGER_PIN) {
-                    setPinError('Invalid manager PIN.');
-                    return;
-                  }
-                  const trimmedReason = pinReason.trim();
-                  if (pinPrompt.requireReason && !trimmedReason) {
-                    setPinError('Reason is required.');
-                    return;
-                  }
-                  let discAmt: number | undefined;
-                  if (pinPrompt.discountInput) {
-                    const parsed = Number(pinDiscountStr);
-                    if (
-                      !Number.isSafeInteger(parsed) ||
-                      parsed < 0 ||
-                      parsed > pinPrompt.discountInput.maxUgx
-                    ) {
-                      setPinError(
-                        `Discount must be an integer between 0 and ${String(pinPrompt.discountInput.maxUgx)} UGX.`,
-                      );
-                      return;
-                    }
-                    discAmt = parsed;
-                  }
-                  const fn = pinPrompt.onApprove;
-                  setPinPrompt(null);
-                  void fn(trimmedReason, discAmt);
-                }}
-                className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-semibold text-white"
-              >
-                Approve
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
         <div
@@ -2301,6 +2248,7 @@ export function RetailPos({
                           <>
                             <button
                               type="button"
+                              data-testid="sale-refund-btn"
                               onClick={() => requestRefundSale(s)}
                               className="text-amber-700 underline"
                             >
@@ -2308,6 +2256,7 @@ export function RetailPos({
                             </button>
                             <button
                               type="button"
+                              data-testid="sale-void-btn"
                               onClick={() => requestVoidSale(s)}
                               className="text-red-600 underline"
                             >

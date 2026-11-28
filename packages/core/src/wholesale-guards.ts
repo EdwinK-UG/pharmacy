@@ -25,7 +25,8 @@ import {
 type Trx = Transaction<LedgerDatabase>;
 
 export interface WholesaleGuardContext {
-  approverUserId?: string | null;
+  /** True when the actor, or the approver who entered their PIN, may override a credit limit. */
+  creditOverrideApproved: boolean;
   asOfDateIso?: string;
 }
 
@@ -229,7 +230,7 @@ export async function guardWholesaleInvoice(
         `Credit limit exceeded: ${String(credit.projectedUgx)} > ${String(limit)} UGX`,
       );
     }
-    if (credit.outcome === 'pin' && !ctx.approverUserId) {
+    if (credit.outcome === 'pin' && !ctx.creditOverrideApproved) {
       throw new CreditLimitError(
         'pin',
         limit,

@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { DISPENSER, openApp, OWNER, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
 
 async function guardExternalRequests(page: Page): Promise<string[]> {
   const external: string[] = [];
@@ -19,7 +20,7 @@ async function guardExternalRequests(page: Page): Promise<string[]> {
 }
 
 async function boot(page: Page, withWholesaleSeed = false): Promise<void> {
-  await page.goto('/');
+  await openApp(page);
   // The retail POS is the home screen (pilot profile wholesale_and_retail).
   await expect(page.getByTestId('pos-search-input')).toBeVisible();
   await page.evaluate(async (wholesale) => {
@@ -57,11 +58,6 @@ async function addCustomer(
 
 async function setOwnerSetting(page: Page, testId: string, value: string): Promise<void> {
   await page.getByTestId('ws-tab-settings').click();
-  const pin = page.getByTestId('ws-settings-pin');
-  if (await pin.isVisible()) {
-    await pin.fill('1234');
-    await page.getByTestId('ws-settings-unlock').click();
-  }
   await page.getByTestId(testId).selectOption(value);
   // the value is persisted through a ledger op; wait for the UI to reflect it
   await expect(page.getByTestId(testId)).toHaveValue(value);
@@ -145,19 +141,27 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await expect(page.getByTestId('ws-doc-batch').first()).toHaveText('PCM-2028');
   await page.getByTestId('ws-doc-close').click();
 
-  // 4. Second credit invoice breaches the 20,000 limit -> manager PIN (default mode)
+  // 4. Second credit invoice breaches the 20,000 limit -> manager PIN (default mode). A dispenser
+  // may issue invoices but only REQUEST a credit override: the owner approves with their PIN.
+  await seedUsers(page);
+  await switchTo(page, DISPENSER.name, DISPENSER.pin);
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
   await addToOrder(page, '1*coartem');
   await expect(page.getByTestId('ws-total')).toHaveText('UGX 15,000');
   await page.getByTestId('ws-pay-credit').check();
   await expect(page.getByTestId('ws-credit-limit-alert')).toBeVisible();
   await expect(page.getByTestId('ws-issue-btn')).toBeDisabled();
   await page.getByTestId('ws-credit-pin-btn').click();
-  await page.getByTestId('ws-pin-input').fill('1234');
-  await page.getByTestId('ws-pin-approve').click();
+  await page.getByTestId('approval-pin').fill('9999'); // a wrong PIN is refused
+  await page.getByTestId('approval-submit').click();
+  await expect(page.getByTestId('approval-error')).toContainText('Wrong PIN');
+  await page.getByTestId('approval-pin').fill(OWNER.pin);
+  await page.getByTestId('approval-submit').click();
   await expect(page.getByTestId('ws-issue-btn')).toBeEnabled();
   await page.getByTestId('ws-issue-btn').click();
   await expect(page.getByTestId('ws-document')).toBeVisible();
   await page.getByTestId('ws-doc-close').click();
+  await switchTo(page, OWNER.name, OWNER.pin);
 
   // 5. Receivables: balance, payment oldest-first, statement
   await page.getByTestId('ws-tab-receivables').click();
@@ -180,7 +184,6 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await page.getByTestId('ws-ret-submit').click();
   await expect(page.getByTestId('ws-ret-notice')).toContainText('quarantine');
   await expect(page.getByTestId('ws-quarantine-list')).toContainText('Panadol');
-  await page.getByPlaceholder('Manager PIN').fill('1234');
   await page.getByTestId('ws-q-release').click();
   await expect(page.getByTestId('ws-quarantine-list')).toContainText('Nothing in quarantine');
 
@@ -192,6 +195,7 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await expect(page.getByTestId('pos-search-input')).toBeVisible();
   await expect(page.getByText('Wholesale draft')).toHaveCount(0);
   await page.reload();
+  await signInOwner(page);
   await expect(page.getByTestId('pos-search-input')).toBeVisible();
   await expect(page.getByText(/undefined/)).toHaveCount(0);
   await openWholesale(page);

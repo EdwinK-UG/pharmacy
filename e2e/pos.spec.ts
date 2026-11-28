@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openApp, signInOwner, waitForSearchReady } from './auth-helpers.js';
 
 // Minimal valid 1x1 white PNG for exercising offline zxing-wasm decoding
 const MINIMAL_1X1_PNG = Buffer.from(
@@ -25,7 +26,7 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
     return route.abort();
   });
 
-  await page.goto('/');
+  await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) {
       await navigator.serviceWorker.ready;
@@ -37,6 +38,7 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
     await win.__DAWA_TEST_SEED_POS__();
   });
 
+  await waitForSearchReady(page);
   // Go completely offline for all POS operations
   await context.setOffline(true);
 
@@ -45,12 +47,17 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
 
   // 1. Keyboard-only 3-item cash sale (<10s, zero mouse clicks, F9 exact cash)
   const t0 = Date.now();
-  await search.fill('pcm');
-  await page.keyboard.press('Enter');
-  await search.fill('amox');
-  await page.keyboard.press('Enter');
-  await search.fill('coartem');
-  await page.keyboard.press('Enter');
+  // (Enter is pressed once the worker's hits for the typed text are on screen: the search runs in a
+  // worker, and Enter on a stale list adds nothing. Still no mouse.)
+  for (const [text, hit] of [
+    ['pcm', 'Panadol'],
+    ['amox', 'Amoxyl'],
+    ['coartem', 'Coartem'],
+  ] as const) {
+    await search.fill(text);
+    await expect(page.getByTestId('pos-search-results')).toContainText(hit);
+    await page.keyboard.press('Enter');
+  }
 
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 26,000');
 
@@ -87,6 +94,7 @@ test('M05 Retail POS: offline keyboard-only 3-item cash sale (<10s), parked cart
   await expect(page.getByTestId('pos-status-banner')).toContainText('Parked cart');
 
   await page.reload();
+  await signInOwner(page);
   await expect(page.getByText(/Customer #1 \(1 items\)/)).toBeVisible();
   expect(externalRequests).toEqual([]);
 });

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { HASH_FORMAT } from './credentials.js';
+import { PERMISSIONS, ROLES } from './permissions.js';
 import { parseSettingValue } from './settings.js';
 
 const safeInt = z.number().int().safe();
@@ -203,6 +205,10 @@ export const SaleCompletedPayloadSchema = z.object({
   efrisFdn: z.string().nullable().optional(),
   lines: z.array(SaleLinePayloadSchema).min(1),
   payments: z.array(SalePaymentPayloadSchema).min(1),
+  /** Kept only when `compliance.logOverrides` is on (stripped otherwise). */
+  complianceOverrides: z
+    .array(z.object({ ruleId: z.string().min(1), reason: z.string().nullable().optional() }))
+    .optional(),
 });
 
 export const SaleRefundedPayloadSchema = z.object({
@@ -679,6 +685,73 @@ export const OutboxStatusChangedPayloadSchema = z.object({
   at: z.string().min(1),
 });
 
+// ---------------------------------------------------------------------------------------------
+// M10 users, roles & duty (PLAN §2.1, §13)
+// ---------------------------------------------------------------------------------------------
+
+export const RoleSchema = z.enum(ROLES);
+export const PermissionSchema = z.enum(PERMISSIONS);
+/** A scrypt hash string (credentials.ts). The PIN or password itself never enters an op. */
+export const CredentialHashSchema = z.string().regex(HASH_FORMAT);
+
+export const UserCreatedPayloadSchema = z.object({
+  userId: z.string().min(1),
+  displayName: z.string().trim().min(1).max(60),
+  role: RoleSchema,
+  /** Printed on dispensing labels ("Dispensed by"). */
+  initials: z.string().trim().max(6).nullable().optional(),
+  createdAt: z.string().min(1),
+  pinHash: CredentialHashSchema,
+  /** Required for the owner and pharmacist roles (checked by the command layer). */
+  passwordHash: CredentialHashSchema.nullable().optional(),
+});
+
+export const UserUpdatedPayloadSchema = z.object({
+  userId: z.string().min(1),
+  fields: z.object({
+    displayName: z.string().trim().min(1).max(60).optional(),
+    role: RoleSchema.optional(),
+    initials: z.string().trim().max(6).nullable().optional(),
+    active: z.boolean().optional(),
+  }),
+});
+
+export const UserCredentialSetPayloadSchema = z.object({
+  userId: z.string().min(1),
+  kind: z.enum(['pin', 'password']),
+  hash: CredentialHashSchema,
+  changedAt: z.string().min(1),
+});
+
+/** Replaces what one role may do. The owner role is fixed and cannot be changed. */
+export const RolePermissionsSetPayloadSchema = z
+  .object({
+    role: RoleSchema.exclude(['owner']),
+    allow: z.array(PermissionSchema),
+    request: z.array(PermissionSchema),
+  })
+  .superRefine((p, ctx) => {
+    const both = p.allow.filter((a) => p.request.includes(a));
+    if (both.length > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `A permission cannot be both allowed and approval-only: ${both.join(', ')}`,
+      });
+    }
+  });
+
+/** A registered pharmacist signs in as the one on duty at this till (compliance.pharmacistOnDuty). */
+export const DutyStartedPayloadSchema = z.object({
+  dutyId: z.string().min(1),
+  userId: z.string().min(1),
+  startedAt: z.string().min(1),
+});
+
+export const DutyEndedPayloadSchema = z.object({
+  dutyId: z.string().min(1),
+  endedAt: z.string().min(1),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
@@ -714,6 +787,12 @@ export const OP_PAYLOAD_SCHEMAS = {
   'notification_pref.set': NotificationPrefSetPayloadSchema,
   'outbox.queued': OutboxQueuedPayloadSchema,
   'outbox.status_changed': OutboxStatusChangedPayloadSchema,
+  'user.created': UserCreatedPayloadSchema,
+  'user.updated': UserUpdatedPayloadSchema,
+  'user.credential_set': UserCredentialSetPayloadSchema,
+  'role.permissions_set': RolePermissionsSetPayloadSchema,
+  'duty.started': DutyStartedPayloadSchema,
+  'duty.ended': DutyEndedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

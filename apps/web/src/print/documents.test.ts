@@ -122,6 +122,21 @@ describe('what goes on a pack', () => {
     expect(patientNameFrom('0772 123456')).toBeNull();
     expect(patientNameFrom('+256772123456')).toBeNull();
     expect(patientNameFrom('  ')).toBeNull();
+  });
+
+  it('strips phone-like digit runs typed after a name (M09 carry-over)', () => {
+    expect(patientNameFrom('Mary 0772123456')).toBe('Mary');
+    expect(patientNameFrom('Mary 0772 123 456')).toBe('Mary');
+    expect(patientNameFrom('Mary (0701-234567)')).toBe('Mary');
+    expect(patientNameFrom('0772123456 Mary')).toBe('Mary');
+    expect(patientNameFrom('Mary, +256 772 123 456')).toBe('Mary');
+    expect(patientNameFrom('Mary Nakato / 0772.123.456')).toBe('Mary Nakato');
+    // a name that has short numbers in it keeps them: only phone-length runs go
+    expect(patientNameFrom('Baby of Jane 2')).toBe('Baby of Jane 2');
+    expect(patientNameFrom('Ward 4 bed 12')).toBe('Ward 4 bed 12');
+    // nothing left but digits and punctuation: nothing prints
+    expect(patientNameFrom('(0772) 123-456')).toBeNull();
+    expect(patientNameFrom('tel')).toBe('tel');
     expect(
       formatReceiptText(build({ customerLabel: '0772123456' }), { dose: 'tearOff' }),
     ).not.toContain('0772123456');

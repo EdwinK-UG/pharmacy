@@ -6,7 +6,7 @@ import {
   type SettingValue,
 } from '@dawa/core';
 import { useState } from 'react';
-import { MANAGER_PIN } from '../manager-pin.js';
+import { useAuth } from '../auth/context.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
 
 const CLASSES = [
@@ -28,14 +28,13 @@ export function SettingsPanel({
   settings: AppSettings;
   onLedgerChanged: () => void;
 }) {
-  const [pin, setPin] = useState('');
-  const [unlocked, setUnlocked] = useState(false);
+  const { can, refresh } = useAuth();
   const [error, setError] = useState<string | null>(null);
 
   const apply = async (changes: SettingChange[]) => {
     setError(null);
     try {
-      const { handle, ctx } = await deskContext({ approverUserId: 'usr-manager' });
+      const { handle, ctx } = await deskContext();
       for (const c of changes) {
         await handle.bus.dispatch(
           { type: 'setting.changed', payload: { key: c.key, value: c.value } },
@@ -43,45 +42,19 @@ export function SettingsPanel({
         );
       }
       onLedgerChanged();
+      await refresh();
     } catch (err) {
       setError(errorMessage(err));
     }
   };
   const change = (key: SettingKey, value: SettingValue) => void apply([{ key, value }]);
 
-  if (!unlocked) {
+  if (!can('settings.manage')) {
     return (
       <div className="max-w-sm space-y-2" data-testid="ws-settings-locked">
-        <p className="text-sm text-slate-600">Owner settings are protected by the manager PIN.</p>
-        <div className="flex gap-2">
-          <input
-            data-testid="ws-settings-pin"
-            type="password"
-            inputMode="numeric"
-            placeholder="Manager PIN"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            className="rounded border border-slate-300 px-2 py-1.5 text-sm"
-          />
-          <button
-            type="button"
-            data-testid="ws-settings-unlock"
-            onClick={() => {
-              if (pin === MANAGER_PIN) {
-                setUnlocked(true);
-                setError(null);
-              } else setError('Invalid manager PIN.');
-            }}
-            className="rounded-lg bg-slate-800 px-3 py-1.5 text-sm text-white"
-          >
-            Unlock
-          </button>
-        </div>
-        {error && (
-          <div role="alert" className="text-sm text-red-700">
-            {error}
-          </div>
-        )}
+        <p className="text-sm text-slate-600">
+          Owner settings can be changed by the owner only. Sign in as the owner to change them.
+        </p>
       </div>
     );
   }

@@ -31,3 +31,4 @@ export const DEFAULT_COMPLIANCE_SETTINGS: ComplianceSettings = {
 };
 
 export * from './wholesale.js';
+export * from './pharmacist-on-duty.js';

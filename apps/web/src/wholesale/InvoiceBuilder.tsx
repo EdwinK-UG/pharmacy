@@ -17,9 +17,11 @@ import {
   type PriceBreak,
 } from '@dawa/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../auth/context.js';
+import { actorId } from '../auth/session.js';
+import { runWithApproval } from '../auth/with-approval.js';
 import { getAppLedger } from '../db/client.js';
 import { WHOLESALE_DRAFT_CART_ID } from '../db/draft-ids.js';
-import { MANAGER_PIN } from '../manager-pin.js';
 import { loadPriceBreaks, searchProducts, type WsCustomer, type WsProduct } from './data.js';
 import { DocumentPreview } from './DocumentPreview.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
@@ -63,9 +65,11 @@ export function InvoiceBuilder({
   const [ackWarn, setAckWarn] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
   const [shortReasons, setShortReasons] = useState<Record<string, string>>({});
+  const { can, requestApproval } = useAuth();
+  // Credit over the limit: the signed-in user may hold the right themselves, or a second person
+  // with it approves (their id goes on the op as the approver).
+  const [creditApprover, setCreditApprover] = useState<string | null>(null);
   const [pinApproved, setPinApproved] = useState(false);
-  const [pinOpen, setPinOpen] = useState(false);
-  const [pinInput, setPinInput] = useState('');
   const [signed, setSigned] = useState({
     ref: '',
     name: '',
@@ -234,6 +238,7 @@ export function InvoiceBuilder({
   });
   useEffect(() => {
     setPinApproved(false);
+    setCreditApprover(null);
   }, [creditUgx, customerId]);
 
   const shortItems = [...new Set(derived.lines.filter((l) => l.shortDated).map((l) => l.itemKey))];
@@ -252,7 +257,8 @@ export function InvoiceBuilder({
   if (creditUgx > 0 && !dueDate) blockers.push('Set a due date');
   if (creditEval.outcome === 'block')
     blockers.push('Credit limit exceeded (blocked by owner setting)');
-  if (creditEval.outcome === 'pin' && !pinApproved)
+  const creditCleared = pinApproved || can('wholesale.credit_override');
+  if (creditEval.outcome === 'pin' && !creditCleared)
     blockers.push('Manager PIN needed: credit limit exceeded');
   const canIssue = blockers.length === 0 && !submitting;
 
@@ -350,7 +356,7 @@ export function InvoiceBuilder({
     setError(null);
     try {
       const { handle, ctx } = await deskContext(
-        creditEval.outcome === 'pin' && pinApproved ? { approverUserId: 'usr-manager' } : {},
+        creditEval.outcome === 'pin' && creditApprover ? { approverUserId: creditApprover } : {},
       );
       const { db, bus } = handle;
       const nowMs = Date.now();
@@ -386,59 +392,68 @@ export function InvoiceBuilder({
             }))
           : undefined;
 
-      await bus.dispatch(
-        {
-          type: 'wholesale.invoice_issued',
-          payload: {
-            documentId,
-            saleId: `sale-${generateUlid(nowMs)}`,
-            number,
-            deliveryNoteNo,
-            customerId,
-            customerName: customer?.name ?? 'Walk-in',
-            cashierId: 'usr-counter',
-            shiftId: openShift?.id ?? null,
-            subtotalUgx: subtotal,
-            discountUgx: discount,
-            taxUgx: 0,
-            totalUgx: total,
-            createdAt,
-            dueDate: creditUgx > 0 ? dueDate : null,
-            lines: derived.lines.map((l) => ({
-              lineId: `sl-${generateUlid(nowMs)}`,
-              productId: l.productId,
-              batchId: l.batchId,
-              batchNo: l.batchNo,
-              expiryDate: l.expiryDate,
-              movementId: `mov-${generateUlid(nowMs)}`,
-              unitLevel: l.unitLevel,
-              qty: l.qty,
-              qtyBase: l.qtyBase,
-              unitPriceUgx: l.unitPriceUgx,
-              discountUgx: l.discountUgx,
-              costBaseUgx: l.costBaseUgx,
-              shelfLifeOverrideReason: l.shortDated
-                ? (shortReasons[l.itemKey]?.trim() ?? null)
-                : null,
-            })),
-            payments:
-              paidNow > 0
-                ? [
-                    {
-                      paymentId: `pay-${generateUlid(nowMs)}`,
-                      method: payMethod,
-                      amountUgx: paidNow,
-                      ref: payRef.trim() || null,
-                    },
-                  ]
-                : [],
-            creditUgx,
-            ...(signedOrder ? { signedOrder } : {}),
-            ...(overrides ? { complianceOverrides: overrides } : {}),
-          },
-        },
-        { ...ctx, nowMs },
+      const issued = await runWithApproval(
+        requestApproval,
+        (approverUserId) =>
+          bus.dispatch(
+            {
+              type: 'wholesale.invoice_issued',
+              payload: {
+                documentId,
+                saleId: `sale-${generateUlid(nowMs)}`,
+                number,
+                deliveryNoteNo,
+                customerId,
+                customerName: customer?.name ?? 'Walk-in',
+                cashierId: actorId(),
+                shiftId: openShift?.id ?? null,
+                subtotalUgx: subtotal,
+                discountUgx: discount,
+                taxUgx: 0,
+                totalUgx: total,
+                createdAt,
+                dueDate: creditUgx > 0 ? dueDate : null,
+                lines: derived.lines.map((l) => ({
+                  lineId: `sl-${generateUlid(nowMs)}`,
+                  productId: l.productId,
+                  batchId: l.batchId,
+                  batchNo: l.batchNo,
+                  expiryDate: l.expiryDate,
+                  movementId: `mov-${generateUlid(nowMs)}`,
+                  unitLevel: l.unitLevel,
+                  qty: l.qty,
+                  qtyBase: l.qtyBase,
+                  unitPriceUgx: l.unitPriceUgx,
+                  discountUgx: l.discountUgx,
+                  costBaseUgx: l.costBaseUgx,
+                  shelfLifeOverrideReason: l.shortDated
+                    ? (shortReasons[l.itemKey]?.trim() ?? null)
+                    : null,
+                })),
+                payments:
+                  paidNow > 0
+                    ? [
+                        {
+                          paymentId: `pay-${generateUlid(nowMs)}`,
+                          method: payMethod,
+                          amountUgx: paidNow,
+                          ref: payRef.trim() || null,
+                        },
+                      ]
+                    : [],
+                creditUgx,
+                ...(signedOrder ? { signedOrder } : {}),
+                ...(overrides ? { complianceOverrides: overrides } : {}),
+              },
+            },
+            { ...ctx, nowMs, ...(approverUserId ? { approverUserId } : {}) },
+          ),
+        ctx.approverUserId ?? null,
       );
+      if (!issued) {
+        setSubmitting(false);
+        return;
+      }
       setIssuedDocId(documentId);
     } catch (err) {
       setError(errorMessage(err));
@@ -448,7 +463,8 @@ export function InvoiceBuilder({
   }, [
     canIssue,
     creditEval.outcome,
-    pinApproved,
+    creditApprover,
+    requestApproval,
     compliance,
     signed,
     settings.compliance.logOverrides,
@@ -896,52 +912,33 @@ export function InvoiceBuilder({
                 >
                   Credit limit exceeded: would owe {formatUgx(ugx(creditEval.projectedUgx))}
                   {creditEval.outcome === 'block' && ' (blocked)'}
-                  {creditEval.outcome === 'pin' && !pinApproved && ' (manager PIN needed)'}
+                  {creditEval.outcome === 'pin' && !creditCleared && ' (manager PIN needed)'}
                 </span>
               )}
-              {creditEval.outcome === 'pin' && !pinApproved && (
+              {creditEval.outcome === 'pin' && !creditCleared && (
                 <button
                   type="button"
                   data-testid="ws-credit-pin-btn"
                   onClick={() => {
-                    setPinInput('');
-                    setPinOpen(true);
+                    void requestApproval({
+                      permission: 'wholesale.credit_override',
+                      title: 'Approve credit over the limit',
+                      detail: `This sale takes the account to ${formatUgx(ugx(creditEval.projectedUgx))}, over its credit limit.`,
+                    }).then((o) => {
+                      if (!o) return;
+                      setCreditApprover(o.approverUserId);
+                      setPinApproved(true);
+                      setError(null);
+                    });
                   }}
                   className="rounded border border-slate-400 px-2 py-0.5 text-xs"
                 >
                   Manager PIN
                 </button>
               )}
-              {pinApproved && <span className="text-xs text-teal-700">PIN approved</span>}
-            </div>
-          )}
-          {pinOpen && (
-            <div className="flex items-center gap-2" data-testid="ws-pin-prompt">
-              <input
-                data-testid="ws-pin-input"
-                type="password"
-                inputMode="numeric"
-                placeholder="Manager PIN"
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                className="w-32 rounded border border-slate-300 px-2 py-1"
-              />
-              <button
-                type="button"
-                data-testid="ws-pin-approve"
-                onClick={() => {
-                  if (pinInput === MANAGER_PIN) {
-                    setPinApproved(true);
-                    setPinOpen(false);
-                    setError(null);
-                  } else {
-                    setError('Invalid manager PIN.');
-                  }
-                }}
-                className="rounded bg-slate-800 px-2 py-1 text-xs text-white"
-              >
-                Approve
-              </button>
+              {creditEval.outcome === 'pin' && creditCleared && (
+                <span className="text-xs text-teal-700">Credit approved</span>
+              )}
             </div>
           )}
         </div>

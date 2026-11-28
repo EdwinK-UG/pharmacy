@@ -1,0 +1,473 @@
+import type { LedgerDatabase } from '@dawa/db';
+import { evaluatePharmacistOnDuty } from '@dawa/rules';
+import type { Transaction } from 'kysely';
+import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
+import {
+  isPermission,
+  isRole,
+  PASSWORD_ROLES,
+  PHARMACIST_ROLES,
+  requiredPermissions,
+  resolveRolePermissions,
+  roleCan,
+  roleDecision,
+  ROLE_LABELS,
+  PERMISSION_LABELS,
+  selfTarget,
+  type Permission,
+  type PermissionRequirement,
+  type Role,
+  type RolePermissionSet,
+  type RolePermissionTable,
+} from './permissions.js';
+import type { AppSettings } from './settings.js';
+
+type Trx = Transaction<LedgerDatabase>;
+
+export type PermissionDeniedCode =
+  | 'unknown_actor'
+  | 'inactive_actor'
+  | 'denied'
+  | 'approval_required'
+  | 'invalid_approver';
+
+/**
+ * Thrown by the command bus when the acting user may not issue an op. `approvalPermission` is set
+ * when a user with the right permission could approve it: the UI then asks for their PIN and
+ * retries with `approverUserId`.
+ */
+export class PermissionDeniedError extends Error {
+  constructor(
+    readonly code: PermissionDeniedCode,
+    message: string,
+    readonly permission: Permission | null = null,
+    readonly approvalPermission: Permission | null = null,
+  ) {
+    super(message);
+    this.name = 'PermissionDeniedError';
+  }
+}
+
+/** A guard that is not about who is acting: a user-management rule that would lock people out. */
+export class UserRuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserRuleError';
+  }
+}
+
+/** The pharmacist-on-duty rule (owner setting `compliance.pharmacistOnDuty = block`) stopped a sale. */
+export class PharmacistRequiredError extends Error {
+  constructor(
+    message: string,
+    readonly cite: string,
+  ) {
+    super(message);
+    this.name = 'PharmacistRequiredError';
+  }
+}
+
+export interface AuthUser {
+  id: string;
+  displayName: string;
+  role: Role;
+  active: boolean;
+}
+
+export interface AuthorizationContext {
+  actorUserId: string;
+  approverUserId?: string | null;
+  deviceId: string;
+}
+
+export interface AuthorizationResult {
+  /** No users exist yet (a brand-new ledger): the first-run setup runs without sign-in. */
+  bootstrap: boolean;
+  actor: AuthUser | null;
+  approver: AuthUser | null;
+  table: RolePermissionTable;
+  /** True when the actor holds `permission` outright, or the named approver does. */
+  holds(permission: Permission): boolean;
+}
+
+function toAuthUser(row: {
+  id: string;
+  display_name: string;
+  role: string;
+  active: number;
+}): AuthUser | null {
+  if (!isRole(row.role)) return null;
+  return { id: row.id, displayName: row.display_name, role: row.role, active: row.active === 1 };
+}
+
+export async function loadUser(trx: Trx, userId: string): Promise<AuthUser | null> {
+  const row = await trx
+    .selectFrom('users')
+    .select(['id', 'display_name', 'role', 'active'])
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  return row ? toAuthUser(row) : null;
+}
+
+export async function loadRoleTable(trx: Trx): Promise<RolePermissionTable> {
+  const rows = await trx.selectFrom('role_permissions').selectAll().execute();
+  const overrides = new Map<string, RolePermissionSet>();
+  for (const r of rows) {
+    try {
+      const allow = (JSON.parse(r.allow_json) as string[]).filter(isPermission);
+      const request = (JSON.parse(r.request_json) as string[]).filter(isPermission);
+      overrides.set(r.role, { allow, request });
+    } catch {
+      // A damaged row falls back to the built-in role.
+    }
+  }
+  return resolveRolePermissions(overrides);
+}
+
+/**
+ * Decides whether `ctx.actorUserId` may issue this op, with `ctx.approverUserId` approving the
+ * parts that need it (PLAN §2.1, §13). Runs inside the dispatch transaction, before any other
+ * guard. Throws `PermissionDeniedError`; never writes.
+ *
+ * A ledger with no users at all is brand new (first-run setup, seeding, tests): it is allowed
+ * through, but the first user created must be an owner, so the system cannot stay open.
+ */
+export async function authorizeOp(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  ctx: AuthorizationContext,
+): Promise<AuthorizationResult> {
+  const countRow = await trx
+    .selectFrom('users')
+    .select((eb) => eb.fn.countAll<number>().as('n'))
+    .executeTakeFirst();
+  const table = await loadRoleTable(trx);
+
+  if (Number(countRow?.n ?? 0) === 0) {
+    return {
+      bootstrap: true,
+      actor: null,
+      approver: null,
+      table,
+      holds: () => Boolean(ctx.approverUserId),
+    };
+  }
+
+  const actor = await loadUser(trx, ctx.actorUserId);
+  if (!actor) {
+    throw new PermissionDeniedError('unknown_actor', 'Sign in to continue: this user is not known');
+  }
+  if (!actor.active) {
+    throw new PermissionDeniedError('inactive_actor', `${actor.displayName} no longer has access`);
+  }
+
+  let approver: AuthUser | null = null;
+  if (ctx.approverUserId) {
+    approver = await loadUser(trx, ctx.approverUserId);
+    if (!approver || !approver.active || approver.id === actor.id) {
+      throw new PermissionDeniedError(
+        'invalid_approver',
+        'The approver must be a different, active user',
+      );
+    }
+  }
+
+  // Self-service ops: a user may change their own PIN, preferences and read marks.
+  let requirements = requiredPermissions(type, payload);
+  const target = selfTarget(type, payload);
+  if (target !== null) {
+    if (target === actor.id) {
+      requirements = requirements.filter(
+        (r) => !(type === 'user.credential_set' && r.permission === 'users.manage'),
+      );
+    } else if (type === 'duty.started') {
+      throw new PermissionDeniedError(
+        'denied',
+        'A pharmacist can only sign in on duty as themselves',
+        'duty.sign_in',
+      );
+    } else if (requirements.every((r) => r.permission !== 'users.manage')) {
+      requirements = [
+        ...requirements,
+        { permission: 'users.manage', reason: 'Act for another user' },
+      ];
+    }
+  }
+
+  requirements = await refinePriceRequirements(trx, type, payload, requirements);
+
+  for (const req of requirements) {
+    const decision = roleDecision(table, actor.role, req.permission);
+    if (decision === 'allow') continue;
+    const label = PERMISSION_LABELS[req.permission];
+    if (decision === 'needs_approval') {
+      if (approver && roleCan(table, approver.role, req.permission)) continue;
+      throw new PermissionDeniedError(
+        'approval_required',
+        approver
+          ? `${approver.displayName} (${ROLE_LABELS[approver.role]}) cannot approve: ${label}`
+          : `${req.reason}: approval needed. ${ROLE_LABELS[actor.role]} may "${label}" only with an approver`,
+        req.permission,
+        req.permission,
+      );
+    }
+    throw new PermissionDeniedError(
+      'denied',
+      `${actor.displayName} (${ROLE_LABELS[actor.role]}) is not allowed to: ${label}`,
+      req.permission,
+    );
+  }
+
+  return {
+    bootstrap: false,
+    actor,
+    approver,
+    table,
+    holds: (permission) =>
+      roleCan(table, actor.role, permission) ||
+      (approver !== null && roleCan(table, approver.role, permission)),
+  };
+}
+
+/**
+ * A selling price is only a *change* when the unit already has a different price. Adding a new
+ * product or unit at the counter (quick-add, receiving a new item) sets a first price and needs
+ * only `catalogue.edit`; changing an existing price, including a GRN markup suggestion the owner
+ * accepted, needs `catalogue.price`. Price changes stay in the ledger as business records.
+ */
+async function refinePriceRequirements(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  requirements: PermissionRequirement[],
+): Promise<PermissionRequirement[]> {
+  if (type === 'product_unit.upserted') {
+    const p = payload as LedgerOpPayloadMap['product_unit.upserted'];
+    const existing = await trx
+      .selectFrom('product_units')
+      .select('sell_price')
+      .where('product_id', '=', p.productId)
+      .where('level', '=', p.level)
+      .executeTakeFirst();
+    const isChange = existing !== undefined && existing.sell_price !== p.sellPriceUgx;
+    return isChange ? requirements : requirements.filter((r) => r.permission !== 'catalogue.price');
+  }
+  if (type === 'grn.posted') {
+    const p = payload as LedgerOpPayloadMap['grn.posted'];
+    for (const line of p.lines) {
+      if (line.newSellPriceUgx === undefined || line.newSellPriceUgx === null) continue;
+      const existing = await trx
+        .selectFrom('product_units')
+        .select('sell_price')
+        .where('product_id', '=', line.productId)
+        .where('level', '=', line.unitLevel)
+        .executeTakeFirst();
+      if (existing && existing.sell_price !== line.newSellPriceUgx) {
+        return [
+          ...requirements,
+          { permission: 'catalogue.price', reason: 'Accept a new selling price' },
+        ];
+      }
+    }
+  }
+  return requirements;
+}
+
+// ---- user-management guards --------------------------------------------------------------
+
+/** Rules that keep the user list safe: a first owner, no duplicates, nobody locked out. */
+export async function guardUserOp(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  auth: AuthorizationResult,
+  actorUserId: string,
+): Promise<void> {
+  if (type === 'user.created') {
+    const p = payload as LedgerOpPayloadMap['user.created'];
+    if (auth.bootstrap && p.role !== 'owner') {
+      throw new UserRuleError('The first user must be the owner');
+    }
+    if (PASSWORD_ROLES.includes(p.role) && !p.passwordHash) {
+      throw new UserRuleError(`${ROLE_LABELS[p.role]} needs a password as well as a PIN`);
+    }
+    const existing = await trx.selectFrom('users').select(['id', 'display_name']).execute();
+    if (existing.some((u) => u.id === p.userId)) {
+      throw new UserRuleError(`User ${p.userId} already exists`);
+    }
+    const wanted = p.displayName.trim().toLowerCase();
+    if (existing.some((u) => u.display_name.trim().toLowerCase() === wanted)) {
+      throw new UserRuleError(`There is already a user named "${p.displayName}"`);
+    }
+    return;
+  }
+
+  if (type === 'user.updated') {
+    const p = payload as LedgerOpPayloadMap['user.updated'];
+    const row = await trx
+      .selectFrom('users')
+      .select(['id', 'role', 'active', 'password_hash', 'display_name'])
+      .where('id', '=', p.userId)
+      .executeTakeFirst();
+    if (!row) throw new UserRuleError(`Unknown user: ${p.userId}`);
+    const f = p.fields;
+    if (f.displayName !== undefined) {
+      const clash = await trx
+        .selectFrom('users')
+        .select(['id', 'display_name'])
+        .where('id', '<>', p.userId)
+        .execute();
+      const wanted = f.displayName.trim().toLowerCase();
+      if (clash.some((u) => u.display_name.trim().toLowerCase() === wanted)) {
+        throw new UserRuleError(`There is already a user named "${f.displayName}"`);
+      }
+    }
+    const losesOwner =
+      row.role === 'owner' &&
+      row.active === 1 &&
+      ((f.role !== undefined && f.role !== 'owner') || f.active === false);
+    if (losesOwner) {
+      const owners = await trx
+        .selectFrom('users')
+        .select('id')
+        .where('role', '=', 'owner')
+        .where('active', '=', 1)
+        .execute();
+      if (owners.length <= 1) {
+        throw new UserRuleError('There must always be at least one active owner');
+      }
+    }
+    if (f.active === false && p.userId === actorUserId) {
+      throw new UserRuleError('You cannot deactivate your own account');
+    }
+    if (f.role !== undefined && PASSWORD_ROLES.includes(f.role) && !row.password_hash) {
+      throw new UserRuleError(
+        `Set a password for ${row.display_name} before making them ${ROLE_LABELS[f.role]}`,
+      );
+    }
+    return;
+  }
+
+  if (type === 'user.credential_set') {
+    const p = payload as LedgerOpPayloadMap['user.credential_set'];
+    const row = await trx
+      .selectFrom('users')
+      .select(['id', 'active'])
+      .where('id', '=', p.userId)
+      .executeTakeFirst();
+    if (!row) throw new UserRuleError(`Unknown user: ${p.userId}`);
+    if (row.active !== 1) throw new UserRuleError('That user is inactive');
+  }
+}
+
+// ---- pharmacist on duty -------------------------------------------------------------------
+
+async function lineRegClasses(trx: Trx, productIds: readonly string[]): Promise<string[]> {
+  if (productIds.length === 0) return [];
+  const rows = await trx
+    .selectFrom('products')
+    .select(['id', 'reg_class'])
+    .where('id', 'in', [...new Set(productIds)])
+    .execute();
+  return rows.map((r) => r.reg_class);
+}
+
+async function openDutyPharmacistExists(trx: Trx, deviceId: string): Promise<boolean> {
+  const rows = await trx
+    .selectFrom('duty_sessions')
+    .innerJoin('users', 'users.id', 'duty_sessions.user_id')
+    .select(['users.role as role', 'users.active as active'])
+    .where('duty_sessions.device_id', '=', deviceId)
+    .where('duty_sessions.ended_at', 'is', null)
+    .execute();
+  return rows.some((r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
+}
+
+/**
+ * The pharmacist-on-duty rule (owner setting `compliance.pharmacistOnDuty`, default `off`).
+ * `off`: nothing happens, nothing is recorded. `warn`: the sale goes through (the UI warned). `block`:
+ * a sale with a prescription-only line needs a pharmacist present: the acting user, the approver,
+ * or a pharmacist signed in on duty at this device. Throws `PharmacistRequiredError` on a block.
+ */
+export async function guardPharmacistOnDuty(
+  trx: Trx,
+  productIds: readonly string[],
+  auth: AuthorizationResult,
+  deviceId: string,
+  settings: AppSettings,
+): Promise<void> {
+  const mode = settings.compliance.pharmacistOnDuty;
+  if (mode === 'off') return;
+  const actingPharmacist = [auth.actor, auth.approver].some(
+    (u) => u !== null && PHARMACIST_ROLES.includes(u.role),
+  );
+  const present = actingPharmacist || (await openDutyPharmacistExists(trx, deviceId));
+  const finding = evaluatePharmacistOnDuty({
+    mode,
+    lineRegClasses: await lineRegClasses(trx, productIds),
+    pharmacistPresent: present,
+  });
+  if (finding?.mode === 'block') {
+    throw new PharmacistRequiredError(finding.message, finding.cite);
+  }
+}
+
+/**
+ * A retail sale keeps `complianceOverrides` only when the owner switched the rule on AND asked for
+ * override logging (`compliance.logOverrides`). Otherwise nothing about it is recorded.
+ */
+export function canonicalSaleOverrides<
+  P extends { complianceOverrides?: { ruleId: string; reason?: string | null | undefined }[] },
+>(payload: P, settings: AppSettings): P {
+  const { complianceOverrides, ...rest } = payload;
+  const canonical = rest as P;
+  if (
+    complianceOverrides?.length &&
+    settings.compliance.logOverrides &&
+    settings.compliance.pharmacistOnDuty !== 'off'
+  ) {
+    canonical.complianceOverrides = complianceOverrides;
+  }
+  return canonical;
+}
+
+export async function guardDutyOp(
+  trx: Trx,
+  type: 'duty.started' | 'duty.ended',
+  payload: unknown,
+  auth: AuthorizationResult,
+  settings: AppSettings,
+): Promise<void> {
+  if (type === 'duty.started') {
+    const p = payload as LedgerOpPayloadMap['duty.started'];
+    // With the rule off nothing is recorded: the owner has not asked for duty tracking.
+    if (settings.compliance.pharmacistOnDuty === 'off') {
+      throw new UserRuleError('Pharmacist-on-duty tracking is switched off in the owner settings');
+    }
+    const user = await loadUser(trx, p.userId);
+    if (!user || !user.active || !PHARMACIST_ROLES.includes(user.role)) {
+      throw new UserRuleError('Only an active pharmacist can sign in on duty');
+    }
+    return;
+  }
+  const p = payload as LedgerOpPayloadMap['duty.ended'];
+  const duty = await trx
+    .selectFrom('duty_sessions')
+    .select(['id', 'user_id', 'ended_at'])
+    .where('id', '=', p.dutyId)
+    .executeTakeFirst();
+  if (!duty) throw new UserRuleError(`Unknown duty session: ${p.dutyId}`);
+  if (duty.ended_at !== null) throw new UserRuleError('That duty session has already ended');
+  if (
+    !auth.bootstrap &&
+    auth.actor &&
+    auth.actor.id !== duty.user_id &&
+    !roleCan(auth.table, auth.actor.role, 'users.manage')
+  ) {
+    throw new PermissionDeniedError(
+      'denied',
+      'Only that pharmacist (or an owner) can end their duty',
+    );
+  }
+}

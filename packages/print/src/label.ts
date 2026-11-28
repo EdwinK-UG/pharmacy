@@ -125,6 +125,47 @@ function identityLines(c: LabelContent, cols: number): PrintLine[] {
   return out;
 }
 
+/** Cuts a line to `max` characters, ending in `...` when something was removed. */
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3)).trimEnd()}...`;
+}
+
+/**
+ * The identity header of a PAGED label (50x30 has only 11 lines). The pharmacy name and address
+ * always print, and the TIN prints whenever the owner has entered one; but a very long name plus
+ * a long address plus a TIN must not eat the label (and, repeated on every continuation page,
+ * leave no room for the dose). The header keeps its full wrapped name and address whenever at
+ * least `MIN_BODY_LINES` lines stay free for the drug, quantity and the start of the dose; only when it
+ * would not, the name and address are cut with `...`: never the TIN and never the dose.
+ */
+const MIN_BODY_LINES = 5;
+
+function pagedHead(c: LabelContent, cols: number, maxLines: number, m: PrintMessages): PrintLine[] {
+  const tin: PrintLine[] = c.identity.tin
+    ? [{ text: clip(`${m.receipt.tin}: ${c.identity.tin}`, cols) }]
+    : [];
+  const rule: PrintLine = { text: '-'.repeat(cols) };
+  const room = Math.max(2, maxLines - MIN_BODY_LINES - tin.length - 1);
+  const name = wrapText(c.identity.name.toUpperCase(), cols);
+  const address = c.identity.addressLines.flatMap((a) => wrapText(a, cols));
+  let nameKeep = name.length;
+  let addrKeep = address.length;
+  if (nameKeep + addrKeep > room) {
+    // The name gets what it needs up to all but one line; the address gets the rest (at least one).
+    nameKeep = Math.min(name.length, Math.max(1, room - Math.min(address.length, 1)));
+    addrKeep = Math.max(0, room - nameKeep);
+  }
+  const cut = (lines: string[], keep: number, bold: boolean): PrintLine[] =>
+    lines.slice(0, keep).map((text, i) => {
+      const more = i === keep - 1 && lines.length > keep;
+      return {
+        text: more ? `${text.slice(0, cols - 3).trimEnd()}...` : text,
+        ...(bold ? { bold } : {}),
+      };
+    });
+  return [...cut(name, nameKeep, true), ...cut(address, addrKeep, false), ...tin, rule];
+}
+
 /**
  * The body of a label or slip as BLOCKS (patient, drug, quantity/date/initials, the dose, each
  * warning). Order is chosen so the facts a dispenser must never lose (drug, quantity, date,
@@ -177,15 +218,15 @@ export function paginateLabel(
 ): PrintLine[][] {
   const { cols, maxLines } = LABEL_SPECS[size];
   const c = buildLabelContent(doc, messages);
-  const head: PrintLine[] = identityLines(c, cols);
-  if (c.identity.tin) head.push({ text: `${messages.receipt.tin}: ${c.identity.tin}` });
-  head.push({ text: '-'.repeat(cols) });
+  const head: PrintLine[] = pagedHead(c, cols, maxLines, messages);
   const next: PrintLine = { text: `>> ${messages.label.continuedNext}`, bold: true };
-  const marker = (): PrintLine[] =>
-    wrapText(`(${messages.label.continued}) ${c.itemName}`, cols).map((text) => ({
-      text,
-      bold: true,
-    }));
+  // At most two lines: a very long item name must not push the dose off the continuation label.
+  const marker = (): PrintLine[] => {
+    const lines = wrapText(`(${messages.label.continued}) ${c.itemName}`, cols);
+    const kept = lines.slice(0, 2);
+    if (lines.length > 2) kept[1] = `${(kept[1] ?? '').slice(0, cols - 3).trimEnd()}...`;
+    return kept.map((text) => ({ text, bold: true }));
+  };
 
   // Greedy fill by block. A page that is not the last keeps one line for the "continued" note.
   const queue = bodyGroups(c, cols, messages);

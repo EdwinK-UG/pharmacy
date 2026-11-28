@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import {
   BUYER_CLASS_KEYS,
+  type ComplianceRuleMode,
   DEFAULT_BUYER_LICENCE_SETTINGS,
   type BuyerClassKey,
   type BuyerLicenceSettings,
@@ -21,6 +22,9 @@ export const BuyerCheckModeSchema = z.enum(['off', 'warn', 'require']);
 export const SignedOrderModeSchema = z.enum(['off', 'follow_up', 'require']);
 export const CreditLimitModeSchema = z.enum(['block', 'warn', 'pin']);
 export type CreditLimitMode = z.infer<typeof CreditLimitModeSchema>;
+export const ComplianceRuleModeSchema = z.enum(['off', 'warn', 'block']);
+/** Minutes of inactivity before a till locks (PLAN §13). */
+export const DEFAULT_AUTO_LOCK_MINUTES = 5;
 
 const buyerKey = (c: BuyerClassKey) => `wholesale.buyerLicenceCheck.${c}` as const;
 
@@ -35,6 +39,8 @@ export const SETTING_SCHEMAS = {
   'wholesale.minShelfLifeMonths': z.number().int().min(0).max(120),
   'wholesale.minMarginPercent': z.number().int().min(0).max(100),
   'compliance.logOverrides': z.boolean(),
+  'compliance.pharmacistOnDuty': ComplianceRuleModeSchema,
+  'security.autoLockMinutes': z.number().int().min(1).max(240),
   'compliance.preset': z.enum(['off', 'compliance']),
   'stock.separateWholesalePool': z.boolean(),
 } as const;
@@ -70,6 +76,12 @@ export interface AppSettings {
     preset: 'off' | 'compliance';
     /** Default false: no override logging unless the owner asks (REVIEW_GUIDE §2). */
     logOverrides: boolean;
+    /** POM sales need a pharmacist signed in on duty (PLAN §4.4). Default off: no prompt, no record. */
+    pharmacistOnDuty: ComplianceRuleMode;
+  };
+  security: {
+    /** Lock the till after this many idle minutes; PIN to unlock (PLAN §13). */
+    autoLockMinutes: number;
   };
   stock: {
     separateWholesalePool: boolean;
@@ -85,7 +97,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     minShelfLifeMonths: 6,
     minMarginPercent: 5,
   },
-  compliance: { preset: 'off', logOverrides: false },
+  compliance: { preset: 'off', logOverrides: false, pharmacistOnDuty: 'off' },
+  security: { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES },
   stock: { separateWholesalePool: false },
 };
 
@@ -96,6 +109,7 @@ export function cloneDefaultSettings(): AppSettings {
       buyerLicenceCheck: { ...DEFAULT_APP_SETTINGS.wholesale.buyerLicenceCheck },
     },
     compliance: { ...DEFAULT_APP_SETTINGS.compliance },
+    security: { ...DEFAULT_APP_SETTINGS.security },
     stock: { ...DEFAULT_APP_SETTINGS.stock },
   };
 }
@@ -145,6 +159,12 @@ export function applySettingValue(
     case 'compliance.logOverrides':
       settings.compliance.logOverrides = value as boolean;
       return;
+    case 'compliance.pharmacistOnDuty':
+      settings.compliance.pharmacistOnDuty = value as ComplianceRuleMode;
+      return;
+    case 'security.autoLockMinutes':
+      settings.security.autoLockMinutes = value as number;
+      return;
     case 'compliance.preset':
       settings.compliance.preset = value as 'off' | 'compliance';
       return;
@@ -172,7 +192,7 @@ export interface SettingChange {
  * The wholesale part of the "Compliance mode" preset (PLAN §4.4). It switches on a sensible set
  * of checks as `warn` / `follow_up` (never `require`) so the owner stays in control; turning the
  * preset off returns every wholesale check to `off`. Other rules (books, class restrictions,
- * pharmacist-on-duty) arrive with their own milestones.
+ * pharmacist-on-duty joined in M10) arrive with their own milestones.
  */
 export function compliancePresetChanges(on: boolean): SettingChange[] {
   const checked: readonly BuyerClassKey[] = ['classA', 'classB', 'classC2'];
@@ -181,6 +201,7 @@ export function compliancePresetChanges(on: boolean): SettingChange[] {
     value: on && checked.includes(cls) ? 'warn' : 'off',
   }));
   changes.push({ key: 'wholesale.signedOrder', value: on ? 'follow_up' : 'off' });
+  changes.push({ key: 'compliance.pharmacistOnDuty', value: on ? 'warn' : 'off' });
   changes.push({ key: 'compliance.preset', value: on ? 'compliance' : 'off' });
   return changes;
 }

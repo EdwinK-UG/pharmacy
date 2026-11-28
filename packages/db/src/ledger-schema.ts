@@ -489,7 +489,46 @@ export interface NotificationOutboxAlertsTable {
   kind: string;
 }
 
+/**
+ * Users (PLAN §2.1, §13), built from `user.*` ops. A PIN or password is held only as a salted
+ * scrypt hash string (never the secret). Rows are never deleted: a leaver is made inactive, so
+ * past ops keep a name for their actor.
+ */
+export interface UsersTable {
+  id: string;
+  display_name: string;
+  role: string;
+  initials: string | null;
+  /** 1 = can sign in. */
+  active: number;
+  pin_hash: string | null;
+  password_hash: string | null;
+  created_at: string;
+}
+
+/** The owner's per-role overrides of the built-in permission table (`role.permissions_set`). */
+export interface RolePermissionsTable {
+  role: string;
+  allow_json: string;
+  request_json: string;
+}
+
+/**
+ * Pharmacist-on-duty sign-ins per device (`duty.started` / `duty.ended`). Only written when the
+ * owner has switched `compliance.pharmacistOnDuty` on; with the rule off nothing is recorded.
+ */
+export interface DutySessionsTable {
+  id: string;
+  user_id: string;
+  device_id: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
 export interface LedgerDatabase {
+  users: UsersTable;
+  role_permissions: RolePermissionsTable;
+  duty_sessions: DutySessionsTable;
   ops: OpsTable;
   entity_field_hlc: EntityFieldHlcTable;
   generics: GenericsTable;
@@ -1107,30 +1146,71 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
     db,
   );
   await backfillOutboxAlerts(db);
+
+  // ---- M10 (users, roles & duty) -------------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY NOT NULL,
+      display_name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      initials TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      pin_hash TEXT,
+      password_hash TEXT,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS role_permissions (
+      role TEXT PRIMARY KEY NOT NULL,
+      allow_json TEXT NOT NULL,
+      request_json TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS duty_sessions (
+      id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      ended_at TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_duty_open ON duty_sessions (device_id, ended_at)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_type ON ops (type, hlc)`.execute(db);
 }
 
 /**
  * Databases created before `notification_outbox_alerts` existed hold outbox rows without
- * projection rows. Fill them in once (a no-op when the projection already has rows, or when
- * there is nothing to fill). `INSERT OR IGNORE` makes a half-finished run safe to repeat.
+ * projection rows. Fill them in. The whole backfill runs in ONE transaction (a power cut part way
+ * leaves nothing half written), and it selects exactly the outbox rows that still have no
+ * projection row, so it is also safe to repeat and picks up where any earlier run stopped.
+ * `INSERT OR IGNORE` keeps a repeat harmless.
  */
 async function backfillOutboxAlerts(db: Kysely<LedgerDatabase>): Promise<void> {
-  const has = await db
-    .selectFrom('notification_outbox_alerts')
-    .select('outbox_id')
-    .limit(1)
-    .execute();
-  if (has.length > 0) return;
-  const rows = await db
-    .selectFrom('notification_outbox')
-    .select(['id', 'user_id', 'kind', 'alert_ids_json'])
-    .execute();
-  for (const r of rows) {
-    for (const alertId of JSON.parse(r.alert_ids_json) as string[]) {
-      await sql`
-        INSERT OR IGNORE INTO notification_outbox_alerts (outbox_id, alert_id, user_id, kind)
-        VALUES (${r.id}, ${alertId}, ${r.user_id}, ${r.kind})
-      `.execute(db);
+  const pending = await sql<{
+    id: string;
+    user_id: string;
+    kind: string;
+    alert_ids_json: string;
+  }>`
+    SELECT o.id, o.user_id, o.kind, o.alert_ids_json
+    FROM notification_outbox o
+    WHERE o.alert_ids_json <> '[]'
+      AND NOT EXISTS (SELECT 1 FROM notification_outbox_alerts a WHERE a.outbox_id = o.id)
+  `.execute(db);
+  if (pending.rows.length === 0) return;
+  await db.transaction().execute(async (trx) => {
+    for (const r of pending.rows) {
+      for (const alertId of JSON.parse(r.alert_ids_json) as string[]) {
+        await sql`
+          INSERT OR IGNORE INTO notification_outbox_alerts (outbox_id, alert_id, user_id, kind)
+          VALUES (${r.id}, ${alertId}, ${r.user_id}, ${r.kind})
+        `.execute(trx);
+      }
     }
-  }
+  });
 }

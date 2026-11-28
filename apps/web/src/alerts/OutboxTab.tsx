@@ -10,7 +10,7 @@ import { getAppLedger } from '../db/client.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { formatKampala } from './format.js';
 import { getEmailTransport } from './transport.js';
-import { CURRENT_USER_ID } from './user.js';
+import { currentUserId } from './user.js';
 
 interface OutboxRow {
   id: string;
@@ -101,7 +101,7 @@ export function OutboxTab({ version, onChanged }: { version: number; onChanged: 
           tenantId: 'ten-local',
           branchId: 'br-main',
           deviceId: h.deviceId,
-          actorUserId: CURRENT_USER_ID,
+          actorUserId: currentUserId(),
           nowMs: Date.now(),
         },
         h,

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { SEVERITY_STYLE, formatKampala } from './format.js';
-import { CURRENT_USER_ID } from './user.js';
+import { currentUserId } from './user.js';
 
 async function ctxNow(): Promise<{
   handle: Awaited<ReturnType<typeof getAppLedger>>;
@@ -23,7 +23,7 @@ async function ctxNow(): Promise<{
       tenantId: 'ten-local',
       branchId: 'br-main',
       deviceId: handle.deviceId,
-      actorUserId: CURRENT_USER_ID,
+      actorUserId: currentUserId(),
       nowMs: Date.now(),
     },
   };
@@ -47,7 +47,7 @@ export function CentreTab({
 
   const load = useCallback(async () => {
     const { db } = await getAppLedger();
-    setAlerts(await loadNotificationCentre(db, CURRENT_USER_ID, { includeDismissed: true }));
+    setAlerts(await loadNotificationCentre(db, currentUserId(), { includeDismissed: true }));
   }, []);
 
   useEffect(() => {
@@ -110,7 +110,7 @@ export function CentreTab({
               await markAlertsRead(
                 handle.bus,
                 ctx,
-                CURRENT_USER_ID,
+                currentUserId(),
                 unread.map((a) => a.id),
               );
             })
@@ -200,7 +200,7 @@ export function CentreTab({
                     onClick={() =>
                       void act(async () => {
                         const { handle, ctx } = await ctxNow();
-                        await markAlertsRead(handle.bus, ctx, CURRENT_USER_ID, [a.id]);
+                        await markAlertsRead(handle.bus, ctx, currentUserId(), [a.id]);
                       })
                     }
                     className="rounded border border-slate-300 px-2 py-1 text-xs hover:bg-slate-50"
@@ -214,7 +214,7 @@ export function CentreTab({
                   onClick={() =>
                     void act(async () => {
                       const { handle, ctx } = await ctxNow();
-                      await dismissAlert(handle.bus, ctx, CURRENT_USER_ID, a.dedupeKey);
+                      await dismissAlert(handle.bus, ctx, currentUserId(), a.dedupeKey);
                     })
                   }
                   className="rounded border border-slate-300 px-2 py-1 text-xs hover:bg-slate-50"

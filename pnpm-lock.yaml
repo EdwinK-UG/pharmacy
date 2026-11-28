@@ -299,6 +299,9 @@ importers:
       '@dawa/rules':
         specifier: workspace:*
         version: link:../rules
+      '@noble/hashes':
+        specifier: 2.2.0
+        version: 2.2.0
       kysely:
         specifier: 0.29.9
         version: 0.29.9
@@ -1326,6 +1329,10 @@ packages:
   '@napi-rs/canvas@1.2.1':
     resolution: {integrity: sha512-dTFJYKi4eE9Yr9FlLi7hN/Q+15VVmpnA1HrKkTzGQuWiVw5MWBL2reLXAaXUMENmzKxtlqYCtCp1NIeQqx+uEA==}
     engines: {node: '>= 10'}
+
+  '@noble/hashes@2.2.0':
+    resolution: {integrity: sha512-IYqDGiTXab6FniAgnSdZwgWbomxpy9FtYvLKs7wCUs2a8RkITG+DFGO1DM9cr+E3/RgADRpFjrKVaJ1z6sjtEg==}
+    engines: {node: '>= 20.19.0'}
 
   '@paddleocr/paddleocr-js@0.4.2':
     resolution: {integrity: sha512-vpwSaFVKcpTaRaNXIXL7R76lyvGjqQ8K17d7L/gsugQZYkNfwMR+yesAkLwzZtXmQVdMhVGtQmqBAQNkjvQ3EQ==}
@@ -4416,6 +4423,8 @@ snapshots:
       '@napi-rs/canvas-win32-arm64-msvc': 1.2.1
       '@napi-rs/canvas-win32-x64-msvc': 1.2.1
     optional: true
+
+  '@noble/hashes@2.2.0': {}
 
   '@paddleocr/paddleocr-js@0.4.2':
     dependencies:

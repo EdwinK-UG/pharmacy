@@ -154,6 +154,19 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
     projection schema changes (or a version bump that triggers `rebuildProjections`).
     `CREATE TABLE IF NOT EXISTS` alone is not enough once a pilot ledger exists.
   - Phase 2: elect one notifier device under sync (ADR-007).
+- **From M09 review (fix in M10's PR; labels are patient-facing):**
+  - `RetailPos.tsx` `buildLine` drops `labelWarnings` from `preservedMeta` when a line is
+    reallocated (qty, +, unit change). Carry it over, and add a test.
+  - A FEFO batch split produces two labels or slips with partial quantities. Group label
+    documents by product, unit and instructions, summing the qty. Keep per-batch lines on the
+    receipt body (`documents.ts` / `labelDocumentsFromReceipt`).
+  - `patientNameFrom` prints phone numbers on the pack. Strip phone-like digit runs.
+  - The outbox backfill in `ledger-schema.ts` must run in one transaction, or be resumable
+    (check for outbox rows with no projection row).
+  - A long name plus TIN on 50×30 can exceed `maxLines`. Truncate or wrap safely.
+- **M14 RUNBOOK:** confirm real printer geometry (columns and lines per size, gap or black
+  mark) and wire the `RawBytesTransport` device writer. Browser-print-only setups open two
+  print dialogs.
 - **M11:** Identity fields move from `brand/*.json` to the verified licence. Licence lapse
   rules as in §2.
 - **M14:** Performance under 4× CPU throttling, plus a manual "measure on pilot PC" step in

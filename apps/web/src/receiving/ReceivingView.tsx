@@ -29,6 +29,7 @@ import {
   type MatchableProduct,
 } from '@dawa/ingest';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 
 interface SupplierOption {
@@ -316,7 +317,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId,
-        actorUserId: 'usr-clerk',
+        actorUserId: actorId(),
       },
     );
     setNewSupplierName('');
@@ -393,7 +394,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
           tenantId: 'ten-local',
           branchId: 'br-main',
           deviceId,
-          actorUserId: 'usr-clerk',
+          actorUserId: actorId(),
         },
       );
       await loadReferenceData();
@@ -580,7 +581,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId,
-        actorUserId: 'usr-clerk',
+        actorUserId: actorId(),
         asOfDateIso,
       };
 
@@ -637,7 +638,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
             taxUgx: draft.taxUgx,
             totalUgx: draft.totalUgx,
             payableId: `ap-${generateUlid()}`,
-            verifiedBy: 'usr-clerk',
+            verifiedBy: actorId(),
             postedAt,
             lines: grnLines,
           },

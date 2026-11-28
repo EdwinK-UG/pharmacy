@@ -1,0 +1,75 @@
+import { expect, type Page } from '@playwright/test';
+
+/**
+ * Every browser test starts on a fresh ledger, so the app first asks for the owner (first-run
+ * setup), then for a PIN after any reload. These helpers walk through that like a person would.
+ * Scrypt is set to a cheap cost for the test run only (E2E builds honour the override; the stored
+ * hash records its own cost, so production verification is unchanged).
+ */
+export const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' } as const;
+export const CASHIER = { name: 'Cara Cashier', pin: '4321' } as const;
+export const PHARMACIST = { name: 'Pam Pharmacist', pin: '2468' } as const;
+export const STOCK_CLERK = { name: 'Sam Stock', pin: '1357' } as const;
+export const DISPENSER = { name: 'Dina Dispenser', pin: '8642' } as const;
+
+const CHEAP = { N: 1024, r: 8, p: 1 };
+
+/** Opens the app, creates the owner on the empty ledger, and ends signed in as the owner. */
+export async function openApp(page: Page, url = '/'): Promise<void> {
+  await page.addInitScript((cost) => {
+    (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
+      pin: cost,
+      password: cost,
+    };
+  }, CHEAP);
+  await page.goto(url);
+  await page.getByTestId('fr-name').fill(OWNER.name);
+  await page.getByTestId('fr-password').fill(OWNER.password);
+  await page.getByTestId('fr-password2').fill(OWNER.password);
+  await page.getByTestId('fr-pin').fill(OWNER.pin);
+  await page.getByTestId('fr-pin2').fill(OWNER.pin);
+  await page.getByTestId('fr-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+}
+
+/** Picks a name on the sign-in or lock screen and enters the PIN. */
+export async function signIn(page: Page, name: string, pin: string): Promise<void> {
+  await page.getByTestId(`login-user-${name}`).click();
+  await page.getByTestId('login-pin').fill(pin);
+  await page.getByTestId('login-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(name, { timeout: 30_000 });
+}
+
+export async function signInOwner(page: Page): Promise<void> {
+  await signIn(page, OWNER.name, OWNER.pin);
+}
+
+/** Adds a cashier, pharmacist, stock clerk and dispenser (signed in as the owner). */
+export async function seedUsers(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const win = window as unknown as { __DAWA_TEST_SEED_USERS__?: () => Promise<void> };
+    if (!win.__DAWA_TEST_SEED_USERS__) throw new Error('__DAWA_TEST_SEED_USERS__ not available');
+    await win.__DAWA_TEST_SEED_USERS__();
+  });
+}
+
+/** PIN switching: open the picker and sign in as someone else, with the cart behind untouched. */
+export async function switchTo(page: Page, name: string, pin: string): Promise<void> {
+  await page.getByTestId('session-switch').click();
+  await signIn(page, name, pin);
+}
+
+/**
+ * The POS search index is rebuilt in a worker after seeding. Once the till has been open a while
+ * (sign-in comes first now), a test that types straight away can beat the rebuild; wait for hits.
+ */
+export async function waitForSearchReady(page: Page, term = 'pcm'): Promise<void> {
+  const search = page.getByTestId('pos-search-input');
+  await expect(async () => {
+    await search.fill(term);
+    await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible({
+      timeout: 1_000,
+    });
+  }).toPass({ timeout: 15_000 });
+  await search.fill('');
+}

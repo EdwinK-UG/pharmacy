@@ -1,0 +1,286 @@
+import {
+  AttemptLimiter,
+  AuthService,
+  buildUserCreatedPayload,
+  loadSettings,
+  roleCan,
+  resolveRolePermissions,
+  type CommandContext,
+  type RolePermissionTable,
+  type SignInUser,
+  type VerifyResult,
+} from '@dawa/core';
+import type { Permission } from '@dawa/core';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { getAppLedger } from '../db/client.js';
+import { ApprovalPrompt, type ApprovalOutcome, type ApprovalRequest } from './ApprovalPrompt.js';
+import { AuthContext, type AuthContextValue } from './context.js';
+import { FirstRunSetup } from './FirstRunSetup.js';
+import { isIdleTooLong } from './inactivity.js';
+import { LoginScreen } from './LoginScreen.js';
+import { sessionContext, setCurrentUser } from './session.js';
+import { hashCosts, LocalStorageAttemptStore } from './storage.js';
+
+type Phase = 'loading' | 'first_run' | 'ready' | 'error';
+
+interface PendingApproval {
+  req: ApprovalRequest;
+  resolve: (o: ApprovalOutcome | null) => void;
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [phase, setPhase] = useState<Phase>('loading');
+  const [error, setError] = useState<string | null>(null);
+  const [service, setService] = useState<AuthService | null>(null);
+  const [user, setUser] = useState<SignInUser | null>(null);
+  const [lockedUser, setLockedUser] = useState<SignInUser | null>(null);
+  const [everSignedIn, setEverSignedIn] = useState(false);
+  const [roleTable, setRoleTable] = useState<RolePermissionTable>(() =>
+    resolveRolePermissions(undefined),
+  );
+  const [autoLockMinutes, setAutoLockMinutes] = useState(5);
+  const [dutyMode, setDutyMode] = useState<AuthContextValue['dutyMode']>('off');
+  const [pending, setPending] = useState<PendingApproval | null>(null);
+  const lastActivity = useRef(Date.now());
+  const userRef = useRef<SignInUser | null>(null);
+
+  const apply = useCallback((u: SignInUser | null) => {
+    userRef.current = u;
+    setCurrentUser(u);
+    setUser(u);
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const { db } = await getAppLedger();
+      const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
+      setService(svc);
+      setRoleTable(await svc.roleTable());
+      const st = await loadSettings(db);
+      setAutoLockMinutes(st.security.autoLockMinutes);
+      setDutyMode(st.compliance.pharmacistOnDuty);
+      setPhase((await svc.hasUsers()) ? 'ready' : 'first_run');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setPhase('error');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const refresh = useCallback(async () => {
+    if (!service) return;
+    const { db } = await getAppLedger();
+    setRoleTable(await service.roleTable());
+    const st = await loadSettings(db);
+    setAutoLockMinutes(st.security.autoLockMinutes);
+    setDutyMode(st.compliance.pharmacistOnDuty);
+    const me = userRef.current;
+    if (me) {
+      const fresh = await service.getUser(me.id);
+      // A user who was switched off, or who vanished, is signed out at once.
+      apply(fresh && fresh.active ? fresh : null);
+    }
+  }, [service, apply]);
+
+  // An approval dialog left open must not survive a lock or a switch: it was opened for one person.
+  const dropPendingApproval = useCallback(() => {
+    setPending((prev) => {
+      prev?.resolve(null);
+      return null;
+    });
+  }, []);
+
+  const lock = useCallback(() => {
+    const me = userRef.current;
+    if (!me) return;
+    dropPendingApproval();
+    setLockedUser(me);
+    apply(null);
+  }, [apply, dropPendingApproval]);
+
+  const switchUser = useCallback(() => {
+    const me = userRef.current;
+    dropPendingApproval();
+    if (me) setLockedUser(me);
+    apply(null);
+  }, [apply, dropPendingApproval]);
+
+  const signIn = useCallback(
+    async (userId: string, pin: string): Promise<VerifyResult> => {
+      if (!service) return { ok: false, reason: 'unknown' };
+      const res = await service.verifyPin(userId, pin);
+      if (res.ok) {
+        lastActivity.current = Date.now();
+        setLockedUser(null);
+        setEverSignedIn(true);
+        apply(res.user);
+      }
+      return res;
+    },
+    [service, apply],
+  );
+
+  // ---- inactivity lock (PLAN §13) ----------------------------------------------------------
+  useEffect(() => {
+    if (!user) return;
+    const touch = () => {
+      lastActivity.current = Date.now();
+    };
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+    for (const e of events) window.addEventListener(e, touch, { passive: true });
+    const timer = window.setInterval(() => {
+      if (isIdleTooLong(lastActivity.current, Date.now(), autoLockMinutes)) lock();
+    }, 5_000);
+    return () => {
+      for (const e of events) window.removeEventListener(e, touch);
+      window.clearInterval(timer);
+    };
+  }, [user, autoLockMinutes, lock]);
+
+  const can = useCallback(
+    (permission: Permission): boolean => (user ? roleCan(roleTable, user.role, permission) : false),
+    [user, roleTable],
+  );
+
+  const requestApproval = useCallback(
+    (req: ApprovalRequest): Promise<ApprovalOutcome | null> =>
+      new Promise((resolve) => {
+        setPending((prev) => {
+          prev?.resolve(null);
+          return { req, resolve };
+        });
+      }),
+    [],
+  );
+
+  const context = useCallback(
+    async (extra: Partial<CommandContext> = {}): Promise<CommandContext> => {
+      const { deviceId } = await getAppLedger();
+      return sessionContext(deviceId, extra);
+    },
+    [],
+  );
+
+  const completeFirstRun = useCallback(
+    async (input: { name: string; password: string; pin: string; initials: string }) => {
+      const { bus, deviceId } = await getAppLedger();
+      const userId = `usr-${crypto.randomUUID().slice(0, 8)}`;
+      const payload = await buildUserCreatedPayload(
+        {
+          userId,
+          displayName: input.name,
+          role: 'owner',
+          initials: input.initials || null,
+          pin: input.pin,
+          password: input.password,
+          createdAt: new Date().toISOString(),
+        },
+        hashCosts(),
+      );
+      await bus.dispatch(
+        { type: 'user.created', payload },
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: userId },
+      );
+      await load();
+      const res = await service?.verifyPin(userId, input.pin);
+      if (res?.ok) {
+        setEverSignedIn(true);
+        apply(res.user);
+      }
+    },
+    [load, service, apply],
+  );
+
+  const value = useMemo<AuthContextValue | null>(
+    () =>
+      service
+        ? {
+            user,
+            locked: user === null,
+            service,
+            roleTable,
+            can,
+            lock,
+            switchUser,
+            signIn,
+            refresh,
+            requestApproval,
+            approvalOpen: pending !== null,
+            context,
+            autoLockMinutes,
+            dutyMode,
+          }
+        : null,
+    [
+      service,
+      user,
+      roleTable,
+      can,
+      lock,
+      switchUser,
+      signIn,
+      refresh,
+      requestApproval,
+      pending,
+      context,
+      autoLockMinutes,
+      dutyMode,
+    ],
+  );
+
+  if (phase === 'loading') {
+    return (
+      <div className="min-h-screen grid place-items-center bg-slate-50 text-slate-500 text-sm">
+        Opening the ledger&hellip;
+      </div>
+    );
+  }
+  if (phase === 'error') {
+    return (
+      <div
+        role="alert"
+        className="min-h-screen grid place-items-center bg-slate-50 p-6 text-red-700"
+      >
+        Could not open the ledger: {error}
+      </div>
+    );
+  }
+  if (phase === 'first_run' || !value) {
+    return <FirstRunSetup onCreate={completeFirstRun} />;
+  }
+
+  return (
+    <AuthContext.Provider value={value}>
+      {/* The app stays mounted behind the lock so a cart in progress survives PIN switching. */}
+      {everSignedIn ? (
+        <div aria-hidden={user === null} inert={user === null}>
+          {children}
+        </div>
+      ) : null}
+      {user === null && (
+        <LoginScreen
+          service={value.service}
+          lockedUser={lockedUser}
+          onSignIn={signIn}
+          overlay={lockedUser !== null}
+        />
+      )}
+      {pending && (
+        <ApprovalPrompt
+          request={pending.req}
+          onCancel={() => {
+            pending.resolve(null);
+            setPending(null);
+          }}
+          onApproved={(o) => {
+            pending.resolve(o);
+            setPending(null);
+          }}
+        />
+      )}
+    </AuthContext.Provider>
+  );
+}

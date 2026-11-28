@@ -13,6 +13,14 @@ import {
   type DeviceChainHead,
 } from './hash-chain.js';
 import { guardNotificationOp } from './alert-guards.js';
+import {
+  authorizeOp,
+  canonicalSaleOverrides,
+  guardDutyOp,
+  guardPharmacistOnDuty,
+  guardUserOp,
+} from './authorization.js';
+import { loadSettings } from './settings.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
@@ -113,6 +121,22 @@ export class CommandBus {
         await this.seedClockFromDb(trx);
       }
 
+      // Who may do this? Roles are enforced here, not only in the UI (PLAN §13).
+      const auth = await authorizeOp(trx, cmd.type, validatedPayload, {
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        deviceId: this.deviceId,
+      });
+      if (
+        cmd.type === 'user.created' ||
+        cmd.type === 'user.updated' ||
+        cmd.type === 'user.credential_set'
+      ) {
+        await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
+      } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
+        await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      }
+
       // Built-in patient-safety stock check & ledger invariant validation (HANDOFF §4 rule 4)
       if (cmd.type === 'sale.completed') {
         const salePayload = validatedPayload as LedgerOpPayloadMap['sale.completed'];
@@ -134,6 +158,19 @@ export class CommandBus {
         }
 
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(salePayload.createdAt);
+
+        const saleSettings = await loadSettings(trx);
+        await guardPharmacistOnDuty(
+          trx,
+          salePayload.lines.map((l) => l.productId),
+          auth,
+          this.deviceId,
+          saleSettings,
+        );
+        validatedPayload = canonicalSaleOverrides(
+          salePayload,
+          saleSettings,
+        ) as typeof validatedPayload;
 
         for (const line of salePayload.lines) {
           if (!line.batchId) continue;
@@ -234,14 +271,18 @@ export class CommandBus {
       }
 
       if (cmd.type === 'wholesale.invoice_issued') {
-        validatedPayload = (await guardWholesaleInvoice(
+        const invoicePayload = validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'];
+        await guardPharmacistOnDuty(
           trx,
-          validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'],
-          {
-            approverUserId: ctx.approverUserId ?? null,
-            ...(ctx.asOfDateIso ? { asOfDateIso: ctx.asOfDateIso } : {}),
-          },
-        )) as typeof validatedPayload;
+          invoicePayload.lines.map((l) => l.productId),
+          auth,
+          this.deviceId,
+          await loadSettings(trx),
+        );
+        validatedPayload = (await guardWholesaleInvoice(trx, invoicePayload, {
+          creditOverrideApproved: auth.holds('wholesale.credit_override'),
+          ...(ctx.asOfDateIso ? { asOfDateIso: ctx.asOfDateIso } : {}),
+        })) as typeof validatedPayload;
       } else if (cmd.type === 'wholesale.payment_received') {
         await guardWholesalePayment(
           trx,
