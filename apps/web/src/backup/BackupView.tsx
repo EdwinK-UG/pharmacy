@@ -16,6 +16,7 @@ import { ago, formatWhen } from './format.js';
 import { clearDriveLink, loadKeyset } from './keystore.js';
 import { KeySetup } from './KeySetup.js';
 import { RestoreWizard } from './RestoreWizard.js';
+import { SpeedCheck } from './SpeedCheck.js';
 import { useBackupStatus, publishBackupStatus } from './status.js';
 import { CREDENTIALS_NOTE, describeBackupError, LOSS_WARNING } from './wording.js';
 
@@ -123,10 +124,12 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
                 disabled={busy}
                 onClick={() =>
                   void guarded(async () => {
+                    const t0 = performance.now();
                     const r = await backupToFile();
+                    const seconds = ((performance.now() - t0) / 1000).toFixed(1);
                     setDigest(r.contentDigest);
                     setNote(
-                      `Saved ${r.fileName} (${String(r.opCount)} records). Keep a copy on a USB drive or another computer, not only on this one.`,
+                      `Saved ${r.fileName} (${String(r.opCount)} records, ${(r.bytes / 1024 / 1024).toFixed(1)} MB, ${seconds} s). Keep a copy on a USB drive or another computer, not only on this one.`,
                     );
                     await reload();
                     onChanged();
@@ -332,6 +335,7 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
           </>
         )}
       </section>
+      <SpeedCheck />
     </div>
   );
 }

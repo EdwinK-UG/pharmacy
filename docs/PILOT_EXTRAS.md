@@ -1,0 +1,58 @@
+# Pilot extras: features pulled forward from Phase 2
+
+The product owner wants these features available at the pilot so they can try them. None of
+them depend on the real supplier invoices. Recorded 2026-11-28. Status: **planned, not
+started**.
+
+## Features and dependencies
+
+| Feature | Depends on | Notes for the pilot |
+|---|---|---|
+| **Stock taking**: daily cycle counts, several phones counting at once, blind counts (PLAN §7) | Products and batches (M04) | Multi-phone counting needs the LAN hub, so build that first |
+| **Multi-till / LAN hub** (PLAN §3.4 `lan-hub`) | Core ledger (M03) | The main PC acts as hub for phones and a second till, with no internet |
+| **Prescription Book, Classified Drugs Book, controlled-drug register** (PLAN §4.4, §4.6) | POS (M05) | Off by default, per standing decisions. Switch them on to try them |
+| **Assisted dispensing** (PLAN §9) | POS (M05), plus **product-owner documents and sign-off** | Build the engine first with a clearly marked *TEST ONLY* sample pack. Real rules come only from reviewed guideline packs |
+| **Adverse-reaction reporting and recalls** (pharmacovigilance) | Sales with batches (M05) | The export needs the NDA reporting format |
+| **Forecasting and reorder suggestions** (PLAN §8.3) | Sales history | Poor on day one unless past sales are imported (Excel, an old system, stock cards) |
+| **SMS alerts** | An SMS provider account | Interface exists (M08). Needs a provider choice and sender-name registration |
+
+Estimated **5–7 extra milestones**.
+
+## Documents needed from the product owner
+
+Put them in `docs/references/`.
+
+1. Uganda Clinical Guidelines (the edition in use)
+2. Prescribing and dispensing guidelines to follow
+3. Documents describing the desired checkout and dispensing process
+4. The first ~30 priority drugs (or the planner proposes a list from the EMHSLU)
+5. A drug-interaction reference the product owner trusts and may use commercially
+6. The NDA adverse-reaction reporting form or format
+7. Optional: the Prescription Book and Classified Drugs Book formats Titanium uses
+8. Past sales and stock records from Titanium, for forecasting
+9. SMS provider choice (email works without one)
+
+## Open decisions
+
+- **Option A:** one bigger pilot build before the first visit.
+- **Option B** (recommended): visit 1 with Phase 1 (sell, receive, collect the 40 invoices and
+  60 pack photos), then visit 2 a few weeks later with these extras. Forecasting then has
+  real sales data.
+
+## Who builds them
+
+Superseded: the original note proposed the Antigravity agent. From M07 the project uses
+`docs/CLAUDE_WORKFLOW.md`: Sonnet 5.5 (high) implements and Opus 5.5 (high) reviews.
+
+## Parallel-start candidates (safe before M14 finishes)
+
+These are self-contained packages with little overlap with M13/M14, so they can be built in
+parallel:
+- `@dawa/forecast`: pure TypeScript engine (method selection, stock-out correction,
+  expiry-capped reorder quantities) with tests on the demo dataset
+- `@dawa/cds`: assisted-dispensing engine, guideline-pack schema, the TEST-ONLY sample pack
+  and its test-suite runner (no UI integration yet)
+
+Everything else (stock taking, LAN hub, compliance books, pharmacovigilance, POS
+integration) waits until M14 is merged, to avoid conflicting edits in the POS, ledger and
+sync code.

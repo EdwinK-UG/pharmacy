@@ -9,6 +9,11 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
+    // Local/sandbox runs where the pinned Playwright's own Chromium is not installed can point at
+    // another Chromium. CI leaves this unset.
+    ...(process.env['DAWA_CHROMIUM_PATH']
+      ? { launchOptions: { executablePath: process.env['DAWA_CHROMIUM_PATH'] } }
+      : {}),
   },
   projects: [
     {

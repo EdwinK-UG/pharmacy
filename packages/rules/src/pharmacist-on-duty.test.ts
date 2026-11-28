@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_PHARMACIST_DUTY_SCOPE,
   evaluatePharmacistOnDuty,
   isPomRegClass,
   PHARMACIST_ON_DUTY_CITE,
@@ -47,7 +48,31 @@ describe('rule pack UG-pharmacist-on-duty-v1', () => {
         pharmacistPresent: true,
       }),
     ).toBeNull();
-    expect(['ClassA', 'ClassB', 'ClassC', 'Controlled'].every(isPomRegClass)).toBe(true);
-    expect(['OTC', 'Unclassified', 'x'].some(isPomRegClass)).toBe(false);
+    expect(['ClassA', 'ClassB', 'Controlled'].every((c) => isPomRegClass(c))).toBe(true);
+    expect(['OTC', 'Unclassified', 'x'].some((c) => isPomRegClass(c))).toBe(false);
+  });
+
+  it('Q41: the default scope is Class A and B (and Controlled); Class C joins only when the owner widens it', () => {
+    expect(DEFAULT_PHARMACIST_DUTY_SCOPE).toBe('classes_a_b');
+    expect(isPomRegClass('ClassC')).toBe(false);
+    expect(isPomRegClass('ClassC', 'classes_a_b')).toBe(false);
+    expect(isPomRegClass('ClassC', 'classes_a_b_c')).toBe(true);
+    for (const scope of ['classes_a_b', 'classes_a_b_c'] as const) {
+      expect(isPomRegClass('ClassA', scope)).toBe(true);
+      expect(isPomRegClass('ClassB', scope)).toBe(true);
+      expect(isPomRegClass('Controlled', scope)).toBe(true);
+      expect(isPomRegClass('OTC', scope)).toBe(false);
+      expect(isPomRegClass('Unclassified', scope)).toBe(false);
+    }
+    const sale = {
+      mode: 'block',
+      lineRegClasses: ['OTC', 'ClassC'],
+      pharmacistPresent: false,
+    } as const;
+    expect(evaluatePharmacistOnDuty(sale)).toBeNull();
+    expect(evaluatePharmacistOnDuty({ ...sale, scope: 'classes_a_b' })).toBeNull();
+    expect(evaluatePharmacistOnDuty({ ...sale, scope: 'classes_a_b_c' })).toMatchObject({
+      mode: 'block',
+    });
   });
 });

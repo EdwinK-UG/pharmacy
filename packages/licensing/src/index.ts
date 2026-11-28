@@ -26,3 +26,4 @@ export function hasRetailPos(profile: LicenceProfile): boolean {
     profile === 'retail_pharmacy' || profile === 'drug_shop' || profile === 'wholesale_and_retail'
   );
 }
+export * from './windows-signing.js';

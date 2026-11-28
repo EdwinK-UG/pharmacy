@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseBrandPack } from '../../../packages/licensing/dist/index.js';
+import { parseBrandPack, windowsSigningConfig } from '../../../packages/licensing/dist/index.js';
 
 /**
  * Runs the Tauri CLI with a brand overlay (PLAN §14.2 "branded builds"): the installer and window
@@ -16,6 +16,10 @@ import { parseBrandPack } from '../../../packages/licensing/dist/index.js';
  *   VITE_LICENCE_PUBKEYS     trusted licence PUBLIC keys for the web bundle (hex, comma separated)
  *   DAWA_LICENCE_PUBKEYS     the same keys, compiled into the Rust binary (the desktop trust root)
  *   DAWA_LICENCE_ID          the client's licence id, embedded in the build for traceability
+ *   DAWA_WINDOWS_CERT_THUMBPRINT  OPTIONAL. Thumbprint of a code-signing certificate already in
+ *                            the Windows certificate store: the installer is then signed (M14, Q12).
+ *                            Unset: the installer is built unsigned.
+ *   DAWA_WINDOWS_TIMESTAMP_URL    OPTIONAL. RFC 3161 timestamp server used only while signing.
  */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
@@ -30,6 +34,13 @@ const brand = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')));
 const assetDir = resolve(brandRoot, brandName);
 const icons = ['icon.ico', 'icon.png'].map((f) => join(assetDir, f)).filter((f) => existsSync(f));
 
+const signing = windowsSigningConfig(process.env);
+console.log(
+  signing
+    ? 'Windows code signing: ON (certificate from the store)'
+    : 'Windows code signing: OFF (no DAWA_WINDOWS_CERT_THUMBPRINT): unsigned installer',
+);
+
 const tempDir = mkdtempSync(join(tmpdir(), 'dawa-tauri-brand-'));
 const overlayPath = join(tempDir, 'brand.tauri.conf.json');
 
@@ -39,7 +50,10 @@ writeFileSync(
     {
       productName: brand.appName,
       app: { windows: [{ title: brand.appName }] },
-      ...(icons.length > 0 ? { bundle: { icon: icons } } : {}),
+      bundle: {
+        ...(icons.length > 0 ? { icon: icons } : {}),
+        ...(signing ? signing.bundle : {}),
+      },
     },
     null,
     2,

@@ -793,18 +793,24 @@ export function RetailPos({
         // Pharmacist on duty (owner setting, default off). Off: no prompt, nothing recorded. Warn:
         // ask once before selling a prescription-only line with no pharmacist present. Block: the
         // command bus refuses the sale (PharmacistRequiredError).
-        const dutyMode = (await loadSettings(db)).compliance.pharmacistOnDuty;
+        const dutySettings = (await loadSettings(db)).compliance;
+        const dutyMode = dutySettings.pharmacistOnDuty;
         let complianceOverrides: { ruleId: string; reason: string | null }[] | undefined;
         if (
           dutyMode === 'warn' &&
-          cart.some((l) => isPomRegClass(productsById.get(l.productId)?.regClass ?? 'OTC')) &&
+          cart.some((l) =>
+            isPomRegClass(
+              productsById.get(l.productId)?.regClass ?? 'OTC',
+              dutySettings.pharmacistOnDutyScope,
+            ),
+          ) &&
           !(await authService.pharmacistPresent(deviceId, cashier))
         ) {
           const ok = await requestApproval({
             permission: 'sale.create',
             title: 'No pharmacist on duty',
             detail:
-              'This sale has prescription-only items and no pharmacist is signed in on duty (Cap. 206 s.13). Sell anyway?',
+              'This sale has restricted medicines and no pharmacist is signed in on duty (Cap. 206 s.13). Sell anyway?',
             confirmLabel: 'Sell anyway',
           });
           if (!ok) {

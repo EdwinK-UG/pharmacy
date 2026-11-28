@@ -23,3 +23,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [010](010-licensing-and-branding.md) | Licensing, activation and white-label branding | Accepted | M11 |
 | [011](011-backup-and-restore.md) | Backup & restore (encrypted file, Google Drive, credentials across a restore) | Accepted | M12 |
 | [012](012-reports-and-exports.md) | Business reports and Excel/PDF export (projection queries, `costs.view`, offline writers, watermark) | Accepted | M13 |
+| [013](013-pilot-hardening.md) | Pilot hardening (versioned schema migrations, crash tests, performance CI, signing hook) | Accepted | M14 |

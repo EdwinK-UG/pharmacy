@@ -178,9 +178,21 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
   await page.getByTestId('ws-ret-customer').selectOption({ label: 'Kisenyi Pharmacy' });
   await page.getByTestId('ws-ret-invoice').selectOption({ index: 2 }); // the Panadol invoice
   await page.getByTestId('ws-ret-qty').first().fill('1');
+  // Q23: the screen says what the credit does. This invoice is on credit, so it reduces the debt
+  // and there is nothing to pay back; the owner's default (pay back) is pre-selected.
+  await expect(page.getByTestId('ws-ret-excess')).toHaveValue('pay_back');
+  await expect(page.getByTestId('ws-ret-summary')).toContainText(
+    'reduces what the invoice still owes',
+  );
   await page.getByTestId('ws-ret-submit').click();
   await expect(page.getByTestId('ws-ret-error')).toContainText('reason is required');
   await page.getByTestId('ws-ret-reason').fill('Wrong strength ordered');
+  // Q23: this invoice was paid at the desk, so the return is PAID BACK by default; cash comes out of
+  // an open shift and there is none, so the screen says so instead of posting.
+  await page.getByTestId('ws-ret-submit').click();
+  await expect(page.getByTestId('ws-ret-error')).toContainText('open shift');
+  // A per-return choice: keep the excess as credit on the account instead.
+  await page.getByTestId('ws-ret-excess').selectOption('account_credit');
   await page.getByTestId('ws-ret-submit').click();
   await expect(page.getByTestId('ws-ret-notice')).toContainText('quarantine');
   await expect(page.getByTestId('ws-quarantine-list')).toContainText('Panadol');

@@ -951,32 +951,17 @@ describe('M07 wholesale desk: ledger flow', () => {
 
       // remaining returnable is 2 boxes; returning 3 total is rejected, 2 more is fine
       expect((await listReturnableLines(h.db, 'doc-1'))[0]?.returnableQtyBase).toBe(200);
-      const cashReturn = ret('2', 'c1', origLine, 2, 54_000, 'Damaged in transit', 10_000);
-      // cash leaving the till must come from a shift that is open on this device
-      await expect(
-        h.bus.dispatch({ type: 'wholesale.return_posted', payload: cashReturn }, h.ctx()),
-      ).rejects.toThrow(/open shift/);
-      await h.bus.dispatch(
-        {
-          type: 'shift.opened',
-          payload: {
-            shiftId: 'shift-ws',
-            userId: 'usr-clerk',
-            openingFloatUgx: 0,
-            openedAt: '2026-12-02T06:00:00.000Z',
-          },
-        },
-        h.ctx(),
-      );
+      // The invoice still owes 54,000, so this credit simply reduces it: nothing to pay back
+      // (Q23; the pay-back and account-credit paths are tested in m14-returns-and-scope.test.ts).
       await h.bus.dispatch(
         {
           type: 'wholesale.return_posted',
-          payload: { ...cashReturn, shiftId: 'shift-ws' },
+          payload: ret('2', 'c1', origLine, 2, 54_000, 'Damaged in transit'),
         },
         h.ctx(),
       );
       expect((await listReturnableLines(h.db, 'doc-1'))[0]?.returnableQtyBase).toBe(0);
-      expect(await customerBalanceUgx(h.db, 'c1')).toBe(81_000 - 27_000 - 54_000 + 10_000);
+      expect(await customerBalanceUgx(h.db, 'c1')).toBe(81_000 - 27_000 - 54_000);
 
       // inspected and released -> sellable again (existing batch.status_changed op)
       await h.bus.dispatch(

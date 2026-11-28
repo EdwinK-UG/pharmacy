@@ -29,6 +29,7 @@ export function RestoreWizard({
   defaultClientId?: string;
   onCancel?: () => void;
 }) {
+  const [seconds, setSeconds] = useState('');
   const [source, setSource] = useState<Source>('file');
   const [secret, setSecret] = useState<Secret>('passphrase');
   const [file, setFile] = useState<File | null>(null);
@@ -67,12 +68,14 @@ export function RestoreWizard({
     const credential = credentialOrNull();
     if (!credential) return;
     setBusy(true);
+    const t0 = performance.now();
     try {
       const result =
         source === 'file' && file
           ? await restoreFromFileBytes(new Uint8Array(await file.arrayBuffer()), credential)
           : await restoreFromGoogleDrive(credential);
       setDone(result);
+      setSeconds(((performance.now() - t0) / 1000).toFixed(1));
     } catch (err) {
       setError(describeBackupError(err));
     } finally {
@@ -86,8 +89,8 @@ export function RestoreWizard({
         <h3 className="text-base font-semibold text-emerald-800">Restore complete</h3>
         <p className="text-sm text-slate-700">
           Restored <strong data-testid="restore-op-count">{done.meta.opCount}</strong> records from
-          the backup made on {formatWhen(done.meta.createdAt)}. The data was checked after it was
-          loaded: its checksum and the ledger&rsquo;s hash chain both match the backup.
+          the backup made on {formatWhen(done.meta.createdAt)} in {seconds} s. The data was checked
+          after it was loaded: its checksum and the ledger&rsquo;s hash chain both match the backup.
         </p>
         <p className="break-all font-mono text-[11px] text-slate-500">
           Backup checksum: <span data-testid="restore-digest">{done.meta.contentDigest}</span>

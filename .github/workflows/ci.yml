@@ -6,6 +6,9 @@ on:
     branches:
       - dev/phase-1
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -27,6 +30,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The OCR model archives come from this repo's `ocr-models-v1` release first (then the
+      # original CDN). Cached by pin so a rebuild needs neither host (ADR-004).
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
       - name: Format check
         run: pnpm format:check
 
@@ -34,6 +45,8 @@ jobs:
         run: pnpm lint
 
       - name: Build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm build
 
       - name: Verify dist has zero external model/WASM URLs
@@ -62,9 +75,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The OCR model archives come from this repo's `ocr-models-v1` release first (then the
+      # original CDN). Cached by pin so a rebuild needs neither host (ADR-004).
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
       - name: Build workspace packages (with spikes enabled for E2E)
         env:
           VITE_ENABLE_SPIKES: 'true'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm build
 
       - name: Verify spike-enabled dist has zero external model/WASM URLs
@@ -74,4 +96,6 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run Playwright E2E
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm test:e2e

@@ -10,6 +10,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { NotificationStateError } from './alert-guards.js';
 import { noForecast, runAlertEvaluation } from './alerts.js';
+import { sql } from 'kysely';
 import { runLedgerMigrations } from '@dawa/db';
 import {
   coveredAlertIds,
@@ -851,6 +852,7 @@ describe('M08 carry-overs: outbox coverage by alert id and PWA cancel sweep', ()
 
       // an older database: outbox rows exist, the new table does not
       await h.db.deleteFrom('notification_outbox_alerts').execute();
+      await sql`PRAGMA user_version = 1`.execute(h.db);
       await runLedgerMigrations(h.db);
       expect(await read()).toEqual(before);
       await runLedgerMigrations(h.db); // idempotent

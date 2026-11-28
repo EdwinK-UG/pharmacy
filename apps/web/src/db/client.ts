@@ -1,4 +1,4 @@
-import { CommandBus, seedBaseCatalogue } from '@dawa/core';
+import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
 import {
   createDawaDb,
   runLedgerMigrations,
@@ -60,6 +60,44 @@ async function trustedLicenceKeys(invoke: TauriInvokeFn | null): Promise<readonl
   return __DAWA_LICENCE_PUBKEYS__;
 }
 
+/** True when the browser says another page still holds the database file (OPFS access handle). */
+function isHandleBusyError(err: unknown): boolean {
+  const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  return /createSyncAccessHandle|Access Handles? cannot be created|NoModificationAllowed/i.test(
+    text,
+  );
+}
+
+/**
+ * Opens the browser database. After a reload (or when the app is closed and started again at
+ * once) the OLD page's SQLite worker may still hold the file for a moment; on a slow PC that moment
+ * is long. That is not an error: try again for up to about 20 s. If the file is still held, another
+ * window or tab really has the app open, so say so in plain words (found by the M14 performance
+ * run at 20,000 products, where the old page needed several seconds to let go).
+ */
+async function openBrowserLedger(dbName: string): Promise<SqliteExecutor> {
+  const maxAttempts = 40;
+  for (let attempt = 1; ; attempt += 1) {
+    const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    const exec = new SqliteWasmWorkerExecutor(worker);
+    try {
+      await exec.open(dbName);
+      return exec;
+    } catch (err) {
+      worker.terminate();
+      if (!isHandleBusyError(err)) throw err;
+      if (attempt >= maxAttempts) {
+        throw new Error(
+          'The pharmacy data is in use by another window or tab of this app. Close the other window, wait a few seconds and reload this page.',
+        );
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+}
+
 let ledgerPromise: Promise<AppLedgerHandle> | null = null;
 
 /**
@@ -78,16 +116,13 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         await nativeExec.open('dawa-ledger.sqlite3');
         executor = nativeExec;
       } else {
-        const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
-          type: 'module',
-        });
-        const wasmExec = new SqliteWasmWorkerExecutor(worker);
-        await wasmExec.open('/dawa-ledger.sqlite3');
-        executor = wasmExec;
+        executor = await openBrowserLedger('/dawa-ledger.sqlite3');
       }
 
       const db = createDawaDb<LedgerDatabase>(executor);
-      await runLedgerMigrations(db);
+      // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
+      // is followed by a full rebuild from the ops before the version is recorded.
+      await runLedgerMigrations(db, { rebuild: async (d) => void (await rebuildProjections(d)) });
       const deviceId = getOrCreateDeviceId();
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
       // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the

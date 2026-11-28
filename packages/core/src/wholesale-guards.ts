@@ -9,7 +9,7 @@ import {
 import type { LedgerOpPayloadMap } from './ops.js';
 import { effectiveMinShelfLifeMonths, meetsMinShelfLife } from './pricing.js';
 import { baseQty } from './units.js';
-import { loadSettings } from './settings.js';
+import { loadSettings, type AppSettings } from './settings.js';
 import {
   ComplianceBlockError,
   CreditLimitError,
@@ -292,6 +292,7 @@ export async function guardWholesaleReturn(
   trx: Trx,
   payload: LedgerOpPayloadMap['wholesale.return_posted'],
   deviceId: string,
+  settings: AppSettings,
 ): Promise<LedgerOpPayloadMap['wholesale.return_posted']> {
   const doc = await trx
     .selectFrom('sales_documents')
@@ -353,19 +354,36 @@ export async function guardWholesaleReturn(
       );
     }
   }
-  const cashBack = payload.cashRefundUgx;
-  if (cashBack > totalCredit) {
-    throw new WholesaleValidationError('Cash refund cannot exceed the credit note total');
-  }
-  if (!payload.customerId && cashBack !== totalCredit) {
-    // A walk-in has no account to hold credit, so the whole credit goes back in cash.
+  // Q23: the part of the credit that reduces the invoice is fixed here; what is left over is the
+  // "excess". By default it is PAID BACK (cash from the till, or the original non-cash method).
+  // Keeping it as account credit is a choice per return, and the owner can make it the default
+  // (`wholesale.returnExcess`). A walk-in has no account to hold credit, so it is always paid back.
+  const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
+  const applied = Math.max(0, Math.min(totalCredit, outstanding));
+  const excess = totalCredit - applied;
+  const handling =
+    payload.excessHandling ?? (payload.customerId ? settings.wholesale.returnExcess : 'pay_back');
+  if (!payload.customerId && handling === 'account_credit') {
     throw new WholesaleValidationError(
-      'A walk-in return must be refunded in full: there is no customer account to hold credit',
+      'A walk-in return must be paid back: there is no customer account to hold credit',
+    );
+  }
+  const cashBack = payload.cashRefundUgx;
+  if (handling === 'pay_back' && cashBack !== excess) {
+    throw new WholesaleValidationError(
+      excess === 0
+        ? 'Nothing to pay back: the invoice still owes this much, so the credit reduces it'
+        : `Pay the customer back UGX ${String(excess)} (the part of the return the invoice no longer owes), or choose to keep it as account credit`,
+    );
+  }
+  if (handling === 'account_credit' && cashBack !== 0) {
+    throw new WholesaleValidationError(
+      'Keeping the excess as account credit means nothing is paid back now',
     );
   }
   // Cash leaving the till must be on a shift's Z-report: it has to be paid from a shift that is
   // open on THIS device (a drawer belongs to the device it sits at).
-  if (cashBack > 0) {
+  if (cashBack > 0 && (payload.refundMethod ?? 'cash') === 'cash') {
     if (!payload.shiftId) {
       throw new WholesaleValidationError(
         'A cash refund must be paid from an open shift: open a shift on the retail POS first',
@@ -384,11 +402,12 @@ export async function guardWholesaleReturn(
     }
   }
 
-  // The credit that reduces the invoice is fixed here and carried in the payload, so the result
+  // The decision and the credit that reduces the invoice are carried in the payload, so the result
   // never depends on the order in which payments and credit notes sync (ADR-006 §6).
-  const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
   return {
     ...payload,
-    appliedToInvoiceUgx: Math.max(0, Math.min(totalCredit, outstanding)),
+    excessHandling: handling,
+    refundMethod: payload.refundMethod ?? 'cash',
+    appliedToInvoiceUgx: applied,
   };
 }

@@ -1,0 +1,304 @@
+import { expect, test, type Page } from '@playwright/test';
+import { openApp, signInOwner, waitForSearchReady } from './auth-helpers.js';
+
+/**
+ * PLAN §4.1 performance budgets, measured in the REAL POS screen on the reference pharmacy
+ * (20,000 products with stock + 2 years of sales, in the app's own SQLite-WASM database), with
+ * Chromium's 4x CPU throttle (M14, HANDOFF §4 rule 9).
+ *
+ * WHAT THE THROTTLE DOES AND DOES NOT DO. CDP `Emulation.setCPUThrottlingRate` slows the page's
+ * MAIN THREAD only. The SQLite-WASM worker and the search-index worker run at full speed. So the
+ * "4x" figures are a LOWER bound for a PC that is really 4x slower, and this spec says so in its
+ * numbers: besides the throttled figures it computes, for every budget, the UNIFORM-4x UPPER BOUND
+ * (4 x the unthrottled figure, as if the workers were slowed too).
+ *   - search p95 and scan-to-line are ASSERTED at the uniform-4x upper bound (they pass with room);
+ *   - the 3-item sale and the cold start are ASSERTED at the main-thread throttle only, and their
+ *     uniform-4x bound is printed and flagged: cold start is NOT proven for the 4 GB PC by CI.
+ * The only proof is the measurement on the real PC (docs/pilot/RUNBOOK.md §11, a go/no-go).
+ *
+ * Budgets (PLAN §4.1):
+ *  - keystroke to search results rendered      < 50 ms at p95
+ *  - scan to line added                        < 100 ms
+ *  - 3-item cash sale, first key to receipt    < 10 s, at most 12 keystrokes/scans, zero mouse
+ *  - cold start to ready-to-sell               < 4 s (PWA)
+ *
+ * Seeding 20,000 products takes a few minutes, so this is its own CI job (.github/workflows/perf.yml),
+ * not part of the quick suite: `DAWA_PERF=1 pnpm test:e2e e2e/performance.spec.ts`.
+ * The numbers it prints are the ones quoted in docs/checkpoints/PHASE1_FINAL.md.
+ */
+test.skip(process.env['DAWA_PERF'] !== '1', 'opt-in: set DAWA_PERF=1');
+
+declare global {
+  interface Window {
+    __DAWA_TEST_SEED_20K__?: (o: {
+      products: number;
+      days: number;
+      salesPerDay: number;
+    }) => Promise<{ name: string; barcode: string }[]>;
+    __perfSearch?: (terms: string[]) => Promise<number[]>;
+    __perfScan?: (codes: string[]) => Promise<number[]>;
+  }
+}
+
+const THROTTLE = Number(process.env['DAWA_PERF_THROTTLE'] ?? 4);
+const PRODUCTS = Number(process.env['DAWA_PERF_PRODUCTS'] ?? 20_000);
+
+const p95 = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)] ?? NaN;
+};
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)] ?? NaN;
+};
+
+/** Installs the in-page timers (they run inside the app, so Playwright round trips are not counted). */
+async function installTimers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const input = (): HTMLInputElement => {
+      const el = document.querySelector<HTMLInputElement>('[data-testid="pos-search-input"]');
+      if (!el) throw new Error('search input missing');
+      return el;
+    };
+    const setValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const nextChange = (selector: string, timeoutMs: number): Promise<boolean> =>
+      new Promise((resolve) => {
+        const target = document.querySelector(selector);
+        if (!target) return resolve(false);
+        const obs = new MutationObserver(() => {
+          obs.disconnect();
+          resolve(true);
+        });
+        obs.observe(target, { childList: true, subtree: true, characterData: true });
+        setTimeout(() => {
+          obs.disconnect();
+          resolve(false);
+        }, timeoutMs);
+      });
+    const idle = () => new Promise((r) => setTimeout(r, 60));
+
+    // keystroke -> results rendered: clear the box, then put the term in and wait for the list to change
+    window.__perfSearch = async (terms) => {
+      const out: number[] = [];
+      for (const term of terms) {
+        const el = input();
+        el.focus();
+        setValue(el, '');
+        await idle();
+        const changed = nextChange('[data-testid="pos-search-results"]', 2_000);
+        const t0 = performance.now();
+        setValue(el, term);
+        const ok = await changed;
+        const t1 = performance.now();
+        if (!ok) throw new Error(`search for "${term}" rendered nothing within 2 s`);
+        out.push(t1 - t0);
+        await idle();
+      }
+      return out;
+    };
+
+    // scan -> line added: a scanner types the code and presses Enter; the cart list must change
+    window.__perfScan = async (codes) => {
+      const out: number[] = [];
+      for (const code of codes) {
+        const el = input();
+        el.focus();
+        setValue(el, code);
+        await idle();
+        // the cart list does not exist while the cart is empty: watch the page for one more row
+        const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
+        const before = rows();
+        const changed = new Promise<boolean>((resolve) => {
+          const obs = new MutationObserver(() => {
+            if (rows() > before) {
+              obs.disconnect();
+              resolve(true);
+            }
+          });
+          obs.observe(document.body, { childList: true, subtree: true });
+          setTimeout(() => {
+            obs.disconnect();
+            resolve(false);
+          }, 2_000);
+        });
+        const t0 = performance.now();
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        const ok = await changed;
+        const t1 = performance.now();
+        if (!ok) throw new Error(`scan of ${code} added no line within 2 s`);
+        out.push(t1 - t0);
+        await idle();
+      }
+      return out;
+    };
+  });
+}
+
+test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throttled 4x, workers bounded)', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(40 * 60_000);
+  // every wait inside must fail fast rather than sit until the test timeout
+  page.setDefaultTimeout(60_000);
+  await openApp(page);
+
+  // ---- the reference pharmacy ------------------------------------------------------------
+  const t0 = Date.now();
+  const probes = await page.evaluate((n) => {
+    if (!window.__DAWA_TEST_SEED_20K__) throw new Error('perf seed hook missing');
+    return window.__DAWA_TEST_SEED_20K__({ products: n, days: 730, salesPerDay: 5 });
+  }, PRODUCTS);
+  const seedMs = Date.now() - t0;
+  console.log('[PERF_SEED]', JSON.stringify({ products: PRODUCTS, seedMs, probes: probes.length }));
+  expect(probes.length).toBeGreaterThanOrEqual(20);
+
+  const cdp = await context.newCDPSession(page);
+  const results: Record<string, unknown> = { throttle: THROTTLE, products: PRODUCTS };
+
+  // ---- 3-item cash sale: keyboard and scanner only, no mouse -----------------------------
+  // (a scan is one event; F9 pays the exact cash)
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
+  await page.goto('/');
+  await signInOwner(page);
+  const search = page.getByTestId('pos-search-input');
+  await waitForSearchReady(page, probes[0]?.name.slice(0, 4) ?? 'pcm');
+  await search.focus();
+  const events = [...probes.slice(20, 23).map((p) => p.barcode), 'F9'];
+  expect(events.length).toBeLessThanOrEqual(12);
+  const sale0 = Date.now();
+  for (const code of events.slice(0, 3)) {
+    await search.fill(code);
+    await page.keyboard.press('Enter');
+  }
+  await expect(page.getByTestId('pos-cart-lines').locator('li')).toHaveCount(3);
+  await page.keyboard.press('F9');
+  await expect(page.getByTestId('print-status')).toContainText('Receipt', { timeout: 10_000 });
+  const saleMs = Date.now() - sale0;
+  results['saleMs'] = saleMs;
+  results['saleKeystrokesOrScans'] = events.length;
+  console.log(
+    '[PERF_SALE_X' + String(THROTTLE) + ']',
+    JSON.stringify({ saleMs, events: events.length }),
+  );
+  expect(saleMs, '3-item sale (budget 10 s)').toBeLessThan(10_000);
+
+  // Numbers are taken twice, unthrottled and at THROTTLE x; the BUDGETS are asserted at THROTTLE x.
+  for (const rate of [1, THROTTLE]) {
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+    await page.goto('/');
+    await signInOwner(page);
+    await page.getByTestId('pos-search-input').waitFor();
+    // The index of 20,000 products is built once after start-up (that wait is part of the cold-start
+    // budget, measured below). The keystroke budget is about the warm index, so wait for it here.
+    const warm0 = Date.now();
+    await waitForSearchReady(page, probes[0]?.name.slice(0, 4) ?? 'pcm');
+    results[`indexReadyAfterSignInX${String(rate)}Ms`] = Date.now() - warm0;
+    await installTimers(page);
+
+    // search: words a counter assistant types (names, a typo, a strength, short aliases)
+    const words = probes.map((p) => p.name.toLowerCase());
+    const terms = [
+      'pcm',
+      'amox',
+      'coart',
+      'flagyl',
+      'amox 500',
+      'parcetamol',
+      ...words.slice(0, 24).map((w) => w.slice(0, Math.max(3, Math.min(6, w.length)))),
+    ];
+    // first call warms the worker's first query; it is measured too (a cold start counts)
+    const searchTimes = await page.evaluate((t) => window.__perfSearch?.(t) ?? [], terms);
+    const scanTimes = await page.evaluate(
+      (codes) => window.__perfScan?.(codes) ?? [],
+      probes.slice(0, 12).map((p) => p.barcode),
+    );
+    const row = {
+      searchP95Ms: Math.round(p95(searchTimes)),
+      searchMedianMs: Math.round(median(searchTimes)),
+      searchMaxMs: Math.round(Math.max(...searchTimes)),
+      searchSamples: searchTimes.length,
+      scanMaxMs: Math.round(Math.max(...scanTimes)),
+      scanMedianMs: Math.round(median(scanTimes)),
+      scanSamples: scanTimes.length,
+    };
+    results[`x${String(rate)}`] = row;
+    console.log(`[PERF_BUDGETS_X${String(rate)}]`, JSON.stringify(row));
+    if (rate === 1) {
+      // The uniform upper bound: as if the workers were slowed THROTTLE x as well.
+      const bound = {
+        searchP95Ms: row.searchP95Ms * THROTTLE,
+        scanMaxMs: row.scanMaxMs * THROTTLE,
+      };
+      results['uniformUpperBound'] = bound;
+      console.log(`[PERF_UNIFORM_X${String(THROTTLE)}_BOUND]`, JSON.stringify(bound));
+      expect(
+        bound.searchP95Ms,
+        'search p95 if every thread were 4x slower (budget 50 ms)',
+      ).toBeLessThan(50);
+      expect(
+        bound.scanMaxMs,
+        'scan to line if every thread were 4x slower (budget 100 ms)',
+      ).toBeLessThan(100);
+    } else {
+      expect(row.searchP95Ms, 'search p95, main thread throttled (budget 50 ms)').toBeLessThan(50);
+      expect(row.scanMaxMs, 'scan to line, main thread throttled (budget 100 ms)').toBeLessThan(
+        100,
+      );
+    }
+  }
+
+  // ---- cold start to ready-to-sell -------------------------------------------------------
+  const cold = async (): Promise<{ toSignInMs: number; toReadyMs: number }> => {
+    const c0 = Date.now();
+    await page.goto('/', { waitUntil: 'commit' });
+    await page.locator('[data-testid^="login-user-"]').first().waitFor();
+    // sign-in screen up: the database is open, migrated and the licence verified
+    const toSignInMs = Date.now() - c0;
+    await signInOwner(page);
+    // an in-progress cart survives the restart (PLAN §4.1 "power cut mid-sale")
+    await expect(page.getByTestId('pos-cart-lines').locator('li')).not.toHaveCount(0);
+    await expect(async () => {
+      await page.getByTestId('pos-search-input').fill('pcm');
+      await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible({
+        timeout: 500,
+      });
+    }).toPass({ timeout: 15_000 });
+    return { toSignInMs, toReadyMs: Date.now() - c0 };
+  };
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const coldUnthrottled = await cold();
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
+  const coldThrottled = await cold();
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  results['coldStartX1'] = coldUnthrottled;
+  results[`coldStartX${String(THROTTLE)}`] = coldThrottled;
+  console.log(
+    '[PERF_COLD]',
+    JSON.stringify({ x1: coldUnthrottled, [`x${String(THROTTLE)}`]: coldThrottled }),
+  );
+  // Budget: ready-to-sell < 4 s (PWA). "Ready" here includes typing the PIN and the first search.
+  // Asserted with the main thread throttled only. If the whole PC were 4x slower (the workers that
+  // build the index and run SQLite too) the figure would be about 4x the unthrottled one: printed
+  // and flagged, because CI cannot prove it, only the real PC can (RUNBOOK §11).
+  const coldUniformBound = coldUnthrottled.toReadyMs * THROTTLE;
+  results['coldStartUniformBoundMs'] = coldUniformBound;
+  console.log(
+    '[PERF_COLD_UNIFORM_BOUND]',
+    JSON.stringify({
+      coldStartUniformBoundMs: coldUniformBound,
+      budgetMs: 4_000,
+      atRisk: coldUniformBound > 4_000,
+    }),
+  );
+  expect(
+    coldThrottled.toReadyMs,
+    'cold start to ready-to-sell (budget 4 s PWA), main thread throttled',
+  ).toBeLessThan(4_000);
+
+  console.log('[PERF_SUMMARY]', JSON.stringify(results));
+});

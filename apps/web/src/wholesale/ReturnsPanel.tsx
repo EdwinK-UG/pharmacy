@@ -3,10 +3,12 @@ import {
   formatUgx,
   generateUlid,
   listReturnableLines,
+  loadSettings,
   nextDocumentNumber,
   returnLineCreditUgx,
   ugx,
   type ReturnableLine,
+  type ReturnExcess,
 } from '@dawa/core';
 import type { SalesDocumentsTable } from '@dawa/db';
 import { useCallback, useEffect, useState } from 'react';
@@ -17,6 +19,15 @@ import type { WsCustomer } from './data.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
 
 const WALK_IN = '__walkin__';
+
+/** Q23: how the excess is paid back. Cash comes out of an open shift; the others leave the till alone. */
+const REFUND_METHODS = [
+  ['cash', 'Cash from the till'],
+  ['momo_mtn', 'MTN MoMo'],
+  ['momo_airtel', 'Airtel Money'],
+  ['card', 'Card'],
+] as const;
+type RefundMethod = (typeof REFUND_METHODS)[number][0];
 
 interface QuarantineRow {
   batchId: string;
@@ -47,11 +58,22 @@ export function ReturnsPanel({
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [qtys, setQtys] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
-  const [cashRefund, setCashRefund] = useState('');
+  // Q23: what to do with the part of the credit the invoice no longer owes. The owner's setting
+  // (default: pay back) pre-selects the choice; it can be changed per return.
+  const [defaultExcess, setDefaultExcess] = useState<ReturnExcess>('pay_back');
+  const [excessChoice, setExcessChoice] = useState<ReturnExcess | null>(null);
+  const [refundMethod, setRefundMethod] = useState<RefundMethod>('cash');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [quarantine, setQuarantine] = useState<QuarantineRow[]>([]);
   const { requestApproval } = useAuth();
+
+  useEffect(() => {
+    void (async () => {
+      const { db } = await getAppLedger();
+      setDefaultExcess((await loadSettings(db)).wholesale.returnExcess);
+    })();
+  }, [version]);
 
   const loadInvoices = useCallback(async () => {
     if (!customerKey) {
@@ -104,8 +126,48 @@ export function ReturnsPanel({
       const products = await db.selectFrom('products').select(['id', 'brand_name']).execute();
       setNames(new Map(products.map((p) => [p.id, p.brand_name])));
       setQtys({});
+      // Q23 "pay back by the original method": pre-select what the invoice was mostly paid with
+      // (cash when it was paid in cash, on credit or by insurance); the owner can still change it.
+      const doc = await db
+        .selectFrom('sales_documents')
+        .select('sale_id')
+        .where('id', '=', invoiceId)
+        .executeTakeFirst();
+      const paid = doc?.sale_id
+        ? await db
+            .selectFrom('payments')
+            .select(['method', 'amount'])
+            .where('sale_id', '=', doc.sale_id)
+            .execute()
+        : [];
+      const biggest = [...paid]
+        .filter((p) => REFUND_METHODS.some(([m]) => m === p.method))
+        .sort((a, b) => b.amount - a.amount)[0];
+      setRefundMethod((biggest?.method as RefundMethod | undefined) ?? 'cash');
     })();
   }, [invoiceId, version]);
+
+  /** What the typed quantities are worth, how much of it the invoice still owes, and the excess. */
+  const plan = (() => {
+    const inv = invoices.find((i) => i.id === invoiceId);
+    if (!inv) return null;
+    let totalCredit = 0;
+    for (const l of lines) {
+      const qty = Number.parseInt(qtys[l.lineId] ?? '', 10) || 0;
+      if (qty <= 0) continue;
+      totalCredit += returnLineCreditUgx({
+        lineNetUgx: l.lineNetUgx,
+        soldQtyBase: l.soldQtyBase,
+        alreadyReturnedBase: l.returnedQtyBase,
+        returnQtyBase: qty * l.unitBaseQty,
+      });
+    }
+    const outstanding = inv.total_ugx - inv.paid_ugx - inv.credited_ugx;
+    const applied = Math.max(0, Math.min(totalCredit, outstanding));
+    const walkIn = !inv.customer_id;
+    const handling: ReturnExcess = walkIn ? 'pay_back' : (excessChoice ?? defaultExcess);
+    return { totalCredit, applied, excess: totalCredit - applied, walkIn, handling };
+  })();
 
   const submit = async () => {
     setError(null);
@@ -145,12 +207,14 @@ export function ReturnsPanel({
         }),
       }));
       const totalCredit = payloadLines.reduce((a, l) => a + l.creditUgx, 0);
-      // A walk-in has no account to hold credit, so the whole credit goes back in cash.
-      const refund = inv.customer_id
-        ? Math.min(totalCredit, Math.max(0, Number.parseInt(cashRefund, 10) || 0))
-        : totalCredit;
+      // Q23: what the invoice still owes is cancelled first; the rest (the excess) is paid back,
+      // unless this return keeps it as account credit. A walk-in has no account, so always paid back.
+      const outstanding = inv.total_ugx - inv.paid_ugx - inv.credited_ugx;
+      const excess = totalCredit - Math.max(0, Math.min(totalCredit, outstanding));
+      const handling: ReturnExcess = inv.customer_id ? (excessChoice ?? defaultExcess) : 'pay_back';
+      const refund = handling === 'pay_back' ? excess : 0;
       // Cash handed back comes out of a till: it must be paid from a shift open on THIS device so
-      // the Z-report nets it. Without a cash refund no shift is needed.
+      // the Z-report nets it. A non-cash refund, or none, needs no shift.
       const openShift = await db
         .selectFrom('shifts')
         .select('id')
@@ -159,7 +223,7 @@ export function ReturnsPanel({
         .orderBy('opened_at', 'desc')
         .limit(1)
         .executeTakeFirst();
-      if (refund > 0 && !openShift) {
+      if (refund > 0 && refundMethod === 'cash' && !openShift) {
         setError(
           'A cash refund must be paid from an open shift. Open a shift on the Retail POS first, then post the return.',
         );
@@ -176,7 +240,9 @@ export function ReturnsPanel({
             reason: reason.trim(),
             createdAt: new Date(nowMs).toISOString(),
             cashRefundUgx: refund,
-            shiftId: openShift?.id ?? null,
+            excessHandling: handling,
+            refundMethod,
+            shiftId: refundMethod === 'cash' ? (openShift?.id ?? null) : null,
             lines: payloadLines,
           },
         },
@@ -186,7 +252,7 @@ export function ReturnsPanel({
         `Credit note ${number} for ${formatUgx(ugx(totalCredit))}. Goods are in quarantine.`,
       );
       setReason('');
-      setCashRefund('');
+      setExcessChoice(null);
       setQtys({});
       onLedgerChanged();
     } catch (err) {
@@ -329,19 +395,36 @@ export function ReturnsPanel({
                 onChange={(e) => setReason(e.target.value)}
                 className="w-72 rounded border border-slate-300 px-2 py-1.5 text-sm"
               />
-              {invoices.find((i) => i.id === invoiceId)?.customer_id ? (
-                <input
-                  type="number"
-                  min={0}
-                  placeholder="Cash refund now (optional)"
-                  value={cashRefund}
-                  onChange={(e) => setCashRefund(e.target.value)}
-                  className="w-52 rounded border border-slate-300 px-2 py-1.5 text-right font-mono text-sm"
-                />
-              ) : (
+              {plan?.walkIn ? (
                 <span data-testid="ws-ret-walkin-note" className="text-xs text-slate-600">
-                  Walk-in: the full credit is refunded in cash.
+                  Walk-in: there is no account, so the credit is always paid back.
                 </span>
+              ) : (
+                <select
+                  data-testid="ws-ret-excess"
+                  aria-label="What to do with the part the invoice no longer owes"
+                  value={plan?.handling ?? defaultExcess}
+                  onChange={(e) => setExcessChoice(e.target.value as ReturnExcess)}
+                  className="rounded border border-slate-300 px-2 py-1.5 text-sm"
+                >
+                  <option value="pay_back">Pay back any excess</option>
+                  <option value="account_credit">Keep any excess as account credit</option>
+                </select>
+              )}
+              {plan?.handling === 'pay_back' && plan.excess > 0 && (
+                <select
+                  data-testid="ws-ret-method"
+                  aria-label="How to pay back"
+                  value={refundMethod}
+                  onChange={(e) => setRefundMethod(e.target.value as RefundMethod)}
+                  className="rounded border border-slate-300 px-2 py-1.5 text-sm"
+                >
+                  {REFUND_METHODS.map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
               )}
               <button
                 type="button"
@@ -353,6 +436,17 @@ export function ReturnsPanel({
               </button>
             </div>
           </>
+        )}
+        {plan && plan.totalCredit > 0 && (
+          <p data-testid="ws-ret-summary" className="text-sm text-slate-700">
+            Credit {formatUgx(ugx(plan.totalCredit))}: {formatUgx(ugx(plan.applied))} reduces what
+            the invoice still owes
+            {plan.excess > 0
+              ? plan.handling === 'pay_back'
+                ? `; ${formatUgx(ugx(plan.excess))} is paid back${refundMethod === 'cash' ? ' in cash (needs an open shift)' : ''}.`
+                : `; ${formatUgx(ugx(plan.excess))} stays as credit on the account.`
+              : '.'}
+          </p>
         )}
         {error && (
           <div data-testid="ws-ret-error" role="alert" className="text-sm text-red-700">

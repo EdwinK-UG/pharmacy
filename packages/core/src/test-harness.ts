@@ -45,7 +45,11 @@ export const TEST_UNITS = [
 export async function addProduct(
   h: TestHarness,
   productId: string,
-  fields: { brandName?: string; regClass?: 'OTC' | 'ClassB'; therapeuticClass?: string } = {},
+  fields: {
+    brandName?: string;
+    regClass?: 'OTC' | 'ClassB' | 'ClassC';
+    therapeuticClass?: string;
+  } = {},
   units = TEST_UNITS,
 ): Promise<void> {
   await quickAddProduct(

@@ -25,6 +25,7 @@ export {
   DEFAULT_KDF_COST,
   KDF_LIMITS,
   dataKeyCheck,
+  derivePassphraseKey,
   newKdfParams,
   type KdfParams,
 } from './crypto.js';

@@ -480,6 +480,7 @@ export async function guardPharmacistOnDuty(
   const present = actingPharmacist || (await openDutyPharmacistExists(trx, deviceId));
   const finding = evaluatePharmacistOnDuty({
     mode,
+    scope: settings.compliance.pharmacistOnDutyScope,
     lineRegClasses: await lineRegClasses(trx, productIds),
     pharmacistPresent: present,
   });

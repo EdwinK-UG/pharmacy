@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 
 export interface OpsTable {
   id: string;
@@ -638,7 +638,10 @@ export interface LedgerDatabase {
   notification_outbox_alerts: NotificationOutboxAlertsTable;
 }
 
-export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<void> {
+/** The baseline schema (M00 to M13): every table and index, all `IF NOT EXISTS`, so it is idempotent. */
+async function baselineSchema(
+  db: Kysely<LedgerDatabase> | Transaction<LedgerDatabase>,
+): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS ops (
       id TEXT PRIMARY KEY NOT NULL,
@@ -1215,7 +1218,6 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   await sql`CREATE INDEX IF NOT EXISTS idx_outbox_alerts_lookup ON notification_outbox_alerts (user_id, kind, alert_id)`.execute(
     db,
   );
-  await backfillOutboxAlerts(db);
 
   // ---- M10 (users, roles & duty) -------------------------------------------------------
   await sql`
@@ -1302,29 +1304,6 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
       payload_digest TEXT NOT NULL
     )
   `.execute(db);
-  // ---- M13: `sale_lines.movement_id` (review fix: cost of negative-stock sales) ---------------
-  const saleLineCols = await sql<{ name: string }>`PRAGMA table_info(sale_lines)`.execute(db);
-  if (!saleLineCols.rows.some((c) => c.name === 'movement_id')) {
-    await sql`ALTER TABLE sale_lines ADD COLUMN movement_id TEXT`.execute(db);
-    // A ledger written before M13: link each no-stock line to its unallocated movement where that
-    // is unambiguous (one such line and one unallocated row for the product in that sale). A
-    // rebuild from the ops fills every row exactly; this only spares an upgrade the rebuild.
-    await sql`
-      UPDATE sale_lines SET movement_id = (
-        SELECT u.id FROM unallocated_stock_movements u
-        JOIN sales s ON s.id = sale_lines.sale_id
-        WHERE u.product_id = sale_lines.product_id AND u.created_at = s.created_at)
-      WHERE batch_id IS NULL AND movement_id IS NULL
-        AND (SELECT COUNT(*) FROM unallocated_stock_movements u
-             JOIN sales s ON s.id = sale_lines.sale_id
-             WHERE u.product_id = sale_lines.product_id AND u.created_at = s.created_at) = 1
-        AND (SELECT COUNT(*) FROM sale_lines l2
-             WHERE l2.sale_id = sale_lines.sale_id AND l2.product_id = sale_lines.product_id
-               AND l2.batch_id IS NULL) = 1`.execute(db);
-  }
-  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_movement ON sale_lines (movement_id) WHERE batch_id IS NULL`.execute(
-    db,
-  );
   await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_ref ON stock_movements (ref_type, ref_id)`.execute(
     db,
   );
@@ -1352,14 +1331,140 @@ export async function runLedgerMigrations(db: Kysely<LedgerDatabase>): Promise<v
   await sql`CREATE INDEX IF NOT EXISTS idx_ops_type ON ops (type, hlc)`.execute(db);
 }
 
+// ============================================================================================
+// Schema versioning and migrations (M14, ADR-013)
+// ============================================================================================
+
+type Trx = Transaction<LedgerDatabase>;
+
+/**
+ * One ordered, idempotent step of the database schema. `up` runs inside ONE transaction together
+ * with the version bump: a power cut part way leaves the database exactly as it was before the
+ * step, and a rerun starts that step again. `up` must still be safe to repeat (a database that
+ * was created before versioning existed has every baseline table already).
+ */
+export interface LedgerMigration {
+  /** 1, 2, 3, ... with no gaps. Never renumber or edit a migration that has shipped. */
+  id: number;
+  name: string;
+  up: (trx: Trx) => Promise<void>;
+  /**
+   * The step changes what a projection holds, so projections must be rebuilt from the ops. The
+   * version is recorded only AFTER `rebuild` finished, so a power cut in between repeats both
+   * (`up` is idempotent) and the pharmacy never runs on half-migrated projections.
+   */
+  rebuildProjections?: boolean;
+}
+
+export interface MigrationOptions {
+  /** Replaces the built-in list (tests only). */
+  migrations?: readonly LedgerMigration[];
+  /** Required only when a pending migration sets `rebuildProjections` (the app passes `rebuildProjections` from core). */
+  rebuild?: (db: Kysely<LedgerDatabase>) => Promise<void>;
+}
+
+export interface MigrationReport {
+  /** `PRAGMA user_version` before and after. */
+  from: number;
+  to: number;
+  applied: string[];
+}
+
+/**
+ * Where the schema version lives: `PRAGMA user_version`, a number in the database file header. It
+ * is changed inside the same transaction as the step it records. It is deliberately NOT a table:
+ * a backup snapshot dumps every table (Q56), so a version table would be copied into a backup and
+ * written over this install's real version by a restore. The header describes THIS file's schema.
+ */
+export async function readSchemaVersion(db: Kysely<LedgerDatabase>): Promise<number> {
+  const r = await sql<{ user_version: number }>`PRAGMA user_version`.execute(db);
+  return Number(r.rows[0]?.user_version ?? 0);
+}
+
+async function writeSchemaVersion(
+  db: Kysely<LedgerDatabase> | Trx,
+  version: number,
+): Promise<void> {
+  if (!Number.isInteger(version) || version < 0) throw new Error('Bad schema version');
+  await sql.raw(`PRAGMA user_version = ${version}`).execute(db);
+}
+
+/**
+ * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
+ * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
+ */
+export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
+  {
+    id: 1,
+    name: 'baseline schema (M00 to M13, all CREATE ... IF NOT EXISTS)',
+    up: (trx) => baselineSchema(trx),
+  },
+  {
+    id: 2,
+    name: 'notification_outbox_alerts backfill (M09)',
+    up: backfillOutboxAlerts,
+  },
+  {
+    id: 3,
+    name: 'sale_lines.movement_id column, exact backfill and index (M13)',
+    up: addSaleLineMovementId,
+  },
+];
+
+export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length - 1]?.id ?? 0;
+
+/**
+ * Brings the database to the newest schema. Safe to call on every start, on a new file, on a
+ * database written before versioning existed (version 0 with tables already there) and again
+ * after an interrupted run.
+ *
+ * A database that is NEWER than this build (someone installed an older app over newer data) is
+ * refused: running old code over a schema it does not know risks silent corruption.
+ */
+export async function runLedgerMigrations(
+  db: Kysely<LedgerDatabase>,
+  options: MigrationOptions = {},
+): Promise<MigrationReport> {
+  const list = options.migrations ?? LEDGER_MIGRATIONS;
+  list.forEach((m, i) => {
+    if (m.id !== i + 1) throw new Error(`Migrations must be numbered 1..n in order (got ${m.id})`);
+  });
+  const latest = list[list.length - 1]?.id ?? 0;
+  const from = await readSchemaVersion(db);
+  if (from > latest) {
+    throw new Error(
+      `This database is at schema version ${from}, newer than this app understands (${latest}). ` +
+        'Install the newest version of the app; do not open this data with an older one.',
+    );
+  }
+  const applied: string[] = [];
+  for (const m of list.slice(from)) {
+    if (m.rebuildProjections) {
+      if (!options.rebuild) {
+        throw new Error(`Migration ${m.id} (${m.name}) needs a projection rebuild, none was given`);
+      }
+      await db.transaction().execute((trx) => m.up(trx));
+      await options.rebuild(db);
+      await writeSchemaVersion(db, m.id);
+    } else {
+      await db.transaction().execute(async (trx) => {
+        await m.up(trx);
+        await writeSchemaVersion(trx, m.id);
+      });
+    }
+    applied.push(`${m.id}: ${m.name}`);
+  }
+  return { from, to: Math.max(from, latest), applied };
+}
+
 /**
  * Databases created before `notification_outbox_alerts` existed hold outbox rows without
- * projection rows. Fill them in. The whole backfill runs in ONE transaction (a power cut part way
+ * projection rows. Fill them in. It runs inside the migration transaction (a power cut part way
  * leaves nothing half written), and it selects exactly the outbox rows that still have no
- * projection row, so it is also safe to repeat and picks up where any earlier run stopped.
- * `INSERT OR IGNORE` keeps a repeat harmless.
+ * projection row, so a repeat picks up where any earlier run stopped. `INSERT OR IGNORE` keeps a
+ * repeat harmless.
  */
-async function backfillOutboxAlerts(db: Kysely<LedgerDatabase>): Promise<void> {
+async function backfillOutboxAlerts(trx: Trx): Promise<void> {
   const pending = await sql<{
     id: string;
     user_id: string;
@@ -1370,16 +1475,66 @@ async function backfillOutboxAlerts(db: Kysely<LedgerDatabase>): Promise<void> {
     FROM notification_outbox o
     WHERE o.alert_ids_json <> '[]'
       AND NOT EXISTS (SELECT 1 FROM notification_outbox_alerts a WHERE a.outbox_id = o.id)
-  `.execute(db);
-  if (pending.rows.length === 0) return;
-  await db.transaction().execute(async (trx) => {
-    for (const r of pending.rows) {
-      for (const alertId of JSON.parse(r.alert_ids_json) as string[]) {
-        await sql`
-          INSERT OR IGNORE INTO notification_outbox_alerts (outbox_id, alert_id, user_id, kind)
-          VALUES (${r.id}, ${alertId}, ${r.user_id}, ${r.kind})
-        `.execute(trx);
+  `.execute(trx);
+  for (const r of pending.rows) {
+    for (const alertId of JSON.parse(r.alert_ids_json) as string[]) {
+      await sql`
+        INSERT OR IGNORE INTO notification_outbox_alerts (outbox_id, alert_id, user_id, kind)
+        VALUES (${r.id}, ${alertId}, ${r.user_id}, ${r.kind})
+      `.execute(trx);
+    }
+  }
+}
+
+/**
+ * M13 review fix: `sale_lines.movement_id` links a no-stock (negative-stock) line to the stock
+ * movement it wrote, so a report can cost it from the delivery that later covered it.
+ *
+ * The column, the backfill and the index are ONE migration transaction: a power cut between the
+ * ALTER and the backfill (the M13 carry-over) rolls the ALTER back too, so a half-migrated
+ * database cannot exist. The backfill is also resumable by itself (it only touches rows still
+ * NULL).
+ *
+ * Exact backfill: the id is in the payload of the `sale.completed` op that wrote the line, so each
+ * old line gets precisely its own movement (no guessing from dates and quantities, which left
+ * lines unlinked when one sale held two no-stock lines of the same product).
+ */
+async function addSaleLineMovementId(trx: Trx): Promise<void> {
+  const cols = await sql<{ name: string }>`PRAGMA table_info(sale_lines)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'movement_id')) {
+    await sql`ALTER TABLE sale_lines ADD COLUMN movement_id TEXT`.execute(trx);
+  }
+  const todo = await sql<{ id: string; sale_id: string }>`
+    SELECT id, sale_id FROM sale_lines WHERE batch_id IS NULL AND movement_id IS NULL
+  `.execute(trx);
+  if (todo.rows.length > 0) {
+    const saleIds = new Set(todo.rows.map((r) => r.sale_id));
+    const ops = await sql<{ payload: string }>`
+      SELECT payload FROM ops WHERE type = 'sale.completed'
+    `.execute(trx);
+    const movementByLine = new Map<string, string>();
+    for (const o of ops.rows) {
+      let p: { saleId?: string; lines?: { lineId?: string; movementId?: string }[] };
+      try {
+        p = JSON.parse(o.payload) as typeof p;
+      } catch {
+        continue;
+      }
+      if (!p.saleId || !saleIds.has(p.saleId)) continue;
+      for (const l of p.lines ?? []) {
+        if (l.lineId && l.movementId) movementByLine.set(l.lineId, l.movementId);
       }
     }
-  });
+    for (const r of todo.rows) {
+      const movementId = movementByLine.get(r.id);
+      if (movementId) {
+        await sql`UPDATE sale_lines SET movement_id = ${movementId} WHERE id = ${r.id}`.execute(
+          trx,
+        );
+      }
+    }
+  }
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_movement ON sale_lines (movement_id) WHERE batch_id IS NULL`.execute(
+    trx,
+  );
 }

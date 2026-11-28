@@ -1048,7 +1048,7 @@ describe('M13 review fix: sales made on no stock are costed once a delivery cove
     }
   });
 
-  it('an upgrade of a ledger written before the column existed links unambiguous lines', async () => {
+  it('an upgrade of a ledger written before the column existed links every line exactly', async () => {
     const h = await seedNoStock();
     try {
       await receive(h, {
@@ -1063,6 +1063,7 @@ describe('M13 review fix: sales made on no stock are costed once a delivery cove
       // Simulate the pre-M13 schema: no column, no index on it.
       await sql`DROP INDEX idx_sale_lines_movement`.execute(h.db);
       await sql`ALTER TABLE sale_lines DROP COLUMN movement_id`.execute(h.db);
+      await sql`PRAGMA user_version = 2`.execute(h.db);
       await runLedgerMigrations(h.db);
       const lines = await h.db
         .selectFrom('sale_lines')

@@ -110,6 +110,7 @@ export {
   settingsFromRows,
   type AppSettings,
   type CreditLimitMode,
+  type ReturnExcess,
   type SettingChange,
   type SettingKey,
   type SettingValue,
