@@ -45,6 +45,16 @@ description's claims on trust; check them against the code and the CI results.
 - **Negative stock:** `pos.allowNegativeStock = pin_override`. Unallocated movements are
   allocated by FEFO on the next GRN.
 
+- **Product-owner answers (2026-11-28):**
+  - **Q23, customer credit on wholesale returns:** the default is to **pay back** (cash or
+    original method). Keeping the excess as account credit is an option chosen per return,
+    and the owner can make it the default in settings.
+  - **Q39, default role permissions:** the defaulted table in `docs/QUESTIONS.md` is
+    accepted. The owner edits roles in the app.
+  - **Q41, pharmacist on duty:** `compliance.pharmacistOnDuty` gets a scope setting,
+    `classes_a_b` or `classes_a_b_c`. The default scope is `classes_a_b`. The rule itself
+    stays `off` by default.
+
 ## 3. How to review
 
 0. **Scope.** Review only what `docs/REVIEW_PROTOCOL.md` "Review scope" puts in scope. Don't
@@ -206,6 +216,9 @@ Watch for regressions of these, and for the same class of mistake elsewhere:
     - a streaming snapshot writer for large ledgers
     - desktop "write backups to a chosen folder"
     - a second device holding the chain head (ADR-011 §4)
+- **M14 PR (product-owner answers above):** implement the Q23 default (pay back) with the
+  optional account credit, and the Q41 scope setting. Add tests for both, and mark Q23, Q39
+  and Q41 `answered` in `docs/QUESTIONS.md`.
 - **M14 RUNBOOK (M10):** measure scrypt PIN verification in the browser on the 4 GB PC
   (about 60 ms in Node) and tune `PIN_SCRYPT_PARAMS`. Document that a duty session stays open
   until the pharmacist signs out of duty.
