@@ -40,7 +40,7 @@ GitHub repo:
 
 ## Distribution & activation (proposed 2026-11-28, pending owner decisions)
 
-- **Download page** on Cloudflare Pages (e.g. `<brand-domain>/download`):
+- **Download page** on Cloudflare Pages (`dawatill.com/download`):
   - The Windows installer and update files are hosted in **Cloudflare R2**. Pages has a
     25 MB per-file limit, and the private repo's GitHub Releases are not public.
   - The page links "Use in browser" (the PWA) and "Download for Windows".
@@ -63,7 +63,8 @@ GitHub repo:
 - **Auto-updates:** Tauri updater (signed) served from R2. The PWA updates itself.
 - **Code signing** before wide rollout, to avoid SmartScreen warnings: an OV certificate, or
   a cheaper cloud signing service.
-- **Needs:** product brand name and a domain.
+- **Brand decided:** **DawaTill**, at **dawatill.com** (owner to register, e.g. via Cloudflare
+  Registrar). The download page lives at `dawatill.com/download`.
 
 ## Free trial & sales demo (proposed 2026-11-28)
 
