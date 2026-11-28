@@ -146,9 +146,10 @@ function Admin() {
     setOk(null);
     try {
       await fn();
-      setOk(label);
       await load();
+      // Reload settings and roles BEFORE announcing success, so "saved" means "in effect".
       await refresh();
+      setOk(label);
     } catch (err) {
       setError(msg(err));
     }

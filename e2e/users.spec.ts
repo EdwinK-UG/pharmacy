@@ -91,10 +91,12 @@ test.describe('M10 users, roles & audit', () => {
     await page.getByTestId('cart-line-discount').first().click();
     await expect(page.getByTestId('approval-dialog')).toBeVisible();
     await page.getByTestId('approval-discount').fill('500');
+    await expect(page.getByTestId('approval-discount')).toHaveValue('500');
     await page.getByTestId('approval-reason').fill('regular customer');
     await page.getByTestId('approval-pin').fill('9999');
     await page.getByTestId('approval-submit').click();
     await expect(page.getByTestId('approval-error')).toContainText('Wrong PIN');
+    await expect(page.getByTestId('approval-discount')).toHaveValue('500');
     await page.getByTestId('approval-pin').fill(OWNER.pin);
     await page.getByTestId('approval-submit').click();
     await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,000');

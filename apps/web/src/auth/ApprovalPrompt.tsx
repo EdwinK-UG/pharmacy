@@ -43,6 +43,7 @@ export function ApprovalPrompt({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const pinRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     if (selfHolds) return;
@@ -52,8 +53,12 @@ export function ApprovalPrompt({
     });
   }, [selfHolds, service, request.permission, user?.id]);
 
+  // Focus the first field once the dialog is ready, but never take focus from a field the person
+  // is already typing in (the approver list loads a moment after the dialog opens).
   useEffect(() => {
-    if (!selfHolds && approvers.length > 0) pinRef.current?.focus();
+    if (!selfHolds && approvers.length === 0) return;
+    if (formRef.current?.contains(document.activeElement)) return;
+    formRef.current?.querySelector<HTMLInputElement>('input')?.focus();
   }, [selfHolds, approvers.length]);
 
   useEffect(() => {
@@ -125,6 +130,7 @@ export function ApprovalPrompt({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     >
       <form
+        ref={formRef}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
