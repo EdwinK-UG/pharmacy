@@ -1,0 +1,447 @@
+import {
+  AuthService,
+  AttemptLimiter,
+  CommandBus,
+  hasUsableCredentialHash,
+  LOCKED_CREDENTIAL_HASH,
+  rebuildProjections,
+  verifyLedgerIntegrity,
+} from '@dawa/core';
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
+import { sql } from 'kysely';
+import { afterEach, describe, expect, it } from 'vitest';
+import { fromUtf8 } from './bytes.js';
+import { createBackupKeys, openBackup } from './container.js';
+import { RestoreVerificationError } from './errors.js';
+import { replaceDatabase } from './restore.js';
+import { createFileBackup, restoreFromBackup } from './service.js';
+import { createSnapshot, dbContentDigest, parseSnapshot } from './snapshot.js';
+import { CHEAP_KDF, newLedger, populate, type Ledger } from './testkit.js';
+
+const PASS = 'a long backup passphrase';
+const open: Ledger[] = [];
+afterEach(async () => {
+  while (open.length) await open.pop()?.close();
+});
+
+async function source(): Promise<{
+  l: Ledger;
+  keys: Awaited<ReturnType<typeof createBackupKeys>>;
+}> {
+  const l = await newLedger('dev-old');
+  open.push(l);
+  await populate(l);
+  const keys = await createBackupKeys(PASS, { cost: CHEAP_KDF });
+  return { l, keys };
+}
+
+async function freshInstall(deviceId = 'dev-new'): Promise<Ledger> {
+  const l = await newLedger(deviceId);
+  open.push(l);
+  return l;
+}
+
+async function backupOf(l: Ledger, keys: Awaited<ReturnType<typeof createBackupKeys>>) {
+  return createFileBackup({
+    db: l.db,
+    bus: l.bus,
+    deviceId: l.deviceId,
+    keyset: keys.keyset,
+    actorUserId: 'usr-owner',
+  });
+}
+
+async function restoreInto(target: Ledger, bytes: Uint8Array, credential: { passphrase: string }) {
+  return restoreFromBackup({
+    bytes,
+    credential,
+    destination: 'file',
+    db: target.db,
+    makeBus: () => CommandBus.open(target.db, target.deviceId, 'unenforced'),
+    deviceId: target.deviceId,
+  });
+}
+
+describe('snapshot: credentials never leave the device', () => {
+  it('replaces every PIN and password hash, in users and in op payloads', async () => {
+    const { l } = await source();
+    // sanity: the live database does hold real hashes
+    const live = await sql<{
+      n: number;
+    }>`SELECT COUNT(*) AS n FROM users WHERE pin_hash LIKE 'scrypt$1024%'`.execute(l.db);
+    expect(Number(live.rows[0]?.n)).toBeGreaterThan(0);
+
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-old',
+      nowMs: Date.now(),
+      backupId: 'bk-1',
+    });
+    const text = fromUtf8(snap.plaintext);
+    const hashes = text.match(/scrypt\$\d+\$\d+\$\d+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+/g) ?? [];
+    expect(hashes.length).toBeGreaterThan(0);
+    expect(new Set(hashes)).toEqual(new Set([LOCKED_CREDENTIAL_HASH]));
+    expect(snap.meta.credentialsExcluded).toBe(true);
+    // user.created x2 and user.credential_set x1 carried hashes
+    expect(snap.meta.redactedOpIds).toHaveLength(3);
+  });
+
+  it('carries the licence-ID watermark the same way every export does', async () => {
+    const { l } = await source();
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-old',
+      nowMs: Date.now(),
+      backupId: 'bk-wm',
+      verifiedLicenceId: 'lic_TEST123',
+    });
+    expect(snap.meta.export.format).toBe('dawa-export');
+    expect(snap.meta.export.licence).toEqual({ licenceId: 'lic_TEST123', verified: true });
+    expect(snap.meta.export.watermark.tag).toMatch(/^wm_[0-9a-f]{16}$/);
+    expect(snap.meta.export.watermark.kind).toBe('backup');
+  });
+});
+
+describe('restore on a fresh install', () => {
+  it('replaces the whole database; the content digest is identical to the source', async () => {
+    const { l, keys } = await source();
+    const digestBefore = await dbContentDigest(l.db);
+    const taken = await backupOf(l, keys);
+    expect(taken.meta.contentDigest).toBe(digestBefore);
+
+    const target = await freshInstall();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.schemaChanged).toBe(false);
+    expect(result.summary.integrity.valid).toBe(true);
+    // the restored database, read independently, hashes to the same value as the backup
+    // (the ledger.restored record is appended afterwards, so compare the table sets that matter)
+    for (const table of [
+      'products',
+      'batches',
+      'stock_levels',
+      'sales',
+      'sale_lines',
+      'payments',
+      'settings',
+      'users',
+    ] as const) {
+      const a = await sql`SELECT * FROM ${sql.table(table)} ORDER BY 1`.execute(l.db);
+      const b = await sql`SELECT * FROM ${sql.table(table)} ORDER BY 1`.execute(target.db);
+      const strip = (rows: unknown[]) => JSON.stringify(rows).replace(/scrypt\$[^"]+/g, 'H');
+      expect(strip(b.rows)).toBe(strip(a.rows));
+    }
+    const opsA = await l.db.selectFrom('ops').select(['id', 'hash']).orderBy('id').execute();
+    const opsB = await target.db
+      .selectFrom('ops')
+      .select(['id', 'hash'])
+      .where('type', '<>', 'ledger.restored')
+      .orderBy('id')
+      .execute();
+    expect(opsB).toEqual(opsA.filter((o) => opsB.some((x) => x.id === o.id)));
+    // the one op the source wrote after the snapshot is the backup.completed record of the backup itself
+    expect(opsB.length).toBe(opsA.length - 1);
+    expect(opsA.filter((o) => !opsB.some((x) => x.id === o.id))).toHaveLength(1);
+  });
+
+  it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+
+    const rec = await target.db.selectFrom('ledger_restores').selectAll().executeTakeFirstOrThrow();
+    expect(rec.restore_id).toBe(result.restoreId);
+    expect(rec.source_device_id).toBe('dev-old');
+    expect(rec.content_digest).toBe(taken.meta.contentDigest);
+    const redacted = await target.db.selectFrom('redacted_ops').select('op_id').execute();
+    expect(redacted.map((r) => r.op_id).sort()).toEqual([...taken.meta.redactedOpIds].sort());
+    const restoredOp = await target.db
+      .selectFrom('ops')
+      .selectAll()
+      .where('type', '=', 'ledger.restored')
+      .executeTakeFirstOrThrow();
+    expect(restoredOp.device_id).toBe('dev-new');
+    expect(restoredOp.seq).toBe(1);
+
+    const integrity = await verifyLedgerIntegrity(target.db);
+    expect(integrity.valid).toBe(true);
+    expect(integrity.linkOnlyOps).toBe(3);
+    // The backup.completed record was written on the source AFTER the snapshot, so it is not in it.
+    expect(await target.db.selectFrom('backup_status').selectAll().execute()).toEqual([]);
+  });
+
+  it('leaves nobody able to sign in: PINs and passwords were never in the backup', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    const auth = new AuthService(
+      target.db,
+      new AttemptLimiter({ get: () => null, set: () => undefined }),
+    );
+    const users = await auth.listUsers();
+    expect(users.map((u) => u.displayName).sort()).toEqual(['Cara Cashier', 'Olivia Owner']);
+    expect(users.every((u) => !u.hasPin && !u.hasPassword)).toBe(true);
+    expect(await auth.verifyPin('usr-owner', '1234')).toMatchObject({
+      ok: false,
+      reason: 'no_credential',
+    });
+    expect(await auth.verifyPassword('usr-owner', 'owner-pass-1')).toMatchObject({
+      ok: false,
+      reason: 'no_credential',
+    });
+    // the source still signs in with its real PIN
+    const src = new AuthService(
+      l.db,
+      new AttemptLimiter({ get: () => null, set: () => undefined }),
+    );
+    expect(await src.verifyPin('usr-owner', '1234')).toMatchObject({ ok: true });
+    const row = await target.db
+      .selectFrom('users')
+      .select('pin_hash')
+      .where('id', '=', 'usr-owner')
+      .executeTakeFirstOrThrow();
+    expect(hasUsableCredentialHash(row.pin_hash)).toBe(false);
+  });
+
+  it('an owner then sets a new PIN through the ordinary command path and signs in', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.ownerIds).toEqual(['usr-owner']);
+    const bus = await CommandBus.open(target.db, 'dev-new', 'unenforced');
+    const { buildCredentialPayload } = await import('@dawa/core');
+    await bus.dispatch(
+      {
+        type: 'user.credential_set',
+        payload: await buildCredentialPayload(
+          'usr-owner',
+          'pin',
+          '5555',
+          new Date().toISOString(),
+          {
+            pin: { N: 1024, r: 8, p: 1 },
+            password: { N: 1024, r: 8, p: 1 },
+          },
+        ),
+      },
+      target.ctx({ actorUserId: 'usr-owner' }),
+    );
+    const auth = new AuthService(
+      target.db,
+      new AttemptLimiter({ get: () => null, set: () => undefined }),
+    );
+    expect(await auth.verifyPin('usr-owner', '5555')).toMatchObject({ ok: true });
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+  });
+
+  it('a projection rebuild after restore reproduces the restored tables exactly (any row order)', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    const rows = async (t: string) =>
+      (await sql<Record<string, unknown>>`SELECT * FROM ${sql.table(t)}`.execute(target.db)).rows
+        .map((r) => JSON.stringify(r))
+        .sort();
+    const tables = [
+      'products',
+      'batches',
+      'stock_levels',
+      'sales',
+      'sale_lines',
+      'payments',
+      'settings',
+      'users',
+      'redacted_ops',
+      'ledger_restores',
+    ];
+    const before = await Promise.all(tables.map(rows));
+    await rebuildProjections(target.db);
+    expect(await Promise.all(tables.map(rows))).toEqual(before);
+  });
+
+  it('restores from the recovery key too, and a wrong passphrase changes nothing', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await expect(
+      restoreInto(target, taken.bytes, { passphrase: 'wrong wrong wrong' }),
+    ).rejects.toMatchObject({
+      name: 'WrongKeyError',
+    });
+    expect((await target.db.selectFrom('ops').selectAll().execute()).length).toBe(0);
+    const { parseRecoveryKey } = await import('./recovery-key.js');
+    const result = await restoreFromBackup({
+      bytes: taken.bytes,
+      credential: { recoveryKey: parseRecoveryKey(keys.recoveryWords.join(' ')) },
+      destination: 'file',
+      db: target.db,
+      makeBus: () => CommandBus.open(target.db, 'dev-new', 'unenforced'),
+      deviceId: 'dev-new',
+    });
+    expect(result.summary.integrity.valid).toBe(true);
+    // the keyset recovered from the file lets this PC keep backing up under the same keys
+    expect(result.keyset.dataKeyHex).toBe(keys.keyset.dataKeyHex);
+  });
+
+  it('a damaged backup (flipped bit) is refused and the existing data is untouched', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await populate(target, { products: 5 }).catch(() => undefined);
+    const before = await dbContentDigest(target.db);
+    const bad = taken.bytes.slice();
+    bad[bad.length - 20] = (bad[bad.length - 20] ?? 0) ^ 1;
+    await expect(restoreInto(target, bad, { passphrase: PASS })).rejects.toMatchObject({
+      name: 'BackupCorruptError',
+    });
+    expect(await dbContentDigest(target.db)).toBe(before);
+  });
+});
+
+describe('restore is atomic and verified', () => {
+  it('rolls back when the restored content does not match the manifest', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const snap = parseSnapshot(opened.plaintext);
+    // alter one product row after the manifest was made
+    const products = snap.tables.get('products');
+    if (!products) throw new Error('no products');
+    const nameCol = products.columns.indexOf('brand_name');
+    const row = products.rows[0];
+    if (!row) throw new Error('no row');
+    row[nameCol] = 'TAMPERED';
+
+    const target = await freshInstall();
+    await populate(target, { products: 5 });
+    const before = await dbContentDigest(target.db);
+    await expect(replaceDatabase(target.db, snap)).rejects.toBeInstanceOf(RestoreVerificationError);
+    expect(await dbContentDigest(target.db)).toBe(before);
+  });
+
+  it('rolls back when the ledger chain is broken, even for a backup from an older schema', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const snap = parseSnapshot(opened.plaintext);
+    const ops = snap.tables.get('ops');
+    if (!ops) throw new Error('no ops');
+    const iType = ops.columns.indexOf('type');
+    const iPayload = ops.columns.indexOf('payload');
+    const row = ops.rows.find((r) => r[iType] === 'sale.completed');
+    if (!row) throw new Error('no sale');
+    row[iPayload] = String(row[iPayload]).replace(/"totalUgx":\d+/, '"totalUgx":1');
+    snap.meta.schemaFingerprint = 'an-older-schema'; // skips the digest; the chain must catch it
+
+    const target = await freshInstall();
+    await populate(target, { products: 5 });
+    const before = await dbContentDigest(target.db);
+    await expect(replaceDatabase(target.db, snap)).rejects.toBeInstanceOf(RestoreVerificationError);
+    expect(await dbContentDigest(target.db)).toBe(before);
+  });
+
+  it('a credential op with a tampered LINK is still caught even though its content is link-verified only', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    const credOp = await target.db
+      .selectFrom('ops')
+      .select(['id', 'device_id', 'seq'])
+      .where('type', '=', 'user.created')
+      .orderBy('seq')
+      .executeTakeFirstOrThrow();
+    // break the link: the next op of that device no longer follows it
+    await target.db
+      .updateTable('ops')
+      .set({ hash: 'f'.repeat(64) })
+      .where('id', '=', credOp.id)
+      .execute();
+    const report = await verifyLedgerIntegrity(target.db);
+    expect(report.valid).toBe(false);
+    expect(report.hashChainErrors.some((e) => e.reason === 'prev_hash_mismatch')).toBe(true);
+  });
+
+  it('only credential ops can be link-verified: a redacted-list entry cannot hide a sale edit', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    const sale = await target.db
+      .selectFrom('ops')
+      .select(['id', 'payload'])
+      .where('type', '=', 'sale.completed')
+      .executeTakeFirstOrThrow();
+    await target.db
+      .updateTable('ops')
+      .set({ payload: sale.payload.replace(/"totalUgx":\d+/, '"totalUgx":1') })
+      .where('id', '=', sale.id)
+      .execute();
+    await target.db
+      .insertInto('redacted_ops')
+      .values({ op_id: sale.id, restore_id: 'rs-x' })
+      .execute();
+    const report = await verifyLedgerIntegrity(target.db);
+    expect(report.valid).toBe(false);
+    expect(
+      report.hashChainErrors.some((e) => e.reason === 'hash_mismatch' && e.opId === sale.id),
+    ).toBe(true);
+  });
+});
+
+describe('restoring an older backup into a newer schema', () => {
+  it('loads what both know, rebuilds projections from the ops, and verifies the ledger', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const opened = await openBackup(taken.bytes, { passphrase: PASS });
+    const snap = parseSnapshot(opened.plaintext);
+    // simulate an older app: no backup tables at all, and one column fewer on products
+    for (const t of ['backup_status', 'ledger_restores', 'redacted_ops']) snap.tables.delete(t);
+    const products = snap.tables.get('products');
+    if (!products) throw new Error('no products');
+    const col = products.columns.indexOf('therapeutic_class');
+    products.columns.splice(col, 1);
+    for (const r of products.rows) r.splice(col, 1);
+
+    const target = await freshInstall();
+    const summary = await replaceDatabase(target.db, snap);
+    expect(summary.schemaChanged).toBe(true);
+    expect(summary.integrity.valid).toBe(true);
+    const n = await target.db
+      .selectFrom('sales')
+      .select((eb) => eb.fn.countAll<number>().as('n'))
+      .executeTakeFirstOrThrow();
+    const m = await l.db
+      .selectFrom('sales')
+      .select((eb) => eb.fn.countAll<number>().as('n'))
+      .executeTakeFirstOrThrow();
+    expect(Number(n.n)).toBe(Number(m.n));
+  });
+});
+
+describe('restoring over a database that already has data (in-place restore)', () => {
+  it('replaces everything, including rows the backup does not have', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall('dev-other');
+    await populate(target, { products: 8 });
+    const extra = await target.db
+      .selectFrom('ops')
+      .select((eb) => eb.fn.countAll<number>().as('n'))
+      .executeTakeFirstOrThrow();
+    expect(Number(extra.n)).toBeGreaterThan(0);
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    const devices = await target.db.selectFrom('ops').select('device_id').distinct().execute();
+    expect(devices.map((d) => d.device_id).sort()).toEqual(
+      ['dev-new'.replace('new', 'other'), 'dev-old', 'dev-old-demo'].sort(),
+    );
+  });
+});
+
+// Type-only use so the import is not flagged unused in some lint setups.
+export type _Db = LedgerDatabase;
+void createDawaDb;
+void NodeSqliteExecutor;
+void runLedgerMigrations;

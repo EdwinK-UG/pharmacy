@@ -1,0 +1,467 @@
+import {
+  isChainedSyncOp,
+  type ChainedSyncOp,
+  type SyncOpEnvelope,
+  type SyncTransport,
+} from '@dawa/sync';
+import { LOCKED_CREDENTIAL_HASH, redactCredentials, type Op } from '@dawa/core';
+import { concatBytes, utf8 } from './bytes.js';
+import { openBackup, sealBackup, type BackupKeyset } from './container.js';
+import { BackupFormatError } from './errors.js';
+import { parseSegment, SEGMENT_FORMAT, type SegmentPayload } from './segments.js';
+
+/**
+ * Google Drive as a backup destination (PLAN §3.4 `gdrive`).
+ *
+ *  - Scope `drive.file` ONLY: the app sees only the files it created itself, so it cannot read
+ *    anything else in the owner's Drive, and Google needs no restricted-scope review.
+ *  - Everything uploaded is a sealed `.dawabak` / `.dawaseg` container: nothing readable ever
+ *    leaves the PC (the transport refuses to upload anything that is not).
+ *  - The OAuth client id is the pharmacy's own, configured in settings. Tokens are obtained in
+ *    the browser and kept in memory only.
+ *  - The Drive API is behind `DriveApi`, so tests and E2E run against an in-memory or mocked
+ *    server and never touch Google.
+ */
+
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const DRIVE_FOLDER_NAME = 'Dawa backups';
+
+export interface DriveFile {
+  id: string;
+  name: string;
+  size: number;
+  /** ISO time Drive created it. */
+  createdTime: string;
+}
+
+export interface DriveApi {
+  ensureFolder(name: string): Promise<string>;
+  list(folderId: string): Promise<DriveFile[]>;
+  upload(folderId: string, name: string, data: Uint8Array): Promise<DriveFile>;
+  download(fileId: string): Promise<Uint8Array>;
+  remove(fileId: string): Promise<void>;
+}
+
+/** No network, or Google could not be reached: the work stays queued and is retried. */
+export class DriveNetworkError extends Error {
+  constructor(message = 'Could not reach Google Drive (no internet?)') {
+    super(message);
+    this.name = 'DriveNetworkError';
+  }
+}
+
+/** The owner has to sign in to Google again (token missing, expired or refused). */
+export class DriveAuthError extends Error {
+  constructor(message = 'Sign in to Google Drive again') {
+    super(message);
+    this.name = 'DriveAuthError';
+  }
+}
+
+export class DriveApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'DriveApiError';
+  }
+}
+
+export interface AccessTokenProvider {
+  getAccessToken(): Promise<string>;
+  /** The token was refused: forget it so the next call asks for a fresh one. */
+  invalidate(): void;
+}
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const FILE_FIELDS = 'id,name,size,createdTime';
+
+export class RestDriveApi implements DriveApi {
+  constructor(
+    private readonly tokens: AccessTokenProvider,
+    private readonly fetchImpl: FetchLike = (input, init) => fetch(input, init),
+    private readonly sleep: (ms: number) => Promise<void> = (ms) =>
+      new Promise((r) => setTimeout(r, ms)),
+  ) {}
+
+  private async request(url: string, init: RequestInit = {}): Promise<Response> {
+    let refreshed = false;
+    for (let attempt = 0; ; attempt += 1) {
+      const token = await this.tokens.getAccessToken();
+      let res: Response;
+      try {
+        res = await this.fetchImpl(url, {
+          ...init,
+          headers: {
+            ...(init.headers as Record<string, string>),
+            Authorization: `Bearer ${token}`,
+          },
+        });
+      } catch {
+        throw new DriveNetworkError();
+      }
+      if (res.status === 401 && !refreshed) {
+        refreshed = true;
+        this.tokens.invalidate();
+        continue;
+      }
+      if (res.status === 401 || res.status === 403) {
+        // 403 here is a refused scope or a revoked grant; a quota or rate limit is retried below.
+        const text = await res.text().catch(() => '');
+        if (
+          res.status === 401 ||
+          /insufficient|forbidden|scope|access.not.configured/i.test(text)
+        ) {
+          throw new DriveAuthError();
+        }
+        if (attempt < 3) {
+          await this.sleep(400 * 2 ** attempt);
+          continue;
+        }
+        throw new DriveApiError(res.status, 'Google Drive refused the request');
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+        await this.sleep(400 * 2 ** attempt);
+        continue;
+      }
+      if (!res.ok) throw new DriveApiError(res.status, `Google Drive error ${String(res.status)}`);
+      return res;
+    }
+  }
+
+  async ensureFolder(name: string): Promise<string> {
+    const q = `name = '${name.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const found = await this.request(
+      `${API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive&pageSize=10`,
+    );
+    const body = (await found.json()) as { files?: { id: string }[] };
+    const existing = body.files?.[0];
+    if (existing) return existing.id;
+    const created = await this.request(`${API}/files?fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder' }),
+    });
+    return ((await created.json()) as { id: string }).id;
+  }
+
+  async list(folderId: string): Promise<DriveFile[]> {
+    const out: DriveFile[] = [];
+    let pageToken = '';
+    do {
+      const q = `'${folderId}' in parents and trashed = false`;
+      const res = await this.request(
+        `${API}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(${FILE_FIELDS})&pageSize=1000&spaces=drive${
+          pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+        }`,
+      );
+      const body = (await res.json()) as {
+        nextPageToken?: string;
+        files?: { id: string; name: string; size?: string; createdTime: string }[];
+      };
+      for (const f of body.files ?? []) {
+        out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), createdTime: f.createdTime });
+      }
+      pageToken = body.nextPageToken ?? '';
+    } while (pageToken);
+    return out;
+  }
+
+  async upload(folderId: string, name: string, data: Uint8Array): Promise<DriveFile> {
+    const boundary = `dawa-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+    const head = utf8(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({
+        name,
+        parents: [folderId],
+      })}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+    );
+    const tail = utf8(`\r\n--${boundary}--`);
+    const body = concatBytes(head, data, tail);
+    const res = await this.request(`${UPLOAD}/files?uploadType=multipart&fields=${FILE_FIELDS}`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body: new Blob([body as unknown as ArrayBuffer]),
+    });
+    const f = (await res.json()) as {
+      id: string;
+      name: string;
+      size?: string;
+      createdTime: string;
+    };
+    return {
+      id: f.id,
+      name: f.name,
+      size: Number(f.size ?? data.length),
+      createdTime: f.createdTime,
+    };
+  }
+
+  async download(fileId: string): Promise<Uint8Array> {
+    const res = await this.request(`${API}/files/${encodeURIComponent(fileId)}?alt=media`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  async remove(fileId: string): Promise<void> {
+    await this.request(`${API}/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' });
+  }
+}
+
+/** An in-memory Drive for unit tests and local development. Same contract as the REST adapter. */
+export class MemoryDriveApi implements DriveApi {
+  readonly files = new Map<string, { file: DriveFile; data: Uint8Array; folderId: string }>();
+  private nextId = 1;
+  private folders = new Map<string, string>();
+  /** Set to make every call fail as if offline. */
+  offline = false;
+  /** Names of calls made, for assertions. */
+  readonly calls: string[] = [];
+
+  constructor(private readonly nowMs: () => number = () => Date.now()) {}
+
+  private guard(call: string): void {
+    this.calls.push(call);
+    if (this.offline) throw new DriveNetworkError();
+  }
+
+  ensureFolder(name: string): Promise<string> {
+    this.guard('ensureFolder');
+    let id = this.folders.get(name);
+    if (!id) {
+      id = `folder-${String(this.nextId++)}`;
+      this.folders.set(name, id);
+    }
+    return Promise.resolve(id);
+  }
+
+  list(folderId: string): Promise<DriveFile[]> {
+    this.guard('list');
+    return Promise.resolve(
+      [...this.files.values()].filter((f) => f.folderId === folderId).map((f) => f.file),
+    );
+  }
+
+  upload(folderId: string, name: string, data: Uint8Array): Promise<DriveFile> {
+    this.guard('upload');
+    const id = `file-${String(this.nextId++)}`;
+    const file: DriveFile = {
+      id,
+      name,
+      size: data.length,
+      createdTime: new Date(this.nowMs()).toISOString(),
+    };
+    this.files.set(id, { file, data: data.slice(), folderId });
+    return Promise.resolve(file);
+  }
+
+  download(fileId: string): Promise<Uint8Array> {
+    this.guard('download');
+    const f = this.files.get(fileId);
+    if (!f) return Promise.reject(new DriveApiError(404, 'Not found'));
+    return Promise.resolve(f.data.slice());
+  }
+
+  remove(fileId: string): Promise<void> {
+    this.guard('remove');
+    this.files.delete(fileId);
+    return Promise.resolve();
+  }
+}
+
+// ---- naming ---------------------------------------------------------------------------------
+
+const pad = (n: number, w: number) => String(n).padStart(w, '0');
+
+export function snapshotFileName(createdAtIso: string, backupId: string): string {
+  const stamp = createdAtIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `dawa-snapshot-${stamp}-${backupId.replace(/[^A-Za-z0-9]/g, '').slice(-8)}.dawabak`;
+}
+
+export function segmentFileName(deviceId: string, fromSeq: number, toSeq: number): string {
+  return `dawa-ops-${deviceId.replace(/[^A-Za-z0-9_-]/g, '')}-${pad(fromSeq, 10)}-${pad(toSeq, 10)}.dawaseg`;
+}
+
+export interface ParsedSegmentName {
+  deviceId: string;
+  fromSeq: number;
+  toSeq: number;
+}
+
+export function parseSegmentFileName(name: string): ParsedSegmentName | null {
+  const m = /^dawa-ops-(.+)-(\d{10})-(\d{10})\.dawaseg$/.exec(name);
+  if (!m?.[1] || !m[2] || !m[3]) return null;
+  return { deviceId: m[1], fromSeq: Number(m[2]), toSeq: Number(m[3]) };
+}
+
+export const isSnapshotName = (name: string): boolean => /^dawa-snapshot-.+\.dawabak$/.test(name);
+
+// ---- the transport --------------------------------------------------------------------------
+
+/** How many daily snapshots Drive keeps; older ones, and segments before them, are deleted. */
+export const KEEP_SNAPSHOTS = 14;
+
+/**
+ * Looks sealed (starts with the container magic). The last line of defence behind "never upload
+ * unencrypted data": whatever a caller passes, a plaintext file is refused here.
+ */
+function assertSealed(bytes: Uint8Array): void {
+  const magic = 'DAWABAK1';
+  for (let i = 0; i < magic.length; i += 1) {
+    if (bytes[i] !== magic.charCodeAt(i)) {
+      throw new BackupFormatError('Refusing to upload data that is not an encrypted backup');
+    }
+  }
+}
+
+export class GDriveTransport implements SyncTransport {
+  readonly kind = 'gdrive' as const;
+  private folderId: string | null = null;
+
+  constructor(
+    private readonly api: DriveApi,
+    /** Needed to push and pull ops; a restore on a fresh PC lists and downloads without one. */
+    private readonly keyset: BackupKeyset | null,
+    private readonly options: { folderName?: string; nowMs?: () => number } = {},
+  ) {}
+
+  private async folder(): Promise<string> {
+    this.folderId ??= await this.api.ensureFolder(this.options.folderName ?? DRIVE_FOLDER_NAME);
+    return this.folderId;
+  }
+
+  /** Uploads already-sealed bytes under `name`. */
+  async putSealed(name: string, sealed: Uint8Array): Promise<DriveFile> {
+    assertSealed(sealed);
+    return this.api.upload(await this.folder(), name, sealed);
+  }
+
+  async listFiles(): Promise<DriveFile[]> {
+    return this.api.list(await this.folder());
+  }
+
+  async getFile(file: DriveFile): Promise<Uint8Array> {
+    return this.api.download(file.id);
+  }
+
+  async removeFile(file: DriveFile): Promise<void> {
+    await this.api.remove(file.id);
+  }
+
+  /**
+   * Seals the ops as one segment and uploads it. Ops must carry their chain fields so the receiver
+   * can verify them. Credential hashes are replaced before sealing.
+   */
+  private requireKeyset(): BackupKeyset {
+    if (!this.keyset) throw new Error('Backup keys are needed to send or read ops');
+    return this.keyset;
+  }
+
+  async push(ops: SyncOpEnvelope[]): Promise<{ acceptedUpTo: string }> {
+    const keyset = this.requireKeyset();
+    const chained: ChainedSyncOp[] = [];
+    for (const o of ops) {
+      if (!isChainedSyncOp(o)) {
+        throw new Error('Drive backup needs ops with their hash-chain fields');
+      }
+      chained.push(o);
+    }
+    const first = chained[0];
+    const last = chained[chained.length - 1];
+    if (!first || !last) return { acceptedUpTo: '' };
+    if (chained.some((o) => o.deviceId !== first.deviceId)) {
+      throw new Error('One segment holds the ops of one device');
+    }
+    const redactedOpIds: string[] = [];
+    const redactedOps = chained.map((o) => {
+      const r = redactCredentials(o.payload, LOCKED_CREDENTIAL_HASH);
+      if (r.redacted) redactedOpIds.push(o.id);
+      return { ...o, payload: r.value } as unknown as Op;
+    });
+    const payload: SegmentPayload = {
+      format: SEGMENT_FORMAT,
+      formatVersion: 1,
+      deviceId: first.deviceId,
+      fromSeq: first.seq,
+      toSeq: last.seq,
+      createdAt: new Date((this.options.nowMs ?? Date.now)()).toISOString(),
+      redactedOpIds,
+      ops: redactedOps,
+    };
+    const sealed = await sealBackup({
+      kind: 'segment',
+      keyset,
+      plaintext: utf8(JSON.stringify(payload)),
+    });
+    await this.putSealed(segmentFileName(first.deviceId, first.seq, last.seq), sealed);
+    return { acceptedUpTo: last.id };
+  }
+
+  /** `cursor` is the name of the last segment file already read. */
+  async *pull(cursor: string | null): AsyncIterable<{ ops: SyncOpEnvelope[]; cursor: string }> {
+    const keyset = this.requireKeyset();
+    const files = (await this.listFiles())
+      .filter((f) => parseSegmentFileName(f.name) !== null)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .filter((f) => cursor === null || f.name > cursor);
+    for (const f of files) {
+      const opened = await openBackup(await this.getFile(f), {
+        dataKey: fromHex(keyset.dataKeyHex),
+      });
+      const seg = parseSegment(opened.plaintext);
+      yield { ops: seg.ops as unknown as SyncOpEnvelope[], cursor: f.name };
+    }
+  }
+}
+
+function fromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+/** What a restore finds in Drive: snapshots newest first, and the op segments. */
+export interface DriveInventory {
+  snapshots: DriveFile[];
+  segments: { file: DriveFile; parsed: ParsedSegmentName }[];
+}
+
+export async function inventory(transport: GDriveTransport): Promise<DriveInventory> {
+  const files = await transport.listFiles();
+  const snapshots = files
+    .filter((f) => isSnapshotName(f.name))
+    .sort((a, b) => b.name.localeCompare(a.name));
+  const segments = files
+    .map((file) => ({ file, parsed: parseSegmentFileName(file.name) }))
+    .filter((s): s is { file: DriveFile; parsed: ParsedSegmentName } => s.parsed !== null)
+    .sort((a, b) => a.file.name.localeCompare(b.file.name));
+  return { snapshots, segments };
+}
+
+/**
+ * Deletes snapshots beyond the newest `KEEP_SNAPSHOTS`, and segments uploaded before the oldest
+ * snapshot kept (that snapshot already contains everything they hold). Deleting is best-effort.
+ */
+export async function pruneDrive(
+  transport: GDriveTransport,
+  keep: number = KEEP_SNAPSHOTS,
+): Promise<number> {
+  const inv = await inventory(transport);
+  const kept = inv.snapshots.slice(0, keep);
+  const oldestKept = kept[kept.length - 1];
+  if (!oldestKept || inv.snapshots.length <= keep) return 0;
+  let removed = 0;
+  for (const s of inv.snapshots.slice(keep)) {
+    await transport.removeFile(s);
+    removed += 1;
+  }
+  for (const seg of inv.segments) {
+    if (seg.file.createdTime < oldestKept.createdTime) {
+      await transport.removeFile(seg.file);
+      removed += 1;
+    }
+  }
+  return removed;
+}
