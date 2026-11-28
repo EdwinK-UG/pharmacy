@@ -24,6 +24,20 @@ Estimated **5–7 extra milestones**.
   **75×50 mm** label layout (also 70×40 mm if cheap) and make 60×40 mm the minimum
   recommended size. UK-style dispensing labels are about 70×35 mm. Include room for
   pictograms later.
+- **Full dosing instructions on the 75×50 mm label.** Show:
+  - the dose and form ("Take 1 tablet")
+  - frequency **plus a morning / midday / evening / night time grid** with ticked boxes, for
+    low-literacy patients
+  - duration ("for 5 days"), plus "complete the course" where relevant
+  - food timing ("after meals")
+  - maximum dose in 24 hours, where relevant
+  - route and special instructions (shake well, dissolve, do not crush)
+  - an optional second-language line (Luganda first) and pictograms later
+
+  The shorthand gets food and time-of-day codes, e.g. `1x3x5 pc` = after meals. The exact
+  codes are to be agreed with the product owner. When assisted dispensing is on, the
+  accepted guideline dose fills these fields. Translations and pictogram meanings must be
+  reviewed by the product owner, and no clinical text is invented.
 - **Direct TSPL output for label printers** (e.g. Xprinter XP-365B). Today labels print via
   the Windows driver (HTML fallback). Raw ESC/POS suits receipts only.
 
