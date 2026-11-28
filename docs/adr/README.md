@@ -15,3 +15,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [002](002-dual-sqlite-kysely.md) | Dual SQLite Backends (OPFS SAH-Pool WASM + Tauri Native) Behind One Kysely Interface | Accepted | M02 |
 | [003](003-search-index-20k.md) | In-Memory Pharmacy Search Index in Web Worker (20,000 Products) | Accepted | M02 |
 | [004](004-offline-paddleocr-onnx.md) | Offline Browser OCR via PaddleOCR ONNX (`PP-OCRv6_tiny`) | Accepted | M02 |
+| [005](005-receiving-document-parsers.md) | Receiving Document Parsers (`xlsx` and `pdfjs-dist`) | Accepted | M06 |

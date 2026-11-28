@@ -226,169 +226,180 @@ export function RetailPos({
     onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || pinPrompt !== null);
   }, [cart.length, tenderOpen, shiftModalOpen, pinPrompt, onCartActiveChange]);
 
-  const loadPosState = useCallback(async () => {
-    const { db } = await getAppLedger();
-    const todayIso = toKampalaIsoDate(Date.now());
+  const loadPosState = useCallback(
+    async (options?: { incrementalStockProductIds?: string[] }) => {
+      const { db } = await getAppLedger();
+      const todayIso = toKampalaIsoDate(Date.now());
 
-    const [
-      products,
-      generics,
-      units,
-      barcodes,
-      batches,
-      stockLevels,
-      parkedRows,
-      openShift,
-      salesRows,
-    ] = await Promise.all([
-      db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
-      db.selectFrom('generics').selectAll().execute(),
-      db.selectFrom('product_units').selectAll().execute(),
-      db.selectFrom('product_barcodes').selectAll().execute(),
-      db.selectFrom('batches').selectAll().execute(),
-      db.selectFrom('stock_levels').selectAll().execute(),
-      db.selectFrom('parked_carts').selectAll().orderBy('updated_at', 'desc').execute(),
-      db
-        .selectFrom('shifts')
-        .selectAll()
-        .where('status', '=', 'open')
-        .orderBy('opened_at', 'desc')
-        .limit(1)
-        .executeTakeFirst(),
-      db.selectFrom('sales').selectAll().orderBy('created_at', 'desc').limit(10).execute(),
-    ]);
+      const [
+        products,
+        generics,
+        units,
+        barcodes,
+        batches,
+        stockLevels,
+        parkedRows,
+        openShift,
+        salesRows,
+      ] = await Promise.all([
+        db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
+        db.selectFrom('generics').selectAll().execute(),
+        db.selectFrom('product_units').selectAll().execute(),
+        db.selectFrom('product_barcodes').selectAll().execute(),
+        db.selectFrom('batches').selectAll().execute(),
+        db.selectFrom('stock_levels').selectAll().execute(),
+        db.selectFrom('parked_carts').selectAll().orderBy('updated_at', 'desc').execute(),
+        db
+          .selectFrom('shifts')
+          .selectAll()
+          .where('status', '=', 'open')
+          .orderBy('opened_at', 'desc')
+          .limit(1)
+          .executeTakeFirst(),
+        db.selectFrom('sales').selectAll().orderBy('created_at', 'desc').limit(10).execute(),
+      ]);
 
-    const genericMap = new Map(generics.map((g) => [g.id, g]));
-    const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
-    const bcMap = new Map<string, string>();
-    const barcodesByProduct = new Map<string, string[]>();
-    for (const bc of barcodes) {
-      bcMap.set(bc.code, bc.product_id);
-      let list = barcodesByProduct.get(bc.product_id);
-      if (!list) {
-        list = [];
-        barcodesByProduct.set(bc.product_id, list);
+      const genericMap = new Map(generics.map((g) => [g.id, g]));
+      const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
+      const bcMap = new Map<string, string>();
+      const barcodesByProduct = new Map<string, string[]>();
+      for (const bc of barcodes) {
+        bcMap.set(bc.code, bc.product_id);
+        let list = barcodesByProduct.get(bc.product_id);
+        if (!list) {
+          list = [];
+          barcodesByProduct.set(bc.product_id, list);
+        }
+        list.push(bc.code);
       }
-      list.push(bc.code);
-    }
 
-    const unitsByProduct = new Map<string, PosUnitOption[]>();
-    for (const u of units) {
-      let list = unitsByProduct.get(u.product_id);
-      if (!list) {
-        list = [];
-        unitsByProduct.set(u.product_id, list);
+      const unitsByProduct = new Map<string, PosUnitOption[]>();
+      for (const u of units) {
+        let list = unitsByProduct.get(u.product_id);
+        if (!list) {
+          list = [];
+          unitsByProduct.set(u.product_id, list);
+        }
+        list.push({
+          level: u.level,
+          name: u.name,
+          baseQty: u.base_qty,
+          sellPriceUgx: u.sell_price,
+          splittable: u.splittable === 1,
+        });
       }
-      list.push({
-        level: u.level,
-        name: u.name,
-        baseQty: u.base_qty,
-        sellPriceUgx: u.sell_price,
-        splittable: u.splittable === 1,
-      });
-    }
-    for (const list of unitsByProduct.values()) {
-      list.sort((a, b) => b.baseQty - a.baseQty);
-    }
-
-    const batchesByProduct = new Map<string, BatchCandidate[]>();
-    for (const b of batches) {
-      let list = batchesByProduct.get(b.product_id);
-      if (!list) {
-        list = [];
-        batchesByProduct.set(b.product_id, list);
+      for (const list of unitsByProduct.values()) {
+        list.sort((a, b) => b.baseQty - a.baseQty);
       }
-      list.push({
-        id: b.id,
-        productId: b.product_id,
-        batchNo: b.batch_no,
-        expiryDate: b.expiry_date,
-        status: b.status as BatchStatus,
-        qtyBase: baseQty(stockMap.get(b.id) ?? 0),
-        costPerBaseUnit: ugx(b.cost_per_base_unit),
-      });
-    }
 
-    const nextMap = new Map<string, PosProductRecord>();
-    const searchable: IndexedProduct[] = [];
-
-    for (const p of products) {
-      const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
-      const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
-      const pUnits = unitsByProduct.get(p.id) ?? [];
-      const pBarcodes = barcodesByProduct.get(p.id) ?? [];
-      const pBatches = batchesByProduct.get(p.id) ?? [];
-
-      const totalSellableBase = pBatches
-        .filter((b) => checkBatchSellable(b, todayIso).sellable)
-        .reduce((acc, b) => acc + (b.qtyBase as number), 0);
-
-      nextMap.set(p.id, {
-        id: p.id,
-        brandName: p.brand_name,
-        genericId: p.generic_id,
-        genericName: gen?.inn_name ?? '',
-        synonyms,
-        strengthValue: p.strength_value ?? '',
-        strengthUnit: p.strength_unit ?? '',
-        dosageForm: p.dosage_form ?? 'tablet',
-        regClass: p.reg_class,
-        units: pUnits,
-        barcodes: pBarcodes,
-        batches: pBatches,
-        totalSellableBase,
-      });
-
-      searchable.push({
-        id: p.id,
-        brandName: p.brand_name,
-        genericName: gen?.inn_name ?? p.brand_name,
-        synonyms,
-        strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
-        dosageForm: p.dosage_form ?? 'tablet',
-        barcodes: pBarcodes,
-        inStock: totalSellableBase > 0,
-        salesFreq: 1,
-      });
-    }
-
-    await callSearchWorker({ kind: 'build', products: searchable });
-    setProductsById(nextMap);
-    setBarcodeToProductId(bcMap);
-
-    // Restore active draft cart + parked carts from SQLite
-    const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
-    if (draftRow) {
-      try {
-        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-        setCart((prev) => (prev.length === 0 ? parsed : prev));
-      } catch {
-        // ignore corrupt draft
+      const batchesByProduct = new Map<string, BatchCandidate[]>();
+      for (const b of batches) {
+        let list = batchesByProduct.get(b.product_id);
+        if (!list) {
+          list = [];
+          batchesByProduct.set(b.product_id, list);
+        }
+        list.push({
+          id: b.id,
+          productId: b.product_id,
+          batchNo: b.batch_no,
+          expiryDate: b.expiry_date,
+          status: b.status as BatchStatus,
+          qtyBase: baseQty(stockMap.get(b.id) ?? 0),
+          costPerBaseUnit: ugx(b.cost_per_base_unit),
+        });
       }
-    }
 
-    const nonDraftParked = parkedRows
-      .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
-      .map((r) => ({
-        id: r.id,
-        label: r.label,
-        lines: JSON.parse(r.payload_json) as CartLine[],
-        updatedAt: r.updated_at,
-      }));
-    setParkedCarts(nonDraftParked);
-    parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
+      const nextMap = new Map<string, PosProductRecord>();
+      const searchable: IndexedProduct[] = [];
 
-    setActiveShiftId(openShift?.id ?? null);
-    setRecentSales(
-      salesRows.map((s) => ({
-        id: s.id,
-        number: s.number,
-        totalUgx: s.total,
-        status: s.status,
-        createdAt: s.created_at,
-      })),
-    );
-  }, [callSearchWorker]);
+      for (const p of products) {
+        const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
+        const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
+        const pUnits = unitsByProduct.get(p.id) ?? [];
+        const pBarcodes = barcodesByProduct.get(p.id) ?? [];
+        const pBatches = batchesByProduct.get(p.id) ?? [];
+
+        const totalSellableBase = pBatches
+          .filter((b) => checkBatchSellable(b, todayIso).sellable)
+          .reduce((acc, b) => acc + (b.qtyBase as number), 0);
+
+        nextMap.set(p.id, {
+          id: p.id,
+          brandName: p.brand_name,
+          genericId: p.generic_id,
+          genericName: gen?.inn_name ?? '',
+          synonyms,
+          strengthValue: p.strength_value ?? '',
+          strengthUnit: p.strength_unit ?? '',
+          dosageForm: p.dosage_form ?? 'tablet',
+          regClass: p.reg_class,
+          units: pUnits,
+          barcodes: pBarcodes,
+          batches: pBatches,
+          totalSellableBase,
+        });
+
+        searchable.push({
+          id: p.id,
+          brandName: p.brand_name,
+          genericName: gen?.inn_name ?? p.brand_name,
+          synonyms,
+          strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
+          dosageForm: p.dosage_form ?? 'tablet',
+          barcodes: pBarcodes,
+          inStock: totalSellableBase > 0,
+          salesFreq: 1,
+        });
+      }
+
+      if (options?.incrementalStockProductIds && options.incrementalStockProductIds.length > 0) {
+        const updates = options.incrementalStockProductIds.map((id) => ({
+          id,
+          inStock: (nextMap.get(id)?.totalSellableBase ?? 0) > 0,
+        }));
+        await callSearchWorker({ kind: 'updateStock', updates });
+      } else {
+        await callSearchWorker({ kind: 'build', products: searchable });
+      }
+      setProductsById(nextMap);
+      setBarcodeToProductId(bcMap);
+
+      // Restore active draft cart + parked carts from SQLite
+      const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
+      if (draftRow) {
+        try {
+          const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
+          setCart((prev) => (prev.length === 0 ? parsed : prev));
+        } catch {
+          // ignore corrupt draft
+        }
+      }
+
+      const nonDraftParked = parkedRows
+        .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
+        .map((r) => ({
+          id: r.id,
+          label: r.label,
+          lines: JSON.parse(r.payload_json) as CartLine[],
+          updatedAt: r.updated_at,
+        }));
+      setParkedCarts(nonDraftParked);
+      parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
+
+      setActiveShiftId(openShift?.id ?? null);
+      setRecentSales(
+        salesRows.map((s) => ({
+          id: s.id,
+          number: s.number,
+          totalUgx: s.total,
+          status: s.status,
+          createdAt: s.created_at,
+        })),
+      );
+    },
+    [callSearchWorker],
+  );
 
   useEffect(() => {
     void loadPosState();
@@ -831,7 +842,8 @@ export function RetailPos({
         setStatusBanner(
           `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}`,
         );
-        await loadPosState();
+        const soldProductIds = [...new Set(cart.map((l) => l.productId))];
+        await loadPosState({ incrementalStockProductIds: soldProductIds });
         onCatalogMutated();
         searchInputRef.current?.focus();
       } catch (err) {

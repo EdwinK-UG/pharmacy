@@ -1,35 +1,51 @@
-export type ExtractorTier = 'T0' | 'T1' | 'T2' | 'T3';
-
-export interface CellConfidence {
-  lineIndex: number;
-  field: string;
-  confidence: number;
-}
-
-export interface DraftInvoice {
-  supplierName?: string;
-  invoiceNo?: string;
-  invoiceDate?: string;
-  lines: Array<{
-    description: string;
-    qty?: number;
-    unitCostUgx?: number;
-    batchNo?: string;
-    expiry?: string;
-  }>;
-}
-
-/** Pluggable invoice/document extractor interface (PLAN §5.4). */
-export interface Extractor {
-  readonly id: string;
-  readonly tier: ExtractorTier;
-  available(): Promise<boolean>;
-  extractInvoice(pages: Uint8Array[]): Promise<DraftInvoice & { confidences: CellConfidence[] }>;
-}
-
+export { buildConsentedCaptureBundle } from './capture-kit.js';
+export { clusterTokensIntoRows, reconstructInvoiceFromPositionedTokens } from './layout.js';
+export {
+  matchInvoiceLine,
+  type LearnedSupplierAlias,
+  type MatchableProduct,
+  type ProductMatchCandidate,
+  type ProductMatchResult,
+} from './matcher.js';
+export {
+  normalizeBatchNo,
+  normalizeDescriptionKey,
+  normalizeExpiry,
+  normalizeInvoiceDate,
+  normalizePack,
+  normalizeStrength,
+  normalizeUgx,
+  type NormalizedPack,
+} from './normalizers.js';
 export {
   evaluateOcrTokenRecall,
   SYNTHETIC_UGANDA_INVOICE,
   type SyntheticInvoiceFixture,
   type SyntheticInvoiceLine,
 } from './synthetic-invoice.js';
+export {
+  extractInvoiceFromTableRows,
+  inferColumnMapping,
+  parseCsvText,
+  parseXlsxBuffer,
+} from './tabular.js';
+export type {
+  CellConfidence,
+  CellFieldName,
+  CsvColumnMap,
+  DataCaptureBundle,
+  DraftInvoice,
+  DraftInvoiceLine,
+  ExtractionTier,
+  Extractor,
+  ImageOrPdf,
+  PositionedTextToken,
+} from './types.js';
+export {
+  suggestSellingPriceUgx,
+  validateDraftGrn,
+  type GrnValidationIssue,
+  type GrnValidationResult,
+  type ValidationCode,
+  type ValidationSeverity,
+} from './validator.js';

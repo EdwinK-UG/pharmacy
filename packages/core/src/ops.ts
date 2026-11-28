@@ -251,6 +251,69 @@ export const ShiftClosedPayloadSchema = z.object({
   expectedCashUgx: safeInt.nonnegative(),
 });
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const GrnLinePayloadSchema = z.object({
+  lineId: z.string().min(1),
+  movementId: z.string().min(1),
+  batchId: z.string().min(1),
+  productId: z.string().min(1),
+  description: z.string().min(1),
+  packText: z.string().nullable().optional(),
+  invoicedQty: safeInt.nonnegative(),
+  receivedQty: safeInt.nonnegative(),
+  freeQty: safeInt.nonnegative().default(0),
+  unitLevel: z.string().min(1),
+  unitBaseQty: safeInt.positive(),
+  qtyBaseReceived: safeInt.nonnegative(),
+  unitCostUgx: safeInt.nonnegative(),
+  costPerBaseUnitUgx: safeInt.nonnegative(),
+  lineTotalUgx: safeInt.nonnegative(),
+  batchNo: z.string().min(1),
+  expiryDate: isoDate,
+  gtin: z.string().nullable().optional(),
+  locationId: z.string().nullable().optional(),
+  discrepancyReason: z.enum(['short', 'damaged', 'wrong_item', 'over']).nullable().optional(),
+  verified: z.boolean().default(true),
+  newSellPriceUgx: safeInt.nonnegative().nullable().optional(),
+});
+
+export const GrnPostedPayloadSchema = z.object({
+  grnId: z.string().min(1),
+  grnNo: z.string().min(1),
+  supplierId: z.string().min(1),
+  invoiceNo: z.string().min(1),
+  invoiceDate: isoDate,
+  subtotalUgx: safeInt.nonnegative(),
+  discountUgx: safeInt.nonnegative().default(0),
+  taxUgx: safeInt.nonnegative().default(0),
+  totalUgx: safeInt.nonnegative(),
+  payableId: z.string().min(1),
+  dueDate: isoDate.nullable().optional(),
+  verifiedBy: z.string().min(1),
+  postedAt: z.string().min(1),
+  lines: z.array(GrnLinePayloadSchema).min(1),
+});
+
+export const SupplierAliasLearnedPayloadSchema = z.object({
+  aliasId: z.string().min(1),
+  supplierId: z.string().min(1),
+  supplierCode: z.string().nullable().optional(),
+  normalizedDescription: z.string().min(1),
+  productId: z.string().min(1),
+  unitLevel: z.string().min(1),
+  createdAt: z.string().min(1),
+});
+
+export const SupplierTemplateSavedPayloadSchema = z.object({
+  templateId: z.string().min(1),
+  supplierId: z.string().min(1),
+  name: z.string().min(1),
+  sourceKind: z.enum(['csv', 'xlsx', 'pdf', 'ocr']),
+  columnMapJson: z.string().min(2),
+  updatedAt: z.string().min(1),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
@@ -266,6 +329,9 @@ export const OP_PAYLOAD_SCHEMAS = {
   'sale.voided': SaleVoidedPayloadSchema,
   'shift.opened': ShiftOpenedPayloadSchema,
   'shift.closed': ShiftClosedPayloadSchema,
+  'grn.posted': GrnPostedPayloadSchema,
+  'supplier.alias_learned': SupplierAliasLearnedPayloadSchema,
+  'supplier.template_saved': SupplierTemplateSavedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

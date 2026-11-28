@@ -11,13 +11,14 @@ import { QuickAddProductModal } from './components/QuickAddProductModal.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
+import { ReceivingView } from './receiving/ReceivingView.js';
 import { getActiveTenantIdentity } from './tenant.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
   : null;
 
-type DeskMode = 'retail_pos' | 'wholesale_desk';
+type DeskMode = 'retail_pos' | 'receiving' | 'wholesale_desk';
 
 interface CataloguePreviewItem {
   id: string;
@@ -283,10 +284,11 @@ export function App() {
               Update Ready (Idle)
             </button>
           )}
-          {retailEnabled && wholesaleEnabled && (
-            <div className="flex rounded-lg bg-teal-900/40 p-1 text-sm">
+          <div className="flex rounded-lg bg-teal-900/40 p-1 text-sm">
+            {retailEnabled && (
               <button
                 type="button"
+                data-testid="nav-retail-pos"
                 onClick={() => setDesk('retail_pos')}
                 className={`px-3 py-1 rounded-md font-medium transition ${
                   desk === 'retail_pos' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
@@ -294,8 +296,21 @@ export function App() {
               >
                 Retail POS
               </button>
+            )}
+            <button
+              type="button"
+              data-testid="nav-receiving"
+              onClick={() => setDesk('receiving')}
+              className={`px-3 py-1 rounded-md font-medium transition ${
+                desk === 'receiving' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
+              }`}
+            >
+              Receiving (GRN)
+            </button>
+            {wholesaleEnabled && (
               <button
                 type="button"
+                data-testid="nav-wholesale"
                 onClick={() => setDesk('wholesale_desk')}
                 className={`px-3 py-1 rounded-md font-medium transition ${
                   desk === 'wholesale_desk' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
@@ -303,8 +318,8 @@ export function App() {
               >
                 Wholesale Desk
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </header>
 
@@ -316,6 +331,14 @@ export function App() {
               onCartActiveChange={setPosActive}
               onCatalogMutated={() => {
                 void refreshCatalogue();
+              }}
+            />
+          ) : desk === 'receiving' ? (
+            <ReceivingView
+              catalogVersion={catalogVersion}
+              onGrnPosted={() => {
+                void refreshCatalogue();
+                setCatalogVersion((v) => v + 1);
               }}
             />
           ) : (

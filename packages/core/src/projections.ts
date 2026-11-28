@@ -123,6 +123,73 @@ async function recordMovement(
 }
 
 /**
+ * Reconciles unresolved negative-stock movements for `productId` against a newly received batch,
+ * strictly capped by `receivedQtyBase` so the batch never drops below 0. Any uncovered negative
+ * remainder stays open (`reconciled_batch_id IS NULL`) for the next batch or GRN (Q06 FEFO).
+ */
+async function reconcileUnallocatedStockForBatch(
+  trx: DbOrTrx,
+  opId: string,
+  batchId: string,
+  productId: string,
+  receivedQtyBase: number,
+  reason: string,
+): Promise<void> {
+  let remainingInBatch = receivedQtyBase;
+  if (remainingInBatch <= 0) return;
+
+  const unresolved = await trx
+    .selectFrom('unallocated_stock_movements')
+    .selectAll()
+    .where('product_id', '=', productId)
+    .where('reconciled_batch_id', 'is', null)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  for (const neg of unresolved) {
+    if (remainingInBatch <= 0) break;
+    const needed = Math.abs(neg.qty_base);
+    if (needed <= 0) continue;
+    const take = Math.min(needed, remainingInBatch);
+
+    await recordMovement(trx, {
+      id: `reconcile-${neg.id}-${batchId}`,
+      opId,
+      batchId,
+      productId,
+      qtyBase: -take,
+      type: 'sale',
+      refType: 'negative_reconcile',
+      refId: neg.id,
+      reason,
+    });
+
+    remainingInBatch -= take;
+    if (take === needed) {
+      await trx
+        .updateTable('unallocated_stock_movements')
+        .set({
+          qty_base: 0,
+          reconciled_batch_id: batchId,
+          reconciled_op_id: opId,
+        })
+        .where('id', '=', neg.id)
+        .execute();
+    } else {
+      // Partial coverage: keep the remaining negative balance open for the next batch/GRN
+      await trx
+        .updateTable('unallocated_stock_movements')
+        .set({
+          qty_base: -(needed - take),
+        })
+        .where('id', '=', neg.id)
+        .execute();
+    }
+  }
+}
+
+/**
  * Applies a single validated Op to SQLite projection tables inside an existing transaction.
  * Designed to be idempotent and order-independent (per-field LWW for attributes + commutative
  * movement sums for stock) so ops from multiple devices converge identically.
@@ -479,38 +546,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         refId: p.refId ?? null,
       });
 
-      // Q06 reconciliation: allocate any unresolved unallocated negative-stock movements for this
-      // product against the newly received batch (deterministic order by created_at, id).
-      const unresolved = await trx
-        .selectFrom('unallocated_stock_movements')
-        .selectAll()
-        .where('product_id', '=', p.productId)
-        .where('reconciled_batch_id', 'is', null)
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .execute();
-
-      for (const neg of unresolved) {
-        await recordMovement(trx, {
-          id: `reconcile-${neg.id}`,
-          opId: op.id,
-          batchId: p.batchId,
-          productId: p.productId,
-          qtyBase: neg.qty_base, // negative integer
-          type: 'sale',
-          refType: 'negative_reconcile',
-          refId: neg.id,
-          reason: 'Reconciled unallocated negative-stock sale on GRN receipt',
-        });
-        await trx
-          .updateTable('unallocated_stock_movements')
-          .set({
-            reconciled_batch_id: p.batchId,
-            reconciled_op_id: op.id,
-          })
-          .where('id', '=', neg.id)
-          .execute();
-      }
+      // Q06 FEFO reconciliation: cap allocation by received batch quantity so a batch never goes
+      // negative; any uncovered remainder stays unresolved for the next batch/GRN.
+      await reconcileUnallocatedStockForBatch(
+        trx,
+        op.id,
+        p.batchId,
+        p.productId,
+        p.qtyBase,
+        'Reconciled unallocated negative-stock sale on GRN receipt',
+      );
       return;
     }
 
@@ -748,6 +793,217 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       }
       return;
     }
+
+    case 'grn.posted': {
+      const p = validateOpPayload('grn.posted', op.payload);
+      await trx
+        .insertInto('grns')
+        .values({
+          id: p.grnId,
+          grn_no: p.grnNo,
+          supplier_id: p.supplierId,
+          invoice_no: p.invoiceNo,
+          invoice_date: p.invoiceDate,
+          status: 'posted',
+          subtotal_ugx: p.subtotalUgx,
+          discount_ugx: p.discountUgx,
+          tax_ugx: p.taxUgx,
+          total_ugx: p.totalUgx,
+          verified_by: p.verifiedBy,
+          posted_at: p.postedAt,
+          created_at: p.postedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+
+      // Process lines in FEFO order (earliest expiry first) so any unresolved negative-stock
+      // movements for the same product reconcile to the earliest-expiring received batch.
+      const sortedLines = [...p.lines].sort(
+        (a, b) => a.expiryDate.localeCompare(b.expiryDate) || a.lineId.localeCompare(b.lineId),
+      );
+
+      for (const line of sortedLines) {
+        await trx
+          .insertInto('grn_lines')
+          .values({
+            id: line.lineId,
+            grn_id: p.grnId,
+            product_id: line.productId,
+            batch_id: line.batchId,
+            description: line.description,
+            pack_text: line.packText ?? null,
+            invoiced_qty: line.invoicedQty,
+            received_qty: line.receivedQty,
+            free_qty: line.freeQty,
+            unit_level: line.unitLevel,
+            unit_base_qty: line.unitBaseQty,
+            qty_base_received: line.qtyBaseReceived,
+            unit_cost_ugx: line.unitCostUgx,
+            line_total_ugx: line.lineTotalUgx,
+            batch_no: line.batchNo,
+            expiry_date: line.expiryDate,
+            discrepancy_reason: line.discrepancyReason ?? null,
+            verified: line.verified ? 1 : 0,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+
+        if (line.qtyBaseReceived > 0) {
+          const existingBatch = await trx
+            .selectFrom('batches')
+            .select('id')
+            .where('id', '=', line.batchId)
+            .executeTakeFirst();
+
+          if (!existingBatch) {
+            await trx
+              .insertInto('batches')
+              .values({
+                id: line.batchId,
+                product_id: line.productId,
+                batch_no: line.batchNo,
+                expiry_date: line.expiryDate,
+                gtin: line.gtin ?? null,
+                supplier_id: p.supplierId,
+                cost_per_base_unit: line.costPerBaseUnitUgx,
+                received_at: p.postedAt,
+                status: 'available',
+                location_id: line.locationId ?? null,
+              })
+              .onConflict((oc) => oc.column('id').doNothing())
+              .execute();
+            await shouldApplyField(trx, 'batch', line.batchId, 'status', op.hlc, op.id);
+          }
+
+          await recordMovement(trx, {
+            id: line.movementId,
+            opId: op.id,
+            batchId: line.batchId,
+            productId: line.productId,
+            qtyBase: line.qtyBaseReceived,
+            type: 'receive',
+            refType: 'grn',
+            refId: p.grnId,
+          });
+
+          // Q06 FEFO reconciliation: cap allocation by received batch qty so Batch A exhausts to 0
+          // and any remaining negative balance spills to Batch B or stays open for the next GRN.
+          await reconcileUnallocatedStockForBatch(
+            trx,
+            op.id,
+            line.batchId,
+            line.productId,
+            line.qtyBaseReceived,
+            `Reconciled unallocated negative-stock sale on GRN ${p.grnNo}`,
+          );
+        }
+
+        // Apply owner-accepted markup selling price suggestion if provided
+        if (line.newSellPriceUgx !== undefined && line.newSellPriceUgx !== null) {
+          const unitEntityId = `${line.productId}:${line.unitLevel}`;
+          if (
+            await shouldApplyField(trx, 'product_unit', unitEntityId, 'sellPrice', op.hlc, op.id)
+          ) {
+            await trx
+              .updateTable('product_units')
+              .set({ sell_price: line.newSellPriceUgx })
+              .where('product_id', '=', line.productId)
+              .where('level', '=', line.unitLevel)
+              .execute();
+          }
+        }
+      }
+
+      await trx
+        .insertInto('supplier_payables')
+        .values({
+          id: p.payableId,
+          supplier_id: p.supplierId,
+          grn_id: p.grnId,
+          invoice_no: p.invoiceNo,
+          amount_ugx: p.totalUgx,
+          paid_ugx: 0,
+          due_date: p.dueDate ?? null,
+          status: p.totalUgx === 0 ? 'paid' : 'open',
+          created_at: p.postedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'supplier.alias_learned': {
+      const p = validateOpPayload('supplier.alias_learned', op.payload);
+      const existing = await trx
+        .selectFrom('supplier_aliases')
+        .select('id')
+        .where('id', '=', p.aliasId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('supplier_aliases')
+          .values({
+            id: p.aliasId,
+            supplier_id: p.supplierId,
+            supplier_code: p.supplierCode ?? null,
+            normalized_description: p.normalizedDescription,
+            product_id: p.productId,
+            unit_level: p.unitLevel,
+            created_at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      if (await shouldApplyField(trx, 'supplier_alias', p.aliasId, 'mapping', op.hlc, op.id)) {
+        await trx
+          .updateTable('supplier_aliases')
+          .set({
+            supplier_code: p.supplierCode ?? null,
+            normalized_description: p.normalizedDescription,
+            product_id: p.productId,
+            unit_level: p.unitLevel,
+          })
+          .where('id', '=', p.aliasId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'supplier.template_saved': {
+      const p = validateOpPayload('supplier.template_saved', op.payload);
+      const existing = await trx
+        .selectFrom('supplier_import_templates')
+        .select('id')
+        .where('id', '=', p.templateId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('supplier_import_templates')
+          .values({
+            id: p.templateId,
+            supplier_id: p.supplierId,
+            name: p.name,
+            source_kind: p.sourceKind,
+            column_map_json: p.columnMapJson,
+            updated_at: p.updatedAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      if (await shouldApplyField(trx, 'supplier_template', p.templateId, 'map', op.hlc, op.id)) {
+        await trx
+          .updateTable('supplier_import_templates')
+          .set({
+            name: p.name,
+            source_kind: p.sourceKind,
+            column_map_json: p.columnMapJson,
+            updated_at: p.updatedAt,
+          })
+          .where('id', '=', p.templateId)
+          .execute();
+      }
+      return;
+    }
   }
 }
 
@@ -779,6 +1035,11 @@ export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('supplier_payables').execute();
+    await trx.deleteFrom('supplier_import_templates').execute();
+    await trx.deleteFrom('supplier_aliases').execute();
+    await trx.deleteFrom('grn_lines').execute();
+    await trx.deleteFrom('grns').execute();
     await trx.deleteFrom('shifts').execute();
     await trx.deleteFrom('payments').execute();
     await trx.deleteFrom('sale_lines').execute();

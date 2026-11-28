@@ -11,6 +11,8 @@ export {
   type BatchesTable,
   type EntityFieldHlcTable,
   type GenericsTable,
+  type GrnLinesTable,
+  type GrnsTable,
   type LedgerDatabase,
   type LocationsTable,
   type OpsTable,
@@ -24,6 +26,9 @@ export {
   type ShiftsTable,
   type StockLevelsTable,
   type StockMovementsTable,
+  type SupplierAliasesTable,
+  type SupplierImportTemplatesTable,
+  type SupplierPayablesTable,
   type SuppliersTable,
   type UnallocatedStockMovementsTable,
 } from './ledger-schema.js';
