@@ -68,6 +68,9 @@ jobs:
         with:
           path: apps/web/public/ocr-models
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+      - name: Build workspace packages
+        # the web build (started by Playwright's webServer) needs the packages' compiled output
+        run: pnpm -r --filter "./packages/*" build
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run the budgets (20k products, main thread throttled 4x)
@@ -75,7 +78,10 @@ jobs:
           DAWA_PERF: '1'
           DAWA_PERF_PRODUCTS: ${{ inputs.products || '20000' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # no retries: a budget that only passes the second time is not a pass
+        # `shell: bash` makes GitHub run `bash -eo pipefail`: without pipefail the exit status of
+        # `tee` (always 0) would hide a failing run. No retries: a budget that only passes the
+        # second time is not a pass.
+        shell: bash
         run: pnpm exec playwright test e2e/performance.spec.ts --trace off --retries=0 2>&1 | tee perf.log
       - name: Show the measured numbers
         if: always()
@@ -86,6 +92,8 @@ jobs:
             grep -E '\[PERF_' perf.log || echo 'no numbers (the run did not get that far)'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # A run that never measured must not pass.
+          grep -q '\[PERF_SUMMARY\]' perf.log
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
@@ -119,12 +127,16 @@ jobs:
         with:
           path: apps/web/public/ocr-models
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+      - name: Build workspace packages
+        # the web build (started by Playwright's webServer) needs the packages' compiled output
+        run: pnpm -r --filter "./packages/*" build
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run the reports benchmark
         env:
           DAWA_REPORTS_PERF: '1'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: pnpm exec playwright test e2e/reports-perf.spec.ts --trace off --retries=0 2>&1 | tee reports-perf.log
       - name: Show the measured numbers
         if: always()
@@ -135,6 +147,7 @@ jobs:
             grep -E '\[REPORTS_PERF' reports-perf.log || echo 'no numbers'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          grep -q '\[REPORTS_PERF_THROTTLED_4X\]' reports-perf.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -414,7 +414,7 @@ do not prove the 4 GB PC: the weakest budget is the **cold start** (about 9 s if
 slower than the test computer, against a 4 s budget). **The only real proof is the pilot PC itself.**
 
 > **Go / no-go before go-live: rows 1 to 5 below.** If search or scan feels slow (over 50 ms or
-> 100 ms), the 3-item sale is over 10 s, the cold start is over 4 s, or the Speed check marks a row
+> 100 ms), the 3-item sale is over 10 s, the cold start is over 3 s (the pilot runs the desktop app; 4 s is the budget for the browser version), or the Speed check marks a row
 > red, do **not** go live: send the numbers to the vendor, who has a cheap fix for cold start
 > (building the search index before sign-in) and can lighten the rest.
 

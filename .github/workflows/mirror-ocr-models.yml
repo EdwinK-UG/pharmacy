@@ -24,6 +24,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # nothing here pushes, so the write token is not left in .git/config
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22

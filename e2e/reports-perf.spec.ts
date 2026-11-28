@@ -2,8 +2,9 @@ import { expect, test } from '@playwright/test';
 
 /**
  * M13 report performance on the 20,000-product, 2-year demo pharmacy, inside the browser's own
- * SQLite-WASM database (the production path), unthrottled and under Chromium's 4x CPU throttle
- * (HANDOFF §4 rule 9 / REVIEW_GUIDE M14: the 4 GB pilot PC condition).
+ * SQLite-WASM database (the production path), unthrottled and with Chromium's 4x CPU throttle
+ * on the page's main thread (HANDOFF §4 rule 9). The throttle does NOT slow the SQLite worker, so the
+ * "4x" column is a lower bound; see e2e/performance.spec.ts and RUNBOOK §11.
  *
  * Building 20,000 products and ~44,000 sales through the real command path takes minutes, so this
  * is opt-in: `DAWA_REPORTS_PERF=1 pnpm test:e2e e2e/reports-perf.spec.ts`. The figures it prints
