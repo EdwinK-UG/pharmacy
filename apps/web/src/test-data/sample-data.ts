@@ -12,7 +12,7 @@ import { getAppLedger } from '../db/client.js';
  * chain so it never touches the till's chain.
  *
  * Production never ships this: the button is behind `__DAWA_TEST_MODE__`, the bundler drops the
- * module from a production build (`check:dist --production` fails the build if it does not), and
+ * module from a production build (`pnpm check:dist` fails the build if it does not), and
  * `loadSampleData` itself refuses to run when the flag is off.
  */
 export type SampleSize = 'standard' | 'large';

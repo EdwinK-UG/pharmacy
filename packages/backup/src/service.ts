@@ -89,7 +89,7 @@ async function takeSnapshot(
   const testPrefix = env.testStamp ? 'TEST-' : '';
   const fileName =
     destination === 'gdrive'
-      ? snapshotFileName(stamp, backupId)
+      ? snapshotFileName(stamp, backupId, Boolean(env.testStamp))
       : `${testPrefix}dawa-backup-${stamp.slice(0, 10)}-${stamp.slice(11, 16).replace(':', '')}.dawabak`;
   return {
     bytes,

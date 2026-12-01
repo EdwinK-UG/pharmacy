@@ -28,11 +28,14 @@ GitHub repo:
 
 - **Preview deployments:** every pull request automatically gets its own preview URL, so
   the owner can try any change before it is merged.
-- **Staging:** the default branch auto-deploys to a staging URL. It is built with a
-  **test** licence key and has an optional "Load sample data" button. Prints are stamped
-  "TEST: NOT FOR SALE", so the owner can test selling without issuing real licences.
-- **Production:** built with the **real** vendor public key. This is what subscription
-  customers will open later. Their data stays in their browser or desktop. Cloud sync
+- **Staging:** the **`dev/phase-1`** branch auto-deploys to a staging URL (a Pages project has
+  only one production branch, and the default branch `claude/nice-rubin-dz8yqk` is production,
+  below). It is built with a **test** licence key and has a "Load sample data" button. Prints
+  are stamped `TEST — NOT FOR SALE`, so the owner can test selling without issuing real
+  licences. *(Deviation from the first draft of this note, which put staging on the default
+  branch; see ADR-016. The branch names are configurable.)*
+- **Production:** the **default branch**, built with the **real** vendor public key. This is
+  what subscription customers will open later. Their data stays in their browser or desktop. Cloud sync
   and backup (Cloudflare Workers + Durable Objects, PLAN §3.4) is Phase 3.
 - **Access control:** optionally protect staging and previews with Cloudflare Access (free
   tier), invited emails only.

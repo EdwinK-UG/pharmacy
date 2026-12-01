@@ -13,14 +13,16 @@ An offline-first POS and inventory system for Ugandan community pharmacies and d
 
 ## Build settings for Cloudflare Pages
 
-| Setting                    | Value                                                                       |
-| -------------------------- | --------------------------------------------------------------------------- |
-| Build command              | `pnpm install --frozen-lockfile && pnpm cf:build`                           |
-| Output directory           | `apps/web/dist`                                                             |
-| Variables (all)            | `NODE_VERSION=22`, `PNPM_VERSION=12.21.0`                                   |
-| Variable (production only) | `LICENCE_PUBLIC_KEYS` = the vendor **public** key(s)                        |
-| Optional                   | `DAWA_OCR_RELEASE_TOKEN` (read-only GitHub token for the OCR model release) |
+| Setting                          | Value                                                                       |
+| -------------------------------- | --------------------------------------------------------------------------- |
+| Build command                    | `pnpm install --frozen-lockfile && pnpm cf:build`                           |
+| Output directory                 | `apps/web/dist`                                                             |
+| Variables (all)                  | `NODE_VERSION=22`, `PNPM_VERSION=12.21.0`                                   |
+| Variables (production list only) | `DAWA_ENV=production`, `LICENCE_PUBLIC_KEYS` = the vendor **public** key(s) |
+| Optional                         | `DAWA_OCR_RELEASE_TOKEN` (read-only GitHub token for the OCR model release) |
 
 `pnpm cf:build` builds only `@dawa/web` and its packages, then checks the output. The environment
-(production, staging, preview) comes from the branch, so there is nothing else to set.
+(production, staging, preview) comes from the branch, and the build fails closed if the branch and
+`DAWA_ENV` / `LICENCE_PUBLIC_KEYS` disagree (a test build can never reach the live address). If the
+production branch is renamed, also set `DAWA_PRODUCTION_BRANCH`.
 `pnpm test:testbuild` runs the browser test of a test build locally.

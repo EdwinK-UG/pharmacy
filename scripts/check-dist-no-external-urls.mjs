@@ -159,7 +159,8 @@ function walk(dir, out = []) {
 }
 
 /**
- *   node scripts/check-dist-no-external-urls.mjs                    the allowlist check (CI)
+ *   node scripts/check-dist-no-external-urls.mjs                    the allowlist check (CI); also fails a
+ *       PRODUCTION build (dawa-build.json testMode false) that contains test-mode code
  *   node scripts/check-dist-no-external-urls.mjs --deploy [--expect production|staging|preview]
  *       also checks the Cloudflare Pages output (`cf:build` runs this): required files, size and
  *       file-count limits, that dawa-build.json says the expected environment, and, for a
@@ -182,21 +183,29 @@ function main() {
       violations.push({ file, ...v });
     }
   }
-  if (deploy) {
-    let info = null;
-    try {
-      info = JSON.parse(readFileSync(join(distDir, 'dawa-build.json'), 'utf8'));
-    } catch {
-      info = null;
-    }
-    const problems = checkDeployment({ files: listFiles(distDir), info, expectEnv });
-    if (info && info.testMode === false) {
-      for (const file of files) {
-        for (const leak of findProductionLeaks(readFileSync(file, 'utf8'))) {
-          problems.push(`${file}: a PRODUCTION build contains "${leak.needle}" (${leak.what})`);
-        }
+  // dawa-build.json says which environment this output is. A PRODUCTION build (testMode false)
+  // must contain no test-mode code, in CI and desktop installer builds as much as on Cloudflare.
+  let info = null;
+  try {
+    info = JSON.parse(readFileSync(join(distDir, 'dawa-build.json'), 'utf8'));
+  } catch {
+    info = null;
+  }
+  const leaks = [];
+  if (info && info.testMode === false) {
+    for (const file of files) {
+      for (const leak of findProductionLeaks(readFileSync(file, 'utf8'))) {
+        leaks.push(`${file}: a PRODUCTION build contains "${leak.needle}" (${leak.what})`);
       }
     }
+  }
+  if (!deploy && leaks.length > 0) {
+    console.error('ERROR: a production build contains test-mode code (ADR-016):');
+    for (const l of leaks) console.error(`  - ${l}`);
+    process.exit(1);
+  }
+  if (deploy) {
+    const problems = [...checkDeployment({ files: listFiles(distDir), info, expectEnv }), ...leaks];
     if (problems.length > 0) {
       console.error('ERROR: the Cloudflare Pages build output is not deployable:');
       for (const p of problems) console.error(`  - ${p}`);

@@ -276,9 +276,18 @@ export class MemoryDriveApi implements DriveApi {
 
 const pad = (n: number, w: number) => String(n).padStart(w, '0');
 
-export function snapshotFileName(createdAtIso: string, backupId: string): string {
+export function snapshotFileName(
+  createdAtIso: string,
+  backupId: string,
+  /**
+   * A TEST build's snapshot says so in its name (ADR-016). The mark goes AFTER the time stamp, so
+   * names still sort by time (retention keeps the newest by name) and still match `isSnapshotName`.
+   */
+  testBuild = false,
+): string {
   const stamp = createdAtIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-  return `dawa-snapshot-${stamp}-${backupId.replace(/[^A-Za-z0-9]/g, '').slice(-8)}.dawabak`;
+  const test = testBuild ? '-TEST' : '';
+  return `dawa-snapshot-${stamp}-${backupId.replace(/[^A-Za-z0-9]/g, '').slice(-8)}${test}.dawabak`;
 }
 
 export function segmentFileName(deviceId: string, fromSeq: number, toSeq: number): string {

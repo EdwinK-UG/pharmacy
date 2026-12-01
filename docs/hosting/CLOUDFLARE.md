@@ -23,8 +23,10 @@ A **TEST BUILD** has a red banner on every screen, the licence "DawaTill Test Ph
 2-year set) so there is something to sell and report on. **Production never has any of this.**
 Each browser keeps its own data; nothing is shared or sent anywhere.
 
-> Which build is which is decided automatically from the branch name. You do not set it.
-> If you ever change the production branch, also set the variable `DAWA_PRODUCTION_BRANCH` (step 5).
+> Which build is which is decided from the branch name, and **the build refuses to finish if the
+> two ways of deciding disagree** (steps 3 and 5), so a test build can never end up on the live
+> address by mistake. If you ever change the production branch, also change
+> `DAWA_PRODUCTION_BRANCH` (step 5).
 
 ---
 
@@ -73,14 +75,16 @@ Add the same two to **both**:
 | `NODE_VERSION` | `22` | The app needs Node 22. |
 | `PNPM_VERSION` | `12.21.0` | The version in `package.json`. Cloudflare does not pick pnpm up from the lock file, so name it. |
 
-Add this to **Production only**:
+Add these to the **Production** list **only** (not Preview):
 
 | Variable | Value | Why |
 |---|---|---|
+| `DAWA_ENV` | `production` | Says "this is the live site" out loud. If the branch name ever disagrees (for example the production branch was renamed), the build **stops** instead of publishing a test build on the live address. |
 | `LICENCE_PUBLIC_KEYS` | the vendor public key (several, separated by commas, are fine) | The only licences production will accept. Without it the production site builds but **cannot sell** (the build log says so). |
 
-You do **not** set `LICENCE_PUBLIC_KEYS` for **Preview**: staging and previews ignore it and use
-the built-in test licence. Never paste the secret signing key anywhere in Cloudflare.
+Do **not** put `DAWA_ENV` or `LICENCE_PUBLIC_KEYS` in the **Preview** list. Staging and previews
+use the built-in test licence, and a Preview build that finds `LICENCE_PUBLIC_KEYS` **stops with
+an error** on purpose. Never paste the secret signing key anywhere in Cloudflare.
 
 ## Step 4: optional token for the OCR models (can be skipped)
 
@@ -100,13 +104,15 @@ Preview. Nothing else is needed.
 
 | Variable | When |
 |---|---|
-| `DAWA_PRODUCTION_BRANCH` | Only if the production branch is **not** `claude/nice-rubin-dz8yqk` (for example `main` after the final merge). Set it to the same name as the production branch in step 2. |
+| `DAWA_PRODUCTION_BRANCH` | Only if the production branch is **not** `claude/nice-rubin-dz8yqk` (for example `main` after the final merge). Set it to the same name as the production branch in step 2, in **both** lists. |
 | `DAWA_STAGING_BRANCH` | Only if staging is not `dev/phase-1`. |
-| `DAWA_ENV` | **Do not set.** It is derived from the branch. A wrong value stops the build on purpose. |
 
-> After the final merge of the program into the default branch, change **Production branch** in
-> **Settings → Builds → Branch control** and set `DAWA_PRODUCTION_BRANCH` to match, in the same
-> sitting.
+> **If the production branch changes** (for example to `main` after the final merge), do both in
+> the same sitting: change **Production branch** in **Settings → Builds → Branch control**, and set
+> `DAWA_PRODUCTION_BRANCH` to the same name in the Production **and** Preview lists. If you only do
+> the first, the next production build **fails** with a message naming the branch ("belong to
+> PRODUCTION only" or "contradicts the branch"). That is the safety net working: the live site
+> stays as it was until you fix the variable.
 
 ## Step 6: first deploy
 
@@ -174,26 +180,43 @@ branch**, so staging needs its own small project:
 (`dawatill.com` itself and `dawatill.com/download` are a separate marketing site; nothing here
 touches them.)
 
-## Step 10: check it works (5 minutes, once per environment)
+## Step 10 (last): check each environment, once
 
-On any computer with Node 22 and the repository:
+Do this after the first deploy of **production** and of **staging**, and again after changing the
+production branch or any variable in steps 3 to 5.
+
+**Without a terminal (by eye, 5 minutes).** Open each address in Chrome or Edge:
+
+| Check | Production (`app.dawatill.com` or `<project>.pages.dev`) | Staging / preview |
+|---|---|---|
+| Add `/dawa-build.json` to the address and read it | `"env": "production"` and `"testMode": false` | `"env": "staging"` (or `"preview"`) and `"testMode": true` |
+| Red **TEST BUILD** banner at the very top of every screen | **None** | Yes, on every screen |
+| First screen | Asks for a **licence** (activation) | Goes straight to the licence agreement |
+| **Load sample data** card at the bottom of the home screen | **Not there** | There |
+| A sale's receipt | No `TEST` anywhere | `TEST — NOT FOR SALE` at top and bottom |
+
+If **production** shows a red banner, says `"testMode": true`, or has a "Load sample data" card:
+**stop and tell the maintainer at once**; do not let a customer use it.
+
+Then, on a computer with Node 22 and the repository (or ask your maintainer to run it), the
+automatic version of the same check, which also tests caching and file types:
 
 ```bash
-node scripts/verify-deployed-headers.mjs https://dawatill.pages.dev --expect production
-node scripts/verify-deployed-headers.mjs https://dev-phase-1.dawatill.pages.dev --expect staging
+node scripts/verify-deployed-headers.mjs https://app.dawatill.com --expect production
+node scripts/verify-deployed-headers.mjs https://staging.dawatill.com --expect staging
 ```
 
-It prints PASS or FAIL for: the page and the service worker are never long-cached, built files are
-cached for a year, `.wasm` and `.mjs` files have the right type, a missing file is a real 404, and
-which environment the site really is. Send the output to the maintainer if anything says FAIL.
+(Before the domain exists, use the `pages.dev` addresses from step 6 and step 7.) It prints PASS or
+FAIL for: the page and the service worker are never long-cached, built files are cached for a
+year, `.wasm` and `.mjs` files have the right type, a missing file is a real 404, and which
+environment the site really is. Send the output to the maintainer if anything says FAIL; it goes
+in the [RUNBOOK](../pilot/RUNBOOK.md) as the record of the first deploy.
 
-Then, by hand:
+Finally, by hand:
 
-1. Open the site in Chrome or Edge. Production: it asks for a licence. Staging or preview: a red
-   banner, then the licence agreement, then the owner screen. Sell something. The receipt says
-   `TEST — NOT FOR SALE`.
-2. In a TEST build press **Load sample data** (bottom of the home screen). Wait for the green line.
-3. Reload with the internet off. The app must still open (it works offline once loaded).
+1. Staging or preview: sell something, check the receipt, press **Load sample data** (wait for the
+   green line).
+2. Reload with the internet off. The app must still open (it works offline once loaded).
 
 ## Things to know (and not to switch on)
 
@@ -208,6 +231,9 @@ Then, by hand:
 - **Data stays in the browser.** Clearing the site's data in the browser erases it (back up first:
   the **Backup** screen). A staging or preview address has its own, separate data.
 - **Do not use staging or previews for real customers.** They are stamped TEST on purpose.
+- **Google Drive backups from a test build** have `-TEST` in their file name (for example
+  `dawa-snapshot-20261201T090000Z-AB12CD34-TEST.dawabak`). If you use the same Google account for a
+  test build and a real pharmacy, those are the test ones; do not restore them into a real install.
 
 ## Free-plan limits to expect
 
@@ -245,11 +271,12 @@ why there is no catch-all redirect ([serving Pages](https://developers.cloudflar
 | `pnpm: command not found` or a pnpm version error | Add `PNPM_VERSION` = `12.21.0`, retry. |
 | `ERR_PNPM_OUTDATED_LOCKFILE` | The lock file and code disagree: tell the maintainer; do not remove `--frozen-lockfile`. |
 | `Failed to fetch verified PP-OCRv6...` | A temporary download problem: **Retry deployment**. For good, add the token (step 4). |
-| `DAWA_ENV=... contradicts the branch` | Delete the `DAWA_ENV` variable (step 5). |
+| `DAWA_ENV=... contradicts the branch ...` | The branch is not the one the build thinks is production (or is, and `DAWA_ENV` says otherwise). If it **is** the production branch, set `DAWA_PRODUCTION_BRANCH` to its name (step 5). If not, remove `DAWA_ENV` from that environment's list. |
+| `real licence keys (LICENCE_PUBLIC_KEYS) are set, and they belong to PRODUCTION only` | Either this is the production branch and `DAWA_PRODUCTION_BRANCH` is missing (set it), or `LICENCE_PUBLIC_KEYS` was put in the Preview list (delete it there). The build refuses to run so a test build cannot reach the live address. |
 | `a PRODUCTION build contains ...` | Stop. A test feature leaked into production: do not deploy; tell the maintainer. (Cloudflare keeps the previous good site.) |
 | `No LICENCE_PUBLIC_KEYS` warning on production | Add the key (step 3), retry. The site builds without it but cannot sell. |
 | Production site asks for a licence code that your licence "does not trust" | The key in `LICENCE_PUBLIC_KEYS` is not the one that signed the licence. |
-| A staging or preview page shows production's behaviour (no banner) | It was built as production: check the branch name against step 5, and tell the maintainer. |
+| A staging or preview page shows production's behaviour (no banner) | It was built as production: check the branch name and `DAWA_ENV` against steps 3 and 5, and tell the maintainer. |
 | A page is stuck on an old version | Close every tab of the app, open it again; the update applies when idle. |
 
 For the installer on a pharmacy PC, see the [pilot RUNBOOK](../pilot/RUNBOOK.md). The design and

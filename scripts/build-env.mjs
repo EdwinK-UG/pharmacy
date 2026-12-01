@@ -17,6 +17,13 @@
  *   - on Cloudflare, the production branch can only be built as production, and no other branch
  *     can be built as production (a mistyped DAWA_ENV cannot put a TEST build on the live URL,
  *     or a real-key build on a preview);
+ *   - FAIL CLOSED: on Cloudflare a build that resolves to staging or preview REFUSES to build if
+ *     LICENCE_PUBLIC_KEYS (or VITE_LICENCE_PUBKEYS) is set. Those keys exist only in the Pages
+ *     project's Production variables, so seeing them means this is meant to be production: a
+ *     renamed production branch with no DAWA_PRODUCTION_BRANCH can never ship a TEST build to the
+ *     live URL (the build fails, and Pages keeps the last good site). The owner guide also sets
+ *     DAWA_ENV=production in the Production variables only, so production never depends on the
+ *     branch-name match alone: if the branch and DAWA_ENV disagree the build fails.
  *   - a production build refuses the TEST public key in its key list.
  */
 import { TEST_PUBLIC_KEY_HEX } from '../packages/licensing/dist/index.js';
@@ -80,8 +87,10 @@ export function resolveBuildEnv(env) {
     if (explicit && explicit !== derived) {
       if (derived === 'production' || explicit === 'production') {
         throw new Error(
-          `DAWA_ENV=${explicit} contradicts the branch "${branch}" (that is a ${derived} branch). ` +
-            `Remove DAWA_ENV, or fix DAWA_PRODUCTION_BRANCH (now "${productionBranch}").`,
+          `DAWA_ENV=${explicit} contradicts the branch "${branch}" (that is a ${derived} branch: ` +
+            `DAWA_PRODUCTION_BRANCH is "${productionBranch}", DAWA_STAGING_BRANCH is "${stagingBranch}"). ` +
+            `If "${branch}" really is the production branch, set DAWA_PRODUCTION_BRANCH=${branch} ` +
+            `in the Pages project; otherwise remove DAWA_ENV from this environment's variables.`,
         );
       }
     }
@@ -94,6 +103,16 @@ export function resolveBuildEnv(env) {
   const warnings = [];
   let licenceKeys = [];
   if (testMode) {
+    const realKeys = (env['LICENCE_PUBLIC_KEYS'] || env['VITE_LICENCE_PUBKEYS'] || '').trim();
+    if (onCloudflare && realKeys !== '') {
+      throw new Error(
+        `This build resolved to "${name}" (branch "${branch}") but real licence keys ` +
+          '(LICENCE_PUBLIC_KEYS) are set, and they belong to PRODUCTION only. If this branch is ' +
+          `the production branch, set DAWA_PRODUCTION_BRANCH=${branch} in the Pages project; ` +
+          'otherwise delete LICENCE_PUBLIC_KEYS from the Preview variables. Refusing to build ' +
+          'so a TEST build cannot reach the live address.',
+      );
+    }
     // A test build trusts the built-in test key only: the real keys are never mixed with it.
     licenceKeys = [TEST_PUBLIC_KEY_HEX];
   } else {
@@ -101,6 +120,12 @@ export function resolveBuildEnv(env) {
     if (licenceKeys.includes(TEST_PUBLIC_KEY_HEX)) {
       throw new Error(
         'The licence public key list of a PRODUCTION build contains the TEST key. Remove it.',
+      );
+    }
+    if (onCloudflare && explicit !== 'production') {
+      warnings.push(
+        'DAWA_ENV is not set to "production" in the Production variables: set it, so production ' +
+          'never depends on the branch name alone (docs/hosting/CLOUDFLARE.md step 3).',
       );
     }
     if (licenceKeys.length === 0) {

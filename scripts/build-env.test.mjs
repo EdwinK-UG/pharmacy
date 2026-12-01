@@ -16,7 +16,10 @@ test('outside Cloudflare a build is production and trusts only the supplied keys
 
 test('production on Cloudflare: the default branch, real key from LICENCE_PUBLIC_KEYS', () => {
   const e = resolveBuildEnv(
-    cf('claude/nice-rubin-dz8yqk', { LICENCE_PUBLIC_KEYS: `${REAL}, ${REAL}` }),
+    cf('claude/nice-rubin-dz8yqk', {
+      DAWA_ENV: 'production',
+      LICENCE_PUBLIC_KEYS: `${REAL}, ${REAL}`,
+    }),
   );
   assert.equal(e.name, 'production');
   assert.equal(e.testMode, false);
@@ -25,15 +28,61 @@ test('production on Cloudflare: the default branch, real key from LICENCE_PUBLIC
 });
 
 test('production without a key warns (it cannot sell) but builds', () => {
-  const e = resolveBuildEnv(cf('claude/nice-rubin-dz8yqk'));
+  const e = resolveBuildEnv(cf('claude/nice-rubin-dz8yqk', { DAWA_ENV: 'production' }));
   assert.equal(e.licenceKeys.length, 0);
   assert.match(e.warnings[0], /cannot sell/);
 });
 
-test('staging is dev/phase-1, preview is anything else; both are test builds with ONLY the test key', () => {
-  const s = resolveBuildEnv(
-    cf('dev/phase-1', { LICENCE_PUBLIC_KEYS: REAL, CF_PAGES_COMMIT_SHA: 'abcdef0123' }),
+test('production on Cloudflare without DAWA_ENV=production still builds, with a warning', () => {
+  const e = resolveBuildEnv(cf('claude/nice-rubin-dz8yqk', { LICENCE_PUBLIC_KEYS: REAL }));
+  assert.equal(e.name, 'production');
+  assert.match(e.warnings.join('\n'), /DAWA_ENV is not set to "production"/);
+});
+
+test('FAIL CLOSED: a renamed production branch with no DAWA_PRODUCTION_BRANCH cannot ship a TEST build', () => {
+  // The owner renamed the Pages production branch to "main" and forgot DAWA_PRODUCTION_BRANCH.
+  // The Production variables carry the real key, so a test-mode resolution must refuse to build.
+  assert.throws(
+    () => resolveBuildEnv(cf('main', { LICENCE_PUBLIC_KEYS: REAL })),
+    /belong to PRODUCTION only[\s\S]*DAWA_PRODUCTION_BRANCH=main/,
   );
+  assert.throws(
+    () => resolveBuildEnv(cf('main', { VITE_LICENCE_PUBKEYS: REAL })),
+    /PRODUCTION only/,
+  );
+  // With DAWA_ENV=production set in the Production variables the build fails the other way round.
+  assert.throws(
+    () => resolveBuildEnv(cf('main', { DAWA_ENV: 'production', LICENCE_PUBLIC_KEYS: REAL })),
+    /contradicts the branch "main"[\s\S]*set DAWA_PRODUCTION_BRANCH=main/,
+  );
+  // Fixed properly, it is production.
+  const ok = resolveBuildEnv(
+    cf('main', {
+      DAWA_ENV: 'production',
+      DAWA_PRODUCTION_BRANCH: 'main',
+      LICENCE_PUBLIC_KEYS: REAL,
+    }),
+  );
+  assert.equal(ok.name, 'production');
+  assert.deepEqual(ok.warnings, []);
+});
+
+test('real keys on a staging or preview build on Cloudflare always fail the build', () => {
+  for (const b of ['dev/phase-1', 'feature/x']) {
+    assert.throws(
+      () => resolveBuildEnv(cf(b, { LICENCE_PUBLIC_KEYS: REAL })),
+      /PRODUCTION only/,
+      b,
+    );
+  }
+  // Blank values (an empty variable) are not "set".
+  assert.equal(resolveBuildEnv(cf('feature/x', { LICENCE_PUBLIC_KEYS: '  ' })).name, 'preview');
+  // Outside Cloudflare (a local test build) the keys are simply ignored, as before.
+  assert.equal(resolveBuildEnv({ DAWA_ENV: 'preview', VITE_LICENCE_PUBKEYS: REAL }).testMode, true);
+});
+
+test('staging is dev/phase-1, preview is anything else; both are test builds with ONLY the test key', () => {
+  const s = resolveBuildEnv(cf('dev/phase-1', { CF_PAGES_COMMIT_SHA: 'abcdef0123' }));
   assert.equal(s.name, 'staging');
   assert.equal(s.testMode, true);
   assert.deepEqual(s.licenceKeys, [TEST_PUBLIC_KEY_HEX]);

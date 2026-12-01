@@ -27,10 +27,16 @@ sale. The app must keep working exactly as before for real customers.
 | **preview** | any other branch or PR | only the built-in test key | on |
 
 `DAWA_ENV` can set it explicitly, but on Cloudflare a contradiction **fails the build**: the
-production branch can only build as production, and no other branch can build as production, so a
-typo cannot put a test build on the live URL (or real keys on a preview). The build also refuses a
+production branch can only build as production, and no other branch can build as production. The
+build **fails closed** in the one case a branch name alone cannot see, a renamed production branch
+with `DAWA_PRODUCTION_BRANCH` forgotten (found in review of PR #20): `LICENCE_PUBLIC_KEYS` exists
+only in the Pages project's **Production** variables, so a Cloudflare build that resolves to
+staging or preview and still sees `LICENCE_PUBLIC_KEYS` (or `VITE_LICENCE_PUBKEYS`) **refuses to
+build**, and Pages keeps the last good site. The owner guide also sets `DAWA_ENV=production` in the
+Production variables only, so production never depends on the branch-name match alone: if the two
+disagree the build fails; a Cloudflare production build without it warns. The build also refuses a
 production key list that contains the test key. A production build with no key warns (it cannot
-sell) but builds.
+sell) but builds. Tests: `scripts/build-env.test.mjs`.
 
 ### 2. The test licence is enforced out in the core, by build flag
 
@@ -73,11 +79,12 @@ That is deliberate, and safe, because the key is **worthless outside test builds
    verifies against the real key.
 3. *The code is not in a production bundle.* The issuer is imported only behind
    `__DAWA_TEST_MODE__` (a build-time constant), so the seed phrase and the loader are tree-shaken
-   out. `pnpm cf:build` runs `check-dist --deploy --expect <env>`, which **fails a production build
-   whose output contains** the seed phrase, the sample-data loader or the test banner. The same
-   scan runs against what Cloudflare would upload, not what a developer hoped.
+   out. `pnpm check:dist` (CI, every web build) and `pnpm cf:build` (`--deploy --expect <env>`)
+   **fail a production build whose output contains** the seed phrase, the sample-data loader or
+   the test banner, judged by the output's own `dawa-build.json` (`testMode: false`). The scan
+   runs against what would be uploaded or bundled into the installer, not what a developer hoped.
 4. *Defence in depth for build mistakes:* the default of the flag is off in every API; the build
-   resolver throws on contradictions; `dawa-build.json` records the environment the output really
+   resolver throws on contradictions and fails closed (section 1); `dawa-build.json` records the environment the output really
    is; and the deployed site can be checked with `scripts/verify-deployed-headers.mjs --expect`.
 5. *What an attacker gains:* free use of a clearly marked demo whose data stays in their own
    browser. They cannot sign a real licence, and a test build's output (receipts, labels, exports,
@@ -94,7 +101,8 @@ installs a fresh one by itself.
 - `TEST — NOT FOR SALE` on every receipt (top and bottom), tear-off slip, dispensing label (every
   page of a label, ESC/POS, TSPL and HTML), the wholesale invoice and delivery note, every Excel
   and PDF report (first row / top and footer, and in the file properties), the data export (file
-  name `TEST-…` and metadata) and backups (file name and metadata). The stamp is a `stamp` field
+  name `TEST-…` and metadata) and backups (metadata, and `TEST-` / `-TEST` in the file name, Drive snapshots included; the mark
+  sits after the time stamp in Drive names so retention still sorts by time). The stamp is a `stamp` field
   on the print documents and a `testStamp` field on the export metadata; both are empty in
   production, and the production output is byte-identical (golden files unchanged).
 - A **Load sample data** card (staging and preview only): the existing deterministic demo

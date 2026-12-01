@@ -17,7 +17,7 @@ import {
 /**
  * The TEST licence issuer (ADR-016). Imported ONLY by code that runs when the build flag
  * `__DAWA_TEST_MODE__` is true, behind a dynamic `import()` that the production bundle drops.
- * `scripts/check-dist-no-external-urls.mjs --production` fails the build if the seed phrase below
+ * `scripts/check-dist-no-external-urls.mjs` (every run, and `--deploy --expect production`) fails the build if the seed phrase below
  * ever appears in a production `dist`.
  *
  * THE TEST PRIVATE KEY IS NOT SECRET. It is derived from the public phrase below, and anyone who
