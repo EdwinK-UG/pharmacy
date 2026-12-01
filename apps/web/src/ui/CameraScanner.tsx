@@ -107,11 +107,15 @@ export function CameraScanner({
   }, [finish]);
 
   useEffect(() => {
+    // Capture phase: Escape closes only the camera, not the dialog behind it.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   async function fromFile(file: File | null) {
