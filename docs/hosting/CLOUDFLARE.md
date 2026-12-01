@@ -39,6 +39,35 @@ Each browser keeps its own data; nothing is shared or sent anywhere.
   the secret signing key is never needed here.
 - Optional: the domain `dawatill.com` (step 9).
 
+## Quick path (Cloudflare dashboard as of December 2026)
+
+The dashboard changed after this guide was first written. This is the route that worked on
+1 Dec 2026. The numbered steps below still explain each setting.
+
+1. **Workers & Pages** → **Create application**. Ignore the big Workers box. At the
+   **bottom**, click **"Need to use the legacy Pages workflow? Continue to Pages"**.
+   "Legacy" here is only a label: Pages is fully supported and is what DawaTill uses.
+2. **Import an existing Git repository** → connect GitHub (**Only select repositories** →
+   `EdwinK-UG/pharmacy`) → select it → **Begin setup**.
+3. Build settings as in **Step 2**. Under **Environment variables (advanced)**, add **only**
+   `NODE_VERSION` = `22` and `PNPM_VERSION` = `12.21.0`. On this setup screen, variables
+   apply to Production **and** Preview, so do **not** add `DAWA_ENV` or `LICENCE_PUBLIC_KEYS`
+   here.
+4. **Save and Deploy**. The production address is `<project>.pages.dev`. It shows
+   "Unlicensed copy" and asks to activate, with no TEST banner. That is correct.
+5. Open the project → **Settings**. The box at the **top right** says **Production**: that is
+   the environment switch, and everything on the page then applies to the live site only.
+   Under **Variables and secrets** → **+ Add**: Type **Text**, Name `DAWA_ENV`, Value
+   `production`, then **Save**. Add `LICENCE_PUBLIC_KEYS` the same way once you have created
+   your vendor key (RUNBOOK §1). Never add either one with the switch on **Preview**.
+6. **Staging = the preview of `dev/phase-1`.** You don't need a second project. Every push to
+   `dev/phase-1` builds a preview at `dev-phase-1.<project>.pages.dev` (Cloudflare lists it
+   under **Deployments**, with a "Branch alias"). It uses the test licence: red TEST BUILD
+   banner, "Load sample data". Other branches and pull requests get their own preview
+   addresses the same way. Step 9's separate staging project is only needed if you want
+   `staging.dawatill.com`.
+7. Check both with **Step 10**.
+
 ## Step 1: create the project
 
 1. Sign in at <https://dash.cloudflare.com>.
