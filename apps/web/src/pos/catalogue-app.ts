@@ -13,11 +13,15 @@ export function getPosCatalogue(): PosCatalogueStore {
 }
 
 /**
- * Begins loading the catalogue and building the search index in the background. Called as soon as
- * the ledger is usable (the sign-in screen), so the work overlaps with the PIN entry.
+ * Begins loading the catalogue and building the search index in the background. Called once the
+ * first screen is up (`background/startup.ts`), so the work overlaps with the PIN entry. Resolves
+ * when the load has finished, failed or not.
  */
-export function startPosCatalogue(): void {
-  void getPosCatalogue()
+export function startPosCatalogue(): Promise<void> {
+  return getPosCatalogue()
     .ensureLoaded()
-    .catch(() => undefined);
+    .then(
+      () => undefined,
+      () => undefined,
+    );
 }
