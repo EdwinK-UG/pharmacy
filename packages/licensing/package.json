@@ -1,0 +1,26 @@
+{
+  "name": "@dawa/licensing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src",
+    "licence": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@noble/curves": "2.2.0",
+    "@noble/hashes": "2.2.0",
+    "zod": "4.6.7"
+  },
+  "bin": {
+    "dawa-licence": "./dist/cli.js"
+  }
+}

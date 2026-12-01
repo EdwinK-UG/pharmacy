@@ -1,0 +1,1497 @@
+import { describeSaved, saveFile } from '../files/save-file.js';
+import {
+  divRoundHalfUpUgx,
+  formatUgx,
+  generateUlid,
+  nextDocumentNumber,
+  parseScanInput,
+  toKampalaIsoDate,
+  ugx,
+} from '@dawa/core';
+import {
+  buildConsentedCaptureBundle,
+  extractInvoiceFromTableRows,
+  inferColumnMapping,
+  matchInvoiceLine,
+  normalizeBatchNo,
+  normalizeDescriptionKey,
+  normalizeExpiry,
+  normalizePack,
+  parseCsvText,
+  parseXlsxBuffer,
+  suggestSellingPriceUgx,
+  validateDraftGrn,
+  type CellConfidence,
+  type CellFieldName,
+  type CsvColumnMap,
+  type DraftInvoice,
+  type DraftInvoiceLine,
+  type LearnedSupplierAlias,
+  type MatchableProduct,
+} from '@dawa/ingest';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { actorId } from '../auth/session.js';
+import { getAppLedger } from '../db/client.js';
+import {
+  GS1_FNC1,
+  isGroupSeparatorKey,
+  mapGroupSeparatorSubstitute,
+  readGroupSeparatorSubstitute,
+} from '../pos/hid-scanner.js';
+import {
+  buildNewBatchLine,
+  buildUseScannedPatch,
+  resolveScanToTick,
+  type ScanTickOutcome,
+  type ScanTickScan,
+} from './scan-to-tick.js';
+
+interface SupplierOption {
+  id: string;
+  name: string;
+  tin: string | null;
+}
+
+interface RecentGrnSummary {
+  id: string;
+  grnNo: string;
+  supplierName: string;
+  invoiceNo: string;
+  totalUgx: number;
+  postedAt: string;
+}
+
+export interface ReceivingViewProps {
+  catalogVersion: number;
+  onGrnPosted?: () => void;
+}
+
+function emptyDraft(): DraftInvoice {
+  return {
+    sourceTier: 'MANUAL',
+    supplierName: '',
+    invoiceNo: '',
+    invoiceDate: toKampalaIsoDate(Date.now()),
+    subtotalUgx: 0,
+    discountUgx: 0,
+    taxUgx: 0,
+    totalUgx: 0,
+    lines: [],
+  };
+}
+
+export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProps) {
+  const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
+  const [newSupplierName, setNewSupplierName] = useState('');
+  const [addingSupplier, setAddingSupplier] = useState(false);
+
+  const [catalogue, setCatalogue] = useState<MatchableProduct[]>([]);
+  const [aliases, setAliases] = useState<LearnedSupplierAlias[]>([]);
+  const [existingInvoicesBySupplier, setExistingInvoicesBySupplier] = useState<
+    Map<string, string[]>
+  >(() => new Map());
+  const [lastCostByProduct, setLastCostByProduct] = useState<Map<string, number>>(() => new Map());
+  const [savedTemplatesBySupplier, setSavedTemplatesBySupplier] = useState<
+    Map<string, CsvColumnMap>
+  >(() => new Map());
+  const [recentGrns, setRecentGrns] = useState<RecentGrnSummary[]>([]);
+
+  const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
+  const [confidences, setConfidences] = useState<CellConfidence[]>([]);
+  const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<string, number | null>>({});
+  const [markupPct, setMarkupPct] = useState(25);
+  const [captureSourceKind, setCaptureSourceKind] = useState<'invoice' | 'pack_photo'>('invoice');
+
+  // CSV/XLSX mapping wizard state
+  const [wizardRows, setWizardRows] = useState<string[][] | null>(null);
+  const [wizardSourceTier, setWizardSourceTier] = useState<'T0_CSV' | 'T0_XLSX'>('T0_CSV');
+  const [wizardMap, setWizardMap] = useState<CsvColumnMap>({
+    description: 0,
+    invoicedQty: 1,
+    unitCostUgx: 2,
+  });
+
+  // Attached document / image preview & Data Capture Kit state
+  const [attachedFile, setAttachedFile] = useState<{
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    previewUrl: string | null;
+  } | null>(null);
+  const [captureConsent, setCaptureConsent] = useState(false);
+
+  // Scan-to-tick input
+  const [scanTickInput, setScanTickInput] = useState('');
+  // A scan whose batch/expiry disagrees with the line: the user must choose before anything changes.
+  const [scanConflict, setScanConflict] = useState<{
+    outcome: Extract<ScanTickOutcome, { kind: 'conflict' }>;
+    scan: ScanTickScan;
+  } | null>(null);
+
+  // Status / error banners
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const csvInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
+  const loadReferenceData = useCallback(async () => {
+    const { db } = await getAppLedger();
+    const [supRows, prodRows, genRows, unitRows, bcRows, aliasRows, grnRows, batchRows, tplRows] =
+      await Promise.all([
+        db
+          .selectFrom('suppliers')
+          .selectAll()
+          .where('active', '=', 1)
+          .orderBy('name', 'asc')
+          .execute(),
+        db
+          .selectFrom('products')
+          .selectAll()
+          .where('active', '=', 1)
+          .orderBy('brand_name', 'asc')
+          .execute(),
+        db.selectFrom('generics').selectAll().execute(),
+        db.selectFrom('product_units').selectAll().execute(),
+        db.selectFrom('product_barcodes').selectAll().execute(),
+        db.selectFrom('supplier_aliases').selectAll().execute(),
+        db.selectFrom('grns').selectAll().orderBy('posted_at', 'desc').execute(),
+        db.selectFrom('batches').selectAll().orderBy('received_at', 'desc').execute(),
+        db.selectFrom('supplier_import_templates').selectAll().execute(),
+      ]);
+
+    const sups: SupplierOption[] = supRows.map((s) => ({
+      id: s.id,
+      name: s.name,
+      tin: s.tin,
+    }));
+    setSuppliers(sups);
+    setSelectedSupplierId((prev) =>
+      prev && sups.some((s) => s.id === prev) ? prev : (sups[0]?.id ?? ''),
+    );
+
+    const genMap = new Map(genRows.map((g) => [g.id, g.inn_name]));
+    const unitsByProd = new Map<string, Array<{ level: string; baseQty: number; name: string }>>();
+    for (const u of unitRows) {
+      const list = unitsByProd.get(u.product_id);
+      const entry = { level: u.level, baseQty: u.base_qty, name: u.name };
+      if (list) list.push(entry);
+      else unitsByProd.set(u.product_id, [entry]);
+    }
+    const bcByProd = new Map<string, string[]>();
+    for (const b of bcRows) {
+      const list = bcByProd.get(b.product_id);
+      if (list) list.push(b.code);
+      else bcByProd.set(b.product_id, [b.code]);
+    }
+
+    const matchable: MatchableProduct[] = prodRows.map((p) => ({
+      id: p.id,
+      brandName: p.brand_name,
+      genericName: p.generic_id ? (genMap.get(p.generic_id) ?? null) : null,
+      strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : null,
+      dosageForm: p.dosage_form,
+      barcodes: bcByProd.get(p.id) ?? [],
+      units: unitsByProd.get(p.id) ?? [{ level: 'unit', baseQty: 1, name: 'Unit' }],
+    }));
+    setCatalogue(matchable);
+
+    setAliases(
+      aliasRows.map((a) => ({
+        supplierId: a.supplier_id,
+        supplierCode: a.supplier_code,
+        normalizedDescription: a.normalized_description,
+        productId: a.product_id,
+        unitLevel: a.unit_level,
+      })),
+    );
+
+    const invMap = new Map<string, string[]>();
+    for (const g of grnRows) {
+      if (g.status !== 'posted') continue;
+      const list = invMap.get(g.supplier_id);
+      if (list) list.push(g.invoice_no);
+      else invMap.set(g.supplier_id, [g.invoice_no]);
+    }
+    setExistingInvoicesBySupplier(invMap);
+
+    const supNameById = new Map(sups.map((s) => [s.id, s.name]));
+    setRecentGrns(
+      grnRows.slice(0, 8).map((g) => ({
+        id: g.id,
+        grnNo: g.grn_no,
+        supplierName: supNameById.get(g.supplier_id) ?? g.supplier_id,
+        invoiceNo: g.invoice_no,
+        totalUgx: g.total_ugx,
+        postedAt: g.posted_at,
+      })),
+    );
+
+    const costMap = new Map<string, number>();
+    for (const b of batchRows) {
+      if (!costMap.has(b.product_id)) {
+        costMap.set(b.product_id, b.cost_per_base_unit);
+      }
+    }
+    setLastCostByProduct(costMap);
+
+    const tplMap = new Map<string, CsvColumnMap>();
+    for (const t of tplRows) {
+      try {
+        const parsed = JSON.parse(t.column_map_json) as CsvColumnMap;
+        tplMap.set(`${t.supplier_id}:${t.source_kind}`, parsed);
+      } catch {
+        // ignore malformed template
+      }
+    }
+    setSavedTemplatesBySupplier(tplMap);
+  }, []);
+
+  useEffect(() => {
+    void loadReferenceData();
+  }, [loadReferenceData, catalogVersion]);
+
+  // Clean up object URL on unmount or file swap
+  useEffect(() => {
+    const url = attachedFile?.previewUrl;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [attachedFile]);
+
+  const applyAutoMatching = useCallback(
+    (incoming: DraftInvoice, supplierId: string): DraftInvoice => {
+      const matchedLines = incoming.lines.map((line) => {
+        const withId = line.rowId ? line : { ...line, rowId: generateUlid() };
+        if (withId.matchedProductId) return withId;
+        const m = matchInvoiceLine({
+          supplierId: supplierId || null,
+          supplierCode: withId.supplierCode ?? null,
+          gtin: withId.gtin ?? null,
+          description: withId.description,
+          packBaseQty: withId.packBaseQty,
+          catalogue,
+          aliases,
+        });
+        if (m.bestMatch) {
+          return {
+            ...withId,
+            matchedProductId: m.bestMatch.productId,
+            matchedUnitLevel: m.bestMatch.unitLevel,
+            matchSource: m.bestMatch.source,
+            matchScore: m.bestMatch.score,
+          };
+        }
+        return withId;
+      });
+      return { ...incoming, lines: matchedLines };
+    },
+    [catalogue, aliases],
+  );
+
+  const asOfDateIso = toKampalaIsoDate(Date.now());
+  const validation = useMemo(
+    () =>
+      validateDraftGrn({
+        draft,
+        supplierId: selectedSupplierId,
+        asOfDateIso,
+        existingSupplierInvoiceNos: existingInvoicesBySupplier.get(selectedSupplierId) ?? [],
+        lastCostPerBaseUnitByProductId: lastCostByProduct,
+      }),
+    [draft, selectedSupplierId, asOfDateIso, existingInvoicesBySupplier, lastCostByProduct],
+  );
+
+  const lowConfKeySet = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of confidences) {
+      if (c.confidence < 0.85) {
+        s.add(`${String(c.lineIndex)}:${c.field}`);
+      }
+    }
+    return s;
+  }, [confidences]);
+
+  const isLowConf = (lineIndex: number, field: CellFieldName): boolean =>
+    lowConfKeySet.has(`${String(lineIndex)}:${field}`);
+
+  async function handleCreateSupplier() {
+    const name = newSupplierName.trim();
+    if (!name) return;
+    setErrorBanner(null);
+    const { bus, deviceId } = await getAppLedger();
+    const supplierId = `sup-${generateUlid()}`;
+    await bus.dispatch(
+      {
+        type: 'supplier.upserted',
+        payload: {
+          supplierId,
+          fields: { name, tin: null },
+        },
+      },
+      {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorId(),
+      },
+    );
+    setNewSupplierName('');
+    setAddingSupplier(false);
+    await loadReferenceData();
+    setSelectedSupplierId(supplierId);
+    setStatusBanner(`Supplier "${name}" added.`);
+  }
+
+  async function handleCsvOrXlsxUpload(file: File | null) {
+    if (!file) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const isXlsx = /\.xlsx?$/i.test(file.name);
+      const rows = isXlsx
+        ? parseXlsxBuffer(bytes)
+        : parseCsvText(new TextDecoder('utf-8').decode(bytes));
+      if (rows.length < 2) {
+        setErrorBanner('File needs a header row and at least one invoice line.');
+        return;
+      }
+      setAttachedFile({
+        name: file.name,
+        mimeType:
+          file.type ||
+          (isXlsx
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'text/csv'),
+        bytes,
+        previewUrl: null,
+      });
+      const tplKey = `${selectedSupplierId}:${isXlsx ? 'xlsx' : 'csv'}`;
+      const savedMap = selectedSupplierId ? savedTemplatesBySupplier.get(tplKey) : undefined;
+      setWizardMap(savedMap ?? inferColumnMapping(rows[0] ?? []));
+      setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
+      setWizardRows(rows);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function applyWizardMapping() {
+    if (!wizardRows) return;
+    const supplierObj = suppliers.find((s) => s.id === selectedSupplierId);
+    const extracted = extractInvoiceFromTableRows(wizardRows, wizardMap, {
+      sourceTier: wizardSourceTier,
+      supplierName: supplierObj?.name ?? draft.supplierName,
+      invoiceNo: draft.invoiceNo,
+      invoiceDate: draft.invoiceDate ?? asOfDateIso,
+    });
+    const matched = applyAutoMatching(extracted, selectedSupplierId);
+    setDraft(matched);
+    setConfidences(extracted.confidences);
+    setWizardRows(null);
+
+    // Remember column mapping per supplier in the ledger
+    if (selectedSupplierId) {
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'supplier.template_saved',
+          payload: {
+            templateId: `tpl-${selectedSupplierId}-${wizardSourceTier.toLowerCase()}`,
+            supplierId: selectedSupplierId,
+            name: `${supplierObj?.name ?? 'Supplier'} ${wizardSourceTier} template`,
+            sourceKind: wizardSourceTier === 'T0_XLSX' ? 'xlsx' : 'csv',
+            columnMapJson: JSON.stringify(wizardMap),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        {
+          tenantId: 'ten-local',
+          branchId: 'br-main',
+          deviceId,
+          actorUserId: actorId(),
+        },
+      );
+      await loadReferenceData();
+    }
+    setStatusBanner(
+      `Imported ${String(matched.lines.length)} line(s) via ${wizardSourceTier} (mapping remembered).`,
+    );
+  }
+
+  async function handlePdfUpload(file: File | null) {
+    if (!file) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setBusyMessage('Extracting digital PDF text layer (T0)...');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      setAttachedFile({
+        name: file.name,
+        mimeType: 'application/pdf',
+        bytes,
+        previewUrl: null,
+      });
+      const { extractInvoiceFromPdfFile } = await import('./pdf-extractor.js');
+      const extracted = await extractInvoiceFromPdfFile(file);
+      const matched = applyAutoMatching(extracted, selectedSupplierId);
+      setDraft(matched);
+      setConfidences(extracted.confidences);
+      setStatusBanner(`Extracted ${String(matched.lines.length)} line(s) from digital PDF (T0).`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMessage(null);
+    }
+  }
+
+  async function handlePhotoUpload(file: File | null) {
+    if (!file) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setBusyMessage('Running offline PaddleOCR (T1) on invoice photo...');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const previewUrl = URL.createObjectURL(file);
+      setAttachedFile({
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        bytes,
+        previewUrl,
+      });
+      const { extractInvoiceFromImageFile } = await import('./ocr-extractor.js');
+      const extracted = await extractInvoiceFromImageFile(file);
+      const matched = applyAutoMatching(extracted, selectedSupplierId);
+      setDraft(matched);
+      setConfidences(extracted.confidences);
+      setStatusBanner(
+        `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMessage(null);
+    }
+  }
+
+  function addManualLine() {
+    setDraft((prev) => {
+      const lineIndex = prev.lines.length;
+      const nextLine: DraftInvoiceLine = {
+        rowId: generateUlid(),
+        lineIndex,
+        description: '',
+        packText: '10x10',
+        packBaseQty: 100,
+        batchNo: '',
+        expiryDate: null,
+        invoicedQty: 1,
+        receivedQty: 1,
+        freeQty: 0,
+        unitCostUgx: 0,
+        lineTotalUgx: 0,
+        verified: false,
+      };
+      return { ...prev, lines: [...prev.lines, nextLine] };
+    });
+  }
+
+  function updateLine(index: number, patch: Partial<DraftInvoiceLine>) {
+    setDraft((prev) => {
+      const lines = prev.lines.map((l, idx) => {
+        if (idx !== index) return l;
+        const updated = { ...l, ...patch };
+        if (patch.invoicedQty !== undefined || patch.unitCostUgx !== undefined) {
+          updated.lineTotalUgx = updated.invoicedQty * updated.unitCostUgx;
+        }
+        return updated;
+      });
+      const subtotalUgx = lines.reduce((s, l) => s + l.lineTotalUgx, 0);
+      return {
+        ...prev,
+        lines,
+        subtotalUgx,
+        totalUgx: subtotalUgx - prev.discountUgx + prev.taxUgx,
+      };
+    });
+  }
+
+  function removeLine(index: number) {
+    setDraft((prev) => {
+      const lines = prev.lines
+        .filter((_, idx) => idx !== index)
+        .map((l, idx) => ({ ...l, lineIndex: idx }));
+      const subtotalUgx = lines.reduce((s, l) => s + l.lineTotalUgx, 0);
+      return {
+        ...prev,
+        lines,
+        subtotalUgx,
+        totalUgx: subtotalUgx - prev.discountUgx + prev.taxUgx,
+      };
+    });
+  }
+
+  function handleScanToTick(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = parseScanInput(trimmed);
+    setScanTickInput('');
+
+    const code =
+      parsed.kind === 'gs1'
+        ? (parsed.ean13 ?? parsed.gtin14)
+        : parsed.kind === 'barcode'
+          ? parsed.code
+          : null;
+    if (!code) {
+      setErrorBanner(`Scan-to-tick: "${trimmed}" is not a GS1 DataMatrix or barcode.`);
+      return;
+    }
+
+    const matchedProd = catalogue.find((p) => p.barcodes.includes(code));
+    const scan: ScanTickScan = {
+      productId: matchedProd?.id ?? null,
+      gtin: parsed.kind === 'gs1' ? parsed.gtin14 : null,
+      batchNo: parsed.kind === 'gs1' ? parsed.batchNo : null,
+      expiryDateIso: parsed.kind === 'gs1' ? parsed.expiryDateIso : null,
+    };
+    setScanConflict(null);
+    const outcome = resolveScanToTick(draft.lines, scan);
+
+    if (outcome.kind === 'no-match') {
+      setErrorBanner(`Scan-to-tick: ${outcome.message}`);
+      return;
+    }
+    if (outcome.kind === 'conflict') {
+      setStatusBanner(null);
+      setErrorBanner(`Scan-to-tick: ${outcome.message} Nothing was changed; choose below.`);
+      setScanConflict({ outcome, scan });
+      return;
+    }
+    updateLine(outcome.lineIndex, outcome.patch);
+    setErrorBanner(null);
+    setStatusBanner(
+      outcome.alreadyVerified
+        ? `Scan-to-tick: line ${String(outcome.lineIndex + 1)} was already verified.`
+        : `Scan-to-tick: verified line ${String(outcome.lineIndex + 1)}.`,
+    );
+  }
+
+  function resolveScanConflict(choice: 'use-scanned' | 'add-line' | 'keep') {
+    const pending = scanConflict;
+    setScanConflict(null);
+    setErrorBanner(null);
+    if (!pending || choice === 'keep') {
+      setStatusBanner('Scan-to-tick: kept the invoice line unchanged.');
+      return;
+    }
+    const { outcome, scan } = pending;
+    if (choice === 'use-scanned' && outcome.lineIndex !== null) {
+      updateLine(outcome.lineIndex, buildUseScannedPatch(scan));
+      setStatusBanner(
+        `Scan-to-tick: line ${String(outcome.lineIndex + 1)} now uses the scanned batch and expiry.`,
+      );
+      return;
+    }
+    if (choice === 'add-line') {
+      const ref =
+        draft.lines[outcome.lineIndex ?? -1] ??
+        draft.lines.find((l) => l.matchedProductId === scan.productId);
+      if (!ref) return;
+      setDraft((prev) => ({
+        ...prev,
+        lines: [...prev.lines, buildNewBatchLine(ref, scan, generateUlid(), prev.lines.length)],
+      }));
+      setStatusBanner(
+        'Scan-to-tick: added a new line for the scanned batch. Enter the received quantity.',
+      );
+    }
+  }
+
+  async function handlePostGrn() {
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    if (!selectedSupplierId) {
+      setErrorBanner('Select or add a supplier before posting the GRN.');
+      return;
+    }
+    if (!draft.invoiceNo.trim()) {
+      setErrorBanner('Enter the supplier invoice number before posting.');
+      return;
+    }
+    if (!validation.canPost) {
+      setErrorBanner(validation.errors[0]?.message ?? 'Fix all validation errors before posting.');
+      return;
+    }
+
+    try {
+      const { db, bus, deviceId } = await getAppLedger();
+      const grnNo = await nextDocumentNumber(db, 'GRN', deviceId);
+      const grnId = `grn-${generateUlid()}`;
+      const postedAt = new Date().toISOString();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorId(),
+        asOfDateIso,
+      };
+
+      const productById = new Map(catalogue.map((p) => [p.id, p]));
+      const grnLines = draft.lines.map((l, idx) => {
+        const prod = l.matchedProductId ? productById.get(l.matchedProductId) : undefined;
+        const unit = prod?.units.find((u) => u.level === l.matchedUnitLevel) ?? prod?.units[0];
+        const unitBaseQty = unit?.baseQty ?? l.packBaseQty;
+        const totalUnitsReceived = l.receivedQty + l.freeQty;
+        const qtyBaseReceived = totalUnitsReceived * unitBaseQty;
+        const costPerBaseUnitUgx =
+          qtyBaseReceived > 0
+            ? (divRoundHalfUpUgx(ugx(l.lineTotalUgx), qtyBaseReceived) as number)
+            : 0;
+        const rowKey = l.rowId ?? String(idx);
+        const acceptedSell = acceptedSellPrices[rowKey];
+
+        return {
+          lineId: `gl-${generateUlid()}`,
+          movementId: `mov-grn-${generateUlid()}`,
+          batchId: `batch-${generateUlid()}`,
+          productId: l.matchedProductId ?? '',
+          description: l.description || prod?.brandName || 'Item',
+          packText: l.packText,
+          invoicedQty: l.invoicedQty,
+          receivedQty: l.receivedQty,
+          freeQty: l.freeQty,
+          unitLevel: unit?.level ?? l.matchedUnitLevel ?? 'unit',
+          unitBaseQty,
+          qtyBaseReceived,
+          unitCostUgx: l.unitCostUgx,
+          costPerBaseUnitUgx,
+          lineTotalUgx: l.lineTotalUgx,
+          batchNo: normalizeBatchNo(l.batchNo),
+          expiryDate: l.expiryDate ?? asOfDateIso,
+          gtin: l.gtin ?? null,
+          discrepancyReason: l.discrepancyReason ?? null,
+          verified: l.verified,
+          newSellPriceUgx: acceptedSell ?? null,
+        };
+      });
+
+      await bus.dispatch(
+        {
+          type: 'grn.posted',
+          payload: {
+            grnId,
+            grnNo,
+            supplierId: selectedSupplierId,
+            invoiceNo: draft.invoiceNo.trim(),
+            invoiceDate: draft.invoiceDate ?? asOfDateIso,
+            subtotalUgx: draft.subtotalUgx,
+            discountUgx: draft.discountUgx,
+            taxUgx: draft.taxUgx,
+            totalUgx: draft.totalUgx,
+            payableId: `ap-${generateUlid()}`,
+            verifiedBy: actorId(),
+            postedAt,
+            lines: grnLines,
+          },
+        },
+        ctx,
+      );
+
+      // Learn supplier description aliases for every matched line (PLAN §5.3 step 4)
+      for (const l of draft.lines) {
+        if (!l.matchedProductId || !l.description.trim()) continue;
+        const normDesc = normalizeDescriptionKey(l.description);
+        if (!normDesc) continue;
+        const alreadyKnown = aliases.some(
+          (a) =>
+            a.supplierId === selectedSupplierId &&
+            a.normalizedDescription === normDesc &&
+            a.productId === l.matchedProductId,
+        );
+        if (!alreadyKnown) {
+          await bus.dispatch(
+            {
+              type: 'supplier.alias_learned',
+              payload: {
+                aliasId: `alias-${generateUlid()}`,
+                supplierId: selectedSupplierId,
+                supplierCode: l.supplierCode ?? null,
+                normalizedDescription: normDesc,
+                productId: l.matchedProductId,
+                unitLevel: l.matchedUnitLevel ?? 'unit',
+                createdAt: postedAt,
+              },
+            },
+            ctx,
+          );
+        }
+      }
+
+      setStatusBanner(
+        `Posted ${grnNo} (${String(grnLines.length)} batch(es) received, payable ${formatUgx(ugx(draft.totalUgx))} recorded).`,
+      );
+      setDraft(emptyDraft());
+      setConfidences([]);
+      setAcceptedSellPrices({});
+      await loadReferenceData();
+      onGrnPosted?.();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleExportCaptureBundle() {
+    setErrorBanner(null);
+    if (!captureConsent) {
+      setErrorBanner('Check the explicit consent box before exporting a Data Capture Kit bundle.');
+      return;
+    }
+    try {
+      const rawBytes =
+        attachedFile?.bytes ?? new TextEncoder().encode(JSON.stringify(draft, null, 2));
+      const bundle = await buildConsentedCaptureBundle({
+        consentGranted: true,
+        sourceKind: captureSourceKind,
+        fileName: attachedFile?.name ?? `${draft.invoiceNo || 'manual-grn'}.json`,
+        mimeType: attachedFile?.mimeType ?? 'application/json',
+        rawBytes,
+        draft: {
+          ...draft,
+          supplierName:
+            suppliers.find((s) => s.id === selectedSupplierId)?.name ?? draft.supplierName,
+        },
+        redacted: true,
+      });
+
+      const bundleName = `capture-${(draft.invoiceNo || 'grn').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+      const saved = await saveFile(bundleName, JSON.stringify(bundle, null, 2), 'application/json');
+      setStatusBanner(
+        `Exported consented Data Capture Kit bundle ${describeSaved(saved)} (save into git-ignored data/fixtures-private/).`,
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <section
+      data-testid="receiving-view"
+      className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">
+            Receiving (GRN) &amp; Data Capture Kit
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            The digital tick &middot; CSV/XLSX wizard, T0 digital PDF, T1 offline PaddleOCR photo
+            assistant, and FEFO negative-stock reconciliation
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={csvInputRef}
+            type="file"
+            accept=".csv,.xlsx,.xls"
+            data-testid="grn-csv-input"
+            className="hidden"
+            onChange={(e) => {
+              void handleCsvOrXlsxUpload(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => csvInputRef.current?.click()}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Upload CSV / XLSX
+          </button>
+
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            data-testid="grn-pdf-input"
+            className="hidden"
+            onChange={(e) => {
+              void handlePdfUpload(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => pdfInputRef.current?.click()}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Upload PDF (T0)
+          </button>
+
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            data-testid="grn-photo-input"
+            className="hidden"
+            onChange={(e) => {
+              void handlePhotoUpload(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Photo OCR (T1)
+          </button>
+
+          <button
+            type="button"
+            data-testid="grn-add-line-btn"
+            onClick={addManualLine}
+            className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
+          >
+            + Add Line
+          </button>
+        </div>
+      </div>
+
+      {busyMessage && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900">
+          {busyMessage}
+        </div>
+      )}
+      {statusBanner && (
+        <div
+          data-testid="grn-status-banner"
+          className="rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs text-teal-900"
+        >
+          {statusBanner}
+        </div>
+      )}
+      {errorBanner && (
+        <div
+          role="alert"
+          data-testid="grn-error-banner"
+          className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800"
+        >
+          {errorBanner}
+        </div>
+      )}
+      {scanConflict && (
+        <div
+          role="alertdialog"
+          aria-label="Scanned batch does not match the invoice line"
+          data-testid="grn-scan-conflict"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 space-y-2"
+        >
+          <p className="font-semibold">Scanned box does not match the invoice line</p>
+          <ul className="list-disc pl-5">
+            {scanConflict.outcome.conflicts.map((c) => (
+              <li key={c.field}>
+                {c.field === 'batchNo' ? 'Batch' : 'Expiry'}: invoice line has{' '}
+                <strong>{c.lineValue || '(blank)'}</strong>, box shows{' '}
+                <strong>{c.scannedValue}</strong>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            {scanConflict.outcome.lineIndex !== null && (
+              <button
+                type="button"
+                data-testid="grn-scan-use-scanned"
+                onClick={() => resolveScanConflict('use-scanned')}
+                className="rounded-md bg-amber-700 px-2.5 py-1 font-medium text-white"
+              >
+                Use scanned batch (replace line {String(scanConflict.outcome.lineIndex + 1)})
+              </button>
+            )}
+            {scanConflict.scan.batchNo && (
+              <button
+                type="button"
+                data-testid="grn-scan-add-line"
+                onClick={() => resolveScanConflict('add-line')}
+                className="rounded-md border border-amber-700 px-2.5 py-1 font-medium text-amber-900"
+              >
+                Add scanned batch as new line
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="grn-scan-keep"
+              onClick={() => resolveScanConflict('keep')}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700"
+            >
+              Keep line as is
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Invoice header metadata */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3.5 border border-slate-200">
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Supplier</label>
+          <div className="flex gap-1.5">
+            <select
+              data-testid="grn-supplier-select"
+              value={selectedSupplierId}
+              onChange={(e) => setSelectedSupplierId(e.target.value)}
+              className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="">-- Select Supplier --</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="grn-new-supplier-toggle"
+              onClick={() => setAddingSupplier((v) => !v)}
+              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-100"
+            >
+              +
+            </button>
+          </div>
+          {addingSupplier && (
+            <div className="mt-2 flex gap-1.5">
+              <input
+                type="text"
+                data-testid="grn-new-supplier-name"
+                placeholder="Supplier name (TIN optional)"
+                value={newSupplierName}
+                onChange={(e) => setNewSupplierName(e.target.value)}
+                className="flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                data-testid="grn-new-supplier-save"
+                onClick={() => void handleCreateSupplier()}
+                className="rounded-md bg-teal-700 px-2.5 py-1 text-xs font-medium text-white"
+              >
+                Save
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Invoice No</label>
+          <input
+            type="text"
+            data-testid="grn-invoice-no"
+            placeholder="e.g. INV-2026-0418"
+            value={draft.invoiceNo}
+            onChange={(e) => setDraft((p) => ({ ...p, invoiceNo: e.target.value }))}
+            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Invoice Date</label>
+          <input
+            type="date"
+            value={draft.invoiceDate ?? asOfDateIso}
+            onChange={(e) => setDraft((p) => ({ ...p, invoiceDate: e.target.value }))}
+            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            Scan-to-Tick (GS1 / Barcode)
+          </label>
+          <input
+            type="text"
+            data-testid="grn-scan-tick"
+            placeholder="Scan box GS1 DataMatrix + Enter"
+            value={scanTickInput}
+            onChange={(e) =>
+              setScanTickInput(
+                mapGroupSeparatorSubstitute(e.target.value, readGroupSeparatorSubstitute()),
+              )
+            }
+            onKeyDown={(e) => {
+              // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
+              if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
+                e.preventDefault();
+                setScanTickInput((v) => v + GS1_FNC1);
+                return;
+              }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleScanToTick(scanTickInput);
+              }
+            }}
+            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          />
+        </div>
+      </div>
+
+      {/* CSV/XLSX Column Mapping Wizard */}
+      {wizardRows && (
+        <div
+          data-testid="grn-csv-wizard"
+          className="rounded-lg border border-amber-300 bg-amber-50/60 p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-amber-950">
+              Column Mapping Wizard ({wizardSourceTier}) &mdash; Remembered per Supplier
+            </h3>
+            <button
+              type="button"
+              onClick={() => setWizardRows(null)}
+              className="text-xs text-slate-600 underline"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+            {(
+              [
+                ['description', 'Description *'],
+                ['pack', 'Pack'],
+                ['batchNo', 'Batch No'],
+                ['expiryDate', 'Expiry'],
+                ['invoicedQty', 'Qty *'],
+                ['freeQty', 'Free Qty'],
+                ['unitCostUgx', 'Unit Cost *'],
+                ['lineTotalUgx', 'Line Amount'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="block">
+                <span className="text-slate-700 font-medium">{label}</span>
+                <select
+                  value={wizardMap[key] ?? -1}
+                  onChange={(e) => {
+                    const val = Number.parseInt(e.target.value, 10);
+                    setWizardMap((prev) => ({
+                      ...prev,
+                      [key]: val < 0 ? null : val,
+                    }));
+                  }}
+                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                >
+                  <option value={-1}>(None)</option>
+                  {(wizardRows[0] ?? []).map((hdr, idx) => (
+                    <option key={`${hdr}-${String(idx)}`} value={idx}>
+                      Col {String(idx + 1)}: {hdr || '(blank)'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              data-testid="grn-wizard-apply"
+              onClick={() => void applyWizardMapping()}
+              className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+            >
+              Apply Mapping &amp; Import {String(wizardRows.length - 1)} Row(s)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Side-by-side layout when photo attached */}
+      <div className={attachedFile?.previewUrl ? 'grid grid-cols-1 lg:grid-cols-3 gap-4' : ''}>
+        {attachedFile?.previewUrl && (
+          <div className="rounded-lg border border-slate-200 p-2 bg-slate-50">
+            <div className="text-xs font-medium text-slate-600 mb-1.5 truncate">
+              Source: {attachedFile.name}
+            </div>
+            <img
+              src={attachedFile.previewUrl}
+              alt="Uploaded invoice preview"
+              className="w-full max-h-96 object-contain rounded border border-slate-200 bg-white"
+            />
+          </div>
+        )}
+
+        <div
+          className={attachedFile?.previewUrl ? 'lg:col-span-2 overflow-x-auto' : 'overflow-x-auto'}
+        >
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-xs text-slate-600">
+              Markup suggestion:{' '}
+              <input
+                type="number"
+                min={0}
+                max={200}
+                value={markupPct}
+                onChange={(e) =>
+                  setMarkupPct(Math.max(0, Number.parseInt(e.target.value, 10) || 0))
+                }
+                className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-xs font-mono"
+              />
+              % &middot; Amber cells = low OCR confidence (&lt;85%)
+            </div>
+            <div className="text-xs font-mono font-semibold text-slate-800">
+              Total: {formatUgx(ugx(draft.totalUgx))}
+            </div>
+          </div>
+
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-left text-slate-600">
+                <th className="py-2 px-1.5">✔</th>
+                <th className="py-2 px-1.5">Invoice Description &amp; Product Match</th>
+                <th className="py-2 px-1.5">Pack</th>
+                <th className="py-2 px-1.5">Batch</th>
+                <th className="py-2 px-1.5">Expiry</th>
+                <th className="py-2 px-1.5">Inv / Rcv / Free</th>
+                <th className="py-2 px-1.5">Unit Cost</th>
+                <th className="py-2 px-1.5">Suggested Sell</th>
+                <th className="py-2 px-1.5" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {draft.lines.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-6 text-center text-slate-400">
+                    Upload a CSV/XLSX, digital PDF, or invoice photo — or click &ldquo;+ Add
+                    Line&rdquo; to start receiving stock.
+                  </td>
+                </tr>
+              ) : (
+                draft.lines.map((line, idx) => {
+                  const rowKey = line.rowId ?? `line-${String(idx)}`;
+                  const matchedProd = line.matchedProductId
+                    ? catalogue.find((p) => p.id === line.matchedProductId)
+                    : undefined;
+                  const suggestedSell = suggestSellingPriceUgx(line.unitCostUgx, markupPct, 100);
+                  const acceptedSell = acceptedSellPrices[rowKey] ?? null;
+                  return (
+                    <tr key={rowKey} data-testid={`grn-line-${String(idx)}`} className="align-top">
+                      <td className="py-2 px-1.5">
+                        <input
+                          type="checkbox"
+                          data-testid={`grn-line-verify-${String(idx)}`}
+                          aria-label={`Verify line ${String(idx + 1)}`}
+                          checked={line.verified}
+                          onChange={(e) => updateLine(idx, { verified: e.target.checked })}
+                        />
+                      </td>
+                      <td className="py-2 px-1.5 space-y-1 min-w-48">
+                        <input
+                          type="text"
+                          value={line.description}
+                          placeholder="Item description"
+                          onChange={(e) => updateLine(idx, { description: e.target.value })}
+                          className={`w-full rounded border px-2 py-1 text-xs ${
+                            isLowConf(idx, 'description')
+                              ? 'border-amber-400 bg-amber-50'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        <select
+                          data-testid={`grn-line-product-${String(idx)}`}
+                          value={line.matchedProductId ?? ''}
+                          onChange={(e) => {
+                            const prodId = e.target.value || null;
+                            const prod = catalogue.find((p) => p.id === prodId);
+                            const unit =
+                              prod?.units.find((u) => u.baseQty === line.packBaseQty) ??
+                              prod?.units[0];
+                            updateLine(idx, {
+                              matchedProductId: prodId,
+                              matchedUnitLevel: unit?.level ?? null,
+                              matchSource: prodId ? 'manual' : null,
+                            });
+                          }}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                        >
+                          <option value="">-- Match Catalogue Product --</option>
+                          {catalogue.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.brandName}
+                              {p.strength ? ` ${p.strength}` : ''}
+                              {p.genericName ? ` (${p.genericName})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        {matchedProd && matchedProd.units.length > 0 && (
+                          <select
+                            data-testid={`grn-line-unit-${String(idx)}`}
+                            value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
+                            onChange={(e) =>
+                              updateLine(idx, { matchedUnitLevel: e.target.value || null })
+                            }
+                            className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                          >
+                            {matchedProd.units.map((u) => (
+                              <option key={u.level} value={u.level}>
+                                Unit: {u.name} ({String(u.baseQty)} base)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {line.matchSource && (
+                          <div className="text-[10px] text-teal-700">
+                            Matched via {line.matchSource}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2 px-1.5 w-20">
+                        <input
+                          type="text"
+                          value={line.packText}
+                          onChange={(e) => {
+                            const p = normalizePack(e.target.value);
+                            updateLine(idx, { packText: e.target.value, packBaseQty: p.baseQty });
+                          }}
+                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs"
+                        />
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {String(line.packBaseQty)} base
+                        </div>
+                      </td>
+                      <td className="py-2 px-1.5 w-24">
+                        <input
+                          type="text"
+                          data-testid={`grn-line-batch-${String(idx)}`}
+                          value={line.batchNo}
+                          placeholder="Batch No"
+                          onChange={(e) => updateLine(idx, { batchNo: e.target.value })}
+                          className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                            isLowConf(idx, 'batchNo')
+                              ? 'border-amber-400 bg-amber-50'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                      </td>
+                      <td className="py-2 px-1.5 w-28">
+                        <input
+                          type="text"
+                          data-testid={`grn-line-expiry-${String(idx)}`}
+                          value={line.expiryDate ?? ''}
+                          placeholder="YYYY-MM-DD or MM/YY"
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const norm = normalizeExpiry(raw);
+                            updateLine(idx, { expiryDate: norm ?? (raw || null) });
+                          }}
+                          className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                            isLowConf(idx, 'expiryDate')
+                              ? 'border-amber-400 bg-amber-50'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                      </td>
+                      <td className="py-2 px-1.5 space-y-1 w-32">
+                        <div className="flex gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            title="Invoiced qty"
+                            value={line.invoicedQty}
+                            onChange={(e) => {
+                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                              updateLine(idx, { invoicedQty: n, receivedQty: n });
+                            }}
+                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            title="Received qty"
+                            value={line.receivedQty}
+                            onChange={(e) => {
+                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                              updateLine(idx, { receivedQty: n });
+                            }}
+                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            title="Free qty"
+                            value={line.freeQty}
+                            onChange={(e) => {
+                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                              updateLine(idx, { freeQty: n });
+                            }}
+                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                          />
+                        </div>
+                        {line.receivedQty !== line.invoicedQty && (
+                          <select
+                            value={line.discrepancyReason ?? ''}
+                            onChange={(e) =>
+                              updateLine(idx, {
+                                discrepancyReason:
+                                  (e.target.value as DraftInvoiceLine['discrepancyReason']) || null,
+                              })
+                            }
+                            className="w-full rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[11px]"
+                          >
+                            <option value="">Discrepancy reason...</option>
+                            <option value="short">Short delivery</option>
+                            <option value="damaged">Damaged</option>
+                            <option value="wrong_item">Wrong item</option>
+                            <option value="over">Over delivery</option>
+                          </select>
+                        )}
+                      </td>
+                      <td className="py-2 px-1.5 w-24">
+                        <input
+                          type="number"
+                          min={0}
+                          value={line.unitCostUgx}
+                          onChange={(e) =>
+                            updateLine(idx, {
+                              unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
+                            })
+                          }
+                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
+                        />
+                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          = {formatUgx(ugx(line.lineTotalUgx))}
+                        </div>
+                      </td>
+                      <td className="py-2 px-1.5 w-28">
+                        <div className="font-mono text-slate-700">
+                          {formatUgx(ugx(suggestedSell))}
+                        </div>
+                        <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={acceptedSell !== null}
+                            onChange={(e) =>
+                              setAcceptedSellPrices((prev) => ({
+                                ...prev,
+                                [rowKey]: e.target.checked ? suggestedSell : null,
+                              }))
+                            }
+                          />
+                          Update sell price
+                        </label>
+                      </td>
+                      <td className="py-2 px-1">
+                        <button
+                          type="button"
+                          onClick={() => removeLine(idx)}
+                          className="text-slate-400 hover:text-red-600"
+                          title="Remove line"
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Automatic Validation Panel */}
+      {(validation.errors.length > 0 || validation.warnings.length > 0) && (
+        <div data-testid="grn-validation-panel" className="space-y-1.5 text-xs">
+          {validation.errors.map((err, i) => (
+            <div
+              key={`err-${String(i)}`}
+              className="rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-red-800"
+            >
+              <strong>BLOCKED:</strong> {err.message}
+            </div>
+          ))}
+          {validation.warnings.map((w, i) => (
+            <div
+              key={`warn-${String(i)}`}
+              className="rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-900"
+            >
+              <strong>CHECK:</strong> {w.message}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Action Footer + Consented Data Capture Kit */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 pt-4">
+        <div className="flex items-center gap-2 text-xs text-slate-600">
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              data-testid="capture-kit-consent"
+              checked={captureConsent}
+              onChange={(e) => setCaptureConsent(e.target.checked)}
+            />
+            <span>
+              Consent to export redacted invoice + verified JSON (Data Capture Kit &rarr;{' '}
+              <code>data/fixtures-private/</code>)
+            </span>
+          </label>
+          <select
+            aria-label="Capture source kind"
+            data-testid="capture-kit-source-kind"
+            value={captureSourceKind}
+            onChange={(e) =>
+              setCaptureSourceKind(e.target.value === 'pack_photo' ? 'pack_photo' : 'invoice')
+            }
+            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+          >
+            <option value="invoice">Invoice</option>
+            <option value="pack_photo">Pack Photo</option>
+          </select>
+          <button
+            type="button"
+            data-testid="capture-kit-export-btn"
+            disabled={!captureConsent || draft.lines.length === 0}
+            onClick={() => void handleExportCaptureBundle()}
+            className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40 hover:bg-slate-50"
+          >
+            Export Bundle
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="grn-post-btn"
+          disabled={!validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()}
+          onClick={() => void handlePostGrn()}
+          className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
+        >
+          Post GRN &amp; Receive Stock
+        </button>
+      </div>
+
+      {/* Recently Posted GRNs */}
+      {recentGrns.length > 0 && (
+        <div className="border-t border-slate-200 pt-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            Recent Posted GRNs
+          </h3>
+          <ul data-testid="recent-grns-list" className="divide-y divide-slate-100 text-xs">
+            {recentGrns.map((g) => (
+              <li key={g.id} className="py-1.5 flex items-center justify-between">
+                <div>
+                  <span className="font-mono font-semibold text-slate-900">{g.grnNo}</span>
+                  <span className="ml-2 text-slate-600">{g.supplierName}</span>
+                  <span className="ml-2 text-slate-400">Inv: {g.invoiceNo}</span>
+                </div>
+                <span className="font-mono font-medium text-slate-800">
+                  {formatUgx(ugx(g.totalUgx))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}

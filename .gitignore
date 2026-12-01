@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs & build-time staged binary assets (fetched/verified at build time)
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+apps/web/public/ocr-models/
+apps/web/public/ort/
+
+# Rust / Tauri
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Test & coverage outputs
+coverage/
+playwright-report/
+test-results/
+
+# Private pilot fixtures (NEVER commit real invoices, pack photos, or customer data)
+data/fixtures-private/
+
+# Keys, secrets, backups, and local environment files
+*.key
+*.pem
+*.p12
+*.pfx
+*.dawabak
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+apps/web/public/zxing/
+
+# Licence signing keys (the vendor's secret key must NEVER be in this repository)
+licence-signing.secret.hex
+*.secret.hex
+e2e/.keys/
+
+# Local demo databases and scratch output (scripts/generate-demo-db.mjs defaults here)
+tmp/

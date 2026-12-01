@@ -1,0 +1,29 @@
+export * from './activation.js';
+export * from './brand.js';
+export { canonicalJson } from './canonical.js';
+export * from './eula.js';
+export * from './issue.js';
+export {
+  generateKeyPair,
+  isHex32,
+  keyIdOf,
+  publicKeyFromSecret,
+  sha256Hex,
+  type KeyPair,
+} from './keys.js';
+export * from './licence.js';
+export * from './status.js';
+export * from './watermark.js';
+
+import type { LicenceProfile } from './licence.js';
+
+export function hasWholesaleDesk(profile: LicenceProfile): boolean {
+  return profile === 'wholesale_pharmacy' || profile === 'wholesale_and_retail';
+}
+
+export function hasRetailPos(profile: LicenceProfile): boolean {
+  return (
+    profile === 'retail_pharmacy' || profile === 'drug_shop' || profile === 'wholesale_and_retail'
+  );
+}
+export * from './windows-signing.js';

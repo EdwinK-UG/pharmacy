@@ -1,0 +1,1590 @@
+import { sql, type Kysely, type Transaction } from 'kysely';
+
+export interface OpsTable {
+  id: string;
+  tenant_id: string;
+  branch_id: string;
+  device_id: string;
+  seq: number;
+  hlc: string;
+  actor_user_id: string;
+  approver_user_id: string | null;
+  type: string;
+  payload: string;
+  schema_version: number;
+  prev_hash: string;
+  hash: string;
+}
+
+export interface EntityFieldHlcTable {
+  entity_type: string;
+  entity_id: string;
+  field: string;
+  hlc: string;
+  op_id: string;
+}
+
+export interface GenericsTable {
+  id: string;
+  inn_name: string;
+  /** JSON-encoded string array of synonyms (e.g. ["pcm", "acetaminophen"]). */
+  synonyms: string;
+}
+
+export interface ProductsTable {
+  id: string;
+  generic_id: string | null;
+  brand_name: string;
+  strength_value: string | null;
+  strength_unit: string | null;
+  dosage_form: string | null;
+  route: string | null;
+  manufacturer: string | null;
+  nda_reg_no: string | null;
+  reg_class: string;
+  is_controlled: number;
+  cold_chain: number;
+  storage_note: string | null;
+  therapeutic_class: string | null;
+  lasa_flag: number;
+  active: number;
+  vat_code: string | null;
+  efris_commodity_code: string | null;
+}
+
+export interface ProductUnitsTable {
+  product_id: string;
+  level: string;
+  name: string;
+  base_qty: number;
+  sell_price: number;
+  barcode: string | null;
+  splittable: number;
+}
+
+export interface ProductBarcodesTable {
+  id: string;
+  product_id: string;
+  code: string;
+  symbology: string;
+  unit_level: string;
+}
+
+export interface SuppliersTable {
+  id: string;
+  name: string;
+  tin: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  return_policy_months: number | null;
+  active: number;
+}
+
+export interface LocationsTable {
+  id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  kind: string;
+  active: number;
+}
+
+export interface BatchesTable {
+  id: string;
+  product_id: string;
+  batch_no: string;
+  expiry_date: string;
+  gtin: string | null;
+  supplier_id: string | null;
+  cost_per_base_unit: number;
+  received_at: string;
+  status: string;
+  location_id: string | null;
+}
+
+export interface StockMovementsTable {
+  id: string;
+  op_id: string;
+  batch_id: string;
+  product_id: string;
+  qty_base: number;
+  type: string;
+  ref_type: string | null;
+  ref_id: string | null;
+  reason: string | null;
+}
+
+export interface StockLevelsTable {
+  batch_id: string;
+  product_id: string;
+  qty_base: number;
+}
+
+export interface UnallocatedStockMovementsTable {
+  id: string;
+  op_id: string;
+  product_id: string;
+  qty_base: number;
+  reconciled_batch_id: string | null;
+  reconciled_op_id: string | null;
+  created_at: string;
+}
+
+export interface SalesTable {
+  id: string;
+  number: string;
+  branch_id: string;
+  device_id: string;
+  cashier_id: string;
+  customer_id: string | null;
+  channel: string;
+  status: string;
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+  rounding: number;
+  created_at: string;
+  shift_id: string | null;
+  efris_fdn: string | null;
+}
+
+export interface SaleLinesTable {
+  id: string;
+  sale_id: string;
+  product_id: string;
+  batch_id: string | null;
+  unit_level: string;
+  qty: number;
+  qty_base: number;
+  unit_price: number;
+  discount: number;
+  cost_base: number;
+  label_instructions: string | null;
+  /**
+   * The id of the stock movement this line wrote (M13). A negative-stock line has no batch; the
+   * delivery that later covers it books `negative_reconcile` movements whose `ref_id` is this id,
+   * which is how a report finds the batch cost of a sale made on no stock.
+   */
+  movement_id: string | null;
+}
+
+export interface PaymentsTable {
+  id: string;
+  sale_id: string;
+  method: string;
+  amount: number;
+  ref: string | null;
+}
+
+export interface ShiftsTable {
+  id: string;
+  branch_id: string;
+  device_id: string;
+  user_id: string;
+  opened_at: string;
+  closed_at: string | null;
+  opening_float: number;
+  counted_cash: number | null;
+  expected_cash: number | null;
+  status: string;
+}
+
+export interface ParkedCartsTable {
+  id: string;
+  label: string;
+  branch_id: string;
+  device_id: string;
+  payload_json: string;
+  updated_at: string;
+}
+
+export interface GrnsTable {
+  id: string;
+  grn_no: string;
+  supplier_id: string;
+  invoice_no: string;
+  invoice_date: string;
+  status: string;
+  subtotal_ugx: number;
+  discount_ugx: number;
+  tax_ugx: number;
+  total_ugx: number;
+  verified_by: string;
+  posted_at: string;
+  created_at: string;
+}
+
+export interface GrnLinesTable {
+  id: string;
+  grn_id: string;
+  product_id: string;
+  batch_id: string;
+  description: string;
+  pack_text: string | null;
+  invoiced_qty: number;
+  received_qty: number;
+  free_qty: number;
+  unit_level: string;
+  unit_base_qty: number;
+  qty_base_received: number;
+  unit_cost_ugx: number;
+  line_total_ugx: number;
+  batch_no: string;
+  expiry_date: string;
+  discrepancy_reason: string | null;
+  verified: number;
+}
+
+export interface SupplierAliasesTable {
+  id: string;
+  supplier_id: string;
+  supplier_code: string | null;
+  normalized_description: string;
+  product_id: string;
+  unit_level: string;
+  created_at: string;
+}
+
+export interface SupplierImportTemplatesTable {
+  id: string;
+  supplier_id: string;
+  name: string;
+  source_kind: string;
+  column_map_json: string;
+  updated_at: string;
+}
+
+export interface SupplierPayablesTable {
+  id: string;
+  supplier_id: string;
+  grn_id: string;
+  invoice_no: string;
+  amount_ugx: number;
+  paid_ugx: number;
+  due_date: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface SettingsTable {
+  key: string;
+  /** JSON-encoded value. Written only via the typed `setting.changed` op (LWW per HLC). */
+  value_json: string;
+}
+
+export interface CustomersTable {
+  id: string;
+  name: string;
+  /** pharmacy | drug_shop | clinic | hospital | ngo | individual | other */
+  type: string;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  route: string | null;
+  /** Optional everywhere (PLAN §3.1 principle 6). Printed only when set. */
+  tin: string | null;
+  licence_no: string | null;
+  /** ISO date or null. */
+  licence_expiry: string | null;
+  price_list_id: string | null;
+  /** Integer UGX. NULL = no limit configured. */
+  credit_limit: number | null;
+  terms_days: number;
+  /** Per-customer minimum remaining shelf life in months. NULL = use the global setting. */
+  min_shelf_life_months: number | null;
+  rep_user_id: string | null;
+  active: number;
+  created_at: string;
+}
+
+export interface PriceListsTable {
+  id: string;
+  name: string;
+  /** retail | wholesale | contract */
+  kind: string;
+  active: number;
+}
+
+export interface PriceListItemsTable {
+  price_list_id: string;
+  product_id: string;
+  unit_level: string;
+  /** Minimum quantity (in `unit_level` units) at which this price applies. */
+  min_qty: number;
+  price: number;
+}
+
+export interface SalesDocumentsTable {
+  id: string;
+  /** invoice | credit_note */
+  kind: string;
+  number: string;
+  /** Delivery note number, issued together with an invoice. */
+  delivery_note_no: string | null;
+  device_id: string;
+  customer_id: string | null;
+  /** Buyer name printed on the document ("Walk-in" allowed for cash sales). */
+  customer_name: string;
+  /** For invoices: the `sales.id`. For credit notes: NULL. */
+  sale_id: string | null;
+  /** For credit notes: the invoice document id. */
+  ref_document_id: string | null;
+  status: string;
+  total_ugx: number;
+  paid_ugx: number;
+  credited_ugx: number;
+  due_date: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface CreditNoteLinesTable {
+  id: string;
+  document_id: string;
+  original_line_id: string;
+  product_id: string;
+  /** Batch originally sold to the customer. */
+  original_batch_id: string;
+  /** Quarantine batch the returned goods were received into. */
+  quarantine_batch_id: string;
+  unit_level: string;
+  qty: number;
+  qty_base: number;
+  unit_price: number;
+  line_total: number;
+}
+
+export interface CustomerLedgerTable {
+  id: string;
+  customer_id: string;
+  doc_id: string;
+  /** invoice | payment | credit_note | refund */
+  kind: string;
+  debit: number;
+  credit: number;
+  at: string;
+}
+
+export interface SignedOrdersTable {
+  id: string;
+  document_id: string;
+  /** lpo_photo | signature | reference */
+  mode: string;
+  ref: string | null;
+  purchaser_name: string | null;
+  purchaser_address: string | null;
+  occupation: string | null;
+  purpose: string | null;
+  /** Set for `follow_up` mode: the written order is due within 24 h. */
+  due_by: string | null;
+  received_at: string | null;
+}
+
+export interface ComplianceOverridesTable {
+  id: string;
+  document_id: string;
+  rule_id: string;
+  reason: string | null;
+  at: string;
+}
+
+/** Cash handed back at the till for a wholesale return; netted from the shift's expected cash. */
+export interface WholesaleCashRefundsTable {
+  credit_note_id: string;
+  /** The open shift whose till paid it (NULL when no shift was open). */
+  shift_id: string | null;
+  amount_ugx: number;
+  at: string;
+}
+
+/**
+ * Cash that crossed the drawer of one shift outside `sale.completed` (Final review A, items 7
+ * and 8). One row per op: a retail void or refund (`sale_void` / `sale_refund`, with the sale it
+ * reversed) or a wholesale payment taken in cash (`wholesale_payment`). The Z-report reads it so a
+ * refund is netted in the shift where it happened and a closed Z-report never changes afterwards.
+ */
+export interface ShiftCashEventsTable {
+  /** The void id, refund id or payment id. */
+  id: string;
+  kind: string;
+  shift_id: string;
+  /** The reversed sale (void/refund only). */
+  sale_id: string | null;
+  /** Cash that left (void/refund) or entered (payment) the drawer, in UGX. */
+  amount_ugx: number;
+  at: string;
+}
+
+/** An owner-set alert rule (PLAN §8.1). One row per (kind, scope); written via `alert_rule.set`. */
+export interface AlertRulesTable {
+  /** expiry | stock */
+  kind: string;
+  /** global | category | product */
+  scope_type: string;
+  /** '' for global; the category (therapeutic class) or the product id otherwise. */
+  scope_id: string;
+  active: number;
+  params_json: string;
+}
+
+/** Current state of one alert, keyed by its dedupe key (e.g. `expiry:<batchId>`). */
+export interface AlertsTable {
+  dedupe_key: string;
+  /** Id of the latest raise (a re-raise or escalation gets a new id, so it is unread again). */
+  id: string;
+  /** expiry | low_stock */
+  kind: string;
+  /** info | warning | critical */
+  severity: string;
+  /** Escalation rank: a higher tier re-alerts, the same or a lower one never does. */
+  tier: number;
+  /** open | resolved | dismissed */
+  status: string;
+  product_id: string | null;
+  batch_id: string | null;
+  title: string;
+  body: string;
+  data_json: string;
+  raised_at: string;
+  /** HLC of the op that last raised it: a clock-safe order for "raised after X". */
+  raised_hlc: string;
+  resolved_at: string | null;
+  dismissed_at: string | null;
+}
+
+export interface AlertReadsTable {
+  alert_id: string;
+  user_id: string;
+  read_at: string;
+}
+
+/** Per-user, per-alert-type delivery preferences (`*` = every alert type). */
+export interface NotificationPrefsTable {
+  user_id: string;
+  alert_type: string;
+  prefs_json: string;
+  /**
+   * HLC of the op that last set these preferences. Compared with `alerts.raised_hlc` (the same
+   * monotonic order, never the wall clock) so turning e-mail on does not mail the backlog.
+   */
+  updated_hlc: string;
+}
+
+/**
+ * Messages waiting to be delivered (PLAN §8.2). Delivery is by the device that queued the row;
+ * `status` says why a message has not gone out.
+ */
+export interface NotificationOutboxTable {
+  id: string;
+  user_id: string;
+  /** email | sms */
+  channel: string;
+  to_address: string;
+  /** alert | digest */
+  kind: string;
+  /** daily | weekly for a digest. The subject and body are rendered at delivery time. */
+  period: string | null;
+  /** Unique per logical message: a duplicate queue request is rejected. */
+  dedupe_key: string;
+  alert_ids_json: string;
+  /** queued | sent | failed | cancelled */
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  /** Do not send before this instant (quiet hours, digest time, retry back-off). */
+  not_before: string;
+  device_id: string;
+  created_at: string;
+  sent_at: string | null;
+}
+
+/**
+ * One row per (outbox message, alert it covers): lets "which alerts already have a message for
+ * this user?" be an indexed lookup by alert id instead of parsing `alert_ids_json` of recent rows.
+ */
+export interface NotificationOutboxAlertsTable {
+  outbox_id: string;
+  alert_id: string;
+  user_id: string;
+  /** alert | digest (only `alert` rows count as "already told") */
+  kind: string;
+}
+
+/**
+ * Users (PLAN §2.1, §13), built from `user.*` ops. A PIN or password is held only as a salted
+ * scrypt hash string (never the secret). Rows are never deleted: a leaver is made inactive, so
+ * past ops keep a name for their actor.
+ */
+export interface UsersTable {
+  id: string;
+  display_name: string;
+  role: string;
+  initials: string | null;
+  /** 1 = can sign in. */
+  active: number;
+  pin_hash: string | null;
+  password_hash: string | null;
+  created_at: string;
+}
+
+/** The owner's per-role overrides of the built-in permission table (`role.permissions_set`). */
+export interface RolePermissionsTable {
+  role: string;
+  allow_json: string;
+  request_json: string;
+}
+
+/**
+ * Pharmacist-on-duty sign-ins per device (`duty.started` / `duty.ended`). Only written when the
+ * owner has switched `compliance.pharmacistOnDuty` on; with the rule off nothing is recorded.
+ */
+export interface DutySessionsTable {
+  id: string;
+  user_id: string;
+  device_id: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
+/**
+ * The installed licence (`licence.installed`). `raw_json` is the licence FILE exactly as issued:
+ * every read re-verifies its Ed25519 signature, so editing this row (or any column derived from
+ * it) cannot change what the app believes. Single row, `id = 'current'`.
+ */
+export interface LicenceStateTable {
+  id: string;
+  licence_id: string;
+  revision: number;
+  raw_json: string;
+  installed_at: string;
+}
+
+/** One row per click-through acceptance of the end-user licence agreement (`eula.accepted`). */
+export interface EulaAcceptancesTable {
+  id: string;
+  eula_version: string;
+  text_hash: string;
+  licence_id: string | null;
+  accepted_by: string;
+  accepted_at: string;
+}
+
+/** Latest finished backup per destination (`file`, `gdrive`), from `backup.completed`. */
+export interface BackupStatusTable {
+  destination: string;
+  backup_id: string;
+  /** When the snapshot was taken (ISO). */
+  last_at: string;
+  last_bytes: number;
+  last_op_count: number;
+  last_digest: string;
+  device_id: string;
+}
+
+/** One row per restore (`ledger.restored`): where the data came from and the key check. */
+export interface LedgerRestoresTable {
+  restore_id: string;
+  restored_at: string;
+  source_backup_id: string;
+  source_destination: string;
+  source_created_at: string;
+  source_device_id: string;
+  content_digest: string;
+  key_check: string;
+  /** JSON of the non-secret key wraps (kdf, wraps, rkid) so the key can be proven without local state. */
+  keyring_json: string;
+  op_count: number;
+}
+
+/** Credential ops whose payload a backup replaced with the locked placeholder (link-verified only). */
+export interface RedactedOpsTable {
+  op_id: string;
+  restore_id: string;
+  /** sha256 (hex) of the canonical placeholder payload the backup recorded. */
+  payload_digest: string;
+}
+
+export interface LedgerDatabase {
+  backup_status: BackupStatusTable;
+  ledger_restores: LedgerRestoresTable;
+  redacted_ops: RedactedOpsTable;
+  licence_state: LicenceStateTable;
+  eula_acceptances: EulaAcceptancesTable;
+  users: UsersTable;
+  role_permissions: RolePermissionsTable;
+  duty_sessions: DutySessionsTable;
+  ops: OpsTable;
+  entity_field_hlc: EntityFieldHlcTable;
+  generics: GenericsTable;
+  products: ProductsTable;
+  product_units: ProductUnitsTable;
+  product_barcodes: ProductBarcodesTable;
+  suppliers: SuppliersTable;
+  locations: LocationsTable;
+  batches: BatchesTable;
+  stock_movements: StockMovementsTable;
+  stock_levels: StockLevelsTable;
+  unallocated_stock_movements: UnallocatedStockMovementsTable;
+  sales: SalesTable;
+  sale_lines: SaleLinesTable;
+  payments: PaymentsTable;
+  shifts: ShiftsTable;
+  parked_carts: ParkedCartsTable;
+  grns: GrnsTable;
+  grn_lines: GrnLinesTable;
+  supplier_aliases: SupplierAliasesTable;
+  supplier_import_templates: SupplierImportTemplatesTable;
+  supplier_payables: SupplierPayablesTable;
+  settings: SettingsTable;
+  customers: CustomersTable;
+  price_lists: PriceListsTable;
+  price_list_items: PriceListItemsTable;
+  sales_documents: SalesDocumentsTable;
+  credit_note_lines: CreditNoteLinesTable;
+  customer_ledger: CustomerLedgerTable;
+  signed_orders: SignedOrdersTable;
+  compliance_overrides: ComplianceOverridesTable;
+  wholesale_cash_refunds: WholesaleCashRefundsTable;
+  shift_cash_events: ShiftCashEventsTable;
+  alert_rules: AlertRulesTable;
+  alerts: AlertsTable;
+  alert_reads: AlertReadsTable;
+  notification_prefs: NotificationPrefsTable;
+  notification_outbox: NotificationOutboxTable;
+  notification_outbox_alerts: NotificationOutboxAlertsTable;
+}
+
+/** The baseline schema (M00 to M13): every table and index, all `IF NOT EXISTS`, so it is idempotent. */
+async function baselineSchema(
+  db: Kysely<LedgerDatabase> | Transaction<LedgerDatabase>,
+): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS ops (
+      id TEXT PRIMARY KEY NOT NULL,
+      tenant_id TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      hlc TEXT NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      approver_user_id TEXT,
+      type TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      schema_version INTEGER NOT NULL,
+      prev_hash TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      UNIQUE(device_id, seq)
+    )
+  `.execute(db);
+
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_hlc_id ON ops (hlc, id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_device_seq ON ops (device_id, seq)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS entity_field_hlc (
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      field TEXT NOT NULL,
+      hlc TEXT NOT NULL,
+      op_id TEXT NOT NULL,
+      PRIMARY KEY (entity_type, entity_id, field)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS generics (
+      id TEXT PRIMARY KEY NOT NULL,
+      inn_name TEXT NOT NULL,
+      synonyms TEXT NOT NULL DEFAULT '[]'
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_generics_inn_name ON generics (inn_name)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS products (
+      id TEXT PRIMARY KEY NOT NULL,
+      generic_id TEXT,
+      brand_name TEXT NOT NULL,
+      strength_value TEXT,
+      strength_unit TEXT,
+      dosage_form TEXT,
+      route TEXT,
+      manufacturer TEXT,
+      nda_reg_no TEXT,
+      reg_class TEXT NOT NULL DEFAULT 'OTC',
+      is_controlled INTEGER NOT NULL DEFAULT 0,
+      cold_chain INTEGER NOT NULL DEFAULT 0,
+      storage_note TEXT,
+      therapeutic_class TEXT,
+      lasa_flag INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      vat_code TEXT,
+      efris_commodity_code TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_products_generic ON products (generic_id)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS product_units (
+      product_id TEXT NOT NULL,
+      level TEXT NOT NULL,
+      name TEXT NOT NULL,
+      base_qty INTEGER NOT NULL,
+      sell_price INTEGER NOT NULL,
+      barcode TEXT,
+      splittable INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (product_id, level)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS product_barcodes (
+      id TEXT PRIMARY KEY NOT NULL,
+      product_id TEXT NOT NULL,
+      code TEXT NOT NULL UNIQUE,
+      symbology TEXT NOT NULL,
+      unit_level TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_product_barcodes_product ON product_barcodes (product_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      tin TEXT,
+      phone TEXT,
+      email TEXT,
+      address TEXT,
+      return_policy_months INTEGER,
+      active INTEGER NOT NULL DEFAULT 1
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS locations (
+      id TEXT PRIMARY KEY NOT NULL,
+      branch_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'shelf',
+      active INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(branch_id, code)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS batches (
+      id TEXT PRIMARY KEY NOT NULL,
+      product_id TEXT NOT NULL,
+      batch_no TEXT NOT NULL,
+      expiry_date TEXT NOT NULL,
+      gtin TEXT,
+      supplier_id TEXT,
+      cost_per_base_unit INTEGER NOT NULL,
+      received_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'available',
+      location_id TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_batches_product_expiry ON batches (product_id, expiry_date)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id TEXT PRIMARY KEY NOT NULL,
+      op_id TEXT NOT NULL,
+      batch_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      qty_base INTEGER NOT NULL,
+      type TEXT NOT NULL,
+      ref_type TEXT,
+      ref_id TEXT,
+      reason TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_batch ON stock_movements (batch_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS stock_levels (
+      batch_id TEXT PRIMARY KEY NOT NULL,
+      product_id TEXT NOT NULL,
+      qty_base INTEGER NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_levels_product ON stock_levels (product_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS unallocated_stock_movements (
+      id TEXT PRIMARY KEY NOT NULL,
+      op_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      qty_base INTEGER NOT NULL,
+      reconciled_batch_id TEXT,
+      reconciled_op_id TEXT,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS sales (
+      id TEXT PRIMARY KEY NOT NULL,
+      number TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      cashier_id TEXT NOT NULL,
+      customer_id TEXT,
+      channel TEXT NOT NULL,
+      status TEXT NOT NULL,
+      subtotal INTEGER NOT NULL,
+      discount INTEGER NOT NULL,
+      tax INTEGER NOT NULL,
+      total INTEGER NOT NULL,
+      rounding INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      shift_id TEXT,
+      efris_fdn TEXT
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS sale_lines (
+      id TEXT PRIMARY KEY NOT NULL,
+      sale_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      batch_id TEXT,
+      unit_level TEXT NOT NULL,
+      qty INTEGER NOT NULL,
+      qty_base INTEGER NOT NULL,
+      unit_price INTEGER NOT NULL,
+      discount INTEGER NOT NULL,
+      cost_base INTEGER NOT NULL,
+      label_instructions TEXT,
+      movement_id TEXT
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS payments (
+      id TEXT PRIMARY KEY NOT NULL,
+      sale_id TEXT NOT NULL,
+      method TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      ref TEXT
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS shifts (
+      id TEXT PRIMARY KEY NOT NULL,
+      branch_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      opened_at TEXT NOT NULL,
+      closed_at TEXT,
+      opening_float INTEGER NOT NULL,
+      counted_cash INTEGER,
+      expected_cash INTEGER,
+      status TEXT NOT NULL DEFAULT 'open'
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS parked_carts (
+      id TEXT PRIMARY KEY NOT NULL,
+      label TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS grns (
+      id TEXT PRIMARY KEY NOT NULL,
+      grn_no TEXT NOT NULL,
+      supplier_id TEXT NOT NULL,
+      invoice_no TEXT NOT NULL,
+      invoice_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'posted',
+      subtotal_ugx INTEGER NOT NULL,
+      discount_ugx INTEGER NOT NULL DEFAULT 0,
+      tax_ugx INTEGER NOT NULL DEFAULT 0,
+      total_ugx INTEGER NOT NULL,
+      verified_by TEXT NOT NULL,
+      posted_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_grns_supplier_invoice ON grns (supplier_id, invoice_no)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS grn_lines (
+      id TEXT PRIMARY KEY NOT NULL,
+      grn_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      batch_id TEXT NOT NULL,
+      description TEXT NOT NULL,
+      pack_text TEXT,
+      invoiced_qty INTEGER NOT NULL,
+      received_qty INTEGER NOT NULL,
+      free_qty INTEGER NOT NULL DEFAULT 0,
+      unit_level TEXT NOT NULL,
+      unit_base_qty INTEGER NOT NULL,
+      qty_base_received INTEGER NOT NULL,
+      unit_cost_ugx INTEGER NOT NULL,
+      line_total_ugx INTEGER NOT NULL,
+      batch_no TEXT NOT NULL,
+      expiry_date TEXT NOT NULL,
+      discrepancy_reason TEXT,
+      verified INTEGER NOT NULL DEFAULT 1
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_grn_lines_grn ON grn_lines (grn_id)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS supplier_aliases (
+      id TEXT PRIMARY KEY NOT NULL,
+      supplier_id TEXT NOT NULL,
+      supplier_code TEXT,
+      normalized_description TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      unit_level TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_supplier_aliases_lookup ON supplier_aliases (supplier_id, normalized_description)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS supplier_import_templates (
+      id TEXT PRIMARY KEY NOT NULL,
+      supplier_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      column_map_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_supplier_templates_supplier ON supplier_import_templates (supplier_id, source_kind)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS supplier_payables (
+      id TEXT PRIMARY KEY NOT NULL,
+      supplier_id TEXT NOT NULL,
+      grn_id TEXT NOT NULL,
+      invoice_no TEXT NOT NULL,
+      amount_ugx INTEGER NOT NULL,
+      paid_ugx INTEGER NOT NULL DEFAULT 0,
+      due_date TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_supplier_payables_supplier ON supplier_payables (supplier_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY NOT NULL,
+      value_json TEXT NOT NULL
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS customers (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'other',
+      contact_name TEXT,
+      phone TEXT,
+      email TEXT,
+      address TEXT,
+      route TEXT,
+      tin TEXT,
+      licence_no TEXT,
+      licence_expiry TEXT,
+      price_list_id TEXT,
+      credit_limit INTEGER,
+      terms_days INTEGER NOT NULL DEFAULT 0,
+      min_shelf_life_months INTEGER,
+      rep_user_id TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_customers_name ON customers (name)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS price_lists (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'wholesale',
+      active INTEGER NOT NULL DEFAULT 1
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS price_list_items (
+      price_list_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      unit_level TEXT NOT NULL,
+      min_qty INTEGER NOT NULL DEFAULT 1,
+      price INTEGER NOT NULL,
+      PRIMARY KEY (price_list_id, product_id, unit_level, min_qty)
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_price_list_items_product ON price_list_items (price_list_id, product_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS sales_documents (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      number TEXT NOT NULL,
+      delivery_note_no TEXT,
+      device_id TEXT NOT NULL,
+      customer_id TEXT,
+      customer_name TEXT NOT NULL,
+      sale_id TEXT,
+      ref_document_id TEXT,
+      status TEXT NOT NULL DEFAULT 'issued',
+      total_ugx INTEGER NOT NULL,
+      paid_ugx INTEGER NOT NULL DEFAULT 0,
+      credited_ugx INTEGER NOT NULL DEFAULT 0,
+      due_date TEXT,
+      reason TEXT,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_customer ON sales_documents (customer_id, kind)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS credit_note_lines (
+      id TEXT PRIMARY KEY NOT NULL,
+      document_id TEXT NOT NULL,
+      original_line_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      original_batch_id TEXT NOT NULL,
+      quarantine_batch_id TEXT NOT NULL,
+      unit_level TEXT NOT NULL,
+      qty INTEGER NOT NULL,
+      qty_base INTEGER NOT NULL,
+      unit_price INTEGER NOT NULL,
+      line_total INTEGER NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_credit_note_lines_original ON credit_note_lines (original_line_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS customer_ledger (
+      id TEXT PRIMARY KEY NOT NULL,
+      customer_id TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      debit INTEGER NOT NULL DEFAULT 0,
+      credit INTEGER NOT NULL DEFAULT 0,
+      at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_customer_ledger_customer ON customer_ledger (customer_id, at)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS signed_orders (
+      id TEXT PRIMARY KEY NOT NULL,
+      document_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      ref TEXT,
+      purchaser_name TEXT,
+      purchaser_address TEXT,
+      occupation TEXT,
+      purpose TEXT,
+      due_by TEXT,
+      received_at TEXT
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS compliance_overrides (
+      id TEXT PRIMARY KEY NOT NULL,
+      document_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      reason TEXT,
+      at TEXT NOT NULL
+    )
+  `.execute(db);
+
+  // ---- M08 (alerts & notifications) ----------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS wholesale_cash_refunds (
+      credit_note_id TEXT PRIMARY KEY NOT NULL,
+      shift_id TEXT,
+      amount_ugx INTEGER NOT NULL,
+      at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_cash_refunds_shift ON wholesale_cash_refunds (shift_id)`.execute(
+    db,
+  );
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alert_rules (
+      kind TEXT NOT NULL,
+      scope_type TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      params_json TEXT NOT NULL,
+      PRIMARY KEY (kind, scope_type, scope_id)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alerts (
+      dedupe_key TEXT PRIMARY KEY NOT NULL,
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      tier INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      product_id TEXT,
+      batch_id TEXT,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      raised_at TEXT NOT NULL,
+      raised_hlc TEXT NOT NULL DEFAULT '',
+      resolved_at TEXT,
+      dismissed_at TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts (status, kind)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_alerts_id ON alerts (id)`.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alert_reads (
+      alert_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (alert_id, user_id)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS notification_prefs (
+      user_id TEXT NOT NULL,
+      alert_type TEXT NOT NULL,
+      prefs_json TEXT NOT NULL,
+      updated_hlc TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (user_id, alert_type)
+    )
+  `.execute(db);
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS notification_outbox (
+      id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      to_address TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      period TEXT,
+      dedupe_key TEXT NOT NULL UNIQUE,
+      alert_ids_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      not_before TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      sent_at TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_outbox_status ON notification_outbox (status, not_before)`.execute(
+    db,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS notification_outbox_alerts (
+      outbox_id TEXT NOT NULL,
+      alert_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      PRIMARY KEY (outbox_id, alert_id)
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_outbox_alerts_lookup ON notification_outbox_alerts (user_id, kind, alert_id)`.execute(
+    db,
+  );
+
+  // ---- M10 (users, roles & duty) -------------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY NOT NULL,
+      display_name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      initials TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      pin_hash TEXT,
+      password_hash TEXT,
+      created_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS role_permissions (
+      role TEXT PRIMARY KEY NOT NULL,
+      allow_json TEXT NOT NULL,
+      request_json TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS duty_sessions (
+      id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      ended_at TEXT
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_duty_open ON duty_sessions (device_id, ended_at)`.execute(
+    db,
+  );
+  // ---- M11 (licensing) -----------------------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS licence_state (
+      id TEXT PRIMARY KEY NOT NULL,
+      licence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      raw_json TEXT NOT NULL,
+      installed_at TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS eula_acceptances (
+      id TEXT PRIMARY KEY NOT NULL,
+      eula_version TEXT NOT NULL,
+      text_hash TEXT NOT NULL,
+      licence_id TEXT,
+      accepted_by TEXT NOT NULL,
+      accepted_at TEXT NOT NULL
+    )
+  `.execute(db);
+  // ---- M12 (backup & restore) ----------------------------------------------------------
+  await sql`
+    CREATE TABLE IF NOT EXISTS backup_status (
+      destination TEXT PRIMARY KEY NOT NULL,
+      backup_id TEXT NOT NULL,
+      last_at TEXT NOT NULL,
+      last_bytes INTEGER NOT NULL,
+      last_op_count INTEGER NOT NULL,
+      last_digest TEXT NOT NULL,
+      device_id TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS ledger_restores (
+      restore_id TEXT PRIMARY KEY NOT NULL,
+      restored_at TEXT NOT NULL,
+      source_backup_id TEXT NOT NULL,
+      source_destination TEXT NOT NULL,
+      source_created_at TEXT NOT NULL,
+      source_device_id TEXT NOT NULL,
+      content_digest TEXT NOT NULL,
+      key_check TEXT NOT NULL,
+      keyring_json TEXT NOT NULL,
+      op_count INTEGER NOT NULL
+    )
+  `.execute(db);
+  await sql`
+    CREATE TABLE IF NOT EXISTS redacted_ops (
+      op_id TEXT PRIMARY KEY NOT NULL,
+      restore_id TEXT NOT NULL,
+      payload_digest TEXT NOT NULL
+    )
+  `.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_ref ON stock_movements (ref_type, ref_id)`.execute(
+    db,
+  );
+  // ---- M13 (reports): indexes the report queries range-scan (no new projection tables) ------
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales (created_at)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales (shift_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_sale ON sale_lines (sale_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_product ON sale_lines (product_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments (sale_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_stock_movements_type ON stock_movements (type, batch_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_credit_note_lines_doc ON credit_note_lines (document_id)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_open ON sales_documents (kind, created_at)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_batches_supplier_product ON batches (supplier_id, product_id, received_at)`.execute(
+    db,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_actor ON ops (actor_user_id, hlc)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_type ON ops (type, hlc)`.execute(db);
+}
+
+// ============================================================================================
+// Schema versioning and migrations (M14, ADR-013)
+// ============================================================================================
+
+type Trx = Transaction<LedgerDatabase>;
+
+/**
+ * One ordered, idempotent step of the database schema. `up` runs inside ONE transaction together
+ * with the version bump: a power cut part way leaves the database exactly as it was before the
+ * step, and a rerun starts that step again. `up` must still be safe to repeat (a database that
+ * was created before versioning existed has every baseline table already).
+ */
+export interface LedgerMigration {
+  /** 1, 2, 3, ... with no gaps. Never renumber or edit a migration that has shipped. */
+  id: number;
+  name: string;
+  up: (trx: Trx) => Promise<void>;
+  /**
+   * The step changes what a projection holds, so projections must be rebuilt from the ops. The
+   * version is recorded only AFTER `rebuild` finished, so a power cut in between repeats both
+   * (`up` is idempotent) and the pharmacy never runs on half-migrated projections.
+   */
+  rebuildProjections?: boolean;
+}
+
+export interface MigrationOptions {
+  /** Replaces the built-in list (tests only). */
+  migrations?: readonly LedgerMigration[];
+  /** Required only when a pending migration sets `rebuildProjections` (the app passes `rebuildProjections` from core). */
+  rebuild?: (db: Kysely<LedgerDatabase>) => Promise<void>;
+}
+
+export interface MigrationReport {
+  /** `PRAGMA user_version` before and after. */
+  from: number;
+  to: number;
+  applied: string[];
+}
+
+/**
+ * Where the schema version lives: `PRAGMA user_version`, a number in the database file header. It
+ * is changed inside the same transaction as the step it records. It is deliberately NOT a table:
+ * a backup snapshot dumps every table (Q56), so a version table would be copied into a backup and
+ * written over this install's real version by a restore. The header describes THIS file's schema.
+ */
+export async function readSchemaVersion(db: Kysely<LedgerDatabase>): Promise<number> {
+  const r = await sql<{ user_version: number }>`PRAGMA user_version`.execute(db);
+  return Number(r.rows[0]?.user_version ?? 0);
+}
+
+async function writeSchemaVersion(
+  db: Kysely<LedgerDatabase> | Trx,
+  version: number,
+): Promise<void> {
+  if (!Number.isInteger(version) || version < 0) throw new Error('Bad schema version');
+  await sql.raw(`PRAGMA user_version = ${version}`).execute(db);
+}
+
+async function addShiftCashEvents(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS shift_cash_events (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      shift_id TEXT NOT NULL,
+      sale_id TEXT,
+      amount_ugx INTEGER NOT NULL,
+      at TEXT NOT NULL
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_shift_cash_events_shift ON shift_cash_events (shift_id)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_shift_cash_events_sale ON shift_cash_events (sale_id)`.execute(
+    trx,
+  );
+}
+
+/**
+ * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
+ * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
+ */
+export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
+  {
+    id: 1,
+    name: 'baseline schema (M00 to M13, all CREATE ... IF NOT EXISTS)',
+    up: (trx) => baselineSchema(trx),
+  },
+  {
+    id: 2,
+    name: 'notification_outbox_alerts backfill (M09)',
+    up: backfillOutboxAlerts,
+  },
+  {
+    id: 3,
+    name: 'sale_lines.movement_id column, exact backfill and index (M13)',
+    up: addSaleLineMovementId,
+  },
+  {
+    id: 4,
+    name: 'shift_cash_events projection (final review A: cross-shift refunds, wholesale cash)',
+    up: addShiftCashEvents,
+    // Rows for sales already in the ledger come from replaying the ops.
+    rebuildProjections: true,
+  },
+];
+
+export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length - 1]?.id ?? 0;
+
+/**
+ * Brings the database to the newest schema. Safe to call on every start, on a new file, on a
+ * database written before versioning existed (version 0 with tables already there) and again
+ * after an interrupted run.
+ *
+ * A database that is NEWER than this build (someone installed an older app over newer data) is
+ * refused: running old code over a schema it does not know risks silent corruption.
+ */
+export async function runLedgerMigrations(
+  db: Kysely<LedgerDatabase>,
+  options: MigrationOptions = {},
+): Promise<MigrationReport> {
+  const list = options.migrations ?? LEDGER_MIGRATIONS;
+  list.forEach((m, i) => {
+    if (m.id !== i + 1) throw new Error(`Migrations must be numbered 1..n in order (got ${m.id})`);
+  });
+  const latest = list[list.length - 1]?.id ?? 0;
+  const from = await readSchemaVersion(db);
+  if (from > latest) {
+    throw new Error(
+      `This database is at schema version ${from}, newer than this app understands (${latest}). ` +
+        'Install the newest version of the app; do not open this data with an older one.',
+    );
+  }
+  const applied: string[] = [];
+  for (const m of list.slice(from)) {
+    // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
+    // function on a new database (the tests and the first start).
+    const hasOps =
+      m.rebuildProjections === true &&
+      (await sql<{ n: number }>`SELECT COUNT(*) AS n FROM ops`.execute(db)).rows[0]?.n !== 0;
+    if (m.rebuildProjections && (hasOps || options.rebuild)) {
+      if (!options.rebuild) {
+        throw new Error(`Migration ${m.id} (${m.name}) needs a projection rebuild, none was given`);
+      }
+      await db.transaction().execute((trx) => m.up(trx));
+      await options.rebuild(db);
+      await writeSchemaVersion(db, m.id);
+    } else {
+      await db.transaction().execute(async (trx) => {
+        await m.up(trx);
+        await writeSchemaVersion(trx, m.id);
+      });
+    }
+    applied.push(`${m.id}: ${m.name}`);
+  }
+  return { from, to: Math.max(from, latest), applied };
+}
+
+/**
+ * Databases created before `notification_outbox_alerts` existed hold outbox rows without
+ * projection rows. Fill them in. It runs inside the migration transaction (a power cut part way
+ * leaves nothing half written), and it selects exactly the outbox rows that still have no
+ * projection row, so a repeat picks up where any earlier run stopped. `INSERT OR IGNORE` keeps a
+ * repeat harmless.
+ */
+async function backfillOutboxAlerts(trx: Trx): Promise<void> {
+  const pending = await sql<{
+    id: string;
+    user_id: string;
+    kind: string;
+    alert_ids_json: string;
+  }>`
+    SELECT o.id, o.user_id, o.kind, o.alert_ids_json
+    FROM notification_outbox o
+    WHERE o.alert_ids_json <> '[]'
+      AND NOT EXISTS (SELECT 1 FROM notification_outbox_alerts a WHERE a.outbox_id = o.id)
+  `.execute(trx);
+  for (const r of pending.rows) {
+    for (const alertId of JSON.parse(r.alert_ids_json) as string[]) {
+      await sql`
+        INSERT OR IGNORE INTO notification_outbox_alerts (outbox_id, alert_id, user_id, kind)
+        VALUES (${r.id}, ${alertId}, ${r.user_id}, ${r.kind})
+      `.execute(trx);
+    }
+  }
+}
+
+/**
+ * M13 review fix: `sale_lines.movement_id` links a no-stock (negative-stock) line to the stock
+ * movement it wrote, so a report can cost it from the delivery that later covered it.
+ *
+ * The column, the backfill and the index are ONE migration transaction: a power cut between the
+ * ALTER and the backfill (the M13 carry-over) rolls the ALTER back too, so a half-migrated
+ * database cannot exist. The backfill is also resumable by itself (it only touches rows still
+ * NULL).
+ *
+ * Exact backfill: the id is in the payload of the `sale.completed` op that wrote the line, so each
+ * old line gets precisely its own movement (no guessing from dates and quantities, which left
+ * lines unlinked when one sale held two no-stock lines of the same product).
+ */
+async function addSaleLineMovementId(trx: Trx): Promise<void> {
+  const cols = await sql<{ name: string }>`PRAGMA table_info(sale_lines)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'movement_id')) {
+    await sql`ALTER TABLE sale_lines ADD COLUMN movement_id TEXT`.execute(trx);
+  }
+  const todo = await sql<{ id: string; sale_id: string }>`
+    SELECT id, sale_id FROM sale_lines WHERE batch_id IS NULL AND movement_id IS NULL
+  `.execute(trx);
+  if (todo.rows.length > 0) {
+    const saleIds = new Set(todo.rows.map((r) => r.sale_id));
+    const ops = await sql<{ payload: string }>`
+      SELECT payload FROM ops WHERE type = 'sale.completed'
+    `.execute(trx);
+    const movementByLine = new Map<string, string>();
+    for (const o of ops.rows) {
+      let p: { saleId?: string; lines?: { lineId?: string; movementId?: string }[] };
+      try {
+        p = JSON.parse(o.payload) as typeof p;
+      } catch {
+        continue;
+      }
+      if (!p.saleId || !saleIds.has(p.saleId)) continue;
+      for (const l of p.lines ?? []) {
+        if (l.lineId && l.movementId) movementByLine.set(l.lineId, l.movementId);
+      }
+    }
+    for (const r of todo.rows) {
+      const movementId = movementByLine.get(r.id);
+      if (movementId) {
+        await sql`UPDATE sale_lines SET movement_id = ${movementId} WHERE id = ${r.id}`.execute(
+          trx,
+        );
+      }
+    }
+  }
+  await sql`CREATE INDEX IF NOT EXISTS idx_sale_lines_movement ON sale_lines (movement_id) WHERE batch_id IS NULL`.execute(
+    trx,
+  );
+}

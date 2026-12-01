@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  push:
+    branches:
+      - dev/phase-1
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Test & Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The OCR model archives come from this repo's `ocr-models-v1` release first (then the
+      # original CDN). Cached by pin so a rebuild needs neither host (ADR-004).
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm build
+
+      - name: Verify dist reaches only allowlisted hosts
+        run: pnpm check:dist
+
+      - name: Test the repository scripts (the dist allowlist checker)
+        run: pnpm test:scripts
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+  e2e:
+    name: Playwright E2E
+    runs-on: ubuntu-24.04
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The OCR model archives come from this repo's `ocr-models-v1` release first (then the
+      # original CDN). Cached by pin so a rebuild needs neither host (ADR-004).
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build workspace packages (with spikes enabled for E2E)
+        env:
+          VITE_ENABLE_SPIKES: 'true'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm build
+
+      - name: Verify spike-enabled dist reaches only allowlisted hosts
+        run: pnpm check:dist
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm test:e2e

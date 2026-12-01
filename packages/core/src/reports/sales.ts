@@ -1,0 +1,239 @@
+import type { LedgerDatabase } from '@dawa/db';
+import { sql, type Kysely } from 'kysely';
+import { rangeBounds, ratioBps, SQL_KAMPALA_DAY, type DayRange } from './dates.js';
+import { requireReportAccess } from './access.js';
+
+export type SalesGroupBy = 'day' | 'product' | 'category' | 'staff' | 'channel';
+export type SalesChannelFilter = 'all' | 'retail' | 'wholesale';
+
+export interface SalesReportParams extends DayRange {
+  groupBy: SalesGroupBy;
+  channel?: SalesChannelFilter;
+  /** Who is asking: decides whether cost and profit are shown (`costs.view`). */
+  actorUserId?: string | null;
+}
+
+export interface SalesReportRow {
+  key: string;
+  label: string;
+  /** Distinct sales/invoices in the group (a wholesale return is not a sale). */
+  salesCount: number;
+  /** Net units sold, in base units (returns subtract). */
+  qtyBase: number;
+  /** Net revenue: line price × quantity − line discount, less credit notes. Excludes tax and rounding. */
+  revenueUgx: number;
+  /** Batch cost of what was sold (`sale_lines.cost_base × qty_base`, or the covering delivery's cost for a no-stock sale). `null` without `costs.view`. */
+  costUgx: number | null;
+  profitUgx: number | null;
+  /** Gross margin in basis points of revenue (1250 = 12.50%). `null` without costs or revenue. */
+  marginBps: number | null;
+}
+
+export interface SalesReport {
+  params: { fromDay: string; toDay: string; groupBy: SalesGroupBy; channel: SalesChannelFilter };
+  rows: SalesReportRow[];
+  totals: SalesReportRow;
+  /** True when this person may not see cost and profit. */
+  costsHidden: boolean;
+  /**
+   * Sold lines still waiting for a delivery to cover them (a negative-stock sale, Q06) have no
+   * batch cost yet: profit on them is overstated until a GRN covers them, then they are costed at
+   * the delivered batch. The count of lines still open lets the owner see that.
+   */
+  uncostedLines: number;
+}
+
+interface FactRow {
+  k: string;
+  label: string | null;
+  sales_count: number;
+  qty_base: number;
+  revenue: number;
+  cost: number;
+  uncosted: number;
+}
+
+/**
+ * Batch cost of one sale line (alias `sl`). A line from a batch carries it (`cost_base`). A line
+ * sold on no stock (Q06) has no batch and `cost_base = 0`; once a delivery covers it, that
+ * delivery books `negative_reconcile` movements against the line's movement, and the cost is
+ * those quantities at the cost of the batches they were taken from. Only the part still open
+ * stays uncosted (`SALE_LINE_OPEN_QTY_SQL`).
+ */
+export const SALE_LINE_COST_SQL = `CASE WHEN sl.batch_id IS NOT NULL THEN sl.cost_base * sl.qty_base
+  ELSE COALESCE((SELECT SUM(-rm.qty_base * rb.cost_per_base_unit)
+                 FROM stock_movements rm JOIN batches rb ON rb.id = rm.batch_id
+                 WHERE rm.ref_type = 'negative_reconcile' AND rm.ref_id = sl.movement_id), 0) END`;
+
+/** Units of a no-stock line that no delivery has covered yet (0 for a line from a batch). */
+export const SALE_LINE_OPEN_QTY_SQL = `CASE WHEN sl.batch_id IS NOT NULL THEN 0
+  ELSE sl.qty_base - COALESCE((SELECT SUM(-rm.qty_base)
+                               FROM stock_movements rm
+                               WHERE rm.ref_type = 'negative_reconcile' AND rm.ref_id = sl.movement_id), 0) END`;
+
+/**
+ * The shared "fact" rows behind every sales/profit report: one row per sold line, plus one
+ * negative row per credit-note line (a wholesale return reduces revenue and gives back its batch
+ * cost). Sales that were voided or fully refunded are left out: they net to zero.
+ *
+ * Reads the `sales` / `sale_lines` / `credit_note_lines` projections only (no ledger replay).
+ */
+export function salesFacts(fromIso: string, toExclusiveIso: string, channel: SalesChannelFilter) {
+  const channelSale = channel === 'all' ? sql`` : sql` AND s.channel = ${channel}`;
+  // Credit notes are always wholesale, so a retail-only view has none.
+  const creditCols =
+    channel === 'retail'
+      ? sql`SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0`
+      : sql`
+        SELECT ${sql.raw(SQL_KAMPALA_DAY('sd.created_at'))},
+               cl.product_id,
+               os.cashier_id,
+               'wholesale',
+               NULL,
+               0,
+               -cl.qty_base,
+               -cl.line_total,
+               -(cl.qty_base * ol.cost_base)
+        FROM credit_note_lines cl
+        JOIN sales_documents sd ON sd.id = cl.document_id
+        JOIN sale_lines ol ON ol.id = cl.original_line_id
+        JOIN sales os ON os.id = ol.sale_id
+        WHERE sd.created_at >= ${fromIso} AND sd.created_at < ${toExclusiveIso}`;
+  return sql`
+    SELECT ${sql.raw(SQL_KAMPALA_DAY('s.created_at'))} AS day,
+           sl.product_id AS product_id,
+           s.cashier_id AS cashier_id,
+           s.channel AS channel,
+           s.id AS sale_id,
+           ${sql.raw(SALE_LINE_OPEN_QTY_SQL)} AS open_qty,
+           sl.qty_base AS qty_base,
+           sl.qty * sl.unit_price - sl.discount AS revenue,
+           ${sql.raw(SALE_LINE_COST_SQL)} AS cost
+    FROM sale_lines sl
+    JOIN sales s ON s.id = sl.sale_id
+    WHERE s.status = 'completed'
+      AND s.created_at >= ${fromIso} AND s.created_at < ${toExclusiveIso}${channelSale}
+    UNION ALL
+    ${creditCols}`;
+}
+
+function toRow(
+  key: string,
+  label: string,
+  r: { sales: number; qty: number; revenue: number; cost: number },
+  costsHidden: boolean,
+): SalesReportRow {
+  const profit = r.revenue - r.cost;
+  return {
+    key,
+    label,
+    salesCount: r.sales,
+    qtyBase: r.qty,
+    revenueUgx: r.revenue,
+    costUgx: costsHidden ? null : r.cost,
+    profitUgx: costsHidden ? null : profit,
+    marginBps: costsHidden ? null : ratioBps(profit, r.revenue),
+  };
+}
+
+export function productLabel(p: {
+  brand_name: string;
+  strength_value?: string | null;
+  strength_unit?: string | null;
+  dosage_form?: string | null;
+}): string {
+  const strength = p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '';
+  return [p.brand_name, strength, p.dosage_form ?? ''].filter((x) => x !== '').join(' ');
+}
+
+/**
+ * Sales and gross profit (PLAN §11.4) by day, product, category (therapeutic class), staff member
+ * or channel (retail / wholesale), batch-cost based: each sold line carries the cost of the batch
+ * it came from (FEFO), so profit is real margin, not a margin on the latest purchase price.
+ */
+export async function salesReport(
+  db: Kysely<LedgerDatabase>,
+  params: SalesReportParams,
+): Promise<SalesReport> {
+  const access = await requireReportAccess(db, params.actorUserId);
+  const costsHidden = !access.canViewCosts;
+  const channel = params.channel ?? 'all';
+  const { fromIso, toExclusiveIso } = rangeBounds(params);
+  const facts = salesFacts(fromIso, toExclusiveIso, channel);
+
+  let keyExpr: string;
+  let labelExpr: string;
+  let join = '';
+  switch (params.groupBy) {
+    case 'day':
+      keyExpr = 'f.day';
+      labelExpr = 'f.day';
+      break;
+    case 'channel':
+      keyExpr = 'f.channel';
+      labelExpr = 'f.channel';
+      break;
+    case 'staff':
+      keyExpr = 'f.cashier_id';
+      labelExpr = 'u.display_name';
+      join = 'LEFT JOIN users u ON u.id = f.cashier_id';
+      break;
+    case 'category':
+      join = 'JOIN products p ON p.id = f.product_id';
+      keyExpr = "COALESCE(NULLIF(p.therapeutic_class, ''), 'Uncategorised')";
+      labelExpr = keyExpr;
+      break;
+    case 'product':
+      join = 'JOIN products p ON p.id = f.product_id';
+      keyExpr = 'f.product_id';
+      labelExpr = `p.brand_name || CASE WHEN p.strength_value IS NOT NULL AND p.strength_value <> '' THEN ' ' || p.strength_value || COALESCE(p.strength_unit, '') ELSE '' END || CASE WHEN p.dosage_form IS NOT NULL AND p.dosage_form <> '' THEN ' ' || p.dosage_form ELSE '' END`;
+      break;
+  }
+  const order = params.groupBy === 'day' ? 'k ASC' : 'revenue DESC, k ASC';
+
+  const res = await sql<FactRow>`
+    WITH f AS (${facts})
+    SELECT ${sql.raw(keyExpr)} AS k,
+           MIN(${sql.raw(labelExpr)}) AS label,
+           COUNT(DISTINCT f.sale_id) AS sales_count,
+           COALESCE(SUM(f.qty_base), 0) AS qty_base,
+           COALESCE(SUM(f.revenue), 0) AS revenue,
+           COALESCE(SUM(f.cost), 0) AS cost,
+           COALESCE(SUM(CASE WHEN f.sale_id IS NOT NULL AND f.open_qty > 0 THEN 1 ELSE 0 END), 0) AS uncosted
+    FROM f ${sql.raw(join)}
+    GROUP BY k
+    ORDER BY ${sql.raw(order)}`.execute(db);
+
+  const rows = res.rows.map((r) =>
+    toRow(
+      r.k,
+      r.label ?? r.k,
+      { sales: r.sales_count, qty: r.qty_base, revenue: r.revenue, cost: r.cost },
+      costsHidden,
+    ),
+  );
+
+  // The grand total counts each sale once even when a group split it (category, product).
+  const tot = await sql<{ sales_count: number; qty_base: number; revenue: number; cost: number }>`
+    WITH f AS (${facts})
+    SELECT COUNT(DISTINCT sale_id) AS sales_count,
+           COALESCE(SUM(qty_base), 0) AS qty_base,
+           COALESCE(SUM(revenue), 0) AS revenue,
+           COALESCE(SUM(cost), 0) AS cost
+    FROM f`.execute(db);
+  const t = tot.rows[0] ?? { sales_count: 0, qty_base: 0, revenue: 0, cost: 0 };
+  const uncosted = res.rows.reduce((a, r) => a + r.uncosted, 0);
+
+  return {
+    params: { fromDay: params.fromDay, toDay: params.toDay, groupBy: params.groupBy, channel },
+    rows,
+    totals: toRow(
+      'total',
+      'Total',
+      { sales: t.sales_count, qty: t.qty_base, revenue: t.revenue, cost: t.cost },
+      costsHidden,
+    ),
+    costsHidden,
+    uncostedLines: costsHidden ? 0 : uncosted,
+  };
+}

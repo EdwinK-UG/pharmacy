@@ -1,0 +1,135 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import { strFromU8, unzipSync } from 'fflate';
+import {
+  CASHIER,
+  openApp,
+  PHARMACIST,
+  seedUsers,
+  switchTo,
+  waitForSearchReady,
+} from './auth-helpers.js';
+
+async function seedAndSell(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    if (!win.__DAWA_TEST_SEED_POS__) throw new Error('__DAWA_TEST_SEED_POS__ not available');
+    await win.__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  const search = page.getByTestId('pos-search-input');
+  await search.focus();
+  for (const [text, hit] of [
+    ['pcm', 'Panadol'],
+    ['amox', 'Amoxyl'],
+    ['coartem', 'Coartem'],
+  ] as const) {
+    await search.fill(text);
+    await expect(page.getByTestId('pos-search-results')).toContainText(hit);
+    await page.keyboard.press('Enter');
+  }
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 26,000');
+  await page.keyboard.press('F9');
+  await expect(page.getByTestId('pos-status-banner')).toContainText('UGX 26,000');
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
+}
+
+test('M13 reports: sales and profit on screen, Excel and PDF export offline with the licence watermark, costs hidden from a cashier', async ({
+  page,
+  context,
+}) => {
+  const external: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (
+      url.startsWith('http://127.0.0.1') ||
+      url.startsWith('http://localhost') ||
+      url.startsWith('data:') ||
+      url.startsWith('blob:')
+    ) {
+      return route.continue();
+    }
+    external.push(url);
+    return route.abort();
+  });
+
+  const licence = await openApp(page);
+  await seedAndSell(page);
+  await seedUsers(page);
+
+  // Everything below runs with the network off: reports and both exports are local.
+  await context.setOffline(true);
+
+  await page.getByTestId('nav-reports').click();
+  await expect(page.getByTestId('reports-view')).toBeVisible();
+  await page.getByTestId('rpt-pick-sales').click();
+  const doc = page.getByTestId('rpt-doc');
+  await expect(doc).toContainText('Sales and gross profit');
+  // One completed sale of UGX 26,000, today (Kampala).
+  const totals = page.getByTestId('rpt-totals').first();
+  await expect(totals).toContainText('26,000');
+  // The owner sees cost and profit: no dash in the totals row, and a margin percentage.
+  await expect(totals).toContainText('%');
+  await expect(totals).not.toContainText('–');
+  await page.getByTestId('rpt-groupby').selectOption('product');
+  await expect(page.getByTestId('rpt-row')).toHaveCount(3);
+
+  // The other reports open and answer too.
+  for (const kind of [
+    'day-close',
+    'stock-valuation',
+    'expiry-risk',
+    'receivables',
+    'movers',
+    'supplier-prices',
+    'expiry-losses',
+    'negative-stock',
+  ]) {
+    await page.getByTestId(`rpt-pick-${kind}`).click();
+    await expect(page.getByTestId('rpt-doc')).toHaveAttribute('data-kind', kind);
+    await expect(page.getByTestId('rpt-error')).toHaveCount(0);
+  }
+
+  // Excel export of the sales report.
+  await page.getByTestId('rpt-pick-sales').click();
+  await expect(page.getByTestId('rpt-doc')).toHaveAttribute('data-kind', 'sales');
+  const [xlsx] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('rpt-export-xlsx').click(),
+  ]);
+  expect(xlsx.suggestedFilename()).toMatch(/^sales-.*\.xlsx$/);
+  const xlsxPath = await xlsx.path();
+  const xlsxBytes = new Uint8Array(readFileSync(xlsxPath));
+  expect([xlsxBytes[0], xlsxBytes[1]]).toEqual([0x50, 0x4b]);
+  const parts = unzipSync(xlsxBytes);
+  const sheet = strFromU8(parts['xl/worksheets/sheet1.xml'] ?? new Uint8Array());
+  // Integer UGX, stored as plain numbers.
+  expect(sheet).toContain('<v>26000</v>');
+  const core = strFromU8(parts['docProps/core.xml'] ?? new Uint8Array());
+  expect(core).toContain(licence.licenceId);
+  const custom = strFromU8(parts['docProps/custom.xml'] ?? new Uint8Array());
+  expect(custom).toMatch(/DawaWatermark[\s\S]*wm_[0-9a-f]{16}/);
+
+  // PDF export of the same report.
+  const [pdf] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('rpt-export-pdf').click(),
+  ]);
+  expect(pdf.suggestedFilename()).toMatch(/^sales-.*\.pdf$/);
+  const pdfRaw = readFileSync(await pdf.path()).toString('latin1');
+  expect(pdfRaw.startsWith('%PDF-')).toBe(true);
+  expect(pdfRaw).toContain('/DawaLicenceId');
+  expect(pdfRaw).toContain('/DawaWatermark');
+  const hex = (s: string) => Buffer.from(s, 'utf16le').swap16().toString('hex').toUpperCase();
+  expect(pdfRaw.toUpperCase()).toContain(hex(licence.licenceId));
+
+  // A cashier has no Reports tab; the pharmacist (costs.view by default) has.
+  await context.setOffline(false);
+  await switchTo(page, CASHIER.name, CASHIER.pin);
+  await expect(page.getByTestId('nav-reports')).toHaveCount(0);
+  await switchTo(page, PHARMACIST.name, PHARMACIST.pin);
+  await expect(page.getByTestId('nav-reports')).toBeVisible();
+
+  expect(external, `unexpected external requests: ${external.join(', ')}`).toEqual([]);
+});

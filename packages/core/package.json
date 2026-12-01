@@ -1,0 +1,26 @@
+{
+  "name": "@dawa/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@dawa/db": "workspace:*",
+    "@dawa/licensing": "workspace:*",
+    "@dawa/notify": "workspace:*",
+    "@dawa/rules": "workspace:*",
+    "@noble/hashes": "2.2.0",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@dawa/desktop",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "node scripts/tauri-run.mjs dev",
+    "build:windows": "node scripts/tauri-run.mjs build --bundles nsis"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.9.6"
+  }
+}

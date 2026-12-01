@@ -1,0 +1,21 @@
+SIZE 50 mm,30 mm
+GAP 2 mm,0 mm
+DIRECTION 1
+DENSITY 8
+REFERENCE 0,0
+CLS
+TEXT 32,6,"1",0,1,1,"TITANIUM FAMILY MEDICARE"
+TEXT 33,6,"1",0,1,1,"TITANIUM FAMILY MEDICARE"
+TEXT 32,26,"1",0,1,1,"Masanafu, Sentema Road, Kampala"
+TEXT 32,46,"1",0,1,1,"------------------------------------------"
+TEXT 32,66,"1",0,1,1,"Patient: Nakato Sarah"
+TEXT 32,86,"1",0,1,1,"Amoxicillin 500mg"
+TEXT 33,86,"1",0,1,1,"Amoxicillin 500mg"
+TEXT 32,106,"1",0,1,1,"(Amoxicillin)"
+TEXT 32,126,"1",0,1,1,"Qty: 15 capsule | 28/11/2026"
+TEXT 32,146,"1",0,1,1,"Dispensed by: EK"
+TEXT 32,166,"1",0,1,1,"Take 1 capsule 3 times a day for 5 days"
+TEXT 33,166,"1",0,1,1,"Take 1 capsule 3 times a day for 5 days"
+TEXT 32,186,"1",0,1,1,"! Keep out of reach of children"
+TEXT 32,206,"1",0,1,1,"! Complete the course"
+PRINT 1,1

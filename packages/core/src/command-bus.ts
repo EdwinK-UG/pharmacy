@@ -1,0 +1,552 @@
+import type { LedgerDatabase } from '@dawa/db';
+import type { Kysely, Transaction } from 'kysely';
+import {
+  checkBatchSellable,
+  SafetyBlockError,
+  toKampalaIsoDate,
+  type BatchStatus,
+} from './fefo.js';
+import {
+  computeOpHash,
+  GENESIS_HASH,
+  verifyHashChain,
+  type DeviceChainHead,
+  type VerifyChainOptions,
+} from './hash-chain.js';
+import { guardNotificationOp } from './alert-guards.js';
+import {
+  authorizeOp,
+  canonicalSaleOverrides,
+  guardDutyOp,
+  guardPharmacistOnDuty,
+  guardUserOp,
+} from './authorization.js';
+import {
+  enforceLicence,
+  guardLicenceInstall,
+  readLicence,
+  type LicenceEnforcement,
+  type LicenceReadout,
+} from './licence-gate.js';
+import { loadSettings } from './settings.js';
+import { HlcClock } from './hlc.js';
+import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
+import { applyOpToProjections } from './projections.js';
+import { generateUlid } from './ulid.js';
+import { baseQty } from './units.js';
+import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
+import {
+  guardRetailSale,
+  guardShiftOpened,
+  guardSaleReversal,
+  guardVoidLinks,
+  guardWholesaleCash,
+} from './sale-guards.js';
+import {
+  guardWholesaleInvoice,
+  guardWholesalePayment,
+  guardWholesaleReturn,
+} from './wholesale-guards.js';
+
+export interface CommandContext {
+  tenantId: string;
+  branchId: string;
+  deviceId: string;
+  actorUserId: string;
+  approverUserId?: string | null;
+  /** ISO date YYYY-MM-DD in Africa/Kampala timezone for expiry safety checks. */
+  asOfDateIso?: string;
+  /** Optional wall-clock override for deterministic tests. */
+  nowMs?: number;
+}
+
+export interface LedgerCommand<T extends LedgerOpType = LedgerOpType> {
+  type: T;
+  payload: LedgerOpPayloadMap[T];
+}
+
+/**
+ * Single write gateway for all ledger mutations (PLAN §16 rule 2):
+ * - Validates typed command payloads with Zod
+ * - Enforces built-in patient-safety stock blocks (expired/recalled/quarantined/damaged)
+ * - Emits a ULID + HLC + per-device monotonic seq + SHA-256 hash-chained Op
+ * - Persists the Op and updates projections inside one SQLite transaction
+ */
+export class CommandBus {
+  private readonly clock: HlcClock;
+  private seeded = false;
+
+  constructor(
+    private readonly db: Kysely<LedgerDatabase>,
+    private readonly deviceId: string,
+    /**
+     * Licensing enforcement (PLAN §16 rule 10). Required, so leaving it out is a compile error;
+     * only unit tests and offline tools pass `'unenforced'` (a test scans the app source for it).
+     */
+    private readonly licence: LicenceEnforcement,
+  ) {
+    this.clock = new HlcClock(deviceId);
+  }
+
+  /**
+   * The licence as the core sees it right now (verified again from the stored file), or null on
+   * an unenforced bus. The UI reads this to explain a block; the bus enforces it regardless.
+   */
+  async readLicence(nowMs: number = Date.now()): Promise<LicenceReadout | null> {
+    if (this.licence === 'unenforced') return null;
+    return readLicence(this.db, this.licence, this.deviceId, nowMs);
+  }
+
+  /** How far the PC clock is behind the newest op this ledger has seen (0 if not behind). */
+  clockBehindMs(nowMs: number = Date.now()): number {
+    return Math.max(0, this.clock.highestWallMs - nowMs);
+  }
+
+  /**
+   * Opens a CommandBus and seeds its HlcClock from the highest stored HLC in `ops`,
+   * ensuring restarts on a PC whose wall clock moved backwards remain monotonic.
+   */
+  static async open(
+    db: Kysely<LedgerDatabase>,
+    deviceId: string,
+    licence: LicenceEnforcement,
+  ): Promise<CommandBus> {
+    const bus = new CommandBus(db, deviceId, licence);
+    await bus.seedClockFromDb(db);
+    return bus;
+  }
+
+  private async seedClockFromDb(
+    executor: Kysely<LedgerDatabase> | Transaction<LedgerDatabase>,
+  ): Promise<void> {
+    const maxRow = await executor
+      .selectFrom('ops')
+      .select('hlc')
+      .orderBy('hlc', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (maxRow?.hlc) {
+      this.clock.seed(maxRow.hlc);
+    }
+    this.seeded = true;
+  }
+
+  /**
+   * Checks whether a barcode string is already registered in `product_barcodes`.
+   */
+  async findBarcodeProductId(code: string): Promise<string | null> {
+    const existing = await this.db
+      .selectFrom('product_barcodes')
+      .select('product_id')
+      .where('code', '=', code.trim())
+      .executeTakeFirst();
+    return existing?.product_id ?? null;
+  }
+
+  async dispatch<T extends LedgerOpType>(
+    cmd: LedgerCommand<T>,
+    ctx: CommandContext,
+  ): Promise<Op<T>> {
+    if (ctx.deviceId !== this.deviceId) {
+      throw new Error(
+        `CommandContext deviceId (${ctx.deviceId}) does not match CommandBus deviceId (${this.deviceId})`,
+      );
+    }
+
+    let validatedPayload = validateOpPayload(cmd.type, cmd.payload);
+
+    return this.db.transaction().execute(async (trx) => {
+      if (!this.seeded) {
+        await this.seedClockFromDb(trx);
+      }
+
+      // Licence first: a blocked licence refuses the op before anything else is looked at.
+      if (this.licence !== 'unenforced') {
+        await enforceLicence(trx, this.licence, this.deviceId, cmd.type, ctx.nowMs ?? Date.now());
+        if (cmd.type === 'licence.installed') {
+          await guardLicenceInstall(
+            trx,
+            this.licence,
+            validatedPayload as LedgerOpPayloadMap['licence.installed'],
+          );
+        }
+      }
+
+      // Who may do this? Roles are enforced here, not only in the UI (PLAN §13).
+      const auth = await authorizeOp(trx, cmd.type, validatedPayload, {
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        deviceId: this.deviceId,
+      });
+      if (
+        cmd.type === 'user.created' ||
+        cmd.type === 'user.updated' ||
+        cmd.type === 'user.credential_set'
+      ) {
+        await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
+      } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
+        await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'shift.opened') {
+        await guardShiftOpened(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['shift.opened'],
+          this.deviceId,
+        );
+      }
+
+      // Built-in patient-safety stock check & ledger invariant validation (HANDOFF §4 rule 4)
+      if (cmd.type === 'sale.completed') {
+        const salePayload = validatedPayload as LedgerOpPayloadMap['sale.completed'];
+        const expectedTotal =
+          salePayload.subtotalUgx -
+          salePayload.discountUgx +
+          salePayload.taxUgx +
+          salePayload.roundingUgx;
+        if (salePayload.totalUgx !== expectedTotal) {
+          throw new Error(
+            `Sale total mismatch: expected ${String(expectedTotal)}, got ${String(salePayload.totalUgx)}`,
+          );
+        }
+        const totalPaid = salePayload.payments.reduce((acc, p) => acc + p.amountUgx, 0);
+        if (totalPaid < salePayload.totalUgx) {
+          throw new Error(
+            `Sale payment shortfall: paid ${String(totalPaid)}, total ${String(salePayload.totalUgx)}`,
+          );
+        }
+
+        const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(salePayload.createdAt);
+
+        await guardRetailSale(
+          trx,
+          salePayload,
+          this.deviceId,
+          auth.bootstrap || auth.holds('stock.negative_override'),
+        );
+
+        const saleSettings = await loadSettings(trx);
+        await guardPharmacistOnDuty(
+          trx,
+          salePayload.lines.map((l) => l.productId),
+          auth,
+          this.deviceId,
+          saleSettings,
+        );
+        validatedPayload = canonicalSaleOverrides(
+          salePayload,
+          saleSettings,
+        ) as typeof validatedPayload;
+
+        for (const line of salePayload.lines) {
+          if (!line.batchId) continue;
+          const batch = await trx
+            .selectFrom('batches')
+            .select(['id', 'batch_no', 'expiry_date', 'status'])
+            .where('id', '=', line.batchId)
+            .executeTakeFirst();
+          if (!batch) {
+            throw new Error(`Cannot sell from unknown batch: ${line.batchId}`);
+          }
+          const level = await trx
+            .selectFrom('stock_levels')
+            .select('qty_base')
+            .where('batch_id', '=', line.batchId)
+            .executeTakeFirst();
+          const check = checkBatchSellable(
+            {
+              status: batch.status as BatchStatus,
+              expiryDate: batch.expiry_date,
+              qtyBase: baseQty(level?.qty_base ?? 0),
+            },
+            asOfDate,
+          );
+          if (!check.sellable && check.reason !== 'empty') {
+            throw new SafetyBlockError(
+              check.reason,
+              batch.id,
+              `Blocked sale of batch ${batch.batch_no}: batch is ${check.reason}`,
+            );
+          }
+        }
+      } else if (cmd.type === 'sale.voided') {
+        const voidPayload = validatedPayload as LedgerOpPayloadMap['sale.voided'];
+        const target = await trx
+          .selectFrom('sales')
+          .select(['id', 'status', 'channel'])
+          .where('id', '=', voidPayload.originalSaleId)
+          .executeTakeFirst();
+        if (!target) {
+          throw new Error(`Cannot void unknown sale: ${voidPayload.originalSaleId}`);
+        }
+        if (target.channel === 'wholesale') {
+          throw new Error(
+            'Wholesale invoices cannot be voided from the retail till; post a customer return (credit note) instead',
+          );
+        }
+        if (target.status !== 'completed') {
+          throw new Error(
+            `Cannot void sale ${voidPayload.originalSaleId}: current status is ${target.status}`,
+          );
+        }
+        await guardSaleReversal(trx, voidPayload, this.deviceId);
+        await guardVoidLinks(trx, voidPayload);
+      } else if (cmd.type === 'sale.refunded') {
+        const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
+        const target = await trx
+          .selectFrom('sales')
+          .select(['id', 'status', 'channel'])
+          .where('id', '=', refundPayload.originalSaleId)
+          .executeTakeFirst();
+        if (!target) {
+          throw new Error(`Cannot refund unknown sale: ${refundPayload.originalSaleId}`);
+        }
+        if (target.channel === 'wholesale') {
+          throw new Error(
+            'Wholesale invoices cannot be refunded from the retail till; post a customer return (credit note) instead',
+          );
+        }
+        if (target.status !== 'completed') {
+          throw new Error(
+            `Cannot refund sale ${refundPayload.originalSaleId}: current status is ${target.status}`,
+          );
+        }
+        await guardSaleReversal(trx, refundPayload, this.deviceId);
+      } else if (cmd.type === 'grn.posted') {
+        const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
+        const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());
+        const normalizedInv = grnPayload.invoiceNo.trim().toLowerCase();
+        const existingGrns = await trx
+          .selectFrom('grns')
+          .select(['id', 'grn_no', 'invoice_no', 'status'])
+          .where('supplier_id', '=', grnPayload.supplierId)
+          .where('status', '=', 'posted')
+          .execute();
+        const dup = existingGrns.find((g) => g.invoice_no.trim().toLowerCase() === normalizedInv);
+        if (dup) {
+          throw new Error(
+            `Duplicate supplier invoice "${grnPayload.invoiceNo}" already posted on GRN ${dup.grn_no}`,
+          );
+        }
+        for (const line of grnPayload.lines) {
+          if (line.qtyBaseReceived > 0 && line.expiryDate < asOfDate) {
+            throw new SafetyBlockError(
+              'expired',
+              line.batchId,
+              `Blocked receiving expired batch ${line.batchNo} (expiry ${line.expiryDate} < ${asOfDate})`,
+            );
+          }
+        }
+      }
+
+      if (cmd.type === 'wholesale.invoice_issued') {
+        const invoicePayload = validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'];
+        await guardPharmacistOnDuty(
+          trx,
+          invoicePayload.lines.map((l) => l.productId),
+          auth,
+          this.deviceId,
+          await loadSettings(trx),
+        );
+        validatedPayload = (await guardWholesaleInvoice(trx, invoicePayload, {
+          creditOverrideApproved: auth.holds('wholesale.credit_override'),
+          ...(ctx.asOfDateIso ? { asOfDateIso: ctx.asOfDateIso } : {}),
+        })) as typeof validatedPayload;
+      } else if (cmd.type === 'wholesale.payment_received') {
+        await guardWholesalePayment(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
+        );
+        await guardWholesaleCash(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['wholesale.payment_received'],
+          this.deviceId,
+        );
+      } else if (cmd.type === 'wholesale.return_posted') {
+        let returnPayload = validatedPayload as LedgerOpPayloadMap['wholesale.return_posted'];
+        // The credit note number is allocated here, in the same transaction as the write, so two
+        // quick submits can never take the same number (final review A, item 9).
+        if (returnPayload.number === AUTO_DOCUMENT_NUMBER) {
+          returnPayload = {
+            ...returnPayload,
+            number: await nextDocumentNumber(trx, 'CN', this.deviceId),
+          };
+        }
+        validatedPayload = (await guardWholesaleReturn(
+          trx,
+          returnPayload,
+          this.deviceId,
+          await loadSettings(trx),
+        )) as typeof validatedPayload;
+      }
+
+      await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
+
+      const lastOp = await trx
+        .selectFrom('ops')
+        .select(['seq', 'hash'])
+        .where('device_id', '=', this.deviceId)
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+
+      const seq = (lastOp?.seq ?? 0) + 1;
+      const prevHash = lastOp?.hash ?? GENESIS_HASH;
+      const nowMs = ctx.nowMs ?? Date.now();
+      const id = generateUlid(nowMs);
+      const hlc = this.clock.tick(nowMs);
+      const schemaVersion = 1;
+
+      const hash = await computeOpHash({
+        id,
+        tenantId: ctx.tenantId,
+        branchId: ctx.branchId,
+        deviceId: this.deviceId,
+        seq,
+        hlc,
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        type: cmd.type,
+        payload: validatedPayload,
+        schemaVersion,
+        prevHash,
+      });
+
+      const op: Op<T> = {
+        id,
+        tenantId: ctx.tenantId,
+        branchId: ctx.branchId,
+        deviceId: this.deviceId,
+        seq,
+        hlc,
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        type: cmd.type,
+        payload: validatedPayload,
+        schemaVersion,
+        prevHash,
+        hash,
+      };
+
+      await trx
+        .insertInto('ops')
+        .values({
+          id: op.id,
+          tenant_id: op.tenantId,
+          branch_id: op.branchId,
+          device_id: op.deviceId,
+          seq: op.seq,
+          hlc: op.hlc,
+          actor_user_id: op.actorUserId,
+          approver_user_id: op.approverUserId ?? null,
+          type: op.type,
+          payload: JSON.stringify(op.payload),
+          schema_version: op.schemaVersion,
+          prev_hash: op.prevHash,
+          hash: op.hash,
+        })
+        .execute();
+
+      await applyOpToProjections(trx, op);
+      return op;
+    });
+  }
+
+  /**
+   * Ingests remote ops (full or incremental batches) in any arrival order.
+   * Verifies each device's batch against its stored chain head and `seq` continuity,
+   * skips already-stored identical ops idempotently, advances the local HLC,
+   * and applies projections so all devices converge to identical state (PLAN §3.4).
+   */
+  async ingestRemoteOps(
+    remoteOps: readonly Op[],
+    nowMs: number = Date.now(),
+    options: VerifyChainOptions & {
+      /** Runs inside the ingest transaction after the ops are applied (a restore records redactions). */
+      afterApply?: (trx: Transaction<LedgerDatabase>) => Promise<void>;
+    } = {},
+  ): Promise<{ inserted: number }> {
+    if (remoteOps.length === 0) return { inserted: 0 };
+
+    return this.db.transaction().execute(async (trx) => {
+      if (!this.seeded) {
+        await this.seedClockFromDb(trx);
+      }
+
+      const deviceIds = [...new Set(remoteOps.map((op) => op.deviceId))];
+      const storedHeads = new Map<string, DeviceChainHead>();
+
+      for (const deviceId of deviceIds) {
+        const head = await trx
+          .selectFrom('ops')
+          .select(['seq', 'hash'])
+          .where('device_id', '=', deviceId)
+          .orderBy('seq', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        if (head) {
+          storedHeads.set(deviceId, { seq: head.seq, hash: head.hash });
+        }
+      }
+
+      const newOps: Op[] = [];
+      for (const op of remoteOps) {
+        const head = storedHeads.get(op.deviceId);
+        if (head && op.seq <= head.seq) {
+          const existing = await trx
+            .selectFrom('ops')
+            .select(['id', 'hash'])
+            .where('device_id', '=', op.deviceId)
+            .where('seq', '=', op.seq)
+            .executeTakeFirst();
+          if (!existing || existing.id !== op.id || existing.hash !== op.hash) {
+            throw new Error(
+              `Conflicting remote op at device=${op.deviceId} seq=${String(op.seq)}: expected ${existing?.id ?? 'none'}/${existing?.hash ?? 'none'}, got ${op.id}/${op.hash}`,
+            );
+          }
+          continue;
+        }
+        newOps.push(op);
+      }
+
+      if (newOps.length === 0) return { inserted: 0 };
+
+      const check = await verifyHashChain(newOps, storedHeads, options);
+      if (!check.valid) {
+        throw new Error(
+          `Remote op hash-chain verification failed (${check.errors.length} error(s): ${check.errors[0]?.reason ?? 'unknown'})`,
+        );
+      }
+
+      let inserted = 0;
+      for (const op of newOps) {
+        const validatedPayload = validateOpPayload(op.type, op.payload);
+        this.clock.receive(op.hlc, nowMs);
+
+        await trx
+          .insertInto('ops')
+          .values({
+            id: op.id,
+            tenant_id: op.tenantId,
+            branch_id: op.branchId,
+            device_id: op.deviceId,
+            seq: op.seq,
+            hlc: op.hlc,
+            actor_user_id: op.actorUserId,
+            approver_user_id: op.approverUserId ?? null,
+            type: op.type,
+            // The bytes the hash chain was verified over, not Zod's re-serialised copy: a newer
+            // device's extra field must not turn into a false hash_mismatch on the next check.
+            payload: JSON.stringify(op.payload),
+            schema_version: op.schemaVersion,
+            prev_hash: op.prevHash,
+            hash: op.hash,
+          })
+          .execute();
+
+        await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
+        inserted += 1;
+      }
+      if (options.afterApply) await options.afterApply(trx);
+      return { inserted };
+    });
+  }
+}

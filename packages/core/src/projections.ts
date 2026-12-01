@@ -1,0 +1,2360 @@
+import type { LedgerDatabase } from '@dawa/db';
+import { sql, type Kysely, type Transaction } from 'kysely';
+import {
+  verifyHashChain,
+  type ChainedOp,
+  type HashChainError,
+  type VerifyChainOptions,
+} from './hash-chain.js';
+import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
+
+type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
+
+function isNewerLww(
+  candidateHlc: string,
+  candidateOpId: string,
+  existingHlc: string,
+  existingOpId: string,
+): boolean {
+  if (candidateHlc !== existingHlc) {
+    return candidateHlc > existingHlc;
+  }
+  return candidateOpId > existingOpId;
+}
+
+async function shouldApplyField(
+  trx: DbOrTrx,
+  entityType: string,
+  entityId: string,
+  field: string,
+  hlc: string,
+  opId: string,
+): Promise<boolean> {
+  const existing = await trx
+    .selectFrom('entity_field_hlc')
+    .select(['hlc', 'op_id'])
+    .where('entity_type', '=', entityType)
+    .where('entity_id', '=', entityId)
+    .where('field', '=', field)
+    .executeTakeFirst();
+
+  if (existing && !isNewerLww(hlc, opId, existing.hlc, existing.op_id)) {
+    return false;
+  }
+
+  await trx
+    .insertInto('entity_field_hlc')
+    .values({
+      entity_type: entityType,
+      entity_id: entityId,
+      field,
+      hlc,
+      op_id: opId,
+    })
+    .onConflict((oc) =>
+      oc.columns(['entity_type', 'entity_id', 'field']).doUpdateSet({
+        hlc,
+        op_id: opId,
+      }),
+    )
+    .execute();
+
+  return true;
+}
+
+/**
+ * Recomputes a single batch's stock_levels row strictly from SUM(stock_movements.qty_base).
+ * Stock quantities are NEVER written directly — they are always derived from movements.
+ */
+async function syncBatchStockLevel(
+  trx: DbOrTrx,
+  batchId: string,
+  productId: string,
+): Promise<void> {
+  const row = await trx
+    .selectFrom('stock_movements')
+    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
+    .where('batch_id', '=', batchId)
+    .executeTakeFirst();
+
+  const total = Number(row?.total ?? 0);
+  await trx
+    .insertInto('stock_levels')
+    .values({
+      batch_id: batchId,
+      product_id: productId,
+      qty_base: total,
+    })
+    .onConflict((oc) =>
+      oc.column('batch_id').doUpdateSet({
+        product_id: productId,
+        qty_base: total,
+      }),
+    )
+    .execute();
+}
+
+async function recordMovement(
+  trx: DbOrTrx,
+  movement: {
+    id: string;
+    opId: string;
+    batchId: string;
+    productId: string;
+    qtyBase: number;
+    type: string;
+    refType?: string | null;
+    refId?: string | null;
+    reason?: string | null;
+  },
+): Promise<void> {
+  await trx
+    .insertInto('stock_movements')
+    .values({
+      id: movement.id,
+      op_id: movement.opId,
+      batch_id: movement.batchId,
+      product_id: movement.productId,
+      qty_base: movement.qtyBase,
+      type: movement.type,
+      ref_type: movement.refType ?? null,
+      ref_id: movement.refId ?? null,
+      reason: movement.reason ?? null,
+    })
+    .onConflict((oc) => oc.column('id').doNothing())
+    .execute();
+
+  await syncBatchStockLevel(trx, movement.batchId, movement.productId);
+}
+
+/**
+ * Reconciles unresolved negative-stock movements for `productId` against a newly received batch,
+ * strictly capped by `receivedQtyBase` so the batch never drops below 0. Any uncovered negative
+ * remainder stays open (`reconciled_batch_id IS NULL`) for the next batch or GRN (Q06 FEFO).
+ */
+async function reconcileUnallocatedStockForBatch(
+  trx: DbOrTrx,
+  opId: string,
+  batchId: string,
+  productId: string,
+  receivedQtyBase: number,
+  reason: string,
+): Promise<void> {
+  let remainingInBatch = receivedQtyBase;
+  if (remainingInBatch <= 0) return;
+
+  const unresolved = await trx
+    .selectFrom('unallocated_stock_movements')
+    .selectAll()
+    .where('product_id', '=', productId)
+    .where('reconciled_batch_id', 'is', null)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  for (const neg of unresolved) {
+    if (remainingInBatch <= 0) break;
+    const needed = Math.abs(neg.qty_base);
+    if (needed <= 0) continue;
+    const take = Math.min(needed, remainingInBatch);
+
+    await recordMovement(trx, {
+      id: `reconcile-${neg.id}-${batchId}`,
+      opId,
+      batchId,
+      productId,
+      qtyBase: -take,
+      type: 'sale',
+      refType: 'negative_reconcile',
+      refId: neg.id,
+      reason,
+    });
+
+    remainingInBatch -= take;
+    if (take === needed) {
+      await trx
+        .updateTable('unallocated_stock_movements')
+        .set({
+          qty_base: 0,
+          reconciled_batch_id: batchId,
+          reconciled_op_id: opId,
+        })
+        .where('id', '=', neg.id)
+        .execute();
+    } else {
+      // Partial coverage: keep the remaining negative balance open for the next batch/GRN
+      await trx
+        .updateTable('unallocated_stock_movements')
+        .set({
+          qty_base: -(needed - take),
+        })
+        .where('id', '=', neg.id)
+        .execute();
+    }
+  }
+}
+
+/** Cash that stayed in the drawer for a sale: cash tendered minus the change handed back. */
+async function saleNetCashUgx(trx: DbOrTrx, saleId: string): Promise<number> {
+  const sale = await trx
+    .selectFrom('sales')
+    .select('total')
+    .where('id', '=', saleId)
+    .executeTakeFirst();
+  if (!sale) return 0;
+  const pays = await trx
+    .selectFrom('payments')
+    .select(['method', 'amount'])
+    .where('sale_id', '=', saleId)
+    .execute();
+  const tendered = pays.reduce((a, x) => a + x.amount, 0);
+  const cash = pays.filter((x) => x.method === 'cash').reduce((a, x) => a + x.amount, 0);
+  return Math.max(0, cash - Math.max(0, tendered - sale.total));
+}
+
+/**
+ * Remembers that a retail void or refund happened in `shiftId`, with the cash that left the drawer
+ * (final review A, item 7). Ops without a shift (written before the field existed) leave nothing:
+ * the Z-report then nets them in the sale's own shift as it always did.
+ */
+async function recordSaleReversalCash(
+  trx: DbOrTrx,
+  kind: 'sale_void' | 'sale_refund',
+  id: string,
+  saleId: string,
+  shiftId: string | null | undefined,
+  at: string,
+): Promise<void> {
+  if (!shiftId) return;
+  await trx
+    .insertInto('shift_cash_events')
+    .values({
+      id,
+      kind,
+      shift_id: shiftId,
+      sale_id: saleId,
+      amount_ugx: await saleNetCashUgx(trx, saleId),
+      at,
+    })
+    .onConflict((oc) => oc.column('id').doNothing())
+    .execute();
+}
+
+/**
+ * Voids one no-stock sale line (Q06). The line is found by `sale_lines.movement_id`, not by
+ * quantity. Every `negative_reconcile` movement a delivery already booked against it is
+ * compensated (the stock goes back into the batch that was charged), then whatever part is still
+ * open is cancelled so a later GRN does not charge it (final review A, MUST 2).
+ */
+async function voidUnallocatedSaleLine(
+  trx: DbOrTrx,
+  opId: string,
+  voidId: string,
+  reason: string,
+  saleId: string,
+  line: { movementId: string; originalMovementId: string },
+): Promise<void> {
+  const saleLine = await trx
+    .selectFrom('sale_lines')
+    .select(['id', 'product_id'])
+    .where('movement_id', '=', line.originalMovementId)
+    .where('sale_id', '=', saleId)
+    .executeTakeFirst();
+  if (!saleLine) return;
+
+  const covered = await trx
+    .selectFrom('stock_movements')
+    .select(['id', 'batch_id', 'product_id', 'qty_base'])
+    .where('ref_type', '=', 'negative_reconcile')
+    .where('ref_id', '=', line.originalMovementId)
+    .orderBy('id', 'asc')
+    .execute();
+  for (const m of covered) {
+    await recordMovement(trx, {
+      id: `${line.movementId}:${m.id}`,
+      opId,
+      batchId: m.batch_id,
+      productId: m.product_id,
+      qtyBase: -m.qty_base,
+      type: 'refund',
+      refType: 'sale_void',
+      refId: voidId,
+      reason,
+    });
+  }
+
+  // The part no delivery has covered yet is cancelled (a fully covered row is already settled).
+  await trx
+    .updateTable('unallocated_stock_movements')
+    .set({ qty_base: 0, reconciled_batch_id: 'VOIDED', reconciled_op_id: opId })
+    .where('id', '=', line.originalMovementId)
+    .where('reconciled_batch_id', 'is', null)
+    .execute();
+}
+
+/** Derives `sales_documents.status` from totals so replays and syncs converge identically. */
+async function refreshDocumentStatus(trx: DbOrTrx, documentId: string): Promise<void> {
+  const doc = await trx
+    .selectFrom('sales_documents')
+    .select(['total_ugx', 'paid_ugx', 'credited_ugx'])
+    .where('id', '=', documentId)
+    .executeTakeFirst();
+  if (!doc) return;
+  const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
+  const status =
+    outstanding <= 0 ? 'paid' : doc.paid_ugx + doc.credited_ugx > 0 ? 'partial' : 'issued';
+  await trx.updateTable('sales_documents').set({ status }).where('id', '=', documentId).execute();
+}
+
+type SaleCompletedPayload = LedgerOpPayloadMap['sale.completed'];
+
+/** Inserts the `sales` / `sale_lines` / `payments` rows and stock movements for one sale. */
+async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload): Promise<void> {
+  await trx
+    .insertInto('sales')
+    .values({
+      id: p.saleId,
+      number: p.number,
+      branch_id: op.branchId,
+      device_id: op.deviceId,
+      cashier_id: p.cashierId,
+      customer_id: p.customerId ?? null,
+      channel: p.channel,
+      status: 'completed',
+      subtotal: p.subtotalUgx,
+      discount: p.discountUgx,
+      tax: p.taxUgx,
+      total: p.totalUgx,
+      rounding: p.roundingUgx,
+      created_at: p.createdAt,
+      shift_id: p.shiftId ?? null,
+      efris_fdn: p.efrisFdn ?? null,
+    })
+    .onConflict((oc) => oc.column('id').doNothing())
+    .execute();
+
+  for (const line of p.lines) {
+    await trx
+      .insertInto('sale_lines')
+      .values({
+        id: line.lineId,
+        sale_id: p.saleId,
+        product_id: line.productId,
+        batch_id: line.batchId,
+        unit_level: line.unitLevel,
+        qty: line.qty,
+        qty_base: line.qtyBase,
+        unit_price: line.unitPriceUgx,
+        discount: line.discountUgx,
+        cost_base: line.costBaseUgx,
+        label_instructions: line.labelInstructions ?? null,
+        movement_id: line.movementId,
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
+
+    if (line.batchId) {
+      await recordMovement(trx, {
+        id: line.movementId,
+        opId: op.id,
+        batchId: line.batchId,
+        productId: line.productId,
+        qtyBase: -line.qtyBase,
+        type: 'sale',
+        refType: 'sale',
+        refId: p.saleId,
+      });
+    } else {
+      // Unallocated negative-stock sale (Q06): tracked until reconciled on next GRN
+      await trx
+        .insertInto('unallocated_stock_movements')
+        .values({
+          id: line.movementId,
+          op_id: op.id,
+          product_id: line.productId,
+          qty_base: -line.qtyBase,
+          reconciled_batch_id: null,
+          reconciled_op_id: null,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+    }
+  }
+
+  for (const pay of p.payments) {
+    await trx
+      .insertInto('payments')
+      .values({
+        id: pay.paymentId,
+        sale_id: p.saleId,
+        method: pay.method,
+        amount: pay.amountUgx,
+        ref: pay.ref ?? null,
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
+  }
+}
+
+/**
+ * Applies a single validated Op to SQLite projection tables inside an existing transaction.
+ * Designed to be idempotent and order-independent (per-field LWW for attributes + commutative
+ * movement sums for stock) so ops from multiple devices converge identically.
+ */
+export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> {
+  switch (op.type) {
+    case 'generic.upserted': {
+      const p = validateOpPayload('generic.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('generics')
+        .select('id')
+        .where('id', '=', p.genericId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('generics')
+          .values({
+            id: p.genericId,
+            inn_name: p.fields.innName ?? p.genericId,
+            synonyms: JSON.stringify(p.fields.synonyms ?? []),
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const updates: Record<string, unknown> = {};
+      if (p.fields.innName !== undefined) {
+        if (await shouldApplyField(trx, 'generic', p.genericId, 'innName', op.hlc, op.id)) {
+          updates.inn_name = p.fields.innName;
+        }
+      }
+      if (p.fields.synonyms !== undefined) {
+        if (await shouldApplyField(trx, 'generic', p.genericId, 'synonyms', op.hlc, op.id)) {
+          updates.synonyms = JSON.stringify(p.fields.synonyms);
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('generics').set(updates).where('id', '=', p.genericId).execute();
+      }
+      return;
+    }
+
+    case 'product.upserted': {
+      const payload = validateOpPayload('product.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('products')
+        .select('id')
+        .where('id', '=', payload.productId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('products')
+          .values({
+            id: payload.productId,
+            generic_id: payload.fields.genericId ?? null,
+            brand_name: payload.fields.brandName ?? payload.productId,
+            strength_value: payload.fields.strengthValue ?? null,
+            strength_unit: payload.fields.strengthUnit ?? null,
+            dosage_form: payload.fields.dosageForm ?? null,
+            route: payload.fields.route ?? null,
+            manufacturer: payload.fields.manufacturer ?? null,
+            nda_reg_no: payload.fields.ndaRegNo ?? null,
+            reg_class: payload.fields.regClass ?? 'OTC',
+            is_controlled: payload.fields.isControlled ? 1 : 0,
+            cold_chain: payload.fields.coldChain ? 1 : 0,
+            storage_note: payload.fields.storageNote ?? null,
+            therapeutic_class: payload.fields.therapeuticClass ?? null,
+            lasa_flag: payload.fields.lasaFlag ? 1 : 0,
+            active: payload.fields.active === false ? 0 : 1,
+            vat_code: payload.fields.vatCode ?? null,
+            efris_commodity_code: payload.fields.efrisCommodityCode ?? null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const fieldMap: Array<
+        [
+          keyof LedgerOpPayloadMap['product.upserted']['fields'],
+          keyof LedgerDatabase['products'],
+          unknown,
+        ]
+      > = [
+        ['genericId', 'generic_id', payload.fields.genericId],
+        ['brandName', 'brand_name', payload.fields.brandName],
+        ['strengthValue', 'strength_value', payload.fields.strengthValue],
+        ['strengthUnit', 'strength_unit', payload.fields.strengthUnit],
+        ['dosageForm', 'dosage_form', payload.fields.dosageForm],
+        ['route', 'route', payload.fields.route],
+        ['manufacturer', 'manufacturer', payload.fields.manufacturer],
+        ['ndaRegNo', 'nda_reg_no', payload.fields.ndaRegNo],
+        ['regClass', 'reg_class', payload.fields.regClass],
+        [
+          'isControlled',
+          'is_controlled',
+          payload.fields.isControlled === undefined
+            ? undefined
+            : payload.fields.isControlled
+              ? 1
+              : 0,
+        ],
+        [
+          'coldChain',
+          'cold_chain',
+          payload.fields.coldChain === undefined ? undefined : payload.fields.coldChain ? 1 : 0,
+        ],
+        ['storageNote', 'storage_note', payload.fields.storageNote],
+        ['therapeuticClass', 'therapeutic_class', payload.fields.therapeuticClass],
+        [
+          'lasaFlag',
+          'lasa_flag',
+          payload.fields.lasaFlag === undefined ? undefined : payload.fields.lasaFlag ? 1 : 0,
+        ],
+        [
+          'active',
+          'active',
+          payload.fields.active === undefined ? undefined : payload.fields.active ? 1 : 0,
+        ],
+        ['vatCode', 'vat_code', payload.fields.vatCode],
+        ['efrisCommodityCode', 'efris_commodity_code', payload.fields.efrisCommodityCode],
+      ];
+
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        const win = await shouldApplyField(
+          trx,
+          'product',
+          payload.productId,
+          fieldKey,
+          op.hlc,
+          op.id,
+        );
+        if (win) {
+          updates[colName] = val;
+        }
+      }
+
+      if (Object.keys(updates).length > 0) {
+        await trx
+          .updateTable('products')
+          .set(updates)
+          .where('id', '=', payload.productId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'product_unit.upserted': {
+      const p = validateOpPayload('product_unit.upserted', op.payload);
+      const unitEntityId = `${p.productId}:${p.level}`;
+      const win = await shouldApplyField(trx, 'product_unit', unitEntityId, 'unit', op.hlc, op.id);
+      if (!win) return;
+
+      await trx
+        .insertInto('product_units')
+        .values({
+          product_id: p.productId,
+          level: p.level,
+          name: p.name,
+          base_qty: p.baseQty,
+          sell_price: p.sellPriceUgx,
+          barcode: p.barcode ?? null,
+          splittable: p.splittable ? 1 : 0,
+        })
+        .onConflict((oc) =>
+          oc.columns(['product_id', 'level']).doUpdateSet({
+            name: p.name,
+            base_qty: p.baseQty,
+            sell_price: p.sellPriceUgx,
+            barcode: p.barcode ?? null,
+            splittable: p.splittable ? 1 : 0,
+          }),
+        )
+        .execute();
+      return;
+    }
+
+    case 'product_barcode.upserted': {
+      const p = validateOpPayload('product_barcode.upserted', op.payload);
+      const win = await shouldApplyField(
+        trx,
+        'product_barcode',
+        p.barcodeId,
+        'barcode',
+        op.hlc,
+        op.id,
+      );
+      if (!win) return;
+
+      await trx
+        .insertInto('product_barcodes')
+        .values({
+          id: p.barcodeId,
+          product_id: p.productId,
+          code: p.code,
+          symbology: p.symbology,
+          unit_level: p.unitLevel,
+        })
+        .onConflict((oc) =>
+          oc.column('id').doUpdateSet({
+            product_id: p.productId,
+            code: p.code,
+            symbology: p.symbology,
+            unit_level: p.unitLevel,
+          }),
+        )
+        .execute();
+      return;
+    }
+
+    case 'supplier.upserted': {
+      const p = validateOpPayload('supplier.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('suppliers')
+        .select('id')
+        .where('id', '=', p.supplierId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('suppliers')
+          .values({
+            id: p.supplierId,
+            name: p.fields.name ?? p.supplierId,
+            tin: p.fields.tin ?? null,
+            phone: p.fields.phone ?? null,
+            email: p.fields.email ?? null,
+            address: p.fields.address ?? null,
+            return_policy_months: p.fields.returnPolicyMonths ?? null,
+            active: p.fields.active === false ? 0 : 1,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const fieldMap: Array<
+        [
+          keyof LedgerOpPayloadMap['supplier.upserted']['fields'],
+          keyof LedgerDatabase['suppliers'],
+          unknown,
+        ]
+      > = [
+        ['name', 'name', p.fields.name],
+        ['tin', 'tin', p.fields.tin],
+        ['phone', 'phone', p.fields.phone],
+        ['email', 'email', p.fields.email],
+        ['address', 'address', p.fields.address],
+        ['returnPolicyMonths', 'return_policy_months', p.fields.returnPolicyMonths],
+        ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
+      ];
+
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'supplier', p.supplierId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('suppliers').set(updates).where('id', '=', p.supplierId).execute();
+      }
+      return;
+    }
+
+    case 'location.upserted': {
+      const p = validateOpPayload('location.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('locations')
+        .select('id')
+        .where('id', '=', p.locationId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('locations')
+          .values({
+            id: p.locationId,
+            branch_id: p.fields.branchId ?? op.branchId,
+            code: p.fields.code ?? p.locationId,
+            name: p.fields.name ?? p.locationId,
+            kind: p.fields.kind ?? 'shelf',
+            active: p.fields.active === false ? 0 : 1,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const fieldMap: Array<
+        [
+          keyof LedgerOpPayloadMap['location.upserted']['fields'],
+          keyof LedgerDatabase['locations'],
+          unknown,
+        ]
+      > = [
+        ['branchId', 'branch_id', p.fields.branchId],
+        ['code', 'code', p.fields.code],
+        ['name', 'name', p.fields.name],
+        ['kind', 'kind', p.fields.kind],
+        ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
+      ];
+
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'location', p.locationId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('locations').set(updates).where('id', '=', p.locationId).execute();
+      }
+      return;
+    }
+
+    case 'batch.received': {
+      const p = validateOpPayload('batch.received', op.payload);
+      const existing = await trx
+        .selectFrom('batches')
+        .select('id')
+        .where('id', '=', p.batchId)
+        .executeTakeFirst();
+
+      if (!existing) {
+        await trx
+          .insertInto('batches')
+          .values({
+            id: p.batchId,
+            product_id: p.productId,
+            batch_no: p.batchNo,
+            expiry_date: p.expiryDate,
+            gtin: p.gtin ?? null,
+            supplier_id: p.supplierId ?? null,
+            cost_per_base_unit: p.costPerBaseUnit,
+            received_at: p.receivedAt,
+            status: 'available',
+            location_id: p.locationId ?? null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        await shouldApplyField(trx, 'batch', p.batchId, 'status', op.hlc, op.id);
+      }
+
+      await recordMovement(trx, {
+        id: p.movementId,
+        opId: op.id,
+        batchId: p.batchId,
+        productId: p.productId,
+        qtyBase: p.qtyBase,
+        type: 'receive',
+        refType: p.refType ?? 'grn',
+        refId: p.refId ?? null,
+      });
+
+      // Q06 FEFO reconciliation: cap allocation by received batch quantity so a batch never goes
+      // negative; any uncovered remainder stays unresolved for the next batch/GRN.
+      await reconcileUnallocatedStockForBatch(
+        trx,
+        op.id,
+        p.batchId,
+        p.productId,
+        p.qtyBase,
+        'Reconciled unallocated negative-stock sale on GRN receipt',
+      );
+      return;
+    }
+
+    case 'batch.status_changed': {
+      const p = validateOpPayload('batch.status_changed', op.payload);
+      const win = await shouldApplyField(trx, 'batch', p.batchId, 'status', op.hlc, op.id);
+      if (win) {
+        await trx
+          .updateTable('batches')
+          .set({ status: p.status })
+          .where('id', '=', p.batchId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'stock.moved': {
+      const p = validateOpPayload('stock.moved', op.payload);
+      await recordMovement(trx, {
+        id: p.movementId,
+        opId: op.id,
+        batchId: p.batchId,
+        productId: p.productId,
+        qtyBase: p.qtyBase,
+        type: p.movementType,
+        refType: p.refType ?? null,
+        refId: p.refId ?? null,
+        reason: p.reason ?? null,
+      });
+      return;
+    }
+
+    case 'sale.completed': {
+      const p = validateOpPayload('sale.completed', op.payload);
+      await applySaleCompleted(trx, op, p);
+      // Present only when the owner turned compliance.logOverrides on (the command layer strips it).
+      for (const [i, o] of (p.complianceOverrides ?? []).entries()) {
+        await trx
+          .insertInto('compliance_overrides')
+          .values({
+            id: `${p.saleId}:ovr:${String(i)}`,
+            document_id: p.saleId,
+            rule_id: o.ruleId,
+            reason: o.reason ?? null,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'sale.refunded': {
+      const p = validateOpPayload('sale.refunded', op.payload);
+      const existingSale = await trx
+        .selectFrom('sales')
+        .select(['id', 'status'])
+        .where('id', '=', p.originalSaleId)
+        .executeTakeFirst();
+      if (existingSale && existingSale.status !== 'completed') {
+        return;
+      }
+
+      await trx
+        .updateTable('sales')
+        .set({ status: 'refunded' })
+        .where('id', '=', p.originalSaleId)
+        .execute();
+
+      for (const line of p.lines) {
+        await recordMovement(trx, {
+          id: line.movementId,
+          opId: op.id,
+          batchId: line.batchId,
+          productId: line.productId,
+          qtyBase: line.qtyBase,
+          type: 'refund',
+          refType: 'sale_refund',
+          refId: p.refundId,
+          reason: p.reason,
+        });
+      }
+      await recordSaleReversalCash(
+        trx,
+        'sale_refund',
+        p.refundId,
+        p.originalSaleId,
+        p.shiftId,
+        p.createdAt,
+      );
+      return;
+    }
+
+    case 'sale.voided': {
+      const p = validateOpPayload('sale.voided', op.payload);
+      const existingSale = await trx
+        .selectFrom('sales')
+        .select(['id', 'status'])
+        .where('id', '=', p.originalSaleId)
+        .executeTakeFirst();
+      if (existingSale?.status === 'voided') {
+        return;
+      }
+
+      await trx
+        .updateTable('sales')
+        .set({ status: 'voided' })
+        .where('id', '=', p.originalSaleId)
+        .execute();
+
+      for (const line of p.lines) {
+        if (line.batchId !== null) {
+          await recordMovement(trx, {
+            id: line.movementId,
+            opId: op.id,
+            batchId: line.batchId,
+            productId: line.productId,
+            qtyBase: line.qtyBase,
+            type: 'refund',
+            refType: 'sale_void',
+            refId: p.voidId,
+            reason: p.reason,
+          });
+        } else if (line.originalMovementId) {
+          await voidUnallocatedSaleLine(trx, op.id, p.voidId, p.reason, p.originalSaleId, {
+            movementId: line.movementId,
+            originalMovementId: line.originalMovementId,
+          });
+        }
+      }
+      await recordSaleReversalCash(
+        trx,
+        'sale_void',
+        p.voidId,
+        p.originalSaleId,
+        p.shiftId,
+        p.voidedAt,
+      );
+      return;
+    }
+
+    case 'shift.opened': {
+      const p = validateOpPayload('shift.opened', op.payload);
+      await trx
+        .insertInto('shifts')
+        .values({
+          id: p.shiftId,
+          branch_id: op.branchId,
+          device_id: op.deviceId,
+          user_id: p.userId,
+          opened_at: p.openedAt,
+          closed_at: null,
+          opening_float: p.openingFloatUgx,
+          counted_cash: null,
+          expected_cash: null,
+          status: 'open',
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'shift.closed': {
+      const p = validateOpPayload('shift.closed', op.payload);
+      if (await shouldApplyField(trx, 'shift', p.shiftId, 'status', op.hlc, op.id)) {
+        await trx
+          .updateTable('shifts')
+          .set({
+            closed_at: p.closedAt,
+            counted_cash: p.countedCashUgx,
+            expected_cash: p.expectedCashUgx,
+            status: 'closed',
+          })
+          .where('id', '=', p.shiftId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'grn.posted': {
+      const p = validateOpPayload('grn.posted', op.payload);
+      await trx
+        .insertInto('grns')
+        .values({
+          id: p.grnId,
+          grn_no: p.grnNo,
+          supplier_id: p.supplierId,
+          invoice_no: p.invoiceNo,
+          invoice_date: p.invoiceDate,
+          status: 'posted',
+          subtotal_ugx: p.subtotalUgx,
+          discount_ugx: p.discountUgx,
+          tax_ugx: p.taxUgx,
+          total_ugx: p.totalUgx,
+          verified_by: p.verifiedBy,
+          posted_at: p.postedAt,
+          created_at: p.postedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+
+      // Process lines in FEFO order (earliest expiry first) so any unresolved negative-stock
+      // movements for the same product reconcile to the earliest-expiring received batch.
+      const sortedLines = [...p.lines].sort(
+        (a, b) => a.expiryDate.localeCompare(b.expiryDate) || a.lineId.localeCompare(b.lineId),
+      );
+
+      for (const line of sortedLines) {
+        await trx
+          .insertInto('grn_lines')
+          .values({
+            id: line.lineId,
+            grn_id: p.grnId,
+            product_id: line.productId,
+            batch_id: line.batchId,
+            description: line.description,
+            pack_text: line.packText ?? null,
+            invoiced_qty: line.invoicedQty,
+            received_qty: line.receivedQty,
+            free_qty: line.freeQty,
+            unit_level: line.unitLevel,
+            unit_base_qty: line.unitBaseQty,
+            qty_base_received: line.qtyBaseReceived,
+            unit_cost_ugx: line.unitCostUgx,
+            line_total_ugx: line.lineTotalUgx,
+            batch_no: line.batchNo,
+            expiry_date: line.expiryDate,
+            discrepancy_reason: line.discrepancyReason ?? null,
+            verified: line.verified ? 1 : 0,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+
+        if (line.qtyBaseReceived > 0) {
+          const existingBatch = await trx
+            .selectFrom('batches')
+            .select('id')
+            .where('id', '=', line.batchId)
+            .executeTakeFirst();
+
+          if (!existingBatch) {
+            await trx
+              .insertInto('batches')
+              .values({
+                id: line.batchId,
+                product_id: line.productId,
+                batch_no: line.batchNo,
+                expiry_date: line.expiryDate,
+                gtin: line.gtin ?? null,
+                supplier_id: p.supplierId,
+                cost_per_base_unit: line.costPerBaseUnitUgx,
+                received_at: p.postedAt,
+                status: 'available',
+                location_id: line.locationId ?? null,
+              })
+              .onConflict((oc) => oc.column('id').doNothing())
+              .execute();
+            await shouldApplyField(trx, 'batch', line.batchId, 'status', op.hlc, op.id);
+          }
+
+          await recordMovement(trx, {
+            id: line.movementId,
+            opId: op.id,
+            batchId: line.batchId,
+            productId: line.productId,
+            qtyBase: line.qtyBaseReceived,
+            type: 'receive',
+            refType: 'grn',
+            refId: p.grnId,
+          });
+
+          // Q06 FEFO reconciliation: cap allocation by received batch qty so Batch A exhausts to 0
+          // and any remaining negative balance spills to Batch B or stays open for the next GRN.
+          await reconcileUnallocatedStockForBatch(
+            trx,
+            op.id,
+            line.batchId,
+            line.productId,
+            line.qtyBaseReceived,
+            `Reconciled unallocated negative-stock sale on GRN ${p.grnNo}`,
+          );
+        }
+
+        // Apply owner-accepted markup selling price suggestion if provided
+        if (line.newSellPriceUgx !== undefined && line.newSellPriceUgx !== null) {
+          const unitEntityId = `${line.productId}:${line.unitLevel}`;
+          if (
+            await shouldApplyField(trx, 'product_unit', unitEntityId, 'sellPrice', op.hlc, op.id)
+          ) {
+            await trx
+              .updateTable('product_units')
+              .set({ sell_price: line.newSellPriceUgx })
+              .where('product_id', '=', line.productId)
+              .where('level', '=', line.unitLevel)
+              .execute();
+          }
+        }
+      }
+
+      await trx
+        .insertInto('supplier_payables')
+        .values({
+          id: p.payableId,
+          supplier_id: p.supplierId,
+          grn_id: p.grnId,
+          invoice_no: p.invoiceNo,
+          amount_ugx: p.totalUgx,
+          paid_ugx: 0,
+          due_date: p.dueDate ?? null,
+          status: p.totalUgx === 0 ? 'paid' : 'open',
+          created_at: p.postedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'supplier.alias_learned': {
+      const p = validateOpPayload('supplier.alias_learned', op.payload);
+      const existing = await trx
+        .selectFrom('supplier_aliases')
+        .select('id')
+        .where('id', '=', p.aliasId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('supplier_aliases')
+          .values({
+            id: p.aliasId,
+            supplier_id: p.supplierId,
+            supplier_code: p.supplierCode ?? null,
+            normalized_description: p.normalizedDescription,
+            product_id: p.productId,
+            unit_level: p.unitLevel,
+            created_at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      if (await shouldApplyField(trx, 'supplier_alias', p.aliasId, 'mapping', op.hlc, op.id)) {
+        await trx
+          .updateTable('supplier_aliases')
+          .set({
+            supplier_code: p.supplierCode ?? null,
+            normalized_description: p.normalizedDescription,
+            product_id: p.productId,
+            unit_level: p.unitLevel,
+          })
+          .where('id', '=', p.aliasId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'supplier.template_saved': {
+      const p = validateOpPayload('supplier.template_saved', op.payload);
+      const existing = await trx
+        .selectFrom('supplier_import_templates')
+        .select('id')
+        .where('id', '=', p.templateId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('supplier_import_templates')
+          .values({
+            id: p.templateId,
+            supplier_id: p.supplierId,
+            name: p.name,
+            source_kind: p.sourceKind,
+            column_map_json: p.columnMapJson,
+            updated_at: p.updatedAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      if (await shouldApplyField(trx, 'supplier_template', p.templateId, 'map', op.hlc, op.id)) {
+        await trx
+          .updateTable('supplier_import_templates')
+          .set({
+            name: p.name,
+            source_kind: p.sourceKind,
+            column_map_json: p.columnMapJson,
+            updated_at: p.updatedAt,
+          })
+          .where('id', '=', p.templateId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'setting.changed': {
+      const p = validateOpPayload('setting.changed', op.payload);
+      if (await shouldApplyField(trx, 'setting', p.key, 'value', op.hlc, op.id)) {
+        await trx
+          .insertInto('settings')
+          .values({ key: p.key, value_json: JSON.stringify(p.value) })
+          .onConflict((oc) => oc.column('key').doUpdateSet({ value_json: JSON.stringify(p.value) }))
+          .execute();
+      }
+      return;
+    }
+
+    case 'customer.upserted': {
+      const p = validateOpPayload('customer.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('customers')
+        .select('id')
+        .where('id', '=', p.customerId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('customers')
+          .values({
+            id: p.customerId,
+            name: p.fields.name ?? p.customerId,
+            type: p.fields.type ?? 'other',
+            contact_name: p.fields.contactName ?? null,
+            phone: p.fields.phone ?? null,
+            email: p.fields.email ?? null,
+            address: p.fields.address ?? null,
+            route: p.fields.route ?? null,
+            tin: p.fields.tin ?? null,
+            licence_no: p.fields.licenceNo ?? null,
+            licence_expiry: p.fields.licenceExpiry ?? null,
+            price_list_id: p.fields.priceListId ?? null,
+            credit_limit: p.fields.creditLimitUgx ?? null,
+            terms_days: p.fields.termsDays ?? 0,
+            min_shelf_life_months: p.fields.minShelfLifeMonths ?? null,
+            rep_user_id: p.fields.repUserId ?? null,
+            active: p.fields.active === false ? 0 : 1,
+            created_at: p.createdAt ?? op.hlc,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      const f = p.fields;
+      const fieldMap: Array<[string, keyof LedgerDatabase['customers'], unknown]> = [
+        ['name', 'name', f.name],
+        ['type', 'type', f.type],
+        ['contactName', 'contact_name', f.contactName],
+        ['phone', 'phone', f.phone],
+        ['email', 'email', f.email],
+        ['address', 'address', f.address],
+        ['route', 'route', f.route],
+        ['tin', 'tin', f.tin],
+        ['licenceNo', 'licence_no', f.licenceNo],
+        ['licenceExpiry', 'licence_expiry', f.licenceExpiry],
+        ['priceListId', 'price_list_id', f.priceListId],
+        ['creditLimitUgx', 'credit_limit', f.creditLimitUgx],
+        ['termsDays', 'terms_days', f.termsDays],
+        ['minShelfLifeMonths', 'min_shelf_life_months', f.minShelfLifeMonths],
+        ['repUserId', 'rep_user_id', f.repUserId],
+        ['active', 'active', f.active === undefined ? undefined : f.active ? 1 : 0],
+      ];
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'customer', p.customerId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('customers').set(updates).where('id', '=', p.customerId).execute();
+      }
+      return;
+    }
+
+    case 'price_list.upserted': {
+      const p = validateOpPayload('price_list.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('price_lists')
+        .select('id')
+        .where('id', '=', p.priceListId)
+        .executeTakeFirst();
+      if (!existing) {
+        await trx
+          .insertInto('price_lists')
+          .values({
+            id: p.priceListId,
+            name: p.fields.name ?? p.priceListId,
+            kind: p.fields.kind ?? 'wholesale',
+            active: p.fields.active === false ? 0 : 1,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      const fieldMap: Array<[string, keyof LedgerDatabase['price_lists'], unknown]> = [
+        ['name', 'name', p.fields.name],
+        ['kind', 'kind', p.fields.kind],
+        ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
+      ];
+      const updates: Record<string, unknown> = {};
+      for (const [fieldKey, colName, val] of fieldMap) {
+        if (val === undefined) continue;
+        if (await shouldApplyField(trx, 'price_list', p.priceListId, fieldKey, op.hlc, op.id)) {
+          updates[colName] = val;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('price_lists').set(updates).where('id', '=', p.priceListId).execute();
+      }
+      return;
+    }
+
+    case 'price_list_item.set': {
+      const p = validateOpPayload('price_list_item.set', op.payload);
+      const entityId = `${p.priceListId}:${p.productId}:${p.unitLevel}:${String(p.minQty)}`;
+      if (!(await shouldApplyField(trx, 'price_list_item', entityId, 'price', op.hlc, op.id))) {
+        return;
+      }
+      if (p.priceUgx === null) {
+        await trx
+          .deleteFrom('price_list_items')
+          .where('price_list_id', '=', p.priceListId)
+          .where('product_id', '=', p.productId)
+          .where('unit_level', '=', p.unitLevel)
+          .where('min_qty', '=', p.minQty)
+          .execute();
+      } else {
+        const price = p.priceUgx;
+        await trx
+          .insertInto('price_list_items')
+          .values({
+            price_list_id: p.priceListId,
+            product_id: p.productId,
+            unit_level: p.unitLevel,
+            min_qty: p.minQty,
+            price,
+          })
+          .onConflict((oc) =>
+            oc
+              .columns(['price_list_id', 'product_id', 'unit_level', 'min_qty'])
+              .doUpdateSet({ price }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'wholesale.invoice_issued': {
+      const p = validateOpPayload('wholesale.invoice_issued', op.payload);
+      const subtotal = p.lines.reduce((acc, l) => acc + l.qty * l.unitPriceUgx, 0);
+      // The sale rows (channel = 'wholesale') feed stock, Z-reports and gross-profit reports.
+      await applySaleCompleted(trx, op, {
+        saleId: p.saleId,
+        number: p.number,
+        channel: 'wholesale',
+        cashierId: p.cashierId,
+        customerId: p.customerId,
+        shiftId: p.shiftId ?? null,
+        subtotalUgx: subtotal,
+        discountUgx: p.discountUgx,
+        taxUgx: p.taxUgx,
+        totalUgx: p.totalUgx,
+        roundingUgx: 0,
+        createdAt: p.createdAt,
+        lines: p.lines.map((l) => ({
+          lineId: l.lineId,
+          productId: l.productId,
+          batchId: l.batchId,
+          movementId: l.movementId,
+          unitLevel: l.unitLevel,
+          qty: l.qty,
+          qtyBase: l.qtyBase,
+          unitPriceUgx: l.unitPriceUgx,
+          discountUgx: l.discountUgx,
+          costBaseUgx: l.costBaseUgx,
+        })),
+        payments: [
+          ...p.payments,
+          ...(p.creditUgx > 0
+            ? [
+                {
+                  paymentId: `${p.documentId}:credit`,
+                  method: 'credit' as const,
+                  amountUgx: p.creditUgx,
+                  ref: null,
+                },
+              ]
+            : []),
+        ],
+      });
+
+      const paidAtDesk = p.payments.reduce((acc, x) => acc + x.amountUgx, 0);
+      await trx
+        .insertInto('sales_documents')
+        .values({
+          id: p.documentId,
+          kind: 'invoice',
+          number: p.number,
+          delivery_note_no: p.deliveryNoteNo,
+          device_id: op.deviceId,
+          customer_id: p.customerId,
+          customer_name: p.customerName,
+          sale_id: p.saleId,
+          ref_document_id: null,
+          status: p.creditUgx === 0 ? 'paid' : paidAtDesk > 0 ? 'partial' : 'issued',
+          total_ugx: p.totalUgx,
+          paid_ugx: paidAtDesk,
+          credited_ugx: 0,
+          due_date: p.dueDate ?? null,
+          reason: null,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+
+      if (p.customerId) {
+        await trx
+          .insertInto('customer_ledger')
+          .values({
+            id: `${p.documentId}:inv`,
+            customer_id: p.customerId,
+            doc_id: p.documentId,
+            kind: 'invoice',
+            debit: p.totalUgx,
+            credit: 0,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        for (const pay of p.payments) {
+          await trx
+            .insertInto('customer_ledger')
+            .values({
+              id: `${pay.paymentId}:led`,
+              customer_id: p.customerId,
+              doc_id: p.documentId,
+              kind: 'payment',
+              debit: 0,
+              credit: pay.amountUgx,
+              at: p.createdAt,
+            })
+            .onConflict((oc) => oc.column('id').doNothing())
+            .execute();
+        }
+      }
+
+      const signed = p.signedOrder;
+      if (signed) {
+        await trx
+          .insertInto('signed_orders')
+          .values({
+            id: signed.signedOrderId,
+            document_id: p.documentId,
+            mode: signed.mode,
+            ref: signed.ref ?? null,
+            purchaser_name: signed.purchaserName ?? null,
+            purchaser_address: signed.purchaserAddress ?? null,
+            occupation: signed.occupation ?? null,
+            purpose: signed.purpose ?? null,
+            due_by: null,
+            received_at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      } else if (p.signedOrderFollowUp) {
+        await trx
+          .insertInto('signed_orders')
+          .values({
+            id: p.signedOrderFollowUp.signedOrderId,
+            document_id: p.documentId,
+            mode: 'reference',
+            ref: null,
+            purchaser_name: null,
+            purchaser_address: null,
+            occupation: null,
+            purpose: null,
+            due_by: p.signedOrderFollowUp.dueBy,
+            received_at: null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      for (const [i, o] of (p.complianceOverrides ?? []).entries()) {
+        await trx
+          .insertInto('compliance_overrides')
+          .values({
+            id: `${p.documentId}:ovr:${String(i)}`,
+            document_id: p.documentId,
+            rule_id: o.ruleId,
+            reason: o.reason ?? null,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'wholesale.payment_received': {
+      const p = validateOpPayload('wholesale.payment_received', op.payload);
+      await trx
+        .insertInto('customer_ledger')
+        .values({
+          id: `${p.paymentId}:led`,
+          customer_id: p.customerId,
+          doc_id: p.paymentId,
+          kind: 'payment',
+          debit: 0,
+          credit: p.amountUgx,
+          at: p.receivedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      for (const alloc of p.allocations) {
+        await trx
+          .updateTable('sales_documents')
+          .set((eb) => ({ paid_ugx: eb('paid_ugx', '+', alloc.amountUgx) }))
+          .where('id', '=', alloc.documentId)
+          .execute();
+        await refreshDocumentStatus(trx, alloc.documentId);
+      }
+      // Cash taken at a till is part of that shift's expected cash (final review A, item 8).
+      if (p.method === 'cash' && p.shiftId) {
+        await trx
+          .insertInto('shift_cash_events')
+          .values({
+            id: p.paymentId,
+            kind: 'wholesale_payment',
+            shift_id: p.shiftId,
+            sale_id: null,
+            amount_ugx: p.amountUgx,
+            at: p.receivedAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'wholesale.return_posted': {
+      const p = validateOpPayload('wholesale.return_posted', op.payload);
+      const doc = await trx
+        .selectFrom('sales_documents')
+        .selectAll()
+        .where('id', '=', p.originalDocumentId)
+        .executeTakeFirst();
+      if (!doc?.sale_id) return;
+
+      let totalCredit = 0;
+      for (const line of p.lines) {
+        const original = await trx
+          .selectFrom('sale_lines')
+          .selectAll()
+          .where('id', '=', line.originalLineId)
+          .executeTakeFirst();
+        if (!original?.batch_id) continue;
+        const origBatch = await trx
+          .selectFrom('batches')
+          .selectAll()
+          .where('id', '=', original.batch_id)
+          .executeTakeFirst();
+        if (!origBatch) continue;
+
+        const lineCredit = line.creditUgx;
+        totalCredit += lineCredit;
+
+        // Returned goods are received into a NEW quarantined batch (same product, batch number
+        // and expiry) so the good stock of the original batch is never blocked (PLAN §10.4).
+        await trx
+          .insertInto('batches')
+          .values({
+            id: line.quarantineBatchId,
+            product_id: original.product_id,
+            batch_no: origBatch.batch_no,
+            expiry_date: origBatch.expiry_date,
+            gtin: origBatch.gtin,
+            supplier_id: origBatch.supplier_id,
+            cost_per_base_unit: origBatch.cost_per_base_unit,
+            received_at: p.createdAt,
+            status: 'quarantined',
+            location_id: null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        await shouldApplyField(trx, 'batch', line.quarantineBatchId, 'status', op.hlc, op.id);
+
+        await recordMovement(trx, {
+          id: line.movementId,
+          opId: op.id,
+          batchId: line.quarantineBatchId,
+          productId: original.product_id,
+          qtyBase: line.qtyBase,
+          type: 'refund',
+          refType: 'customer_return',
+          refId: p.creditNoteId,
+          reason: p.reason,
+        });
+
+        await trx
+          .insertInto('credit_note_lines')
+          .values({
+            id: line.lineId,
+            document_id: p.creditNoteId,
+            original_line_id: line.originalLineId,
+            product_id: original.product_id,
+            original_batch_id: original.batch_id,
+            quarantine_batch_id: line.quarantineBatchId,
+            unit_level: line.unitLevel,
+            qty: line.qty,
+            qty_base: line.qtyBase,
+            unit_price: original.unit_price,
+            line_total: lineCredit,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+
+      await trx
+        .insertInto('sales_documents')
+        .values({
+          id: p.creditNoteId,
+          kind: 'credit_note',
+          number: p.number,
+          delivery_note_no: null,
+          device_id: op.deviceId,
+          customer_id: p.customerId,
+          customer_name: doc.customer_name,
+          sale_id: null,
+          ref_document_id: p.originalDocumentId,
+          status: 'issued',
+          total_ugx: totalCredit,
+          paid_ugx: 0,
+          credited_ugx: 0,
+          due_date: null,
+          reason: p.reason,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+
+      // The credit reduces what the customer still owes on the original invoice.
+      // `appliedToInvoiceUgx` is carried in the payload (order independent); ops written before
+      // M08 lack it, so those fall back to deriving it from the current invoice row.
+      const outstanding = doc.total_ugx - doc.paid_ugx - doc.credited_ugx;
+      const applied = p.appliedToInvoiceUgx ?? Math.max(0, Math.min(totalCredit, outstanding));
+      if (applied > 0) {
+        await trx
+          .updateTable('sales_documents')
+          .set((eb) => ({ credited_ugx: eb('credited_ugx', '+', applied) }))
+          .where('id', '=', p.originalDocumentId)
+          .execute();
+        await refreshDocumentStatus(trx, p.originalDocumentId);
+      }
+
+      // Cash handed back from a till: remembered per shift so the Z-report nets it (walk-ins
+      // included, who have no customer ledger). A refund by the original non-cash method (mobile
+      // money, card) never touched the drawer, so the Z-report does not see it.
+      if (p.cashRefundUgx > 0 && (p.refundMethod ?? 'cash') === 'cash') {
+        await trx
+          .insertInto('wholesale_cash_refunds')
+          .values({
+            credit_note_id: p.creditNoteId,
+            shift_id: p.shiftId ?? null,
+            amount_ugx: p.cashRefundUgx,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('credit_note_id').doNothing())
+          .execute();
+      }
+
+      if (p.customerId) {
+        await trx
+          .insertInto('customer_ledger')
+          .values({
+            id: `${p.creditNoteId}:cn`,
+            customer_id: p.customerId,
+            doc_id: p.creditNoteId,
+            kind: 'credit_note',
+            debit: 0,
+            credit: totalCredit,
+            at: p.createdAt,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        if (p.cashRefundUgx > 0) {
+          await trx
+            .insertInto('customer_ledger')
+            .values({
+              id: `${p.creditNoteId}:refund`,
+              customer_id: p.customerId,
+              doc_id: p.creditNoteId,
+              kind: 'refund',
+              debit: p.cashRefundUgx,
+              credit: 0,
+              at: p.createdAt,
+            })
+            .onConflict((oc) => oc.column('id').doNothing())
+            .execute();
+        }
+      }
+      return;
+    }
+
+    // ---- M08 alerts & notifications (PLAN §8) -------------------------------------------
+    case 'alert_rule.set': {
+      const p = validateOpPayload('alert_rule.set', op.payload);
+      const scopeId = p.scopeId ?? '';
+      if (
+        await shouldApplyField(
+          trx,
+          'alert_rule',
+          `${p.kind}:${p.scopeType}:${scopeId}`,
+          'rule',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        await trx
+          .insertInto('alert_rules')
+          .values({
+            kind: p.kind,
+            scope_type: p.scopeType,
+            scope_id: scopeId,
+            active: p.active ? 1 : 0,
+            params_json: JSON.stringify(p.params),
+          })
+          .onConflict((oc) =>
+            oc.columns(['kind', 'scope_type', 'scope_id']).doUpdateSet({
+              active: p.active ? 1 : 0,
+              params_json: JSON.stringify(p.params),
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'alert_rule.removed': {
+      const p = validateOpPayload('alert_rule.removed', op.payload);
+      const scopeId = p.scopeId ?? '';
+      if (
+        await shouldApplyField(
+          trx,
+          'alert_rule',
+          `${p.kind}:${p.scopeType}:${scopeId}`,
+          'rule',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        await trx
+          .deleteFrom('alert_rules')
+          .where('kind', '=', p.kind)
+          .where('scope_type', '=', p.scopeType)
+          .where('scope_id', '=', scopeId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'alert.raised': {
+      const p = validateOpPayload('alert.raised', op.payload);
+      const existing = await trx
+        .selectFrom('alerts')
+        .selectAll()
+        .where('dedupe_key', '=', p.dedupeKey)
+        .executeTakeFirst();
+      const body = {
+        severity: p.severity,
+        tier: p.tier,
+        title: p.title,
+        body: p.body,
+        data_json: JSON.stringify(p.data),
+      };
+      if (existing && existing.status !== 'resolved') {
+        if (p.change === 'downgraded') {
+          // A lower tier refreshes the details silently: same id, so read state and a
+          // dismissal are kept and nobody is notified again.
+          await trx.updateTable('alerts').set(body).where('dedupe_key', '=', p.dedupeKey).execute();
+          return;
+        }
+        // Two devices may raise the same alert before they sync: the first one wins, and only a
+        // strictly higher tier changes an open alert.
+        if (p.tier <= existing.tier) return;
+      }
+      await trx
+        .insertInto('alerts')
+        .values({
+          dedupe_key: p.dedupeKey,
+          id: p.alertId,
+          kind: p.kind,
+          status: 'open',
+          product_id: p.productId,
+          batch_id: p.batchId,
+          raised_at: p.raisedAt,
+          raised_hlc: op.hlc,
+          resolved_at: null,
+          dismissed_at: null,
+          ...body,
+        })
+        .onConflict((oc) =>
+          oc.column('dedupe_key').doUpdateSet({
+            id: p.alertId,
+            kind: p.kind,
+            status: 'open',
+            product_id: p.productId,
+            batch_id: p.batchId,
+            raised_at: p.raisedAt,
+            raised_hlc: op.hlc,
+            resolved_at: null,
+            dismissed_at: null,
+            ...body,
+          }),
+        )
+        .execute();
+      return;
+    }
+
+    case 'alert.resolved': {
+      const p = validateOpPayload('alert.resolved', op.payload);
+      await trx
+        .updateTable('alerts')
+        .set({ status: 'resolved', resolved_at: p.resolvedAt })
+        .where('dedupe_key', '=', p.dedupeKey)
+        .where('status', '!=', 'resolved')
+        .execute();
+      return;
+    }
+
+    case 'alert.read': {
+      const p = validateOpPayload('alert.read', op.payload);
+      for (const alertId of p.alertIds) {
+        await trx
+          .insertInto('alert_reads')
+          .values({ alert_id: alertId, user_id: p.userId, read_at: p.readAt })
+          .onConflict((oc) => oc.columns(['alert_id', 'user_id']).doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'alert.dismissed': {
+      const p = validateOpPayload('alert.dismissed', op.payload);
+      await trx
+        .updateTable('alerts')
+        .set({ status: 'dismissed', dismissed_at: p.dismissedAt })
+        .where('dedupe_key', '=', p.dedupeKey)
+        .where('status', '=', 'open')
+        .execute();
+      return;
+    }
+
+    case 'notification_pref.set': {
+      const p = validateOpPayload('notification_pref.set', op.payload);
+      if (
+        await shouldApplyField(
+          trx,
+          'notification_pref',
+          `${p.userId}:${p.alertType}`,
+          'prefs',
+          op.hlc,
+          op.id,
+        )
+      ) {
+        if (p.prefs === null) {
+          await trx
+            .deleteFrom('notification_prefs')
+            .where('user_id', '=', p.userId)
+            .where('alert_type', '=', p.alertType)
+            .execute();
+          return;
+        }
+        await trx
+          .insertInto('notification_prefs')
+          .values({
+            user_id: p.userId,
+            alert_type: p.alertType,
+            prefs_json: JSON.stringify(p.prefs),
+            updated_hlc: op.hlc,
+          })
+          .onConflict((oc) =>
+            oc
+              .columns(['user_id', 'alert_type'])
+              .doUpdateSet({ prefs_json: JSON.stringify(p.prefs), updated_hlc: op.hlc }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'outbox.queued': {
+      const p = validateOpPayload('outbox.queued', op.payload);
+      const inserted = await trx
+        .insertInto('notification_outbox')
+        .values({
+          id: p.outboxId,
+          user_id: p.userId,
+          channel: p.channel,
+          to_address: p.toAddress,
+          kind: p.kind,
+          period: p.period ?? null,
+          dedupe_key: p.dedupeKey,
+          alert_ids_json: JSON.stringify(p.alertIds),
+          status: 'queued',
+          attempts: 0,
+          last_error: null,
+          not_before: p.notBefore,
+          device_id: op.deviceId,
+          created_at: p.createdAt,
+          sent_at: null,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .executeTakeFirst();
+      // Coverage rows only for a message that was really stored (a duplicate dedupe key from
+      // another device is dropped above and must not mark alerts as already told).
+      if (Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0) {
+        for (const alertId of p.alertIds) {
+          await trx
+            .insertInto('notification_outbox_alerts')
+            .values({ outbox_id: p.outboxId, alert_id: alertId, user_id: p.userId, kind: p.kind })
+            .onConflict((oc) => oc.doNothing())
+            .execute();
+        }
+      }
+      return;
+    }
+
+    case 'outbox.status_changed': {
+      const p = validateOpPayload('outbox.status_changed', op.payload);
+      if (await shouldApplyField(trx, 'outbox', p.outboxId, 'status', op.hlc, op.id)) {
+        await trx
+          .updateTable('notification_outbox')
+          .set({
+            status: p.status,
+            attempts: p.attempts,
+            last_error: p.error,
+            ...(p.notBefore ? { not_before: p.notBefore } : {}),
+            sent_at: p.status === 'sent' ? p.at : null,
+          })
+          .where('id', '=', p.outboxId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'wholesale.signed_order_received': {
+      const p = validateOpPayload('wholesale.signed_order_received', op.payload);
+      if (await shouldApplyField(trx, 'signed_order', p.signedOrderId, 'received', op.hlc, op.id)) {
+        await trx
+          .updateTable('signed_orders')
+          .set({ received_at: p.receivedAt, ref: p.ref ?? null })
+          .where('id', '=', p.signedOrderId)
+          .execute();
+      }
+      return;
+    }
+    case 'user.created': {
+      const p = validateOpPayload('user.created', op.payload);
+      await trx
+        .insertInto('users')
+        .values({
+          id: p.userId,
+          display_name: p.displayName,
+          role: p.role,
+          initials: p.initials?.trim() || null,
+          active: 1,
+          pin_hash: p.pinHash,
+          password_hash: p.passwordHash ?? null,
+          created_at: p.createdAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'user.updated': {
+      const p = validateOpPayload('user.updated', op.payload);
+      const f = p.fields;
+      const set: Record<string, string | number | null> = {};
+      if (
+        f.displayName !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'displayName', op.hlc, op.id))
+      ) {
+        set['display_name'] = f.displayName;
+      }
+      if (
+        f.role !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'role', op.hlc, op.id))
+      ) {
+        set['role'] = f.role;
+      }
+      if (
+        f.initials !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'initials', op.hlc, op.id))
+      ) {
+        set['initials'] = f.initials?.trim() || null;
+      }
+      if (
+        f.active !== undefined &&
+        (await shouldApplyField(trx, 'user', p.userId, 'active', op.hlc, op.id))
+      ) {
+        set['active'] = f.active ? 1 : 0;
+      }
+      if (Object.keys(set).length > 0) {
+        await trx.updateTable('users').set(set).where('id', '=', p.userId).execute();
+      }
+      return;
+    }
+
+    case 'user.credential_set': {
+      const p = validateOpPayload('user.credential_set', op.payload);
+      const field = p.kind === 'pin' ? 'pinHash' : 'passwordHash';
+      if (await shouldApplyField(trx, 'user', p.userId, field, op.hlc, op.id)) {
+        await trx
+          .updateTable('users')
+          .set(p.kind === 'pin' ? { pin_hash: p.hash } : { password_hash: p.hash })
+          .where('id', '=', p.userId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'role.permissions_set': {
+      const p = validateOpPayload('role.permissions_set', op.payload);
+      if (await shouldApplyField(trx, 'role', p.role, 'permissions', op.hlc, op.id)) {
+        await trx
+          .insertInto('role_permissions')
+          .values({
+            role: p.role,
+            allow_json: JSON.stringify(p.allow),
+            request_json: JSON.stringify(p.request),
+          })
+          .onConflict((oc) =>
+            oc.column('role').doUpdateSet({
+              allow_json: JSON.stringify(p.allow),
+              request_json: JSON.stringify(p.request),
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'duty.started': {
+      const p = validateOpPayload('duty.started', op.payload);
+      await trx
+        .insertInto('duty_sessions')
+        .values({
+          id: p.dutyId,
+          user_id: p.userId,
+          device_id: op.deviceId,
+          started_at: p.startedAt,
+          ended_at: null,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'licence.installed': {
+      const p = validateOpPayload('licence.installed', op.payload);
+      if (await shouldApplyField(trx, 'licence', 'current', 'file', op.hlc, op.id)) {
+        let licenceId = 'unknown';
+        let revision = 0;
+        try {
+          const parsed = JSON.parse(p.licenceJson) as { licenceId?: unknown; revision?: unknown };
+          if (typeof parsed.licenceId === 'string') licenceId = parsed.licenceId;
+          if (typeof parsed.revision === 'number') revision = parsed.revision;
+        } catch {
+          // The command bus verified the file; a damaged row simply fails verification on read.
+        }
+        await trx
+          .insertInto('licence_state')
+          .values({
+            id: 'current',
+            licence_id: licenceId,
+            revision,
+            raw_json: p.licenceJson,
+            installed_at: p.installedAt,
+          })
+          .onConflict((oc) =>
+            oc.column('id').doUpdateSet({
+              licence_id: licenceId,
+              revision,
+              raw_json: p.licenceJson,
+              installed_at: p.installedAt,
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'backup.completed': {
+      const p = validateOpPayload('backup.completed', op.payload);
+      const existing = await trx
+        .selectFrom('backup_status')
+        .select('last_at')
+        .where('destination', '=', p.destination)
+        .executeTakeFirst();
+      // Latest snapshot wins, by the time it was taken; a replay in any order gives the same row.
+      if (!existing || existing.last_at <= p.at) {
+        await trx
+          .insertInto('backup_status')
+          .values({
+            destination: p.destination,
+            backup_id: p.backupId,
+            last_at: p.at,
+            last_bytes: p.bytes,
+            last_op_count: p.opCount,
+            last_digest: p.contentDigest,
+            device_id: op.deviceId,
+          })
+          .onConflict((oc) =>
+            oc.column('destination').doUpdateSet({
+              backup_id: p.backupId,
+              last_at: p.at,
+              last_bytes: p.bytes,
+              last_op_count: p.opCount,
+              last_digest: p.contentDigest,
+              device_id: op.deviceId,
+            }),
+          )
+          .execute();
+      }
+      return;
+    }
+
+    case 'ledger.restored': {
+      const p = validateOpPayload('ledger.restored', op.payload);
+      await trx
+        .insertInto('ledger_restores')
+        .values({
+          restore_id: p.restoreId,
+          restored_at: p.restoredAt,
+          source_backup_id: p.source.backupId,
+          source_destination: p.source.destination,
+          source_created_at: p.source.createdAt,
+          source_device_id: p.source.deviceId,
+          content_digest: p.contentDigest,
+          key_check: p.keyCheck,
+          keyring_json: JSON.stringify(p.keyring),
+          op_count: p.opCount,
+        })
+        .onConflict((oc) => oc.column('restore_id').doNothing())
+        .execute();
+      for (const [opId, digest] of Object.entries(p.redactedOps)) {
+        await trx
+          .insertInto('redacted_ops')
+          .values({ op_id: opId, restore_id: p.restoreId, payload_digest: digest })
+          .onConflict((oc) => oc.column('op_id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'eula.accepted': {
+      const p = validateOpPayload('eula.accepted', op.payload);
+      await trx
+        .insertInto('eula_acceptances')
+        .values({
+          id: op.id,
+          eula_version: p.eulaVersion,
+          text_hash: p.textHash,
+          licence_id: p.licenceId,
+          accepted_by: p.acceptedByName,
+          accepted_at: p.acceptedAt,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'duty.ended': {
+      const p = validateOpPayload('duty.ended', op.payload);
+      await trx
+        .updateTable('duty_sessions')
+        .set({ ended_at: p.endedAt })
+        .where('id', '=', p.dutyId)
+        .where('ended_at', 'is', null)
+        .execute();
+      return;
+    }
+  }
+}
+
+function rowToOp(row: LedgerDatabase['ops']): Op {
+  const type = row.type as LedgerOpType;
+  const parsedPayload = JSON.parse(row.payload) as unknown;
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    branchId: row.branch_id,
+    deviceId: row.device_id,
+    seq: row.seq,
+    hlc: row.hlc,
+    actorUserId: row.actor_user_id,
+    approverUserId: row.approver_user_id,
+    type,
+    payload: validateOpPayload(type, parsedPayload),
+    schemaVersion: row.schema_version,
+    prevHash: row.prev_hash,
+    hash: row.hash,
+  } as Op;
+}
+
+/**
+ * Rebuilds every projection table from scratch by replaying all ops in deterministic
+ * (hlc ASC, id ASC) order inside a single transaction (PLAN §3.4, HANDOFF §4 rule 2).
+ */
+export async function rebuildProjections(
+  db: Kysely<LedgerDatabase>,
+  /** Runs inside the rebuild transaction after the replay (a restore uses it to keep its record). */
+  afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
+): Promise<{ replayedOps: number }> {
+  return db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('redacted_ops').execute();
+    await trx.deleteFrom('ledger_restores').execute();
+    await trx.deleteFrom('backup_status').execute();
+    await trx.deleteFrom('eula_acceptances').execute();
+    await trx.deleteFrom('licence_state').execute();
+    await trx.deleteFrom('duty_sessions').execute();
+    await trx.deleteFrom('role_permissions').execute();
+    await trx.deleteFrom('users').execute();
+    await trx.deleteFrom('notification_outbox_alerts').execute();
+    await trx.deleteFrom('notification_outbox').execute();
+    await trx.deleteFrom('notification_prefs').execute();
+    await trx.deleteFrom('alert_reads').execute();
+    await trx.deleteFrom('alerts').execute();
+    await trx.deleteFrom('alert_rules').execute();
+    await trx.deleteFrom('shift_cash_events').execute();
+    await trx.deleteFrom('wholesale_cash_refunds').execute();
+    await trx.deleteFrom('compliance_overrides').execute();
+    await trx.deleteFrom('signed_orders').execute();
+    await trx.deleteFrom('customer_ledger').execute();
+    await trx.deleteFrom('credit_note_lines').execute();
+    await trx.deleteFrom('sales_documents').execute();
+    await trx.deleteFrom('price_list_items').execute();
+    await trx.deleteFrom('price_lists').execute();
+    await trx.deleteFrom('customers').execute();
+    await trx.deleteFrom('settings').execute();
+    await trx.deleteFrom('supplier_payables').execute();
+    await trx.deleteFrom('supplier_import_templates').execute();
+    await trx.deleteFrom('supplier_aliases').execute();
+    await trx.deleteFrom('grn_lines').execute();
+    await trx.deleteFrom('grns').execute();
+    await trx.deleteFrom('shifts').execute();
+    await trx.deleteFrom('payments').execute();
+    await trx.deleteFrom('sale_lines').execute();
+    await trx.deleteFrom('sales').execute();
+    await trx.deleteFrom('unallocated_stock_movements').execute();
+    await trx.deleteFrom('stock_levels').execute();
+    await trx.deleteFrom('stock_movements').execute();
+    await trx.deleteFrom('batches').execute();
+    await trx.deleteFrom('product_barcodes').execute();
+    await trx.deleteFrom('product_units').execute();
+    await trx.deleteFrom('products').execute();
+    await trx.deleteFrom('generics').execute();
+    await trx.deleteFrom('suppliers').execute();
+    await trx.deleteFrom('locations').execute();
+    await trx.deleteFrom('entity_field_hlc').execute();
+
+    const rows = await trx
+      .selectFrom('ops')
+      .selectAll()
+      .orderBy('hlc', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    for (const row of rows) {
+      await applyOpToProjections(trx, rowToOp(row));
+    }
+    if (afterReplay) await afterReplay(trx);
+
+    return { replayedOps: rows.length };
+  });
+}
+
+/**
+ * Restores whose database was replaced but whose chained `ledger.restored` op is not appended yet
+ * (an interrupted restore). Until that record exists the redactions cannot be authenticated, so
+ * integrity reports not-valid and nothing may be backed up (a backup of this state could never be
+ * restored). `repairRestoreRecords` finishes them.
+ */
+export async function unfinishedRestoreIds(db: Kysely<LedgerDatabase>): Promise<string[]> {
+  const restoreRows = await db.selectFrom('ledger_restores').select('restore_id').execute();
+  if (restoreRows.length === 0) return [];
+  const ops = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'ledger.restored')
+    .execute();
+  const done = new Set(ops.map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId));
+  return restoreRows.map((r) => r.restore_id).filter((id) => !done.has(id));
+}
+
+export interface LedgerIntegrityReport {
+  valid: boolean;
+  checkedOps: number;
+  /** Credential ops restored from a backup, verified by chain link only (ADR-011 §4). */
+  linkOnlyOps: number;
+  /** Restores whose database was replaced but whose `ledger.restored` op is not appended yet. */
+  unfinishedRestores: number;
+  hashChainErrors: HashChainError[];
+  stockMismatches: Array<{
+    batchId: string;
+    projectedQtyBase: number;
+    computedQtyBase: number;
+  }>;
+}
+
+/** The hash-chain half of the integrity check (ops only; no projections are read). */
+export async function verifyOpChain(
+  db: Kysely<LedgerDatabase>,
+  options: VerifyChainOptions = {},
+): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
+  const opRows = await db
+    .selectFrom('ops')
+    .selectAll()
+    .orderBy('device_id', 'asc')
+    .orderBy('seq', 'asc')
+    .execute();
+  const chainedOps: ChainedOp[] = opRows.map((row) => ({
+    id: row.id,
+    tenantId: row.tenant_id,
+    branchId: row.branch_id,
+    deviceId: row.device_id,
+    seq: row.seq,
+    hlc: row.hlc,
+    actorUserId: row.actor_user_id,
+    approverUserId: row.approver_user_id,
+    type: row.type,
+    payload: JSON.parse(row.payload) as unknown,
+    schemaVersion: row.schema_version,
+    prevHash: row.prev_hash,
+    hash: row.hash,
+  }));
+  // Which credential ops may be checked by link and digest comes ONLY from the `ledger.restored`
+  // ops: they are themselves fully content-verified (not a redactable type), so their digests are
+  // as trustworthy as the chain. The `redacted_ops` table is a projection anyone with write access
+  // could edit together with a forged op, so it is never consulted here.
+  const linkOnlyOps = new Map<string, string>();
+  for (const op of chainedOps) {
+    if (op.type !== 'ledger.restored') continue;
+    const redacted = (op.payload as { redactedOps?: Record<string, string> }).redactedOps ?? {};
+    for (const [id, digest] of Object.entries(redacted)) linkOnlyOps.set(id, digest);
+  }
+  for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
+  return verifyHashChain(chainedOps, undefined, { linkOnlyOps });
+}
+
+/**
+ * Verifies per-device SHA-256 hash chains across `ops` (in seq order) AND verifies that every
+ * `stock_levels` row equals SUM(stock_movements.qty_base) (PLAN §13, HANDOFF §3 M03).
+ */
+export async function verifyLedgerIntegrity(
+  db: Kysely<LedgerDatabase>,
+  options: VerifyChainOptions & {
+    /** The restore itself calls this before it can append its record. */
+    allowUnfinishedRestore?: boolean;
+  } = {},
+): Promise<LedgerIntegrityReport> {
+  const chainResult = await verifyOpChain(db, options);
+
+  const projectedLevels = await db.selectFrom('stock_levels').selectAll().execute();
+  const computedRows = await db
+    .selectFrom('stock_movements')
+    .select(['batch_id', sql<number>`COALESCE(SUM(qty_base), 0)`.as('total')])
+    .groupBy('batch_id')
+    .execute();
+
+  const projectedMap = new Map(projectedLevels.map((r) => [r.batch_id, r.qty_base]));
+  const computedMap = new Map(computedRows.map((r) => [r.batch_id, Number(r.total)]));
+  const allBatchIds = new Set([...projectedMap.keys(), ...computedMap.keys()]);
+
+  const stockMismatches: LedgerIntegrityReport['stockMismatches'] = [];
+  for (const batchId of allBatchIds) {
+    const projectedQtyBase = projectedMap.get(batchId) ?? 0;
+    const computedQtyBase = computedMap.get(batchId) ?? 0;
+    if (projectedQtyBase !== computedQtyBase) {
+      stockMismatches.push({ batchId, projectedQtyBase, computedQtyBase });
+    }
+  }
+
+  // A restore replaced the database but its chained record is not appended yet: until it is, the
+  // redactions it vouches for cannot be authenticated, so the ledger is not reported as valid.
+  const unfinishedRestores = (await unfinishedRestoreIds(db)).length;
+
+  return {
+    valid:
+      chainResult.valid &&
+      stockMismatches.length === 0 &&
+      (unfinishedRestores === 0 || options.allowUnfinishedRestore === true),
+    checkedOps: chainResult.checkedCount,
+    linkOnlyOps: chainResult.linkOnlyCount,
+    unfinishedRestores,
+    hashChainErrors: chainResult.errors,
+    stockMismatches,
+  };
+}
