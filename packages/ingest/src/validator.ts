@@ -103,7 +103,7 @@ export function validateDraftGrn(params: {
         code: 'UNMATCHED_PRODUCT',
         severity: 'error',
         lineIndex: line.lineIndex,
-        message: `Line ${String(line.lineIndex + 1)} (${line.description}): select or create a catalogue product.`,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): select a catalogue product, or choose + New product.`,
       });
     }
     if (!line.batchNo.trim()) {
