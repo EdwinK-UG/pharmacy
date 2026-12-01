@@ -74,6 +74,18 @@ export function resolveBuildEnv(env) {
   }
   const productionBranch = env['DAWA_PRODUCTION_BRANCH']?.trim() || DEFAULT_PRODUCTION_BRANCH;
   const stagingBranch = env['DAWA_STAGING_BRANCH']?.trim() || DEFAULT_STAGING_BRANCH;
+  if (productionBranch === stagingBranch) {
+    throw new Error(
+      `DAWA_PRODUCTION_BRANCH and DAWA_STAGING_BRANCH are both "${productionBranch}": a branch ` +
+        'cannot be both. The staging project must not set DAWA_PRODUCTION_BRANCH at all.',
+    );
+  }
+  /** The advice for the staging branch differs: its own Pages project calls it "production". */
+  const stagingNote = (b) =>
+    `"${b}" is the STAGING branch. If this is the separate staging project ` +
+    '(docs/hosting/CLOUDFLARE.md step 9), delete DAWA_ENV, LICENCE_PUBLIC_KEYS and ' +
+    'DAWA_PRODUCTION_BRANCH from its variables (even from its "Production" list): staging never ' +
+    'holds the real key. Do NOT set DAWA_PRODUCTION_BRANCH to this branch.';
 
   const explicit = env['DAWA_ENV']?.trim().toLowerCase() || null;
   if (explicit && !ENV_NAMES.includes(explicit)) {
@@ -86,6 +98,9 @@ export function resolveBuildEnv(env) {
       branch === productionBranch ? 'production' : branch === stagingBranch ? 'staging' : 'preview';
     if (explicit && explicit !== derived) {
       if (derived === 'production' || explicit === 'production') {
+        if (branch === stagingBranch) {
+          throw new Error(`DAWA_ENV=${explicit} contradicts the branch. ${stagingNote(branch)}`);
+        }
         throw new Error(
           `DAWA_ENV=${explicit} contradicts the branch "${branch}" (that is a ${derived} branch: ` +
             `DAWA_PRODUCTION_BRANCH is "${productionBranch}", DAWA_STAGING_BRANCH is "${stagingBranch}"). ` +
@@ -105,6 +120,9 @@ export function resolveBuildEnv(env) {
   if (testMode) {
     const realKeys = (env['LICENCE_PUBLIC_KEYS'] || env['VITE_LICENCE_PUBKEYS'] || '').trim();
     if (onCloudflare && realKeys !== '') {
+      if (branch === stagingBranch) {
+        throw new Error(`Real licence keys (LICENCE_PUBLIC_KEYS) are set. ${stagingNote(branch)}`);
+      }
       throw new Error(
         `This build resolved to "${name}" (branch "${branch}") but real licence keys ` +
           '(LICENCE_PUBLIC_KEYS) are set, and they belong to PRODUCTION only. If this branch is ' +

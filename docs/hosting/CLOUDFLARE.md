@@ -168,9 +168,15 @@ the same account.
 **Staging → `staging.dawatill.com`:** a custom domain always points at a project's **production
 branch**, so staging needs its own small project:
 
-1. Repeat steps 1 to 3 with project name `dawatill-staging` and **Production branch =
-   `dev/phase-1`**. Variables: only `NODE_VERSION` and `PNPM_VERSION` (and the optional OCR token).
-   It will build as **staging** because of the branch name, not the project.
+1. Repeat steps 1 and 2 with project name `dawatill-staging` and **Production branch =
+   `dev/phase-1`**. For the variables, add **only** `NODE_VERSION` and `PNPM_VERSION` (and the
+   optional OCR token), in both lists, as in step 3.
+
+   > **Do NOT copy the rest of step 3 here.** In this project do **not** add `DAWA_ENV`,
+   > `LICENCE_PUBLIC_KEYS` or `DAWA_PRODUCTION_BRANCH`, **not even to its Production list**
+   > (Cloudflare calls `dev/phase-1` its "production" branch, but this is the staging site and
+   > must never hold the real key). It builds as **staging** from the branch name alone. If you
+   > add one by mistake the build stops with a message saying so: delete the variable.
 2. In its **Settings → Builds → Branch control**, set **Preview branches: None**, so each push
    builds once, not twice.
 3. **Custom domains** → `staging.dawatill.com`.
@@ -271,8 +277,8 @@ why there is no catch-all redirect ([serving Pages](https://developers.cloudflar
 | `pnpm: command not found` or a pnpm version error | Add `PNPM_VERSION` = `12.21.0`, retry. |
 | `ERR_PNPM_OUTDATED_LOCKFILE` | The lock file and code disagree: tell the maintainer; do not remove `--frozen-lockfile`. |
 | `Failed to fetch verified PP-OCRv6...` | A temporary download problem: **Retry deployment**. For good, add the token (step 4). |
-| `DAWA_ENV=... contradicts the branch ...` | The branch is not the one the build thinks is production (or is, and `DAWA_ENV` says otherwise). If it **is** the production branch, set `DAWA_PRODUCTION_BRANCH` to its name (step 5). If not, remove `DAWA_ENV` from that environment's list. |
-| `real licence keys (LICENCE_PUBLIC_KEYS) are set, and they belong to PRODUCTION only` | Either this is the production branch and `DAWA_PRODUCTION_BRANCH` is missing (set it), or `LICENCE_PUBLIC_KEYS` was put in the Preview list (delete it there). The build refuses to run so a test build cannot reach the live address. |
+| `DAWA_ENV=... contradicts the branch ...` | In the **main** project: the branch is not the one the build thinks is production (or is, and `DAWA_ENV` says otherwise). If it **is** the production branch, set `DAWA_PRODUCTION_BRANCH` to its name (step 5); if not, remove `DAWA_ENV` from that environment's list. In the **staging** project (the message says "STAGING branch"): **delete** `DAWA_ENV`, `LICENCE_PUBLIC_KEYS` and `DAWA_PRODUCTION_BRANCH` from it; never set `DAWA_PRODUCTION_BRANCH` there. |
+| `real licence keys (LICENCE_PUBLIC_KEYS) are set, and they belong to PRODUCTION only` | In the **main** project: either this is the production branch and `DAWA_PRODUCTION_BRANCH` is missing (set it), or `LICENCE_PUBLIC_KEYS` was put in the Preview list (delete it there). In the **staging** project (the message says "STAGING branch"): delete `LICENCE_PUBLIC_KEYS` (and `DAWA_ENV`). The build refuses to run so a test build cannot reach the live address, and a real-key build cannot reach staging. |
 | `a PRODUCTION build contains ...` | Stop. A test feature leaked into production: do not deploy; tell the maintainer. (Cloudflare keeps the previous good site.) |
 | `No LICENCE_PUBLIC_KEYS` warning on production | Add the key (step 3), retry. The site builds without it but cannot sell. |
 | Production site asks for a licence code that your licence "does not trust" | The key in `LICENCE_PUBLIC_KEYS` is not the one that signed the licence. |

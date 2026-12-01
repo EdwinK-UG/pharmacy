@@ -184,7 +184,8 @@ function main() {
     }
   }
   // dawa-build.json says which environment this output is. A PRODUCTION build (testMode false)
-  // must contain no test-mode code, in CI and desktop installer builds as much as on Cloudflare.
+  // must contain no test-mode code: CI and the Windows installer workflow both run this check,
+  // as does `pnpm cf:build` on Cloudflare.
   let info = null;
   try {
     info = JSON.parse(readFileSync(join(distDir, 'dawa-build.json'), 'utf8'));

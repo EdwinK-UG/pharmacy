@@ -36,7 +36,10 @@ build**, and Pages keeps the last good site. The owner guide also sets `DAWA_ENV
 Production variables only, so production never depends on the branch-name match alone: if the two
 disagree the build fails; a Cloudflare production build without it warns. The build also refuses a
 production key list that contains the test key. A production build with no key warns (it cannot
-sell) but builds. Tests: `scripts/build-env.test.mjs`.
+sell) but builds. The separate staging project (guide step 9), whose Pages "production branch" is `dev/phase-1`, must
+hold none of those variables: in the staging branch case the errors say "delete them" and never
+suggest `DAWA_PRODUCTION_BRANCH`, and naming the staging branch as the production branch is
+refused (found in the second review). Tests: `scripts/build-env.test.mjs`.
 
 ### 2. The test licence is enforced out in the core, by build flag
 

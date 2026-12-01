@@ -166,6 +166,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm build
 
+      # The installer bundles this dist: it must reach only reviewed hosts and hold no test-mode
+      # code (ADR-016).
+      - name: Verify the dist (allowlisted hosts, no test-mode code)
+        run: pnpm check:dist
+
       - name: Run Tauri Rust unit tests (includes the Ed25519 licence verifier)
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
 

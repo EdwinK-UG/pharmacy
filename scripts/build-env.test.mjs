@@ -68,13 +68,14 @@ test('FAIL CLOSED: a renamed production branch with no DAWA_PRODUCTION_BRANCH ca
 });
 
 test('real keys on a staging or preview build on Cloudflare always fail the build', () => {
-  for (const b of ['dev/phase-1', 'feature/x']) {
-    assert.throws(
-      () => resolveBuildEnv(cf(b, { LICENCE_PUBLIC_KEYS: REAL })),
-      /PRODUCTION only/,
-      b,
-    );
-  }
+  assert.throws(
+    () => resolveBuildEnv(cf('feature/x', { LICENCE_PUBLIC_KEYS: REAL })),
+    /PRODUCTION only/,
+  );
+  assert.throws(
+    () => resolveBuildEnv(cf('dev/phase-1', { LICENCE_PUBLIC_KEYS: REAL })),
+    /STAGING branch/,
+  );
   // Blank values (an empty variable) are not "set".
   assert.equal(resolveBuildEnv(cf('feature/x', { LICENCE_PUBLIC_KEYS: '  ' })).name, 'preview');
   // Outside Cloudflare (a local test build) the keys are simply ignored, as before.
@@ -137,4 +138,35 @@ test('malformed keys fail the build instead of being silently dropped', () => {
 
 test('Cloudflare without a branch name cannot be classified', () => {
   assert.throws(() => resolveBuildEnv({ CF_PAGES: '1' }), /CF_PAGES_BRANCH/);
+});
+
+test('the separate staging project (its Pages "production branch" is dev/phase-1) never turns into a real-key build', () => {
+  // An owner who copies the production variables into the staging project is stopped, and the
+  // message says to DELETE them, never to set DAWA_PRODUCTION_BRANCH=dev/phase-1.
+  for (const vars of [
+    { DAWA_ENV: 'production' },
+    { LICENCE_PUBLIC_KEYS: REAL },
+    { DAWA_ENV: 'production', LICENCE_PUBLIC_KEYS: REAL },
+  ]) {
+    assert.throws(
+      () => resolveBuildEnv(cf('dev/phase-1', vars)),
+      (e) =>
+        /STAGING branch/.test(e.message) &&
+        /delete DAWA_ENV, LICENCE_PUBLIC_KEYS and DAWA_PRODUCTION_BRANCH/.test(e.message) &&
+        !/set DAWA_PRODUCTION_BRANCH=dev\/phase-1/.test(e.message),
+      JSON.stringify(vars),
+    );
+  }
+  // Making the staging branch the production branch is refused outright.
+  assert.throws(
+    () =>
+      resolveBuildEnv(
+        cf('dev/phase-1', { DAWA_PRODUCTION_BRANCH: 'dev/phase-1', DAWA_ENV: 'production' }),
+      ),
+    /cannot be both/,
+  );
+  // The staging project with no real variables builds as staging.
+  const ok = resolveBuildEnv(cf('dev/phase-1'));
+  assert.equal(ok.name, 'staging');
+  assert.deepEqual(ok.licenceKeys, [TEST_PUBLIC_KEY_HEX]);
 });
