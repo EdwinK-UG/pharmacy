@@ -48,6 +48,10 @@ import {
   type PrintSettings,
 } from '../print/print-settings.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
+import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
+import { CameraScanButton } from '../ui/CameraScanner.js';
+import { Icon } from '../ui/Icon.js';
+import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
   doseUnitIsBaseUnit,
@@ -137,16 +141,20 @@ export interface RetailPosProps {
   catalogVersion: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
+  /** Opens the add-product dialog ("No match? Add product"). */
+  onAddProduct?: () => void;
 }
 
 export function RetailPos({
   catalogVersion,
   onCartActiveChange,
   onCatalogMutated,
+  onAddProduct,
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const momoRefInputRef = useRef<HTMLInputElement | null>(null);
   const hitsQueryRef = useRef<string>('');
   // The results the search box shows, kept in step with `hitsQueryRef` in the same instant. The
@@ -1441,88 +1449,51 @@ export function RetailPos({
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
 
   return (
-    <div className="space-y-4">
-      {/* Shortcut & Shift Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-sm font-semibold text-slate-900 mr-1">Retail Counter POS</h2>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">Enter</kbd>{' '}
-            Add
-          </span>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">Tab</kbd>{' '}
-            Unit
-          </span>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F2</kbd>{' '}
-            Customer
-          </span>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F4</kbd>{' '}
-            Park
-          </span>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F8</kbd>{' '}
-            Tender
-          </span>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F9</kbd>{' '}
-            Exact Cash
-          </span>
-          <span>
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold">F10</kbd>{' '}
-            MoMo
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="space-y-4" data-area="sales">
+      {/* One calm header: the title, the shift, help and the rest behind a menu. */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
+        <div className="flex flex-wrap items-center gap-1.5">
           {lastSaleJobs && (
-            <span className="flex items-center gap-2">
-              <span data-testid="print-status" className="text-teal-700 font-medium">
+            <span className="flex flex-wrap items-center gap-2 text-xs">
+              <span data-testid="print-status" className="font-semibold text-accent-ink">
                 Receipt {lastSaleJobs.receipt.receiptNumber}: {lastSaleJobs.receipt.status}
               </span>
               {lastSaleJobs.labels && (
-                <span data-testid="print-status-labels" className="text-teal-700 font-medium">
+                <span data-testid="print-status-labels" className="font-semibold text-accent-ink">
                   Labels: {lastSaleJobs.labels.status}
                 </span>
               )}
               {[lastSaleJobs.receipt, lastSaleJobs.labels].some((j) => j?.status === 'failed') && (
-                <span data-testid="print-error" className="text-red-700">
+                <span data-testid="print-error" className="font-medium text-st-expired-ink">
                   {[lastSaleJobs.receipt, lastSaleJobs.labels]
                     .map((j) => j?.error)
                     .find((e) => e) ?? 'Printer problem'}
                 </span>
               )}
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="ghost"
                 data-testid="print-reprint"
                 onClick={() => {
                   const q = getPrintQueue();
                   q.retry(lastSaleJobs.receipt.id);
                   if (lastSaleJobs.labels) q.retry(lastSaleJobs.labels.id);
                 }}
-                className="rounded border border-slate-300 px-2 py-0.5 text-slate-700 hover:bg-slate-50"
               >
                 Reprint
-              </button>
+              </Button>
             </span>
           )}
-          <button
-            type="button"
-            data-testid="print-setup-btn"
-            onClick={() => setPrintSetupOpen((o) => !o)}
-            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50"
-          >
-            Print setup
-          </button>
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant={activeShiftId ? 'tonal' : 'secondary'}
+            area="sales"
             data-testid="shift-zreport-btn"
             disabled={!viewReady && viewError === null}
             onClick={() => {
               void openShiftModal();
             }}
-            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
           >
             {!viewReady
               ? viewError === null
@@ -1531,16 +1502,79 @@ export function RetailPos({
               : activeShiftId
                 ? 'Shift Open · Z-Report'
                 : 'Open Shift / Z-Report'}
-          </button>
+          </Button>
+          <PopoverButton
+            icon="help"
+            label="Keyboard shortcuts"
+            testId="pos-help-btn"
+            panelTestId="pos-help-panel"
+          >
+            <div className="space-y-2 p-2 text-sm">
+              <div className="ds-field-label !mb-1">Keyboard shortcuts</div>
+              {(
+                [
+                  ['Enter', 'Add the selected product'],
+                  ['Tab', 'Change unit'],
+                  ['F2', 'Customer (optional)'],
+                  ['F4', 'Park the cart'],
+                  ['F8', 'Tender / split payment'],
+                  ['F9', 'Exact cash'],
+                  ['F10', 'Mobile money'],
+                  ['Alt+N', 'Add a product'],
+                ] as const
+              ).map(([k, what]) => (
+                <div key={k} className="flex items-center justify-between gap-6">
+                  <span className="text-fg-2">{what}</span>
+                  <Kbd>{k}</Kbd>
+                </div>
+              ))}
+            </div>
+          </PopoverButton>
+          <OverflowMenu
+            label="More actions"
+            testId="pos-more-btn"
+            entries={[
+              {
+                label: 'Print setup',
+                icon: 'settings',
+                testId: 'print-setup-btn',
+                onSelect: () => setPrintSetupOpen((o) => !o),
+              },
+              {
+                label: 'Customer (optional)',
+                icon: 'users',
+                hint: 'F2',
+                testId: 'pos-customer-btn',
+                onSelect: () => setCustomerOpen(true),
+              },
+              {
+                label: 'Scan a barcode photo',
+                icon: 'scan',
+                testId: 'pos-scan-photo-btn',
+                onSelect: () => photoInputRef.current?.click(),
+              },
+            ]}
+          />
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            data-testid="pos-scan-photo-input"
+            onChange={(e) => {
+              void handleImageScan(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
         </div>
       </div>
 
       {printSetupOpen && (
-        <div
+        <GlassPanel
           data-testid="print-setup-panel"
-          className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-end gap-4 text-xs"
+          className="flex flex-wrap items-end gap-4 px-4 py-3 text-xs"
         >
-          <label className="flex flex-col gap-1 font-semibold text-slate-700">
+          <label className="ds-field-label !mb-0 flex flex-col gap-1">
             Label printer on this device
             <select
               data-testid="print-label-size"
@@ -1553,7 +1587,7 @@ export function RetailPos({
                 setPrintSettings(next);
                 savePrintSettings(next);
               }}
-              className="rounded border border-slate-300 px-2 py-1 font-normal"
+              className="ds-input !min-h-9 !text-xs font-normal normal-case tracking-normal"
             >
               <option value="off">None: print dose slips on the receipt</option>
               {LABEL_SIZES.map((size) => (
@@ -1563,7 +1597,7 @@ export function RetailPos({
               ))}
             </select>
           </label>
-          <label className="flex flex-col gap-1 font-semibold text-slate-700">
+          <label className="ds-field-label !mb-0 flex flex-col gap-1">
             Dispenser initials
             <input
               data-testid="print-initials"
@@ -1579,7 +1613,7 @@ export function RetailPos({
                 savePrintSettings(next);
               }}
               placeholder="blank = write-in line"
-              className="w-40 rounded border border-slate-300 px-2 py-1 font-normal"
+              className="ds-input !min-h-9 !w-40 !text-xs font-normal normal-case tracking-normal"
             />
           </label>
           <DirectPrintSetup
@@ -1589,17 +1623,17 @@ export function RetailPos({
               savePrintSettings(next);
             }}
           />
-          <p className="max-w-md text-slate-500">
+          <p className="max-w-md text-fg-3">
             Pharmacy name, address and TIN (if any) come from the licence. Instructions come from
             the dose shorthand on each line (e.g. 1x3x5). Setting is kept on this device only.
           </p>
-        </div>
+        </GlassPanel>
       )}
 
       {/* Optional Customer Bar (F2) */}
       {customerOpen && (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex items-center gap-3 text-xs">
-          <label htmlFor="pos-customer" className="font-semibold text-slate-700">
+        <GlassPanel className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs">
+          <label htmlFor="pos-customer" className="ds-field-label !mb-0">
             Customer (Optional):
           </label>
           <input
@@ -1609,34 +1643,28 @@ export function RetailPos({
             value={customerLabel}
             onChange={(e) => setCustomerLabel(e.target.value)}
             placeholder="Name or phone (leave blank for anonymous sale)"
-            className="flex-1 rounded border border-slate-300 px-2.5 py-1 text-xs"
+            className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
           />
-          <button
-            type="button"
-            onClick={() => setCustomerOpen(false)}
-            className="text-slate-500 underline"
-          >
+          <Button variant="ghost" size="sm" onClick={() => setCustomerOpen(false)}>
             Done
-          </button>
-        </div>
+          </Button>
+        </GlassPanel>
       )}
 
       {/* Alerts */}
       {safetyAlert && (
-        <div
+        <Banner
+          tone="expired"
           role="alert"
           data-testid="pos-safety-alert"
-          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-medium text-red-800"
+          className="flex items-start gap-2 !py-3 !text-sm !font-semibold"
         >
-          {safetyAlert}
-        </div>
+          <Icon name="warn" size={18} className="mt-0.5 shrink-0" />
+          <span>{safetyAlert}</span>
+        </Banner>
       )}
       {unknownBatch && (
-        <div
-          role="alert"
-          data-testid="pos-unknown-batch"
-          className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-        >
+        <Banner tone="low" role="alert" data-testid="pos-unknown-batch" className="!py-3 !text-sm">
           <p className="font-medium">
             {unknownBatch.stockless
               ? `Batch ${unknownBatch.batchNo} of ${unknownBatch.brandName} shows no stock on this system.`
@@ -1645,99 +1673,98 @@ export function RetailPos({
             selling.
           </p>
           <div className="mt-2 flex gap-2">
-            <button
-              type="button"
+            <Button
+              variant="warm"
+              size="sm"
               data-testid="unknown-batch-sell"
               onClick={() => {
                 const target = unknownBatch;
                 setUnknownBatch(null);
                 addProductToCart(target.productId, 1);
               }}
-              className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white"
             >
               Sell from the next batch (FEFO)
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
               data-testid="unknown-batch-cancel"
               onClick={() => setUnknownBatch(null)}
-              className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700"
             >
               Cancel
-            </button>
+            </Button>
           </div>
-        </div>
+        </Banner>
       )}
       {statusBanner && (
-        <div
-          data-testid="pos-status-banner"
-          className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm text-teal-900"
-        >
+        <Banner tone="brand" data-testid="pos-status-banner">
           {statusBanner}
-        </div>
+        </Banner>
       )}
 
       {/* Parked Carts Tabs */}
       {parkedCarts.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-slate-500">Parked:</span>
+          <span className="text-xs font-semibold text-fg-3">Parked:</span>
           {parkedCarts.map((pc) => (
-            <button
+            <Pill
+              as="button"
               key={pc.id}
-              type="button"
+              tone="low"
               data-testid={`parked-cart-${pc.id}`}
               onClick={() => {
                 void resumeParkedCart(pc);
               }}
-              className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
             >
+              <Icon name="pause" size={13} />
               {pc.label}
-            </button>
+            </Pill>
           ))}
         </div>
       )}
 
       {/* Main POS Grid: Search + Cart */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
         {/* Search Column */}
-        <section className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="pos-search"
-              className="block text-xs font-semibold uppercase text-slate-500"
-            >
-              Search / Scan (&ldquo;3*amox&rdquo;, EAN-13, GS1)
-            </label>
-            <label className="cursor-pointer rounded border border-slate-300 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
-              Scan Image (ZXing)
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  void handleImageScan(e.target.files?.[0] ?? null);
-                  e.target.value = '';
+        <GlassPanel as="section" area="sales" className="space-y-3 p-4 lg:col-span-5">
+          <label htmlFor="pos-search" className="ds-field-label !mb-0">
+            Scan or search
+          </label>
+          <div className="flex flex-col gap-2">
+            <div>
+              <Input
+                ref={searchInputRef}
+                id="pos-search"
+                data-testid="pos-search-input"
+                type="text"
+                autoFocus
+                large
+                icon="scan"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  void handleSearchKeyDown(e);
                 }}
+                placeholder="Scan a barcode or type a name…"
+                aria-describedby="pos-scan-hint"
+                autoComplete="off"
               />
-            </label>
+            </div>
+            <CameraScanButton
+              size="lg"
+              variant="primary"
+              className="w-full"
+              onDetected={(text) => {
+                setSafetyAlert(null);
+                handleBarcodeOrGs1Scan(text);
+              }}
+            />
           </div>
+          <p id="pos-scan-hint" className="text-sm text-fg-3">
+            Point a USB scanner at a pack and it types here, or use the camera. You can also type
+            &ldquo;3*amox&rdquo; to add 3.
+          </p>
 
-          <input
-            ref={searchInputRef}
-            id="pos-search"
-            data-testid="pos-search-input"
-            type="text"
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              void handleSearchKeyDown(e);
-            }}
-            placeholder="Type name, generic, 3*drug, or scan…"
-            className="w-full rounded-lg border-2 border-slate-300 focus:border-[var(--brand-primary)] px-3 py-2.5 text-sm outline-none"
-          />
-
-          <ul data-testid="pos-search-results" className="divide-y divide-slate-100">
+          <ul data-testid="pos-search-results" className="space-y-1">
             {hits.map((hit, idx) => {
               const prod = productsById.get(hit.productId);
               if (!prod) return null;
@@ -1746,28 +1773,34 @@ export function RetailPos({
               return (
                 <li
                   key={hit.productId}
-                  className={`py-2 px-2 rounded-lg flex items-center justify-between gap-2 text-sm cursor-pointer ${
-                    idx === selectedHitIdx ? 'bg-teal-50' : 'hover:bg-slate-50'
-                  } ${oos ? 'opacity-60' : ''}`}
+                  data-selected={idx === selectedHitIdx ? 'true' : 'false'}
+                  className={`ds-row text-sm ${oos ? 'opacity-70' : ''}`}
                   onClick={() => addProductToCart(prod.id, parseQtyPrefixedSearch(query).qty)}
                 >
-                  <div>
-                    <div className="font-medium text-slate-900">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-fg-1">
                       {prod.brandName}{' '}
                       {prod.strengthValue && (
-                        <span className="text-slate-600 font-normal">
+                        <span className="font-normal text-fg-2">
                           {prod.strengthValue}
                           {prod.strengthUnit}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-slate-500">
-                      {prod.genericName} · {prod.dosageForm} ·{' '}
-                      {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
+                    <div className="flex items-center gap-1.5 text-xs text-fg-3">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block size-2 shrink-0 rounded-full"
+                        style={{ background: oos ? 'var(--st-low)' : 'var(--st-ok)' }}
+                      />
+                      <span>
+                        {prod.genericName} · {prod.dosageForm} ·{' '}
+                        {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
+                      </span>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-mono font-semibold text-slate-800">
+                  <div className="shrink-0 text-right">
+                    <div className="ds-num text-base font-bold text-fg-1">
                       {formatUgx(ugx(defaultUnit?.sellPriceUgx ?? 0))}
                     </div>
                     {oos && (
@@ -1777,7 +1810,7 @@ export function RetailPos({
                           ev.stopPropagation();
                           suggestAlternative(prod.id);
                         }}
-                        className="text-xs text-teal-700 underline"
+                        className="text-xs font-semibold text-accent-ink underline"
                       >
                         Suggest alternative
                       </button>
@@ -1787,104 +1820,115 @@ export function RetailPos({
               );
             })}
           </ul>
-        </section>
+          {query.trim().length >= 2 && hits.length === 0 && onAddProduct && (
+            <div className="py-4 text-center" data-testid="pos-no-match">
+              <p className="text-sm text-fg-2">
+                Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
+              </p>
+              <Button variant="tonal" className="mt-2" onClick={onAddProduct}>
+                No match? Add product
+              </Button>
+            </div>
+          )}
+        </GlassPanel>
 
         {/* Cart Column */}
-        <section className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-col justify-between space-y-4">
+        <GlassPanel
+          as="section"
+          level={1}
+          area="sales"
+          className="flex flex-col justify-between gap-4 p-4 lg:col-span-7"
+        >
           <div>
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-3">
-              <h3 className="text-base font-semibold text-slate-900">
-                Active Cart ({cart.length})
-              </h3>
-              <button
-                type="button"
+            <div className="mb-3 flex items-center justify-between border-b border-hairline pb-3">
+              <h3 className="text-lg font-bold text-fg-1">Active Cart ({cart.length})</h3>
+              <Button
+                size="sm"
                 data-testid="park-cart-btn"
                 disabled={cart.length === 0}
                 onClick={() => {
                   void parkCurrentCart();
                 }}
-                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40"
               >
                 Park (F4)
-              </button>
+              </Button>
             </div>
 
             {cart.length === 0 ? (
-              <p className="py-8 text-center text-sm text-slate-400">
+              <p className="py-10 text-center text-sm text-fg-3">
                 Scan a barcode or type a medicine name to start a sale.
               </p>
             ) : (
-              <ul data-testid="pos-cart-lines" className="divide-y divide-slate-100 space-y-2">
+              <ul data-testid="pos-cart-lines" className="space-y-2">
                 {cart.map((line, idx) => {
                   const unitWord = doseUnitWord(line.dosageForm);
                   return (
                     <li
                       key={line.lineKey}
                       onClick={() => setSelectedLineIdx(idx)}
-                      className={`pt-2 rounded-lg p-2 ${
-                        idx === selectedLineIdx ? 'bg-slate-50' : ''
-                      }`}
+                      data-selected={idx === selectedLineIdx ? 'true' : 'false'}
+                      className="ds-row !block !cursor-default border border-hairline bg-glass-0"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <span className="font-medium text-slate-900">{line.brandName}</span>{' '}
-                          <span className="text-xs text-slate-500">{line.strengthLabel}</span>
-                          <div className="text-xs text-slate-500">
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
+                          <span className="text-xs text-fg-3">{line.strengthLabel}</span>
+                          <div className="text-xs text-fg-3">
                             Batch: {line.batchNo ?? 'UNALLOCATED'}
                             {line.expiryDate ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}` : ''}
                             {line.discountUgx > 0 && (
-                              <span className="ml-2 text-amber-700">
+                              <span className="ml-2 font-semibold text-st-low-ink">
                                 -{formatUgx(ugx(line.discountUgx))}
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
                             onClick={() => cycleLineUnit(idx)}
-                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-medium"
                             title="Cycle unit (Tab)"
                           >
                             {line.unitName}
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="tonal"
+                            area="wholesale"
                             data-testid="cart-line-discount"
                             onClick={() => requestLineDiscount(idx)}
-                            className="rounded border border-amber-300 px-1.5 py-0.5 text-xs text-amber-800 hover:bg-amber-50"
                             title="Line discount (Manager PIN)"
                           >
                             Disc
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            size="sm"
                             aria-label="Decrease quantity"
                             onClick={() => adjustLineQty(idx, -1)}
-                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
+                            className="ds-num !px-3 text-base"
                           >
                             -
-                          </button>
-                          <span className="w-6 text-center font-mono text-sm font-semibold">
+                          </Button>
+                          <span className="ds-num w-7 text-center text-base font-bold">
                             {line.qty}
                           </span>
-                          <button
-                            type="button"
+                          <Button
+                            size="sm"
                             aria-label="Increase quantity"
                             onClick={() => adjustLineQty(idx, 1)}
-                            className="rounded border border-slate-300 px-2 py-0.5 text-xs font-mono"
+                            className="ds-num !px-3 text-base"
                           >
                             +
-                          </button>
-                          <span className="w-24 text-right font-mono font-semibold text-sm">
+                          </Button>
+                          <span className="ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
                             {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
                           </span>
                         </div>
                       </div>
 
                       {/* Dosage shorthand row + presets + suggested qty */}
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                         <input
                           type="text"
                           placeholder="Dose e.g. 1x3x5"
@@ -1900,12 +1944,12 @@ export function RetailPos({
                               })),
                             );
                           }}
-                          className="w-28 rounded border border-slate-200 px-2 py-0.5 text-xs font-mono"
+                          className="ds-input !min-h-9 !w-32 !px-2.5 !text-xs font-mono"
                         />
                         {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
-                          <button
+                          <Pill
+                            as="button"
                             key={preset.code}
-                            type="button"
                             onClick={() => {
                               const parsed = parseDosageShorthand(preset.shorthand, unitWord);
                               updateCart((prev) =>
@@ -1916,13 +1960,14 @@ export function RetailPos({
                                 })),
                               );
                             }}
-                            className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-200"
                           >
                             {preset.shorthand}
-                          </button>
+                          </Pill>
                         ))}
                         {line.labelInstructions && (
-                          <span className="text-teal-800">{line.labelInstructions}</span>
+                          <span className="font-medium text-accent-ink">
+                            {line.labelInstructions}
+                          </span>
                         )}
                         {line.labelInstructions &&
                           (
@@ -1933,9 +1978,10 @@ export function RetailPos({
                           ).map(([code, text]) => {
                             const on = (line.labelWarnings ?? []).includes(code);
                             return (
-                              <button
+                              <Pill
+                                as="button"
                                 key={code}
-                                type="button"
+                                tone={on ? 'low' : 'neutral'}
                                 data-testid={`warn-${code}-${String(idx)}`}
                                 aria-pressed={on}
                                 onClick={() => {
@@ -1949,14 +1995,9 @@ export function RetailPos({
                                     }),
                                   );
                                 }}
-                                className={`rounded px-1.5 py-0.5 text-[11px] ${
-                                  on
-                                    ? 'bg-amber-200 text-amber-900'
-                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                }`}
                               >
                                 {text}
-                              </button>
+                              </Pill>
                             );
                           })}
                         {line.suggestedBaseQty &&
@@ -1965,8 +2006,9 @@ export function RetailPos({
                             productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)
                               ?.name,
                           ) && (
-                            <button
-                              type="button"
+                            <Pill
+                              as="button"
+                              tone="brand"
                               onClick={() => {
                                 if (!line.suggestedBaseQty) return;
                                 const baseLevel = productsById
@@ -1984,10 +2026,9 @@ export function RetailPos({
                                   ],
                                 });
                               }}
-                              className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-900"
                             >
                               Set qty {line.suggestedBaseQty}
-                            </button>
+                            </Pill>
                           )}
                       </div>
                     </li>
@@ -1998,16 +2039,24 @@ export function RetailPos({
           </div>
 
           {/* Totals & Primary Tender Actions */}
-          <div className="border-t border-slate-200 pt-3 flex items-center justify-between">
+          <GlassPanel
+            level={3}
+            className="ds-actionbar flex flex-wrap items-center justify-between gap-x-4 gap-y-3 p-4"
+          >
             <div>
-              <div className="text-xs uppercase tracking-wider text-slate-500">Cart Total</div>
-              <div data-testid="cart-total" className="text-2xl font-bold font-mono text-slate-900">
+              <div className="ds-field-label !mb-0">Cart Total</div>
+              <div
+                data-testid="cart-total"
+                className="ds-num text-4xl font-extrabold leading-tight text-fg-1 md:text-5xl"
+              >
                 {formatUgx(netCartTotalUgx)}
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1 sm:justify-end">
+              <Button
+                variant="success"
+                size="xl"
+                className="min-w-40 flex-1"
                 data-testid="exact-cash-btn"
                 disabled={cart.length === 0 || submittingSale}
                 onClick={() => {
@@ -2019,43 +2068,38 @@ export function RetailPos({
                   );
                   void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
                 }}
-                className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 Exact Cash (F9)
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="xl"
+                className="min-w-40 flex-1"
                 data-testid="open-tender-btn"
                 disabled={cart.length === 0 || submittingSale}
                 onClick={() => {
                   setTenderError(null);
                   if (ensureShiftOpen()) setTenderOpen(true);
                 }}
-                className="rounded-lg bg-[var(--brand-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-40"
               >
                 Tender / Split (F8)
-              </button>
+              </Button>
             </div>
-          </div>
-        </section>
+          </GlassPanel>
+        </GlassPanel>
       </div>
 
       {/* Tender Modal */}
       {tenderOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Tender Payment"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-        >
-          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Tender Payment</h3>
+        <Modal label="Tender Payment" className="space-y-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xl font-bold">Tender Payment</h3>
               <select
                 aria-label="Cash rounding step"
                 value={roundingStep}
                 onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
-                className="rounded border border-slate-300 px-2 py-1 text-xs"
+                className="ds-input !min-h-9 !w-auto !text-xs"
               >
                 <option value={0}>Rounding: None</option>
                 <option value={50}>Round 50 UGX</option>
@@ -2065,26 +2109,26 @@ export function RetailPos({
             </div>
 
             {tenderError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+              <Banner tone="expired" className="!py-2 !text-xs">
                 {tenderError}
-              </div>
+              </Banner>
             )}
 
-            <div className="rounded-lg bg-slate-50 p-3 flex items-center justify-between">
+            <GlassPanel level={0} className="flex items-center justify-between gap-3 p-4">
               <div>
-                <div className="text-xs text-slate-500">Payable Total</div>
-                <div className="text-xl font-bold font-mono">
+                <div className="ds-field-label !mb-0">Payable Total</div>
+                <div className="ds-num text-3xl font-extrabold">
                   {formatUgx(tenderSummary.payableTotalUgx)}
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-xs text-slate-500">
+                <div className="ds-field-label !mb-0">
                   {tenderSummary.isSettled ? 'Change Due' : 'Remaining'}
                 </div>
                 <div
                   data-testid="tender-change"
-                  className={`text-xl font-bold font-mono ${
-                    tenderSummary.isSettled ? 'text-emerald-700' : 'text-amber-700'
+                  className={`ds-num text-3xl font-extrabold ${
+                    tenderSummary.isSettled ? 'text-st-ok-ink' : 'text-st-low-ink'
                   }`}
                 >
                   {formatUgx(
@@ -2094,65 +2138,65 @@ export function RetailPos({
                   )}
                 </div>
               </div>
-            </div>
+            </GlassPanel>
 
             {/* Quick UGX Banknote Buttons */}
             <div>
-              <div className="text-xs font-medium text-slate-600 mb-1.5">Add Cash Note</div>
+              <div className="ds-field-label">Add Cash Note</div>
               <div className="grid grid-cols-3 gap-2">
                 {UGX_NOTE_DENOMINATIONS.map((note) => (
-                  <button
+                  <Button
                     key={note}
-                    type="button"
                     onClick={() => {
                       setTenderError(null);
                       setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
                     }}
-                    className="rounded-lg border border-slate-300 py-2 text-xs font-mono font-semibold hover:bg-slate-50"
+                    className="ds-num !px-1"
                   >
                     +{formatUgx(note)}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
 
             {/* Mobile Money Split Row */}
-            <div className="grid grid-cols-12 gap-2 items-end">
-              <div className="col-span-4">
-                <label className="block text-xs text-slate-600 mb-1">MoMo</label>
+            <div className="grid grid-cols-6 items-end gap-2 sm:grid-cols-12">
+              <div className="col-span-3 sm:col-span-4">
+                <label className="ds-field-label">MoMo</label>
                 <select
                   value={momoMethod}
                   onChange={(e) => setMomoMethod(e.target.value as 'momo_mtn' | 'momo_airtel')}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs bg-white"
+                  className="ds-input !px-2 !text-xs"
                 >
                   <option value="momo_mtn">MTN MoMo</option>
                   <option value="momo_airtel">Airtel Money</option>
                 </select>
               </div>
-              <div className="col-span-3">
-                <label className="block text-xs text-slate-600 mb-1">UGX</label>
+              <div className="col-span-3 sm:col-span-3">
+                <label className="ds-field-label">UGX</label>
                 <input
                   type="number"
                   step="1"
                   value={momoAmountStr}
                   onChange={(e) => setMomoAmountStr(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                  className="ds-input !px-2 !text-xs font-mono"
                 />
               </div>
-              <div className="col-span-3">
-                <label className="block text-xs text-slate-600 mb-1">Ref *</label>
+              <div className="col-span-4 sm:col-span-3">
+                <label className="ds-field-label">Ref *</label>
                 <input
                   ref={momoRefInputRef}
                   type="text"
                   value={momoRef}
                   onChange={(e) => setMomoRef(e.target.value)}
                   placeholder="TXN ID"
-                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                  className="ds-input !px-2 !text-xs font-mono"
                 />
               </div>
               <div className="col-span-2">
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  className="w-full !px-0"
                   onClick={() => {
                     const amt = Number(momoAmountStr);
                     if (!Number.isSafeInteger(amt) || amt <= 0) {
@@ -2171,122 +2215,115 @@ export function RetailPos({
                     setMomoAmountStr('');
                     setMomoRef('');
                   }}
-                  className="w-full rounded bg-slate-800 py-1.5 text-xs font-semibold text-white"
                 >
                   Add
-                </button>
+                </Button>
               </div>
             </div>
 
             {payments.length > 0 && (
-              <ul className="divide-y divide-slate-100 text-xs">
+              <ul className="divide-y divide-hairline text-sm">
                 {payments.map((p, i) => (
                   <li
                     key={`${p.method}-${String(i)}`}
-                    className="py-1 flex items-center justify-between"
+                    className="flex items-center justify-between py-1.5"
                   >
                     <span>
                       {p.method} {p.ref ? `(${p.ref})` : ''}
                     </span>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono">{formatUgx(p.amountUgx)}</span>
-                      <button
-                        type="button"
+                      <span className="ds-num font-semibold">{formatUgx(p.amountUgx)}</span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
                         aria-label="Remove payment"
                         onClick={() => setPayments((prev) => prev.filter((_, idx) => idx !== i))}
-                        className="text-red-600 hover:underline"
+                        className="!px-2 text-st-expired-ink"
                       >
                         ×
-                      </button>
+                      </Button>
                     </div>
                   </li>
                 ))}
               </ul>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Button
+                size="lg"
                 onClick={() => {
                   setPayments([]);
                   setTenderError(null);
                   setTenderOpen(false);
                 }}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm"
               >
                 Cancel (Esc)
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="success"
+                size="lg"
                 data-testid="complete-sale-btn"
                 disabled={!tenderSummary.isSettled || submittingSale}
                 onClick={() => {
                   void completeSale();
                 }}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
               >
                 Complete Sale
-              </button>
+              </Button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Shift & Z-Report"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-        >
-          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Shift &amp; Z-Report</h3>
-              <button
-                type="button"
-                onClick={() => setShiftModalOpen(false)}
-                className="text-xs text-slate-500"
-              >
+        <Modal label="Shift & Z-Report">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xl font-bold">Shift &amp; Z-Report</h3>
+              <Button variant="ghost" size="sm" onClick={() => setShiftModalOpen(false)}>
                 Close
-              </button>
+              </Button>
             </div>
 
             {shiftError && (
-              <p
+              <Banner
+                tone="expired"
                 role="alert"
                 data-testid="shift-error"
-                className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"
+                className="!py-2 !text-xs"
               >
                 {shiftError}
-              </p>
+              </Banner>
             )}
             {!activeShiftId ? (
               <div className="flex items-end gap-2">
                 <div className="flex-1">
-                  <label className="block text-xs text-slate-600 mb-1">Opening Float (UGX)</label>
+                  <label className="ds-field-label">Opening Float (UGX)</label>
                   <input
                     type="number"
                     step="1"
                     value={openingFloatStr}
                     onChange={(e) => setOpeningFloatStr(e.target.value)}
-                    className="w-full rounded border border-slate-300 px-3 py-1.5 text-sm font-mono"
+                    className="ds-input ds-num"
                   />
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
                   onClick={() => {
                     void handleOpenShift();
                   }}
-                  className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white"
                 >
                   Open Shift
-                </button>
+                </Button>
               </div>
             ) : (
               zReport && (
                 <div className="space-y-3 text-sm">
-                  <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 font-mono text-xs">
+                  <GlassPanel
+                    level={0}
+                    className="ds-num grid grid-cols-1 gap-2 p-3 text-xs font-semibold sm:grid-cols-2"
+                  >
                     <div>Opening Float: {formatUgx(zReport.openingFloatUgx)}</div>
                     <div>Completed Sales: {zReport.completedSalesCount}</div>
                     <div>Net Sales: {formatUgx(zReport.netSalesUgx)}</div>
@@ -2303,29 +2340,26 @@ export function RetailPos({
                       </div>
                     )}
                     <div>Expected Cash: {formatUgx(zReport.expectedCashUgx)}</div>
-                  </div>
+                  </GlassPanel>
                   <div className="flex items-end gap-2">
                     <div className="flex-1">
-                      <label className="block text-xs text-slate-600 mb-1">
-                        Counted Cash (UGX)
-                      </label>
+                      <label className="ds-field-label">Counted Cash (UGX)</label>
                       <input
                         type="number"
                         step="1"
                         value={countedCashStr}
                         onChange={(e) => setCountedCashStr(e.target.value)}
-                        className="w-full rounded border border-slate-300 px-3 py-1.5 text-sm font-mono"
+                        className="ds-input ds-num"
                       />
                     </div>
-                    <button
-                      type="button"
+                    <Button
+                      variant="primary"
                       onClick={() => {
                         void handleCloseShift();
                       }}
-                      className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
                     >
                       Close Shift
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )
@@ -2333,35 +2367,34 @@ export function RetailPos({
 
             {recentSales.length > 0 && (
               <div>
-                <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">
-                  Recent Sales
-                </h4>
-                <ul className="divide-y divide-slate-100 text-xs max-h-40 overflow-y-auto">
+                <h4 className="ds-field-label">Recent Sales</h4>
+                <ul className="max-h-48 divide-y divide-hairline overflow-y-auto text-sm">
                   {recentSales.map((s) => (
-                    <li key={s.id} className="py-1.5 flex items-center justify-between">
+                    <li key={s.id} className="flex items-center justify-between gap-2 py-2">
                       <span>
-                        <span className="font-mono font-medium">{s.number}</span> · {s.status}
+                        <span className="ds-num font-semibold">{s.number}</span> · {s.status}
                       </span>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono">{formatUgx(ugx(s.totalUgx))}</span>
+                        <span className="ds-num font-semibold">{formatUgx(ugx(s.totalUgx))}</span>
                         {s.status === 'completed' && (
                           <>
-                            <button
-                              type="button"
+                            <Button
+                              size="sm"
+                              variant="tonal"
+                              area="wholesale"
                               data-testid="sale-refund-btn"
                               onClick={() => requestRefundSale(s)}
-                              className="text-amber-700 underline"
                             >
                               Refund
-                            </button>
-                            <button
-                              type="button"
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
                               data-testid="sale-void-btn"
                               onClick={() => requestVoidSale(s)}
-                              className="text-red-600 underline"
                             >
                               Void
-                            </button>
+                            </Button>
                           </>
                         )}
                       </div>
@@ -2371,7 +2404,7 @@ export function RetailPos({
               </div>
             )}
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

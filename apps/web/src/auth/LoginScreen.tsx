@@ -1,3 +1,5 @@
+import { Button, GlassPanel } from '../ui/components.js';
+import { Icon } from '../ui/Icon.js';
 import { ROLE_LABELS, type AuthService, type SignInUser, type VerifyResult } from '@dawa/core';
 import { useEffect, useRef, useState } from 'react';
 import { useTenantIdentity } from '../tenant.js';
@@ -83,14 +85,19 @@ export function LoginScreen({
       data-testid={overlay ? 'lock-screen' : 'login-screen'}
       // The app behind must not see key presses meant for the PIN box (F9 must not tender).
       onKeyDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[100] grid place-items-center bg-slate-900 p-4 text-slate-900"
+      className="ds-fullscreen text-fg-1"
     >
-      <div className="w-full max-w-md space-y-4 rounded-xl bg-white p-6 shadow-xl">
-        <div>
-          <h1 className="text-lg font-semibold">{tenant.tradingName}</h1>
-          <p className="text-xs text-slate-500">
-            {overlay ? 'The till is locked.' : 'Who is at the till?'}
-          </p>
+      <GlassPanel level={3} className="w-full max-w-md space-y-5 p-6">
+        <div className="flex items-center gap-3">
+          <span className="ds-logo-tile" aria-hidden="true">
+            <Icon name={overlay ? 'lock' : 'cross'} size={20} />
+          </span>
+          <div>
+            <h1 className="text-xl font-bold">{tenant.tradingName}</h1>
+            <p className="text-sm text-fg-3">
+              {overlay ? 'The till is locked.' : 'Who is at the till?'}
+            </p>
+          </div>
         </div>
         <ul className="grid grid-cols-2 gap-2" data-testid="login-users">
           {users.map((u) => (
@@ -104,14 +111,16 @@ export function LoginScreen({
                   setPin('');
                   setMessage(null);
                 }}
-                className={`w-full rounded-lg border px-3 py-2 text-left text-sm ${
-                  selected === u.id
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-300 bg-white hover:bg-slate-50'
-                }`}
+                data-selected={selected === u.id ? 'true' : 'false'}
+                className="ds-user-tile"
               >
-                <span className="block font-medium">{u.displayName}</span>
-                <span className="block text-xs opacity-70">{ROLE_LABELS[u.role]}</span>
+                <span className="ds-avatar" aria-hidden="true">
+                  {u.displayName.trim().charAt(0).toUpperCase()}
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate font-semibold">{u.displayName}</span>
+                  <span className="block text-xs text-fg-3">{ROLE_LABELS[u.role]}</span>
+                </span>
               </button>
             </li>
           ))}
@@ -124,7 +133,7 @@ export function LoginScreen({
             }}
             className="space-y-2"
           >
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="ds-field-label">
               PIN for {chosen.displayName}
               <input
                 ref={pinRef}
@@ -135,25 +144,31 @@ export function LoginScreen({
                 maxLength={6}
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-center font-mono text-lg tracking-widest"
+                className="ds-input mt-1 text-center font-mono text-2xl tracking-[0.5em]"
               />
             </label>
-            <button
+            <Button
               type="submit"
+              variant="primary"
+              size="lg"
+              className="w-full"
               data-testid="login-submit"
               disabled={busy || pin.length < 4}
-              className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40"
             >
               Sign in
-            </button>
+            </Button>
           </form>
         )}
         {message && (
-          <div role="alert" data-testid="login-error" className="text-sm text-red-700">
+          <div
+            role="alert"
+            data-testid="login-error"
+            className="text-sm font-medium text-st-expired-ink"
+          >
             {message}
           </div>
         )}
-      </div>
+      </GlassPanel>
     </div>
   );
 }

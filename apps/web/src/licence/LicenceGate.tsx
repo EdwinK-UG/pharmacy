@@ -12,20 +12,13 @@ export function LicenceGate({ children }: { children: ReactNode }) {
   const { status, eulaAccepted, hasUsers, loadError } = useLicence();
   if (loadError) {
     return (
-      <div
-        role="alert"
-        className="min-h-screen grid place-items-center bg-slate-50 p-6 text-red-700"
-      >
+      <div role="alert" className="ds-fullscreen text-st-expired-ink">
         Could not open the ledger: {loadError}
       </div>
     );
   }
   if (!status) {
-    return (
-      <div className="min-h-screen grid place-items-center bg-slate-50 text-slate-500 text-sm">
-        Opening the ledger&hellip;
-      </div>
-    );
+    return <div className="ds-fullscreen text-sm text-fg-3">Opening the ledger&hellip;</div>;
   }
   const needsLicence =
     status.state === 'unlicensed' ||

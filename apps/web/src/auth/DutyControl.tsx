@@ -1,6 +1,7 @@
 import { ROLE_LABELS, type SignInUser } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
+import { Button, Modal, Pill } from '../ui/components.js';
 import { useAuth } from './context.js';
 
 interface OpenDuty {
@@ -112,68 +113,46 @@ export function DutyControl() {
     <div className="flex items-center gap-2 text-xs" data-testid="duty-control">
       {open.length > 0 ? (
         open.map((d) => (
-          <span
-            key={d.id}
-            data-testid="duty-on"
-            className="rounded-full bg-emerald-700/60 px-2.5 py-1 font-medium"
-          >
+          <Pill key={d.id} tone="ok" dot data-testid="duty-on">
             Pharmacist on duty: {d.name}
             <button
               type="button"
               data-testid="duty-end"
               onClick={() => void end(d)}
-              className="ml-2 underline"
+              className="ml-1 font-bold underline"
             >
               End
             </button>
-          </span>
+          </Pill>
         ))
       ) : (
-        <span
-          data-testid="duty-off"
-          className="rounded-full bg-amber-500/80 px-2.5 py-1 font-medium text-slate-950"
-        >
+        <Pill tone="low" data-testid="duty-off">
           No pharmacist on duty
-        </span>
+        </Pill>
       )}
       {user?.role === 'pharmacist' && open.every((d) => d.userId !== user.id) && (
-        <button
-          type="button"
-          data-testid="duty-start-me"
-          onClick={() => void startAsMe()}
-          className="rounded-full bg-white/90 px-2.5 py-1 font-medium text-slate-900"
-        >
+        <Button size="sm" data-testid="duty-start-me" onClick={() => void startAsMe()}>
           I am on duty
-        </button>
+        </Button>
       )}
       {user?.role !== 'pharmacist' && (
-        <button
-          type="button"
-          data-testid="duty-pick"
-          onClick={() => void openPicker()}
-          className="rounded-full bg-white/90 px-2.5 py-1 font-medium text-slate-900"
-        >
+        <Button size="sm" data-testid="duty-pick" onClick={() => void openPicker()}>
           Pharmacist sign-in
-        </button>
+        </Button>
       )}
       {error && (
-        <span role="alert" className="text-red-200">
+        <span role="alert" className="font-medium text-st-expired-ink">
           {error}
         </span>
       )}
       {picking && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Pharmacist on duty"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 text-slate-900"
-        >
+        <Modal label="Pharmacist on duty" size="sm">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void confirmPicker();
             }}
-            className="w-full max-w-sm space-y-3 rounded-xl bg-white p-6 shadow-xl"
+            className="space-y-3"
           >
             <h3 className="text-base font-semibold">Pharmacist on duty</h3>
             {pharmacists.length === 0 ? (
@@ -184,7 +163,7 @@ export function DutyControl() {
                   data-testid="duty-who"
                   value={who}
                   onChange={(e) => setWho(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="ds-input"
                 >
                   {pharmacists.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -200,7 +179,7 @@ export function DutyControl() {
                   placeholder="PIN"
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  className="ds-input font-mono"
                 />
               </>
             )}
@@ -210,24 +189,18 @@ export function DutyControl() {
               </div>
             )}
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPicking(false)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-              >
-                Cancel
-              </button>
-              <button
+              <Button onClick={() => setPicking(false)}>Cancel</Button>
+              <Button
                 type="submit"
+                variant="primary"
                 data-testid="duty-confirm"
                 disabled={pharmacists.length === 0}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-semibold text-white"
               >
                 Sign in on duty
-              </button>
+              </Button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
     </div>
   );

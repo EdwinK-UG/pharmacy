@@ -1,3 +1,5 @@
+import { Button } from '../ui/components.js';
+import { Icon } from '../ui/Icon.js';
 import { passwordProblem, pinProblem } from '@dawa/core';
 import { useState } from 'react';
 import { useTenantIdentity } from '../tenant.js';
@@ -47,23 +49,27 @@ export function FirstRunSetup({
     }
   };
 
-  const field = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm';
+  const field = 'ds-input';
   return (
-    <div className="min-h-screen grid place-items-center bg-slate-50 p-4">
+    <div className="ds-fullscreen text-fg-1">
       <form
         data-testid="first-run"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
-        className="w-full max-w-md space-y-3 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+        className="ds-glass w-full max-w-md space-y-3 p-6"
+        data-level="3"
       >
-        <h1 className="text-lg font-semibold">Welcome to {tenant.tradingName}</h1>
+        <span className="ds-logo-tile" aria-hidden="true">
+          <Icon name="cross" size={20} />
+        </span>
+        <h1 className="text-2xl font-bold">Welcome to {tenant.tradingName}</h1>
         <p className="text-sm text-slate-600">
           Set up the owner account. The owner signs in with a PIN at the counter and uses the
           password for admin changes. Write them down and keep them safe: there is no reset service.
         </p>
-        <label className="block text-xs font-medium text-slate-700">
+        <label className="ds-field-label">
           Owner name
           <input
             data-testid="fr-name"
@@ -73,7 +79,7 @@ export function FirstRunSetup({
             autoComplete="off"
           />
         </label>
-        <label className="block text-xs font-medium text-slate-700">
+        <label className="ds-field-label">
           Initials for dispensing labels (optional)
           <input
             data-testid="fr-initials"
@@ -84,7 +90,7 @@ export function FirstRunSetup({
           />
         </label>
         <div className="grid grid-cols-2 gap-2">
-          <label className="block text-xs font-medium text-slate-700">
+          <label className="ds-field-label">
             Password (8+ characters)
             <input
               data-testid="fr-password"
@@ -95,7 +101,7 @@ export function FirstRunSetup({
               autoComplete="new-password"
             />
           </label>
-          <label className="block text-xs font-medium text-slate-700">
+          <label className="ds-field-label">
             Repeat password
             <input
               data-testid="fr-password2"
@@ -106,7 +112,7 @@ export function FirstRunSetup({
               autoComplete="new-password"
             />
           </label>
-          <label className="block text-xs font-medium text-slate-700">
+          <label className="ds-field-label">
             PIN (4 to 6 digits)
             <input
               data-testid="fr-pin"
@@ -118,7 +124,7 @@ export function FirstRunSetup({
               autoComplete="off"
             />
           </label>
-          <label className="block text-xs font-medium text-slate-700">
+          <label className="ds-field-label">
             Repeat PIN
             <input
               data-testid="fr-pin2"
@@ -136,14 +142,16 @@ export function FirstRunSetup({
             {error}
           </div>
         )}
-        <button
+        <Button
           type="submit"
+          variant="primary"
+          size="lg"
+          className="w-full"
           data-testid="fr-submit"
           disabled={busy}
-          className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
         >
           {busy ? 'Creating…' : 'Create owner and start'}
-        </button>
+        </Button>
       </form>
     </div>
   );

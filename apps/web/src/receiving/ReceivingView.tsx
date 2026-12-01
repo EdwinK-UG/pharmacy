@@ -1,3 +1,4 @@
+import { CameraScanButton } from '../ui/CameraScanner.js';
 import { describeSaved, saveFile } from '../files/save-file.js';
 import {
   divRoundHalfUpUgx,
@@ -786,12 +787,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">
-            Receiving (GRN) &amp; Data Capture Kit
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            The digital tick &middot; CSV/XLSX wizard, T0 digital PDF, T1 offline PaddleOCR photo
-            assistant, and FEFO negative-stock reconciliation
+          <h2 className="text-lg font-semibold text-slate-900">Receive stock</h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Pick the supplier, add what arrived (from a file, a photo or by hand), scan the boxes to
+            tick them off, then post.
           </p>
         </div>
 
@@ -1012,30 +1011,39 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
           <label className="block text-xs font-medium text-slate-600 mb-1">
             Scan-to-Tick (GS1 / Barcode)
           </label>
-          <input
-            type="text"
-            data-testid="grn-scan-tick"
-            placeholder="Scan box GS1 DataMatrix + Enter"
-            value={scanTickInput}
-            onChange={(e) =>
-              setScanTickInput(
-                mapGroupSeparatorSubstitute(e.target.value, readGroupSeparatorSubstitute()),
-              )
-            }
-            onKeyDown={(e) => {
-              // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
-              if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
-                e.preventDefault();
-                setScanTickInput((v) => v + GS1_FNC1);
-                return;
+          <div className="flex flex-col gap-2">
+            <input
+              type="text"
+              data-testid="grn-scan-tick"
+              placeholder="Scan a box barcode or GS1 DataMatrix"
+              value={scanTickInput}
+              onChange={(e) =>
+                setScanTickInput(
+                  mapGroupSeparatorSubstitute(e.target.value, readGroupSeparatorSubstitute()),
+                )
               }
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleScanToTick(scanTickInput);
-              }
-            }}
-            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-          />
+              onKeyDown={(e) => {
+                // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
+                if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
+                  e.preventDefault();
+                  setScanTickInput((v) => v + GS1_FNC1);
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleScanToTick(scanTickInput);
+                }
+              }}
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            />
+            <CameraScanButton
+              size="sm"
+              testId="grn-scan-camera"
+              className="w-full"
+              label="Scan with camera"
+              onDetected={(text) => handleScanToTick(text)}
+            />
+          </div>
         </div>
       </div>
 
@@ -1423,41 +1431,46 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
 
       {/* Action Footer + Consented Data Capture Kit */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 pt-4">
-        <div className="flex items-center gap-2 text-xs text-slate-600">
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              data-testid="capture-kit-consent"
-              checked={captureConsent}
-              onChange={(e) => setCaptureConsent(e.target.checked)}
-            />
-            <span>
-              Consent to export redacted invoice + verified JSON (Data Capture Kit &rarr;{' '}
-              <code>data/fixtures-private/</code>)
-            </span>
-          </label>
-          <select
-            aria-label="Capture source kind"
-            data-testid="capture-kit-source-kind"
-            value={captureSourceKind}
-            onChange={(e) =>
-              setCaptureSourceKind(e.target.value === 'pack_photo' ? 'pack_photo' : 'invoice')
-            }
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
-          >
-            <option value="invoice">Invoice</option>
-            <option value="pack_photo">Pack Photo</option>
-          </select>
-          <button
-            type="button"
-            data-testid="capture-kit-export-btn"
-            disabled={!captureConsent || draft.lines.length === 0}
-            onClick={() => void handleExportCaptureBundle()}
-            className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40 hover:bg-slate-50"
-          >
-            Export Bundle
-          </button>
-        </div>
+        <details className="text-xs text-slate-600" data-testid="capture-kit">
+          <summary className="cursor-pointer font-medium text-fg-3">
+            Advanced: share an anonymised invoice
+          </summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                data-testid="capture-kit-consent"
+                checked={captureConsent}
+                onChange={(e) => setCaptureConsent(e.target.checked)}
+              />
+              <span>
+                Consent to export redacted invoice + verified JSON (Data Capture Kit &rarr;{' '}
+                <code>data/fixtures-private/</code>)
+              </span>
+            </label>
+            <select
+              aria-label="Capture source kind"
+              data-testid="capture-kit-source-kind"
+              value={captureSourceKind}
+              onChange={(e) =>
+                setCaptureSourceKind(e.target.value === 'pack_photo' ? 'pack_photo' : 'invoice')
+              }
+              className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+            >
+              <option value="invoice">Invoice</option>
+              <option value="pack_photo">Pack Photo</option>
+            </select>
+            <button
+              type="button"
+              data-testid="capture-kit-export-btn"
+              disabled={!captureConsent || draft.lines.length === 0}
+              onClick={() => void handleExportCaptureBundle()}
+              className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40 hover:bg-slate-50"
+            >
+              Export Bundle
+            </button>
+          </div>
+        </details>
 
         <button
           type="button"

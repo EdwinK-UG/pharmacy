@@ -1,3 +1,4 @@
+import { goTo, hasNavItem } from './nav-helpers.js';
 import { expect, test, type Page } from '@playwright/test';
 import {
   CASHIER,
@@ -55,7 +56,7 @@ async function addToCart(page: Page, text: string): Promise<void> {
 }
 
 async function openUsersAdmin(page: Page): Promise<void> {
-  await page.getByTestId('nav-users').click();
+  await goTo(page, 'nav-users');
   await page.getByTestId('users-password').fill(OWNER.password);
   await page.getByTestId('users-unlock').click();
   await expect(page.getByTestId('users-admin')).toBeVisible();
@@ -118,17 +119,20 @@ test.describe('M10 users, roles & audit', () => {
       'Cara Cashier (Cashier) is not allowed to',
     );
     await page.keyboard.press('Escape');
+    await page.getByTestId('nav-products').click();
+    // wait for the list to be loaded (a seeded product), so the negative check is not vacuous
+    await expect(page.getByTestId('catalogue-list')).toContainText('Panadol');
     await expect(page.getByTestId('catalogue-list')).not.toContainText('Blocked Item');
 
     // 6. The cashier sees no audit trail and cannot manage users.
-    await expect(page.getByTestId('nav-audit')).toHaveCount(0);
-    await page.getByTestId('nav-users').click();
+    expect(await hasNavItem(page, 'nav-audit')).toBe(false);
+    await goTo(page, 'nav-users');
     await expect(page.getByTestId('users-readonly')).toBeVisible();
     await expect(page.getByTestId('users-stepup')).toHaveCount(0);
 
     // 7. Back as the owner: the audit trail shows who did it and who approved.
     await switchTo(page, OWNER.name, OWNER.pin);
-    await page.getByTestId('nav-audit').click();
+    await goTo(page, 'nav-audit');
     await page.getByTestId('audit-approved').check();
     const rows = page.getByTestId('audit-row');
     await expect(rows).toHaveCount(1);

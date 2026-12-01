@@ -6,7 +6,7 @@ let zxingPrepared = false;
  * Decodes a GS1 DataMatrix or 1D retail barcode from an image/camera capture offline
  * using locally bundled `/zxing/reader/zxing_reader.wasm` (zero external network calls).
  */
-export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> {
+function prepareOnce(): void {
   if (!zxingPrepared) {
     prepareZXingModule({
       fireImmediately: true,
@@ -17,7 +17,25 @@ export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> 
     });
     zxingPrepared = true;
   }
+}
 
+const READ_OPTIONS = {
+  formats: ['DataMatrix', 'EAN-13', 'EAN-8', 'UPC-A', 'Code128', 'QRCode'],
+  maxNumberOfSymbols: 1,
+} as const;
+
+/** One camera frame (cheap settings, called several times a second). */
+export async function decodeBarcodeFromImageData(frame: ImageData): Promise<string | null> {
+  prepareOnce();
+  const results = await readBarcodes(frame, {
+    ...READ_OPTIONS,
+    formats: [...READ_OPTIONS.formats],
+  });
+  return results[0]?.text || null;
+}
+
+export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> {
+  prepareOnce();
   const results = await readBarcodes(blob, {
     formats: ['DataMatrix', 'EAN-13', 'EAN-8', 'UPC-A', 'Code128', 'QRCode'],
     tryHarder: true,

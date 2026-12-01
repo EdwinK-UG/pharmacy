@@ -92,6 +92,7 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
   expect(receipt).not.toMatch(/TIN/);
 
   // No label printer on this device: the same sale type now prints tear-off slips on the receipt
+  await page.getByTestId('pos-more-btn').click();
   await page.getByTestId('print-setup-btn').click();
   await page.getByTestId('print-label-size').selectOption('off');
   await search.focus();
@@ -115,6 +116,7 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
   // the device print setup survives a reload
   await page.reload();
   await signInOwner(page);
+  await page.getByTestId('pos-more-btn').click();
   await page.getByTestId('print-setup-btn').click();
   await expect(page.getByTestId('print-label-size')).toHaveValue('off');
 

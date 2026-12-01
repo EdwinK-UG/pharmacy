@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './ui/ds.css';
 
 /*
  * Brand tokens (PLAN §14.2). The whole UI is styled with Tailwind's `teal-*` shades; they are
@@ -33,6 +34,63 @@
     top: 0;
     width: 100%;
   }
+}
+
+/*
+ * Tailwind theme wiring for the design system (docs/design/DESIGN_SYSTEM.md). `inline` keeps the
+ * utilities pointing at the CSS variables, so `bg-glass-1`, `text-fg-2`, `rounded-ds-lg`,
+ * `bg-area-stock-soft` ... follow the theme, the brand pack and reduced-effects mode at run time.
+ */
+@theme inline {
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
+  --color-fg-1: var(--fg-1);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-canvas: var(--canvas);
+  --color-glass-0: var(--glass-0);
+  --color-glass-1: var(--glass-1);
+  --color-glass-2: var(--glass-2);
+  --color-glass-3: var(--glass-3);
+  --color-hairline: var(--hairline);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-area-sales: var(--area-sales);
+  --color-area-sales-soft: var(--area-sales-soft);
+  --color-area-sales-ink: var(--area-sales-ink);
+  --color-area-stock: var(--area-stock);
+  --color-area-stock-soft: var(--area-stock-soft);
+  --color-area-stock-ink: var(--area-stock-ink);
+  --color-area-wholesale: var(--area-wholesale);
+  --color-area-wholesale-soft: var(--area-wholesale-soft);
+  --color-area-wholesale-ink: var(--area-wholesale-ink);
+  --color-area-reports: var(--area-reports);
+  --color-area-reports-soft: var(--area-reports-soft);
+  --color-area-reports-ink: var(--area-reports-ink);
+  --color-area-alerts: var(--area-alerts);
+  --color-area-alerts-soft: var(--area-alerts-soft);
+  --color-area-alerts-ink: var(--area-alerts-ink);
+  --color-st-expired: var(--st-expired);
+  --color-st-expired-soft: var(--st-expired-soft);
+  --color-st-expired-ink: var(--st-expired-ink);
+  --color-st-low: var(--st-low);
+  --color-st-low-soft: var(--st-low-soft);
+  --color-st-low-ink: var(--st-low-ink);
+  --color-st-ok: var(--st-ok);
+  --color-st-ok-soft: var(--st-ok-soft);
+  --color-st-ok-ink: var(--st-ok-ink);
+  --radius-ds-sm: var(--r-sm);
+  --radius-ds-md: var(--r-md);
+  --radius-ds-lg: var(--r-lg);
+  --radius-ds-xl: var(--r-xl);
+  --shadow-ds-1: var(--shadow-1);
+  --shadow-ds-2: var(--shadow-2);
+  --shadow-ds-3: var(--shadow-3);
+  --ease-spring: var(--ease-spring);
+  /* Screens not restyled yet pick up the softer, rounder shapes. */
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.5rem;
 }
 
 @theme {

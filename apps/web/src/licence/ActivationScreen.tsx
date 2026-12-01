@@ -194,10 +194,11 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
     // licence record, users and settings. The licence is then re-activated for THIS computer on
     // the recovery screen, after the owner has set their sign-in (ADR-011 §5).
     return (
-      <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
+      <div className="ds-fullscreen text-fg-1">
         <div
           data-testid="restore-screen"
-          className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+          className="ds-glass w-full max-w-xl space-y-4 p-6"
+          data-level="3"
         >
           <div className="text-teal-800">
             <BrandMark />
@@ -209,10 +210,11 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
     );
   }
   return (
-    <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
+    <div className="ds-fullscreen text-fg-1">
       <div
         data-testid="activation-screen"
-        className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        className="ds-glass w-full max-w-xl space-y-4 p-6"
+        data-level="3"
       >
         <div className="text-teal-800">
           <BrandMark />
@@ -267,10 +269,11 @@ export function RecoveryScreen() {
   const { status } = useLicence();
   const auth = useAuth();
   return (
-    <div className="min-h-screen grid place-items-center bg-slate-50 p-6">
+    <div className="ds-fullscreen text-fg-1">
       <div
         data-testid="recovery-screen"
-        className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        className="ds-glass w-full max-w-xl space-y-4 p-6"
+        data-level="3"
       >
         <div className="text-teal-800">
           <BrandMark />

@@ -17,6 +17,8 @@ export default defineConfig({
   expect: { timeout: 30_000 },
   reporter: process.env['CI'] ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
+    // fail a step in minutes, not at the 20-minute test timeout, when a control has moved
+    actionTimeout: 120_000,
     ...(process.env['DAWA_CHROMIUM_PATH']
       ? { launchOptions: { executablePath: process.env['DAWA_CHROMIUM_PATH'] } }
       : {}),

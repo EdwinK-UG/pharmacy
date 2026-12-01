@@ -30,7 +30,7 @@ test('precaches app shell via service worker and reloads cleanly while offline',
   await signInOwner(page);
 
   await expect(page.getByRole('heading', { name: 'Titanium Family Medicare' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Retail Counter POS' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sell' })).toBeVisible();
   await expect(page.getByTestId('offline-badge')).toBeVisible();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
 });
