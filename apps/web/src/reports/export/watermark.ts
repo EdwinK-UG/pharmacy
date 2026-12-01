@@ -1,6 +1,7 @@
 import { exportMetadata, type ExportMetadata } from '@dawa/core';
 import { getAppLedger } from '../../db/client.js';
 import { getLicenceStatus } from '../../licence/store.js';
+import { testStamp } from '../../test-build.js';
 
 /**
  * The licence-ID watermark every export carries (PLAN §14.3 layer 4, M11 carry-over). It comes from
@@ -17,5 +18,6 @@ export async function reportExportMetadata(
     deviceId,
     nowMs,
     verifiedLicenceId: getLicenceStatus()?.licenceId ?? null,
+    testStamp: testStamp(),
   });
 }

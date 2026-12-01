@@ -6,6 +6,7 @@ import {
 } from '@dawa/core';
 import {
   ActivationError,
+  claimsTestLicence,
   decodeLicenceInput,
   EULA_VERSION,
   eulaTextHash,
@@ -17,7 +18,7 @@ import { LicenceContext, type LicenceContextValue } from './context.js';
 import { getCurrentUser } from '../auth/session.js';
 import { getAppLedger, getTauriInvoke } from '../db/client.js';
 import { isTauriRuntime } from '../pwa.js';
-import { makeActivationRequestCode } from './device.js';
+import { getDevicePublicKey, getFingerprintHash, makeActivationRequestCode } from './device.js';
 import { setLicenceStatus } from './store.js';
 
 const POLL_MS = 60_000;
@@ -36,6 +37,57 @@ async function licenceActor(): Promise<string> {
   const anyUser = await db.selectFrom('users').select('id').limit(1).executeTakeFirst();
   if (anyUser) throw new Error('Sign in as the owner first: only the owner can install a licence.');
   return BOOTSTRAP_ACTOR;
+}
+
+/** Per page load: a failed automatic install is retried a few times, never in a loop. */
+let testInstallAttempts = 0;
+
+/**
+ * TEST BUILDS ONLY (ADR-016): when there is no usable licence, sign the built-in test licence for
+ * THIS device and install it, so selling works at once with no activation step. The issuer module
+ * is imported only behind `__DAWA_TEST_MODE__`, so a production bundle never contains it. A real
+ * licence is never replaced: a test build trusts only the test key, so anything else is already
+ * `invalid` here. Returns true when a licence was installed.
+ */
+async function installTestLicenceIfNeeded(
+  handle: Awaited<ReturnType<typeof getAppLedger>>,
+  readout: LicenceReadout,
+): Promise<boolean> {
+  if (!__DAWA_TEST_MODE__) return false;
+  const s = readout.status.state;
+  if (s !== 'unlicensed' && s !== 'unactivated' && s !== 'invalid') return false;
+  if (testInstallAttempts >= 3) return false;
+  testInstallAttempts += 1;
+  try {
+    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const previous = readout.licence && claimsTestLicence(readout.licence) ? readout.licence : null;
+    const licence = issueTestLicenceForDevice(
+      {
+        deviceId: handle.deviceId,
+        pubKey: getDevicePublicKey(),
+        fingerprintHash: getFingerprintHash(),
+      },
+      Date.now(),
+      previous,
+    );
+    await handle.bus.dispatch(
+      {
+        type: 'licence.installed',
+        payload: { licenceJson: JSON.stringify(licence), installedAt: new Date().toISOString() },
+      },
+      {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: handle.deviceId,
+        actorUserId: await licenceActor(),
+      },
+    );
+    return true;
+  } catch (err) {
+    // E.g. users exist and nobody is signed in: the normal recovery screen takes over.
+    console.warn('[dawa] could not install the built-in test licence:', err);
+    return false;
+  }
 }
 
 function friendly(err: unknown): Error {
@@ -73,8 +125,12 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
     try {
       const handle = await getAppLedger();
       const now = Date.now();
-      const readout: LicenceReadout | null = await handle.bus.readLicence(now);
+      let readout: LicenceReadout | null = await handle.bus.readLicence(now);
       if (!readout) throw new Error('Licence enforcement is not active on this build');
+      if (await installTestLicenceIfNeeded(handle, readout)) {
+        readout = await handle.bus.readLicence(Date.now());
+        if (!readout) throw new Error('Licence enforcement is not active on this build');
+      }
       let next = readout.status;
 
       const stored = await handle.db

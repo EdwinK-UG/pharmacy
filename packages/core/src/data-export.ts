@@ -21,6 +21,8 @@ export interface ExportMetadata {
   /** The licence id as claimed by the stored file. `verified` says whether its signature held. */
   licence: { licenceId: string; verified: boolean };
   watermark: ExportWatermark;
+  /** Only in a TEST build (ADR-016): "TEST — NOT FOR SALE". Absent from every production export. */
+  testStamp?: string;
 }
 
 export interface ExportContext {
@@ -35,6 +37,8 @@ export interface ExportContext {
   actorUserId?: string | null;
   /** Result of the app's verification, when known (the app passes `readLicence().status`). */
   verifiedLicenceId?: string | null;
+  /** A test build passes its stamp ("TEST — NOT FOR SALE"); the export then carries it. */
+  testStamp?: string | null;
 }
 
 /** Best-effort licence id from the stored file, so even a tampered install is traceable. */
@@ -67,6 +71,7 @@ export async function exportMetadata(
       verified: ctx.verifiedLicenceId != null,
     },
     watermark: makeWatermark(licenceId, kind, reference, ctx.nowMs),
+    ...(ctx.testStamp ? { testStamp: ctx.testStamp } : {}),
   };
 }
 
@@ -183,5 +188,6 @@ export async function buildDataExport(
     1,
   );
   const stamp = meta.exportedAt.slice(0, 10);
-  return { fileName: `dawa-data-export-${stamp}.json`, json, opCount: ops.length };
+  const prefix = ctx.testStamp ? 'TEST-' : '';
+  return { fileName: `${prefix}dawa-data-export-${stamp}.json`, json, opCount: ops.length };
 }

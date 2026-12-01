@@ -5,6 +5,11 @@ This is the vendor's guide to licences for **DawaTill**.
 How the vendor issues, activates and renews licences offline, and how a branded installer is
 built. Design background: [ADR-010](../adr/010-licensing-and-branding.md), PLAN §14.
 
+> **Test builds (Cloudflare staging and previews)** use a built-in test licence whose key is public by
+> design. Every production build and installer **rejects** it ([ADR-016](../adr/016-cloudflare-hosting-and-test-licence.md)),
+> so never use the test key for anything real, and `LICENCE_PUBLIC_KEYS` must never contain it (the
+> build refuses it).
+
 > **Never commit a signing key.** Generate the vendor key on a computer outside this repository,
 > back it up offline, and keep it off CI. `dawa-licence keygen` refuses to write inside a git
 > working tree. Only the PUBLIC key ever goes into a build.

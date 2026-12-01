@@ -20,17 +20,22 @@ Estimated **5–7 extra milestones**.
 
 ## Hosting the real web app on Cloudflare (after Fix PRs A and B are merged)
 
+**Status (2026-12-01): built as milestone H1.** Owner steps: [docs/hosting/CLOUDFLARE.md](hosting/CLOUDFLARE.md); design: [ADR-016](adr/016-cloudflare-hosting-and-test-licence.md). The "TEST: NOT FOR SALE" stamp reads `TEST — NOT FOR SALE`.
+
 This is the real app, not a separate demo. It runs on the product owner's **existing
 Cloudflare account** as a separate **Cloudflare Pages** project connected to the private
 GitHub repo:
 
 - **Preview deployments:** every pull request automatically gets its own preview URL, so
   the owner can try any change before it is merged.
-- **Staging:** the default branch auto-deploys to a staging URL. It is built with a
-  **test** licence key and has an optional "Load sample data" button. Prints are stamped
-  "TEST: NOT FOR SALE", so the owner can test selling without issuing real licences.
-- **Production:** built with the **real** vendor public key. This is what subscription
-  customers will open later. Their data stays in their browser or desktop. Cloud sync
+- **Staging:** the **`dev/phase-1`** branch auto-deploys to a staging URL (a Pages project has
+  only one production branch, and the default branch `claude/nice-rubin-dz8yqk` is production,
+  below). It is built with a **test** licence key and has a "Load sample data" button. Prints
+  are stamped `TEST — NOT FOR SALE`, so the owner can test selling without issuing real
+  licences. *(Deviation from the first draft of this note, which put staging on the default
+  branch; see ADR-016. The branch names are configurable.)*
+- **Production:** the **default branch**, built with the **real** vendor public key. This is
+  what subscription customers will open later. Their data stays in their browser or desktop. Cloud sync
   and backup (Cloudflare Workers + Durable Objects, PLAN §3.4) is Phase 3.
 - **Access control:** optionally protect staging and previews with Cloudflare Access (free
   tier), invited emails only.
@@ -91,6 +96,11 @@ GitHub repo:
 - From the Fix PR B review (NIT): `RetailPos.tsx` ~l.1240, on a successful retry of the
   shift check, also call `restoreDraft(view)`, so a saved draft cart is restored after a
   failed first shift read.
+
+- From the cold-start fix review (#19, SHOULD): the mount-time draft restore can bring back an
+  old draft after a sale if the mount reload is still running. Fix with a cartTouchedRef, or by
+  re-reading the draft row at restore time, plus a test. NITs: a RetailPos regression test for
+  the loadPosView race; the alerts "Run now" button is a no-op until the first pass is released.
 
 ## Printing follow-ups (product owner, 2026-11-28)
 

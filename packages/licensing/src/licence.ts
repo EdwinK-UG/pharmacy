@@ -9,6 +9,7 @@ import {
   toBase64Url,
   verifyBytes,
 } from './keys.js';
+import { claimsTestLicence, isTestPublicKey } from './test-markers.js';
 
 /**
  * The signed licence file (PLAN §14.4). The pharmacy's identity fields live ONLY here: nothing
@@ -127,6 +128,7 @@ export function signLicence(body: LicenceBody, secretKeyHex: string): Licence {
 export type LicenceVerifyFailure =
   | 'malformed' // not JSON, wrong shape, extra fields
   | 'unknown_key' // signed by a key this app does not trust
+  | 'test_licence_not_allowed' // a TEST licence or key, in a build that is not a test build (ADR-016)
   | 'bad_signature' // content or signature altered
   | 'seat_limit'; // signed, but lists more devices than seats
 
@@ -138,9 +140,19 @@ export type LicenceVerification =
  * Verifies a licence file against the trusted public keys embedded in the app. Never throws.
  * Any edit to the file (identity fields, dates, seats, devices) fails `bad_signature`.
  */
+export interface VerifyLicenceOptions {
+  /**
+   * True ONLY in a test build (staging or preview, `DAWA_ENV`): the built-in TEST key and test
+   * licence are then accepted. Default false, so every caller that does not opt in (production
+   * builds, the vendor CLI, the activation service) rejects them (ADR-016).
+   */
+  allowTestLicence?: boolean;
+}
+
 export function verifyLicence(
   raw: string | unknown,
   trustedPublicKeys: readonly string[],
+  options: VerifyLicenceOptions = {},
 ): LicenceVerification {
   let json: unknown;
   try {
@@ -162,7 +174,19 @@ export function verifyLicence(
       detail: `The licence is malformed${issue ? `: ${issue.path.join('.') || 'sig'} ${issue.message}` : ''}`,
     };
   }
-  const candidates = trustedPublicKeys.filter((k) => isHex32(k) && keyIdOf(k) === body.data.kid);
+  const allowTest = options.allowTestLicence === true;
+  // The test key is PUBLIC in effect (ADR-016): outside a test build neither it nor anything that
+  // claims to be a test licence is ever trusted, even if the test key was added to the key list.
+  if (!allowTest && claimsTestLicence(body.data)) {
+    return {
+      ok: false,
+      reason: 'test_licence_not_allowed',
+      detail: 'This is a TEST licence, which this build does not accept',
+    };
+  }
+  const candidates = trustedPublicKeys.filter(
+    (k) => isHex32(k) && keyIdOf(k) === body.data.kid && (allowTest || !isTestPublicKey(k)),
+  );
   if (candidates.length === 0) {
     return {
       ok: false,

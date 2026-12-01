@@ -19,7 +19,9 @@
     "check:dist": "node scripts/check-dist-no-external-urls.mjs",
     "test:scripts": "node --test \"scripts/*.test.mjs\" \"apps/desktop/scripts/*.test.mjs\"",
     "seed:import": "node scripts/import-seed-catalogue.mjs",
-    "demo:generate": "node scripts/generate-demo-db.mjs"
+    "demo:generate": "node scripts/generate-demo-db.mjs",
+    "cf:build": "node scripts/cloudflare-pages-build.mjs",
+    "test:testbuild": "playwright test -c playwright.testbuild.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",

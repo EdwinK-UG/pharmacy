@@ -14,6 +14,8 @@ import {
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { QuickAddProductModal } from './components/QuickAddProductModal.js';
+import { TestBuildBanner } from './components/TestBuildBanner.js';
+import { SampleDataPanel } from './components/SampleDataPanel.js';
 import { AlertsView } from './alerts/AlertsView.js';
 import { getPosCatalogue } from './pos/catalogue-app.js';
 import { BackgroundServices } from './background/BackgroundServices.js';
@@ -92,15 +94,18 @@ export function App() {
     );
   }
   return (
-    <LicenceProvider>
-      <LicenceGate>
-        <BackgroundServices>
-          <AuthProvider>
-            <AppShell />
-          </AuthProvider>
-        </BackgroundServices>
-      </LicenceGate>
-    </LicenceProvider>
+    <>
+      {__DAWA_TEST_MODE__ && <TestBuildBanner />}
+      <LicenceProvider>
+        <LicenceGate>
+          <BackgroundServices>
+            <AuthProvider>
+              <AppShell />
+            </AuthProvider>
+          </BackgroundServices>
+        </LicenceGate>
+      </LicenceProvider>
+    </>
   );
 }
 
@@ -875,6 +880,17 @@ function AppShell() {
             </ul>
           )}
         </section>
+
+        {__DAWA_TEST_MODE__ && (
+          <SampleDataPanel
+            onLoaded={async () => {
+              await refreshCatalogue();
+              setCatalogVersion((v) => v + 1);
+              getPosCatalogue().markStale();
+              onStockChanged();
+            }}
+          />
+        )}
       </main>
 
       {licence.status?.showAttribution !== false && (

@@ -15,6 +15,7 @@ designed to work with none.
 | § | What | Who | Time |
 |---|---|---|---|
 | 1 | Before the visit: licence key, installer, pilot licence, Windows dry run | You, on your own computer | 1 h, once; dry run 45 min |
+| 1.7 | Optional: try the real app in a browser first (Cloudflare) | You | 30 min, once |
 | 2 | Installing on the pilot PC (and the Windows warning) | You | 15 min |
 | 3 | Activating the licence | You and your computer helper | 10 min |
 | 4 | First start: owner account | You | 5 min |
@@ -199,6 +200,21 @@ If any line fails, write down the number and the message on the screen and send 
 before the visit. Do not take an installer to the pharmacy that has not passed this table.
 
 ---
+
+### 1.7 Optional: try the app in a browser first (Cloudflare)
+
+Before the visit you can open the **real app** in a browser, with no installer, on your own address.
+Cloudflare builds it from GitHub, so it uses none of your GitHub build minutes:
+
+- **Staging** and **every pull request** open as a **TEST BUILD**: a red banner, a built-in test
+  licence (so you can sell at once, no activation) and `TEST — NOT FOR SALE` on every receipt,
+  label, report and export. A **Load sample data** button fills it with 500 products and 60 days of
+  sales (or the 2,000-product / 2-year set), which is the sales demo.
+- **Production** accepts only real licences (your `LICENCE_PUBLIC_KEYS`), exactly like the installer.
+
+Steps to click through (about 30 minutes, once): [docs/hosting/CLOUDFLARE.md](../hosting/CLOUDFLARE.md).
+A test build can never be used as a real till: the real app refuses the test licence
+([ADR-016](../adr/016-cloudflare-hosting-and-test-licence.md)).
 
 ## 2. Installing on the pilot PC
 

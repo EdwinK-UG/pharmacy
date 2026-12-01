@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -28,7 +29,15 @@ const ortDir = resolve(repoRoot, 'apps/web/public/ort');
  *     public download URL.
  *  2. the original PaddleOCR CDN, as a fallback only.
  * `DAWA_OCR_MODEL_MIRROR_BASE` replaces the release download base (e.g. an internal mirror).
+ *
+ * Token (private repository, e.g. on Cloudflare Pages where GITHUB_TOKEN does not exist): set the
+ * OPTIONAL build variable `DAWA_OCR_RELEASE_TOKEN` (a fine-grained GitHub token with read-only
+ * "Contents" access to this one repository; stored as an encrypted Pages secret). Without any
+ * token the build still works: it goes straight to the pinned SHA-256 CDN fallback. Every source
+ * is tried up to `ATTEMPTS` times with a pause and a timeout, and nothing is used unless its
+ * SHA-256 matches the pin, so a flaky or wrong download can never put a bad model in the app.
  */
+const FETCH_TIMEOUT_MS = 120_000;
 const releaseRepo = process.env['DAWA_OCR_RELEASE_REPO'] || DEFAULT_RELEASE_REPO;
 const MIRROR_BASE =
   process.env['DAWA_OCR_MODEL_MIRROR_BASE']?.replace(/\/$/, '') ||
@@ -39,13 +48,17 @@ async function fetchReleaseAssetViaApi(filename, token) {
   const headers = { Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' };
   const rel = await fetch(
     `https://api.github.com/repos/${releaseRepo}/releases/tags/${RELEASE_TAG}`,
-    { headers: { ...headers, Accept: 'application/vnd.github+json' } },
+    {
+      headers: { ...headers, Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    },
   );
   if (!rel.ok) throw new Error(`HTTP ${rel.status} reading release ${RELEASE_TAG}`);
   const asset = (await rel.json()).assets?.find((a) => a.name === filename);
   if (!asset) throw new Error(`release ${RELEASE_TAG} has no asset ${filename}`);
   const resp = await fetch(asset.url, {
     headers: { ...headers, Accept: 'application/octet-stream' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!resp.ok) throw new Error(`HTTP ${resp.status} downloading ${filename} from the release`);
   return Buffer.from(await resp.arrayBuffer());
@@ -53,7 +66,8 @@ async function fetchReleaseAssetViaApi(filename, token) {
 
 /** Ordered download attempts for one model. */
 function sourcesFor(model) {
-  const token = process.env['GITHUB_TOKEN'] || process.env['GH_TOKEN'];
+  const token =
+    process.env['DAWA_OCR_RELEASE_TOKEN'] || process.env['GITHUB_TOKEN'] || process.env['GH_TOKEN'];
   const list = [];
   if (token && !process.env['DAWA_OCR_MODEL_MIRROR_BASE']) {
     list.push({
@@ -64,7 +78,9 @@ function sourcesFor(model) {
   list.push({
     label: `${MIRROR_BASE}/${model.filename}`,
     get: async () => {
-      const resp = await fetch(`${MIRROR_BASE}/${model.filename}`);
+      const resp = await fetch(`${MIRROR_BASE}/${model.filename}`, {
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       return Buffer.from(await resp.arrayBuffer());
     },
@@ -72,7 +88,7 @@ function sourcesFor(model) {
   list.push({
     label: `PaddleOCR CDN (fallback) ${model.cdnUrl}`,
     get: async () => {
-      const resp = await fetch(model.cdnUrl);
+      const resp = await fetch(model.cdnUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       return Buffer.from(await resp.arrayBuffer());
     },
@@ -84,22 +100,45 @@ function sha256Of(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
+const ATTEMPTS = 3;
+const RETRY_PAUSE_MS = Number(process.env['DAWA_OCR_RETRY_PAUSE_MS'] ?? 2000);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A permanent answer (not found, no access): retrying the same source cannot change it. */
+function isPermanent(err) {
+  return /HTTP (?:401|403|404)\b/.test(err instanceof Error ? err.message : String(err));
+}
+
 async function fetchModelWithFallback(model) {
   const errors = [];
   for (const source of sourcesFor(model)) {
-    try {
-      const buf = await source.get();
-      const actual = sha256Of(buf);
-      if (actual !== model.sha256) {
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      try {
+        const buf = await source.get();
+        const actual = sha256Of(buf);
+        if (actual === model.sha256) return { buf, url: source.label };
+        // A wrong body is not transient (a proxy page, a changed file): go to the next source.
         errors.push(`${source.label}: SHA-256 mismatch (expected ${model.sha256}, got ${actual})`);
-        continue;
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt === ATTEMPTS || isPermanent(err)) {
+          errors.push(`${source.label}: ${msg}`);
+          break;
+        }
+        console.warn(
+          `[prepare-ocr-assets] ${source.label}: ${msg}; retry ${String(attempt)}/${String(ATTEMPTS - 1)}`,
+        );
+        await sleep(RETRY_PAUSE_MS * attempt);
       }
-      return { buf, url: source.label };
-    } catch (err) {
-      errors.push(`${source.label}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  throw new Error(`Failed to fetch verified ${model.filename}:\n  ${errors.join('\n  ')}`);
+  throw new Error(
+    `Failed to fetch verified ${model.filename}. Every source failed:\n  ${errors.join('\n  ')}\n` +
+      'The pinned PaddleOCR CDN is the last resort; if it is also unreachable the build cannot ' +
+      'continue (the models must ship inside the app). Re-run the build, or publish the release ' +
+      '(Actions, "Mirror OCR models") and set DAWA_OCR_RELEASE_TOKEN.',
+  );
 }
 
 async function ensureModels() {
@@ -125,6 +164,9 @@ async function ensureModels() {
   }
 }
 
+/** Cloudflare Pages: no file over 25 MiB, so only the CPU runtime is shipped (see vite.config.ts). */
+const pagesBuild = process.env['CF_PAGES'] === '1' || process.env['DAWA_PAGES_BUILD'] === '1';
+
 function copyOrtWasmFiles() {
   const pnpmDir = resolve(repoRoot, 'node_modules/.pnpm');
   const ortPkgDir = readdirSync(pnpmDir).find((entry) => entry.startsWith('onnxruntime-web@'));
@@ -134,9 +176,17 @@ function copyOrtWasmFiles() {
   const distDir = join(pnpmDir, ortPkgDir, 'node_modules/onnxruntime-web/dist');
   mkdirSync(ortDir, { recursive: true });
 
-  const files = readdirSync(distDir).filter(
-    (f) => f.startsWith('ort-wasm-simd-threaded') && (f.endsWith('.wasm') || f.endsWith('.mjs')),
-  );
+  const wanted = (f) =>
+    f.startsWith('ort-wasm-simd-threaded') && (f.endsWith('.wasm') || f.endsWith('.mjs'));
+  // Pages: just `ort-wasm-simd-threaded.{wasm,mjs}`; the WebGPU / JSPI / asyncify variants are
+  // 18 to 30 MB and never loaded by the `wasm` backend. Remove copies left by an earlier build.
+  const cpuOnly = (f) => /^ort-wasm-simd-threaded\.(?:wasm|mjs)$/.test(f);
+  if (pagesBuild) {
+    for (const f of readdirSync(ortDir)) {
+      if (wanted(f) && !cpuOnly(f)) rmSync(join(ortDir, f));
+    }
+  }
+  const files = readdirSync(distDir).filter((f) => wanted(f) && (!pagesBuild || cpuOnly(f)));
   if (files.length === 0) {
     throw new Error(`No ort-wasm-simd-threaded files found in ${distDir}`);
   }

@@ -8,10 +8,12 @@ import {
   DriveNetworkError,
   GDriveTransport,
   inventory,
+  isSnapshotName,
   KEEP_SNAPSHOTS,
   MemoryDriveApi,
   parseSegmentFileName,
   RestDriveApi,
+  snapshotFileName,
   type AccessTokenProvider,
 } from './drive.js';
 import {
@@ -499,5 +501,18 @@ describe('RestDriveApi (Drive v3 wire format)', () => {
     const n = await sql<{ n: number }>`SELECT COUNT(*) AS n FROM sales`.execute(target.db);
     const m = await sql<{ n: number }>`SELECT COUNT(*) AS n FROM sales`.execute(l.db);
     expect(Number(n.rows[0]?.n)).toBe(Number(m.rows[0]?.n));
+  });
+});
+
+describe('TEST build snapshot names (ADR-016)', () => {
+  it('are marked TEST, still sort by time, and are still recognised as snapshots', () => {
+    const real = snapshotFileName('2026-12-01T09:00:00.000Z', 'bk-01ABCDEFGH');
+    const test = snapshotFileName('2026-12-01T10:00:00.000Z', 'bk-01ABCDEFGH', true);
+    expect(real).toBe('dawa-snapshot-20261201T090000Z-ABCDEFGH.dawabak');
+    expect(test).toBe('dawa-snapshot-20261201T100000Z-ABCDEFGH-TEST.dawabak');
+    expect(isSnapshotName(test)).toBe(true);
+    // newest-first by name, as retention does: the later test snapshot is not ranked above a newer real one
+    const later = snapshotFileName('2026-12-02T09:00:00.000Z', 'bk-01ZZZZZZZZ');
+    expect([real, test, later].sort((a, b) => b.localeCompare(a))).toEqual([later, test, real]);
   });
 });

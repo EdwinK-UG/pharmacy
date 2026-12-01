@@ -1,0 +1,47 @@
+# Cloudflare Pages response headers (docs/hosting/CLOUDFLARE.md, ADR-016).
+#
+# RULES OF THIS FILE
+#  * Pages JOINS the values of every rule that matches a path ("matches multiple rules: inherits all
+#    headers; a repeated header is joined with a comma"). So Cache-Control is set by exactly ONE rule
+#    per path, never in the catch-all. scripts/cloudflare-files.test.mjs enforces that.
+#  * Content-Type is NOT set here: Pages already serves .wasm as application/wasm and .mjs / .js as
+#    JavaScript, and the docs do not promise that a rule can override it (a duplicate would break
+#    WebAssembly streaming). `node scripts/verify-deployed-headers.mjs <url>` checks the live site.
+#  * No COOP/COEP: the database is OPFS SAH-pool, which needs neither (ADR-002). Adding them would
+#    block the Google Drive backup sign-in popup.
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  X-Robots-Tag: noindex, nofollow
+
+# Never long-cache the page, the service worker or anything that names the current version.
+# A stale index.html or sw.js would pin a pharmacy to an old app (or an old licence rule).
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Cache-Control: no-cache
+/dawa-build.json
+  Cache-Control: no-cache
+/404.html
+  Cache-Control: no-cache
+
+# Content-hashed files: safe to cache for a year (the name changes when the content does).
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/workbox-*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Fixed names (pinned by version or SHA-256 in the build): a day at the edge and in the browser;
+# the service worker keeps its own copy for offline use (CacheFirst, vite.config.ts).
+/ocr-models/*
+  Cache-Control: public, max-age=86400
+/ort/*
+  Cache-Control: public, max-age=86400
+/zxing/*
+  Cache-Control: public, max-age=86400
