@@ -7,6 +7,7 @@ import {
   type RegulatoryClass,
 } from '@dawa/core';
 import { useState, type FormEvent } from 'react';
+import { barcodeFromScan } from '../products/scan-code.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Button, Modal } from '../ui/components.js';
 
@@ -334,7 +335,7 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
                 size="sm"
                 testId="qa-scan-camera"
                 label="Scan"
-                onDetected={(text) => setBarcode(text)}
+                onDetected={(text) => setBarcode(barcodeFromScan(text))}
               />
             </div>
           </div>

@@ -167,3 +167,34 @@ test('the catalogue is on Products, not under every screen; shortcuts sit behind
   await expect(page.getByTestId('products-search')).toBeVisible();
   await expect(page.getByTestId('quick-add-product-btn')).toBeVisible();
 });
+
+test('Products finds a product by name, barcode and a scanned GS1 string; "%" is just a character', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+  await page.getByTestId('nav-products').click();
+  const list = page.getByTestId('catalogue-list');
+  const search = page.getByTestId('products-search');
+  await expect(list).toContainText('Panadol');
+
+  await search.fill('pana');
+  await expect(list).toContainText('Panadol');
+  await expect(list).not.toContainText('Coartem');
+
+  await search.fill('6161100123470'); // Coartem's barcode
+  await expect(list).toContainText('Coartem');
+  await expect(list).not.toContainText('Panadol');
+
+  // A GS1 DataMatrix for Panadol (GTIN 06161100123456, with expiry and batch): found by its GTIN.
+  await search.fill('(01)06161100123456(17)281231(10)LOT7');
+  await expect(list).toContainText('Panadol');
+  await expect(list).not.toContainText('Coartem');
+
+  await search.fill('%');
+  await expect(page.getByTestId('products-empty')).toBeVisible();
+});

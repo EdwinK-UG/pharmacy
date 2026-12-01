@@ -120,6 +120,8 @@ test.describe('M10 users, roles & audit', () => {
     );
     await page.keyboard.press('Escape');
     await page.getByTestId('nav-products').click();
+    // wait for the list to be loaded (a seeded product), so the negative check is not vacuous
+    await expect(page.getByTestId('catalogue-list')).toContainText('Panadol');
     await expect(page.getByTestId('catalogue-list')).not.toContainText('Blocked Item');
 
     // 6. The cashier sees no audit trail and cannot manage users.

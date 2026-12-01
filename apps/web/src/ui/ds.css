@@ -1259,6 +1259,12 @@ textarea {
   .bg-white {
     background-color: #fff;
   }
+  /* A printed invoice or delivery note is the document, not the app around it. */
+  .ds-side,
+  .ds-topbar,
+  .ds-bottombar {
+    display: none !important;
+  }
 }
 
 /* Menu items (overflow menus, More) -------------------------------------------------------- */
@@ -1425,6 +1431,13 @@ textarea {
 }
 .ds-dot[data-pulse='true']::before {
   animation: ds-pulse 1.8s ease-in-out infinite;
+}
+/* On touch screens the dot's hit area grows to a finger; the visible dot stays small. */
+@media (pointer: coarse), (max-width: 1023px) {
+  .ds-dot {
+    width: 44px;
+    height: 44px;
+  }
 }
 @keyframes ds-pulse {
   50% {

@@ -1,4 +1,5 @@
 import { getAppLedger } from '../db/client.js';
+import { barcodeFromScan } from './scan-code.js';
 
 export interface ProductListItem {
   id: string;
@@ -19,27 +20,35 @@ export interface ProductListItem {
  */
 export async function searchProducts(query: string, limit = 50): Promise<ProductListItem[]> {
   const q = query.trim();
+  // A scanned pack finds its product by barcode: a GS1 string is reduced to its GTIN first.
+  const code = barcodeFromScan(q);
   const { db } = await getAppLedger();
   let sel = db.selectFrom('products').selectAll().where('active', '=', 1);
   if (q) {
-    const like = `%${q.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+    // A literal, case-insensitive substring match (instr), not LIKE: "50%" or "a_b" must match as typed.
+    const needle = q.toLowerCase();
     sel = sel.where((eb) =>
       eb.or([
-        eb('brand_name', 'like', like),
+        eb(eb.fn('instr', [eb.fn('lower', [eb.ref('brand_name')]), eb.val(needle)]), '>', 0),
         eb(
           'generic_id',
           'in',
-          eb.selectFrom('generics').select('id').where('inn_name', 'like', like),
+          eb
+            .selectFrom('generics')
+            .select('id')
+            .where((g) =>
+              g(g.fn('instr', [g.fn('lower', [g.ref('inn_name')]), g.val(needle)]), '>', 0),
+            ),
         ),
         eb(
           'id',
           'in',
-          eb.selectFrom('product_barcodes').select('product_id').where('code', '=', q),
+          eb.selectFrom('product_barcodes').select('product_id').where('code', '=', code),
         ),
         eb(
           'id',
           'in',
-          eb.selectFrom('product_units').select('product_id').where('barcode', '=', q),
+          eb.selectFrom('product_units').select('product_id').where('barcode', '=', code),
         ),
       ]),
     );

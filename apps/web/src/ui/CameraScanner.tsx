@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AuthContext } from '../auth/context.js';
 import { Banner, Button, Modal } from './components.js';
 import { Icon } from './Icon.js';
 
@@ -24,16 +25,27 @@ export function CameraScanner({
   const [problem, setProblem] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
   const done = useRef(false);
+  // Callers pass inline functions that change on every render: keep them in refs so a parent
+  // re-render never restarts the camera.
+  const onDetectedRef = useRef(onDetected);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onDetectedRef.current = onDetected;
+    onCloseRef.current = onClose;
+  });
+  // A locked till must not keep scanning into the cart behind the PIN screen.
+  const auth = useContext(AuthContext);
+  const locked = auth !== null && auth.user === null;
+  useEffect(() => {
+    if (locked) onCloseRef.current();
+  }, [locked]);
 
-  const finish = useCallback(
-    (text: string) => {
-      if (done.current) return;
-      done.current = true;
-      onDetected(text);
-      onClose();
-    },
-    [onDetected, onClose],
-  );
+  const finish = useCallback((text: string) => {
+    if (done.current) return;
+    done.current = true;
+    onDetectedRef.current(text);
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
