@@ -36,6 +36,41 @@ export async function requireOpenShift(
 }
 
 /**
+ * One open shift per device. A second `shift.opened` while one is still open would count the
+ * opening float twice and leave the first shift's Z-report behind. A shift open on another device is
+ * a different till and is allowed.
+ */
+export async function guardShiftOpened(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['shift.opened'],
+  deviceId: string,
+): Promise<void> {
+  // The id is a new shift's name: reusing the id of any shift (even a closed one) would be logged
+  // but change nothing, because the projection keeps the first row.
+  const same = await trx
+    .selectFrom('shifts')
+    .select('id')
+    .where('id', '=', payload.shiftId)
+    .executeTakeFirst();
+  if (same) {
+    throw new SaleValidationError(
+      `Shift ${payload.shiftId} already exists: a new shift needs a new id`,
+    );
+  }
+  const open = await trx
+    .selectFrom('shifts')
+    .select('id')
+    .where('device_id', '=', deviceId)
+    .where('status', '=', 'open')
+    .executeTakeFirst();
+  if (open) {
+    throw new SaleValidationError(
+      'A shift is already open on this device: close it (and count the cash) before opening another',
+    );
+  }
+}
+
+/**
  * Money and stock invariants of a retail sale that the UI is not trusted to keep (Final review A):
  *  - an open shift on this device (item 6), so every sale lands in a Z-report;
  *  - a line discount never exceeds the line's gross (item 12);

@@ -34,6 +34,7 @@ async function time<T>(fn: () => Promise<T>): Promise<number> {
 
 export function SpeedCheck() {
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [ledgerSize, setLedgerSize] = useState<{ sales: number; products: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Reports are permission-checked (reports.view, costs.view): they run as the signed-in owner.
@@ -42,6 +43,7 @@ export function SpeedCheck() {
   const run = async () => {
     setBusy(true);
     setRows(null);
+    setLedgerSize(null);
     setError(null);
     try {
       const out: Row[] = [];
@@ -95,6 +97,16 @@ export function SpeedCheck() {
 
       // 4. the heaviest report groupings over the last 2 years
       const { db } = await getAppLedger();
+      const count = async (table: 'sales' | 'products'): Promise<number> =>
+        Number(
+          (
+            await db
+              .selectFrom(table)
+              .select((eb) => eb.fn.countAll<number>().as('n'))
+              .executeTakeFirstOrThrow()
+          ).n,
+        );
+      setLedgerSize({ sales: await count('sales'), products: await count('products') });
       const today = toKampalaIsoDate(Date.now());
       const base = { ...defaultParams(today), fromDay: addDaysIso(today, -730), toDay: today };
       for (const groupBy of ['day', 'product', 'category', 'staff'] as const) {
@@ -102,14 +114,14 @@ export function SpeedCheck() {
           runReport(db, 'sales', { ...base, salesGroupBy: groupBy }, user?.id ?? null),
         );
         out.push({
-          what: `Sales by ${groupBy}, last 2 years`,
+          what: `Sales by ${groupBy}, last 2 years, on your current data`,
           ms,
-          note: 'report screen',
+          note: 'on this ledger, as it is today',
           limitMs: 5_000,
         });
       }
       out.push({
-        what: 'Stock valuation by product',
+        what: 'Stock valuation by product, on your current data',
         ms: await time(() =>
           runReport(
             db,
@@ -118,7 +130,7 @@ export function SpeedCheck() {
             user?.id ?? null,
           ),
         ),
-        note: 'report screen',
+        note: 'on this ledger, as it is today',
         limitMs: 5_000,
       });
       setRows(out);
@@ -151,6 +163,19 @@ export function SpeedCheck() {
       {error && (
         <p role="alert" data-testid="speed-check-error" className="text-sm text-red-700">
           The speed check stopped: {error}
+        </p>
+      )}
+      {rows && ledgerSize && (
+        <p
+          data-testid="speed-check-scope"
+          className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          The PIN, search and passphrase rows are timed on test data and show this PC&rsquo;s real
+          speed. The <strong>report rows</strong> are timed on <strong>your current data</strong>:{' '}
+          {ledgerSize.sales.toLocaleString('en-US')} sale(s) and{' '}
+          {ledgerSize.products.toLocaleString('en-US')} product(s). A new pharmacy has little data,
+          so a green report row now does not prove two years of trading will be fast. The go / no-go
+          decision is the stopwatch cold start (RUNBOOK &sect;11).
         </p>
       )}
       {rows && (

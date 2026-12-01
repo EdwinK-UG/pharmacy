@@ -1,3 +1,4 @@
+import { saveFile } from '../files/save-file.js';
 import {
   AuthService,
   AttemptLimiter,
@@ -96,32 +97,22 @@ export async function setUpBackupKeys(
   };
 }
 
-function download(bytes: Uint8Array, fileName: string): void {
-  const url = URL.createObjectURL(
-    new Blob([bytes as unknown as ArrayBuffer], { type: 'application/octet-stream' }),
-  );
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
 /** "Back up now": an encrypted `.dawabak` file. Needs no internet. */
 export function backupToFile(): Promise<{
   fileName: string;
   bytes: number;
   opCount: number;
   contentDigest: string;
+  /** The full path on this computer (desktop app); null when the browser downloaded it. */
+  savedTo: string | null;
 }> {
   return serial(async () => {
     const taken = await createFileBackup(await env('user'));
-    download(taken.bytes, taken.fileName);
+    const saved = await saveFile(taken.fileName, taken.bytes, 'application/octet-stream');
     publishBackupStatus({ changed: Date.now() });
     return {
       fileName: taken.fileName,
+      savedTo: saved.savedTo,
       bytes: taken.bytes.length,
       opCount: taken.meta.opCount,
       contentDigest: taken.meta.contentDigest,

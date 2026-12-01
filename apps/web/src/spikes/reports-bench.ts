@@ -68,6 +68,8 @@ export interface BenchRow {
 
 /** The demo data ends 2026-11-27, so the worst-case windows are anchored there (not on today). */
 const END = '2026-11-27';
+/** The benchmark ledger ends on END, so "today" for the as-at rule is END. */
+const BENCH_NOW = Date.UTC(2026, 10, 27, 9, 0);
 const CASES: {
   name: string;
   kind: ReportKind;
@@ -137,7 +139,7 @@ export async function runReportsBench(rounds = 3): Promise<BenchRow[]> {
     let rows = 0;
     for (let i = 0; i < rounds; i += 1) {
       const t0 = performance.now();
-      const run = await runReport(benchDb, c.kind, params, null);
+      const run = await runReport(benchDb, c.kind, params, null, BENCH_NOW);
       times.push(performance.now() - t0);
       rows = run.doc.tables.reduce((a, t) => a + t.rows.length, 0);
     }

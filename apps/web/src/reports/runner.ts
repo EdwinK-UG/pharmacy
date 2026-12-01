@@ -139,6 +139,8 @@ export async function runReport(
   kind: ReportKind,
   p: ReportParams,
   actorUserId: string | null,
+  /** For tests and benchmarks that run on fixed data: the clock the as-at reports read. */
+  nowMs?: number,
 ): Promise<ReportRun> {
   const range = { fromDay: p.fromDay, toDay: p.toDay };
   const rangeSlug = `${p.fromDay}_${p.toDay}`;
@@ -167,6 +169,7 @@ export async function runReport(
             groupBy: p.valuationGroupBy,
             asOfDay: p.day,
             actorUserId,
+            ...(nowMs !== undefined ? { nowMs } : {}),
           }),
         ),
         rangeSlug: `${p.day}_by-${p.valuationGroupBy}`,
@@ -178,6 +181,7 @@ export async function runReport(
             asOfDay: p.day,
             horizonMonths: p.horizonMonths,
             actorUserId,
+            ...(nowMs !== undefined ? { nowMs } : {}),
           }),
         ),
         rangeSlug: p.day,
@@ -185,7 +189,11 @@ export async function runReport(
     case 'receivables':
       return {
         doc: receivablesDocument(
-          await receivablesAgeingReport(db, { asOfDay: p.day, actorUserId }),
+          await receivablesAgeingReport(db, {
+            asOfDay: p.day,
+            actorUserId,
+            ...(nowMs !== undefined ? { nowMs } : {}),
+          }),
         ),
         rangeSlug: p.day,
       };

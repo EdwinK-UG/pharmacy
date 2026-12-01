@@ -1,3 +1,5 @@
+import { toKampalaIsoDate } from '../fefo.js';
+
 /**
  * Day and month maths for reports. Every day boundary is Africa/Kampala (UTC+3, no daylight
  * saving), as the rest of the app (HANDOFF §8). Business timestamps in the ledger are ISO UTC
@@ -93,4 +95,23 @@ export function addMonthsToMonth(month: string, months: number): string {
 export function ratioBps(numerator: number, denominator: number): number | null {
   if (denominator <= 0) return null;
   return Math.floor((numerator * 20_000 + denominator) / (2 * denominator));
+}
+
+/**
+ * The "as at" day of a report that reads the CURRENT position (stock on hand, what customers owe):
+ * those tables hold today's balances only, so a day in the past would silently show today's
+ * numbers under an old date. A past day is refused; today (the default) and a later day (a
+ * projection: which batches will have expired, which invoices will be overdue by then) are fine.
+ * `nowMs` is for tests.
+ */
+export function resolveAsOfDay(asOfDay: string | undefined, nowMs?: number): string {
+  const today = toKampalaIsoDate(nowMs ?? Date.now());
+  const day = asOfDay ?? today;
+  assertIsoDay(day, 'date');
+  if (day < today) {
+    throw new ReportRangeError(
+      `This report shows the position as it stands now, so a date before today (${today}) is not available. Choose today or a later date`,
+    );
+  }
+  return day;
 }

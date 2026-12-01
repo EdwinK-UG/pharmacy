@@ -1,5 +1,7 @@
 # Licensing runbook (M11)
 
+This is the vendor's guide to licences for **DawaTill**.
+
 How the vendor issues, activates and renews licences offline, and how a branded installer is
 built. Design background: [ADR-010](../adr/010-licensing-and-branding.md), PLAN §14.
 
@@ -28,12 +30,18 @@ node packages/licensing/dist/cli.js issue \
   --trading-name "Titanium Family Medicare" \
   --premises-licence-no "NDA/PRE/WHP/0020" \
   --address "Masanafu, Sentema Road, Kampala" \
-  --profile wholesale_and_retail --seats 2 \
+  --profile wholesale_and_retail --seats 3 \
   --brand brand/titanium.json --out titanium.licence.json
 ```
 
 Omit `--tin` (the TIN is optional and prints only if given). `--no-attribution` removes the
 "Powered by" footer (a licence term). A subscription uses `--type subscription --valid-until D`.
+Three seats cover the pilot PC, a spare and the restore-test PC; every activated PC (even a test PC)
+takes a seat until `remove-device` frees it.
+
+**The secret key is read from a file or the environment, never from the command line.**
+`--key <file>` takes a file holding the key (or set `DAWA_LICENCE_SECRET_KEY`); the tool refuses
+`--key <64 hex characters>` so the key cannot end up in the shell history.
 
 ## Activate a computer (offline code exchange)
 
@@ -59,7 +67,9 @@ new file: the owner installs it on the **Licence** page (works even when read-on
 
 ```bash
 node packages/licensing/dist/cli.js verify --pub <public key or file> titanium.licence.json
-# exit code 0 = valid and can sell; prints the full status as JSON
+# prints the full status as JSON: "state" (active, grace, maintenance_lapsed, read_only, invalid ...)
+# and "canSell". Exit code 0 = valid AND can sell; exit code 1 = it cannot (a read-only
+# subscription, an edited licence). A device that is not in the licence: add --device <id>.
 ```
 
 ## What the rules mean in practice
@@ -85,10 +95,17 @@ GitHub Actions → **Windows Desktop Build** → *Run workflow*:
 - `licence_id`: the client's licence id, embedded for traceability (the Licence page warns if a
   different licence is installed).
 
-Pull requests build every pack with an ephemeral public key: the installer is branded and
-complete but trusts no real licence, so it cannot sell. Windows code signing is an optional,
-env-gated step in the same workflow (secrets `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`);
-see [RUNBOOK.md](RUNBOOK.md) §13. The whole installation, step by step for the owner, is in
+**Pull request builds** build the default installer only; the titanium pack, and the desktop smoke test, run on a push to `dev/phase-1`, on a manual run, or on a pull request labelled `run-windows` (this saves Actions minutes). Any run with no public key supplied makes an **ephemeral** key pair for
+that run only: the installer is branded and complete but trusts no real licence, so it cannot sell
+real licences. The secret half never leaves the build machine and is never uploaded: the same run
+uses it to sign a test licence for the **desktop smoke test**, which installs the built installer and
+drives the app (activation, a sale, exports, backup, restore). A build that is given a real public
+key is not smoke-tested (the robot has no secret key to sign with, by design), so run the
+Windows dry run in [RUNBOOK.md](RUNBOOK.md) §1.6 with it. Pull request builds are signed only if the
+signing secrets are available to that run (a pull request from a fork has none). Windows code
+signing is an optional, env-gated step in the same workflow (secrets `WINDOWS_CERTIFICATE`,
+`WINDOWS_CERTIFICATE_PASSWORD`); see [RUNBOOK.md](RUNBOOK.md) §13. The installer's **version** must be
+raised for every release (see RUNBOOK §1.3). The whole installation, step by step for the owner, is in
 [RUNBOOK.md](RUNBOOK.md).
 
 ## Local development

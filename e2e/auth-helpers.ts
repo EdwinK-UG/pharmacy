@@ -94,6 +94,8 @@ export async function waitForSearchReady(page: Page, term = 'pcm'): Promise<void
 export async function openShiftOnPos(page: Page): Promise<void> {
   const shiftButton = page.getByTestId('shift-zreport-btn');
   await expect(shiftButton).toBeVisible();
+  // the till reads its shift first: "Checking shift…" until it knows
+  await expect(shiftButton).toBeEnabled();
   if ((await shiftButton.textContent())?.includes('Shift Open')) return;
   await shiftButton.click();
   const dialog = page.getByRole('dialog', { name: 'Shift & Z-Report' });

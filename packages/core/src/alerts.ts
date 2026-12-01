@@ -224,7 +224,9 @@ async function expiryAlerts(db: Db, asOfDateIso: string): Promise<DesiredAlert[]
         : daysLeft === 0
           ? 'expires today'
           : `expires in ${String(daysLeft)} day${daysLeft === 1 ? '' : 's'}`;
-    let body = `${qty} on hand, worth UGX ${valueUgx.toLocaleString('en-US')} at cost. Expiry ${r.expiry_date.slice(5, 7)}/${r.expiry_date.slice(0, 4)}.`;
+    // No cost in the stored text: it is shared by every user, and only `costs.view` may see it
+    // (`shapeAlertForViewer` adds the value for those who may; `data.valueUgx` carries it).
+    let body = `${qty} on hand. Expiry ${r.expiry_date.slice(5, 7)}/${r.expiry_date.slice(0, 4)}.`;
     if (returnBy && r.supplier_name && daysLeft >= 0) {
       body +=
         returnBy >= asOfDateIso
@@ -543,4 +545,34 @@ export async function runAlertEvaluation(
   }
   result.unchanged = desired.length - plan.raise.length;
   return result;
+}
+
+const COST_CLAUSE = /, worth UGX [\d,]+ at cost/;
+
+/**
+ * An alert's text and data as ONE viewer may see them. Cost (what the stock is worth at cost)
+ * needs `costs.view`: without it the value is removed from the text and from the data. With it,
+ * the value is added to the text of an expiry alert (older alerts already carry it).
+ */
+export function shapeAlertForViewer(
+  body: string,
+  data: Record<string, unknown>,
+  canSeeCosts: boolean,
+): { body: string; data: Record<string, unknown> } {
+  if (!canSeeCosts) {
+    const { valueUgx: _drop, ...rest } = data;
+    void _drop;
+    return { body: body.replace(COST_CLAUSE, ''), data: rest };
+  }
+  const value = data['valueUgx'];
+  if (typeof value === 'number' && Number.isSafeInteger(value) && !COST_CLAUSE.test(body)) {
+    return {
+      body: body.replace(
+        ' on hand.',
+        () => ` on hand, worth UGX ${value.toLocaleString('en-US')} at cost.`,
+      ),
+      data,
+    };
+  }
+  return { body, data };
 }

@@ -1,5 +1,4 @@
 import {
-  baseQty,
   calculateTenderSummary,
   checkBatchSellable,
   computeShiftZReport,
@@ -16,7 +15,6 @@ import {
   ugx,
   UGX_NOTE_DENOMINATIONS,
   type BatchCandidate,
-  type BatchStatus,
   type ShiftZReport,
   type TenderPaymentLine,
   type UgxRoundingStep,
@@ -31,8 +29,8 @@ import {
   type PrintJobStatus,
   type WarningCode,
 } from '@dawa/print';
-import type { IndexedProduct, SearchHit } from '@dawa/search';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SearchHit } from '@dawa/search';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { batchNosEqual } from '@dawa/ingest';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
@@ -49,6 +47,7 @@ import {
   type LabelMode,
   type PrintSettings,
 } from '../print/print-settings.js';
+import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
   doseUnitIsBaseUnit,
@@ -63,7 +62,7 @@ import {
 import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
-import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
+import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 
 export interface PosUnitOption {
@@ -150,14 +149,12 @@ export function RetailPos({
   const customerInputRef = useRef<HTMLInputElement | null>(null);
   const momoRefInputRef = useRef<HTMLInputElement | null>(null);
   const hitsQueryRef = useRef<string>('');
+  // The results the search box shows, kept in step with `hitsQueryRef` in the same instant. The
+  // Enter handler reads THESE, never the `hits` state: state lags a render behind the ref, and an
+  // Enter in that gap saw "results are for this query" with an older list and added nothing.
+  const hitsRef = useRef<SearchHit[]>([]);
+  const selectedHitIdxRef = useRef(0);
   const parkSeqRef = useRef(1);
-
-  // Dedicated production Web Worker for POS search (PLAN §4.1, ADR-003)
-  const searchWorkerRef = useRef<Worker | null>(null);
-  const workerReqIdRef = useRef(1);
-  const pendingSearchRef = useRef(
-    new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>(),
-  );
 
   // One print queue per tab, created on first use (never during render of a later sale).
   const printQueueRef = useRef<BackgroundPrintQueue | null>(null);
@@ -168,8 +165,13 @@ export function RetailPos({
   const [printSettings, setPrintSettings] = useState<PrintSettings>(() => loadPrintSettings());
   const [printSetupOpen, setPrintSetupOpen] = useState(false);
 
-  const [productsById, setProductsById] = useState<Map<string, PosProductRecord>>(new Map());
-  const [barcodeToProductId, setBarcodeToProductId] = useState<Map<string, string>>(new Map());
+  // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
+  // is typed, kept across desk switches, and refreshed only for what a sale touched.
+  const catalogue = getPosCatalogue();
+  const { productsById, barcodeToProductId } = useSyncExternalStore(
+    catalogue.subscribe,
+    catalogue.snapshot,
+  );
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
@@ -235,249 +237,139 @@ export function RetailPos({
 
   // Shift & Z-report state
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
+  // False until the first read of the shift: the till must not decide "no shift is open" before then.
+  const [viewReady, setViewReady] = useState(false);
+  // Set when the first read of the shift failed: the button then offers a retry instead of hanging.
+  const [viewError, setViewError] = useState<string | null>(null);
+  // A refused open-shift, shown inside the shift dialog (it covers the page behind it).
+  const [shiftError, setShiftError] = useState<string | null>(null);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [openingFloatStr, setOpeningFloatStr] = useState('50000');
   const [countedCashStr, setCountedCashStr] = useState('');
   const [zReport, setZReport] = useState<ShiftZReport | null>(null);
   const [recentSales, setRecentSales] = useState<RecentSaleRecord[]>([]);
 
-  // Initialize & clean up dedicated POS search Web Worker
-  useEffect(() => {
-    const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), {
-      type: 'module',
-    });
-    const pendingMap = pendingSearchRef.current;
-    worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
-      const msg = ev.data;
-      const entry = pendingMap.get(msg.id);
-      if (!entry) return;
-      pendingMap.delete(msg.id);
-      if (msg.ok) entry.resolve(msg.data);
-      else entry.reject(new Error(msg.error));
-    });
-    searchWorkerRef.current = worker;
-    return () => {
-      worker.terminate();
-      searchWorkerRef.current = null;
-      pendingMap.clear();
-    };
-  }, []);
-
-  const callSearchWorker = useCallback(<T,>(req: PosSearchWorkerPayload): Promise<T> => {
-    const worker = searchWorkerRef.current;
-    if (!worker) return Promise.resolve([] as unknown as T);
-    const id = workerReqIdRef.current++;
-    return new Promise<T>((resolve, reject) => {
-      pendingSearchRef.current.set(id, {
-        resolve: (v) => resolve(v as T),
-        reject,
-      });
-      worker.postMessage({ ...req, id });
-    });
-  }, []);
-
   // Include the approval dialog in the idle guard so SW updates never fire during PIN dialogs
   useEffect(() => {
     onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || approvalOpen);
   }, [cart.length, tenderOpen, shiftModalOpen, approvalOpen, onCartActiveChange]);
 
-  const loadPosState = useCallback(
-    async (options?: { incrementalStockProductIds?: string[] }) => {
-      const { db, deviceId } = await getAppLedger();
-      const todayIso = toKampalaIsoDate(Date.now());
+  /**
+   * What belongs to THIS screen and is cheap: parked carts, the open shift, the last sales, and the
+   * draft cart restored against today's stock. The catalogue itself is the app-level store's job.
+   */
+  const readPosView = useCallback(async () => {
+    const { db, deviceId } = await getAppLedger();
+    const [parkedRows, openShift, salesRows] = await Promise.all([
+      db
+        .selectFrom('parked_carts')
+        .selectAll()
+        .orderBy('updated_at', 'desc')
+        .execute()
+        .then((rows) => rows.filter((r) => !isWholesaleDraftId(r.id))),
+      db
+        .selectFrom('shifts')
+        .selectAll()
+        .where('status', '=', 'open')
+        .where('device_id', '=', deviceId)
+        .orderBy('opened_at', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+      db
+        .selectFrom('sales')
+        .selectAll()
+        .where('channel', '=', 'retail')
+        .orderBy('created_at', 'desc')
+        .limit(10)
+        .execute(),
+    ]);
+    return { parkedRows, openShift, salesRows };
+  }, []);
 
-      const [
-        products,
-        generics,
-        units,
-        barcodes,
-        batches,
-        stockLevels,
-        parkedRows,
-        openShift,
-        salesRows,
-      ] = await Promise.all([
-        db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
-        db.selectFrom('generics').selectAll().execute(),
-        db.selectFrom('product_units').selectAll().execute(),
-        db.selectFrom('product_barcodes').selectAll().execute(),
-        db.selectFrom('batches').selectAll().execute(),
-        db.selectFrom('stock_levels').selectAll().execute(),
-        db
-          .selectFrom('parked_carts')
-          .selectAll()
-          .orderBy('updated_at', 'desc')
-          .execute()
-          .then((rows) => rows.filter((r) => !isWholesaleDraftId(r.id))),
-        db
-          .selectFrom('shifts')
-          .selectAll()
-          .where('status', '=', 'open')
-          .where('device_id', '=', deviceId)
-          .orderBy('opened_at', 'desc')
-          .limit(1)
-          .executeTakeFirst(),
-        db
-          .selectFrom('sales')
-          .selectAll()
-          .where('channel', '=', 'retail')
-          .orderBy('created_at', 'desc')
-          .limit(10)
-          .execute(),
-      ]);
+  /** The parts of the view that do not need the catalogue: the shift, parked carts, last sales. */
+  const applyPosView = useCallback((view: Awaited<ReturnType<typeof readPosView>>) => {
+    const { parkedRows, openShift, salesRows } = view;
+    const nonDraftParked = parkedRows
+      .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
+      .map((r) => ({
+        id: r.id,
+        label: r.label,
+        lines: JSON.parse(r.payload_json) as CartLine[],
+        updatedAt: r.updated_at,
+      }));
+    setParkedCarts(nonDraftParked);
+    parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
 
-      const genericMap = new Map(generics.map((g) => [g.id, g]));
-      const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
-      const bcMap = new Map<string, string>();
-      const barcodesByProduct = new Map<string, string[]>();
-      for (const bc of barcodes) {
-        bcMap.set(bc.code, bc.product_id);
-        let list = barcodesByProduct.get(bc.product_id);
-        if (!list) {
-          list = [];
-          barcodesByProduct.set(bc.product_id, list);
+    setActiveShiftId(openShift?.id ?? null);
+    // From here on the till knows whether a shift is open (until then F9 waits, never guesses)
+    setViewReady(true);
+    setViewError(null);
+    setRecentSales(
+      salesRows.map((s) => ({
+        id: s.id,
+        number: s.number,
+        totalUgx: s.total,
+        status: s.status,
+        createdAt: s.created_at,
+      })),
+    );
+  }, []);
+
+  /** The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue). */
+  const restoreDraft = useCallback(
+    (view: Awaited<ReturnType<typeof readPosView>> | null) => {
+      if (!view) return;
+      const draftRow = view.parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
+      if (!draftRow) return;
+      try {
+        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
+        const current = catalogue.snapshot().productsById;
+        // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
+        const re = reallocateCart(
+          parsed,
+          current,
+          toKampalaIsoDate(Date.now()),
+          () => `restored-${generateUlid()}`,
+        );
+        setCart((prev) => (prev.length === 0 ? re.cart : prev));
+        if (re.changed) {
+          setStatusBanner(
+            'Stock or prices changed since this cart was saved: its batches were checked again.',
+          );
         }
-        list.push(bc.code);
+      } catch {
+        // ignore corrupt draft
       }
-
-      const unitsByProduct = new Map<string, PosUnitOption[]>();
-      for (const u of units) {
-        let list = unitsByProduct.get(u.product_id);
-        if (!list) {
-          list = [];
-          unitsByProduct.set(u.product_id, list);
-        }
-        list.push({
-          level: u.level,
-          name: u.name,
-          baseQty: u.base_qty,
-          sellPriceUgx: u.sell_price,
-          splittable: u.splittable === 1,
-        });
-      }
-      for (const list of unitsByProduct.values()) {
-        list.sort((a, b) => b.baseQty - a.baseQty);
-      }
-
-      const batchesByProduct = new Map<string, BatchCandidate[]>();
-      for (const b of batches) {
-        let list = batchesByProduct.get(b.product_id);
-        if (!list) {
-          list = [];
-          batchesByProduct.set(b.product_id, list);
-        }
-        list.push({
-          id: b.id,
-          productId: b.product_id,
-          batchNo: b.batch_no,
-          expiryDate: b.expiry_date,
-          status: b.status as BatchStatus,
-          qtyBase: baseQty(stockMap.get(b.id) ?? 0),
-          costPerBaseUnit: ugx(b.cost_per_base_unit),
-        });
-      }
-
-      const nextMap = new Map<string, PosProductRecord>();
-      const searchable: IndexedProduct[] = [];
-
-      for (const p of products) {
-        const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
-        const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
-        const pUnits = unitsByProduct.get(p.id) ?? [];
-        const pBarcodes = barcodesByProduct.get(p.id) ?? [];
-        const pBatches = batchesByProduct.get(p.id) ?? [];
-
-        const totalSellableBase = pBatches
-          .filter((b) => checkBatchSellable(b, todayIso).sellable)
-          .reduce((acc, b) => acc + (b.qtyBase as number), 0);
-
-        nextMap.set(p.id, {
-          id: p.id,
-          brandName: p.brand_name,
-          genericId: p.generic_id,
-          genericName: gen?.inn_name ?? '',
-          synonyms,
-          strengthValue: p.strength_value ?? '',
-          strengthUnit: p.strength_unit ?? '',
-          dosageForm: p.dosage_form ?? 'tablet',
-          regClass: p.reg_class,
-          units: pUnits,
-          barcodes: pBarcodes,
-          batches: pBatches,
-          totalSellableBase,
-        });
-
-        searchable.push({
-          id: p.id,
-          brandName: p.brand_name,
-          genericName: gen?.inn_name ?? p.brand_name,
-          synonyms,
-          strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
-          dosageForm: p.dosage_form ?? 'tablet',
-          barcodes: pBarcodes,
-          inStock: totalSellableBase > 0,
-          salesFreq: 1,
-        });
-      }
-
-      if (options?.incrementalStockProductIds && options.incrementalStockProductIds.length > 0) {
-        const updates = options.incrementalStockProductIds.map((id) => ({
-          id,
-          inStock: (nextMap.get(id)?.totalSellableBase ?? 0) > 0,
-        }));
-        await callSearchWorker({ kind: 'updateStock', updates });
-      } else {
-        await callSearchWorker({ kind: 'build', products: searchable });
-      }
-      setProductsById(nextMap);
-      setBarcodeToProductId(bcMap);
-
-      // Restore active draft cart + parked carts from SQLite
-      const draftRow = parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
-      if (draftRow) {
-        try {
-          const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-          // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
-          const re = reallocateCart(parsed, nextMap, todayIso, () => `restored-${generateUlid()}`);
-          setCart((prev) => (prev.length === 0 ? re.cart : prev));
-          if (re.changed) {
-            setStatusBanner(
-              'Stock or prices changed since this cart was saved: its batches were checked again.',
-            );
-          }
-        } catch {
-          // ignore corrupt draft
-        }
-      }
-
-      const nonDraftParked = parkedRows
-        .filter((r) => r.id !== ACTIVE_DRAFT_CART_ID)
-        .map((r) => ({
-          id: r.id,
-          label: r.label,
-          lines: JSON.parse(r.payload_json) as CartLine[],
-          updatedAt: r.updated_at,
-        }));
-      setParkedCarts(nonDraftParked);
-      parkSeqRef.current = Math.max(parkSeqRef.current, nonDraftParked.length + 1);
-
-      setActiveShiftId(openShift?.id ?? null);
-      setRecentSales(
-        salesRows.map((s) => ({
-          id: s.id,
-          number: s.number,
-          totalUgx: s.total,
-          status: s.status,
-          createdAt: s.created_at,
-        })),
-      );
     },
-    [callSearchWorker],
+    [catalogue],
   );
 
+  const loadPosView = useCallback(async () => {
+    const view = await readPosView();
+    applyPosView(view);
+    restoreDraft(view);
+  }, [readPosView, applyPosView, restoreDraft]);
+
+  /** After a catalogue edit, a void or a refund: read everything again, then this screen's view. */
+  const reloadEverything = useCallback(async () => {
+    await catalogue.reloadAll();
+    await loadPosView();
+  }, [catalogue, loadPosView]);
+
+  // On mount and when the catalogue was edited: make sure the app-level catalogue is current. When
+  // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.
   useEffect(() => {
-    void loadPosState();
-  }, [loadPosState, catalogVersion]);
+    void (async () => {
+      // The shift is read at once, in parallel with the catalogue: a slow catalogue reload must
+      // never leave the till believing that no shift is open.
+      const viewRead = readPosView();
+      void viewRead.then(applyPosView).catch((err: unknown) => {
+        setViewError(err instanceof Error ? err.message : String(err));
+      });
+      await catalogue.ensureCurrent(catalogVersion);
+      restoreDraft(await viewRead.catch(() => null));
+    })();
+  }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
 
   const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
     try {
@@ -520,19 +412,29 @@ export function RetailPos({
     [persistActiveDraft],
   );
 
+  // The cart as it is right now, for async work that must not act on a copy taken earlier.
+  const cartRef = useRef(cart);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
   // Live async search via Web Worker on query change
   useEffect(() => {
     const { query: cleanQ } = parseQtyPrefixedSearch(query);
     if (!cleanQ) {
       hitsQueryRef.current = '';
+      hitsRef.current = [];
+      selectedHitIdxRef.current = 0;
       setHits([]);
       setSelectedHitIdx(0);
       return;
     }
     let cancelled = false;
-    void callSearchWorker<SearchHit[]>({ kind: 'search', query: cleanQ, limit: 8 }).then((res) => {
+    void catalogue.search(cleanQ, 8).then((res) => {
       if (!cancelled) {
         hitsQueryRef.current = cleanQ;
+        hitsRef.current = res;
+        selectedHitIdxRef.current = 0;
         setHits(res);
         setSelectedHitIdx(0);
       }
@@ -540,7 +442,7 @@ export function RetailPos({
     return () => {
       cancelled = true;
     };
-  }, [query, productsById, callSearchWorker]);
+  }, [query, productsById, catalogue]);
 
   const addProductToCart = useCallback(
     (
@@ -745,11 +647,20 @@ export function RetailPos({
   /** Every sale lands in a shift's Z-report (final review A, item 6): no shift, no payment. */
   const ensureShiftOpen = useCallback((): boolean => {
     if (activeShiftId) return true;
-    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
     setTenderOpen(false);
+    if (!viewReady) {
+      // The till has not finished reading its shift: wait, never offer to open a second one.
+      setStatusBanner(
+        viewError
+          ? `The till could not read its shift (${viewError}). Press "Retry shift check" and try again.`
+          : 'The till is still loading its shift. Try again in a moment.',
+      );
+      return false;
+    }
+    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
     setShiftModalOpen(true);
     return false;
-  }, [activeShiftId]);
+  }, [activeShiftId, viewReady, viewError]);
 
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
@@ -937,18 +848,56 @@ export function RetailPos({
         setStatusBanner(
           `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}${printNote}`,
         );
+        // Ready for the next scan NOW: the stock on screen drops at once from what was sold, the
+        // sold products are re-read from the database in the background (nothing here blocks the
+        // next customer), and the shift, parked carts and last sales follow.
+        catalogue.applySold(
+          cart.map((l) => ({
+            productId: l.productId,
+            batchId: l.batchId,
+            qtyBase: l.qty * l.unitBaseQty,
+          })),
+        );
         const soldProductIds = [...new Set(cart.map((l) => l.productId))];
-        await loadPosState({ incrementalStockProductIds: soldProductIds });
+        void catalogue
+          .refreshProducts(soldProductIds)
+          .then(() => loadPosView())
+          .catch(() => undefined);
         onCatalogMutated();
         searchInputRef.current?.focus();
       } catch (err) {
-        setSafetyAlert(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        setSafetyAlert(message);
+        // A sale the core refused for stock or batch reasons means the numbers on screen are old
+        // (stock moved elsewhere). Read them again and re-check the cart against them, so the
+        // cashier is never stuck on a batch that is gone.
+        if (/batch|stock|expired|recalled|quarantin|damag/i.test(message)) {
+          void catalogue
+            .reloadAll()
+            .then((fresh) => {
+              // against the cart as it is NOW: lines added while the catalogue reloaded stay
+              const re = reallocateCart(
+                cartRef.current,
+                fresh.productsById,
+                toKampalaIsoDate(Date.now()),
+                () => `restored-${generateUlid()}`,
+              );
+              if (re.changed) {
+                updateCart(() => re.cart);
+                setStatusBanner(
+                  'Stock had changed: the cart was checked against what is on the shelf now. Check it and try again.',
+                );
+              }
+            })
+            .catch(() => undefined);
+        }
       } finally {
         setSubmittingSale(false);
       }
     },
     [
       cart,
+      updateCart,
       submittingSale,
       payments,
       subtotalUgx,
@@ -962,7 +911,8 @@ export function RetailPos({
       productsById,
       getPrintQueue,
       persistActiveDraft,
-      loadPosState,
+      catalogue,
+      loadPosView,
       onCatalogMutated,
       requestApproval,
       authService,
@@ -989,10 +939,10 @@ export function RetailPos({
       .execute();
     setCart([]);
     await persistActiveDraft([]);
-    await loadPosState();
+    await loadPosView();
     setStatusBanner(`Parked cart: ${label}`);
     searchInputRef.current?.focus();
-  }, [cart, persistActiveDraft, loadPosState]);
+  }, [cart, persistActiveDraft, loadPosView]);
 
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
@@ -1010,10 +960,10 @@ export function RetailPos({
           'Stock or prices changed since this cart was parked: its batches were checked again.',
         );
       }
-      await loadPosState();
+      await loadPosView();
       searchInputRef.current?.focus();
     },
-    [updateCart, loadPosState, productsById],
+    [updateCart, loadPosView, productsById],
   );
 
   const cycleLineUnit = useCallback(
@@ -1197,9 +1147,14 @@ export function RetailPos({
   const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      selectedHitIdxRef.current = Math.min(
+        Math.max(hitsRef.current.length - 1, 0),
+        selectedHitIdxRef.current + 1,
+      );
       setSelectedHitIdx((i) => Math.min(Math.max(hits.length - 1, 0), i + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      selectedHitIdxRef.current = Math.max(0, selectedHitIdxRef.current - 1);
       setSelectedHitIdx((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -1221,16 +1176,14 @@ export function RetailPos({
       }
 
       const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
-      let activeHits = hits;
-      let idx = selectedHitIdx;
+      let activeHits = hitsRef.current;
+      let idx = selectedHitIdxRef.current;
       // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
       if (hitsQueryRef.current !== cleanQ) {
-        activeHits = await callSearchWorker<SearchHit[]>({
-          kind: 'search',
-          query: cleanQ,
-          limit: 8,
-        });
+        activeHits = await catalogue.search(cleanQ, 8);
         hitsQueryRef.current = cleanQ;
+        hitsRef.current = activeHits;
+        selectedHitIdxRef.current = 0;
         setHits(activeHits);
         idx = 0;
       }
@@ -1278,35 +1231,64 @@ export function RetailPos({
   };
 
   const openShiftModal = async () => {
+    let shiftId = activeShiftId;
+    if (!viewReady) {
+      // The first read failed (the button is only enabled then): read again. The dialog opens only
+      // once the ledger has answered, so it never offers to open a shift that already exists.
+      try {
+        const view = await readPosView();
+        applyPosView(view);
+        shiftId = view.openShift?.id ?? null;
+      } catch (err) {
+        setViewError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
+    setShiftError(null);
     setShiftModalOpen(true);
-    if (activeShiftId) {
+    if (shiftId) {
       const { db } = await getAppLedger();
-      setZReport(await computeShiftZReport(db, activeShiftId));
+      setZReport(await computeShiftZReport(db, shiftId));
     } else {
       setZReport(null);
     }
   };
 
   const handleOpenShift = async () => {
+    setShiftError(null);
     const floatAmt = Number(openingFloatStr);
     if (!Number.isSafeInteger(floatAmt) || floatAmt < 0) return;
-    const { bus, db, deviceId } = await getAppLedger();
-    const shiftId = `shift-${generateUlid()}`;
-    await bus.dispatch(
-      {
-        type: 'shift.opened',
-        payload: {
-          shiftId,
-          userId: actorId(),
-          openingFloatUgx: floatAmt,
-          openedAt: new Date().toISOString(),
+    try {
+      const { bus, db, deviceId } = await getAppLedger();
+      // Ask the ledger again right before opening: if this till already has an open shift (the screen
+      // was out of date), show that one instead of opening a second.
+      const existing = await readPosView();
+      if (existing.openShift) {
+        applyPosView(existing);
+        setZReport(await computeShiftZReport(db, existing.openShift.id));
+        setStatusBanner('A shift was already open on this till: showing it.');
+        return;
+      }
+      const shiftId = `shift-${generateUlid()}`;
+      await bus.dispatch(
+        {
+          type: 'shift.opened',
+          payload: {
+            shiftId,
+            userId: actorId(),
+            openingFloatUgx: floatAmt,
+            openedAt: new Date().toISOString(),
+          },
         },
-      },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
-    );
-    setActiveShiftId(shiftId);
-    setZReport(await computeShiftZReport(db, shiftId));
-    await loadPosState();
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+      setActiveShiftId(shiftId);
+      setZReport(await computeShiftZReport(db, shiftId));
+      await loadPosView();
+    } catch (err) {
+      // a refusal (for example a shift already open) must be visible to the cashier
+      setShiftError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleCloseShift = async () => {
@@ -1328,7 +1310,7 @@ export function RetailPos({
     );
     setZReport(await computeShiftZReport(db, activeShiftId));
     setActiveShiftId(null);
-    await loadPosState();
+    await loadPosView();
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {
@@ -1381,7 +1363,7 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await loadPosState();
+        await reloadEverything();
         if (activeShiftId) {
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
@@ -1440,7 +1422,7 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await loadPosState();
+        await reloadEverything();
         if (activeShiftId) {
           setZReport(await computeShiftZReport(db, activeShiftId));
         }
@@ -1530,12 +1512,19 @@ export function RetailPos({
           <button
             type="button"
             data-testid="shift-zreport-btn"
+            disabled={!viewReady && viewError === null}
             onClick={() => {
               void openShiftModal();
             }}
-            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50"
+            className="rounded-lg border border-slate-300 px-3 py-1 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
           >
-            {activeShiftId ? 'Shift Open · Z-Report' : 'Open Shift / Z-Report'}
+            {!viewReady
+              ? viewError === null
+                ? 'Checking shift…'
+                : 'Retry shift check'
+              : activeShiftId
+                ? 'Shift Open · Z-Report'
+                : 'Open Shift / Z-Report'}
           </button>
         </div>
       </div>
@@ -1587,6 +1576,13 @@ export function RetailPos({
               className="w-40 rounded border border-slate-300 px-2 py-1 font-normal"
             />
           </label>
+          <DirectPrintSetup
+            settings={printSettings}
+            onChange={(next) => {
+              setPrintSettings(next);
+              savePrintSettings(next);
+            }}
+          />
           <p className="max-w-md text-slate-500">
             Pharmacy name, address and TIN (if any) come from the licence. Instructions come from
             the dose shorthand on each line (e.g. 1x3x5). Setting is kept on this device only.
@@ -2250,6 +2246,15 @@ export function RetailPos({
               </button>
             </div>
 
+            {shiftError && (
+              <p
+                role="alert"
+                data-testid="shift-error"
+                className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"
+              >
+                {shiftError}
+              </p>
+            )}
             {!activeShiftId ? (
               <div className="flex items-end gap-2">
                 <div className="flex-1">

@@ -15,12 +15,13 @@ import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { QuickAddProductModal } from './components/QuickAddProductModal.js';
 import { AlertsView } from './alerts/AlertsView.js';
-import { useAlertsEngine } from './alerts/useAlertsEngine.js';
+import { getPosCatalogue } from './pos/catalogue-app.js';
+import { BackgroundServices } from './background/BackgroundServices.js';
+import { useBackground } from './background/context.js';
 import { AuditView } from './auth/AuditView.js';
 import { BackupChip } from './backup/BackupChip.js';
 import { BackupView } from './backup/BackupView.js';
 import { currentContentDigest } from './backup/actions.js';
-import { useBackupScheduler } from './backup/useBackupScheduler.js';
 import { AuthProvider } from './auth/AuthProvider.js';
 import { useAuth } from './auth/context.js';
 import { DutyControl } from './auth/DutyControl.js';
@@ -93,9 +94,11 @@ export function App() {
   return (
     <LicenceProvider>
       <LicenceGate>
-        <AuthProvider>
-          <AppShell />
-        </AuthProvider>
+        <BackgroundServices>
+          <AuthProvider>
+            <AppShell />
+          </AuthProvider>
+        </BackgroundServices>
       </LicenceGate>
     </LicenceProvider>
   );
@@ -124,19 +127,12 @@ function AppShell() {
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [catalogueItems, setCatalogueItems] = useState<CataloguePreviewItem[]>([]);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
-  // Alerts follow stock: re-checked when the catalogue changes, every ten minutes and on reconnect.
-  // `stockVersion` bumps on every stock-moving action at the counter (sale, void, refund,
-  // wholesale invoice or return), so "out of stock" is raised right after the last sale.
-  const [stockVersion, setStockVersion] = useState(0);
-  const alerts = useAlertsEngine(
-    catalogVersion + stockVersion,
-    !showSpikeHarness,
-    auth.user?.id ?? null,
-  );
-  const onStockChanged = useCallback(() => setStockVersion((v) => v + 1), []);
-  // Automatic Google Drive backup (when the owner turned it on). A finished backup re-checks the
-  // alerts so "backups are overdue" clears at once.
-  useBackupScheduler(!showSpikeHarness, onStockChanged);
+  // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
+  // work while the till is locked. Alerts follow stock: re-checked when the catalogue changes,
+  // every ten minutes and on reconnect. `stockVersion` bumps on every stock-moving action at the
+  // counter (sale, void, refund, wholesale invoice or return).
+  const { alerts, stockVersion, onStockChanged, reportCatalogVersion } = useBackground();
+  useEffect(() => reportCatalogVersion(catalogVersion), [catalogVersion, reportCatalogVersion]);
   // E2E builds only: the restore test compares the database's own content digest with the one a
   // backup recorded (credentials excluded, so the two sides are comparable).
   useEffect(() => {
@@ -820,6 +816,8 @@ function AppShell() {
               onActiveChange={setPosActive}
               onCatalogMutated={() => {
                 void refreshCatalogue();
+                // wholesale and retail share one stock pool: the POS must read it again
+                getPosCatalogue().markStale();
                 onStockChanged();
               }}
             />

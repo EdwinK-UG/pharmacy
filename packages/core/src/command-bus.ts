@@ -37,6 +37,7 @@ import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
   guardRetailSale,
+  guardShiftOpened,
   guardSaleReversal,
   guardVoidLinks,
   guardWholesaleCash,
@@ -185,6 +186,12 @@ export class CommandBus {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'shift.opened') {
+        await guardShiftOpened(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['shift.opened'],
+          this.deviceId,
+        );
       }
 
       // Built-in patient-safety stock check & ledger invariant validation (HANDOFF §4 rule 4)
@@ -526,7 +533,9 @@ export class CommandBus {
             actor_user_id: op.actorUserId,
             approver_user_id: op.approverUserId ?? null,
             type: op.type,
-            payload: JSON.stringify(validatedPayload),
+            // The bytes the hash chain was verified over, not Zod's re-serialised copy: a newer
+            // device's extra field must not turn into a false hash_mismatch on the next check.
+            payload: JSON.stringify(op.payload),
             schema_version: op.schemaVersion,
             prev_hash: op.prevHash,
             hash: op.hash,

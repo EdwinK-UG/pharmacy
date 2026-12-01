@@ -18,6 +18,74 @@ started**.
 
 Estimated **5–7 extra milestones**.
 
+## Hosting the real web app on Cloudflare (after Fix PRs A and B are merged)
+
+This is the real app, not a separate demo. It runs on the product owner's **existing
+Cloudflare account** as a separate **Cloudflare Pages** project connected to the private
+GitHub repo:
+
+- **Preview deployments:** every pull request automatically gets its own preview URL, so
+  the owner can try any change before it is merged.
+- **Staging:** the default branch auto-deploys to a staging URL. It is built with a
+  **test** licence key and has an optional "Load sample data" button. Prints are stamped
+  "TEST: NOT FOR SALE", so the owner can test selling without issuing real licences.
+- **Production:** built with the **real** vendor public key. This is what subscription
+  customers will open later. Their data stays in their browser or desktop. Cloud sync
+  and backup (Cloudflare Workers + Durable Objects, PLAN §3.4) is Phase 3.
+- **Access control:** optionally protect staging and previews with Cloudflare Access (free
+  tier), invited emails only.
+- **Owner does:** the Cloudflare dashboard clicks (Workers & Pages → Create → Pages →
+  Connect to Git, build command, environment variables), using exact steps from a short
+  doc. Agents never receive Cloudflare credentials.
+
+## Distribution & activation (proposed 2026-11-28, pending owner decisions)
+
+- **Download page** on Cloudflare Pages (`dawatill.com/download`):
+  - The Windows installer and update files are hosted in **Cloudflare R2**. Pages has a
+    25 MB per-file limit, and the private repo's GitHub Releases are not public.
+  - The page links "Use in browser" (the PWA) and "Download for Windows".
+  - Keep a USB copy as an offline fallback for site visits.
+- **One generic installer for everyone.** The verified licence carries the pharmacy identity
+  plus its brand pack (logo, colours), so the app brands itself after activation, with no
+  per-pharmacy builds. Full white-label builds (own app name and icon) stay an "Own it"
+  premium option.
+- **Licence delivery:**
+  - The vendor issues a licence per pharmacy and shares it as a short **licence code / QR**
+    (WhatsApp, SMS or printed).
+  - **Online activation service:** a small Cloudflare Worker + D1, pulled forward from
+    Phase 3. The owner enters the code, the app sends its device public key, the Worker
+    signs the activation and returns the licence. This is one step, with seat limits
+    enforced centrally.
+  - **Offline fallback:** the existing code-exchange flow (the vendor signs with the CLI on
+    the vendor's laptop).
+  - The vendor signing key lives only in Worker secrets and on an offline backup, never in
+    the repo.
+- **Auto-updates:** Tauri updater (signed) served from R2. The PWA updates itself.
+- **Code signing** before wide rollout, to avoid SmartScreen warnings: an OV certificate, or
+  a cheaper cloud signing service.
+- **Brand decided:** **DawaTill**, at **dawatill.com** (owner to register, e.g. via Cloudflare
+  Registrar). The download page lives at `dawatill.com/download`.
+
+## Free trial & sales demo (proposed 2026-11-28)
+
+- **Trial licence type** (`type: "trial"`):
+  - Full features on 1 device, valid for 7 days by default (configurable, e.g. 14).
+  - Issued **automatically by the activation service** when someone enters pharmacy name,
+    phone number and NDA licence number (optional) in the app.
+  - Anti-abuse: one trial per phone number and per device fingerprint, enforced centrally.
+- **During the trial:** a small "Trial: N days left" banner. Receipts and labels carry a
+  discreet "Trial version" footer.
+- **Clock protection:** the app remembers the latest time it has seen (it already has the
+  HLC) and refuses to treat a backwards-set PC clock as "still in trial".
+- **Trial end:** the same rule as a lapsed subscription. Read-only, sales blocked,
+  **export and backup always work**, and data is never held hostage. A "Buy / Subscribe"
+  screen shows how to pay.
+- **Converting keeps all data:** the vendor issues the real licence for the same pharmacy;
+  the app swaps the licence in place. The verified identity replaces the self-declared
+  trial name.
+- **Sales demo** (showing the app before any install): the staging site with "Load sample
+  data", on the vendor's laptop or phone.
+
 ## Printing follow-ups (product owner, 2026-11-28)
 
 - **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a

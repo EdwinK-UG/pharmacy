@@ -1,10 +1,11 @@
 import {
   exportMetadata,
   LOCKED_CREDENTIAL_HASH,
+  OP_PAYLOAD_SCHEMAS,
   unfinishedRestoreIds,
   type ExportMetadata,
 } from '@dawa/core';
-import type { LedgerDatabase } from '@dawa/db';
+import { LATEST_SCHEMA_VERSION, readSchemaVersion, type LedgerDatabase } from '@dawa/db';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { sql, type Kysely } from 'kysely';
 import { bytesToHex, fromUtf8, utf8 } from './bytes.js';
@@ -43,6 +44,14 @@ export interface SnapshotMeta {
   /** Licence-ID watermark (PLAN §14.3 layer 4), from the same `exportMetadata` as every export. */
   export: ExportMetadata;
   schemaFingerprint: string;
+  /**
+   * The database schema version (migration number) of the app that made this backup, and the
+   * distinct op types its ledger holds. A restore into an app that is older than the backup
+   * (newer schema, or op types it does not know) is refused before anything is changed. Absent in
+   * backups made before this field existed: those are checked from the ops table itself.
+   */
+  schemaVersion?: number;
+  opTypes?: string[];
   tables: Record<string, { columns: string[]; rows: number }>;
   opCount: number;
   chainHeads: ChainHead[];
@@ -249,6 +258,27 @@ export interface Snapshot {
   plaintext: Uint8Array;
 }
 
+async function distinctOpTypes(db: Runner): Promise<string[]> {
+  const r = await sql<{ type: string }>`SELECT DISTINCT type FROM ops ORDER BY type`.execute(db);
+  return r.rows.map((x) => x.type);
+}
+
+/** The op types this app can read (every op type has a payload schema). */
+export function knownOpTypes(): ReadonlySet<string> {
+  return new Set(Object.keys(OP_PAYLOAD_SCHEMAS));
+}
+
+/** Op types that this app does not know, from a list of types seen in a backup or segment. */
+export function unknownOpTypes(types: Iterable<string>): string[] {
+  const known = knownOpTypes();
+  return [...new Set(types)].filter((t) => !known.has(t)).sort();
+}
+
+export function updateAppMessage(unknown: readonly string[]): string {
+  const list = unknown.slice(0, 5).join(', ') + (unknown.length > 5 ? ', ...' : '');
+  return `This backup holds records this version of the app does not know (${list}). Update the app first, then restore`;
+}
+
 export async function createSnapshot(db: Runner, ctx: CreateSnapshotContext): Promise<Snapshot> {
   return db.transaction().execute(async (trx) => {
     // A snapshot of a half-finished restore would hold credential ops nothing vouches for, and
@@ -269,6 +299,8 @@ export async function createSnapshot(db: Runner, ctx: CreateSnapshotContext): Pr
       deviceId: ctx.deviceId,
       export: exportMeta,
       schemaFingerprint: dump.schemaFingerprint,
+      schemaVersion: await readSchemaVersion(trx),
+      opTypes: await distinctOpTypes(trx),
       tables: dump.tables,
       opCount: dump.opCount,
       chainHeads: dump.chainHeads,
@@ -310,6 +342,13 @@ export function parseSnapshot(plaintext: Uint8Array): ParsedSnapshot {
       'This backup was made by a newer version of the app. Update the app',
     );
   }
+  // Refuse a backup from a NEWER app before reading anything else: loading its tables into an
+  // older schema could drop columns or replay ops this version cannot apply.
+  if (typeof meta.schemaVersion === 'number' && meta.schemaVersion > LATEST_SCHEMA_VERSION) {
+    throw new BackupFormatError(
+      `This backup was made by a newer version of the app (database version ${String(meta.schemaVersion)}, this app understands ${String(LATEST_SCHEMA_VERSION)}). Update the app first, then restore`,
+    );
+  }
   const tables: ParsedSnapshot['tables'] = new Map();
   let current: { columns: string[]; rows: (string | number | bigint | null)[][] } | null = null;
   for (let line = nextLine(); line !== null; line = nextLine()) {
@@ -336,5 +375,13 @@ export function parseSnapshot(plaintext: Uint8Array): ParsedSnapshot {
       throw new BackupFormatError(`This backup is incomplete (table ${name} is missing rows)`);
     }
   }
+  // Unknown op types: from the manifest AND from the ops table itself (an older backup has no
+  // list, and the manifest is not what is replayed).
+  const seen = new Set<string>(meta.opTypes ?? []);
+  const ops = tables.get('ops');
+  const typeIdx = ops ? ops.columns.indexOf('type') : -1;
+  if (ops && typeIdx >= 0) for (const row of ops.rows) seen.add(String(row[typeIdx]));
+  const unknown = unknownOpTypes(seen);
+  if (unknown.length > 0) throw new BackupFormatError(updateAppMessage(unknown));
   return { meta, tables };
 }

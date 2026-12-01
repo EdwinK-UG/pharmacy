@@ -13,6 +13,11 @@ export interface TestHarness {
   db: Kysely<LedgerDatabase>;
   bus: CommandBus;
   ctx: (extra?: Partial<CommandContext>) => CommandContext;
+  /** A second till (device) on the same ledger, for fixtures that need two shifts open at once. */
+  secondDevice: (deviceId?: string) => Promise<{
+    bus: CommandBus;
+    ctx: (extra?: Partial<CommandContext>) => CommandContext;
+  }>;
   close: () => void;
 }
 
@@ -34,7 +39,14 @@ export async function setupHarness(
     nowMs: TEST_NOW + (n += 1) * 10,
     ...extra,
   });
-  return { db, bus, ctx, close: () => void db.destroy() };
+  const secondDevice: TestHarness['secondDevice'] = async (otherId = 'dev-t-2') => {
+    const other = await CommandBus.open(db, otherId, licence);
+    return {
+      bus: other,
+      ctx: (extra = {}) => ({ ...ctx(extra), deviceId: otherId }),
+    };
+  };
+  return { db, bus, ctx, secondDevice, close: () => void db.destroy() };
 }
 
 export const TEST_UNITS = [

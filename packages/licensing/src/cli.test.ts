@@ -137,6 +137,29 @@ describe('licence issuer CLI (offline)', () => {
     expect((JSON.parse(readFileSync(renewed, 'utf8')) as { revision: number }).revision).toBe(4);
   });
 
+  it('refuses a secret key typed on the command line, but accepts it from a file or the environment', () => {
+    const hex = readFileSync(secret, 'utf8').trim();
+    const args = (key: string[]) => [
+      'remove-device',
+      ...key,
+      '--licence',
+      issued,
+      '--device-id',
+      'dev-none',
+      '--out',
+      join(dir, 'never.json'),
+    ];
+    const typed = cli(args(['--key', hex]));
+    expect(typed.code).not.toBe(0);
+    expect(typed.err).toMatch(/Do not type the secret key on the command line/);
+    expect(typed.err).not.toContain(hex);
+    expect(cli(args(['--key', join(dir, 'missing.hex')])).err).toMatch(/Secret key file not found/);
+    // From a file or the environment the key is read (the command then fails later: no such device).
+    expect(cli(args(['--key', secret])).err).not.toMatch(/secret key/i);
+    expect(cli(args([]), { DAWA_LICENCE_SECRET_KEY: hex }).err).not.toMatch(/secret key/i);
+    expect(existsSync(join(dir, 'never.json'))).toBe(false);
+  });
+
   it('verify exits non-zero on an edited licence and reports tampering', () => {
     const edited = join(dir, 'licence.edited.json');
     const body = JSON.parse(readFileSync(issued, 'utf8')) as { tenant: { legalName: string } };

@@ -2,9 +2,15 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   push:
     branches:
       - dev/phase-1
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
 
 permissions:
   contents: read
@@ -49,8 +55,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm build
 
-      - name: Verify dist has zero external model/WASM URLs
+      - name: Verify dist reaches only allowlisted hosts
         run: pnpm check:dist
+
+      - name: Test the repository scripts (the dist allowlist checker)
+        run: pnpm test:scripts
 
       - name: Typecheck
         run: pnpm typecheck
@@ -89,7 +98,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm build
 
-      - name: Verify spike-enabled dist has zero external model/WASM URLs
+      - name: Verify spike-enabled dist reaches only allowlisted hosts
         run: pnpm check:dist
 
       - name: Install Playwright Chromium

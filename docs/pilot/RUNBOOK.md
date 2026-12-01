@@ -1,6 +1,8 @@
-# Pilot runbook: installing at Titanium Family Medicare
+# Pilot runbook: installing DawaTill at Titanium Family Medicare
 
-A step-by-step guide for the product owner. You do not need to be technical. Where a step needs a
+A step-by-step guide for the product owner. **DawaTill** is the product name (the pharmacy POS and
+inventory system); the installer and the Windows shortcut carry the pharmacy's own name (for the
+pilot, "Titanium Family Medicare POS"). You do not need to be technical. Where a step needs a
 computer person (the "vendor computer" steps), it says so. Everything else is done at the pilot
 pharmacy, on the pilot PC.
 
@@ -12,7 +14,7 @@ designed to work with none.
 
 | § | What | Who | Time |
 |---|---|---|---|
-| 1 | Before the visit: licence key, installer, pilot licence | You, on your own computer | 1 h, once |
+| 1 | Before the visit: licence key, installer, pilot licence, Windows dry run | You, on your own computer | 1 h, once; dry run 45 min |
 | 2 | Installing on the pilot PC (and the Windows warning) | You | 15 min |
 | 3 | Activating the licence | You and your computer helper | 10 min |
 | 4 | First start: owner account | You | 5 min |
@@ -43,6 +45,21 @@ designed to work with none.
 You need: a computer with internet, [Node.js 22](https://nodejs.org) and
 [pnpm](https://pnpm.io), and access to the `EdwinK-UG/pharmacy` repository on GitHub.
 
+> **Which branch? (read this first.)** The repository's *default* branch is, for now, a
+> documentation-only branch: it holds these guides but **not the program**. The program (and the
+> installer workflow) lives on the branch **`dev/phase-1`** until the final Phase 1 work is merged
+> into the default branch (pull request #5). So:
+>
+> - **Until that merge:** use `-b dev/phase-1` when you clone (§1.1), and choose **`dev/phase-1`**
+>   in the "Use workflow from" box when you click **Run workflow** (§1.3, §1.5). The *Mirror OCR
+>   models* workflow (§1.5) may not be listed in the Actions tab at all until it is on the default
+>   branch: it is optional, skip it until then.
+> - **After that merge:** a plain `git clone` is enough and the default branch is already selected
+>   in **Run workflow**. Scheduled jobs (the nightly speed measurement) also only start after the
+>   merge: GitHub runs schedules only from the default branch.
+>
+> Every step below that says "clone" or "Run workflow" assumes one of these two cases.
+
 ### 1.1 Make your licence signing key (offline, once)
 
 The licence is a small file that says "this pharmacy may use this software". You sign it with a
@@ -50,7 +67,9 @@ The licence is a small file that says "this pharmacy may use this software". You
 which can be shared.
 
 ```bash
-git clone https://github.com/EdwinK-UG/pharmacy.git && cd pharmacy
+# before the final merge (the program is on dev/phase-1):
+git clone -b dev/phase-1 https://github.com/EdwinK-UG/pharmacy.git && cd pharmacy
+# after the final merge, a plain "git clone https://github.com/EdwinK-UG/pharmacy.git" is enough
 pnpm install --frozen-lockfile
 pnpm --filter @dawa/licensing build
 node packages/licensing/dist/cli.js keygen --out ~/dawa-vendor-keys
@@ -72,14 +91,23 @@ variable**.
 - Name: `LICENCE_PUBLIC_KEYS`
 - Value: the public key from §1.1 (64 characters; more than one can be separated by commas).
 
-Without this the installer is built with a throw-away key and **cannot sell**.
+Without this the installer is built with a throw-away key and **cannot sell**. The generic `default`
+brand always uses a throw-away key (it is the build that the automatic Windows launch test runs on);
+the pilot installer is the `titanium` one, which uses this variable.
 
 ### 1.3 Build the branded installer
 
 GitHub → **Actions → Windows Desktop Build (Tauri 2) → Run workflow**:
 
+- **Use workflow from:** `dev/phase-1` until the final merge (§1 note), the default branch after it.
 - `brand`: `titanium`
 - leave the other boxes empty (the public key comes from the variable above).
+
+**Version number.** Each build you will install on a PC that already holds data must carry a
+**higher version** than the one installed, or Windows treats it as the same program. The version is
+`0.2.0` today, kept in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`
+(and its lock file) and `apps/desktop/package.json`. Ask your computer helper to raise all four
+together before a release build; a check (`pnpm test:scripts`) fails when they disagree.
 
 After about 15 minutes, open the finished run and download the artifact
 **`dawa-pos-windows-installer-titanium`**. Inside is one `.exe` file named after the brand: this is
@@ -98,12 +126,17 @@ node packages/licensing/dist/cli.js issue \
   --trading-name "Titanium Family Medicare" \
   --premises-licence-no "NDA/PRE/WHP/0020" \
   --address "Masanafu, Sentema Road, Kampala" \
-  --profile wholesale_and_retail --seats 2 \
+  --profile wholesale_and_retail --seats 3 \
   --brand brand/titanium.json --out titanium.licence.json
 ```
 
 - **No TIN**: leave `--tin` out. The system never needs one.
-- `--seats 2` means two computers may use it (the pilot PC and a spare).
+- `--seats 3` means three computers may use it: the pilot PC, a spare, and the second PC you use for
+  the restore test (§9.4). Each PC that is activated takes a seat. To give a seat back (a PC that
+  was replaced or tested), see §12, "All 3 seat(s) are in use".
+- The signing key is always read from a **file** (`--key <file>`) or the `DAWA_LICENCE_SECRET_KEY`
+  environment variable. The tool refuses a key typed on the command line, because it would stay in
+  the shell history.
 - A **perpetual** licence never stops selling, even after the maintenance date. A **subscription**
   (`--type subscription --valid-until DATE`) goes read-only 30 days after it ends; exporting your
   data always works. See `docs/pilot/LICENSING.md` for the full table.
@@ -114,7 +147,9 @@ Copy `titanium.licence.json` to the USB stick too. Check it any time:
 node packages/licensing/dist/cli.js verify --pub <public key> titanium.licence.json
 ```
 
-(Exit code 0 and "can sell: true" means it is valid.)
+It prints the licence status as text with `"canSell": true` and `"state": "active"` (or
+`maintenance_lapsed` for a perpetual licence past its maintenance date, which still sells). Exit
+code 0 means the licence is valid **and can sell**; exit code 1 means it cannot.
 
 ### 1.5 Optional, once: mirror the OCR models inside GitHub (one click)
 
@@ -124,9 +159,10 @@ original website. To make builds independent of that website (recommended), copy
 GitHub once. No computer skills needed:
 
 1. On GitHub open the repository, then the **Actions** tab.
-2. In the list on the left click **Mirror OCR models**.
-3. Click **Run workflow** (grey button on the right), leave the branch as it is, and click the green
-   **Run workflow**.
+2. In the list on the left click **Mirror OCR models**. (If it is not listed, the workflow is not on
+   the default branch yet, see the note at the top of §1: skip this step until the final merge.)
+3. Click **Run workflow** (grey button on the right), leave the branch as it is (the default
+   branch), and click the green **Run workflow**.
 4. After about a minute the run shows a green tick. (A red cross means a downloaded file did not
    match its fingerprint: nothing was published; tell the vendor.)
 5. **Check:** on the repository's main page, on the right, click **Releases**. There must be a release
@@ -134,6 +170,33 @@ GitHub once. No computer skills needed:
 
 Running it again is harmless: it only replaces the two files and checks them again. The pilot works
 without this step; it only protects future builds if the original website is down.
+
+### 1.6 Windows dry run (before the visit, on a Windows PC you can spare)
+
+The installer is built and tested by a robot on a Windows machine on every change (it installs the
+app, starts it, activates a test licence, makes a sale, exports a report and a data-capture file,
+backs up to a file and restores it on a fresh install, and prints to a test printer). That robot is
+**not a person**: it cannot tell you the receipt looks right or that the label printer feeds
+correctly. So, before you go to the pharmacy, do this once on any Windows 10 or 11 PC (a spare
+laptop is fine), with the **real installer** from §1.3, the **real licence** from §1.4, and the
+**real printers** if you can borrow them. Allow 45 minutes. Tick each line.
+
+| # | Check | Expected | OK |
+|---|---|---|---|
+| 1 | Run the installer (More info, Run anyway, §2). Open the app from the desktop shortcut. | The window opens with the pharmacy's name; no error. A WebView2 download may start on a PC without it. | |
+| 2 | Activate with the real licence (§3) using the code exchange. | "Licence active"; the agreement screen follows. | |
+| 3 | Create the owner (§4). Add one product with a price and receive some stock (Receiving, add a line). | The product is found in the POS when you type its first letters. | |
+| 4 | Open a shift and make a sale: type the name, **Enter**, **F9**. | A receipt prints (or the print dialog opens: **Cancel** is fine for this test). The cart empties and the next scan works at once. | |
+| 5 | **Print setup**: choose the receipt printer in the list, press **Test receipt**. Do the same for the label printer with **Test label**. | Paper comes out with "DawaTill, Test print"; the label shows an outline and "TOP edge is here". If a printer is not in the list, it is not installed in Windows. | |
+| 6 | Reports, Sales and profit, **Excel**. Then Receiving, tick the consent box, **Export Bundle**. | Each screen says "saved to C:\Users\...\Downloads\DawaTill\...". Open the Excel file: it opens in Excel. | |
+| 7 | Backups: set the passphrase and print the recovery key (§9.1), then **Back up now to a file**. | The note says where the `.dawabak` file was saved. Copy it to a USB stick. | |
+| 8 | Close the app and open it again, sign in with the PIN. | Your product and the sale are still there. | |
+| 9 | Click **Print** on the recovery sheet (Backups) or on a wholesale document. | The Windows print window opens at once and **Cancel** closes it; the app is not stuck. | |
+| 10 | Restore test (§9.4) on a second PC, or after uninstalling and deleting the data folder. | "Restore complete"; the product and the sale are back. | |
+| 11 | Uninstall from Windows Settings, Apps. | The shortcut disappears. Your data folder is kept unless you delete it. | |
+
+If any line fails, write down the number and the message on the screen and send it to the vendor
+before the visit. Do not take an installer to the pharmacy that has not passed this table.
 
 ---
 
@@ -146,8 +209,8 @@ without this step; it only protects future builds if the original website is dow
    is bad. To continue:
    1. Click **More info**.
    2. Click **Run anyway**.
-4. Follow the installer (Next, Install, Finish). The shortcut **Titanium Family Medicare** appears
-   on the desktop.
+4. Follow the installer (Next, Install, Finish). The shortcut **Titanium Family Medicare POS** (the
+   pharmacy's name and "POS", as the installer file is named) appears on the desktop.
 5. If an antivirus program removes the installer: ask your computer helper to allow it, or sign
    the installer (§13). Never turn the antivirus off for good.
 6. If Windows says it needs **WebView2** and the PC has no internet, install the "Microsoft Edge
@@ -261,9 +324,10 @@ when the till locks or another person signs in. Remind them to sign out at close
 
 ## 7. Printers and labels
 
-The Phase 1 build prints through the **Windows print dialog** at the exact paper size. A receipt
-or label is built once and sent in the background, so printing never holds up the next sale; if a
-print fails, the POS shows it and **Reprint**.
+DawaTill prints through the **Windows print dialog** at the exact paper size, or, in the desktop app,
+**straight to a printer you name** (§7.3). A receipt or label is built once and sent in the
+background, so printing never holds up the next sale; if a print fails, the POS shows it and
+**Reprint**.
 
 ### 7.1 Receipt printer (80 mm)
 
@@ -299,22 +363,50 @@ print fails, the POS shows it and **Reprint**.
 
    If the numbers differ, send them to the vendor: they are one constant per label size
    (`LABEL_SPECS` in `packages/print/src/label.ts`) and the printed samples are re-checked.
-5. **Two print dialogs.** With a receipt printer and a label printer both going through the browser
-   print path, each sale opens two dialogs (receipt, then labels). Until direct printing is wired
-   (§7.3), choose "None: print dose slips on the receipt" if the double dialog slows the counter.
+5. **Two print dialogs.** With a receipt printer and a label printer both going through the Windows
+   print dialog, each sale opens two dialogs (receipt, then labels). Use direct printing (§7.3) to
+   remove them, or choose "None: print dose slips on the receipt" if you have no label printer.
 
-### 7.3 Direct (raw) printing, for the vendor at the pilot
+### 7.3 Direct (raw) printing: no print window, much faster
 
-Many thermal printers print faster and without dialogs when sent ESC/POS bytes directly. The
-formatting and the `RawBytesTransport` already exist (`packages/print`); what is left is the small
-**device writer**, which needs the real printer:
+By default the app prints through the **Windows print dialog**. In the desktop app you can instead
+send the receipt, and the dispensing labels, **straight to a named printer** in the printer's own
+language (ESC/POS for receipt printers, TSPL for label printers such as the Xprinter XP-365B). No
+window opens, and the cashier is ready for the next customer at once.
 
-1. Note how the printer connects (USB, serial or network) and its Windows printer name.
-2. On the desktop app, add a Tauri command that writes the bytes to the printer through the Windows
-   print spooler as RAW data, and pass it to `new RawBytesTransport((bytes, target) => ...)` in
-   `apps/web/src/print/queue.ts` (use a `RoutingPrinterTransport` for two printers).
-3. Print a test receipt and label; compare with the browser print. The browser path stays as the
-   fallback if the printer is not found.
+1. Install each printer in Windows (its driver, §7.1) and note its **Windows name** (Windows
+   Settings, Printers). A USB, network or serial printer all work, because the app hands the bytes
+   to the Windows print queue as RAW data.
+2. In the POS click **Print setup**. Under **Receipt printer (direct)** pick the printer from the
+   list, and press **Test receipt**: a short test slip must come out ("DawaTill, Test print").
+3. Under **Label printer (direct)** pick the label printer and set **Label printer speaks** to
+   **TSPL** (Xprinter XP-365B, TSC and most label printers) or **ESC/POS** (a receipt printer used
+   for labels). Choose the label size above, then press **Test label** (§7.4).
+4. Make a real sale. The receipt (and any labels) print without a window.
+5. **Fallback.** If the printer is off, unplugged or not found, the app prints that job through the
+   Windows print dialog instead and shows a yellow note under Print setup saying why. Leave a
+   printer on "Use the Windows print dialog" to keep the old behaviour for it. The setting is per
+   PC; it is not part of the shop's data.
+
+If a printer does not appear in the list, it is not installed in Windows (or it is a network printer
+that is switched off). The printer name is also kept if typed by an earlier visit.
+
+### 7.4 Label printer test (TSPL, Xprinter XP-365B or similar)
+
+Label printers differ in three settings the app cannot know. The **Test label** prints an outline
+box, the size, the print direction and the words "TOP edge is here" and "BOTTOM", on a label of the
+size chosen in Print setup (50 x 30 mm or 60 x 40 mm). Check, and write down:
+
+| Check | Expected | Actual |
+|---|---|---|
+| The outline touches none of the label edges and is not cut off | yes | |
+| "TOP edge is here" is at the top, the right way up | yes (if it is upside down, tell the vendor: the print **direction** setting is flipped for your model) | |
+| One label per press; the printer stops at the next gap | yes (if it prints a blank label or drifts, run the printer's own gap-calibration, then tell the vendor if it persists: the **gap or black-mark** setting) | |
+| Text is dark enough to read | yes (if too light or too dark, tell the vendor: the **density** setting) | |
+
+Then make a real sale with a dose typed (`1x3x5`) and check the dispensing label as in §7.2 step 4.
+If a long dose does not fit one label it **continues on a second label** that says so: nothing is
+cut off.
 
 ---
 
@@ -347,8 +439,10 @@ Sign in as the owner, open **Backups**.
 
 ### 9.2 Back up to a file (no internet)
 
-**Back up now to a file** saves an encrypted `.dawabak`. The note shows how long it took and how
-big it was. Copy it to a USB stick. The app warns if the last backup is more than 48 hours old
+**Back up now to a file** saves an encrypted `.dawabak`. In the desktop app it is saved with no
+questions asked into **Downloads\DawaTill** and the note shows the full path, how long it took and
+how big it was (a second backup the same day gets "(2)" in its name and never replaces the first).
+Copy it to a USB stick. Exports (Excel, PDF, "Export all my data") are saved the same way. The app warns if the last backup is more than 48 hours old
 (owner setting).
 
 ### 9.3 Back up to Google Drive (optional, needs internet)
@@ -357,19 +451,31 @@ Do this once, with someone who can use a Google account. Nothing leaves the PC u
 
 1. Go to the Google Cloud Console (console.cloud.google.com). Create a project for the pharmacy.
 2. **APIs & Services → Library**: enable the **Google Drive API**.
-3. **OAuth consent screen**: user type External, app name "Titanium backups", add your own Google
-   account as a **test user**; add only the scope `.../auth/drive.file`.
-4. **Credentials → Create credentials → OAuth client ID**, type **Desktop app**. Copy the **Client ID**
+3. **OAuth consent screen** (in the newer console: **Google Auth Platform → Branding / Audience /
+   Data Access**): user type **External**, app name "Titanium backups", add only the scope
+   `.../auth/drive.file`.
+4. **Publish the app: Audience → Publish app → In production.** Do not skip this. An app left in
+   **Testing** makes Google **expire the sign-in after 7 days**, so the backups would quietly stop
+   after one week and the "backup overdue" warning would be the first sign. With only the
+   `drive.file` scope (the app can see just the files it creates), publishing needs **no Google
+   review**: confirm the pop-up and the status must read **In production**. Add your own account
+   as a test user as well if Google asks.
+5. **Credentials → Create credentials → OAuth client ID**, type **Desktop app**. Copy the **Client ID**
    (and the client secret Google shows; for a desktop client it is not confidential).
-5. In the app: **Backups → Connect Google Drive**, paste the Client ID (and secret), click
-   **Open Google to approve**, sign in and allow.
-6. The browser then shows "can't reach this page" or a similar error. **That is expected.** Copy the
-   whole address from the address bar and paste it into the app.
-7. **One live test:** click back up to Drive, then open Google Drive in a browser and check that a
+6. In the app: **Backups → Connect Google Drive**, paste the Client ID (and secret), click
+   **Open Google to approve**. In the desktop app this opens your **normal browser** (Edge, Chrome).
+   If it does not, or you want to sign in on **another computer or phone**, press **Copy link**, send
+   or paste the link there, and sign in and allow.
+7. The browser then shows "can't reach this page" or a similar error. **That is expected.** Copy the
+   whole address from the address bar and paste it into the app (from another computer too: type or
+   send the address).
+8. **One live test:** click back up to Drive, then open Google Drive in a browser and check that a
    folder **Dawa backups** contains `dawa-snapshot-….dawabak`. Write the date and time of this
    test in the table in §11.
-8. After that, changes are sent every 15 minutes and a full copy once a day, always encrypted. With
-   no internet it catches up when the internet returns.
+9. After that, changes are sent every 15 minutes and a full copy once a day, always encrypted. With
+   no internet it catches up when the internet returns. **A week later, check once more** that the
+   last Drive backup is recent (Backups page): if it stopped after 7 days, the app in step 4 is still
+   in Testing.
 
 ### 9.4 Restore test (do once, on a spare PC or a second profile)
 
@@ -378,6 +484,9 @@ Do this once, with someone who can use a Google account. Nothing leaves the PC u
 3. The app checks the restored data. It then asks the owner for a **new PIN and password**
    (backups never contain them) and for the licence of the new PC (§3).
 4. Set the other users' PINs again from **Users**. Note the restore time shown on the screen.
+5. **If it says "Update the app first":** the backup was made by a newer version of DawaTill than
+   the one you installed (or holds records this version does not know). Nothing was changed.
+   Install the newest installer on this PC, then restore again.
 
 ---
 
@@ -415,8 +524,17 @@ slower than the test computer, against a 4 s budget). **The only real proof is t
 
 > **Go / no-go before go-live: rows 1 to 5 below.** If search or scan feels slow (over 50 ms or
 > 100 ms), the 3-item sale is over 10 s, the cold start is over 3 s (the pilot runs the desktop app; 4 s is the budget for the browser version), or the Speed check marks a row
-> red, do **not** go live: send the numbers to the vendor, who has a cheap fix for cold start
-> (building the search index before sign-in) and can lighten the rest.
+> red, do **not** go live: send the numbers to the vendor, who can lighten the rest. (The search index
+> and the product list already load **while the PIN is typed**, and are kept when you switch
+> screens; a sale updates the shelf at once and re-reads only the products sold. So the stopwatch
+> in row 4 is the honest test.)
+>
+> **The Speed check is not the go / no-go for the report rows.** On a new pharmacy the ledger is
+> nearly empty, so the **report rows are timed "on your current data"** and look fast whatever
+> happens later. They are marked so on the screen. What the Speed check really measures on the PC
+> itself is the PIN check, the 20,000-product search and the backup passphrase. Reports over two
+> years of trading are proven separately by the automatic tests on a generated 2-year ledger, and
+> row 9 below re-checks them on the pilot's own data once it exists.
 
 Do these once, with nothing else running, and write the numbers in. Send the page back to the vendor.
 
@@ -426,7 +544,8 @@ Do these once, with nothing else running, and write the numbers in. Send the pag
 | 2 | Scan to line | Scan 10 packs, one after another | < 100 ms each (line appears as the beep ends) | |
 | 3 | 3-item cash sale | Stopwatch: scan 3 packs, press **F9** (exact cash), receipt starts printing | < 10 s, at most 12 keystrokes/scans | |
 | 4 | Cold start | Close the app. Stopwatch: open it, sign in, search works | < 3 s desktop | |
-| 5 | **Speed check** | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id), the 2-year report groupings, stock valuation | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN ___ ms · search ___ ms · Argon2id ___ s · sales by day ___ s · by product ___ s · by category ___ s · by staff ___ s · valuation ___ s |
+| 4b | Receipt to next scan | After a sale's receipt starts printing, scan the next pack at once | the line appears at once (< 1 s) | |
+| 5 | **Speed check** | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id); the report rows are "on your current data" (a small ledger now: note them, do not treat green as proof) | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN ___ ms · search ___ ms · Argon2id ___ s · sales by day ___ s · by product ___ s · by category ___ s · by staff ___ s · valuation ___ s |
 | 6 | Snapshot time | **Back up now to a file** and read the time and size in the note | note the number | ___ s, ___ MB |
 | 7 | Restore time | The restore test (§9.4): the "Restore complete" page shows the seconds | note the number | ___ s |
 | 8 | Upgrade step | Install a newer build over the pilot data: note how long the first start takes | note the number | ___ s |
@@ -462,6 +581,7 @@ Notes:
 | "Licence needed" after sign-in | The licence row was lost or the PC changed. The **owner** sends the request code shown on that screen (§3). Data is not lost; the owner can still export |
 | "This database is newer than this app" | An older installer was run over newer data. Install the newest installer |
 | Activation says the licence is invalid | The installer's trusted key (§1.2) differs from the key that signed it. Rebuild the installer after setting `LICENCE_PUBLIC_KEYS` |
+| Activation says "All 3 seat(s) are in use. Remove a device first" | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence titanium.licence.json --device-id <the old PC's id> --out titanium.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
 | Cannot sell, banner says read-only | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work |
 | "SAFETY BLOCK" on a scan | The batch is expired, recalled, quarantined or damaged. This is deliberate. Take it off the shelf. Releasing a quarantined batch needs a user with the "release stock" permission |
 | Search finds nothing | Check **Caps Lock**, try the generic name, or **Alt+N** to add the product. Newly added products appear at once |
@@ -473,6 +593,11 @@ Notes:
 | Wholesale return: "Pay the customer back UGX …" | The invoice is already paid, so the return value must be paid back (cash needs an open shift; or choose MoMo/card). Or choose "Keep any excess as account credit" |
 | Wholesale return: "Nothing to pay back" | The invoice still owes money; the credit just reduces it. Leave the pay-back at zero |
 | Backup says "overdue" | Make a backup (§9). The warning clears itself |
+| Restore says "Update the app first" | The backup was made by a newer DawaTill than the one on this PC, or holds records this version cannot read. Nothing was changed. Install the newest installer, then restore (§9.4) |
+| Backups to Google Drive stopped after a week | The Google app is still in **Testing**: set it to **In production** (§9.3 step 4), then connect again |
+| A report says a date before today is not available | Stock value, expiry at risk and receivables show **the position now**; they cannot show how it stood on a past day. Choose today (a later date projects the same figures forward) |
+| An alert e-mail never arrives for someone | E-mail goes only to people who are switched on and whose role has "Use the notification centre"; and the **value at cost** is shown only to people with "See costs and profit" (§5) |
+| Receipt printer is chosen but prints through the Windows window | The app could not reach the named printer (off, unplugged, renamed) and used the print dialog instead; the yellow note under **Print setup** says why (§7.3) |
 | Backup restore says wrong passphrase | Try the 24-word recovery key. Passphrases are case-sensitive |
 | Reports page missing for a user | Their role lacks **"Open business reports"** (§5) |
 | PC very slow | Close other programs. Check free disk space (needs at least 2 GB). Run the **Speed check** (§11) and send the numbers |

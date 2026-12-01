@@ -261,6 +261,7 @@ export {
   planAlertChanges,
   resolveRule,
   runAlertEvaluation,
+  shapeAlertForViewer,
   type AlertPlan,
   type DesiredAlert,
   type EvaluationResult,
@@ -272,6 +273,7 @@ export {
   deliverDueOutbox,
   dismissAlert,
   loadNotificationCentre,
+  loadRecipientAccess,
   markAlertsRead,
   markOutboxSentManually,
   MAX_ALERTS_PER_MESSAGE,
@@ -281,9 +283,12 @@ export {
   renderOutboxMessage,
   requeueOutboxMessage,
   retryDelayMs,
+  userCanSeeCosts,
   type CentreAlert,
   type DeliveryReport,
   type OutboxMessageRef,
+  type RecipientAccess,
+  type RecipientAccessLookup,
   type RenderedOutboxMessage,
 } from './notifications.js';
 export {

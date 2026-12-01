@@ -6,6 +6,11 @@ use std::path::Path;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
+/// The one open connection. Every database command is `#[tauri::command(async)]`: Tauri runs a plain
+/// `#[tauri::command]` on the MAIN (UI) thread, so a slow query or a `synchronous = FULL` commit
+/// would freeze the window; an async command runs on the async runtime's thread pool. The mutex
+/// still serialises statements, and the web side awaits each call in order, so a transaction
+/// (`db_begin` ... `db_commit`) is unaffected.
 pub struct DbState(pub Mutex<Option<Connection>>);
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -154,7 +159,7 @@ pub fn validate_db_name(db_name: &str) -> Result<&str, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_open(
     app: AppHandle,
     state: State<'_, DbState>,
@@ -172,7 +177,7 @@ pub fn db_open(
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_execute(
     state: State<'_, DbState>,
     sql: String,
@@ -183,7 +188,7 @@ pub fn db_execute(
     run_execute(conn, &sql, &params)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_begin(state: State<'_, DbState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|e| e.to_string())?;
     let conn = guard.as_ref().ok_or("database not open")?;
@@ -191,28 +196,28 @@ pub fn db_begin(state: State<'_, DbState>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_commit(state: State<'_, DbState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|e| e.to_string())?;
     let conn = guard.as_ref().ok_or("database not open")?;
     conn.execute_batch("COMMIT").map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_rollback(state: State<'_, DbState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|e| e.to_string())?;
     let conn = guard.as_ref().ok_or("database not open")?;
     conn.execute_batch("ROLLBACK").map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_pragma_status(state: State<'_, DbState>) -> Result<PragmaStatus, String> {
     let guard = state.0.lock().map_err(|e| e.to_string())?;
     let conn = guard.as_ref().ok_or("database not open")?;
     read_pragma_status(conn)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_close(state: State<'_, DbState>) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     *guard = None;

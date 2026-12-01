@@ -11,6 +11,7 @@ import { getAppLedger } from '../db/client.js';
 import { useTenantIdentity } from '../tenant.js';
 import { formatCell } from './format.js';
 import type { ExportIdentity, ReportDocument, ReportKind, ReportTable } from './model.js';
+import { describeSaved } from '../files/save-file.js';
 import { defaultParams, defaultRange, REPORTS, runReport, type ReportParams } from './runner.js';
 
 const PAGE_ROWS = 200;
@@ -156,7 +157,14 @@ export function ReportsView() {
   const pickReport = (k: ReportKind) => {
     setKind(k);
     setDoc(null);
-    setParams((p) => ({ ...p, ...defaultRange(k, today) }));
+    // Stock valuation, expiry exposure and receivables ageing read the position as it stands now:
+    // a day in the past (left over from the day-close report) is moved to today.
+    const asOfReport = REPORTS.find((r) => r.kind === k)?.inputs.includes('asOf') ?? false;
+    setParams((p) => ({
+      ...p,
+      ...defaultRange(k, today),
+      ...(asOfReport && p.day < today ? { day: today } : {}),
+    }));
   };
 
   useEffect(() => {
@@ -201,8 +209,8 @@ export function ReportsView() {
         // The writers are loaded only now, on the first export.
         const { exportReport, saveExportedFile } = await import('./export/index.js');
         const file = await exportReport(doc, format, identity, rangeSlug);
-        saveExportedFile(file);
-        setNotice(`Saved ${file.fileName}`);
+        const saved = await saveExportedFile(file);
+        setNotice(`Saved ${describeSaved(saved)}`);
       } catch (e) {
         setError(`Export failed: ${errorMessage(e)}`);
       } finally {
@@ -290,8 +298,18 @@ export function ReportsView() {
                   data-testid="rpt-day"
                   className={`${dateInput} block`}
                   value={params.day}
+                  min={uses('asOf') ? today : undefined}
                   onChange={(e) => e.target.value && set('day', e.target.value)}
                 />
+                {uses('asOf') && (
+                  <span
+                    data-testid="rpt-asof-note"
+                    className="mt-0.5 block max-w-56 text-[11px] text-slate-500"
+                  >
+                    Shows the position as it stands now. A later date projects it forward; past
+                    dates are not kept.
+                  </span>
+                )}
               </label>
             )}
             {uses('groupBy') && (

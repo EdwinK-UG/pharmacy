@@ -145,6 +145,29 @@ describe('resolveScanToTick', () => {
     if (later.kind === 'verified') expect(later.patch.expiryDate).toBeUndefined();
   });
 
+  it('no-batch GS1 scan whose expiry differs from the line is a conflict with no patch', () => {
+    const out = resolveScanToTick(
+      [line({ batchNo: 'A1', expiryDate: '2027-06-30' })],
+      scan({ batchNo: null, expiryDateIso: '2026-01-31' }),
+    );
+    expect(out).toMatchObject({
+      kind: 'conflict',
+      reason: 'expiry-mismatch',
+      lineIndex: 0,
+      conflicts: [{ field: 'expiryDate', lineValue: '2027-06-30', scannedValue: '2026-01-31' }],
+    });
+    expect(out).not.toHaveProperty('patch');
+  });
+
+  it('no-batch GS1 scan in the same month still keeps the earlier expiry', () => {
+    const out = resolveScanToTick(
+      [line({ batchNo: 'A1', expiryDate: '2027-06-30' })],
+      scan({ batchNo: null, expiryDateIso: '2027-06-15' }),
+    );
+    expect(out.kind).toBe('verified');
+    if (out.kind === 'verified') expect(out.patch.expiryDate).toBe('2027-06-15');
+  });
+
   it('ticks the first unverified product line for a plain barcode without touching batch/expiry', () => {
     const lines = [
       line({ batchNo: 'A1', verified: true }),

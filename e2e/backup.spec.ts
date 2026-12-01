@@ -258,7 +258,7 @@ test.describe('M12 backup & restore', () => {
     await old.getByTestId('drive-connect-open').click();
     await old.getByTestId('drive-client-id').fill('test-client.apps.googleusercontent.com');
     await old.getByTestId('drive-connect-start').click();
-    const authUrl = new URL((await old.getByTestId('drive-auth-link').getAttribute('href')) ?? '');
+    const authUrl = new URL((await old.getByTestId('drive-auth-url').inputValue()) ?? '');
     expect(authUrl.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/drive.file');
     expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
     const state = authUrl.searchParams.get('state') ?? '';
@@ -303,7 +303,7 @@ test.describe('M12 backup & restore', () => {
     await fresh.getByTestId('restore-source-drive').check();
     await fresh.getByTestId('drive-client-id').fill('test-client.apps.googleusercontent.com');
     await fresh.getByTestId('drive-connect-start').click();
-    const url2 = new URL((await fresh.getByTestId('drive-auth-link').getAttribute('href')) ?? '');
+    const url2 = new URL((await fresh.getByTestId('drive-auth-url').inputValue()) ?? '');
     await fresh
       .getByTestId('drive-auth-paste')
       .fill(
