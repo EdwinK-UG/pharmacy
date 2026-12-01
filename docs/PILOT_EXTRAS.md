@@ -86,6 +86,12 @@ GitHub repo:
 - **Sales demo** (showing the app before any install): the staging site with "Load sample
   data", on the vendor's laptop or phone.
 
+## Small carry-overs
+
+- From the Fix PR B review (NIT): `RetailPos.tsx` ~l.1240, on a successful retry of the
+  shift check, also call `restoreDraft(view)`, so a saved draft cart is restored after a
+  failed first shift read.
+
 ## Printing follow-ups (product owner, 2026-11-28)
 
 - **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a
