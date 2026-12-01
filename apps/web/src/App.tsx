@@ -9,8 +9,9 @@ import {
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { QuickAddProductModal } from './components/QuickAddProductModal.js';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { QuickAddProductModal, type QuickAddPrefill } from './components/QuickAddProductModal.js';
+import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
 import { TestBuildBanner } from './components/TestBuildBanner.js';
 import { SampleDataPanel } from './components/SampleDataPanel.js';
 import { AlertsView } from './alerts/AlertsView.js';
@@ -160,6 +161,11 @@ function AppShell() {
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  // Quick Add can be opened from a place that knows more than the form (Receive: an invoice line).
+  // That place passes starting values and a callback for the saved product; both last for one opening.
+  const [quickAddPrefill, setQuickAddPrefill] = useState<QuickAddPrefill | undefined>(undefined);
+  const [quickAddSeq, setQuickAddSeq] = useState(0);
+  const quickAddOnSavedRef = useRef<((saved: QuickAddSaved) => void) | null>(null);
   const [posActive, setPosActive] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
   // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
@@ -528,7 +534,7 @@ function AppShell() {
     function onKeyDown(e: KeyboardEvent) {
       if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        setQuickAddOpen(true);
+        openQuickAdd();
       } else if (e.altKey && e.key.toLowerCase() === 'w' && wholesaleEnabled) {
         // The wholesale desk is one key away from the retail POS home screen.
         e.preventDefault();
@@ -540,22 +546,36 @@ function AppShell() {
         e.preventDefault();
         setDesk('retail_pos');
       } else if (e.key === 'Escape') {
-        setQuickAddOpen(false);
+        closeQuickAdd();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [wholesaleEnabled, retailEnabled]);
 
+  function openQuickAdd(prefill?: QuickAddPrefill, onSaved?: (saved: QuickAddSaved) => void) {
+    quickAddOnSavedRef.current = onSaved ?? null;
+    setQuickAddPrefill(prefill);
+    setQuickAddSeq((n) => n + 1); // a fresh form every time it opens
+    setQuickAddOpen(true);
+  }
+
+  function closeQuickAdd() {
+    quickAddOnSavedRef.current = null;
+    setQuickAddPrefill(undefined);
+    setQuickAddOpen(false);
+  }
+
   async function handleQuickAddSave(input: QuickAddProductInput): Promise<void> {
     const { bus, deviceId } = await getAppLedger();
-    await quickAddProduct(bus, input, {
+    const { productId } = await quickAddProduct(bus, input, {
       tenantId: 'ten-local',
       branchId: 'br-main',
       deviceId,
       actorUserId: actorId(),
     });
     setCatalogVersion((v) => v + 1);
+    quickAddOnSavedRef.current?.(savedFromQuickAdd(productId, input));
   }
 
   // Service worker updates apply ONLY when idle (no open modal, no active cart/sale) per PLAN §13.
@@ -767,7 +787,7 @@ function AppShell() {
                 <RetailPos
                   catalogVersion={catalogVersion}
                   onCartActiveChange={setPosActive}
-                  onAddProduct={() => setQuickAddOpen(true)}
+                  onAddProduct={() => openQuickAdd()}
                   onCatalogMutated={() => {
                     onStockChanged();
                   }}
@@ -775,7 +795,7 @@ function AppShell() {
               ) : desk === 'products' ? (
                 <ProductsView
                   catalogVersion={catalogVersion}
-                  onAdd={() => setQuickAddOpen(true)}
+                  onAdd={() => openQuickAdd()}
                   footer={
                     __DAWA_TEST_MODE__ ? (
                       <SampleDataPanel
@@ -807,6 +827,7 @@ function AppShell() {
               ) : desk === 'receiving' ? (
                 <ReceivingView
                   catalogVersion={catalogVersion}
+                  onNewProduct={openQuickAdd}
                   onGrnPosted={() => {
                     setCatalogVersion((v) => v + 1);
                   }}
@@ -833,8 +854,10 @@ function AppShell() {
         {!wide && <BottomBar primary={primaryNav} more={moreNav} value={desk} onSelect={goTo} />}
 
         <QuickAddProductModal
+          key={quickAddSeq}
           open={quickAddOpen}
-          onClose={() => setQuickAddOpen(false)}
+          prefill={quickAddPrefill}
+          onClose={closeQuickAdd}
           onSave={handleQuickAddSave}
         />
 
