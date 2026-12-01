@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { openShiftOnPos } from '../e2e/auth-helpers.js';
 import { activateThroughScreen, issueForRequest } from '../e2e/licence-helpers.js';
+import { goTo } from '../e2e/nav-helpers.js';
 import { startSmoke, type Smoke } from './app.js';
 
 /**
@@ -40,6 +41,7 @@ function rawPrinted(): string {
 
 /** Chooses the test printer for receipts and labels in Print setup (desktop app only). */
 async function chooseRawPrinters(page: Page): Promise<void> {
+  await page.getByTestId('pos-more-btn').click(); // Print setup sits behind "…" on Sell (UI1)
   await page.getByTestId('print-setup-btn').click();
   await expect(page.getByTestId('direct-print-setup')).toBeVisible();
   // the shell lists the installed printers: the test printer must be among them
@@ -80,6 +82,7 @@ async function createOwner(page: Page): Promise<void> {
 }
 
 async function addProduct(page: Page): Promise<void> {
+  await goTo(page, 'nav-products'); // the catalogue and Add product live on Products (UI1)
   await page.getByTestId('quick-add-product-btn').click();
   await page.getByTestId('qa-brand').fill('Panadol');
   await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
@@ -116,6 +119,7 @@ async function receiveStock(page: Page, smoke: Smoke): Promise<void> {
   await expect(page.getByTestId('grn-post-btn')).toBeEnabled();
 
   // The capture kit: with the consent box ticked, the bundle is saved as a file.
+  await page.getByTestId('capture-kit').locator('summary').click(); // collapsed under "Advanced" (UI1)
   await page.getByTestId('capture-kit-consent').check();
   const bundle = await smoke.expectFile(
     () => page.getByTestId('capture-kit-export-btn').click(),
@@ -193,7 +197,7 @@ test('DawaTill desktop: first run to restore, on the built app', async () => {
     });
 
     await step('an Excel export is saved as a file', async () => {
-      await page.getByTestId('nav-reports').click();
+      await goTo(page, 'nav-reports');
       await page.getByTestId('rpt-pick-sales').click();
       await expect(page.getByTestId('rpt-doc')).toContainText('2,500');
       const xlsx = await smoke.expectFile(
@@ -209,7 +213,7 @@ test('DawaTill desktop: first run to restore, on the built app', async () => {
     let backupFile = '';
     let opCountText = '';
     await step('a backup to a file (passphrase, recovery key, encrypted .dawabak)', async () => {
-      await page.getByTestId('nav-backup').click();
+      await goTo(page, 'nav-backup');
       await page.getByTestId('bk-pass').fill(PASS);
       await page.getByTestId('bk-pass2').fill(PASS);
       await page.getByTestId('bk-create-keys').click();
@@ -330,7 +334,7 @@ test('DawaTill desktop: first run to restore, on the built app', async () => {
           timeout: 1_500,
         });
       }).toPass({ timeout: 30_000 });
-      await page.getByTestId('nav-reports').click();
+      await goTo(page, 'nav-reports');
       await page.getByTestId('rpt-pick-sales').click();
       await expect(page.getByTestId('rpt-doc')).toContainText('2,500');
     });
