@@ -135,7 +135,7 @@
 }
 
 /* Dark: OS preference unless the user picked Light. */
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
     --fg-1: #eaf2fa;
@@ -191,59 +191,62 @@
   }
 }
 
-/* Dark: chosen by hand in the Appearance menu. Keep identical to the block above. */
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --fg-1: #eaf2fa;
-  --fg-2: #b5c4d4;
-  --fg-3: #93a5b8;
-  --canvas: #08131f;
-  --glass-0: rgb(24 40 58 / 0.4);
-  --glass-1: rgb(22 38 56 / 0.62);
-  --glass-2: rgb(26 44 64 / 0.78);
-  --glass-3: rgb(30 50 72 / 0.94);
-  --glass-edge: rgb(255 255 255 / 0.13);
-  --hairline: rgb(255 255 255 / 0.1);
-  --hairline-strong: rgb(255 255 255 / 0.2);
-  --field-bg: rgb(10 22 36 / 0.72);
-  --field-border: rgb(255 255 255 / 0.24);
-  --scrim: rgb(2 8 16 / 0.62);
-  --hover: rgb(255 255 255 / 0.07);
-  --press: rgb(255 255 255 / 0.12);
-  --selected: rgb(var(--brand-primary-rgb) / 0.3);
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.25);
-  --shadow-2: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.4);
-  --shadow-3: 0 8px 20px rgb(0 0 0 / 0.4), 0 28px 70px rgb(0 0 0 / 0.6);
-  --inner-light: inset 0 1px 0 rgb(255 255 255 / 0.1);
-  --accent: var(--brand-primary-200, #7fd3e6);
-  --accent-ink: var(--brand-primary-200, #7fd3e6);
-  --area-sales: #3fc1de;
-  --area-sales-soft: rgb(63 193 222 / 0.16);
-  --area-sales-ink: #7ddcf0;
-  --area-stock: #6b97ff;
-  --area-stock-soft: rgb(107 151 255 / 0.17);
-  --area-stock-ink: #9bb9ff;
-  --area-wholesale: #ff9a5c;
-  --area-wholesale-soft: rgb(255 154 92 / 0.17);
-  --area-wholesale-ink: #ffb685;
-  --area-reports: #a18bff;
-  --area-reports-soft: rgb(161 139 255 / 0.17);
-  --area-reports-ink: #bcabff;
-  --area-alerts: #ff6b94;
-  --area-alerts-soft: rgb(255 107 148 / 0.16);
-  --area-alerts-ink: #ff93b2;
-  --area-admin: #9db0c5;
-  --area-admin-soft: rgb(157 176 197 / 0.15);
-  --area-admin-ink: #b9c8d8;
-  --st-expired: #ff6b6b;
-  --st-expired-soft: rgb(255 107 107 / 0.17);
-  --st-expired-ink: #ff9a9a;
-  --st-low: #fbbf24;
-  --st-low-soft: rgb(251 191 36 / 0.17);
-  --st-low-ink: #fcd36b;
-  --st-ok: #4ade80;
-  --st-ok-soft: rgb(74 222 128 / 0.15);
-  --st-ok-ink: #7ee8a4;
+/* Dark: chosen by hand in the Appearance menu. Keep identical to the block above. Both dark blocks are
+   screen-only: printed pages (invoices, delivery notes, the recovery key) always use the light tokens. */
+@media screen {
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --fg-1: #eaf2fa;
+    --fg-2: #b5c4d4;
+    --fg-3: #93a5b8;
+    --canvas: #08131f;
+    --glass-0: rgb(24 40 58 / 0.4);
+    --glass-1: rgb(22 38 56 / 0.62);
+    --glass-2: rgb(26 44 64 / 0.78);
+    --glass-3: rgb(30 50 72 / 0.94);
+    --glass-edge: rgb(255 255 255 / 0.13);
+    --hairline: rgb(255 255 255 / 0.1);
+    --hairline-strong: rgb(255 255 255 / 0.2);
+    --field-bg: rgb(10 22 36 / 0.72);
+    --field-border: rgb(255 255 255 / 0.24);
+    --scrim: rgb(2 8 16 / 0.62);
+    --hover: rgb(255 255 255 / 0.07);
+    --press: rgb(255 255 255 / 0.12);
+    --selected: rgb(var(--brand-primary-rgb) / 0.3);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.25);
+    --shadow-2: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.4);
+    --shadow-3: 0 8px 20px rgb(0 0 0 / 0.4), 0 28px 70px rgb(0 0 0 / 0.6);
+    --inner-light: inset 0 1px 0 rgb(255 255 255 / 0.1);
+    --accent: var(--brand-primary-200, #7fd3e6);
+    --accent-ink: var(--brand-primary-200, #7fd3e6);
+    --area-sales: #3fc1de;
+    --area-sales-soft: rgb(63 193 222 / 0.16);
+    --area-sales-ink: #7ddcf0;
+    --area-stock: #6b97ff;
+    --area-stock-soft: rgb(107 151 255 / 0.17);
+    --area-stock-ink: #9bb9ff;
+    --area-wholesale: #ff9a5c;
+    --area-wholesale-soft: rgb(255 154 92 / 0.17);
+    --area-wholesale-ink: #ffb685;
+    --area-reports: #a18bff;
+    --area-reports-soft: rgb(161 139 255 / 0.17);
+    --area-reports-ink: #bcabff;
+    --area-alerts: #ff6b94;
+    --area-alerts-soft: rgb(255 107 148 / 0.16);
+    --area-alerts-ink: #ff93b2;
+    --area-admin: #9db0c5;
+    --area-admin-soft: rgb(157 176 197 / 0.15);
+    --area-admin-ink: #b9c8d8;
+    --st-expired: #ff6b6b;
+    --st-expired-soft: rgb(255 107 107 / 0.17);
+    --st-expired-ink: #ff9a9a;
+    --st-low: #fbbf24;
+    --st-low-soft: rgb(251 191 36 / 0.17);
+    --st-low-ink: #fcd36b;
+    --st-ok: #4ade80;
+    --st-ok-soft: rgb(74 222 128 / 0.15);
+    --st-ok-ink: #7ee8a4;
+  }
 }
 
 :root[data-test-build] {
@@ -270,7 +273,7 @@
   --dur-med: 0ms;
   --dur-slow: 0ms;
 }
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) {
   :root[data-effects='reduced']:not([data-theme='light']) {
     --glass-0: rgb(22 38 56 / 0.9);
     --glass-1: rgb(22 38 56 / 0.96);
@@ -281,15 +284,18 @@
     --shadow-3: 0 6px 18px rgb(0 0 0 / 0.6);
   }
 }
-:root[data-effects='reduced'][data-theme='dark'] {
-  --glass-0: rgb(22 38 56 / 0.9);
-  --glass-1: rgb(22 38 56 / 0.96);
-  --glass-2: rgb(26 44 64 / 0.98);
-  --glass-3: rgb(30 50 72 / 0.99);
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
-  --shadow-2: 0 2px 6px rgb(0 0 0 / 0.5);
-  --shadow-3: 0 6px 18px rgb(0 0 0 / 0.6);
+@media screen {
+  :root[data-effects='reduced'][data-theme='dark'] {
+    --glass-0: rgb(22 38 56 / 0.9);
+    --glass-1: rgb(22 38 56 / 0.96);
+    --glass-2: rgb(26 44 64 / 0.98);
+    --glass-3: rgb(30 50 72 / 0.99);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 2px 6px rgb(0 0 0 / 0.5);
+    --shadow-3: 0 6px 18px rgb(0 0 0 / 0.6);
+  }
 }
+
 :root[data-effects='reduced'] *,
 :root[data-effects='reduced'] *::before,
 :root[data-effects='reduced'] *::after {
@@ -888,7 +894,9 @@ button.ds-pill:active {
 .ds-scrim {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  /* Same layer as the other dialogs (z-50). The approval prompt, the quick-add dialog and the lock
+     screen come later in the DOM or higher, so a PIN prompt is never hidden under a dialog. */
+  z-index: 50;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1014,7 +1022,8 @@ button.ds-pill:active {
 .ds-test-strip {
   position: sticky;
   top: 0;
-  z-index: 80;
+  /* Above every overlay, the sign-in and lock screens (z-100) included (ADR-016: every screen). */
+  z-index: 120;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1228,4 +1237,23 @@ textarea {
 /* Fixed overlays used by the other screens get the same glass scrim. */
 .bg-slate-900\/50 {
   background-color: var(--scrim);
+}
+
+/* Print: light tokens (the dark ones are screen-only), flat white, no glass effects. */
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #000;
+  }
+  .ds-glass,
+  .ds-scrim,
+  .ds-toolbar {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+  .bg-white {
+    background-color: #fff;
+  }
 }

@@ -102,7 +102,12 @@ sizes `sm`, `md`, `lg`, `xl`. Press = a small spring squeeze. Touch targets are 
 
 ### Modal / Sheet and Toast
 `Modal` is a level-3 glass dialog (`role="dialog"`, `aria-modal`, `aria-label`) portalled to `<body>`; on a phone it
-slides up as a bottom sheet. It only presents: closing and keyboard handling stay with the caller. `ToastProvider`
+slides up as a bottom sheet. It only presents: closing and keyboard handling stay with the caller.
+Dialogs are drawn into a layer host inside the app shell (`ui/layer-context.ts`, `<div data-testid="ds-layer">`), not
+into `<body>`: the lock screen's `inert` wrapper must cover an open dialog, a `backdrop-filter` ancestor (the header)
+must not contain it, and the manager-PIN prompt (rendered later, same `z-50` layer) must always open on top of it.
+`e2e/ui-layers.spec.ts` covers void/refund approvals from inside the Shift dialog, the locked-till Tender dialog and
+print colours. The TEST strip is `z-index: 120`, above the sign-in and lock screens (`e2e-testbuild`). `ToastProvider`
 and `useToast()` show short messages bottom-right.
 ![Modal and toast, light](../../e2e/visual.spec.ts-snapshots/ds-modal-light-chromium-linux.png)
 ![Modal and toast, dark](../../e2e/visual.spec.ts-snapshots/ds-modal-dark-chromium-linux.png)
@@ -128,6 +133,10 @@ PLAN §4.1 budgets are measured with `e2e/performance.spec.ts` (numbers are in t
 
 ![POS, full effects](../../e2e/visual.spec.ts-snapshots/pos-cart-1280-light-chromium-linux.png)
 ![POS, reduced effects](../../e2e/visual.spec.ts-snapshots/pos-cart-1280-reduced-chromium-linux.png)
+
+### Printing
+Dark tokens are screen-only (`@media screen`). Printed pages (wholesale invoice and delivery note, recovery-key sheet,
+reports) always use the light tokens on a flat white page, whatever the system theme.
 
 ## 4. App shell
 

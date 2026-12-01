@@ -1,6 +1,7 @@
 import {
   forwardRef,
   useCallback,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
 import { createPortal } from 'react-dom';
 import { cx } from './cx.js';
 import { Icon, type IconName } from './Icon.js';
+import { LayerContext } from './layer-context.js';
 import { ToastContext } from './toast-context.js';
 
 /** The colour-coded parts of the product. Each has a solid, a soft tint and an ink (text) colour. */
@@ -284,9 +286,10 @@ export function Modal({
   label: string;
   size?: 'sm' | 'md';
 }) {
-  // Portalled to <body>: a `backdrop-filter` ancestor (the glass header) would otherwise become the
-  // containing block of this fixed overlay and the dialog would be placed inside the header.
-  return createPortal(
+  // Drawn in the shell's layer host (see layer-context.ts), never in <body>: the lock screen's `inert`
+  // wrapper must cover it, and a `backdrop-filter` ancestor (the glass header) must not contain it.
+  const host = useContext(LayerContext);
+  const overlay = (
     <div className="ds-scrim" data-sheet="">
       <GlassPanel
         level={3}
@@ -299,9 +302,9 @@ export function Modal({
       >
         {children}
       </GlassPanel>
-    </div>,
-    document.body,
+    </div>
   );
+  return host ? createPortal(overlay, host) : overlay;
 }
 
 /* Toast --------------------------------------------------------------------------------------- */

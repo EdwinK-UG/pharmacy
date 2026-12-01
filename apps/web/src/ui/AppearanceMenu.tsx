@@ -60,13 +60,16 @@ function Choice<T extends string>({
  * The Appearance menu in the header: colour theme and "Reduce effects" (performance mode). It also
  * takes the one-off device measurement once the app has been idle for a few seconds.
  */
-export function AppearanceMenu() {
+export function AppearanceMenu({ idle = true }: { idle?: boolean }) {
   const { prefs, decision } = useAppearance();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const toast = useToast();
 
   useEffect(() => {
+    // Only while the till is idle (signed in, no cart, no dialog): a busy main thread would inflate
+    // the frame time. Leaving idle cancels the pending measurement; becoming idle again restarts it.
+    if (!idle) return;
     const id = window.setTimeout(() => {
       void measureDeviceOnce().then((turnedOn) => {
         if (turnedOn) {
@@ -77,7 +80,7 @@ export function AppearanceMenu() {
       });
     }, 4000);
     return () => window.clearTimeout(id);
-  }, [toast]);
+  }, [toast, idle]);
 
   useEffect(() => {
     if (!open) return;
