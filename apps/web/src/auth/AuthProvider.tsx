@@ -12,6 +12,7 @@ import {
 } from '@dawa/core';
 import type { Permission } from '@dawa/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { markAuthSettled } from '../background/startup.js';
 import { getAppLedger } from '../db/client.js';
 import { ApprovalPrompt, type ApprovalOutcome, type ApprovalRequest } from './ApprovalPrompt.js';
 import { AuthContext, type AuthContextValue } from './context.js';
@@ -102,6 +103,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Whichever screen follows (sign-in, first run, restore, error) is now chosen and its own reads
+  // are about to be queued: background work held back for the first screen may start behind it.
+  useEffect(() => {
+    if (phase !== 'loading') markAuthSettled();
+  }, [phase]);
 
   const refresh = useCallback(async () => {
     if (!service) return;

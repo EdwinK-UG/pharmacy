@@ -315,10 +315,18 @@ export function RetailPos({
     );
   }, []);
 
-  /** The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue). */
+  /**
+   * The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue).
+   * Once per mount, when the screen opens: the draft is what a restart or a desk switch left behind.
+   * Later view refreshes (after a shift, a sale, a park) must never restore it: such a read can be
+   * queued behind other database work and arrive after the sale it predates, which would put the
+   * sold cart back on screen.
+   */
+  const draftRestoredRef = useRef(false);
   const restoreDraft = useCallback(
     (view: Awaited<ReturnType<typeof readPosView>> | null) => {
-      if (!view) return;
+      if (!view || draftRestoredRef.current) return;
+      draftRestoredRef.current = true;
       const draftRow = view.parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
       if (!draftRow) return;
       try {
@@ -345,10 +353,8 @@ export function RetailPos({
   );
 
   const loadPosView = useCallback(async () => {
-    const view = await readPosView();
-    applyPosView(view);
-    restoreDraft(view);
-  }, [readPosView, applyPosView, restoreDraft]);
+    applyPosView(await readPosView());
+  }, [readPosView, applyPosView]);
 
   /** After a catalogue edit, a void or a refund: read everything again, then this screen's view. */
   const reloadEverything = useCallback(async () => {

@@ -6,7 +6,6 @@ import {
   type BatchCandidate,
   type BatchStatus,
 } from '@dawa/core';
-import type { LedgerDatabase } from '@dawa/db';
 import type { IndexedProduct, SearchHit } from '@dawa/search';
 import type { DawaLedgerDb } from '../db/client.js';
 import type { PosProductRecord, PosUnitOption } from './RetailPos.js';
@@ -49,16 +48,36 @@ function chunk<T>(xs: readonly T[], n: number): T[][] {
   return out;
 }
 
-type BatchRow = LedgerDatabase['batches'];
+/**
+ * Batches with their stock level, one row per batch (`stock_levels.batch_id` is its primary key),
+ * in one read: half the rows to move and decode compared with two reads and a map. The same
+ * query serves the full load and the per-product refresh, so the two always agree.
+ */
+function batchesWithStock(db: Db) {
+  return db
+    .selectFrom('batches as b')
+    .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+    .select([
+      'b.id',
+      'b.product_id',
+      'b.batch_no',
+      'b.expiry_date',
+      'b.status',
+      'b.cost_per_base_unit',
+      's.qty_base',
+    ])
+    .orderBy('b.id', 'asc');
+}
+type BatchRow = Awaited<ReturnType<ReturnType<typeof batchesWithStock>['execute']>>[number];
 
-function batchCandidate(b: BatchRow, qty: number): BatchCandidate {
+function batchCandidate(b: BatchRow): BatchCandidate {
   return {
     id: b.id,
     productId: b.product_id,
     batchNo: b.batch_no,
     expiryDate: b.expiry_date,
     status: b.status as BatchStatus,
-    qtyBase: baseQty(qty),
+    qtyBase: baseQty(b.qty_base ?? 0),
     costPerBaseUnit: ugx(b.cost_per_base_unit),
   };
 }
@@ -74,18 +93,33 @@ export async function loadWholeCatalogue(
   db: Db,
   todayIso: string,
 ): Promise<{ catalogue: PosCatalogue; searchable: IndexedProduct[] }> {
-  const [products, generics, units, barcodes, batches, stockLevels] = await Promise.all([
-    db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
-    db.selectFrom('generics').selectAll().execute(),
-    db.selectFrom('product_units').selectAll().execute(),
-    db.selectFrom('product_barcodes').selectAll().execute(),
-    // Same order as `loadBatchesOf`, so an incremental refresh equals a full load.
-    db.selectFrom('batches').selectAll().orderBy('id', 'asc').execute(),
-    db.selectFrom('stock_levels').selectAll().execute(),
+  // Only the columns the POS reads: the rows cross from the SQLite worker by structured clone and
+  // are decoded on the main thread, so unused columns cost start-up time on a 20,000-product shelf.
+  const [products, generics, units, barcodes, batches] = await Promise.all([
+    db
+      .selectFrom('products')
+      .select([
+        'id',
+        'brand_name',
+        'generic_id',
+        'strength_value',
+        'strength_unit',
+        'dosage_form',
+        'reg_class',
+      ])
+      .where('active', '=', 1)
+      .execute(),
+    db.selectFrom('generics').select(['id', 'inn_name', 'synonyms']).execute(),
+    db
+      .selectFrom('product_units')
+      .select(['product_id', 'level', 'name', 'base_qty', 'sell_price', 'splittable'])
+      .execute(),
+    db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
+    // Same query as `loadBatchesOf`, so an incremental refresh equals a full load.
+    batchesWithStock(db).execute(),
   ]);
 
   const genericMap = new Map(generics.map((g) => [g.id, g]));
-  const stockMap = new Map(stockLevels.map((s) => [s.batch_id, s.qty_base]));
   const bcMap = new Map<string, string>();
   const barcodesByProduct = new Map<string, string[]>();
   for (const bc of barcodes) {
@@ -110,7 +144,7 @@ export async function loadWholeCatalogue(
   const batchesByProduct = new Map<string, BatchCandidate[]>();
   for (const b of batches) {
     const list = batchesByProduct.get(b.product_id) ?? [];
-    list.push(batchCandidate(b, stockMap.get(b.id) ?? 0));
+    list.push(batchCandidate(b));
     batchesByProduct.set(b.product_id, list);
   }
 
@@ -159,19 +193,10 @@ async function loadBatchesOf(
 ): Promise<Map<string, BatchCandidate[]>> {
   const out = new Map<string, BatchCandidate[]>();
   for (const ids of chunk(productIds, ID_CHUNK)) {
-    const [batches, stock] = await Promise.all([
-      db
-        .selectFrom('batches')
-        .selectAll()
-        .where('product_id', 'in', ids)
-        .orderBy('id', 'asc')
-        .execute(),
-      db.selectFrom('stock_levels').selectAll().where('product_id', 'in', ids).execute(),
-    ]);
-    const stockMap = new Map(stock.map((s) => [s.batch_id, s.qty_base]));
+    const batches = await batchesWithStock(db).where('b.product_id', 'in', ids).execute();
     for (const b of batches) {
       const list = out.get(b.product_id) ?? [];
-      list.push(batchCandidate(b, stockMap.get(b.id) ?? 0));
+      list.push(batchCandidate(b));
       out.set(b.product_id, list);
     }
   }
