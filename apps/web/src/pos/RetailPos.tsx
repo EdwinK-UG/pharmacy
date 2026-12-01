@@ -48,8 +48,10 @@ import {
   type PrintSettings,
 } from '../print/print-settings.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
-import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill, Toolbar } from '../ui/components.js';
+import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
+import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Icon } from '../ui/Icon.js';
+import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
   doseUnitIsBaseUnit,
@@ -139,16 +141,20 @@ export interface RetailPosProps {
   catalogVersion: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
+  /** Opens the add-product dialog ("No match? Add product"). */
+  onAddProduct?: () => void;
 }
 
 export function RetailPos({
   catalogVersion,
   onCartActiveChange,
   onCatalogMutated,
+  onAddProduct,
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const momoRefInputRef = useRef<HTMLInputElement | null>(null);
   const hitsQueryRef = useRef<string>('');
   // The results the search box shows, kept in step with `hitsQueryRef` in the same instant. The
@@ -1444,50 +1450,12 @@ export function RetailPos({
 
   return (
     <div className="space-y-4" data-area="sales">
-      {/* Shortcut & Shift Bar */}
-      <Toolbar area="sales" className="justify-between text-xs text-fg-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h2 className="mr-1 flex items-center gap-2 text-base font-bold text-fg-1">
-            <span
-              className="ds-stat-icon"
-              style={
-                {
-                  '--area-soft': 'var(--area-sales-soft)',
-                  '--area-ink': 'var(--area-sales-ink)',
-                } as React.CSSProperties
-              }
-            >
-              <Icon name="cart" size={16} />
-            </span>
-            Retail Counter POS
-          </h2>
-          <span className="ds-hide-tablet flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              <Kbd>Enter</Kbd> Add
-            </span>
-            <span>
-              <Kbd>Tab</Kbd> Unit
-            </span>
-            <span>
-              <Kbd>F2</Kbd> Customer
-            </span>
-            <span>
-              <Kbd>F4</Kbd> Park
-            </span>
-            <span>
-              <Kbd>F8</Kbd> Tender
-            </span>
-            <span>
-              <Kbd>F9</Kbd> Exact Cash
-            </span>
-            <span>
-              <Kbd>F10</Kbd> MoMo
-            </span>
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      {/* One calm header: the title, the shift, help and the rest behind a menu. */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
+        <div className="flex flex-wrap items-center gap-1.5">
           {lastSaleJobs && (
-            <span className="flex items-center gap-2">
+            <span className="flex flex-wrap items-center gap-2 text-xs">
               <span data-testid="print-status" className="font-semibold text-accent-ink">
                 Receipt {lastSaleJobs.receipt.receiptNumber}: {lastSaleJobs.receipt.status}
               </span>
@@ -1505,6 +1473,7 @@ export function RetailPos({
               )}
               <Button
                 size="sm"
+                variant="ghost"
                 data-testid="print-reprint"
                 onClick={() => {
                   const q = getPrintQueue();
@@ -1516,13 +1485,6 @@ export function RetailPos({
               </Button>
             </span>
           )}
-          <Button
-            size="sm"
-            data-testid="print-setup-btn"
-            onClick={() => setPrintSetupOpen((o) => !o)}
-          >
-            Print setup
-          </Button>
           <Button
             size="sm"
             variant={activeShiftId ? 'tonal' : 'secondary'}
@@ -1541,8 +1503,71 @@ export function RetailPos({
                 ? 'Shift Open · Z-Report'
                 : 'Open Shift / Z-Report'}
           </Button>
+          <PopoverButton
+            icon="help"
+            label="Keyboard shortcuts"
+            testId="pos-help-btn"
+            panelTestId="pos-help-panel"
+          >
+            <div className="space-y-2 p-2 text-sm">
+              <div className="ds-field-label !mb-1">Keyboard shortcuts</div>
+              {(
+                [
+                  ['Enter', 'Add the selected product'],
+                  ['Tab', 'Change unit'],
+                  ['F2', 'Customer (optional)'],
+                  ['F4', 'Park the cart'],
+                  ['F8', 'Tender / split payment'],
+                  ['F9', 'Exact cash'],
+                  ['F10', 'Mobile money'],
+                  ['Alt+N', 'Add a product'],
+                ] as const
+              ).map(([k, what]) => (
+                <div key={k} className="flex items-center justify-between gap-6">
+                  <span className="text-fg-2">{what}</span>
+                  <Kbd>{k}</Kbd>
+                </div>
+              ))}
+            </div>
+          </PopoverButton>
+          <OverflowMenu
+            label="More actions"
+            testId="pos-more-btn"
+            entries={[
+              {
+                label: 'Print setup',
+                icon: 'settings',
+                testId: 'print-setup-btn',
+                onSelect: () => setPrintSetupOpen((o) => !o),
+              },
+              {
+                label: 'Customer (optional)',
+                icon: 'users',
+                hint: 'F2',
+                testId: 'pos-customer-btn',
+                onSelect: () => setCustomerOpen(true),
+              },
+              {
+                label: 'Scan a barcode photo',
+                icon: 'scan',
+                testId: 'pos-scan-photo-btn',
+                onSelect: () => photoInputRef.current?.click(),
+              },
+            ]}
+          />
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            data-testid="pos-scan-photo-input"
+            onChange={(e) => {
+              void handleImageScan(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
         </div>
-      </Toolbar>
+      </div>
 
       {printSetupOpen && (
         <GlassPanel
@@ -1701,40 +1726,43 @@ export function RetailPos({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
         {/* Search Column */}
         <GlassPanel as="section" area="sales" className="space-y-3 p-4 lg:col-span-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="pos-search" className="ds-field-label !mb-0">
-              Search / Scan (&ldquo;3*amox&rdquo;, EAN-13, GS1)
-            </label>
-            <label className="ds-btn cursor-pointer" data-variant="secondary" data-size="sm">
-              <Icon name="scan" size={15} />
-              Scan Image (ZXing)
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  void handleImageScan(e.target.files?.[0] ?? null);
-                  e.target.value = '';
+          <label htmlFor="pos-search" className="ds-field-label !mb-0">
+            Scan or search
+          </label>
+          <div className="flex flex-col gap-2">
+            <div>
+              <Input
+                ref={searchInputRef}
+                id="pos-search"
+                data-testid="pos-search-input"
+                type="text"
+                autoFocus
+                large
+                icon="scan"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  void handleSearchKeyDown(e);
                 }}
+                placeholder="Scan a barcode or type a name…"
+                aria-describedby="pos-scan-hint"
+                autoComplete="off"
               />
-            </label>
+            </div>
+            <CameraScanButton
+              size="lg"
+              variant="primary"
+              className="w-full"
+              onDetected={(text) => {
+                setSafetyAlert(null);
+                handleBarcodeOrGs1Scan(text);
+              }}
+            />
           </div>
-
-          <Input
-            ref={searchInputRef}
-            id="pos-search"
-            data-testid="pos-search-input"
-            type="text"
-            autoFocus
-            large
-            icon="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              void handleSearchKeyDown(e);
-            }}
-            placeholder="Type name, generic, 3*drug, or scan…"
-          />
+          <p id="pos-scan-hint" className="text-sm text-fg-3">
+            Point a USB scanner at a pack and it types here, or use the camera. You can also type
+            &ldquo;3*amox&rdquo; to add 3.
+          </p>
 
           <ul data-testid="pos-search-results" className="space-y-1">
             {hits.map((hit, idx) => {
@@ -1792,6 +1820,16 @@ export function RetailPos({
               );
             })}
           </ul>
+          {query.trim().length >= 2 && hits.length === 0 && onAddProduct && (
+            <div className="py-4 text-center" data-testid="pos-no-match">
+              <p className="text-sm text-fg-2">
+                Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
+              </p>
+              <Button variant="tonal" className="mt-2" onClick={onAddProduct}>
+                No match? Add product
+              </Button>
+            </div>
+          )}
         </GlassPanel>
 
         {/* Cart Column */}

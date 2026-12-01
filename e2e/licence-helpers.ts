@@ -1,3 +1,4 @@
+import { goTo } from './nav-helpers.js';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,7 +89,7 @@ export async function activateThroughScreen(
 }
 
 export async function installFromPanel(page: Page, licence: Licence): Promise<void> {
-  await page.getByTestId('nav-licence').click();
+  await goTo(page, 'nav-licence');
   await page.getByTestId('licence-input').fill(JSON.stringify(licence));
   await page.getByTestId('licence-install').click();
 }

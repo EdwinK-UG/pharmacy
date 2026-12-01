@@ -1,3 +1,4 @@
+import { goTo, hasNavItem } from './nav-helpers.js';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { CASHIER, openApp, openShiftOnPos, OWNER, seedUsers, signIn } from './auth-helpers.js';
@@ -50,7 +51,7 @@ async function sellOnePanadol(page: Page): Promise<void> {
 
 /** Sets the passphrase, reads the printed recovery key, and returns its 24 words. */
 async function setUpKeys(page: Page): Promise<string[]> {
-  await page.getByTestId('nav-backup').click();
+  await goTo(page, 'nav-backup');
   await expect(page.getByTestId('last-backup')).toContainText('No backup has been made yet');
   await page.getByTestId('bk-pass').fill(PASS);
   await page.getByTestId('bk-pass2').fill(PASS);
@@ -182,7 +183,7 @@ test.describe('M12 backup & restore', () => {
 
     // the new password is real (it unlocks user management), and the cashier, whose PIN was never
     // in the backup, gets a new one from the owner
-    await fresh.getByTestId('nav-users').click();
+    await goTo(fresh, 'nav-users');
     await fresh.getByTestId('users-password').fill(NEW_OWNER.password);
     await fresh.getByTestId('users-unlock').click();
     const cara = fresh.getByTestId(`user-row-${CASHIER.name}`);
@@ -201,7 +202,7 @@ test.describe('M12 backup & restore', () => {
     await signIn(fresh, OWNER.name, NEW_OWNER.pin);
 
     // the restore is in the audit trail, and the whole ledger still verifies
-    await fresh.getByTestId('nav-audit').click();
+    await goTo(fresh, 'nav-audit');
     await expect(fresh.getByTestId('audit-view')).toContainText('Restored from a file backup');
     await fresh.getByTestId('audit-verify').click();
     await expect(fresh.getByTestId('audit-integrity')).toContainText('Intact');
@@ -349,7 +350,7 @@ test.describe('M12 backup & restore', () => {
     await expect(row).toContainText('Back up now');
     await expect(page.getByTestId('backup-chip')).toHaveClass(/bg-red-600/);
 
-    await page.getByTestId('nav-backup').click();
+    await goTo(page, 'nav-backup');
     await expect(page.getByTestId('last-backup')).toContainText('No backup has been made yet');
     await Promise.all([page.waitForEvent('download'), page.getByTestId('backup-now').click()]);
     await expect(page.getByTestId('backup-note')).toBeVisible();
@@ -367,7 +368,7 @@ test.describe('M12 backup & restore', () => {
     await seedUsers(page);
     await page.getByTestId('session-switch').click();
     await signIn(page, CASHIER.name, CASHIER.pin);
-    await expect(page.getByTestId('nav-backup')).toHaveCount(0);
+    expect(await hasNavItem(page, 'nav-backup')).toBe(false);
     await expect(page.getByTestId('backup-chip')).toHaveCount(0);
   });
 });

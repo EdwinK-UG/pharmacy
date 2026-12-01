@@ -1,3 +1,4 @@
+import { goTo } from './nav-helpers.js';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { generateKeyPair, issueLicence } from '../packages/licensing/src/index.js';
@@ -47,7 +48,7 @@ async function pickAndEnterPin(page: Page, name: string, pin: string): Promise<v
 }
 
 async function downloadExport(page: Page) {
-  await page.getByTestId('nav-licence').click();
+  await goTo(page, 'nav-licence');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByTestId('export-data').click(),
@@ -115,7 +116,7 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.locator('header')).toContainText('NDA/PRE/ACME/0001');
     await expect(page.locator('header')).not.toContainText('Titanium');
 
-    await page.getByTestId('nav-licence').click();
+    await goTo(page, 'nav-licence');
     await expect(page.getByTestId('licence-legal-name')).toHaveText('ACME HEALTH LIMITED');
     await expect(page.getByTestId('licence-id')).toHaveText(licence.licenceId);
     await expect(page.getByTestId('licence-panel')).toContainText('Not provided'); // TIN optional
@@ -280,7 +281,7 @@ test.describe('M11 licensing, activation and branding', () => {
     await openApp(page);
     await seedUsers(page);
     await switchTo(page, CASHIER.name, CASHIER.pin);
-    await page.getByTestId('nav-licence').click();
+    await goTo(page, 'nav-licence');
     await expect(page.getByTestId('licence-panel')).toBeVisible();
     await expect(page.getByTestId('export-data')).toHaveCount(0);
     await expect(page.getByTestId('licence-input')).toHaveCount(0);

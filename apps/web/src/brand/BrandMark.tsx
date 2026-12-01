@@ -15,7 +15,10 @@ export function BrandMark({ className = '' }: { className?: string }) {
     );
   }
   return (
-    <h1 data-testid="brand-wordmark" className={`text-xl font-bold tracking-tight ${className}`}>
+    <h1
+      data-testid="brand-wordmark"
+      className={`truncate text-lg font-bold tracking-tight sm:text-xl ${className}`}
+    >
       {tenant.tradingName}
     </h1>
   );

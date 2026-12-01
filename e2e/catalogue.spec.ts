@@ -14,6 +14,7 @@ test('quick-add product flow works completely offline with integer UGX pricing',
 
   await context.setOffline(true);
 
+  await page.getByTestId('nav-products').click();
   await page.getByTestId('quick-add-product-btn').click();
   await page.getByTestId('qa-brand').fill('Panadol Extra');
   await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
@@ -31,6 +32,7 @@ test('quick-add product flow works completely offline with integer UGX pricing',
   // Reload while still offline and verify persistence from OPFS SQLite ledger
   await page.reload();
   await signInOwner(page);
+  await page.getByTestId('nav-products').click();
   const listAfterReload = page.getByTestId('catalogue-list');
   await expect(listAfterReload).toContainText('Panadol Extra');
   await expect(listAfterReload).toContainText('UGX 2,500');

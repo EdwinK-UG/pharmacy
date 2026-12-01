@@ -1,3 +1,4 @@
+import { goTo } from './nav-helpers.js';
 import { expect, test } from '@playwright/test';
 import { openApp } from './auth-helpers.js';
 
@@ -5,7 +6,7 @@ import { openApp } from './auth-helpers.js';
 test('the Speed check times the slow jobs and writes nothing to the ledger', async ({ page }) => {
   test.setTimeout(180_000);
   await openApp(page);
-  await page.getByTestId('nav-backup').click();
+  await goTo(page, 'nav-backup');
   await page.getByTestId('speed-check-run').click();
   const table = page.getByTestId('speed-check-table');
   await expect(table).toBeVisible({ timeout: 150_000 });

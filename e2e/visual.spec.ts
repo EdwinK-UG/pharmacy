@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { goTo } from './nav-helpers.js';
 import { openApp, openShiftOnPos, waitForSearchReady } from './auth-helpers.js';
 
 /**
@@ -80,7 +81,7 @@ for (const size of SIZES) {
 
       // The look is what the setting says: blur only in the full mode.
       const blur = await page
-        .locator('header.ds-header')
+        .locator('header.ds-topbar')
         .evaluate((el) => getComputedStyle(el).backdropFilter);
       if (mode === 'reduced') expect(blur).toBe('none');
       else expect(blur).toContain('blur');
@@ -129,6 +130,46 @@ for (const mode of ['light', 'dark'] as const) {
     await expect(page.getByTestId('ds-gallery')).toBeVisible();
     for (const id of GALLERY_SECTIONS) {
       await expect(page.getByTestId(`ds-${id}`)).toHaveScreenshot(`ds-${id}-${mode}.png`, {
+        animations: 'disabled',
+        maxDiffPixelRatio: 0.02,
+      });
+    }
+  });
+}
+
+/**
+ * Every other screen, so a change to the shared look shows up in one place. Light and dark at 1280,
+ * light at 390 (the phone layout: bottom bar and stacked cards).
+ */
+const SCREENS = [
+  ['products', 'nav-products'],
+  ['receive', 'nav-receiving'],
+  ['wholesale', 'nav-wholesale'],
+  ['reports', 'nav-reports'],
+  ['alerts', 'nav-alerts'],
+  ['users', 'nav-users'],
+  ['backups', 'nav-backup'],
+  ['licence', 'nav-licence'],
+] as const;
+
+for (const [width, mode] of [
+  [1280, 'light'],
+  [1280, 'dark'],
+  [390, 'light'],
+] as const) {
+  test(`all screens, ${String(width)}px, ${mode}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await prepare(page, mode, width, width === 390 ? 844 : 800);
+    await openApp(page);
+    await seedPos(page);
+    for (const [name, testId] of SCREENS) {
+      await goTo(page, testId);
+      await page.waitForTimeout(400);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect.soft(overflow, `${name} scrolls sideways`).toBeLessThanOrEqual(0);
+      await expect(page).toHaveScreenshot(`screen-${name}-${String(width)}-${mode}.png`, {
         animations: 'disabled',
         maxDiffPixelRatio: 0.02,
       });

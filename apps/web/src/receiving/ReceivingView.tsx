@@ -1,3 +1,4 @@
+import { CameraScanButton } from '../ui/CameraScanner.js';
 import { describeSaved, saveFile } from '../files/save-file.js';
 import {
   divRoundHalfUpUgx,
@@ -1012,30 +1013,39 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
           <label className="block text-xs font-medium text-slate-600 mb-1">
             Scan-to-Tick (GS1 / Barcode)
           </label>
-          <input
-            type="text"
-            data-testid="grn-scan-tick"
-            placeholder="Scan box GS1 DataMatrix + Enter"
-            value={scanTickInput}
-            onChange={(e) =>
-              setScanTickInput(
-                mapGroupSeparatorSubstitute(e.target.value, readGroupSeparatorSubstitute()),
-              )
-            }
-            onKeyDown={(e) => {
-              // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
-              if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
-                e.preventDefault();
-                setScanTickInput((v) => v + GS1_FNC1);
-                return;
+          <div className="flex flex-col gap-2">
+            <input
+              type="text"
+              data-testid="grn-scan-tick"
+              placeholder="Scan a box barcode or GS1 DataMatrix"
+              value={scanTickInput}
+              onChange={(e) =>
+                setScanTickInput(
+                  mapGroupSeparatorSubstitute(e.target.value, readGroupSeparatorSubstitute()),
+                )
               }
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleScanToTick(scanTickInput);
-              }
-            }}
-            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-          />
+              onKeyDown={(e) => {
+                // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
+                if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
+                  e.preventDefault();
+                  setScanTickInput((v) => v + GS1_FNC1);
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleScanToTick(scanTickInput);
+                }
+              }}
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            />
+            <CameraScanButton
+              size="sm"
+              testId="grn-scan-camera"
+              className="w-full"
+              label="Scan with camera"
+              onDetected={(text) => handleScanToTick(text)}
+            />
+          </div>
         </div>
       </div>
 

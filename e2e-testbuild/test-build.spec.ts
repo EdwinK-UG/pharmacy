@@ -1,3 +1,4 @@
+import { goTo } from '../e2e/nav-helpers.js';
 import { expect, test, type Page } from '@playwright/test';
 
 /**
@@ -58,7 +59,7 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
   await expect(banner).toHaveAttribute('data-env', 'preview');
 
   // 2. The built-in licence is active and names the test pharmacy.
-  await page.getByTestId('nav-licence').click();
+  await goTo(page, 'nav-licence');
   await expect(page.getByTestId('licence-legal-name')).toHaveText('DawaTill Test Pharmacy');
   await expect(page.getByTestId('licence-id')).toHaveText('lic_TESTBUILD0001');
   await expect(page.getByTestId('licence-status-message')).toHaveAttribute('data-state', 'active');
@@ -118,7 +119,7 @@ test('a test build still rejects a licence that is not signed by its (test) key'
   page,
 }) => {
   await firstRun(page);
-  await page.getByTestId('nav-licence').click();
+  await goTo(page, 'nav-licence');
   await page.getByTestId('licence-input').fill('{"not":"a licence"}');
   await page.getByTestId('licence-install').click();
   await expect(page.getByTestId('licence-error')).toBeVisible();

@@ -1,0 +1,86 @@
+import { getAppLedger } from '../db/client.js';
+
+export interface ProductListItem {
+  id: string;
+  brandName: string;
+  genericName: string | null;
+  strengthLabel: string;
+  dosageForm: string;
+  regClass: string;
+  packPriceUgx: number;
+  barcode: string | null;
+  /** Total on hand, in base units (tablets, ml ...). */
+  onHandBase: number;
+}
+
+/**
+ * The Products list: active products, newest names first by brand, 50 at a time. A search matches the
+ * brand name, the generic (INN) name or an exact barcode (any unit), so a scanned pack finds its row.
+ */
+export async function searchProducts(query: string, limit = 50): Promise<ProductListItem[]> {
+  const q = query.trim();
+  const { db } = await getAppLedger();
+  let sel = db.selectFrom('products').selectAll().where('active', '=', 1);
+  if (q) {
+    const like = `%${q.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+    sel = sel.where((eb) =>
+      eb.or([
+        eb('brand_name', 'like', like),
+        eb(
+          'generic_id',
+          'in',
+          eb.selectFrom('generics').select('id').where('inn_name', 'like', like),
+        ),
+        eb(
+          'id',
+          'in',
+          eb.selectFrom('product_barcodes').select('product_id').where('code', '=', q),
+        ),
+        eb(
+          'id',
+          'in',
+          eb.selectFrom('product_units').select('product_id').where('barcode', '=', q),
+        ),
+      ]),
+    );
+  }
+  const products = await sel.orderBy('brand_name', 'asc').limit(limit).execute();
+  if (products.length === 0) return [];
+
+  const ids = products.map((p) => p.id);
+  const genericIds = [
+    ...new Set(products.map((p) => p.generic_id).filter((id): id is string => id !== null)),
+  ];
+  const [units, barcodes, generics, stock] = await Promise.all([
+    db.selectFrom('product_units').selectAll().where('product_id', 'in', ids).execute(),
+    db.selectFrom('product_barcodes').selectAll().where('product_id', 'in', ids).execute(),
+    genericIds.length > 0
+      ? db.selectFrom('generics').selectAll().where('id', 'in', genericIds).execute()
+      : Promise.resolve([]),
+    db
+      .selectFrom('stock_levels')
+      .select(['product_id', (eb) => eb.fn.sum<number>('qty_base').as('qty')])
+      .where('product_id', 'in', ids)
+      .groupBy('product_id')
+      .execute(),
+  ]);
+  const genericById = new Map(generics.map((g) => [g.id, g.inn_name]));
+  const onHand = new Map(stock.map((s) => [s.product_id, Number(s.qty)]));
+  return products.map((p) => {
+    const primary = units
+      .filter((u) => u.product_id === p.id)
+      .sort((a, b) => b.base_qty - a.base_qty)[0];
+    const bc = barcodes.find((b) => b.product_id === p.id);
+    return {
+      id: p.id,
+      brandName: p.brand_name,
+      genericName: p.generic_id ? (genericById.get(p.generic_id) ?? null) : null,
+      strengthLabel: p.strength_value ? `${p.strength_value} ${p.strength_unit ?? ''}`.trim() : '',
+      dosageForm: p.dosage_form ?? 'tablet',
+      regClass: p.reg_class,
+      packPriceUgx: primary?.sell_price ?? 0,
+      barcode: bc?.code ?? primary?.barcode ?? null,
+      onHandBase: onHand.get(p.id) ?? 0,
+    };
+  });
+}
