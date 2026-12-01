@@ -39,6 +39,12 @@ import {
   mapGroupSeparatorSubstitute,
   readGroupSeparatorSubstitute,
 } from '../pos/hid-scanner.js';
+import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
+import {
+  buildQuickAddPrefill,
+  matchPatchForNewProduct,
+  type QuickAddSaved,
+} from './quick-add-prefill.js';
 import {
   buildNewBatchLine,
   buildUseScannedPatch,
@@ -65,7 +71,15 @@ interface RecentGrnSummary {
 export interface ReceivingViewProps {
   catalogVersion: number;
   onGrnPosted?: () => void;
+  /**
+   * Opens Quick Add (the app's one add-product form). `prefill` starts the form from an invoice
+   * line; `onSaved` hears about the product that was created, so the line can be matched to it.
+   */
+  onNewProduct?: (prefill?: QuickAddPrefill, onSaved?: (saved: QuickAddSaved) => void) => void;
 }
+
+/** The product select's "create it" choice. Never a product id (those start with `prod-`). */
+const NEW_PRODUCT_OPTION = '__new_product__';
 
 function emptyDraft(): DraftInvoice {
   return {
@@ -81,7 +95,7 @@ function emptyDraft(): DraftInvoice {
   };
 }
 
-export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProps) {
+export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: ReceivingViewProps) {
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
   const [newSupplierName, setNewSupplierName] = useState('');
@@ -521,6 +535,27 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
     });
   }
 
+  /** Create a catalogue product from this line (or from nothing); a line is matched on save. */
+  function startNewProduct(line?: DraftInvoiceLine, index?: number) {
+    if (!onNewProduct) return;
+    if (!line || index === undefined) {
+      onNewProduct();
+      return;
+    }
+    // Lines read from a file may have no row id yet; the line is found again by it on save.
+    const rowId = line.rowId ?? generateUlid();
+    if (!line.rowId) updateLine(index, { rowId });
+    onNewProduct(buildQuickAddPrefill(line), (saved) => {
+      // The line may have moved or gone while the form was open: find it again by its row id.
+      setDraft((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) =>
+          l.rowId === rowId ? { ...l, ...matchPatchForNewProduct(l, saved) } : l,
+        ),
+      }));
+    });
+  }
+
   function removeLine(index: number) {
     setDraft((prev) => {
       const lines = prev.lines
@@ -852,6 +887,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
           >
             Photo OCR (T1)
           </button>
+
+          {onNewProduct && (
+            <button
+              type="button"
+              data-testid="grn-new-product-btn"
+              onClick={() => startNewProduct()}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              + New product
+            </button>
+          )}
 
           <button
             type="button"
@@ -1209,6 +1255,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
                           data-testid={`grn-line-product-${String(idx)}`}
                           value={line.matchedProductId ?? ''}
                           onChange={(e) => {
+                            if (e.target.value === NEW_PRODUCT_OPTION) {
+                              startNewProduct(line, idx);
+                              return;
+                            }
                             const prodId = e.target.value || null;
                             const prod = catalogue.find((p) => p.id === prodId);
                             const unit =
@@ -1222,6 +1272,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
                           }}
                           className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                         >
+                          {onNewProduct && (
+                            <option value={NEW_PRODUCT_OPTION}>+ New product…</option>
+                          )}
                           <option value="">-- Match Catalogue Product --</option>
                           {catalogue.map((p) => (
                             <option key={p.id} value={p.id}>

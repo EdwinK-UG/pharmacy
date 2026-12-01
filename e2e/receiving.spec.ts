@@ -156,3 +156,52 @@ test('M06 Receiving: offline CSV wizard (remembered per supplier), verification 
 
   expect(externalRequests).toEqual([]);
 });
+
+test('R1 Receiving: a line with no catalogue product can create one from the line, and is matched to it', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.getByTestId('nav-receiving').click();
+  await expect(page.getByTestId('receiving-view')).toBeVisible();
+
+  await page.getByTestId('grn-new-supplier-toggle').click();
+  await page.getByTestId('grn-new-supplier-name').fill('Kampala Pharma Distributors');
+  await page.getByTestId('grn-new-supplier-save').click();
+  await expect(page.getByTestId('grn-status-banner')).toContainText('Kampala Pharma Distributors');
+
+  await page.getByTestId('grn-add-line-btn').click();
+  await page
+    .getByTestId('grn-line-0')
+    .getByPlaceholder('Item description')
+    .fill('ZENTEL 400MG TABS');
+  const panel = page.getByTestId('grn-validation-panel');
+  await expect(panel).toContainText('select a catalogue product, or choose + New product');
+
+  // The header button opens the same form, empty, and does not change the line
+  await page.getByTestId('grn-new-product-btn').click();
+  await expect(page.getByTestId('qa-brand')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('qa-brand')).toHaveCount(0);
+  await expect(page.getByTestId('grn-line-product-0')).toHaveValue('');
+
+  // "+ New product…" on the line: the form starts from the invoice line
+  const product = page.getByTestId('grn-line-product-0');
+  await product.selectOption({ label: '+ New product…' });
+  await expect(page.getByTestId('qa-brand')).toHaveValue('ZENTEL 400MG TABS');
+  await expect(page.getByTestId('qa-base-qty')).toHaveValue('100'); // the line's pack (10x10)
+  await expect(page.getByTestId('qa-generic')).toHaveValue(''); // a user choice, never guessed
+  await expect(page.getByTestId('qa-price')).toHaveValue('');
+  await expect(product).toHaveValue(''); // nothing is matched until the product is saved
+
+  await page.getByTestId('qa-brand').fill('Zentel');
+  await page.getByTestId('qa-strength').fill('400');
+  await page.getByTestId('qa-price').fill('3000');
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('qa-brand')).toHaveCount(0);
+
+  // The new product is in the list and matched to THIS line; the block is gone
+  await expect(product).toHaveValue(/^prod-/);
+  await expect(product.locator('option:checked')).toContainText('Zentel');
+  await expect(page.getByTestId('grn-line-0')).toContainText('Matched via manual');
+  await expect(panel).not.toContainText('select a catalogue product');
+});

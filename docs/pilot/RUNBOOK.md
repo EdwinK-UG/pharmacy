@@ -186,7 +186,7 @@ laptop is fine), with the **real installer** from §1.3, the **real licence** fr
 |---|---|---|---|
 | 1 | Run the installer (More info, Run anyway, §2). Open the app from the desktop shortcut. | The window opens with the pharmacy's name; no error. A WebView2 download may start on a PC without it. | |
 | 2 | Activate with the real licence (§3) using the code exchange. | "Licence active"; the agreement screen follows. | |
-| 3 | Create the owner (§4). Add one product with a price and receive some stock (Receiving, add a line). | The product is found in the POS when you type its first letters. | |
+| 3 | Create the owner (§4). Add one product with a price and receive some stock (Receiving, add a line; for a product that is not in the catalogue yet choose **+ New product…** in the line's product list). | The product is found in the POS when you type its first letters. | |
 | 4 | Open a shift and make a sale: type the name, **Enter**, **F9**. | A receipt prints (or the print dialog opens: **Cancel** is fine for this test). The cart empties and the next scan works at once. | |
 | 5 | **Print setup**: choose the receipt printer in the list, press **Test receipt**. Do the same for the label printer with **Test label**. | Paper comes out with "DawaTill, Test print"; the label shows an outline and "TOP edge is here". If a printer is not in the list, it is not installed in Windows. | |
 | 6 | Reports, Sales and profit, **Excel**. Then Receiving, tick the consent box, **Export Bundle**. | Each screen says "saved to C:\Users\...\Downloads\DawaTill\...". Open the Excel file: it opens in Excel. | |
@@ -516,7 +516,12 @@ tick-box consent, only**: the pharmacy chooses what to share. Nothing is sent an
 1. **Receiving (GRN)** → choose the supplier → take a **photo** of the invoice (or load a PDF or
    spreadsheet). Take it flat, in good light, one page at a time.
 2. Check and correct the lines in the grid (this is the normal receiving job). The invoice
-   total must agree.
+   total must agree. A line whose item is not in the catalogue yet shows **BLOCKED: select a
+   catalogue product, or choose + New product**. In that line's product list choose
+   **+ New product…** (or use **+ New product** at the top of the screen). The Quick Add form opens
+   with the name, pack and barcode taken from the line. Check them, choose the **generic**,
+   **strength** and **price** yourself (nothing is filled in for you), and **Save Product**: the
+   line is matched to the new product and the block goes away.
 3. Tick **"Consent to export redacted invoice + verified JSON"**, leave the type on **Invoice**, and
    click **Export Bundle**. A file `capture-<invoice number>.json` is downloaded.
 4. Post the GRN as usual.
@@ -601,6 +606,7 @@ Notes:
 | Cannot sell, banner says read-only | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work |
 | "SAFETY BLOCK" on a scan | The batch is expired, recalled, quarantined or damaged. This is deliberate. Take it off the shelf. Releasing a quarantined batch needs a user with the "release stock" permission |
 | Search finds nothing | Check **Caps Lock**, try the generic name, or **Alt+N** to add the product. Newly added products appear at once |
+| Receiving says "BLOCKED: select a catalogue product, or choose + New product" | The item is not in the catalogue. In that line's product list choose **+ New product…**, check the form, **Save Product** (§10 step 2). The line is matched to the new product. A product already in the catalogue is chosen from the same list |
 | Scanner types into the wrong place | Click the search box once. If it still fails, note the scanner model for the vendor |
 | Receipt prints nothing | **Print setup** → check the Windows default printer; use **Reprint** on the POS. The sale itself is saved either way |
 | Receipt prints twice | Two print dialogs: see §7.2 (5) |
@@ -664,7 +670,8 @@ backup), not in the middle of a real trading day.
    (or tear-off slip) reads "1 tablet three times a day for 5 days", with the pharmacy name and the
    patient. No dose is ever invented.
 5. **Receiving stock (2 min).** **Receiving (GRN)** → pick a supplier → load a photo or file of an
-   invoice → correct the grid → **Post**. Show the new batches and expiry dates, and FEFO (the
+   invoice → correct the grid (a new medicine: **+ New product…** in the line's product list, which
+   opens Quick Add filled from the line and matches the line when saved) → **Post**. Show the new batches and expiry dates, and FEFO (the
    oldest expiry is sold first automatically).
 6. **Wholesale (1 min).** **Alt+W** → an invoice for a customer with a batch and expiry on every
    line, a delivery note, and a credit sale. Make a return: the goods go to **quarantine**; show the

@@ -11,10 +11,23 @@ import { barcodeFromScan } from '../products/scan-code.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Button, Modal } from '../ui/components.js';
 
+/** Suggestions a caller can put in the form (the user edits them; nothing here is clinical). */
+export interface QuickAddPrefill {
+  brandName?: string;
+  /** Base units per pack. */
+  packBaseQty?: number;
+  barcode?: string;
+}
+
 export interface QuickAddProductModalProps {
   open: boolean;
   onClose: () => void;
   onSave: (input: QuickAddProductInput) => Promise<void>;
+  /**
+   * Starting values for the form. The form is read when it mounts: a caller that wants a fresh
+   * form for each opening gives the modal a new `key`.
+   */
+  prefill?: QuickAddPrefill;
 }
 
 const REG_CLASSES: ReadonlyArray<{ value: RegulatoryClass; label: string }> = [
@@ -25,16 +38,23 @@ const REG_CLASSES: ReadonlyArray<{ value: RegulatoryClass; label: string }> = [
   { value: 'Controlled', label: 'Controlled Drug' },
 ];
 
-export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductModalProps) {
-  const [brandName, setBrandName] = useState('');
+export function QuickAddProductModal({
+  open,
+  onClose,
+  onSave,
+  prefill,
+}: QuickAddProductModalProps) {
+  const [brandName, setBrandName] = useState(prefill?.brandName ?? '');
   const [genericId, setGenericId] = useState<string>('');
   const [strengthValue, setStrengthValue] = useState('');
   const [strengthUnit, setStrengthUnit] = useState('mg');
   const [dosageForm, setDosageForm] = useState('tablet');
   const [regClass, setRegClass] = useState<RegulatoryClass>('OTC');
   const [sellPriceStr, setSellPriceStr] = useState('');
-  const [packBaseQtyStr, setPackBaseQtyStr] = useState('10');
-  const [barcode, setBarcode] = useState('');
+  const [packBaseQtyStr, setPackBaseQtyStr] = useState(
+    prefill?.packBaseQty ? String(prefill.packBaseQty) : '10',
+  );
+  const [barcode, setBarcode] = useState(prefill?.barcode ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
