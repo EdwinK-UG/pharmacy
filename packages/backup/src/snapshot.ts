@@ -251,6 +251,8 @@ export interface CreateSnapshotContext {
   backupId: string;
   /** The verified licence id when the app knows it (as for every export). */
   verifiedLicenceId?: string | null;
+  /** A test build's stamp (ADR-016), carried in the backup's export metadata. */
+  testStamp?: string | null;
 }
 
 export interface Snapshot {
@@ -289,6 +291,7 @@ export async function createSnapshot(db: Runner, ctx: CreateSnapshotContext): Pr
       deviceId: ctx.deviceId,
       nowMs: ctx.nowMs,
       verifiedLicenceId: ctx.verifiedLicenceId ?? null,
+      testStamp: ctx.testStamp ?? null,
     });
     const meta: SnapshotMeta = {
       t: 'meta',

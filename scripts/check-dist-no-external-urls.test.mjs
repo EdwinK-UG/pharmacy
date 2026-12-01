@@ -42,3 +42,50 @@ test('a model or WASM download fails even on an allowed host', () => {
 test('every allowlist entry says why it is there', () => {
   for (const [host, why] of ALLOWED_HOSTS) assert.ok(why.length > 5, host);
 });
+
+import {
+  checkDeployment,
+  findProductionLeaks,
+  PAGES_MAX_FILE_BYTES,
+  PRODUCTION_FORBIDDEN,
+} from './check-dist-no-external-urls.mjs';
+
+const FILES = ['index.html', '_headers', '_redirects', '404.html', 'dawa-build.json', 'sw.js'].map(
+  (path) => ({ path, size: 100 }),
+);
+
+test('a production build with any test-mode marker is refused', () => {
+  assert.deepEqual(findProductionLeaks('const a = 1; render(<App/>)'), []);
+  for (const [needle] of PRODUCTION_FORBIDDEN) {
+    assert.equal(findProductionLeaks(`x "${needle}" y`).length, 1, needle);
+  }
+});
+
+test('a deployable build passes, and the expected environment must match', () => {
+  const info = { env: 'preview', testMode: true };
+  assert.deepEqual(checkDeployment({ files: FILES, info, expectEnv: 'preview' }), []);
+  assert.match(checkDeployment({ files: FILES, info, expectEnv: 'production' })[0], /expected/);
+  assert.match(
+    checkDeployment({
+      files: FILES,
+      info: { env: 'production', testMode: true },
+      expectEnv: null,
+    })[0],
+    /inconsistent/,
+  );
+});
+
+test('missing Pages files, an oversize file or no build info are all problems', () => {
+  const info = { env: 'production', testMode: false };
+  const missing = checkDeployment({ files: FILES.filter((f) => f.path !== '_headers'), info });
+  assert.match(missing.join('\n'), /missing _headers/);
+  const big = checkDeployment({
+    files: [...FILES, { path: 'assets/huge.wasm', size: PAGES_MAX_FILE_BYTES + 1 }],
+    info,
+  });
+  assert.match(big.join('\n'), /25 MiB/);
+  assert.match(
+    checkDeployment({ files: FILES, info: null }).join('\n'),
+    /dawa-build\.json is missing/,
+  );
+});

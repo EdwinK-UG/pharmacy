@@ -139,6 +139,7 @@ export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[]
       phone: doc.phone ?? null,
       tin: doc.tin ?? null,
       watermark: doc.watermark ?? null,
+      stamp: doc.stamp ?? null,
       patientName: doc.patientName ?? null,
       itemName: l.name,
       genericName: l.genericName ?? null,
@@ -159,6 +160,13 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   const cols = COLS_80MM;
   const sep: PrintLine = { text: '-'.repeat(cols) };
   const body: PrintLine[] = [];
+
+  // A TEST build says so on top of every receipt, and again at the bottom (ADR-016).
+  const stamp = presentOrNull(doc.stamp);
+  if (stamp) {
+    for (const text of centerWrapped(stamp, cols)) body.push({ text, bold: true });
+    body.push(sep);
+  }
 
   // Identity: name and address ALWAYS; legal name and TIN only when present.
   for (const text of centerWrapped(doc.tradingName.toUpperCase(), cols)) {
@@ -237,6 +245,10 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
 
   body.push(sep);
   body.push({ text: centerLine(m.receipt.thanks, cols) });
+  if (stamp) {
+    body.push(sep);
+    for (const text of centerWrapped(stamp, cols)) body.push({ text, bold: true });
+  }
   return { body, slips };
 }
 

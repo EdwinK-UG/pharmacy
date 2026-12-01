@@ -25,6 +25,7 @@ const ROW_H = 13;
 const FONT = 8;
 const GREY = rgb(0.42, 0.45, 0.5);
 const INK = rgb(0.07, 0.09, 0.12);
+const RED = rgb(0.75, 0.1, 0.1);
 
 interface Ctx {
   doc: PDFDocument;
@@ -49,6 +50,14 @@ export function pdfSafe(font: PDFFont, text: string): string {
     .replace(/[\r\n\t]+/g, ' ');
   let out = '';
   for (const ch of clean) out += supported.includes(ch.codePointAt(0) ?? 0) ? ch : '?';
+  return out;
+}
+
+/** The TEST stamp keeps its em dash (Helvetica has one); only characters the font lacks become `?`. */
+function stampSafe(font: PDFFont, text: string): string {
+  const supported = font.getCharacterSet();
+  let out = '';
+  for (const ch of text) out += supported.includes(ch.codePointAt(0) ?? 0) ? ch : '?';
   return out;
 }
 
@@ -229,6 +238,17 @@ export async function buildPdf(
     report,
   };
 
+  // A TEST build says so at the top and in the footer of every page (ADR-016).
+  if (meta.testStamp) {
+    c.page.drawText(stampSafe(bold, meta.testStamp), {
+      x: MARGIN,
+      y: c.y,
+      size: 12,
+      font: bold,
+      color: RED,
+    });
+    c.y -= 16;
+  }
   drawText(c, identity.tradingName, MARGIN, c.y, { size: 13, bold: true });
   c.y -= 14;
   const sub = [
@@ -263,6 +283,16 @@ export async function buildPdf(
   c.pages.forEach((page, i) => {
     const left = `Page ${String(i + 1)} of ${String(total)}`;
     page.drawText(left, { x: MARGIN, y: 20, size: 7, font, color: GREY });
+    if (meta.testStamp) {
+      const stamp = stampSafe(bold, meta.testStamp);
+      page.drawText(stamp, {
+        x: (pw - bold.widthOfTextAtSize(stamp, 8)) / 2,
+        y: 20,
+        size: 8,
+        font: bold,
+        color: RED,
+      });
+    }
     const ref = `Ref ${meta.watermark.tag}`;
     page.drawText(ref, {
       x: pw - MARGIN - font.widthOfTextAtSize(ref, 7),
@@ -275,7 +305,7 @@ export async function buildPdf(
 
   // Document information: the invisible, in-metadata licence-ID watermark.
   const wm = pdfInfoWatermark(meta.watermark);
-  doc.setTitle(pdfSafe(font, report.title));
+  doc.setTitle(pdfSafe(font, meta.testStamp ? `${meta.testStamp}: ${report.title}` : report.title));
   doc.setSubject(pdfSafe(font, report.subtitle));
   doc.setAuthor(pdfSafe(font, identity.tradingName));
   doc.setCreator('Pharmacy POS');

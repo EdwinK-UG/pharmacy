@@ -9,4 +9,9 @@ declare global {
   /** The licence id a branded installer was built for, or null for a generic build. */
   const __DAWA_BUILD_LICENCE_ID__: string | null;
   const __DAWA_ENABLE_SPIKES__: boolean;
+  /** True only in staging and preview builds (the test licence and stamps, ADR-016). */
+  const __DAWA_TEST_MODE__: boolean;
+  const __DAWA_BUILD_ENV__: 'production' | 'staging' | 'preview';
+  /** Test builds: "staging · dev/phase-1 · abc1234". Null in production. */
+  const __DAWA_BUILD_LABEL__: string | null;
 }

@@ -13,6 +13,7 @@ export {
 } from './keys.js';
 export * from './licence.js';
 export * from './status.js';
+export * from './test-markers.js';
 export * from './watermark.js';
 
 import type { LicenceProfile } from './licence.js';

@@ -58,7 +58,13 @@ function cell(col: ReportColumn, value: ReportCell, extra: Record<string, unknow
   }
 }
 
-export function buildSheets(doc: ReportDocument, identity: ExportIdentity, generatedAt: string) {
+export function buildSheets(
+  doc: ReportDocument,
+  identity: ExportIdentity,
+  generatedAt: string,
+  /** A TEST build's stamp: the first row of every sheet (ADR-016). */
+  testStamp: string | null = null,
+) {
   const used = new Set<string>();
   const sheets = doc.tables.map((table, i) => {
     const head = (text: string): Cell => ({
@@ -68,6 +74,8 @@ export function buildSheets(doc: ReportDocument, identity: ExportIdentity, gener
     });
     const rows: Cell[][] = [];
     // A context block above every table, so a sheet makes sense on its own.
+    if (testStamp)
+      rows.push([{ value: testStamp, fontWeight: 'bold', fontSize: 14, color: '#c00000' }]);
     rows.push([{ value: doc.title, fontWeight: 'bold', fontSize: 14 }]);
     rows.push([{ value: `${identity.tradingName} · ${identity.address}` }]);
     rows.push([{ value: doc.subtitle }]);
@@ -109,10 +117,10 @@ export function stampWorkbook(
   files['docProps/core.xml'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
       `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
-      `<dc:title>${xmlEscape(doc.title)}</dc:title>` +
+      `<dc:title>${xmlEscape(meta.testStamp ? `${meta.testStamp}: ${doc.title}` : doc.title)}</dc:title>` +
       `<dc:subject>${xmlEscape(doc.subtitle)}</dc:subject>` +
       `<dc:creator>${xmlEscape(identity.tradingName)}</dc:creator>` +
-      `<cp:keywords>${xmlEscape(`${wm.licenceId} ${wm.tag}`)}</cp:keywords>` +
+      `<cp:keywords>${xmlEscape(`${wm.licenceId} ${wm.tag}${meta.testStamp ? ` ${meta.testStamp}` : ''}`)}</cp:keywords>` +
       `<dcterms:created xsi:type="dcterms:W3CDTF">${xmlEscape(iso)}</dcterms:created>` +
       `<dcterms:modified xsi:type="dcterms:W3CDTF">${xmlEscape(iso)}</dcterms:modified>` +
       `</cp:coreProperties>`,
@@ -125,6 +133,7 @@ export function stampWorkbook(
       prop(2, 'DawaLicenceId', wm.licenceId) +
       prop(3, 'DawaWatermark', wm.tag) +
       prop(4, 'DawaExportKind', wm.kind) +
+      (meta.testStamp ? prop(5, 'DawaTestBuild', meta.testStamp) : '') +
       `</Properties>`,
   );
 
@@ -153,7 +162,7 @@ export async function buildXlsx(
   meta: ExportMetadata,
   generatedAtLabel: string,
 ): Promise<Uint8Array> {
-  const sheets = buildSheets(doc, identity, generatedAtLabel);
+  const sheets = buildSheets(doc, identity, generatedAtLabel, meta.testStamp ?? null);
   const blob = await writeExcelFile(
     // The library's per-sheet cell types are broader than ours; the shapes are the documented ones.
     sheets as unknown as Parameters<typeof writeExcelFile>[0],

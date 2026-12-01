@@ -1,7 +1,7 @@
 import type { ExportMetadata, SalesReport } from '@dawa/core';
 import { makeWatermark, pdfInfoWatermark } from '@dawa/licensing';
-import { strFromU8, unzipSync } from 'fflate';
-import { PDFDocument } from 'pdf-lib';
+import { strFromU8, unzipSync, unzlibSync } from 'fflate';
+import { PDFDocument, type PDFRawStream } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { PDF_ROW_LIMIT, salesDocument } from './documents.js';
 import { buildPdf, pdfSafe } from './export/pdf.js';
@@ -236,5 +236,45 @@ describe('PDF export', () => {
     const { StandardFonts } = await import('pdf-lib');
     const font = await pdf.embedFont(StandardFonts.Helvetica);
     expect(pdfSafe(font, 'A – B “x” 😀')).toBe('A - B "x" ?');
+  });
+});
+
+describe('the TEST stamp on exports (ADR-016)', () => {
+  const STAMPED: ExportMetadata = { ...META, testStamp: 'TEST — NOT FOR SALE' };
+
+  it('Excel: the first row of every sheet and the document properties say TEST', async () => {
+    const files = unzipSync(await buildXlsx(salesDocument(SALES), IDENTITY, STAMPED, 'now'));
+    const shared = strFromU8(files['xl/sharedStrings.xml'] ?? new Uint8Array());
+    expect(shared).toContain('TEST — NOT FOR SALE');
+    expect(strFromU8(files['docProps/core.xml'] ?? new Uint8Array())).toContain(
+      'TEST — NOT FOR SALE',
+    );
+    expect(strFromU8(files['docProps/custom.xml'] ?? new Uint8Array())).toContain('DawaTestBuild');
+  });
+
+  it('PDF: stamped at the top and on the footer of every page, in the title too', async () => {
+    const bytes = await buildPdf(salesDocument(SALES), IDENTITY, STAMPED, 'x');
+    const re = await PDFDocument.load(bytes);
+    expect(re.getTitle()).toContain('TEST');
+    const arr = re.getPage(0).node.normalizedEntries().Contents;
+    const text = (arr?.asArray() ?? [])
+      .map((ref) =>
+        Buffer.from(unzlibSync((re.context.lookup(ref) as PDFRawStream).getContents())).toString(
+          'latin1',
+        ),
+      )
+      .join('\n');
+    // Standard-font text is written as hex strings: "TEST" is 54455354. Top line and footer.
+    expect(text.toUpperCase().split('54455354').length - 1).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a production export (no stamp) is unchanged: nothing says TEST', async () => {
+    const files = unzipSync(await buildXlsx(salesDocument(SALES), IDENTITY, META, 'now'));
+    expect(strFromU8(files['xl/sharedStrings.xml'] ?? new Uint8Array())).not.toContain('TEST');
+    expect(strFromU8(files['docProps/custom.xml'] ?? new Uint8Array())).not.toContain(
+      'DawaTestBuild',
+    );
+    const re = await PDFDocument.load(await buildPdf(salesDocument(SALES), IDENTITY, META, 'x'));
+    expect(re.getTitle()).toBe('Sales and gross profit');
   });
 });

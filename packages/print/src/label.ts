@@ -23,6 +23,11 @@ export interface PrintIdentity {
   tin?: string | null;
   /** Licence-ID watermark (PLAN §14.3 layer 4): written into the document's metadata, never printed. */
   watermark?: DocumentWatermark | null;
+  /**
+   * Printed in bold at the top of every receipt, label and slip when set. Only a TEST build sets it
+   * ("TEST — NOT FOR SALE", ADR-016); production documents never carry it.
+   */
+  stamp?: string | null;
 }
 
 export interface DocumentWatermark {
@@ -89,6 +94,8 @@ export interface PrintLine {
 /** Everything a label or tear-off slip shows, resolved once so every format agrees. */
 export interface LabelContent {
   identity: { name: string; addressLines: string[]; tin: string | null };
+  /** The test-build stamp, or null (always null in production). */
+  stamp: string | null;
   patient: string | null;
   itemName: string;
   genericName: string | null;
@@ -115,6 +122,7 @@ export function buildLabelContent(
       ),
       tin: presentOrNull(doc.tin),
     },
+    stamp: presentOrNull(doc.stamp),
     patient: presentOrNull(doc.patientName),
     itemName,
     genericName: generic && generic.toLowerCase() !== itemName.toLowerCase() ? generic : null,
@@ -126,12 +134,20 @@ export function buildLabelContent(
   };
 }
 
+/** The test-build stamp as bold lines (none in production). */
+function stampLines(c: LabelContent, cols: number): PrintLine[] {
+  return c.stamp ? wrapText(c.stamp, cols).map((text) => ({ text, bold: true })) : [];
+}
+
 /** The identity block: name (bold), address, TIN if set, then a rule. Always the first lines. */
 function identityLines(c: LabelContent, cols: number): PrintLine[] {
-  const out: PrintLine[] = wrapText(c.identity.name.toUpperCase(), cols).map((text) => ({
-    text,
-    bold: true,
-  }));
+  const out: PrintLine[] = [
+    ...stampLines(c, cols),
+    ...wrapText(c.identity.name.toUpperCase(), cols).map((text) => ({
+      text,
+      bold: true,
+    })),
+  ];
   for (const a of c.identity.addressLines) {
     for (const text of wrapText(a, cols)) out.push({ text });
   }
@@ -158,7 +174,8 @@ function pagedHead(c: LabelContent, cols: number, maxLines: number, m: PrintMess
     ? [{ text: clip(`${m.receipt.tin}: ${c.identity.tin}`, cols) }]
     : [];
   const rule: PrintLine = { text: '-'.repeat(cols) };
-  const room = Math.max(2, maxLines - MIN_BODY_LINES - tin.length - 1);
+  const stamp = stampLines(c, cols);
+  const room = Math.max(2, maxLines - MIN_BODY_LINES - tin.length - stamp.length - 1);
   const name = wrapText(c.identity.name.toUpperCase(), cols);
   const address = c.identity.addressLines.flatMap((a) => wrapText(a, cols));
   let nameKeep = name.length;
@@ -176,7 +193,7 @@ function pagedHead(c: LabelContent, cols: number, maxLines: number, m: PrintMess
         ...(bold ? { bold } : {}),
       };
     });
-  return [...cut(name, nameKeep, true), ...cut(address, addrKeep, false), ...tin, rule];
+  return [...stamp, ...cut(name, nameKeep, true), ...cut(address, addrKeep, false), ...tin, rule];
 }
 
 /**
@@ -345,6 +362,9 @@ function labelSectionHtml(
   const tin = c.identity.tin
     ? `<div data-field="tin">${escapeHtml(messages.receipt.tin)}: ${escapeHtml(c.identity.tin)}</div>`
     : '';
+  const stampHtml = c.stamp
+    ? `<div class="stamp" data-field="test-stamp">${escapeHtml(c.stamp)}</div>`
+    : '';
   const patient = c.patient
     ? `<div data-field="patient">${escapeHtml(messages.label.patient)}: ${escapeHtml(c.patient)}</div>`
     : '';
@@ -355,7 +375,7 @@ function labelSectionHtml(
     .map((w) => `<div class="warn" data-field="warning">! ${escapeHtml(w)}</div>`)
     .join('');
   return `<section class="label" data-label="${String(index + 1)}/${String(total)}">
-<header>
+<header>${stampHtml}
 <div class="name" data-field="pharmacy-name">${escapeHtml(c.identity.name.toUpperCase())}</div>
 <div class="addr" data-field="pharmacy-address">${addr}</div>${tin}
 </header>
@@ -396,7 +416,7 @@ ${watermarkMeta(docs[0]?.watermark)}<title>${escapeHtml(title)}</title>
   .drug { font-weight: 700; font-size: ${String(base + 1)}pt; }
   .dose { font-weight: 700; font-size: ${String(base + 0.5)}pt; margin: 0.5mm 0; }
   .facts { margin-top: 0.3mm; }
-  .warn { font-size: ${String(base - 0.5)}pt; }
+  .warn { font-size: ${String(base - 0.5)}pt; }${docs.some((d) => presentOrNull(d.stamp)) ? '\n  .stamp { font-weight: 700; text-align: center; border: 0.3mm solid #000; margin-bottom: 0.5mm; }' : ''}
 </style>
 </head>
 <body>

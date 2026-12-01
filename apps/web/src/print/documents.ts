@@ -7,6 +7,7 @@ import type {
   ReceiptPaymentItem,
   WarningCode,
 } from '@dawa/print';
+import { testStamp } from '../test-build.js';
 import type { PrintSettings } from './print-settings.js';
 
 /** What a cart line needs to be printed. A subset of the POS cart line. */
@@ -113,6 +114,8 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
           Date.parse(input.issuedAtIso),
         )
       : null,
+    // "TEST — NOT FOR SALE" on every receipt, and so on every label and slip made from it (ADR-016).
+    stamp: testStamp(),
     receiptNumber: input.receiptNumber,
     issuedAtIso: input.issuedAtIso,
     cashierName: input.cashierName,

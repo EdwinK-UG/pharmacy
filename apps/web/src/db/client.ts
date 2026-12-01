@@ -133,6 +133,9 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
           trustedPublicKeys: trusted,
           devicePublicKey: getDevicePublicKey(),
           requiredEulaVersion: EULA_VERSION,
+          // ONLY a staging/preview build trusts the built-in TEST licence; production never does
+          // (ADR-016).
+          allowTestLicence: __DAWA_TEST_MODE__,
         });
       const bus = await openBus();
 

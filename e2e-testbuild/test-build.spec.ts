@@ -1,0 +1,125 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * ADR-016, against a real TEST build (preview): the persistent banner, a built-in licence that sells
+ * with no activation step, "TEST — NOT FOR SALE" on every receipt, label and export, and the
+ * "Load sample data" button.
+ */
+const STAMP = 'TEST — NOT FOR SALE';
+const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
+
+interface Captured {
+  kind: 'receipt' | 'label';
+  html: string;
+}
+
+async function firstRun(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const cheap = { N: 1024, r: 8, p: 1 };
+    (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
+      pin: cheap,
+      password: cheap,
+    };
+    if (!window.sessionStorage.getItem('dawa-e2e-print-init')) {
+      window.localStorage.setItem('dawa.print.capture', 'html');
+      window.localStorage.setItem(
+        'dawa.print.settings.v1',
+        JSON.stringify({ labelSize: '50x30', dispenserInitials: 'EK' }),
+      );
+      window.sessionStorage.setItem('dawa-e2e-print-init', '1');
+    }
+  });
+  await page.goto('/');
+  // No activation screen: the built-in test licence is installed for this device, so the first
+  // thing asked is the licence agreement.
+  await expect(page.getByTestId('activation-request-code')).toHaveCount(0);
+  await page.getByTestId('eula-agree').check();
+  await page.getByTestId('eula-name').fill(OWNER.name);
+  await page.getByTestId('eula-accept').click();
+  await page.getByTestId('fr-name').fill(OWNER.name);
+  await page.getByTestId('fr-password').fill(OWNER.password);
+  await page.getByTestId('fr-password2').fill(OWNER.password);
+  await page.getByTestId('fr-pin').fill(OWNER.pin);
+  await page.getByTestId('fr-pin2').fill(OWNER.pin);
+  await page.getByTestId('fr-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+}
+
+test('a test build: banner, built-in test licence, stamped receipt and label, stamped export, sample data', async ({
+  page,
+}) => {
+  await firstRun(page);
+
+  // 1. The persistent banner (on every screen, including the first-run ones).
+  const banner = page.getByTestId('test-build-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('TEST BUILD');
+  await expect(banner).toContainText(STAMP);
+  await expect(banner).toHaveAttribute('data-env', 'preview');
+
+  // 2. The built-in licence is active and names the test pharmacy.
+  await page.getByTestId('nav-licence').click();
+  await expect(page.getByTestId('licence-legal-name')).toHaveText('DawaTill Test Pharmacy');
+  await expect(page.getByTestId('licence-id')).toHaveText('lic_TESTBUILD0001');
+  await expect(page.getByTestId('licence-status-message')).toHaveAttribute('data-state', 'active');
+
+  // 3. A data export carries the stamp in its name and metadata.
+  const download = page.waitForEvent('download');
+  await page.getByTestId('export-data').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^TEST-dawa-data-export-/);
+  const text = await (
+    await import('node:fs/promises')
+  ).readFile((await file.path()) as string, 'utf8');
+  expect(JSON.parse(text).meta.testStamp).toBe(STAMP);
+
+  // 4. Selling works at once; the receipt and the label carry the stamp.
+  await page.getByTestId('nav-retail-pos').click();
+  await page.evaluate(async () => {
+    if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    if (!win.__DAWA_TEST_SEED_POS__) throw new Error('__DAWA_TEST_SEED_POS__ not available');
+    await win.__DAWA_TEST_SEED_POS__();
+  });
+  const search = page.getByTestId('pos-search-input');
+  await expect(async () => {
+    await search.fill('amox');
+    await expect(page.getByTestId('pos-search-results')).toContainText('Amoxyl', { timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
+  await search.focus();
+  await page.keyboard.press('Enter');
+  await page.getByPlaceholder('Dose e.g. 1x3x5').fill('1x3x5');
+  await search.focus();
+  await page.keyboard.press('F9');
+  await expect(page.getByTestId('print-status')).toContainText('printed');
+  await expect(page.getByTestId('print-status-labels')).toContainText('printed');
+  const printed = await page.evaluate(
+    () => (window as unknown as { __dawaPrinted?: Captured[] }).__dawaPrinted ?? [],
+  );
+  const receipt = printed.find((c) => c.kind === 'receipt')?.html ?? '';
+  const label = printed.find((c) => c.kind === 'label')?.html ?? '';
+  expect(receipt).toContain(STAMP);
+  expect(receipt).toContain('DawaTill Test Pharmacy'.toUpperCase());
+  expect(label).toContain('data-field="test-stamp"');
+  expect(label).toContain(STAMP);
+
+  // 5. Load sample data (the modest default), once.
+  await page.getByTestId('nav-retail-pos').click();
+  const panel = page.getByTestId('sample-data-panel');
+  await panel.scrollIntoViewIfNeeded();
+  await page.getByTestId('load-sample-data').click();
+  await expect(page.getByTestId('sample-data-message')).toContainText('Loaded 500 products', {
+    timeout: 240_000,
+  });
+  await expect(page.getByTestId('load-sample-data')).toBeDisabled();
+});
+
+test('a test build still rejects a licence that is not signed by its (test) key', async ({
+  page,
+}) => {
+  await firstRun(page);
+  await page.getByTestId('nav-licence').click();
+  await page.getByTestId('licence-input').fill('{"not":"a licence"}');
+  await page.getByTestId('licence-install').click();
+  await expect(page.getByTestId('licence-error')).toBeVisible();
+});

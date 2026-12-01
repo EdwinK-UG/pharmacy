@@ -3,6 +3,7 @@ import { makeWatermark } from '@dawa/licensing';
 import { useEffect, useMemo, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { getLicenceStatus } from '../licence/store.js';
+import { testStamp } from '../test-build.js';
 import { useTenantIdentity } from '../tenant.js';
 
 interface PreviewLine {
@@ -43,6 +44,8 @@ export function DocumentPreview({
   onClose: () => void;
 }) {
   const tenant = useTenantIdentity();
+  // "TEST — NOT FOR SALE" at the top and bottom of the printed document in a test build (ADR-016).
+  const stamp = testStamp();
   const [data, setData] = useState<PreviewData | null>(null);
   const [view, setView] = useState<'invoice' | 'delivery'>('invoice');
   // Licence-ID watermark (PLAN §14.3 layer 4, M11 carry-over): carried in the page's <meta> tags so
@@ -187,6 +190,14 @@ export function DocumentPreview({
         </div>
       </div>
 
+      {stamp && (
+        <div
+          data-testid="ws-doc-test-stamp"
+          className="mb-3 border-2 border-red-700 py-1 text-center text-base font-bold tracking-wide text-red-700"
+        >
+          {stamp}
+        </div>
+      )}
       <header className="flex items-start justify-between border-b border-slate-200 pb-3">
         <div>
           <h3 className="text-lg font-bold">{tenant.tradingName}</h3>
@@ -273,6 +284,11 @@ export function DocumentPreview({
           <div className="border-t border-slate-400 pt-1">Received in good order (name / sign)</div>
           <div className="border-t border-slate-400 pt-1">Delivered by</div>
         </footer>
+      )}
+      {stamp && (
+        <div className="mt-4 border-2 border-red-700 py-1 text-center text-base font-bold tracking-wide text-red-700">
+          {stamp}
+        </div>
       )}
     </div>
   );

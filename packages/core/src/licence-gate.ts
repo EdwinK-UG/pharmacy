@@ -29,6 +29,12 @@ export interface LicencePolicy {
   devicePublicKey?: string | null;
   /** The EULA version that must be accepted before selling. Null: no agreement required. */
   requiredEulaVersion?: string | null;
+  /**
+   * True ONLY in a test build (staging or preview): the built-in TEST licence key and test licence
+   * are then trusted. Omitted or false (every production build, and every caller that does not
+   * opt in) rejects them, whatever keys are in `trustedPublicKeys` (ADR-016).
+   */
+  allowTestLicence?: boolean;
 }
 
 /** Opt-out for unit tests and offline tooling that has no licence. Apps must never use it. */
@@ -83,11 +89,15 @@ export class LicenceInstallError extends Error {
 // signature is checked once per file, not once per sale.
 const verifyCache = new Map<string, LicenceVerification>();
 
-export function verifyLicenceCached(raw: string, keys: readonly string[]): LicenceVerification {
-  const cacheKey = `${keys.join(',')}|${raw}`;
+export function verifyLicenceCached(
+  raw: string,
+  keys: readonly string[],
+  allowTestLicence = false,
+): LicenceVerification {
+  const cacheKey = `${allowTestLicence ? 'test' : 'prod'}|${keys.join(',')}|${raw}`;
   const hit = verifyCache.get(cacheKey);
   if (hit) return hit;
-  const result = verifyLicence(raw, keys);
+  const result = verifyLicence(raw, keys, { allowTestLicence });
   if (verifyCache.size > 16) verifyCache.clear();
   verifyCache.set(cacheKey, result);
   return result;
@@ -140,7 +150,11 @@ export async function readLicence(
 ): Promise<LicenceReadout> {
   const stored = await readStoredLicence(db);
   const verification = stored
-    ? verifyLicenceCached(stored.rawJson, policy.trustedPublicKeys)
+    ? verifyLicenceCached(
+        stored.rawJson,
+        policy.trustedPublicKeys,
+        policy.allowTestLicence === true,
+      )
     : null;
   const status = evaluateLicence({
     verification,
@@ -187,11 +201,17 @@ export async function guardLicenceInstall(
   policy: LicencePolicy,
   payload: LedgerOpPayloadMap['licence.installed'],
 ): Promise<void> {
-  const v = verifyLicence(payload.licenceJson, policy.trustedPublicKeys);
+  const v = verifyLicence(payload.licenceJson, policy.trustedPublicKeys, {
+    allowTestLicence: policy.allowTestLicence === true,
+  });
   if (!v.ok) throw new LicenceInstallError(`This licence cannot be installed: ${v.detail}`);
   const stored = await readStoredLicence(db);
   if (!stored) return;
-  const current = verifyLicenceCached(stored.rawJson, policy.trustedPublicKeys);
+  const current = verifyLicenceCached(
+    stored.rawJson,
+    policy.trustedPublicKeys,
+    policy.allowTestLicence === true,
+  );
   if (!current.ok) return; // replacing a damaged licence is exactly what this op is for
   const next = v.licence;
   const old = current.licence;

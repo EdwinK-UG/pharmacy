@@ -73,6 +73,81 @@ export function findViolations(text, allowed = ALLOWED_HOSTS) {
   return out;
 }
 
+/**
+ * Things that must NEVER be in a PRODUCTION build (ADR-016). Each is a string that exists only in
+ * the test-licence issuer, the sample-data loader or the test-build UI; a production bundle that
+ * contains one means the test mode leaked past its build flag, so the deploy must not go out.
+ */
+export const PRODUCTION_FORBIDDEN = [
+  ['DawaTill TEST BUILD signing key', 'the public seed of the test licence key (test-issuer)'],
+  ['dev-sample-data', 'the sample-data loader'],
+  ['test-build-banner', 'the TEST BUILD banner'],
+  ['sample-data-panel', 'the "Load sample data" button'],
+];
+
+/** The forbidden markers found in one text asset of a production build. */
+export function findProductionLeaks(text) {
+  return PRODUCTION_FORBIDDEN.filter(([needle]) => text.includes(needle)).map(([needle, what]) => ({
+    needle,
+    what,
+  }));
+}
+
+/** Cloudflare Pages limits (free plan): 20,000 files per site, 25 MiB per file. */
+export const PAGES_MAX_FILES = 20_000;
+export const PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+/** Every file under `dir`, with its size, relative to `dir`. */
+export function listFiles(dir, base = dir, out = []) {
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) listFiles(full, base, out);
+    else
+      out.push({
+        path: full
+          .slice(base.length + 1)
+          .split('\\')
+          .join('/'),
+        size: st.size,
+      });
+  }
+  return out;
+}
+
+/**
+ * Problems with a Cloudflare Pages deployment folder: the files Pages reads must be there, nothing
+ * may exceed the free-plan limits, and the build must be the environment that was asked for.
+ * `info` is the parsed `dawa-build.json`.
+ */
+export function checkDeployment({ files, info, expectEnv }) {
+  const problems = [];
+  const names = new Set(files.map((f) => f.path));
+  for (const required of ['index.html', '_headers', '_redirects', '404.html', 'dawa-build.json']) {
+    if (!names.has(required)) problems.push(`missing ${required} in the build output`);
+  }
+  if (files.length > PAGES_MAX_FILES) {
+    problems.push(
+      `${String(files.length)} files exceeds the Pages limit of ${String(PAGES_MAX_FILES)}`,
+    );
+  }
+  for (const f of files) {
+    if (f.size > PAGES_MAX_FILE_BYTES) {
+      problems.push(`${f.path} is ${String(f.size)} bytes: Pages allows at most 25 MiB per file`);
+    }
+  }
+  if (!info) {
+    problems.push('dawa-build.json is missing or unreadable');
+  } else if (expectEnv && info.env !== expectEnv) {
+    problems.push(`this build is "${String(info.env)}" but "${expectEnv}" was expected`);
+  } else if (info.testMode !== (info.env !== 'production')) {
+    problems.push(
+      `dawa-build.json is inconsistent (env ${String(info.env)}, testMode ${String(info.testMode)})`,
+    );
+  }
+  return problems;
+}
+
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -83,9 +158,21 @@ function walk(dir, out = []) {
   return out;
 }
 
+/**
+ *   node scripts/check-dist-no-external-urls.mjs                    the allowlist check (CI); also fails a
+ *       PRODUCTION build (dawa-build.json testMode false) that contains test-mode code
+ *   node scripts/check-dist-no-external-urls.mjs --deploy [--expect production|staging|preview]
+ *       also checks the Cloudflare Pages output (`cf:build` runs this): required files, size and
+ *       file-count limits, that dawa-build.json says the expected environment, and, for a
+ *       production build, that no test-mode code or marker is in it (ADR-016).
+ */
 function main() {
   const __dirname = resolve(fileURLToPath(import.meta.url), '..');
   const distDir = resolve(__dirname, '../apps/web/dist');
+  const args = process.argv.slice(2);
+  const deploy = args.includes('--deploy');
+  const expectIdx = args.indexOf('--expect');
+  const expectEnv = expectIdx >= 0 ? args[expectIdx + 1] : null;
   const files = walk(distDir);
   const violations = [];
   for (const file of files) {
@@ -95,6 +182,39 @@ function main() {
       seen.add(v.url);
       violations.push({ file, ...v });
     }
+  }
+  // dawa-build.json says which environment this output is. A PRODUCTION build (testMode false)
+  // must contain no test-mode code: CI and the Windows installer workflow both run this check,
+  // as does `pnpm cf:build` on Cloudflare.
+  let info = null;
+  try {
+    info = JSON.parse(readFileSync(join(distDir, 'dawa-build.json'), 'utf8'));
+  } catch {
+    info = null;
+  }
+  const leaks = [];
+  if (info && info.testMode === false) {
+    for (const file of files) {
+      for (const leak of findProductionLeaks(readFileSync(file, 'utf8'))) {
+        leaks.push(`${file}: a PRODUCTION build contains "${leak.needle}" (${leak.what})`);
+      }
+    }
+  }
+  if (!deploy && leaks.length > 0) {
+    console.error('ERROR: a production build contains test-mode code (ADR-016):');
+    for (const l of leaks) console.error(`  - ${l}`);
+    process.exit(1);
+  }
+  if (deploy) {
+    const problems = [...checkDeployment({ files: listFiles(distDir), info, expectEnv }), ...leaks];
+    if (problems.length > 0) {
+      console.error('ERROR: the Cloudflare Pages build output is not deployable:');
+      for (const p of problems) console.error(`  - ${p}`);
+      process.exit(1);
+    }
+    console.log(
+      `[check-dist] deployment OK: environment ${String(info?.env)}, ${String(listFiles(distDir).length)} files.`,
+    );
   }
   if (violations.length > 0) {
     console.error('ERROR: apps/web/dist reaches a host that is not on the reviewed allowlist:');

@@ -50,6 +50,8 @@ export interface BackupEnv {
   branchId?: string;
   nowMs?: number;
   verifiedLicenceId?: string | null;
+  /** A test build's stamp (ADR-016): written into the backup and shown in its file name. */
+  testStamp?: string | null;
 }
 
 const ids = (env: BackupEnv) => ({
@@ -74,6 +76,7 @@ async function takeSnapshot(
     nowMs,
     backupId,
     verifiedLicenceId: env.verifiedLicenceId ?? null,
+    testStamp: env.testStamp ?? null,
   });
   const bytes = await sealBackup({
     kind: 'snapshot',
@@ -83,10 +86,11 @@ async function takeSnapshot(
     watermark: snap.meta.export.watermark.tag,
   });
   const stamp = snap.meta.createdAt;
+  const testPrefix = env.testStamp ? 'TEST-' : '';
   const fileName =
     destination === 'gdrive'
-      ? snapshotFileName(stamp, backupId)
-      : `dawa-backup-${stamp.slice(0, 10)}-${stamp.slice(11, 16).replace(':', '')}.dawabak`;
+      ? snapshotFileName(stamp, backupId, Boolean(env.testStamp))
+      : `${testPrefix}dawa-backup-${stamp.slice(0, 10)}-${stamp.slice(11, 16).replace(':', '')}.dawabak`;
   return {
     bytes,
     fileName,
