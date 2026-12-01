@@ -43,6 +43,10 @@ export function BackupChip({ onOpen, refreshKey }: { onOpen: () => void; refresh
       tone={label.overdue ? 'solid-alert' : 'stock'}
       dot={!label.overdue}
       data-testid="backup-chip"
+      data-overdue={label.overdue ? 'true' : 'false'}
+      // `bg-red-600` is the long-standing marker for "overdue" (e2e/backup.spec.ts reads it); the
+      // pill's own gradient (ds.css) is what is painted.
+      className={label.overdue ? 'bg-red-600' : undefined}
       onClick={onOpen}
     >
       <Icon name="cloud" size={14} />
