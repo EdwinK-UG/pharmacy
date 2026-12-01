@@ -1,0 +1,1231 @@
+/*
+ * DawaTill design system (UI1): original "glass" look — translucent layered surfaces over a soft
+ * brand-coloured backdrop, generous radii, gradient accents, spring-like motion, light and dark.
+ * Inspired by modern desktop glass UIs; no vendor assets, icons or fonts (system font stack only).
+ *
+ * Layout of this file
+ *   1. Tokens (light, dark x2 — OS preference and the manual override)
+ *   2. Reduced-effects mode (solid translucent fills, no blur, no non-essential motion)
+ *   3. Base + backdrop
+ *   4. Components (.ds-*)
+ *   5. Compatibility layer for screens that are not restyled yet (UI2)
+ *
+ * Brand colours arrive at run time from the brand pack (brand/apply.ts sets --brand-*).
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* 1. TOKENS                                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+:root {
+  color-scheme: light;
+
+  /* Brand defaults (replaced at start-up by applyBrandTokens). */
+  --brand-primary-rgb: 14 116 144;
+  --brand-secondary: #2563eb;
+  --brand-secondary-rgb: 37 99 235;
+  --brand-accent-rgb: 245 158 11;
+
+  /* Type */
+  --font-ui:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text',
+    'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, 'Liberation Mono', monospace;
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-base: 0.9375rem;
+  --fs-lg: 1.0625rem;
+  --fs-xl: 1.25rem;
+  --fs-2xl: 1.625rem;
+  --fs-display: clamp(2rem, 1.4rem + 2vw, 3rem);
+
+  /* Radius */
+  --r-xs: 6px;
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 28px;
+  --r-pill: 999px;
+
+  /* Spacing (4px base) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* Motion: a gentle overshoot reads as "spring" without a physics library. */
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-med: 220ms;
+  --dur-slow: 360ms;
+
+  /* Text (AA on every surface below) */
+  --fg-1: #0a1b2e;
+  --fg-2: #35495e;
+  --fg-3: #566a80;
+  --fg-on-brand: #ffffff;
+
+  /* Canvas + glass levels. Higher level = nearer the viewer = more opaque. */
+  --canvas: #e9f1f6;
+  --glass-0: rgb(255 255 255 / 0.42);
+  --glass-1: rgb(255 255 255 / 0.68);
+  --glass-2: rgb(255 255 255 / 0.82);
+  --glass-3: rgb(255 255 255 / 0.93);
+  --glass-edge: rgb(255 255 255 / 0.85);
+  --hairline: rgb(12 38 66 / 0.1);
+  --hairline-strong: rgb(12 38 66 / 0.18);
+  --field-bg: rgb(255 255 255 / 0.9);
+  --field-border: rgb(12 38 66 / 0.22);
+  --scrim: rgb(8 24 44 / 0.42);
+  --hover: rgb(12 38 66 / 0.06);
+  --press: rgb(12 38 66 / 0.1);
+  --selected: rgb(var(--brand-primary-rgb) / 0.14);
+
+  /* Backdrop blur (replaced by `none` in reduced-effects mode). */
+  --bf: blur(22px) saturate(1.55);
+  --bf-strong: blur(32px) saturate(1.7);
+
+  /* Depth */
+  --shadow-1: 0 1px 2px rgb(10 40 70 / 0.06), 0 4px 14px rgb(10 40 70 / 0.06);
+  --shadow-2: 0 2px 4px rgb(10 40 70 / 0.06), 0 12px 32px rgb(10 40 70 / 0.12);
+  --shadow-3: 0 8px 20px rgb(10 40 70 / 0.12), 0 28px 70px rgb(10 40 70 / 0.26);
+  --inner-light: inset 0 1px 0 rgb(255 255 255 / 0.9);
+
+  /* Brand accents */
+  --accent: var(--brand-primary-700, #0e7490);
+  --accent-ink: var(--brand-primary-800, #0b5d75); /* text on glass */
+  --grad-brand: linear-gradient(135deg, var(--brand-primary-700, #0e7490), var(--brand-secondary));
+  --grad-warm: linear-gradient(135deg, #f59e0b, #f97316);
+
+  /* Colour-coded areas: solid / soft tint / ink (text) */
+  --area-sales: var(--brand-primary-700, #0e7490);
+  --area-sales-soft: rgb(14 116 144 / 0.13);
+  --area-sales-ink: #0a5568;
+  --area-stock: #2563eb;
+  --area-stock-soft: rgb(37 99 235 / 0.12);
+  --area-stock-ink: #1c4fc4;
+  --area-wholesale: #c2410c;
+  --area-wholesale-soft: rgb(234 88 12 / 0.13);
+  --area-wholesale-ink: #9a3412;
+  --area-reports: #6d4bd8;
+  --area-reports-soft: rgb(109 75 216 / 0.12);
+  --area-reports-ink: #5b3cc0;
+  --area-alerts: #d41f5a;
+  --area-alerts-soft: rgb(212 31 90 / 0.11);
+  --area-alerts-ink: #b3174a;
+  --area-admin: #475b72;
+  --area-admin-soft: rgb(71 91 114 / 0.12);
+  --area-admin-ink: #34475c;
+
+  /* Status: expired / low / ok (always paired with a word or icon, never colour alone) */
+  --st-expired: #dc2626;
+  --st-expired-soft: rgb(220 38 38 / 0.12);
+  --st-expired-ink: #a61b1b;
+  --st-low: #d97706;
+  --st-low-soft: rgb(245 158 11 / 0.17);
+  --st-low-ink: #8a4a05;
+  --st-ok: #16a34a;
+  --st-ok-soft: rgb(22 163 74 / 0.13);
+  --st-ok-ink: #11692f;
+
+  /* TEST build strip */
+  --test-strip-h: 0px;
+}
+
+/* Dark: OS preference unless the user picked Light. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --fg-1: #eaf2fa;
+    --fg-2: #b5c4d4;
+    --fg-3: #93a5b8;
+    --canvas: #08131f;
+    --glass-0: rgb(24 40 58 / 0.4);
+    --glass-1: rgb(22 38 56 / 0.62);
+    --glass-2: rgb(26 44 64 / 0.78);
+    --glass-3: rgb(30 50 72 / 0.94);
+    --glass-edge: rgb(255 255 255 / 0.13);
+    --hairline: rgb(255 255 255 / 0.1);
+    --hairline-strong: rgb(255 255 255 / 0.2);
+    --field-bg: rgb(10 22 36 / 0.72);
+    --field-border: rgb(255 255 255 / 0.24);
+    --scrim: rgb(2 8 16 / 0.62);
+    --hover: rgb(255 255 255 / 0.07);
+    --press: rgb(255 255 255 / 0.12);
+    --selected: rgb(var(--brand-primary-rgb) / 0.3);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.25);
+    --shadow-2: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.4);
+    --shadow-3: 0 8px 20px rgb(0 0 0 / 0.4), 0 28px 70px rgb(0 0 0 / 0.6);
+    --inner-light: inset 0 1px 0 rgb(255 255 255 / 0.1);
+    --accent: var(--brand-primary-200, #7fd3e6);
+    --accent-ink: var(--brand-primary-200, #7fd3e6);
+    --area-sales: #3fc1de;
+    --area-sales-soft: rgb(63 193 222 / 0.16);
+    --area-sales-ink: #7ddcf0;
+    --area-stock: #6b97ff;
+    --area-stock-soft: rgb(107 151 255 / 0.17);
+    --area-stock-ink: #9bb9ff;
+    --area-wholesale: #ff9a5c;
+    --area-wholesale-soft: rgb(255 154 92 / 0.17);
+    --area-wholesale-ink: #ffb685;
+    --area-reports: #a18bff;
+    --area-reports-soft: rgb(161 139 255 / 0.17);
+    --area-reports-ink: #bcabff;
+    --area-alerts: #ff6b94;
+    --area-alerts-soft: rgb(255 107 148 / 0.16);
+    --area-alerts-ink: #ff93b2;
+    --area-admin: #9db0c5;
+    --area-admin-soft: rgb(157 176 197 / 0.15);
+    --area-admin-ink: #b9c8d8;
+    --st-expired: #ff6b6b;
+    --st-expired-soft: rgb(255 107 107 / 0.17);
+    --st-expired-ink: #ff9a9a;
+    --st-low: #fbbf24;
+    --st-low-soft: rgb(251 191 36 / 0.17);
+    --st-low-ink: #fcd36b;
+    --st-ok: #4ade80;
+    --st-ok-soft: rgb(74 222 128 / 0.15);
+    --st-ok-ink: #7ee8a4;
+  }
+}
+
+/* Dark: chosen by hand in the Appearance menu. Keep identical to the block above. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --fg-1: #eaf2fa;
+  --fg-2: #b5c4d4;
+  --fg-3: #93a5b8;
+  --canvas: #08131f;
+  --glass-0: rgb(24 40 58 / 0.4);
+  --glass-1: rgb(22 38 56 / 0.62);
+  --glass-2: rgb(26 44 64 / 0.78);
+  --glass-3: rgb(30 50 72 / 0.94);
+  --glass-edge: rgb(255 255 255 / 0.13);
+  --hairline: rgb(255 255 255 / 0.1);
+  --hairline-strong: rgb(255 255 255 / 0.2);
+  --field-bg: rgb(10 22 36 / 0.72);
+  --field-border: rgb(255 255 255 / 0.24);
+  --scrim: rgb(2 8 16 / 0.62);
+  --hover: rgb(255 255 255 / 0.07);
+  --press: rgb(255 255 255 / 0.12);
+  --selected: rgb(var(--brand-primary-rgb) / 0.3);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.25);
+  --shadow-2: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.4);
+  --shadow-3: 0 8px 20px rgb(0 0 0 / 0.4), 0 28px 70px rgb(0 0 0 / 0.6);
+  --inner-light: inset 0 1px 0 rgb(255 255 255 / 0.1);
+  --accent: var(--brand-primary-200, #7fd3e6);
+  --accent-ink: var(--brand-primary-200, #7fd3e6);
+  --area-sales: #3fc1de;
+  --area-sales-soft: rgb(63 193 222 / 0.16);
+  --area-sales-ink: #7ddcf0;
+  --area-stock: #6b97ff;
+  --area-stock-soft: rgb(107 151 255 / 0.17);
+  --area-stock-ink: #9bb9ff;
+  --area-wholesale: #ff9a5c;
+  --area-wholesale-soft: rgb(255 154 92 / 0.17);
+  --area-wholesale-ink: #ffb685;
+  --area-reports: #a18bff;
+  --area-reports-soft: rgb(161 139 255 / 0.17);
+  --area-reports-ink: #bcabff;
+  --area-alerts: #ff6b94;
+  --area-alerts-soft: rgb(255 107 148 / 0.16);
+  --area-alerts-ink: #ff93b2;
+  --area-admin: #9db0c5;
+  --area-admin-soft: rgb(157 176 197 / 0.15);
+  --area-admin-ink: #b9c8d8;
+  --st-expired: #ff6b6b;
+  --st-expired-soft: rgb(255 107 107 / 0.17);
+  --st-expired-ink: #ff9a9a;
+  --st-low: #fbbf24;
+  --st-low-soft: rgb(251 191 36 / 0.17);
+  --st-low-ink: #fcd36b;
+  --st-ok: #4ade80;
+  --st-ok-soft: rgb(74 222 128 / 0.15);
+  --st-ok-ink: #7ee8a4;
+}
+
+:root[data-test-build] {
+  --test-strip-h: 26px;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* 2. REDUCED EFFECTS                                                                          */
+/*    Set by ui/appearance.ts on <html data-effects="reduced"> (owner choice, or automatic on  */
+/*    a low-end device, reduced-motion / reduced-transparency / high-contrast preferences).    */
+/*    No backdrop blur anywhere; glass becomes a solid, slightly translucent fill; motion off. */
+/* ------------------------------------------------------------------------------------------ */
+:root[data-effects='reduced'] {
+  --bf: none;
+  --bf-strong: none;
+  --glass-0: rgb(255 255 255 / 0.88);
+  --glass-1: rgb(255 255 255 / 0.95);
+  --glass-2: rgb(255 255 255 / 0.97);
+  --glass-3: rgb(255 255 255 / 0.99);
+  --shadow-1: 0 1px 2px rgb(10 40 70 / 0.1);
+  --shadow-2: 0 2px 6px rgb(10 40 70 / 0.14);
+  --shadow-3: 0 6px 18px rgb(10 40 70 / 0.24);
+  --dur-fast: 0ms;
+  --dur-med: 0ms;
+  --dur-slow: 0ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-effects='reduced']:not([data-theme='light']) {
+    --glass-0: rgb(22 38 56 / 0.9);
+    --glass-1: rgb(22 38 56 / 0.96);
+    --glass-2: rgb(26 44 64 / 0.98);
+    --glass-3: rgb(30 50 72 / 0.99);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 2px 6px rgb(0 0 0 / 0.5);
+    --shadow-3: 0 6px 18px rgb(0 0 0 / 0.6);
+  }
+}
+:root[data-effects='reduced'][data-theme='dark'] {
+  --glass-0: rgb(22 38 56 / 0.9);
+  --glass-1: rgb(22 38 56 / 0.96);
+  --glass-2: rgb(26 44 64 / 0.98);
+  --glass-3: rgb(30 50 72 / 0.99);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 2px 6px rgb(0 0 0 / 0.5);
+  --shadow-3: 0 6px 18px rgb(0 0 0 / 0.6);
+}
+:root[data-effects='reduced'] *,
+:root[data-effects='reduced'] *::before,
+:root[data-effects='reduced'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+/* A browser without backdrop-filter gets the solid fills too, so text never sits on a busy blur-less
+   translucent layer. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass-1: rgb(255 255 255 / 0.92);
+    --glass-2: rgb(255 255 255 / 0.96);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* 3. BASE + BACKDROP                                                                          */
+/* ------------------------------------------------------------------------------------------ */
+html {
+  -webkit-text-size-adjust: 100%;
+  min-height: 100%;
+  /* One static, painted-once mesh the glass can pick colour up from. It lives on the root so it
+     also covers a full-length page, and it costs nothing per frame. */
+  background:
+    radial-gradient(900px 620px at 6% -8%, rgb(var(--brand-primary-rgb) / 0.3), transparent 62%),
+    radial-gradient(
+      820px 600px at 104% 2%,
+      rgb(var(--brand-secondary-rgb) / 0.24),
+      transparent 60%
+    ),
+    radial-gradient(760px 560px at 40% 100%, rgb(var(--brand-accent-rgb) / 0.2), transparent 62%),
+    var(--canvas);
+  background-repeat: no-repeat;
+  background-color: var(--canvas);
+}
+:root[data-effects='reduced'] {
+  background:
+    radial-gradient(900px 620px at 6% -8%, rgb(var(--brand-primary-rgb) / 0.14), transparent 62%),
+    var(--canvas);
+  background-repeat: no-repeat;
+}
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: 1.45;
+  color: var(--fg-1);
+  background: transparent;
+  min-height: 100vh;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+::selection {
+  background: rgb(var(--brand-primary-rgb) / 0.28);
+}
+:focus-visible {
+  outline: 3px solid rgb(var(--brand-primary-rgb) / 0.55);
+  outline-offset: 2px;
+}
+/* Money and counts: aligned digits, no jitter when totals change. */
+.ds-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.01em;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* 4. COMPONENTS                                                                               */
+/* ------------------------------------------------------------------------------------------ */
+
+/* GlassPanel ---------------------------------------------------------------------------- */
+.ds-glass {
+  position: relative;
+  background: var(--glass-1);
+  -webkit-backdrop-filter: var(--bf);
+  backdrop-filter: var(--bf);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-1), var(--inner-light);
+  border-radius: var(--r-lg);
+}
+.ds-glass[data-level='0'] {
+  background: var(--glass-0);
+  box-shadow: var(--inner-light);
+}
+.ds-glass[data-level='2'] {
+  background: var(--glass-2);
+  box-shadow: var(--shadow-2), var(--inner-light);
+}
+.ds-glass[data-level='3'] {
+  background: var(--glass-3);
+  -webkit-backdrop-filter: var(--bf-strong);
+  backdrop-filter: var(--bf-strong);
+  box-shadow: var(--shadow-3), var(--inner-light);
+}
+/* Area-tinted panel: a thin coloured top edge says where you are. */
+.ds-glass[data-area] {
+  --area: var(--area-sales);
+  border-top: 2px solid var(--area);
+}
+[data-area='sales'] {
+  --area: var(--area-sales);
+  --area-soft: var(--area-sales-soft);
+  --area-ink: var(--area-sales-ink);
+}
+[data-area='stock'] {
+  --area: var(--area-stock);
+  --area-soft: var(--area-stock-soft);
+  --area-ink: var(--area-stock-ink);
+}
+[data-area='wholesale'] {
+  --area: var(--area-wholesale);
+  --area-soft: var(--area-wholesale-soft);
+  --area-ink: var(--area-wholesale-ink);
+}
+[data-area='reports'] {
+  --area: var(--area-reports);
+  --area-soft: var(--area-reports-soft);
+  --area-ink: var(--area-reports-ink);
+}
+[data-area='alerts'] {
+  --area: var(--area-alerts);
+  --area-soft: var(--area-alerts-soft);
+  --area-ink: var(--area-alerts-ink);
+}
+[data-area='admin'] {
+  --area: var(--area-admin);
+  --area-soft: var(--area-admin-soft);
+  --area-ink: var(--area-admin-ink);
+}
+
+/* Toolbar ------------------------------------------------------------------------------- */
+.ds-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--r-lg);
+}
+.ds-header {
+  position: sticky;
+  top: var(--test-strip-h);
+  z-index: 40;
+  margin: var(--sp-3) var(--sp-3) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-xl);
+}
+
+/* SegmentedNav ---------------------------------------------------------------------------- */
+.ds-seg {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-pill);
+  background: var(--glass-0);
+  border: 1px solid var(--hairline);
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+.ds-seg::-webkit-scrollbar {
+  display: none;
+}
+.ds-seg-item {
+  --area: var(--area-sales);
+  --area-soft: var(--area-sales-soft);
+  --area-ink: var(--area-sales-ink);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-med) var(--ease-out),
+    color var(--dur-med) var(--ease-out),
+    transform var(--dur-med) var(--ease-spring),
+    box-shadow var(--dur-med) var(--ease-out);
+}
+.ds-seg-item:hover {
+  background: var(--hover);
+  color: var(--fg-1);
+}
+.ds-seg-item:active {
+  transform: scale(0.96);
+}
+.ds-seg-item[aria-current='page'] {
+  background: var(--glass-3);
+  color: var(--area-ink);
+  box-shadow:
+    var(--shadow-1),
+    inset 0 0 0 1px var(--area-soft);
+}
+.ds-seg-item[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 16px;
+  height: 3px;
+  margin-left: -8px;
+  border-radius: 3px;
+  background: var(--area);
+}
+.ds-seg-item svg {
+  width: 16px;
+  height: 16px;
+  color: var(--area);
+}
+
+/* Buttons ------------------------------------------------------------------------------- */
+.ds-btn {
+  --btn-bg: var(--glass-2);
+  --btn-fg: var(--fg-1);
+  --btn-border: var(--hairline-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  line-height: 1.1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--shadow-1), var(--inner-light);
+  transition:
+    transform var(--dur-med) var(--ease-spring),
+    box-shadow var(--dur-med) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    filter var(--dur-fast) var(--ease-out);
+}
+.ds-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-2), var(--inner-light);
+}
+.ds-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+  box-shadow: var(--shadow-1);
+}
+.ds-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.ds-btn[data-variant='primary'] {
+  --btn-bg: var(--grad-brand);
+  --btn-fg: var(--fg-on-brand);
+  --btn-border: transparent;
+  background: var(--grad-brand);
+  text-shadow: 0 1px 0 rgb(0 0 0 / 0.18);
+}
+.ds-btn[data-variant='primary']:hover:not(:disabled) {
+  filter: brightness(1.07) saturate(1.05);
+}
+.ds-btn[data-variant='success'] {
+  --btn-fg: #fff;
+  --btn-border: transparent;
+  background: linear-gradient(135deg, #15803d, #0f766e);
+  text-shadow: 0 1px 0 rgb(0 0 0 / 0.2);
+}
+.ds-btn[data-variant='success']:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.ds-btn[data-variant='danger'] {
+  --btn-fg: #fff;
+  --btn-border: transparent;
+  background: linear-gradient(135deg, #b91c1c, #e11d48);
+  text-shadow: 0 1px 0 rgb(0 0 0 / 0.2);
+}
+.ds-btn[data-variant='warm'] {
+  --btn-fg: #2b1700;
+  --btn-border: transparent;
+  background: var(--grad-warm);
+}
+.ds-btn[data-variant='ghost'] {
+  --btn-bg: transparent;
+  --btn-border: transparent;
+  box-shadow: none;
+  color: var(--accent-ink);
+}
+.ds-btn[data-variant='ghost']:hover:not(:disabled) {
+  background: var(--hover);
+  box-shadow: none;
+  transform: none;
+}
+.ds-btn[data-variant='tonal'] {
+  --btn-bg: var(--area-soft, var(--area-sales-soft));
+  --btn-fg: var(--area-ink, var(--area-sales-ink));
+  --btn-border: transparent;
+  box-shadow: none;
+}
+.ds-btn[data-size='sm'] {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+}
+.ds-btn[data-size='lg'] {
+  min-height: 48px;
+  padding: 0 22px;
+  font-size: var(--fs-base);
+  border-radius: var(--r-lg);
+}
+.ds-btn[data-size='xl'] {
+  min-height: 56px;
+  padding: 0 28px;
+  font-size: var(--fs-lg);
+  border-radius: var(--r-lg);
+}
+
+/* Pill / Badge ---------------------------------------------------------------------------- */
+.ds-pill {
+  --tone: var(--fg-2);
+  --tone-soft: var(--hover);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--tone-soft);
+  color: var(--tone);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.ds-pill[data-dot]::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--tone-soft);
+}
+button.ds-pill {
+  cursor: pointer;
+  transition: transform var(--dur-med) var(--ease-spring);
+}
+button.ds-pill:active {
+  transform: scale(0.95);
+}
+.ds-pill[data-tone='brand'] {
+  --tone: var(--accent-ink);
+  --tone-soft: var(--selected);
+}
+.ds-pill[data-tone='sales'] {
+  --tone: var(--area-sales-ink);
+  --tone-soft: var(--area-sales-soft);
+}
+.ds-pill[data-tone='stock'] {
+  --tone: var(--area-stock-ink);
+  --tone-soft: var(--area-stock-soft);
+}
+.ds-pill[data-tone='wholesale'] {
+  --tone: var(--area-wholesale-ink);
+  --tone-soft: var(--area-wholesale-soft);
+}
+.ds-pill[data-tone='reports'] {
+  --tone: var(--area-reports-ink);
+  --tone-soft: var(--area-reports-soft);
+}
+.ds-pill[data-tone='alerts'] {
+  --tone: var(--area-alerts-ink);
+  --tone-soft: var(--area-alerts-soft);
+}
+.ds-pill[data-tone='expired'] {
+  --tone: var(--st-expired-ink);
+  --tone-soft: var(--st-expired-soft);
+}
+.ds-pill[data-tone='low'] {
+  --tone: var(--st-low-ink);
+  --tone-soft: var(--st-low-soft);
+}
+.ds-pill[data-tone='ok'] {
+  --tone: var(--st-ok-ink);
+  --tone-soft: var(--st-ok-soft);
+}
+.ds-pill[data-tone='solid-alert'] {
+  --tone: #fff;
+  --tone-soft: linear-gradient(135deg, #be123c, #e11d48);
+  background: var(--tone-soft);
+}
+.ds-pill[data-tone='solid-ok'] {
+  --tone: #fff;
+  background: linear-gradient(135deg, #15803d, #0f766e);
+}
+
+/* StatCard ------------------------------------------------------------------------------ */
+.ds-stat {
+  --area: var(--area-sales);
+  --area-soft: var(--area-sales-soft);
+  --area-ink: var(--area-sales-ink);
+  padding: var(--sp-4) var(--sp-4) var(--sp-4);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.ds-stat::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--area), transparent);
+}
+.ds-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.ds-stat-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  background: var(--area-soft);
+  color: var(--area-ink);
+}
+.ds-stat-value {
+  margin-top: 6px;
+  font-size: var(--fs-2xl);
+  font-weight: 760;
+  line-height: 1.1;
+  color: var(--fg-1);
+}
+.ds-stat-hint {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--fg-3);
+}
+
+/* Inputs -------------------------------------------------------------------------------- */
+.ds-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--field-border);
+  background: var(--field-bg);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: var(--fs-base);
+  box-shadow: inset 0 1px 2px rgb(10 40 70 / 0.06);
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-med) var(--ease-out);
+}
+.ds-input::placeholder {
+  color: var(--fg-3);
+}
+.ds-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgb(var(--brand-primary-rgb) / 0.22);
+}
+.ds-input[data-size='lg'] {
+  min-height: 52px;
+  font-size: var(--fs-lg);
+  border-radius: var(--r-lg);
+  padding: 0 18px 0 46px;
+}
+.ds-field-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.ds-search {
+  position: relative;
+}
+.ds-search > svg {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  margin-top: -10px;
+  color: var(--accent);
+  pointer-events: none;
+}
+.ds-kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--hairline-strong);
+  border-bottom-width: 2px;
+  background: var(--glass-2);
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* Table --------------------------------------------------------------------------------- */
+.ds-table-wrap {
+  overflow-x: auto;
+  border-radius: var(--r-lg);
+}
+.ds-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-sm);
+}
+.ds-table th {
+  position: sticky;
+  top: 0;
+  padding: 10px 14px;
+  text-align: left;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  background: var(--glass-2);
+  border-bottom: 1px solid var(--hairline-strong);
+}
+.ds-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--fg-1);
+}
+.ds-table tbody tr {
+  transition: background var(--dur-fast) var(--ease-out);
+}
+.ds-table tbody tr:hover {
+  background: var(--hover);
+}
+.ds-table tbody tr[aria-selected='true'] {
+  background: var(--selected);
+}
+.ds-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ds-table .ds-right {
+  text-align: right;
+}
+
+/* List rows (search results, cart lines) --------------------------------------------------- */
+.ds-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    transform var(--dur-med) var(--ease-spring);
+}
+.ds-row:hover {
+  background: var(--hover);
+}
+.ds-row[data-selected='true'] {
+  background: var(--selected);
+  border-color: rgb(var(--brand-primary-rgb) / 0.35);
+}
+.ds-row:active {
+  transform: scale(0.992);
+}
+
+/* Modal / Sheet ------------------------------------------------------------------------- */
+.ds-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: ds-fade var(--dur-med) var(--ease-out) both;
+}
+:root[data-effects='reduced'] .ds-scrim {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.ds-modal {
+  width: 100%;
+  max-width: 34rem;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  padding: var(--sp-5);
+  border-radius: var(--r-xl);
+  animation: ds-pop var(--dur-slow) var(--ease-spring) both;
+}
+.ds-modal[data-size='sm'] {
+  max-width: 24rem;
+}
+@keyframes ds-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ds-pop {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+}
+@keyframes ds-sheet {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+/* Toast --------------------------------------------------------------------------------- */
+.ds-toast-region {
+  position: fixed;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  max-width: min(24rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+.ds-toast {
+  --area: var(--accent);
+  display: flex;
+  gap: var(--sp-3);
+  align-items: flex-start;
+  padding: 12px 16px;
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+  pointer-events: auto;
+  animation: ds-pop var(--dur-slow) var(--ease-spring) both;
+  border-left: 4px solid var(--area);
+}
+
+/* Banners (inline notices) -------------------------------------------------------------- */
+.ds-banner {
+  --tone: var(--accent-ink);
+  --tone-soft: var(--selected);
+  padding: 10px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline-strong);
+  background: var(--tone-soft);
+  color: var(--tone);
+  font-size: var(--fs-sm);
+  font-weight: 560;
+}
+.ds-banner[data-tone='expired'] {
+  --tone: var(--st-expired-ink);
+  --tone-soft: var(--st-expired-soft);
+}
+.ds-banner[data-tone='low'] {
+  --tone: var(--st-low-ink);
+  --tone-soft: var(--st-low-soft);
+}
+.ds-banner[data-tone='ok'] {
+  --tone: var(--st-ok-ink);
+  --tone-soft: var(--st-ok-soft);
+}
+
+/* Avatar -------------------------------------------------------------------------------- */
+.ds-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--grad-brand);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 750;
+  flex: none;
+}
+
+/* Brand tile ---------------------------------------------------------------------------- */
+.ds-logo-tile {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 12px;
+  background: var(--grad-brand);
+  color: #fff;
+  box-shadow:
+    var(--shadow-1),
+    inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+
+/* TEST build strip ---------------------------------------------------------------------- */
+.ds-test-strip {
+  position: sticky;
+  top: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: var(--test-strip-h);
+  padding: 0 12px;
+  background:
+    repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.1) 0 8px, transparent 8px 16px),
+    linear-gradient(90deg, #9f1239, #dc2626 50%, #9f1239);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  box-shadow: 0 1px 6px rgb(120 10 30 / 0.4);
+}
+.ds-test-strip .ds-test-note {
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  opacity: 0.92;
+}
+
+/* Layout helpers ------------------------------------------------------------------------ */
+.ds-main {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: var(--sp-4) var(--sp-3) var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+@media (min-width: 768px) {
+  .ds-main {
+    padding: var(--sp-5) var(--sp-5) var(--sp-6);
+    gap: var(--sp-5);
+  }
+  .ds-header {
+    margin: var(--sp-3) var(--sp-4) 0;
+  }
+}
+@media (min-width: 1280px) {
+  .ds-main {
+    padding: var(--sp-5) var(--sp-6) var(--sp-6);
+  }
+  .ds-header {
+    margin: var(--sp-3) var(--sp-5) 0;
+  }
+}
+@media (max-width: 767px) {
+  .ds-header {
+    border-radius: var(--r-lg);
+    padding: var(--sp-2) var(--sp-3);
+  }
+  .ds-modal {
+    padding: var(--sp-4);
+    border-radius: var(--r-lg);
+  }
+  .ds-hide-phone {
+    display: none !important;
+  }
+  /* Modals become bottom sheets on a phone. */
+  .ds-scrim[data-sheet] {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .ds-scrim[data-sheet] .ds-modal {
+    max-width: none;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    max-height: 92vh;
+    animation-name: ds-sheet;
+    animation-timing-function: var(--ease-out);
+  }
+}
+@media (max-width: 1023px) {
+  .ds-hide-tablet {
+    display: none !important;
+  }
+}
+/* Touch targets: 44px on tablet and phone, and on any coarse pointer. */
+@media (max-width: 1023px), (pointer: coarse) {
+  .ds-btn {
+    min-height: 44px;
+  }
+  .ds-btn[data-size='sm'] {
+    min-height: 40px;
+  }
+  .ds-seg-item {
+    min-height: 40px;
+  }
+  .ds-input {
+    min-height: 44px;
+  }
+  .ds-row {
+    min-height: 52px;
+  }
+  button.ds-pill {
+    min-height: 36px;
+  }
+}
+
+/* Sticky action bar (cart total + tender) so the next step is always on screen on small devices. */
+.ds-actionbar {
+  border-radius: var(--r-lg);
+}
+@media (max-width: 1023px) {
+  .ds-actionbar {
+    position: sticky;
+    bottom: var(--sp-2);
+    z-index: 30;
+    box-shadow: var(--shadow-2), var(--inner-light);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* 5. COMPATIBILITY LAYER (screens that are not restyled until UI2)                            */
+/*    Unlayered, so it wins over Tailwind utilities. It lets the old slate/teal/white classes  */
+/*    follow the glass surfaces and the dark theme. Delete as UI2 converts each screen.        */
+/* ------------------------------------------------------------------------------------------ */
+.bg-white {
+  background-color: var(--glass-2);
+}
+.bg-slate-50 {
+  background-color: var(--hover);
+}
+.border-slate-200,
+.border-slate-100 {
+  border-color: var(--hairline);
+}
+.border-slate-300 {
+  border-color: var(--field-border);
+}
+.divide-slate-100 > :not(:last-child),
+.divide-slate-200 > :not(:last-child) {
+  border-color: var(--hairline);
+}
+.text-slate-900,
+.text-slate-800,
+.text-slate-950 {
+  color: var(--fg-1);
+}
+.text-slate-700,
+.text-slate-600 {
+  color: var(--fg-2);
+}
+.text-slate-500,
+.text-slate-400 {
+  color: var(--fg-3);
+}
+.text-teal-700,
+.text-teal-800,
+.text-teal-900 {
+  color: var(--accent-ink);
+}
+.bg-teal-50 {
+  background-color: var(--selected);
+}
+.border-teal-200 {
+  border-color: rgb(var(--brand-primary-rgb) / 0.35);
+}
+.text-red-600,
+.text-red-700,
+.text-red-800,
+.text-red-900 {
+  color: var(--st-expired-ink);
+}
+.bg-red-50 {
+  background-color: var(--st-expired-soft);
+}
+.border-red-200,
+.border-red-300 {
+  border-color: var(--st-expired);
+}
+.text-amber-700,
+.text-amber-800,
+.text-amber-900,
+.text-amber-950 {
+  color: var(--st-low-ink);
+}
+.bg-amber-50,
+.bg-amber-100 {
+  background-color: var(--st-low-soft);
+}
+.border-amber-300 {
+  border-color: var(--st-low);
+}
+.text-emerald-700,
+.text-emerald-800,
+.text-emerald-900 {
+  color: var(--st-ok-ink);
+}
+.bg-emerald-50 {
+  background-color: var(--st-ok-soft);
+}
+.shadow-xs {
+  box-shadow: var(--shadow-1);
+}
+input:not([type='checkbox']):not([type='radio']):not([type='file']),
+select,
+textarea {
+  color: var(--fg-1);
+}
+.hover\:bg-slate-50:hover,
+.hover\:bg-slate-100:hover {
+  background-color: var(--hover);
+}
+/* Fixed overlays used by the other screens get the same glass scrim. */
+.bg-slate-900\/50 {
+  background-color: var(--scrim);
+}

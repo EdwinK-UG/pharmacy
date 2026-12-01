@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { readBackupSettings, readLastBackups } from './actions.js';
 import { ago } from './format.js';
 import { useBackupStatus } from './status.js';
+import { Pill } from '../ui/components.js';
+import { Icon } from '../ui/Icon.js';
 
 /** "Last backup" in the header, always visible; red when overdue (the alert says it in words). */
 export function BackupChip({ onOpen, refreshKey }: { onOpen: () => void; refreshKey: number }) {
@@ -36,15 +38,15 @@ export function BackupChip({ onOpen, refreshKey }: { onOpen: () => void; refresh
 
   if (!label) return null;
   return (
-    <button
-      type="button"
+    <Pill
+      as="button"
+      tone={label.overdue ? 'solid-alert' : 'stock'}
+      dot={!label.overdue}
       data-testid="backup-chip"
       onClick={onOpen}
-      className={`rounded-full px-3 py-1 text-xs font-medium ${
-        label.overdue ? 'bg-red-600 text-white' : 'bg-teal-900/50 text-teal-50'
-      }`}
     >
+      <Icon name="cloud" size={14} />
       {label.text}
-    </button>
+    </Pill>
   );
 }

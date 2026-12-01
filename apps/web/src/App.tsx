@@ -36,6 +36,19 @@ import { useServiceWorker } from './pwa.js';
 import { ReceivingView } from './receiving/ReceivingView.js';
 import { ReportsView } from './reports/ReportsView.js';
 import { BrandMark } from './brand/BrandMark.js';
+import { AppearanceMenu } from './ui/AppearanceMenu.js';
+import {
+  Button,
+  GlassPanel,
+  Pill,
+  SegmentedNav,
+  ToastProvider,
+  type NavItem,
+} from './ui/components.js';
+import { Icon } from './ui/Icon.js';
+
+const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
+import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
 import { LicenceGate } from './licence/LicenceGate.js';
 import { LicencePanel } from './licence/LicencePanel.js';
@@ -93,8 +106,22 @@ export function App() {
       </Suspense>
     );
   }
+  if (
+    __DAWA_ENABLE_SPIKES__ &&
+    Gallery !== null &&
+    typeof window !== 'undefined' &&
+    window.location.search.includes('ds=1')
+  ) {
+    return (
+      <ToastProvider>
+        <Suspense fallback={null}>
+          <Gallery />
+        </Suspense>
+      </ToastProvider>
+    );
+  }
   return (
-    <>
+    <ToastProvider>
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
@@ -105,8 +132,29 @@ export function App() {
           </BackgroundServices>
         </LicenceGate>
       </LicenceProvider>
-    </>
+    </ToastProvider>
   );
+}
+
+/** The licence pill in the header: one word, a colour, and the licence screen one click away. */
+function licenceTone_(state: string | undefined): {
+  tone: 'ok' | 'low' | 'expired' | 'neutral';
+  label: string;
+} {
+  switch (state) {
+    case 'active':
+      return { tone: 'ok', label: 'Licensed' };
+    case 'grace':
+      return { tone: 'low', label: 'Grace period' };
+    case 'maintenance_lapsed':
+      return { tone: 'neutral', label: 'Updates ended' };
+    case 'read_only':
+      return { tone: 'expired', label: 'Read-only' };
+    case undefined:
+      return { tone: 'neutral', label: 'Checking licence' };
+    default:
+      return { tone: 'expired', label: 'Licence problem' };
+  }
 }
 
 function AppShell() {
@@ -605,182 +653,192 @@ function AppShell() {
   const isIdle = !quickAddOpen && !posActive && !auth.approvalOpen && auth.user !== null;
   const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
+  const online = useOnline();
+  const navItems: NavItem[] = [
+    ...(retailEnabled
+      ? [
+          {
+            id: 'retail_pos',
+            label: 'Retail POS',
+            testId: 'nav-retail-pos',
+            area: 'sales' as const,
+            icon: 'cart' as const,
+          },
+        ]
+      : []),
+    {
+      id: 'receiving',
+      label: 'Receiving (GRN)',
+      testId: 'nav-receiving',
+      area: 'stock',
+      icon: 'box',
+    },
+    ...(wholesaleEnabled
+      ? [
+          {
+            id: 'wholesale_desk',
+            label: 'Wholesale Desk (Alt+W)',
+            testId: 'nav-wholesale',
+            area: 'wholesale' as const,
+            icon: 'truck' as const,
+          },
+        ]
+      : []),
+    { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
+    { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
+    ...(auth.can('backup.manage')
+      ? [
+          {
+            id: 'backup',
+            label: 'Backups',
+            testId: 'nav-backup',
+            area: 'admin' as const,
+            icon: 'cloud' as const,
+          },
+        ]
+      : []),
+    ...(auth.can('reports.view')
+      ? [
+          {
+            id: 'reports',
+            label: 'Reports',
+            testId: 'nav-reports',
+            area: 'reports' as const,
+            icon: 'chart' as const,
+          },
+        ]
+      : []),
+    ...(auth.can('audit.view')
+      ? [
+          {
+            id: 'audit',
+            label: 'Audit',
+            testId: 'nav-audit',
+            area: 'admin' as const,
+            icon: 'doc' as const,
+          },
+        ]
+      : []),
+  ];
+  const licenceTone = licenceTone_(licence.status?.state);
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      <header className="bg-[var(--brand-primary)] text-white px-6 py-4 flex items-center justify-between shadow-sm">
-        <div>
-          <BrandMark />
-          <p className="text-xs text-teal-100">
-            {tenant.legalName} &middot; {tenant.premisesLicenceNo} &middot; {tenant.address}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <DutyControl />
-          {auth.user && (
-            <div
-              data-testid="session-chip"
-              className="flex items-center gap-2 rounded-full bg-teal-900/50 px-3 py-1 text-xs"
-            >
-              <span data-testid="session-user" className="font-semibold">
-                {auth.user.displayName}
-              </span>
-              <span data-testid="session-role" className="opacity-80">
-                {ROLE_LABELS[auth.user.role]}
-              </span>
-              <button
-                type="button"
-                data-testid="session-switch"
-                onClick={auth.switchUser}
-                className="underline"
-              >
-                Switch user
-              </button>
-              <button
-                type="button"
-                data-testid="session-lock"
-                onClick={auth.lock}
-                className="underline"
-              >
-                Lock
-              </button>
-            </div>
-          )}
-          {auth.can('backup.manage') && (
-            <BackupChip onOpen={() => setDesk('backup')} refreshKey={stockVersion} />
-          )}
-          {offlineReady && (
-            <span
-              data-testid="offline-badge"
-              className="rounded-full bg-teal-900/50 px-3 py-1 text-xs font-medium"
-            >
-              Offline-First Ready
+    <div className="flex min-h-screen flex-col text-fg-1">
+      <GlassPanel as="header" level={2} className="ds-header">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_21rem] items-center gap-3">
+            <span className="ds-logo-tile" aria-hidden="true">
+              <Icon name="cross" size={20} />
             </span>
-          )}
-          {updateAvailable && isIdle && (
-            <button
-              type="button"
-              onClick={applyUpdateIfIdle}
-              className="rounded-full bg-amber-400 text-slate-950 px-3 py-1 text-xs font-semibold"
-            >
-              Update Ready (Idle)
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="nav-alerts"
-            onClick={() => setDesk('alerts')}
-            aria-label={`Alerts (Alt+A), ${String(alerts.unread)} unread`}
-            className={`relative rounded-lg px-3 py-1.5 text-sm font-medium ${
-              desk === 'alerts' ? 'bg-white text-teal-900' : 'bg-teal-900/40 text-teal-50'
-            }`}
-          >
-            Alerts
-            {alerts.unread > 0 && (
-              <span
-                data-testid="alerts-badge"
-                className="ml-1.5 rounded-full bg-red-600 px-1.5 py-0.5 text-xs font-semibold text-white"
+            <div className="min-w-0">
+              <BrandMark />
+              <p className="ds-hide-phone truncate text-xs text-fg-3">
+                {tenant.legalName} &middot; {tenant.premisesLicenceNo} &middot; {tenant.address}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <DutyControl />
+            {auth.user && (
+              <div
+                data-testid="session-chip"
+                className="flex items-center gap-2 rounded-full border border-hairline bg-glass-1 py-1 pl-1 pr-2 text-xs"
               >
-                {alerts.unread}
-              </span>
+                <span className="ds-avatar" aria-hidden="true">
+                  {auth.user.displayName.trim().charAt(0).toUpperCase()}
+                </span>
+                <span className="leading-tight">
+                  <span data-testid="session-user" className="block font-semibold text-fg-1">
+                    {auth.user.displayName}
+                  </span>
+                  <span data-testid="session-role" className="ds-hide-phone block text-fg-3">
+                    {ROLE_LABELS[auth.user.role]}
+                  </span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="session-switch"
+                  onClick={auth.switchUser}
+                  aria-label="Switch user"
+                  className="!px-2"
+                >
+                  <Icon name="switch" size={15} />
+                  <span className="ds-hide-phone">Switch user</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="session-lock"
+                  onClick={auth.lock}
+                  aria-label="Lock"
+                  className="!px-2"
+                >
+                  <Icon name="lock" size={15} />
+                  <span className="ds-hide-phone">Lock</span>
+                </Button>
+              </div>
             )}
-          </button>
-          <div className="flex rounded-lg bg-teal-900/40 p-1 text-sm">
-            {retailEnabled && (
-              <button
-                type="button"
-                data-testid="nav-retail-pos"
-                onClick={() => setDesk('retail_pos')}
-                className={`px-3 py-1 rounded-md font-medium transition ${
-                  desk === 'retail_pos' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-                }`}
-              >
-                Retail POS
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="nav-receiving"
-              onClick={() => setDesk('receiving')}
-              className={`px-3 py-1 rounded-md font-medium transition ${
-                desk === 'receiving' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-              }`}
-            >
-              Receiving (GRN)
-            </button>
-            {wholesaleEnabled && (
-              <button
-                type="button"
-                data-testid="nav-wholesale"
-                onClick={() => setDesk('wholesale_desk')}
-                className={`px-3 py-1 rounded-md font-medium transition ${
-                  desk === 'wholesale_desk' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-                }`}
-              >
-                Wholesale Desk (Alt+W)
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="nav-users"
-              onClick={() => setDesk('users')}
-              className={`px-3 py-1 rounded-md font-medium transition ${
-                desk === 'users' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-              }`}
-            >
-              Users
-            </button>
-            <button
-              type="button"
-              data-testid="nav-licence"
-              onClick={() => setDesk('licence')}
-              className={`px-3 py-1 rounded-md font-medium transition ${
-                desk === 'licence' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-              }`}
-            >
-              Licence
-            </button>
             {auth.can('backup.manage') && (
-              <button
-                type="button"
-                data-testid="nav-backup"
-                onClick={() => setDesk('backup')}
-                className={`px-3 py-1 rounded-md font-medium transition ${
-                  desk === 'backup' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-                }`}
-              >
-                Backups
-              </button>
+              <BackupChip onOpen={() => setDesk('backup')} refreshKey={stockVersion} />
             )}
-            {auth.can('reports.view') && (
-              <button
-                type="button"
-                data-testid="nav-reports"
-                onClick={() => setDesk('reports')}
-                className={`px-3 py-1 rounded-md font-medium transition ${
-                  desk === 'reports' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-                }`}
-              >
-                Reports
-              </button>
+            {offlineReady && (
+              <Pill tone="ok" dot data-testid="offline-badge" aria-label="Offline-First Ready">
+                <span className="ds-hide-phone">Offline-First Ready</span>
+                <span className="md:hidden">Offline OK</span>
+              </Pill>
             )}
-            {auth.can('audit.view') && (
-              <button
-                type="button"
-                data-testid="nav-audit"
-                onClick={() => setDesk('audit')}
-                className={`px-3 py-1 rounded-md font-medium transition ${
-                  desk === 'audit' ? 'bg-white text-teal-900 shadow-xs' : 'text-teal-100'
-                }`}
-              >
-                Audit
-              </button>
+            {!online && (
+              <Pill tone="low" data-testid="offline-indicator">
+                <Icon name="wifiOff" size={14} />
+                No internet: selling continues
+              </Pill>
             )}
+            <Pill
+              as="button"
+              tone={licenceTone.tone}
+              data-testid="licence-pill"
+              onClick={() => setDesk('licence')}
+              aria-label={`Licence: ${licenceTone.label}`}
+            >
+              <Icon name="shield" size={14} />
+              <span className="ds-hide-phone">{licenceTone.label}</span>
+            </Pill>
+            {updateAvailable && isIdle && (
+              <Button variant="warm" size="sm" onClick={applyUpdateIfIdle}>
+                Update Ready (Idle)
+              </Button>
+            )}
+            <Pill
+              as="button"
+              tone={alerts.unread > 0 ? 'solid-alert' : 'alerts'}
+              data-testid="nav-alerts"
+              onClick={() => setDesk('alerts')}
+              aria-current={desk === 'alerts' ? 'page' : undefined}
+              aria-label={`Alerts (Alt+A), ${String(alerts.unread)} unread`}
+            >
+              <Icon name="bell" size={14} />
+              Alerts
+              {alerts.unread > 0 && (
+                <span data-testid="alerts-badge" className="ds-num font-bold">
+                  {alerts.unread}
+                </span>
+              )}
+            </Pill>
+            <AppearanceMenu />
           </div>
         </div>
-      </header>
+        <SegmentedNav
+          label="Main"
+          className="mt-3"
+          items={navItems}
+          value={desk}
+          onChange={(id) => setDesk(id as DeskMode)}
+        />
+      </GlassPanel>
       <LicenceBanner onOpenLicence={() => setDesk('licence')} />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-6">
+      <main className="ds-main flex-1">
         {!showSpikeHarness &&
           (desk === 'retail_pos' ? (
             <RetailPos
@@ -801,7 +859,7 @@ function AppShell() {
             auth.can('reports.view') ? (
               <ReportsView />
             ) : (
-              <p className="text-sm text-slate-600">You are not allowed to open the reports.</p>
+              <p className="text-sm text-fg-2">You are not allowed to open the reports.</p>
             )
           ) : desk === 'licence' ? (
             <LicencePanel />
@@ -828,58 +886,57 @@ function AppShell() {
             />
           ))}
 
-        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-          <div className="flex items-center justify-between">
+        <GlassPanel as="section" className="p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold">Catalogue &amp; Seed Data</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="mt-0.5 text-xs text-fg-3">
                 {SEED_GENERICS.length} WHO INN generics seeded &middot; Integer UGX pricing
               </p>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="primary"
               data-testid="quick-add-product-btn"
               onClick={() => setQuickAddOpen(true)}
-              className="rounded-lg bg-[var(--brand-primary)] px-3.5 py-2 text-sm font-medium text-white hover:opacity-95"
             >
               + Quick Add Product (Alt+N)
-            </button>
+            </Button>
           </div>
 
           {ledgerError && (
-            <div
-              role="alert"
-              className="mt-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700"
-            >
+            <div role="alert" className="ds-banner mt-3" data-tone="expired">
               {ledgerError}
             </div>
           )}
 
           {catalogueItems.length > 0 && (
-            <ul data-testid="catalogue-list" className="mt-4 divide-y divide-slate-100 text-sm">
+            <ul data-testid="catalogue-list" className="mt-4 divide-y divide-hairline text-sm">
               {catalogueItems.map((item) => (
-                <li key={item.id} className="py-2.5 flex items-center justify-between">
+                <li
+                  key={item.id}
+                  className="flex flex-col gap-1 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                >
                   <div>
-                    <span className="font-medium text-slate-900">{item.brandName}</span>
+                    <span className="font-medium text-fg-1">{item.brandName}</span>
                     {item.strengthLabel && (
-                      <span className="ml-2 text-slate-600">{item.strengthLabel}</span>
+                      <span className="ml-2 text-fg-2">{item.strengthLabel}</span>
                     )}
-                    <span className="ml-2 text-xs text-slate-500">
+                    <span className="ml-2 text-xs text-fg-3">
                       {item.dosageForm}
                       {item.genericName ? ` · ${item.genericName}` : ''} · {item.regClass}
                     </span>
                   </div>
-                  <div className="text-right font-mono text-slate-800">
+                  <div className="ds-num whitespace-nowrap font-semibold text-fg-1 sm:text-right">
                     {formatUgx(ugx(item.packPriceUgx))}
                     {item.barcode && (
-                      <span className="ml-2 text-xs text-slate-400">{item.barcode}</span>
+                      <span className="ml-2 text-xs font-normal text-fg-3">{item.barcode}</span>
                     )}
                   </div>
                 </li>
               ))}
             </ul>
           )}
-        </section>
+        </GlassPanel>
 
         {__DAWA_TEST_MODE__ && (
           <SampleDataPanel
@@ -894,7 +951,7 @@ function AppShell() {
       </main>
 
       {licence.status?.showAttribution !== false && (
-        <footer data-testid="attribution" className="px-6 py-3 text-center text-xs text-slate-400">
+        <footer data-testid="attribution" className="px-6 py-3 text-center text-xs text-fg-3">
           Powered by Dawa
         </footer>
       )}
