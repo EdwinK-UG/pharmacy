@@ -787,12 +787,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">
-            Receiving (GRN) &amp; Data Capture Kit
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            The digital tick &middot; CSV/XLSX wizard, T0 digital PDF, T1 offline PaddleOCR photo
-            assistant, and FEFO negative-stock reconciliation
+          <h2 className="text-lg font-semibold text-slate-900">Receive stock</h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Pick the supplier, add what arrived (from a file, a photo or by hand), scan the boxes to
+            tick them off, then post.
           </p>
         </div>
 
@@ -1433,41 +1431,46 @@ export function ReceivingView({ catalogVersion, onGrnPosted }: ReceivingViewProp
 
       {/* Action Footer + Consented Data Capture Kit */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 pt-4">
-        <div className="flex items-center gap-2 text-xs text-slate-600">
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              data-testid="capture-kit-consent"
-              checked={captureConsent}
-              onChange={(e) => setCaptureConsent(e.target.checked)}
-            />
-            <span>
-              Consent to export redacted invoice + verified JSON (Data Capture Kit &rarr;{' '}
-              <code>data/fixtures-private/</code>)
-            </span>
-          </label>
-          <select
-            aria-label="Capture source kind"
-            data-testid="capture-kit-source-kind"
-            value={captureSourceKind}
-            onChange={(e) =>
-              setCaptureSourceKind(e.target.value === 'pack_photo' ? 'pack_photo' : 'invoice')
-            }
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
-          >
-            <option value="invoice">Invoice</option>
-            <option value="pack_photo">Pack Photo</option>
-          </select>
-          <button
-            type="button"
-            data-testid="capture-kit-export-btn"
-            disabled={!captureConsent || draft.lines.length === 0}
-            onClick={() => void handleExportCaptureBundle()}
-            className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40 hover:bg-slate-50"
-          >
-            Export Bundle
-          </button>
-        </div>
+        <details className="text-xs text-slate-600" data-testid="capture-kit">
+          <summary className="cursor-pointer font-medium text-fg-3">
+            Advanced: share an anonymised invoice
+          </summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                data-testid="capture-kit-consent"
+                checked={captureConsent}
+                onChange={(e) => setCaptureConsent(e.target.checked)}
+              />
+              <span>
+                Consent to export redacted invoice + verified JSON (Data Capture Kit &rarr;{' '}
+                <code>data/fixtures-private/</code>)
+              </span>
+            </label>
+            <select
+              aria-label="Capture source kind"
+              data-testid="capture-kit-source-kind"
+              value={captureSourceKind}
+              onChange={(e) =>
+                setCaptureSourceKind(e.target.value === 'pack_photo' ? 'pack_photo' : 'invoice')
+              }
+              className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+            >
+              <option value="invoice">Invoice</option>
+              <option value="pack_photo">Pack Photo</option>
+            </select>
+            <button
+              type="button"
+              data-testid="capture-kit-export-btn"
+              disabled={!captureConsent || draft.lines.length === 0}
+              onClick={() => void handleExportCaptureBundle()}
+              className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 disabled:opacity-40 hover:bg-slate-50"
+            >
+              Export Bundle
+            </button>
+          </div>
+        </details>
 
         <button
           type="button"

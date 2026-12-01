@@ -138,24 +138,101 @@ PLAN §4.1 budgets are measured with `e2e/performance.spec.ts` (numbers are in t
 Dark tokens are screen-only (`@media screen`). Printed pages (wholesale invoice and delivery note, recovery-key sheet,
 reports) always use the light tokens on a flat white page, whatever the system theme.
 
-## 4. App shell
+## 4. App shell and navigation (minimal by design)
 
-- **Header** (glass, sticky): brand tile and wordmark, tenant line, pharmacist-on-duty control, user chip with
-  Switch user and Lock, backup status, offline-ready / no-internet indicator, licence status pill, alerts pill with
-  unread count, Appearance, and the segmented navigation underneath.
+Goal: someone at the till is never stressed; each screen has one clear job and the rest is a click away.
+
+- **Navigation:** a slim glass rail on the left (icons with short labels; labels beside the icons from 1440 px), on a
+  phone a bottom bar. Top level: **Sell, Receive, Products, Wholesale, Reports** and **More** (Users, Backups,
+  Licence, Audit). Destinations a user may not open are not shown. `ui/Shell.tsx`.
+- **Top bar:** the pharmacy name, the pharmacist-on-duty control, **status dots with tooltips** (backup, offline-ready,
+  licence; red/amber only when something needs attention), a bell with an unread **badge**, Appearance, and the user
+  with Switch user and Lock. The licence banner only appears when the licence needs attention.
 - **TEST build strip:** staging and preview builds show a slim, sticky red strip on every screen (including sign-in
   and activation): `TEST BUILD · TEST — NOT FOR SALE`, plus the build label on wide screens. It is rendered only
   when `__DAWA_TEST_MODE__` is true, cannot be dismissed, and keeps its `data-testid="test-build-banner"`.
   Receipts, labels, invoices, reports and exports keep their own TEST stamps (unchanged).
 
+### Sell
+One big **Scan or search** field with a scanner icon and the hint "Scan a barcode or type a name"; USB scanners type
+into it. Beside it **Scan with camera** (getUserMedia + zxing-wasm, local and offline; a photo of the barcode if there is
+no camera or permission is refused). Keyboard shortcuts live behind a **?** popover, Print setup / Customer / scan a
+photo behind a **...** menu, and "No match? Add product" appears when a search finds nothing. The catalogue is no
+longer under the till.
+
+### Products
+The catalogue and what is on hand: find by name, generic or **barcode** (type, USB scan or camera), with stock and
+price, and **Add product** (also Alt+N and from Sell).
+
+### Receive
+Scan-to-tick takes a box barcode or GS1 DataMatrix by USB scanner or **Scan with camera**. The data-capture-kit
+consent is tucked under "Advanced".
+
+### Screens
+
+**Sell, with a cart**
+
+![Sell, with a cart](../../e2e/visual.spec.ts-snapshots/pos-cart-1280-light-chromium-linux.png)
+
+**Products**
+
+![Products](../../e2e/visual.spec.ts-snapshots/screen-products-1280-light-chromium-linux.png)
+
+**Receive**
+
+![Receive](../../e2e/visual.spec.ts-snapshots/screen-receive-1280-light-chromium-linux.png)
+
+**Wholesale**
+
+![Wholesale](../../e2e/visual.spec.ts-snapshots/screen-wholesale-1280-light-chromium-linux.png)
+
+**Reports**
+
+![Reports](../../e2e/visual.spec.ts-snapshots/screen-reports-1280-light-chromium-linux.png)
+
+**Alerts**
+
+![Alerts](../../e2e/visual.spec.ts-snapshots/screen-alerts-1280-light-chromium-linux.png)
+
+**Users (More)**
+
+![Users (More)](../../e2e/visual.spec.ts-snapshots/screen-users-1280-light-chromium-linux.png)
+
+**Backups (More)**
+
+![Backups (More)](../../e2e/visual.spec.ts-snapshots/screen-backups-1280-light-chromium-linux.png)
+
+**Licence (More)**
+
+![Licence (More)](../../e2e/visual.spec.ts-snapshots/screen-licence-1280-light-chromium-linux.png)
+
+**Sell on a phone**
+
+![Sell on a phone](../../e2e/visual.spec.ts-snapshots/pos-cart-390-light-chromium-linux.png)
+
+**Receive on a phone**
+
+![Receive on a phone](../../e2e/visual.spec.ts-snapshots/screen-receive-390-light-chromium-linux.png)
+
+**Sell, dark**
+
+![Sell, dark](../../e2e/visual.spec.ts-snapshots/pos-cart-1280-dark-chromium-linux.png)
+
+
+### Camera scanning
+`ui/CameraScanner.tsx`. About five frames a second are read, the scan stops the camera, and nothing is uploaded.
+`e2e/ui-layers.spec.ts` checks the button is on Sell, Products and Receive and that a camera-less browser gets the
+photo fallback.
+
 ## 5. Responsive
 
 | Width | Layout |
 |---|---|
-| 1280 and up | Header on two rows; POS is search (5 columns) beside cart (7 columns); keyboard hints visible |
-| 1024 | Same 5/7 grid; shell wraps its status chips as needed |
-| 768 (tablet) | Search above cart; total and tender bar sticks to the bottom; 44 px touch targets |
-| 390 (phone) | Compact header (icon-only user actions), nav scrolls inside its track, modals are bottom sheets |
+| 1440 and up | Rail with labels; Sell is search (5 columns) beside cart (7 columns) |
+| 1280 | Icon rail; same Sell grid |
+| 1024 | Icon rail; same 5/7 grid |
+| 768 (tablet) | Icon rail; search above cart; total and tender bar sticks to the bottom; 44 px touch targets |
+| 390 (phone) | Bottom bar (Sell, Receive, Products, Wholesale, More), compact top bar, modals are bottom sheets, wide tables scroll inside their own box |
 
 No horizontal page scroll at any width (asserted by `e2e/visual.spec.ts`).
 
@@ -172,9 +249,11 @@ DAWA_VISUAL=1 pnpm test:e2e e2e/visual.spec.ts                      # compare
 
 The gallery is at `/?ds=1` in E2E/spike builds only (never in a production build).
 
-## 7. Not restyled yet (UI2)
+## 7. The rest of the app
 
-Receiving, wholesale, reports, settings, users, backups and licence screens keep their markup. They inherit the
-tokens through a small compatibility layer at the end of `ds.css` (old `slate`/`teal`/`white` classes follow the
-glass surfaces and the dark theme) and the rounder Tailwind radii. Convert each screen to the components above
-and delete the matching compatibility rules.
+Receiving, wholesale, reports, users, backups, licence, alerts, audit and the first-run, activation and sign-in
+screens share the look: the shell, tokens and cards are native; the screens' older markup is restyled by a
+compatibility layer at the end of `ds.css` (old `slate`/`teal`/`white` classes follow the glass surfaces and the dark
+theme, old primary/success/danger buttons take the gradients, fields, tables and sub-tabs get one style, and wide
+tables scroll inside their own box on a phone). Convert a screen to the components above and delete the matching
+rules when it is next touched. `e2e/visual.spec.ts` shows every screen at 1280 (light and dark) and 390.

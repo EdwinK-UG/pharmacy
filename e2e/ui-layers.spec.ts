@@ -125,3 +125,45 @@ test('printed pages use the light theme even when the system is dark', async ({ 
   const screenText = await page.evaluate(() => getComputedStyle(document.body).color);
   expect(Math.min(...nums(screenText))).toBeGreaterThan(150);
 });
+
+test('Scan with camera is obvious on Sell, opens a scanner, and offers a photo when there is no camera', async ({
+  page,
+}) => {
+  await openApp(page);
+  // The scan field and the camera button are the first things on the Sell screen.
+  await expect(page.getByTestId('pos-search-input')).toHaveAttribute(
+    'placeholder',
+    /Scan a barcode or type a name/,
+  );
+  const camera = page.getByTestId('scan-camera-btn');
+  await expect(camera).toBeVisible();
+  await expect(camera).toContainText('Scan with camera');
+
+  // Headless Chromium has no camera: the dialog says so and offers a photo instead.
+  await camera.click();
+  const dialog = page.getByRole('dialog', { name: 'Scan with camera' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('camera-file')).toBeAttached();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // The same button on Products and on Receive.
+  await page.getByTestId('nav-products').click();
+  await expect(page.getByTestId('scan-camera-btn')).toBeVisible();
+  await page.getByTestId('nav-receiving').click();
+  await expect(page.getByTestId('grn-scan-camera')).toBeVisible();
+});
+
+test('the catalogue is on Products, not under every screen; shortcuts sit behind the ? help', async ({
+  page,
+}) => {
+  await openApp(page);
+  await expect(page.getByTestId('catalogue-list')).toHaveCount(0);
+  await expect(page.getByTestId('pos-help-panel')).toHaveCount(0);
+  await page.getByTestId('pos-help-btn').click();
+  await expect(page.getByTestId('pos-help-panel')).toContainText('Exact cash');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('nav-products').click();
+  await expect(page.getByTestId('products-search')).toBeVisible();
+  await expect(page.getByTestId('quick-add-product-btn')).toBeVisible();
+});
