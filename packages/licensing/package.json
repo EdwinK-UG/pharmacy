@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./test-issuer": {
+      "types": "./dist/test-issuer.d.ts",
+      "import": "./dist/test-issuer.js"
     }
   },
   "scripts": {

@@ -6,20 +6,31 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
 const brandPath = resolve(__dirname, '../../brand', `${brandName}.json`);
 const brand = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')) as unknown);
 /**
- * The licence PUBLIC keys this build trusts (comma-separated hex, `VITE_LICENCE_PUBKEYS`). They are
- * public by nature and set by the build job; the signing key never enters this repository.
- * A build with none trusts no licence, so it cannot sell (Q11).
+ * Which environment is this build for (ADR-016)? Production unless the build runs on Cloudflare
+ * Pages from another branch, or `DAWA_ENV` says otherwise. A TEST build (staging, preview) trusts
+ * only the built-in test licence key; a production build trusts only `LICENCE_PUBLIC_KEYS`
+ * (or `VITE_LICENCE_PUBKEYS`), which are public by nature and set by the build job; the signing
+ * key never enters this repository. A build with no keys trusts no licence, so it cannot sell (Q11).
  */
-const licencePublicKeys = (process.env['VITE_LICENCE_PUBKEYS'] ?? '')
-  .split(',')
-  .map((k) => k.trim().toLowerCase())
-  .filter((k) => /^[0-9a-f]{64}$/.test(k));
+const buildEnv = resolveBuildEnv(process.env);
+for (const w of buildEnv.warnings) console.warn(`[dawa-build] WARNING: ${w}`);
+console.log(
+  `[dawa-build] environment: ${buildEnv.name}${buildEnv.label ? ` (${buildEnv.label})` : ''}` +
+    `${buildEnv.testMode ? ', TEST licence mode' : ''}`,
+);
+const licencePublicKeys = buildEnv.licenceKeys;
+/** Built for Cloudflare Pages (its 25 MiB per-file limit applies). */
+const pagesBuild = isPagesBuild(process.env);
+/** Test builds label themselves in the app name, so an installed test PWA is never mistaken for the real one. */
+const appDisplayName = buildEnv.testMode ? `${brand.appName} TEST` : brand.appName;
+const appShortName = buildEnv.testMode ? `${brand.shortName} TEST` : brand.shortName;
 const enableSpikes = process.env['VITE_ENABLE_SPIKES'] === 'true';
 
 /**
@@ -63,6 +74,51 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
 }
 
 /**
+ * Cloudflare Pages refuses any file over 25 MiB. The default `onnxruntime-web` bundle includes the
+ * WebGPU runtime, whose WASM is 29.5 MB; the app only ever uses the CPU `wasm` backend (see
+ * `ocr-extractor.ts`), so a Pages build swaps in the package's own CPU-only build
+ * (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). Other builds (desktop, CI) are unchanged.
+ */
+function ortCpuOnlyForPagesPlugin(): Plugin {
+  return {
+    name: 'dawa-ort-cpu-only-for-pages',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!pagesBuild || source !== 'onnxruntime-web') return null;
+      return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
+    },
+  };
+}
+
+/**
+ * Writes `dawa-build.json` (environment and test-mode flag, never a key or secret) into the build,
+ * so `scripts/check-dist-no-external-urls.mjs --expect <env>` can prove WHAT was built before it is
+ * deployed: a production build must not contain the test licence issuer or the sample-data loader.
+ */
+function buildInfoPlugin(): Plugin {
+  return {
+    name: 'dawa-build-info',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'dawa-build.json',
+        source: `${JSON.stringify(
+          {
+            app: brand.appName,
+            env: buildEnv.name,
+            testMode: buildEnv.testMode,
+            label: buildEnv.label,
+            pages: pagesBuild,
+          },
+          null,
+          2,
+        )}\n`,
+      });
+    },
+  };
+}
+
+/**
  * Excludes the Phase 0 spike harness and its workers from production/pilot builds unless
  * VITE_ENABLE_SPIKES=true is set (used only in CI/E2E spike runs).
  */
@@ -92,6 +148,12 @@ export default defineConfig({
     __DAWA_BRAND__: JSON.stringify(brand),
     __DAWA_BRAND_HASH__: JSON.stringify(brandPackHash(brand)),
     __DAWA_LICENCE_PUBKEYS__: JSON.stringify(licencePublicKeys),
+    /** True ONLY in staging and preview builds: the test licence, TEST banner and stamps (ADR-016). */
+    __DAWA_TEST_MODE__: JSON.stringify(buildEnv.testMode),
+    /** `production`, `staging` or `preview`. */
+    __DAWA_BUILD_ENV__: JSON.stringify(buildEnv.name),
+    /** Test builds only: "staging · dev/phase-1 · abc1234" (shown in the banner). */
+    __DAWA_BUILD_LABEL__: JSON.stringify(buildEnv.label),
     /** The licence id a branded installer was built for (traceability only). */
     __DAWA_BUILD_LICENCE_ID__: JSON.stringify(process.env['DAWA_LICENCE_ID']?.trim() || null),
     __DAWA_ENABLE_SPIKES__: JSON.stringify(enableSpikes),
@@ -107,12 +169,14 @@ export default defineConfig({
     react(),
     tailwindcss(),
     spikeHarnessGatePlugin(),
+    ortCpuOnlyForPagesPlugin(),
+    buildInfoPlugin(),
     rewriteExternalOcrUrlsPlugin(),
     {
       name: 'dawa-brand-html',
       transformIndexHtml(html) {
         return html
-          .replace(/__DAWA_APP_NAME__/g, brand.appName)
+          .replace(/__DAWA_APP_NAME__/g, appDisplayName)
           .replace(/__DAWA_THEME_COLOR__/g, brand.colors.primary);
       },
     },
@@ -121,8 +185,8 @@ export default defineConfig({
       registerType: 'prompt',
       injectRegister: false,
       manifest: {
-        name: brand.appName,
-        short_name: brand.shortName,
+        name: appDisplayName,
+        short_name: appShortName,
         description: brand.description,
         start_url: '/',
         display: 'standalone',

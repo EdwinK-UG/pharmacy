@@ -3,7 +3,27 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**"],
+      "env": [
+        "DAWA_BRAND",
+        "DAWA_ENV",
+        "DAWA_PRODUCTION_BRANCH",
+        "DAWA_STAGING_BRANCH",
+        "DAWA_PAGES_BUILD",
+        "DAWA_LICENCE_ID",
+        "CF_PAGES",
+        "CF_PAGES_BRANCH",
+        "CF_PAGES_COMMIT_SHA",
+        "LICENCE_PUBLIC_KEYS"
+      ],
+      "passThroughEnv": [
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "DAWA_OCR_RELEASE_TOKEN",
+        "DAWA_OCR_RELEASE_REPO",
+        "DAWA_OCR_MODEL_MIRROR_BASE",
+        "DAWA_OCR_RETRY_PAUSE_MS"
+      ]
     },
     "typecheck": {
       "dependsOn": ["^build"]

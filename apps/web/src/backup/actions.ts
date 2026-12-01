@@ -1,4 +1,5 @@
 import { saveFile } from '../files/save-file.js';
+import { testStamp } from '../test-build.js';
 import {
   AuthService,
   AttemptLimiter,
@@ -70,6 +71,7 @@ async function env(actor: 'user' | 'system'): Promise<BackupEnv> {
     keyset,
     actorUserId: actor === 'system' || !user ? SYSTEM_PRINCIPAL_ID : user.id,
     verifiedLicenceId: getLicenceStatus()?.licenceId ?? null,
+    testStamp: testStamp(),
   };
 }
 

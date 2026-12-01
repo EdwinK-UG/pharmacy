@@ -20,6 +20,8 @@ Estimated **5–7 extra milestones**.
 
 ## Hosting the real web app on Cloudflare (after Fix PRs A and B are merged)
 
+**Status (2026-12-01): built as milestone H1.** Owner steps: [docs/hosting/CLOUDFLARE.md](hosting/CLOUDFLARE.md); design: [ADR-016](adr/016-cloudflare-hosting-and-test-licence.md). The "TEST: NOT FOR SALE" stamp reads `TEST — NOT FOR SALE`.
+
 This is the real app, not a separate demo. It runs on the product owner's **existing
 Cloudflare account** as a separate **Cloudflare Pages** project connected to the private
 GitHub repo:
