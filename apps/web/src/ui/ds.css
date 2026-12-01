@@ -368,11 +368,12 @@ body {
 /* ------------------------------------------------------------------------------------------ */
 
 /* GlassPanel ---------------------------------------------------------------------------- */
+/* Frosted blur is for the chrome (rail, top bar, toolbars, menus, dialogs). The large panels where work
+   happens (search results, cart, tables) are plain translucent fills: they sit on a nearly flat backdrop,
+   so blur adds nothing visible, and every keystroke would otherwise repaint it. (Measured: PLAN §4.1.) */
 .ds-glass {
   position: relative;
   background: var(--glass-1);
-  -webkit-backdrop-filter: var(--bf);
-  backdrop-filter: var(--bf);
   border: 1px solid var(--glass-edge);
   box-shadow: var(--shadow-1), var(--inner-light);
   border-radius: var(--r-lg);
@@ -382,6 +383,8 @@ body {
   box-shadow: var(--inner-light);
 }
 .ds-glass[data-level='2'] {
+  -webkit-backdrop-filter: var(--bf);
+  backdrop-filter: var(--bf);
   background: var(--glass-2);
   box-shadow: var(--shadow-2), var(--inner-light);
 }

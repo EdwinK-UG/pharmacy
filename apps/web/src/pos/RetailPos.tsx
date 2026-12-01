@@ -1835,7 +1835,7 @@ export function RetailPos({
         {/* Cart Column */}
         <GlassPanel
           as="section"
-          level={2}
+          level={1}
           area="sales"
           className="flex flex-col justify-between gap-4 p-4 lg:col-span-7"
         >
