@@ -92,6 +92,11 @@ GitHub repo:
   shift check, also call `restoreDraft(view)`, so a saved draft cart is restored after a
   failed first shift read.
 
+- From the cold-start fix review (#19, SHOULD): the mount-time draft restore can bring back an
+  old draft after a sale if the mount reload is still running. Fix with a cartTouchedRef, or by
+  re-reading the draft row at restore time, plus a test. NITs: a RetailPos regression test for
+  the loadPosView race; the alerts "Run now" button is a no-op until the first pass is released.
+
 ## Printing follow-ups (product owner, 2026-11-28)
 
 - **Larger dispensing label.** 50×30 mm is too small for a full dispensing label. Add a
