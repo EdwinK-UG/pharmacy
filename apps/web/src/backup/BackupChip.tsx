@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { readBackupSettings, readLastBackups } from './actions.js';
 import { ago } from './format.js';
 import { useBackupStatus } from './status.js';
+import { StatusDot } from '../ui/Shell.js';
 
 /** "Last backup" in the header, always visible; red when overdue (the alert says it in words). */
 export function BackupChip({ onOpen, refreshKey }: { onOpen: () => void; refreshKey: number }) {
@@ -36,15 +37,15 @@ export function BackupChip({ onOpen, refreshKey }: { onOpen: () => void; refresh
 
   if (!label) return null;
   return (
-    <button
-      type="button"
-      data-testid="backup-chip"
+    <StatusDot
+      tone={label.overdue ? 'expired' : 'ok'}
+      pulse={label.overdue}
+      testId="backup-chip"
+      label={label.text}
       onClick={onOpen}
-      className={`rounded-full px-3 py-1 text-xs font-medium ${
-        label.overdue ? 'bg-red-600 text-white' : 'bg-teal-900/50 text-teal-50'
-      }`}
-    >
-      {label.text}
-    </button>
+      // `bg-red-600` is the long-standing marker for "overdue" (e2e/backup.spec.ts reads it); the
+      // dot's own colour (ds.css) is what is painted.
+      className={label.overdue ? 'bg-red-600' : undefined}
+    />
   );
 }

@@ -147,6 +147,17 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
   test.setTimeout(40 * 60_000);
   // every wait inside must fail fast rather than sit until the test timeout
   page.setDefaultTimeout(60_000);
+  // UI1: `DAWA_PERF_EFFECTS=full|reduced` pins the "Reduce effects" setting, so the budgets can be
+  // measured with the glass look on (the worst case) and in performance mode. Unset = automatic.
+  const effects = process.env['DAWA_PERF_EFFECTS'];
+  if (effects === 'full' || effects === 'reduced') {
+    await page.addInitScript((e) => {
+      localStorage.setItem(
+        'dawa.appearance.v1',
+        JSON.stringify({ theme: 'system', effects: e === 'full' ? 'off' : 'on' }),
+      );
+    }, effects);
+  }
   await openApp(page);
 
   // ---- the reference pharmacy ------------------------------------------------------------

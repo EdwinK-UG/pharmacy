@@ -7,6 +7,9 @@ import {
   type RegulatoryClass,
 } from '@dawa/core';
 import { useState, type FormEvent } from 'react';
+import { barcodeFromScan } from '../products/scan-code.js';
+import { CameraScanButton } from '../ui/CameraScanner.js';
+import { Button, Modal } from '../ui/components.js';
 
 export interface QuickAddProductModalProps {
   open: boolean;
@@ -138,22 +141,13 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Quick Add Product"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-    >
-      <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl border border-slate-200">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-semibold text-slate-900">Quick Add Product</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-slate-500 hover:text-slate-800 text-sm font-medium"
-          >
+    <Modal label="Quick Add Product">
+      <div>
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="text-xl font-bold text-fg-1">Quick Add Product</h3>
+          <Button variant="ghost" size="sm" onClick={onClose}>
             Close (Esc)
-          </button>
+          </Button>
         </div>
 
         <form
@@ -327,36 +321,33 @@ export function QuickAddProductModal({ open, onClose, onSave }: QuickAddProductM
             <label htmlFor="qa-barcode" className="block text-xs font-medium text-slate-700 mb-1">
               Barcode (EAN-13 / GTIN — optional)
             </label>
-            <input
-              id="qa-barcode"
-              data-testid="qa-barcode"
-              type="text"
-              value={barcode}
-              onChange={(e) => setBarcode(e.target.value)}
-              placeholder="6161100123456"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="qa-barcode"
+                data-testid="qa-barcode"
+                type="text"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                placeholder="Scan or type the barcode"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+              />
+              <CameraScanButton
+                size="sm"
+                testId="qa-scan-camera"
+                label="Scan"
+                onDetected={(text) => setBarcode(barcodeFromScan(text))}
+              />
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              data-testid="qa-submit"
-              disabled={saving}
-              className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
-            >
+            <Button onClick={onClose}>Cancel</Button>
+            <Button type="submit" variant="primary" data-testid="qa-submit" disabled={saving}>
               {saving ? 'Saving…' : 'Save Product'}
-            </button>
+            </Button>
           </div>
         </form>
       </div>
-    </div>
+    </Modal>
   );
 }

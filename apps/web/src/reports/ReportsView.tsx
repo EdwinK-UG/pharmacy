@@ -237,7 +237,7 @@ export function ReportsView() {
         )}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-[14rem_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
         <nav aria-label="Reports" className="space-y-1">
           {available.map((r) => (
             <button

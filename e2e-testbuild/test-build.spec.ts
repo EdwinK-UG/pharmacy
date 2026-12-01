@@ -1,3 +1,4 @@
+import { goTo } from '../e2e/nav-helpers.js';
 import { expect, test, type Page } from '@playwright/test';
 
 /**
@@ -58,7 +59,7 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
   await expect(banner).toHaveAttribute('data-env', 'preview');
 
   // 2. The built-in licence is active and names the test pharmacy.
-  await page.getByTestId('nav-licence').click();
+  await goTo(page, 'nav-licence');
   await expect(page.getByTestId('licence-legal-name')).toHaveText('DawaTill Test Pharmacy');
   await expect(page.getByTestId('licence-id')).toHaveText('lic_TESTBUILD0001');
   await expect(page.getByTestId('licence-status-message')).toHaveAttribute('data-state', 'active');
@@ -118,8 +119,52 @@ test('a test build still rejects a licence that is not signed by its (test) key'
   page,
 }) => {
   await firstRun(page);
-  await page.getByTestId('nav-licence').click();
+  await goTo(page, 'nav-licence');
   await page.getByTestId('licence-input').fill('{"not":"a licence"}');
   await page.getByTestId('licence-install').click();
   await expect(page.getByTestId('licence-error')).toBeVisible();
+});
+
+/** The strip is the topmost thing at its own position, so nothing (a lock screen, a dialog) covers it. */
+async function stripIsOnTop(page: import('@playwright/test').Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const strip = document.querySelector('[data-testid="test-build-banner"]');
+    if (!strip) return false;
+    const r = strip.getBoundingClientRect();
+    if (r.height < 10 || r.bottom <= 0) return false;
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!top?.closest('[data-testid="test-build-banner"]');
+  });
+}
+
+test('the TEST strip stays on top of the licence, sign-in and lock screens', async ({ page }) => {
+  await page.addInitScript(() => {
+    const cheap = { N: 1024, r: 8, p: 1 };
+    (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
+      pin: cheap,
+      password: cheap,
+    };
+  });
+  await page.goto('/');
+  // licence agreement screen
+  await expect(page.getByTestId('eula-agree')).toBeVisible();
+  expect(await stripIsOnTop(page)).toBe(true);
+  await page.getByTestId('eula-agree').check();
+  await page.getByTestId('eula-name').fill(OWNER.name);
+  await page.getByTestId('eula-accept').click();
+  // first-run screen
+  await expect(page.getByTestId('fr-name')).toBeVisible();
+  expect(await stripIsOnTop(page)).toBe(true);
+  await page.getByTestId('fr-name').fill(OWNER.name);
+  await page.getByTestId('fr-password').fill(OWNER.password);
+  await page.getByTestId('fr-password2').fill(OWNER.password);
+  await page.getByTestId('fr-pin').fill(OWNER.pin);
+  await page.getByTestId('fr-pin2').fill(OWNER.pin);
+  await page.getByTestId('fr-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+  expect(await stripIsOnTop(page)).toBe(true);
+  // lock screen (a full-screen overlay at z-100)
+  await page.getByTestId('session-lock').click();
+  await expect(page.getByTestId('login-pin')).toBeVisible();
+  expect(await stripIsOnTop(page)).toBe(true);
 });

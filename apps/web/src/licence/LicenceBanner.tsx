@@ -1,4 +1,5 @@
 import { EULA_VERSION } from '@dawa/licensing';
+import { Banner } from '../ui/components.js';
 import { useLicence } from './context.js';
 
 const DAY_MS = 86_400_000;
@@ -30,20 +31,20 @@ export function LicenceBanner({ onOpenLicence }: { onOpenLicence: () => void }) 
     });
   }
   if (notes.length === 0) return null;
-  const tone = {
-    red: 'bg-red-600 text-white',
-    amber: 'bg-amber-100 text-amber-950',
-    slate: 'bg-slate-200 text-slate-800',
-  };
+  const tone = { red: 'expired', amber: 'low', slate: 'brand' } as const;
   return (
-    <div data-testid="licence-banner" data-state={status.state}>
+    <div
+      data-testid="licence-banner"
+      data-state={status.state}
+      className="mx-3 mt-3 space-y-2 md:mx-4 xl:mx-5"
+    >
       {notes.map((n) => (
-        <div key={n.key} className={`px-6 py-2 text-sm ${tone[n.tone]}`}>
+        <Banner key={n.key} tone={tone[n.tone]} role="status">
           <span data-testid={`licence-banner-${n.key}`}>{n.text}</span>{' '}
-          <button type="button" onClick={onOpenLicence} className="font-semibold underline">
+          <button type="button" onClick={onOpenLicence} className="font-bold underline">
             Licence
           </button>
-        </div>
+        </Banner>
       ))}
     </div>
   );
