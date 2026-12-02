@@ -301,3 +301,40 @@ describe('NDA dictionary: the committed register build', () => {
     expect(diamide?.country).toBe('Malaysia');
   });
 });
+
+describe('NDA dictionary: a generic that is not in the catalogue yet', () => {
+  it('gives the same id to the same generic however the register spells it', async () => {
+    const { ndaGenericId } = await import('./nda-dictionary.js');
+    expect(ndaGenericId('Montelukast Sodium')).toBe('gen-nda-montelukast');
+    expect(ndaGenericId('MONTELUKAST')).toBe('gen-nda-montelukast');
+    expect(ndaGenericId('Glibenclamide + Metformin Hydrochloride')).toBe('gen-nda-glibenclamide-metformin');
+    expect(ndaGenericId('Metformin + Glibenclamide')).toBe('gen-nda-glibenclamide-metformin');
+    expect(ndaGenericId('')).toBe('gen-nda-unknown');
+  });
+
+  it('quick add creates the generic first and the product points at it', async () => {
+    const { setupHarness } = await import('./test-harness.js');
+    const { quickAddProduct } = await import('./catalogue-seeds.js');
+    const h = await setupHarness();
+    try {
+      await quickAddProduct(
+        h.bus,
+        {
+          productId: 'p-nda',
+          brandName: 'Diamide',
+          newGeneric: { id: 'gen-nda-glibenclamide-metformin', innName: 'Glibenclamide + Metformin Hydrochloride' },
+          manufacturer: 'Hovid Berhad',
+          ndaRegNo: 'NDA/MAL/HDP/0006',
+          units: [{ level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 100, splittable: true }],
+        },
+        h.ctx(),
+      );
+      const g = await h.db.selectFrom('generics').selectAll().where('id', '=', 'gen-nda-glibenclamide-metformin').executeTakeFirst();
+      expect(g?.inn_name).toBe('Glibenclamide + Metformin Hydrochloride');
+      const p = await h.db.selectFrom('products').selectAll().where('id', '=', 'p-nda').executeTakeFirstOrThrow();
+      expect(p).toMatchObject({ generic_id: 'gen-nda-glibenclamide-metformin', manufacturer: 'Hovid Berhad', nda_reg_no: 'NDA/MAL/HDP/0006' });
+    } finally {
+      h.close();
+    }
+  });
+});

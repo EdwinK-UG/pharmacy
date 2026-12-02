@@ -666,6 +666,11 @@ export interface QuickAddProductInput {
   productId?: string;
   brandName: string;
   genericId?: string | null;
+  /**
+   * A generic that is not in the catalogue yet (picked from the NDA dictionary): it is created
+   * first and the product points at it. `genericId` is then ignored.
+   */
+  newGeneric?: { id: string; innName: string } | null;
   strengthValue?: string | null;
   strengthUnit?: string | null;
   dosageForm?: string | null;
@@ -723,13 +728,29 @@ export async function quickAddProduct(
   const productId = input.productId ?? `prod-${generateUlid(baseNow)}`;
   let opsCount = 0;
 
+  let genericId = input.genericId ?? null;
+  if (input.newGeneric) {
+    genericId = input.newGeneric.id;
+    await bus.dispatch(
+      {
+        type: 'generic.upserted',
+        payload: {
+          genericId: input.newGeneric.id,
+          fields: { innName: input.newGeneric.innName.trim(), synonyms: [] },
+        },
+      },
+      { ...ctx, nowMs: baseNow + opsCount },
+    );
+    opsCount += 1;
+  }
+
   await bus.dispatch(
     {
       type: 'product.upserted',
       payload: {
         productId,
         fields: {
-          genericId: input.genericId ?? null,
+          genericId,
           brandName: input.brandName.trim(),
           strengthValue: input.strengthValue ?? null,
           strengthUnit: input.strengthUnit ?? null,

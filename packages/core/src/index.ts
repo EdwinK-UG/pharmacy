@@ -43,6 +43,7 @@ export {
   mapDosageForm,
   NDA_DICTIONARY_FORMAT,
   ndaEntryDetail,
+  ndaGenericId,
   ndaEntryLabel,
   parsePackSize,
   parsePackSizes,

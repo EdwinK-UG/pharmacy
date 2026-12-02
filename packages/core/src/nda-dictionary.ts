@@ -699,3 +699,17 @@ export function ndaEntryLabel(e: NdaEntry): string {
 export function ndaEntryDetail(e: NdaEntry): string {
   return [e.generic, e.form, e.country].filter((x): x is string => Boolean(x)).join(' · ');
 }
+
+/**
+ * The id a generic taken from the dictionary gets when no existing generic matches it. It comes
+ * from the matching key, so the same generic reached from two register entries is one generic.
+ */
+export function ndaGenericId(name: string): string {
+  const slug = genericMatchKey(name)
+    .replace(/\+/g, '-')
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 60);
+  return `gen-nda-${slug || 'unknown'}`;
+}
