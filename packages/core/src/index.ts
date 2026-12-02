@@ -28,6 +28,33 @@ export {
   type SeedGeneric,
   type SeedImportResult,
 } from './catalogue-seeds.js';
+export {
+  buildNdaEntries,
+  cleanCountry,
+  cleanWhitespace,
+  decodeNdaDictionary,
+  defaultBaseUnitName,
+  describePack,
+  encodeNdaDictionary,
+  excelSerialToIsoDate,
+  genericMatchKey,
+  makeGenericMatcher,
+  manufacturerName,
+  mapDosageForm,
+  NDA_DICTIONARY_FORMAT,
+  ndaEntryDetail,
+  ndaEntryLabel,
+  parsePackSize,
+  parsePackSizes,
+  parseStrength,
+  smartCase,
+  type NdaBuildReport,
+  type NdaDictionaryFile,
+  type NdaEntry,
+  type NdaPack,
+  type NdaPackLevel,
+  type NdaRegisterRow,
+} from './nda-dictionary.js';
 export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
 export {
   assertMayExport,
