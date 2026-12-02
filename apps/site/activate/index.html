@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <!--include:head-->
+    <title>Activate {{productName}} or request installation</title>
+    <meta
+      name="description"
+      content="Send your {{productName}} activation request code and pharmacy details, and we will send your licence back."
+    />
+    <link rel="canonical" href="{{siteUrl}}/activate/" />
+    <script type="module" src="/src/activate.ts"></script>
+    <!--if:turnstileSiteKey-->
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+    <!--/if:turnstileSiteKey-->
+  </head>
+  <body>
+    <!--include:header page=activate-->
+    <main id="main">
+      <section>
+        <div class="wrap narrow">
+          <span class="eyebrow">Activate / request installation</span>
+          <h1>Get your {{productName}} licence</h1>
+          <p class="lead">
+            Tell us about your pharmacy and send the activation request code from the app. We check
+            it and send your licence back, usually by WhatsApp or e-mail.
+          </p>
+
+          <ol class="steps">
+            <li>
+              <h3>Download and open the app</h3>
+              <p>
+                Install {{productName}} on your Windows computer (<a href="/download/"
+                  >download page</a
+                >). The first screen says "This computer is not activated yet".
+              </p>
+            </li>
+            <li>
+              <h3>Copy or send the code</h3>
+              <p>
+                In the app press <strong>Send activation request</strong>. This page opens with your
+                code already filled in. You can also press <strong>Copy code</strong> and paste it
+                below.
+              </p>
+            </li>
+            <li>
+              <h3>We send your licence back</h3>
+              <p>
+                We reply with your licence. Paste it into the app, accept the agreement, and you are
+                ready to sell.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="alt" id="request">
+        <div class="wrap narrow">
+          <div id="form-area">
+            <div class="section-head">
+              <h2>Your request</h2>
+              <p>
+                We only use these details to issue your licence and to contact you about it. Please
+                do not include any patient or customer information.
+                <a href="/privacy/">Read how we handle your details.</a>
+              </p>
+            </div>
+
+            <div id="form-error" class="banner error-box" role="alert" hidden></div>
+
+            <form
+              id="request-form"
+              class="form"
+              method="post"
+              action="/api/activation-request"
+              enctype="multipart/form-data"
+              novalidate
+            >
+              <fieldset>
+                <legend>Activation request code</legend>
+                <div class="field" data-field="requestCode">
+                  <label for="requestCode">Code from the app</label>
+                  <textarea
+                    id="requestCode"
+                    name="requestCode"
+                    class="code-box"
+                    rows="4"
+                    autocomplete="off"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    required
+                    placeholder="DAWA-REQ-…"
+                    aria-describedby="requestCode-hint requestCode-error"
+                  ></textarea>
+                  <p class="hint" id="requestCode-hint">
+                    Starts with DAWA-REQ-. If you came from the app it is already here.
+                  </p>
+                  <p class="error" id="requestCode-error" hidden></p>
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend>Your pharmacy</legend>
+                <div class="field" data-field="pharmacyName">
+                  <label for="pharmacyName">Pharmacy name</label>
+                  <input
+                    type="text"
+                    id="pharmacyName"
+                    name="pharmacyName"
+                    maxlength="120"
+                    autocomplete="organization"
+                    required
+                    aria-describedby="pharmacyName-error"
+                  />
+                  <p class="error" id="pharmacyName-error" hidden></p>
+                </div>
+                <div class="two">
+                  <div class="field" data-field="town">
+                    <label for="town">Town or area</label>
+                    <input
+                      type="text"
+                      id="town"
+                      name="town"
+                      maxlength="100"
+                      autocomplete="address-level2"
+                      required
+                      aria-describedby="town-error"
+                    />
+                    <p class="error" id="town-error" hidden></p>
+                  </div>
+                  <div class="field" data-field="district">
+                    <label for="district">District</label>
+                    <input
+                      type="text"
+                      id="district"
+                      name="district"
+                      maxlength="100"
+                      autocomplete="address-level1"
+                      required
+                      aria-describedby="district-error"
+                    />
+                    <p class="error" id="district-error" hidden></p>
+                  </div>
+                </div>
+                <div class="two">
+                  <div class="field" data-field="ndaLicenceNo">
+                    <label for="ndaLicenceNo"
+                      >NDA premises licence number <span class="muted">(optional)</span></label
+                    >
+                    <input
+                      type="text"
+                      id="ndaLicenceNo"
+                      name="ndaLicenceNo"
+                      maxlength="60"
+                      autocomplete="off"
+                      aria-describedby="ndaLicenceNo-error"
+                    />
+                    <p class="error" id="ndaLicenceNo-error" hidden></p>
+                  </div>
+                  <div class="field" data-field="computers">
+                    <label for="computers">Number of computers</label>
+                    <input
+                      type="number"
+                      id="computers"
+                      name="computers"
+                      min="1"
+                      max="50"
+                      value="1"
+                      inputmode="numeric"
+                      required
+                      aria-describedby="computers-error"
+                    />
+                    <p class="error" id="computers-error" hidden></p>
+                  </div>
+                </div>
+                <div class="field" data-field="logo">
+                  <label for="logo">Your pharmacy logo <span class="muted">(optional)</span></label>
+                  <input
+                    type="file"
+                    id="logo"
+                    name="logo"
+                    accept="image/png,image/jpeg,image/webp"
+                    aria-describedby="logo-hint logo-error"
+                  />
+                  <p class="hint" id="logo-hint">
+                    Used on your receipts and screens. PNG, JPEG or WebP, up to 2 MB.
+                  </p>
+                  <p class="error" id="logo-error" hidden></p>
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend>Who should we contact?</legend>
+                <div class="field" data-field="contactName">
+                  <label for="contactName">Contact person</label>
+                  <input
+                    type="text"
+                    id="contactName"
+                    name="contactName"
+                    maxlength="120"
+                    autocomplete="name"
+                    required
+                    aria-describedby="contactName-error"
+                  />
+                  <p class="error" id="contactName-error" hidden></p>
+                </div>
+                <div class="two">
+                  <div class="field" data-field="phone">
+                    <label for="phone">Phone (WhatsApp is best)</label>
+                    <input
+                      type="tel"
+                      id="phone"
+                      name="phone"
+                      maxlength="24"
+                      autocomplete="tel"
+                      inputmode="tel"
+                      required
+                      aria-describedby="phone-error"
+                    />
+                    <p class="error" id="phone-error" hidden></p>
+                  </div>
+                  <div class="field" data-field="email">
+                    <label for="email">E-mail</label>
+                    <input
+                      type="email"
+                      id="email"
+                      name="email"
+                      maxlength="254"
+                      autocomplete="email"
+                      inputmode="email"
+                      required
+                      aria-describedby="email-error"
+                    />
+                    <p class="error" id="email-error" hidden></p>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend>A little more</legend>
+                <div class="field" data-field="heardFrom">
+                  <label for="heardFrom"
+                    >How did you hear about us? <span class="muted">(optional)</span></label
+                  >
+                  <select id="heardFrom" name="heardFrom">
+                    <option value="">Choose one</option>
+                    <option value="friend_or_colleague">A friend or colleague</option>
+                    <option value="pharmacy_supplier">A supplier or wholesaler</option>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="facebook">Facebook or social media</option>
+                    <option value="search">Searching on the internet</option>
+                    <option value="event">An event or visit</option>
+                    <option value="other">Somewhere else</option>
+                  </select>
+                </div>
+                <div class="field" data-field="notes">
+                  <label for="notes"
+                    >Anything else we should know? <span class="muted">(optional)</span></label
+                  >
+                  <textarea
+                    id="notes"
+                    name="notes"
+                    maxlength="1500"
+                    rows="4"
+                    aria-describedby="notes-error"
+                  ></textarea>
+                  <p class="error" id="notes-error" hidden></p>
+                </div>
+                <div class="field" data-field="consent">
+                  <div class="check">
+                    <input
+                      type="checkbox"
+                      id="consent"
+                      name="consent"
+                      value="on"
+                      required
+                      aria-describedby="consent-error"
+                    />
+                    <label for="consent"
+                      >I agree that {{productName}} may contact me about this request, using the
+                      details above.</label
+                    >
+                  </div>
+                  <p class="error" id="consent-error" hidden></p>
+                </div>
+                <div class="trap" aria-hidden="true">
+                  <label for="website">Leave this empty</label>
+                  <input type="text" id="website" name="website" tabindex="-1" autocomplete="off" />
+                </div>
+                <!--if:turnstileSiteKey-->
+                <div class="cf-turnstile" data-sitekey="{{turnstileSiteKey}}"></div>
+                <!--/if:turnstileSiteKey-->
+              </fieldset>
+
+              <div class="btn-row mt-0">
+                <button type="submit" class="btn btn-primary" id="submit-btn">
+                  Send my request
+                </button>
+              </div>
+            </form>
+
+            <div class="callout info mt-8" id="whatsapp-box">
+              <h3>Prefer WhatsApp?</h3>
+              <!--if:whatsappLink-->
+              <p>
+                Fill in the form above, then press this button. WhatsApp opens with your code and
+                details already written, ready to send to us.
+              </p>
+              <div class="btn-row">
+                <a
+                  class="btn btn-ghost"
+                  id="wa-btn"
+                  href="{{whatsappLink}}"
+                  data-wa="{{whatsappNumber}}"
+                  rel="noopener"
+                  >Send on WhatsApp</a
+                >
+              </div>
+              <!--/if:whatsappLink-->
+              <!--ifnot:whatsappLink-->
+              <p>
+                Our WhatsApp number is being added to this page. Until then, please use the form
+                above, or e-mail us<!--if:emailLink-->
+                at {{emailLink}}<!--/if:emailLink-->.
+              </p>
+              <!--/ifnot:whatsappLink-->
+            </div>
+          </div>
+
+          <div id="confirm" class="confirm" hidden tabindex="-1">
+            <h2>Thank you. We have your request.</h2>
+            <p>Please keep this reference number:</p>
+            <p><span class="ref" id="confirm-ref"></span></p>
+            <p class="banner error-box" id="confirm-logo-note" hidden>
+              We could not keep your logo picture. Please send it to us on WhatsApp or e-mail and
+              mention the reference above.
+            </p>
+            <p>
+              We will contact you on the phone number or e-mail you gave us. You do not need to do
+              anything else, and you do not need to keep this page open.
+            </p>
+            <div class="btn-row center">
+              <a class="btn btn-ghost" href="/">Back to the home page</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!--include:footer-->
+  </body>
+</html>

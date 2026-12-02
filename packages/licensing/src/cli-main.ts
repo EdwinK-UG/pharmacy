@@ -144,6 +144,13 @@ export function runCli(argv: readonly string[], io: CliIo): number {
             out: { type: 'string' },
           },
         });
+        if (values['no-attribution']) {
+          // Owner decision 2026-12-02 (Q14): every client build shows "Powered by DawaTill" by default.
+          io.err(
+            'WARNING: --no-attribution hides "Powered by DawaTill" for this pharmacy only. Every client ' +
+              'build shows it by default; whether removal is ever offered is an open decision (docs/QUESTIONS.md Q14).',
+          );
+        }
         const secret = readHexKey(values.key, io.env, 'secret');
         const type = required(values, 'type');
         if (type !== 'perpetual' && type !== 'subscription') {

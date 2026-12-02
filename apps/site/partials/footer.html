@@ -1,0 +1,53 @@
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div>
+        <a class="brand" href="/"
+          ><img src="/favicon.svg" alt="" width="32" height="32" />{{productName}}</a
+        >
+        <p>
+          Pharmacy point-of-sale and stock software that keeps working when the internet does not.
+        </p>
+        <!--if:companyName-->
+        <p>
+          <strong>{{companyName}}</strong
+          ><!--if:companyLocation--><br />{{companyLocation}}<!--/if:companyLocation-->
+        </p>
+        <!--/if:companyName-->
+      </div>
+      <div>
+        <h3>Product</h3>
+        <ul>
+          <li><a href="/#features">What it does</a></li>
+          <li><a href="/#how">How it works</a></li>
+          <li><a href="/download/">Download for Windows</a></li>
+          <li><a href="{{appUrl}}" rel="noopener">Use it in your browser</a></li>
+          <li><a href="/activate/">Activate / request installation</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Contact</h3>
+        <ul>
+          <!--if:whatsappLink-->
+          <li><a href="{{whatsappLink}}" rel="noopener">WhatsApp</a></li>
+          <!--/if:whatsappLink-->
+          <!--if:telLink-->
+          <li><a href="{{telLink}}">{{phone}}</a></li>
+          <!--/if:telLink-->
+          <!--if:emailLink-->
+          <li>{{emailLink}}</li>
+          <!--/if:emailLink-->
+          <!--ifnot:anyContact-->
+          <li><a href="/activate/">Send us a request</a></li>
+          <!--/ifnot:anyContact-->
+          <li><a href="/privacy/">Privacy</a></li>
+        </ul>
+      </div>
+    </div>
+    <p class="fine">
+      &copy; {{year}}
+      <!--if:companyName-->{{companyName}}.
+      <!--/if:companyName-->Product screenshots show practice data in a test build of the software.
+    </p>
+  </div>
+</footer>

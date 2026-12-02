@@ -1,10 +1,35 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
 import { useState } from 'react';
 import { useAuth } from '../auth/context.js';
-import { BrandMark } from '../brand/BrandMark.js';
+import { openExternalUrl } from '../backup/openExternal.js';
 import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
+import { activationRequestUrl } from './request-link.js';
+
+/**
+ * The product's own name (or logo) for screens shown before any licence exists. It never shows the
+ * pharmacy identity: with no verified licence that is the "Unlicensed copy" placeholder, which is
+ * kept for printed documents only (licence/store.ts).
+ */
+function ProductMark({ subtitle }: { subtitle?: string }) {
+  const brand = __DAWA_BRAND__;
+  return (
+    <div className="text-teal-800">
+      {brand.logo ? (
+        <img data-testid="brand-logo" src={brand.logo} alt={brand.appName} className="h-9 w-auto" />
+      ) : (
+        <h1
+          data-testid="brand-wordmark"
+          className="truncate text-lg font-bold tracking-tight sm:text-xl"
+        >
+          {brand.appName}
+        </h1>
+      )}
+      {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}
+    </div>
+  );
+}
 
 /** Request code, licence paste box and export: shared by the first-run gate and the Licence page. */
 export function LicenceInstallForm({ compact = false }: { compact?: boolean }) {
@@ -13,6 +38,16 @@ export function LicenceInstallForm({ compact = false }: { compact?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [openNote, setOpenNote] = useState<string | null>(null);
+
+  function onSendRequest() {
+    setOpenNote(null);
+    openExternalUrl(activationRequestUrl(requestCode)).catch(() =>
+      setOpenNote(
+        'We could not open your browser. Press "Copy code", then open dawatill.app/activate on any device with internet.',
+      ),
+    );
+  }
 
   async function onInstall() {
     setBusy(true);
@@ -30,30 +65,46 @@ export function LicenceInstallForm({ compact = false }: { compact?: boolean }) {
   return (
     <div className="space-y-4">
       <section>
-        <h3 className="text-sm font-semibold text-slate-800">
-          1. Send this activation request code to your supplier
-        </h3>
+        <h3 className="text-sm font-semibold text-slate-800">1. Send us your activation request</h3>
         <p className="mt-0.5 text-xs text-slate-500">
-          WhatsApp, SMS or a phone call all work: no internet is needed on this computer. They reply
-          with your licence.
+          Press <strong>Send activation request</strong>: your web browser opens a short form with
+          this code already filled in. No internet on this computer? Copy the code and send it to
+          your supplier by WhatsApp, SMS or a phone call instead. They reply with your licence.
         </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="send-activation-request"
+            onClick={onSendRequest}
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white"
+          >
+            Send activation request
+          </button>
+          <button
+            type="button"
+            data-testid="copy-activation-code"
+            onClick={() => {
+              void navigator.clipboard?.writeText(requestCode).then(() => setCopied(true));
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+          >
+            {copied ? 'Copied' : 'Copy code'}
+          </button>
+        </div>
+        {openNote && (
+          <p data-testid="send-request-note" role="status" className="mt-1 text-xs text-amber-800">
+            {openNote}
+          </p>
+        )}
         <textarea
           readOnly
           data-testid="activation-request-code"
+          aria-label="Activation request code"
           value={requestCode}
           rows={compact ? 3 : 4}
           onFocus={(e) => e.currentTarget.select()}
           className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-50 p-2 font-mono text-[11px] break-all"
         />
-        <button
-          type="button"
-          onClick={() => {
-            void navigator.clipboard?.writeText(requestCode).then(() => setCopied(true));
-          }}
-          className="mt-1 text-xs font-medium text-teal-700 underline"
-        >
-          {copied ? 'Copied' : 'Copy code'}
-        </button>
       </section>
       <section>
         <h3 className="text-sm font-semibold text-slate-800">
@@ -200,10 +251,7 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
           className="ds-glass w-full max-w-xl space-y-4 p-6"
           data-level="3"
         >
-          <div className="text-teal-800">
-            <BrandMark />
-            <p className="text-xs text-slate-500">{__DAWA_BRAND__.appName}</p>
-          </div>
+          <ProductMark />
           <RestoreWizard mode="fresh" onCancel={() => setRestoring(false)} />
         </div>
       </div>
@@ -216,13 +264,10 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
         className="ds-glass w-full max-w-xl space-y-4 p-6"
         data-level="3"
       >
-        <div className="text-teal-800">
-          <BrandMark />
-          <p className="text-xs text-slate-500">{__DAWA_BRAND__.appName}</p>
-        </div>
+        <ProductMark />
         {step === 'licence' ? (
           <>
-            <h2 className="text-lg font-semibold">Activate this computer</h2>
+            <h2 className="text-lg font-semibold">This computer is not activated yet</h2>
             {status && (
               <p
                 data-testid="licence-state-message"
@@ -275,12 +320,7 @@ export function RecoveryScreen() {
         className="ds-glass w-full max-w-xl space-y-4 p-6"
         data-level="3"
       >
-        <div className="text-teal-800">
-          <BrandMark />
-          <p className="text-xs text-slate-500">
-            {__DAWA_BRAND__.appName} &middot; signed in as {auth.user?.displayName}
-          </p>
-        </div>
+        <ProductMark subtitle={`Signed in as ${auth.user?.displayName ?? ''}`} />
         <h2 className="text-lg font-semibold">Licence needed</h2>
         {status && (
           <p

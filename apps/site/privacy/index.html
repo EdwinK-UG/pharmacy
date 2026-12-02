@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <!--include:head-->
+    <title>Privacy notice | {{productName}}</title>
+    <meta
+      name="description"
+      content="How {{productName}} handles the details you send in the activation request form."
+    />
+    <link rel="canonical" href="{{siteUrl}}/privacy/" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <!--include:header page=privacy-->
+    <main id="main">
+      <section>
+        <div class="wrap narrow prose">
+          <span class="eyebrow">Privacy</span>
+          <h1>Privacy notice</h1>
+          <p class="lead">
+            This explains, in plain words, what we do with the details you send us through this
+            website. It is written with the Uganda Data Protection and Privacy Act, 2019 in mind.
+          </p>
+
+          <h2>Who we are</h2>
+          <p>
+            The details are collected by
+            <strong
+              ><!--if:companyName-->{{companyName}}<!--/if:companyName--><!--ifnot:companyName-->the
+              {{productName}} team<!--/ifnot:companyName--></strong
+            >, the maker and seller of {{productName}}.
+            <!--if:emailLink-->You can write to us at {{emailLink}}.<!--/if:emailLink--><!--ifnot:emailLink-->You
+            can contact us through the request form on this website.<!--/ifnot:emailLink-->
+          </p>
+
+          <h2>What we collect</h2>
+          <p>When you send the activation request form we collect business contact details only:</p>
+          <ul>
+            <li>the activation request code from the app,</li>
+            <li>your pharmacy name, town or area and district,</li>
+            <li>the name, phone number and e-mail address of the contact person,</li>
+            <li>
+              optionally your NDA premises licence number, how many computers you use, how you heard
+              about us, and any note you write.
+            </li>
+          </ul>
+          <p>
+            We never ask for patient or customer information. Please do not write any in the notes
+            box.
+          </p>
+
+          <h2>Why we use it</h2>
+          <p>
+            To check your request, issue your licence, and contact you about it, including support.
+            We do not use it for advertising and we do not sell it.
+          </p>
+
+          <h2>Who sees it</h2>
+          <p>
+            Our own staff who issue licences. The form is stored in our account with Cloudflare, who
+            host this website and its database. Some notifications to us are sent by e-mail through
+            Cloudflare. We do not use advertising or tracking scripts on this website. If a security
+            check (Cloudflare Turnstile) is switched on, it runs on the request page only.
+          </p>
+
+          <h2>How long we keep it</h2>
+          <p>
+            For as long as you hold a {{productName}} licence and need support, plus a reasonable
+            period afterwards for our records. You can ask us to delete or correct your details at
+            any time.
+          </p>
+
+          <h2>Your rights</h2>
+          <p>
+            You may ask to see the details we hold about you, to correct them, or to have them
+            deleted, and you may object to us contacting you. Contact us using the details above.
+            You also have the right to complain to the Personal Data Protection Office in Uganda.
+          </p>
+
+          <h2>The app itself</h2>
+          <p>
+            The {{productName}} app keeps your pharmacy's data on your own computer. It is not sent
+            to us. Visiting this website uses no tracking cookies; your light or dark choice is
+            saved in your browser only.
+          </p>
+        </div>
+      </section>
+    </main>
+    <!--include:footer-->
+  </body>
+</html>
