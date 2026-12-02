@@ -120,6 +120,8 @@ describe('public installer address (S3)', () => {
     );
     const t = '<!--ifnot:downloadUrl-->soon<!--/ifnot:downloadUrl-->';
     expect(renderTemplate(t, { ...empty, downloadUrl: '' })).toBe('soon');
+  });
+});
 
 describe('demo link', () => {
   it('"Try the demo" is hidden while the demo address is unset, shown when it is set', () => {
