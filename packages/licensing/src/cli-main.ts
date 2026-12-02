@@ -144,6 +144,13 @@ export function runCli(argv: readonly string[], io: CliIo): number {
             out: { type: 'string' },
           },
         });
+        if (values['no-attribution']) {
+          // Product-owner decision 2026-12-02 (Q14): the app always shows "Powered by DawaTill".
+          io.err(
+            'WARNING: --no-attribution is recorded in the licence, but the app now ignores it: ' +
+              '"Powered by DawaTill" is always shown (docs/QUESTIONS.md Q14). Do not sell it as a feature.',
+          );
+        }
         const secret = readHexKey(values.key, io.env, 'secret');
         const type = required(values, 'type');
         if (type !== 'perpetual' && type !== 'subscription') {

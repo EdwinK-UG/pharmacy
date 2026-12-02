@@ -39,6 +39,30 @@ describe('licence issuer CLI (offline)', () => {
     expect(existsSync(join(process.cwd(), 'tmp-keys-should-not-exist'))).toBe(false);
   });
 
+  it('warns that --no-attribution is ignored by the app (Q14, 2026-12-02)', () => {
+    const r = cli([
+      'issue',
+      '--key',
+      secret,
+      '--type',
+      'perpetual',
+      '--legal-name',
+      'X LTD',
+      '--trading-name',
+      'X',
+      '--premises-licence-no',
+      'NDA/1',
+      '--address',
+      'Kampala',
+      '--profile',
+      'retail_only',
+      '--no-attribution',
+      '--out',
+      join(dir, 'noattr.json'),
+    ]);
+    expect(r.err).toMatch(/Powered by DawaTill.*always shown/);
+  });
+
   it('issues a licence without a TIN, verifies it, and activates a device offline', () => {
     const issue = cli([
       'issue',

@@ -131,6 +131,8 @@ function init(form: HTMLFormElement) {
   }
 
   function fail(message: string) {
+    // A Turnstile token works once; ask for a fresh one for the next try (no-op when it is off).
+    (window as unknown as { turnstile?: { reset: () => void } }).turnstile?.reset();
     errorBox.textContent = message;
     errorBox.hidden = false;
     errorBox.scrollIntoView({ block: 'center' });

@@ -320,6 +320,11 @@ and never paste secrets into chat.** Where a step needs a value from the owner (
 the owner and type it into the dashboard field yourself. Cloudflare's labels move around: if a
 label differs slightly, pick the closest one and mention it in your report.
 
+> **RELEASE GATE.** The app's **Send activation request** button opens `https://dawatill.app/activate/`.
+> Until M1 to M7 are finished and that address shows the request form (not the POS app), do **not**
+> release any installer or production web build that contains this button; pilot RUNBOOK §3 repeats this.
+> Check by opening `https://dawatill.app/activate/` in a private window.
+
 **M1. Create the `dawatill-site` Pages project**
 
 1. Left menu **Workers & Pages** → **Create application**. At the bottom click **"Need to use the
@@ -438,7 +443,7 @@ if spam appears.
 **M6. Optional: the demo video**
 
 Host the video file in the same R2 bucket (for example `https://downloads.dawatill.app/demo.mp4`)
-or use a YouTube "no-cookie" embed. Add `SITE_VIDEO_URL` (and for a file, optionally
+or use a YouTube "no-cookie" embed. A poster picture must come from the site itself (put it under `apps/site/public/video/` and use `SITE_VIDEO_POSTER=/video/demo-poster.webp`): the page policy only allows pictures from its own address. Add `SITE_VIDEO_URL` (and for a file, optionally
 `SITE_VIDEO_POSTER`) the same way as M5 step 5, then **Retry deployment**. A file plays directly
 on the page; an embed loads only when a visitor presses play (nothing from YouTube is requested before that).
 A file in the `apps/site/public/video/` folder of the repository works too (small files only).
