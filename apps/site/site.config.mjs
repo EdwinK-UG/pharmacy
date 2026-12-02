@@ -45,9 +45,9 @@ export const siteConfig = {
    * The public e-mail address. Cloudflare Email Routing forwards it to the owner's private inbox
    * (docs/hosting/CLOUDFLARE.md, M3); no personal address belongs in this repository. The page
    * never prints it as plain text: it is put together in the visitor's browser (scrapers do not
-   * run scripts) and shown as "hello (at) dawatill.app" until then.
+   * run scripts) and shown as "sales (at) dawatill.app" until then.
    */
-  email: env('SITE_EMAIL', 'hello@dawatill.app'),
+  email: env('SITE_EMAIL', 'sales@dawatill.app'),
 
   /** TODO(owner): opening hours line, e.g. "Monday to Saturday, 8am to 6pm (East Africa Time)". */
   hours: env('SITE_HOURS', ''),

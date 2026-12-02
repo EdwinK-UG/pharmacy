@@ -372,9 +372,9 @@ label differs slightly, pick the closest one and mention it in your report.
    private e-mail address (ask the owner; **never write it into the repository**). Cloudflare sends a
    verification e-mail: ask the owner to open it and click **Verify email address**. The status must
    show **Verified**.
-   **Public address:** **Routing rules** → **Create address** → custom address `hello` (that is
-   `hello@dawatill.app`, the address shown on the website) → action **Send to an email** →
-   `<owner's inbox>` → **Save**. Visitors write to `hello@dawatill.app`; Cloudflare forwards it to the
+   **Public address:** **Routing rules** → **Create address** → custom address `sales` (that is
+   `sales@dawatill.app`, the address shown on the website) → action **Send to an email** →
+   `<owner's inbox>` → **Save**. Visitors write to `sales@dawatill.app`; Cloudflare forwards it to the
    owner's inbox. The website itself never prints the address as plain text (scraper protection).
 3. **Workers & Pages** → **Create application** → **Create Worker** (Hello World template). Name
    **`dawatill-notify`** → **Deploy** → **Edit code**. Select all, delete, and paste the whole of
@@ -475,7 +475,7 @@ new one takes it. Do these in order and **do not skip the checks**:
 **M8. The owner's details on the site (already in the code; change them without a code change)**
 
 `apps/site/site.config.mjs` already holds the owner's public contact details: WhatsApp
-`wa.me/256755221543`, phone `0755 221 543`, e-mail `hello@dawatill.app` (forwarded by Email Routing,
+`wa.me/256755221543`, phone `0755 221 543`, e-mail `sales@dawatill.app` (forwarded by Email Routing,
 M3). The footer shows "DawaTill" alone. To change any of them, or to add what is still empty (company
 name, town, opening hours), add **Text** variables on `dawatill-site` (Production) and **Retry
 deployment**: `SITE_COMPANY_NAME`, `SITE_COMPANY_LOCATION`, `SITE_WHATSAPP_NUMBER`, `SITE_PHONE`,
