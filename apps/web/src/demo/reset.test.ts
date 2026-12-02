@@ -71,4 +71,13 @@ describe('demo reset', () => {
     await runPendingDemoReset(env);
     expect(ls.get('dawa-demo-reset')).toBe('1');
   });
+
+  it('is all or nothing: a stuck file leaves IndexedDB and local storage untouched', async () => {
+    const { env, ls, idb } = fakeEnv({ lockedUntilAttempt: 1000 });
+    const stuck = await wipeBrowserData(env);
+    expect(stuck).toEqual(['.opfs-sahpool']);
+    expect(idb.size).toBe(2);
+    expect(ls.get('a')).toBe('1');
+    expect(ls.get('dawa-demo-reset')).toBe('1');
+  });
 });

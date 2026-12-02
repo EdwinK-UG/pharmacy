@@ -617,8 +617,9 @@ D2. **Variables** (Settings → Variables and secrets; **Production and Preview*
     `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0` and **`DAWA_ENV` = `demo`**.
     **Do NOT add** `LICENCE_PUBLIC_KEYS`, `VITE_LICENCE_PUBKEYS` or `DAWA_PRODUCTION_BRANCH` to this
     project, not even to its Production list: the demo never holds the real key, and the build refuses to run if it does.
-D3. **Save and Deploy.** The log must show `[dawa-build] environment: demo (demo), TEST licence mode, DEMO`
-    and `[check-dist] deployment OK: environment demo`.
+D3. **Save and Deploy.** The log must show a line like `[dawa-build] environment: demo (demo · <branch> · <sha>), TEST licence mode, DEMO`
+    and `[check-dist] deployment OK: environment demo`. If it says `environment: production` (with the warning "No LICENCE_PUBLIC_KEYS"),
+    `DAWA_ENV=demo` is missing (D2): the build quietly made a PRODUCTION build, which then refuses to run on `demo.dawatill.app`. Fix D2 and retry.
 D4. Settings → **Builds → Branch control** → Preview branches: **None** (one build per push).
 D5. **Custom domain:** project `dawatill-demo` → **Custom domains** → **Set up a custom domain** →
     `demo.dawatill.app` → **Activate domain**; wait for **Active**. The zone's **Browser Cache TTL** stays
@@ -646,7 +647,7 @@ D8. Optional, to record the marketing video: use a desktop browser at `https://d
 | Build log: `A DEMO build must never hold real licence keys` | Delete `LICENCE_PUBLIC_KEYS` / `VITE_LICENCE_PUBKEYS` from `dawatill-demo` (both lists). If this is the real `pharmacy` project, delete `DAWA_ENV=demo` from it instead. |
 | Build log: `DAWA_ENV=demo but DAWA_PRODUCTION_BRANCH is set` | Delete `DAWA_PRODUCTION_BRANCH` from `dawatill-demo`; it belongs to the real app project only. |
 | The page says "This page cannot run here" | A build is on the wrong address. A demo build must only be on `demo.dawatill.app`; the real app never on it. Check which project the custom domain is attached to. |
-| `[check-dist] ... but "demo" was expected` | `DAWA_ENV=demo` is missing from `dawatill-demo` (D2). |
+| Build log says `environment: production`, and `demo.dawatill.app` says "This page cannot run here" | `DAWA_ENV=demo` is missing (or misspelt) in `dawatill-demo`, so a production build was made: add it (D2), in **both** lists, then **Retry deployment**. |
 | "The demo data could not be loaded" | Press **Try again**; if it repeats, **Reset demo** and reload. The browser may be in a private window with storage blocked. |
 
 ## Things to know (and not to switch on)

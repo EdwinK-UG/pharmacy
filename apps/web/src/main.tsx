@@ -4,6 +4,7 @@ import { App } from './App.js';
 import { applyBrandTokens } from './brand/apply.js';
 import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
+import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
 import './index.css';
 
@@ -22,7 +23,7 @@ if (!rootEl) {
  * on the demo address). Then, in the demo, a "Reset demo" the visitor asked for is carried out BEFORE
  * anything opens the database. Only then does the app start.
  */
-const blocked = hostProblem(__DAWA_DEMO__, window.location.hostname);
+const blocked = hostProblem(__DAWA_DEMO__, window.location.hostname, isTauriRuntime());
 if (blocked) {
   createRoot(rootEl).render(
     <main

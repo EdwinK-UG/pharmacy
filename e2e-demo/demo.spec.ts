@@ -1,5 +1,4 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openShiftOnPos } from '../e2e/auth-helpers.js';
 
 /**
  * S2: the public demo. A DEMO strip on every screen, a licence naming "Demo Pharmacy, Kampala",
@@ -94,3 +93,19 @@ test('the demo: banner, licence name, sample data by itself, stamped receipt, re
   await page.getByTestId('products-search').fill('paracetamol');
   await expect(page.getByTestId('catalogue-item').first()).toBeVisible({ timeout: 30_000 });
 });
+
+/**
+ * Opens a shift on the retail POS if none is open. (A small copy of e2e/auth-helpers.ts: importing
+ * that file would need the ephemeral licence keys of the main suite, which the demo does not use.)
+ */
+async function openShiftOnPos(page: Page): Promise<void> {
+  const shiftButton = page.getByTestId('shift-zreport-btn');
+  await expect(shiftButton).toBeVisible();
+  await expect(shiftButton).toBeEnabled();
+  if ((await shiftButton.textContent())?.includes('Shift Open')) return;
+  await shiftButton.click();
+  const dialog = page.getByRole('dialog', { name: 'Shift & Z-Report' });
+  await dialog.getByRole('button', { name: 'Open Shift', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(shiftButton).toContainText('Shift Open');
+}

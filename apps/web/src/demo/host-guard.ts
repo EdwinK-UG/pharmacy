@@ -8,8 +8,19 @@
 const REAL_HOSTS = ['dawatill.app', 'www.dawatill.app', 'app.dawatill.app'];
 const DEMO_HOST = 'demo.dawatill.app';
 
-/** A plain-English reason this build must not run on `hostname`, or null when it may. */
-export function hostProblem(isDemoBuild: boolean, hostname: string): string | null {
+/**
+ * A plain-English reason this build must not run on `hostname`, or null when it may. A demo build
+ * also refuses to run inside the desktop app (`inDesktopShell`): "Reset demo" there would wipe a
+ * real installation's web view data.
+ */
+export function hostProblem(
+  isDemoBuild: boolean,
+  hostname: string,
+  inDesktopShell = false,
+): string | null {
+  if (isDemoBuild && inDesktopShell) {
+    return 'This is the DEMO build of DawaTill. It cannot run inside the desktop app.';
+  }
   const host = hostname.trim().toLowerCase().replace(/\.$/, '');
   if (isDemoBuild && REAL_HOSTS.includes(host)) {
     return `This is the DEMO build of DawaTill. It must never run on ${host}.`;
