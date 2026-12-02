@@ -11,6 +11,10 @@
     "./nda-dictionary": {
       "types": "./dist/nda-dictionary.d.ts",
       "import": "./dist/nda-dictionary.js"
+    },
+    "./reference": {
+      "types": "./dist/reference.d.ts",
+      "import": "./dist/reference.js"
     }
   },
   "dependencies": {

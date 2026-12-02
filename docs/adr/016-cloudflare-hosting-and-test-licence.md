@@ -111,7 +111,14 @@ installs a fresh one by itself.
 - A **Load sample data** card (staging and preview only): the existing deterministic demo
   generator, run on this browser's own ledger on its own device chain (`dev-sample-data`):
   default **500 products and 60 days of sales**, or the **2,000 products / 2 years** set. History
-  ends today and stock expires in the following months. It loads once per browser.
+  ends today and stock expires in the following months. It loads once per browser. **The products
+  are real** (P1b): picked from the bundled NDA dictionary by seed (essential medicines first, a few
+  herbal products and built-in non-drug items), with the register's own brand, generic, strength,
+  form, pack units, manufacturer and NDA number. Costs, prices (a markup on cost, the same price per
+  base unit at every pack level), quantities, batches (`DEMO-nnnnn-A`) and sales are made up;
+  barcodes are in-store (prefix 29), never a GTIN that could belong to a real product. The
+  synthetic generator (brands such as "KampaParacetamol 3") remains for the scale and performance
+  seeds only (`__DAWA_TEST_SEED_20K__`, `reports-bench`, `scripts/generate-demo-db.mjs`).
 - The first-run steps that remain are the licence agreement and creating the owner (both one
   screen), so the real first-run path is still what is tried.
 

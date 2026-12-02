@@ -5,6 +5,8 @@ import {
   formatUgx,
   autoBatchNo,
   generateUlid,
+  isNonMedicine,
+  NO_EXPIRY_DATE,
   loadSettings,
   nextAutoBatchSeq,
   nextDocumentNumber,
@@ -117,6 +119,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [recentGrns, setRecentGrns] = useState<RecentGrnSummary[]>([]);
   // Owner setting (default on): a line with no batch anywhere may get a made-up, flagged batch id.
   const [autoBatchAllowed, setAutoBatchAllowed] = useState(true);
+  // Products that are not medicines may have no expiry (a cannula, gloves).
+  const [expiryOptionalIds, setExpiryOptionalIds] = useState<ReadonlySet<string>>(new Set());
 
   const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
   const [confidences, setConfidences] = useState<CellConfidence[]>([]);
@@ -185,6 +189,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       ]);
 
     setAutoBatchAllowed((await loadSettings(db)).receiving.autoBatchId);
+    setExpiryOptionalIds(new Set(prodRows.filter((p) => isNonMedicine(p.kind)).map((p) => p.id)));
 
     const sups: SupplierOption[] = supRows.map((s) => ({
       id: s.id,
@@ -325,6 +330,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         existingSupplierInvoiceNos: existingInvoicesBySupplier.get(selectedSupplierId) ?? [],
         lastCostPerBaseUnitByProductId: lastCostByProduct,
         autoBatchAllowed,
+        expiryOptionalProductIds: expiryOptionalIds,
       }),
     [
       draft,
@@ -333,6 +339,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       existingInvoicesBySupplier,
       lastCostByProduct,
       autoBatchAllowed,
+      expiryOptionalIds,
     ],
   );
 
@@ -738,7 +745,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           lineTotalUgx: l.lineTotalUgx,
           batchNo: autoNos.get(idx) ?? normalizeBatchNo(l.batchNo),
           ...(autoNos.has(idx) ? { batchAuto: true } : {}),
-          expiryDate: l.expiryDate ?? asOfDateIso,
+          expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
           gtin: l.gtin ?? null,
           discrepancyReason: l.discrepancyReason ?? null,
           verified: l.verified,
@@ -1392,8 +1399,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                         <input
                           type="text"
                           data-testid={`grn-line-expiry-${String(idx)}`}
-                          value={line.expiryDate ?? ''}
-                          placeholder="YYYY-MM-DD or MM/YY"
+                          value={line.noExpiry ? '' : (line.expiryDate ?? '')}
+                          disabled={line.noExpiry === true}
+                          placeholder={line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'}
                           onChange={(e) => {
                             const raw = e.target.value;
                             const norm = normalizeExpiry(raw);
@@ -1405,6 +1413,20 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               : 'border-slate-300'
                           }`}
                         />
+                        {line.matchedProductId && expiryOptionalIds.has(line.matchedProductId) && (
+                          <label
+                            className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
+                            title="Gloves, cannulas and similar items often carry no expiry date. This is only offered for items that are not medicines: a medicine always needs its expiry."
+                          >
+                            <input
+                              type="checkbox"
+                              data-testid={`grn-line-noexpiry-${String(idx)}`}
+                              checked={line.noExpiry === true}
+                              onChange={(e) => updateLine(idx, { noExpiry: e.target.checked })}
+                            />
+                            No expiry
+                          </label>
+                        )}
                       </td>
                       <td className="py-2 px-1.5 space-y-1 w-32">
                         <div className="flex gap-1">

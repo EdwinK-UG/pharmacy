@@ -1,9 +1,11 @@
+import { PRODUCT_KIND_LABELS } from '@dawa/core';
 import {
   describePack,
+  NDA_SOURCE_LABELS,
   ndaEntryDetail,
   ndaEntryLabel,
-  type NdaEntry,
 } from '@dawa/core/nda-dictionary';
+import type { RefSuggestion } from '../reference/useNdaSuggestions.js';
 
 /**
  * The drop-down of NDA register matches under a product-name field. Picking one only FILLS the
@@ -15,9 +17,9 @@ export function NdaSuggestList({
   onPick,
   onHover,
 }: {
-  results: readonly NdaEntry[];
+  results: readonly RefSuggestion[];
   highlighted: number;
-  onPick: (entry: NdaEntry) => void;
+  onPick: (s: RefSuggestion) => void;
   onHover: (index: number) => void;
 }) {
   if (results.length === 0) return null;
@@ -32,28 +34,54 @@ export function NdaSuggestList({
         className="px-3 pt-2 text-[11px] uppercase tracking-wide text-slate-500"
         aria-hidden="true"
       >
-        From the NDA register (offline). Pick one to fill the form.
+        Offline suggestions. Pick one to fill the form.
       </li>
-      {results.map((e, i) => (
+      {results.map((r, i) => (
         <li
-          key={e.nda}
+          key={r.source === 'nda' ? r.entry.nda : r.item.id}
           role="option"
           aria-selected={i === highlighted}
-          data-testid="nda-suggestion"
-          data-nda={e.nda}
+          data-testid={r.source === 'nda' ? 'nda-suggestion' : 'non-drug-suggestion'}
+          {...(r.source === 'nda' ? { 'data-nda': r.entry.nda } : { 'data-item': r.item.id })}
           onMouseEnter={() => onHover(i)}
           // mousedown, not click: the field must not lose focus (and close the list) first.
           onMouseDown={(ev) => {
             ev.preventDefault();
-            onPick(e);
+            onPick(r);
           }}
-          className={`cursor-pointer px-3 py-1.5 ${i === highlighted ? 'bg-slate-100' : ''}`}
+          className={`flex cursor-pointer items-start justify-between gap-3 px-3 py-1.5 ${i === highlighted ? 'bg-slate-100' : ''}`}
         >
-          <div className="font-medium text-slate-900">{ndaEntryLabel(e)}</div>
-          <div className="text-xs text-slate-600">
-            {ndaEntryDetail(e)}
-            {e.packs[0] ? ` · ${describePack(e.packs[0])}` : ''}
-          </div>
+          {r.source === 'nda' ? (
+            <>
+              <span>
+                <span className="block font-medium text-slate-900">{ndaEntryLabel(r.entry)}</span>
+                <span className="block text-xs text-slate-600">
+                  {ndaEntryDetail(r.entry)}
+                  {r.entry.packs[0] ? ` · ${describePack(r.entry.packs[0])}` : ''}
+                </span>
+                {!r.entry.inCurrentRegister && (
+                  <span data-testid="nda-not-current" className="block text-[11px] text-amber-800">
+                    Not in the current NDA register. You may still hold stock of it.
+                  </span>
+                )}
+              </span>
+              <span className="shrink-0 rounded bg-sky-50 px-1.5 text-[11px] text-sky-800">
+                {NDA_SOURCE_LABELS[r.entry.source]}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                <span className="block font-medium text-slate-900">{r.item.name}</span>
+                <span className="block text-xs text-slate-600">
+                  {PRODUCT_KIND_LABELS[r.item.kind]} · sold by the {r.item.units.join(' / ')}
+                </span>
+              </span>
+              <span className="shrink-0 rounded bg-emerald-50 px-1.5 text-[11px] text-emerald-800">
+                Common non-drug item
+              </span>
+            </>
+          )}
         </li>
       ))}
     </ul>

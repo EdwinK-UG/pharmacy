@@ -209,8 +209,9 @@ Cloudflare builds it from GitHub, so it uses none of your GitHub build minutes:
 
 - **Staging** and **every pull request** open as a **TEST BUILD**: a red banner, a built-in test
   licence (so you can sell at once, no activation) and `TEST — NOT FOR SALE` on every receipt,
-  label, report and export. A **Load sample data** button fills it with 500 products and 60 days of
-  sales (or the 2,000-product / 2-year set), which is the sales demo.
+  label, report and export. A **Load sample data** button fills it with 500 real products from the NDA
+  register (made-up prices, stock and sales) and 60 days of sales, or the 2,000-product / 2-year
+  set, which is the sales demo. Its batches are numbered `DEMO-…` and its barcodes are in-store ones.
 - **Production** accepts only real licences (your `LICENCE_PUBLIC_KEYS`), exactly like the installer.
 
 Steps to click through (about 30 minutes, once): [docs/hosting/CLOUDFLARE.md](../hosting/CLOUDFLARE.md).
@@ -686,8 +687,9 @@ and some supplier invoices with **no batch numbers**. Everything below works wit
 
 ### 14.1 The drug dictionary (autocomplete)
 
-DawaTill carries a copy of the NDA register of human medicines (February 2024, 3,988 entries). It
-works offline, and it is a **reference, not your catalogue**: it never creates a product or any stock
+DawaTill carries a copy of the NDA registers: human medicines (the November 2026 list, plus the
+February 2024 registrations that are no longer in it), human herbal medicines and local traditional
+herbal products (5,095 entries in all). It works offline, and it is a **reference, not your catalogue**: it never creates a product or any stock
 by itself.
 
 - Wherever a product is created (**Add product**, **+ New product…** on Receive, and the count
@@ -702,6 +704,9 @@ by itself.
   10 blisters of 12 tablets, 120 tablets in all). The total is always right; if the strip or blister
   size shown looks wrong for your pack, correct **Units per strip / blister**: the field is always
   editable.
+- A suggestion marked **Not in the current NDA register** comes from the older 2024 list. It is
+  there because you may still hold stock of it; check the pack before you use it. Herbal entries
+  have no generic name or strength: nothing is invented, so those fields stay empty for you to fill.
 - A newer register (NDA publishes one now and then): see §14.7.
 
 ### 14.2 Count opening stock, shelf by shelf
@@ -731,6 +736,11 @@ the new batch automatically. The screen tells you how many were already sold bef
 
 If the same product is already counted, or already holds stock, the screen warns you before you add
 more. Count each product once per shelf; a second shelf of the same product is a second line.
+
+**If a product is kept in more than one place (the shelf and the back store), count both places in
+the same sitting, while the shop is quiet.** A sale made after the shelf was counted is taken from
+the counted batch even if the pack really came from the back store; counting the back store later
+then subtracts it a second time. Counting every place of the same product together avoids this.
 
 **Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
 cannot be sold; write it off from the stock adjustment.
@@ -793,17 +803,49 @@ the line: type it, scan the pack, or tick **No batch on invoice**.
 
 ### 14.7 When NDA publishes a newer register (vendor computer)
 
-Put the new spreadsheet in `data/reference/nda/` named `nda-register-human-YYYY-MM.xlsx`, then:
+Put the new file in `data/reference/nda/`, named for its list and month, and keep the older files
+beside it (an older registration is kept and marked "not in the current register"):
+
+| List | File name |
+|---|---|
+| Human medicines | `nda-register-human-YYYY-MM.xlsx` |
+| Human herbal | `nda-register-herbal-human-YYYY-MM.csv` |
+| Local traditional herbal | `nda-register-local-traditional-herbal-YYYY-MM.csv` |
+
+Then:
 
 ```
 pnpm build                 # the build script uses the compiled core
-pnpm nda:build             # writes apps/web/src/reference/nda-dictionary.json from the newest file
-pnpm nda:check             # (CI does this) fails if the committed file is not what the register builds
+pnpm nda:build             # reads every file in that folder, writes apps/web/src/reference/nda-dictionary.json
+pnpm nda:check             # (CI does this) fails if the committed file is not what the files build
 ```
 
-Commit the new `nda-dictionary.json`. The script lists any row it skipped, forms it could not map to a
-DawaTill form, and pack sizes it could not read. Existing products keep their data; the dictionary
-only changes what is suggested from then on.
+Commit the new `nda-dictionary.json`. The newest month of each list is "current"; where a number is in
+several months the newest wins. The script prints the files, the entries per list (and how many are
+not in the current register), and lists any row it skipped, forms it could not map to a DawaTill
+form, and pack sizes it could not read. Existing products keep their data; the dictionary only
+changes what is suggested from then on.
+
+### 14.8 Items that are not medicines (cannulas, syringes, gloves, pads, sunscreen ...)
+
+A pharmacy sells many things that are not medicines, and the count and Receive handle them.
+
+- In **Add product** (and **+ New product…** on Receive, and the count screen), the first question is
+  **What is it?** : Medicine, Medical device / consumable, Cosmetic / personal care, Supplement, or
+  Other. Typing a name such as `cannula`, `syringe` or `gloves` offers the **Common non-drug items**
+  list built into the app (marked as such, next to the NDA register's matches). A consumable is never
+  matched to a drug.
+- For a non-medicine the form **hides the generic, strength, dose form and class**, and there is **no
+  dispensing label and no dose row at the till**. The list only gives names and unit names ("piece",
+  "box"): **you type how many are in a pack and the price**, nothing is guessed.
+- **Expiry is optional for a non-medicine**: tick **No expiry on it** in the count, or **No expiry**
+  on a Receive line. For a **medicine the expiry is always required**: the tick is not offered, and
+  the system refuses it even if sent another way.
+- With **no expiry**, selling takes stock that has an expiry date first, then the no-expiry stock
+  **oldest received first**. No expiry alert is ever raised for it; it shows as **No expiry**. Low-stock
+  alerts, the stock value and the sales reports include it, grouped under its kind (for example
+  "Medical devices / consumables").
+- A cannula with no batch number on the pack gets an automatic batch id like any other item (§14.5).
 
 ---
 

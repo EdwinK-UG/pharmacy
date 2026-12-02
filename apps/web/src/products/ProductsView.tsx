@@ -381,7 +381,8 @@ export function ProductsView({
                   )}
                   <div className="text-xs text-fg-3">
                     {item.dosageForm}
-                    {item.genericName ? ` · ${item.genericName}` : ''} · {item.regClass}
+                    {item.genericName ? ` · ${item.genericName}` : ''}
+                    {item.regClass !== 'Unclassified' ? ` · ${item.regClass}` : ''}
                     {item.barcode ? (
                       <>
                         {' · '}

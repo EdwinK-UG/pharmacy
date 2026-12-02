@@ -1,5 +1,5 @@
-import type { ProductCountState } from '@dawa/core';
-import type { NdaEntry } from '@dawa/core/nda-dictionary';
+import { expiryText, NO_EXPIRY_DATE, type ProductCountState } from '@dawa/core';
+import type { NdaEntry, NonDrugItem } from '@dawa/core/reference';
 import { normalizeExpiry } from '@dawa/ingest';
 
 /** Pure rules of the opening-count screen (tested without a browser). */
@@ -17,7 +17,8 @@ export interface CatalogueMatch {
 
 export type Suggestion =
   | { kind: 'product'; productId: string; brandName: string; strengthLabel: string }
-  | { kind: 'nda'; entry: NdaEntry };
+  | { kind: 'nda'; entry: NdaEntry }
+  | { kind: 'non_drug'; item: NonDrugItem };
 
 /**
  * Suggestions under the search box: what the shop already sells first, then register entries that
@@ -29,6 +30,7 @@ export function mergeSuggestions(
   nda: readonly NdaEntry[],
   known: { ndaNumbers: ReadonlySet<string> },
   limit = 8,
+  nonDrug: readonly NonDrugItem[] = [],
 ): Suggestion[] {
   const keys = new Set(catalogue.map((c) => nameKey(`${c.brandName}${c.strengthLabel}`)));
   const brandKeys = new Set(catalogue.map((c) => nameKey(c.brandName)));
@@ -43,6 +45,11 @@ export function mergeSuggestions(
     const k = nameKey(`${e.brand}${e.strengthText}`);
     if (keys.has(k) || (e.strengthText === '' && brandKeys.has(nameKey(e.brand)))) continue;
     out.push({ kind: 'nda', entry: e });
+  }
+  for (const item of nonDrug) {
+    // Already in the shop's catalogue under that name: offer the product, not a second copy.
+    if (brandKeys.has(nameKey(item.name))) continue;
+    out.push({ kind: 'non_drug', item });
   }
   return out.slice(0, limit);
 }
@@ -73,7 +80,9 @@ export interface ExpiryReading {
 }
 
 /** Reads "06/2028", "6/28", "2028-06" or a full date. Expiry is REQUIRED (FEFO and the expiry blocks need it). */
-export function readExpiry(raw: string, todayIso: string): ExpiryReading {
+export function readExpiry(raw: string, todayIso: string, noExpiry = false): ExpiryReading {
+  // Only a non-medicine may have none: the screen offers "No expiry" for those, the core insists.
+  if (noExpiry) return { iso: NO_EXPIRY_DATE, problem: null, expired: false };
   const t = raw.trim();
   if (!t)
     return { iso: null, problem: 'Expiry is required: read it from the pack.', expired: false };
@@ -108,7 +117,7 @@ export function doubleCountWarning(
   return null;
 }
 
-/** Display of an expiry: `MM/YYYY`. */
+/** Display of an expiry: `MM/YYYY`, or `No expiry`. */
 export function expiryLabel(iso: string): string {
-  return `${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+  return expiryText(iso);
 }

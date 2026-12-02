@@ -19,8 +19,8 @@ an optional GitHub token (step 4).
 
 A **TEST BUILD** has a red banner on every screen, the licence "DawaTill Test Pharmacy", and
 `TEST — NOT FOR SALE` on every receipt, label, invoice, report, export and backup. It has a
-**Load sample data** button (500 products and 60 days of sales, or the big 2,000-product /
-2-year set) so there is something to sell and report on. **Production never has any of this.**
+**Load sample data** button (500 real NDA-register products with made-up prices, stock and 60
+days of sales, or the big 2,000-product / 2-year set) so there is something to sell and report on. **Production never has any of this.**
 Each browser keeps its own data; nothing is shared or sent anywhere.
 
 > Which build is which is decided from the branch name, and **the build refuses to finish if the

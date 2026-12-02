@@ -35,6 +35,7 @@ import {
   guardOpeningStockVoided,
 } from './opening-count.js';
 import { guardGrnAutoBatches } from './receiving-guards.js';
+import { guardExpiryForKind } from './product-kind.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
@@ -344,11 +345,17 @@ export class CommandBus {
         }
       }
 
+      if (cmd.type === 'batch.received') {
+        const received = validatedPayload as LedgerOpPayloadMap['batch.received'];
+        await guardExpiryForKind(trx, received.productId, received.expiryDate, 'Receiving');
+      }
+
       if (cmd.type === 'opening_stock.counted') {
         await guardOpeningStockCounted(
           trx,
           validatedPayload as LedgerOpPayloadMap['opening_stock.counted'],
           await loadSettings(trx),
+          ctx.nowMs ?? Date.now(),
         );
       } else if (cmd.type === 'opening_stock.voided') {
         await guardOpeningStockVoided(

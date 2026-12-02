@@ -1,3 +1,4 @@
+import { isNonMedicine } from '@dawa/core';
 import type { WarningCode } from '@dawa/print';
 import type { CartLine, PosProductRecord, PosUnitOption } from './RetailPos.js';
 
@@ -26,7 +27,8 @@ export interface BuildCartLineInput {
   prod: Pick<
     PosProductRecord,
     'id' | 'brandName' | 'strengthValue' | 'strengthUnit' | 'dosageForm'
-  >;
+  > &
+    Partial<Pick<PosProductRecord, 'kind'>>;
   unit: PosUnitOption;
   qty: number;
   batch: {
@@ -49,6 +51,7 @@ export function buildCartLine(input: BuildCartLineInput): CartLine {
     brandName: prod.brandName,
     strengthLabel: prod.strengthValue ? `${prod.strengthValue} ${prod.strengthUnit}`.trim() : '',
     dosageForm: prod.dosageForm,
+    ...(isNonMedicine(prod.kind) ? { nonMedicine: true } : {}),
     unitLevel: unit.level,
     unitName: unit.name,
     unitBaseQty: unit.baseQty,

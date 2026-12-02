@@ -62,6 +62,29 @@ describe('filling the form from an NDA entry', () => {
     expect(fill.regClass).toBeNull(); // the register does not say; the person chooses
   });
 
+  it('fills a herbal entry (no generic, no strength) without inventing either', () => {
+    const e = entry({
+      nda: 'HDA094',
+      brand: 'SAMONA HERBAL SOAP',
+      generic: '',
+      strength: '',
+      form: 'SOAP',
+      pack: '100GM & 120GM',
+      source: 'nda_local_herbal',
+      current: false,
+    });
+    expect(e).toMatchObject({ source: 'nda_local_herbal', inCurrentRegister: false });
+    const fill = formFillFromNda(e);
+    expect(fill).toMatchObject({
+      brandName: 'Samona Herbal Soap',
+      genericId: '',
+      newGeneric: null,
+      strengthValue: '',
+      ndaRegNo: 'HDA094',
+    });
+    expect(fill.pack?.content).toBe('100 g');
+  });
+
   it('takes the chosen pack, and a compound strength whole with no unit', () => {
     const e = entry({
       pack: '1.0X100.0 ML BOTTLE,1.0X200.0 ML BOTTLE',

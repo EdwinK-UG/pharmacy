@@ -1,4 +1,9 @@
-import { isInternalBarcode } from '@dawa/core';
+import {
+  isInternalBarcode,
+  isNonMedicine,
+  PRODUCT_KIND_LABELS,
+  type ProductKind,
+} from '@dawa/core';
 import { getAppLedger } from '../db/client.js';
 import { barcodeFromScan } from './scan-code.js';
 
@@ -91,7 +96,9 @@ export async function searchProducts(query: string, limit = 50): Promise<Product
       brandName: p.brand_name,
       genericName: p.generic_id ? (genericById.get(p.generic_id) ?? null) : null,
       strengthLabel: p.strength_value ? `${p.strength_value} ${p.strength_unit ?? ''}`.trim() : '',
-      dosageForm: p.dosage_form ?? 'tablet',
+      dosageForm: isNonMedicine(p.kind)
+        ? PRODUCT_KIND_LABELS[p.kind as ProductKind]
+        : (p.dosage_form ?? 'tablet'),
       regClass: p.reg_class,
       packPriceUgx: primary?.sell_price ?? 0,
       barcode: code,

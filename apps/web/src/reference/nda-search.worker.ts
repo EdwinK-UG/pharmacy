@@ -43,7 +43,9 @@ async function init(): Promise<void> {
       dosageForm: e.form ?? '',
       barcodes: [],
       salesFreq: 0,
-      inStock: true,
+      // The search gives "in stock" a small lead on a tie: here that is "in the current register", so
+      // a registration the NDA still lists is offered before an older one with the same name.
+      inStock: e.inCurrentRegister,
     })),
   );
 }

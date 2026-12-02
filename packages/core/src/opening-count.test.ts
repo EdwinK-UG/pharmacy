@@ -26,6 +26,11 @@ import {
  * ops; selling keeps working; a rebuild gives identical projections.
  */
 
+/** The harness clock is a year behind the dates these tests use; counting refuses a time in the future. */
+const NOW_2026 = Date.parse('2026-11-28T12:00:00.000Z');
+const ctxOf = (h: TestHarness, extra: Parameters<TestHarness['ctx']>[0] = {}) =>
+  h.ctx({ nowMs: NOW_2026, ...extra });
+
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 
 async function snapshot(h: TestHarness) {
@@ -69,7 +74,7 @@ async function openShift(h: TestHarness): Promise<void> {
         openedAt: '2026-11-28T06:00:00.000Z',
       },
     },
-    h.ctx(),
+    ctxOf(h),
   );
 }
 
@@ -110,7 +115,7 @@ async function sellNoStock(h: TestHarness, productId: string, qty: number, creat
         payments: [{ paymentId: `pay-${id}`, method: 'cash', amountUgx: total }],
       },
     },
-    h.ctx(),
+    ctxOf(h),
   );
 }
 
@@ -138,13 +143,13 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
         h.bus,
         h.db,
         { ...base, unitQty: 2, expiryDate: '2028-06-30', batchNo: 'AB123', costPerUnitUgx: 20_000 },
-        h.ctx(),
+        ctxOf(h),
       );
       const b = await recordOpeningCount(
         h.bus,
         h.db,
         { ...base, unitLevel: 'tablet', unitQty: 30, expiryDate: '2027-01-31', batchNo: 'AB100' },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(await onHand(h, 'p1')).toBe(230);
 
@@ -197,7 +202,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30', batchNo: 'X1' },
-        h.ctx(),
+        ctxOf(h),
       );
       const levelBefore = await h.db
         .selectFrom('stock_levels')
@@ -223,7 +228,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
           h.bus,
           h.db,
           { ...base, unitQty: 1, expiryDate: '', batchNo: 'X' },
-          h.ctx(),
+          ctxOf(h),
         ),
       ).rejects.toThrow(/Expiry date is required/);
       await expect(
@@ -231,7 +236,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
           h.bus,
           h.db,
           { ...base, unitQty: 1, expiryDate: '2027-02-31', batchNo: 'X' },
-          h.ctx(),
+          ctxOf(h),
         ),
       ).rejects.toThrow(/not a real expiry date/);
       await expect(
@@ -239,7 +244,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
           h.bus,
           h.db,
           { ...base, unitLevel: 'carton', unitQty: 1, expiryDate: '2027-02-28', batchNo: 'X' },
-          h.ctx(),
+          ctxOf(h),
         ),
       ).rejects.toThrow(/no "carton" unit/);
       await expect(
@@ -247,7 +252,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
           h.bus,
           h.db,
           { ...base, unitQty: 0, expiryDate: '2027-02-28', batchNo: 'X' },
-          h.ctx(),
+          ctxOf(h),
         ),
       ).rejects.toThrow(/whole number above zero/);
       expect(await onHand(h, 'p1')).toBe(0);
@@ -278,7 +283,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
               countedAt: '2026-11-28T09:00:00.000Z',
             },
           },
-          h.ctx(),
+          ctxOf(h),
         ),
       ).rejects.toThrow(/is not 5 base units/);
     } finally {
@@ -299,7 +304,7 @@ describe('opening stock count: ops, projections, rebuild parity', () => {
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30', batchNo: 'X1' },
-        h.ctx(),
+        ctxOf(h),
       );
       const state = await productCountState(h.db, 'p1');
       expect(state.onHandBase).toBe(140);
@@ -320,17 +325,17 @@ describe('opening stock count: sections, edit and delete', () => {
         h.bus,
         h.db,
         { ...base, unitQty: 3, expiryDate: '2028-06-30', batchNo: 'A' },
-        h.ctx(),
+        ctxOf(h),
       );
       const b = await recordOpeningCount(
         h.bus,
         h.db,
         { ...base, productId: 'p2', unitQty: 1, expiryDate: '2028-06-30', batchNo: 'B' },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(await onHand(h, 'p1')).toBe(300);
 
-      await voidOpeningCount(h.bus, b.entryId, 'Counted twice', h.ctx());
+      await voidOpeningCount(h.bus, b.entryId, 'Counted twice', ctxOf(h));
       expect(await onHand(h, 'p2')).toBe(0);
       expect((await listOpeningEntries(h.db, 'sec-1')).map((e) => e.id)).toEqual([a.entryId]);
       expect(await listOpeningEntries(h.db, 'sec-1', true)).toHaveLength(2);
@@ -340,17 +345,17 @@ describe('opening stock count: sections, edit and delete', () => {
         h.db,
         a.entryId,
         { ...base, unitQty: 2, expiryDate: '2028-06-30', batchNo: 'A' },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(await onHand(h, 'p1')).toBe(200);
       expect((await listOpeningEntries(h.db, 'sec-1')).map((e) => e.id)).toEqual([fixed.entryId]);
-      await expect(voidOpeningCount(h.bus, a.entryId, null, h.ctx())).rejects.toThrow(
+      await expect(voidOpeningCount(h.bus, a.entryId, null, ctxOf(h))).rejects.toThrow(
         /already taken back/,
       );
 
-      await finishOpeningSection(h.bus, 'sec-1', h.ctx());
+      await finishOpeningSection(h.bus, 'sec-1', ctxOf(h));
       expect((await listOpeningSections(h.db))[0]?.finishedAt).not.toBeNull();
-      await expect(finishOpeningSection(h.bus, 'sec-1', h.ctx())).rejects.toThrow(
+      await expect(finishOpeningSection(h.bus, 'sec-1', ctxOf(h))).rejects.toThrow(
         /already finished/,
       );
       await expect(
@@ -358,10 +363,10 @@ describe('opening stock count: sections, edit and delete', () => {
           h.bus,
           h.db,
           { ...base, unitQty: 1, expiryDate: '2028-06-30', batchNo: 'C' },
-          h.ctx(),
+          ctxOf(h),
         ),
       ).rejects.toThrow(/section is finished/);
-      await expect(voidOpeningCount(h.bus, fixed.entryId, null, h.ctx())).rejects.toThrow(
+      await expect(voidOpeningCount(h.bus, fixed.entryId, null, ctxOf(h))).rejects.toThrow(
         /section is finished/,
       );
       await expectRebuildParity(h);
@@ -373,15 +378,17 @@ describe('opening stock count: sections, edit and delete', () => {
   it('cannot finish an empty section', async () => {
     const h = await setup();
     try {
-      await expect(finishOpeningSection(h.bus, 'nope', h.ctx())).rejects.toThrow(OpeningCountError);
+      await expect(finishOpeningSection(h.bus, 'nope', ctxOf(h))).rejects.toThrow(
+        OpeningCountError,
+      );
       const a = await recordOpeningCount(
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30', batchNo: 'A' },
-        h.ctx(),
+        ctxOf(h),
       );
-      await voidOpeningCount(h.bus, a.entryId, null, h.ctx());
-      await expect(finishOpeningSection(h.bus, 'sec-1', h.ctx())).rejects.toThrow(
+      await voidOpeningCount(h.bus, a.entryId, null, ctxOf(h));
+      await expect(finishOpeningSection(h.bus, 'sec-1', ctxOf(h))).rejects.toThrow(
         /Nothing is counted/,
       );
     } finally {
@@ -396,7 +403,7 @@ describe('opening stock count: sections, edit and delete', () => {
         h.bus,
         h.db,
         { ...base, unitLevel: 'tablet', unitQty: 50, expiryDate: '2028-06-30', batchNo: 'A' },
-        h.ctx(),
+        ctxOf(h),
       );
       const id = 'sale-after';
       await h.bus.dispatch(
@@ -431,9 +438,9 @@ describe('opening stock count: sections, edit and delete', () => {
             payments: [{ paymentId: 'pay-a', method: 'cash', amountUgx: 4000 }],
           },
         },
-        h.ctx(),
+        ctxOf(h),
       );
-      await expect(voidOpeningCount(h.bus, a.entryId, null, h.ctx())).rejects.toThrow(
+      await expect(voidOpeningCount(h.bus, a.entryId, null, ctxOf(h))).rejects.toThrow(
         /10 unit\(s\).*sold after/,
       );
       expect(await onHand(h, 'p1')).toBe(40);
@@ -459,7 +466,7 @@ describe('opening stock count: selling during onboarding', () => {
           batchNo: 'A',
           countedAtIso: '2026-11-28T09:00:00.000Z',
         },
-        h.ctx(),
+        ctxOf(h),
       );
       // The shelf showed 50 AFTER the 3 left it: the system holds 50, not 47.
       expect(await onHand(h, 'p1')).toBe(50);
@@ -493,7 +500,7 @@ describe('opening stock count: selling during onboarding', () => {
           batchNo: 'A',
           countedAtIso: '2026-11-28T09:00:00.000Z',
         },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(await onHand(h, 'p1')).toBe(48);
       const [entry] = await listOpeningEntries(h.db, 'sec-1');
@@ -533,7 +540,7 @@ describe('opening stock count: selling during onboarding', () => {
           batchNo: 'A',
           countedAtIso: '2026-11-28T09:00:00.000Z',
         },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(await onHand(h, 'p1')).toBe(0);
       // 3 units are still owed: they stay open and a later batch (a delivery or another shelf) takes them.
@@ -556,7 +563,7 @@ describe('opening stock count: selling during onboarding', () => {
         h.bus,
         h.db,
         { ...base, unitLevel: 'tablet', unitQty: 20, expiryDate: '2028-06-30', batchNo: 'A' },
-        h.ctx(),
+        ctxOf(h),
       );
       await h.bus.dispatch(
         {
@@ -590,7 +597,7 @@ describe('opening stock count: selling during onboarding', () => {
             payments: [{ paymentId: 'pay-n', method: 'cash', amountUgx: 2000 }],
           },
         },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(await onHand(h, 'p1')).toBe(15);
       await expectRebuildParity(h);
@@ -608,13 +615,13 @@ describe('opening stock count: no batch on the pack, and roles', () => {
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30' },
-        h.ctx(),
+        ctxOf(h),
       );
       const b = await recordOpeningCount(
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30', batchNo: '  ' },
-        h.ctx(),
+        ctxOf(h),
       );
       expect(a.batchAuto).toBe(true);
       expect(a.batchNo).toMatch(/^NB-OPEN-\d{8}-1$/);
@@ -632,10 +639,15 @@ describe('opening stock count: no batch on the pack, and roles', () => {
           type: 'setting.changed',
           payload: { key: 'receiving.autoBatchId', value: false } as never,
         },
-        h.ctx(),
+        ctxOf(h),
       );
       await expect(
-        recordOpeningCount(h.bus, h.db, { ...base, unitQty: 1, expiryDate: '2028-06-30' }, h.ctx()),
+        recordOpeningCount(
+          h.bus,
+          h.db,
+          { ...base, unitQty: 1, expiryDate: '2028-06-30' },
+          ctxOf(h),
+        ),
       ).rejects.toThrow(/Enter the batch number/);
       await expectRebuildParity(h);
     } finally {
@@ -658,22 +670,27 @@ describe('opening stock count: no batch on the pack, and roles', () => {
           },
           { pin: FAST, password: FAST },
         );
-        await h.bus.dispatch({ type: 'user.created', payload }, h.ctx({ actorUserId: actor }));
+        await h.bus.dispatch({ type: 'user.created', payload }, ctxOf(h, { actorUserId: actor }));
       };
       await mk('usr-owner', 'owner', 'bootstrap');
       await mk('usr-clerk2', 'stock_clerk', 'usr-owner');
       await mk('usr-cash', 'cashier', 'usr-owner');
       const input = { ...base, unitQty: 1, expiryDate: '2028-06-30', batchNo: 'A' };
       await expect(
-        recordOpeningCount(h.bus, h.db, input, h.ctx({ actorUserId: 'usr-cash' })),
+        recordOpeningCount(h.bus, h.db, input, ctxOf(h, { actorUserId: 'usr-cash' })),
       ).rejects.toThrow(PermissionDeniedError);
-      const a = await recordOpeningCount(h.bus, h.db, input, h.ctx({ actorUserId: 'usr-clerk2' }));
-      await voidOpeningCount(h.bus, a.entryId, null, h.ctx({ actorUserId: 'usr-clerk2' }));
-      await recordOpeningCount(h.bus, h.db, input, h.ctx({ actorUserId: 'usr-owner' }));
+      const a = await recordOpeningCount(
+        h.bus,
+        h.db,
+        input,
+        ctxOf(h, { actorUserId: 'usr-clerk2' }),
+      );
+      await voidOpeningCount(h.bus, a.entryId, null, ctxOf(h, { actorUserId: 'usr-clerk2' }));
+      await recordOpeningCount(h.bus, h.db, input, ctxOf(h, { actorUserId: 'usr-owner' }));
       await expect(
-        finishOpeningSection(h.bus, 'sec-1', h.ctx({ actorUserId: 'usr-cash' })),
+        finishOpeningSection(h.bus, 'sec-1', ctxOf(h, { actorUserId: 'usr-cash' })),
       ).rejects.toThrow(PermissionDeniedError);
-      await finishOpeningSection(h.bus, 'sec-1', h.ctx({ actorUserId: 'usr-clerk2' }));
+      await finishOpeningSection(h.bus, 'sec-1', ctxOf(h, { actorUserId: 'usr-clerk2' }));
     } finally {
       h.close();
     }
@@ -696,7 +713,7 @@ describe('opening stock count: upgrading a ledger written before it existed', ()
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30' },
-        h.ctx(),
+        ctxOf(h),
       );
       const before = await snapshot(h);
       // Make it look like a version-4 database: no count tables, no batch flag.
@@ -732,7 +749,7 @@ describe('opening stock count: upgrading a ledger written before it existed', ()
         h.bus,
         h.db,
         { ...base, unitQty: 1, expiryDate: '2028-06-30' },
-        h.ctx(),
+        ctxOf(h),
       );
       const before = await snapshot(h);
       await sql`DROP TABLE shift_cash_events`.execute(h.db);
@@ -748,8 +765,140 @@ describe('opening stock count: upgrading a ledger written before it existed', ()
         },
       });
       expect(rebuilds).toBe(1); // one replay, on the newest schema, not one per step
-      expect(r.applied.map((a) => a.split(':')[0])).toEqual(['4', '5']);
+      expect(r.applied.map((a) => a.split(':')[0])).toEqual(
+        Array.from({ length: LATEST_SCHEMA_VERSION - 3 }, (_, i) => String(i + 4)),
+      );
       expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
+      expect(await snapshot(h)).toEqual(before);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('opening stock count: review carry-overs', () => {
+  it('a correction that would be refused leaves the old line standing (the edit is all or nothing)', async () => {
+    const h = await setup();
+    try {
+      const a = await recordOpeningCount(
+        h.bus,
+        h.db,
+        { ...base, unitQty: 2, expiryDate: '2028-06-30', batchNo: 'A' },
+        ctxOf(h),
+      );
+      // A bad date, an unknown unit, no batch with automatic ids switched off, a switched-off product.
+      await expect(
+        replaceOpeningCount(
+          h.bus,
+          h.db,
+          a.entryId,
+          { ...base, unitQty: 3, expiryDate: '2028-02-31', batchNo: 'A' },
+          ctxOf(h),
+        ),
+      ).rejects.toThrow(/not a real expiry date/);
+      await expect(
+        replaceOpeningCount(
+          h.bus,
+          h.db,
+          a.entryId,
+          { ...base, unitLevel: 'carton', unitQty: 3, expiryDate: '2028-06-30', batchNo: 'A' },
+          ctxOf(h),
+        ),
+      ).rejects.toThrow(/no "carton" unit/);
+      await h.bus.dispatch(
+        {
+          type: 'setting.changed',
+          payload: { key: 'receiving.autoBatchId', value: false } as never,
+        },
+        ctxOf(h),
+      );
+      await expect(
+        replaceOpeningCount(
+          h.bus,
+          h.db,
+          a.entryId,
+          { ...base, unitQty: 3, expiryDate: '2028-06-30' },
+          ctxOf(h),
+        ),
+      ).rejects.toThrow(/Enter the batch number/);
+      await h.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: 'p1', fields: { active: false } } },
+        ctxOf(h),
+      );
+      await expect(
+        replaceOpeningCount(
+          h.bus,
+          h.db,
+          a.entryId,
+          { ...base, unitQty: 3, expiryDate: '2028-06-30', batchNo: 'A' },
+          ctxOf(h),
+        ),
+      ).rejects.toThrow(/switched off/);
+      expect((await listOpeningEntries(h.db, 'sec-1')).map((e) => [e.id, e.unitQty])).toEqual([
+        [a.entryId, 2],
+      ]);
+      expect(await onHand(h, 'p1')).toBe(200);
+      await expectRebuildParity(h);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('the counting time must be an ISO UTC time, and not in the future', async () => {
+    const h = await setup();
+    try {
+      await sellNoStock(h, 'p1', 3, '2026-11-28T08:00:00.000Z');
+      for (const bad of [
+        'yesterday',
+        '2026-11-28 09:00',
+        '2026-11-28T09:00:00+03:00',
+        '9999-12-31T00:00:00.000Z',
+      ]) {
+        await expect(
+          recordOpeningCount(
+            h.bus,
+            h.db,
+            {
+              ...base,
+              unitLevel: 'tablet',
+              unitQty: 5,
+              expiryDate: '2028-06-30',
+              batchNo: 'A',
+              countedAtIso: bad,
+            },
+            ctxOf(h),
+          ),
+        ).rejects.toThrow();
+      }
+      // The sale is still owed: nothing was absorbed by a bad time.
+      const open = await h.db
+        .selectFrom('unallocated_stock_movements')
+        .select('qty_base')
+        .where('reconciled_batch_id', 'is', null)
+        .execute();
+      expect(open.map((r) => r.qty_base)).toEqual([-3]);
+      expect(await onHand(h, 'p1')).toBe(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('every migration step can run twice on a populated database (the runner repeats them after a power cut)', async () => {
+    const h = await setup();
+    try {
+      const { LEDGER_MIGRATIONS } = await import('@dawa/db');
+      await recordOpeningCount(
+        h.bus,
+        h.db,
+        { ...base, unitQty: 1, expiryDate: '2028-06-30' },
+        ctxOf(h),
+      );
+      await sellNoStock(h, 'p2', 2, '2026-11-28T08:00:00.000Z');
+      const before = await snapshot(h);
+      for (const m of LEDGER_MIGRATIONS) {
+        await h.db.transaction().execute((trx) => m.up(trx));
+        await h.db.transaction().execute((trx) => m.up(trx));
+      }
       expect(await snapshot(h)).toEqual(before);
     } finally {
       h.close();

@@ -5,6 +5,7 @@ import {
   DEFAULT_POS_SETTINGS,
   DOSAGE_SHORTHAND_PRESETS,
   formatExpiryMmYyyy,
+  hasExpiry,
   formatUgx,
   generateUlid,
   nextDocumentNumber,
@@ -86,6 +87,8 @@ export interface PosProductRecord {
   strengthValue: string;
   strengthUnit: string;
   dosageForm: string;
+  /** `medicine` unless the shop marked it a device, cosmetic, supplement or other (P1b). */
+  kind?: string;
   regClass: string;
   units: PosUnitOption[];
   barcodes: string[];
@@ -99,6 +102,8 @@ export interface CartLine {
   brandName: string;
   strengthLabel: string;
   dosageForm: string;
+  /** Not a medicine: no dose row, no dispensing label (P1b). */
+  nonMedicine?: boolean;
   unitLevel: string;
   unitName: string;
   unitBaseQty: number;
@@ -1794,7 +1799,8 @@ export function RetailPos({
                         style={{ background: oos ? 'var(--st-low)' : 'var(--st-ok)' }}
                       />
                       <span>
-                        {prod.genericName} · {prod.dosageForm} ·{' '}
+                        {[prod.genericName, prod.dosageForm].filter(Boolean).join(' · ')}
+                        {' · '}
                         {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
                       </span>
                     </div>
@@ -1875,7 +1881,11 @@ export function RetailPos({
                           <span className="text-xs text-fg-3">{line.strengthLabel}</span>
                           <div className="text-xs text-fg-3">
                             Batch: {line.batchNo ?? 'UNALLOCATED'}
-                            {line.expiryDate ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}` : ''}
+                            {line.expiryDate
+                              ? hasExpiry(line.expiryDate)
+                                ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}`
+                                : ' · No expiry'
+                              : ''}
                             {line.discountUgx > 0 && (
                               <span className="ml-2 font-semibold text-st-low-ink">
                                 -{formatUgx(ugx(line.discountUgx))}
@@ -1927,110 +1937,119 @@ export function RetailPos({
                         </div>
                       </div>
 
-                      {/* Dosage shorthand row + presets + suggested qty */}
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                        <input
-                          type="text"
-                          placeholder="Dose e.g. 1x3x5"
-                          value={line.dosageShorthand}
-                          onChange={(e) => {
-                            const rawVal = e.target.value;
-                            const parsed = parseDosageShorthand(rawVal, unitWord);
-                            updateCart((prev) =>
-                              updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                dosageShorthand: rawVal,
-                                labelInstructions: parsed?.instructions ?? null,
-                                suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
-                              })),
-                            );
-                          }}
-                          className="ds-input !min-h-9 !w-32 !px-2.5 !text-xs font-mono"
-                        />
-                        {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
-                          <Pill
-                            as="button"
-                            key={preset.code}
-                            onClick={() => {
-                              const parsed = parseDosageShorthand(preset.shorthand, unitWord);
+                      {/* Dosage shorthand row + presets + suggested qty (medicines only: a cannula has no dose) */}
+                      {!line.nonMedicine && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                          <input
+                            type="text"
+                            placeholder="Dose e.g. 1x3x5"
+                            value={line.dosageShorthand}
+                            onChange={(e) => {
+                              const rawVal = e.target.value;
+                              const parsed = parseDosageShorthand(rawVal, unitWord);
                               updateCart((prev) =>
                                 updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                  dosageShorthand: preset.shorthand,
-                                  labelInstructions: parsed?.instructions ?? preset.instructions,
-                                  suggestedBaseQty: preset.suggestedBaseQty,
+                                  dosageShorthand: rawVal,
+                                  labelInstructions: parsed?.instructions ?? null,
+                                  suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
                                 })),
                               );
                             }}
-                          >
-                            {preset.shorthand}
-                          </Pill>
-                        ))}
-                        {line.labelInstructions && (
-                          <span className="font-medium text-accent-ink">
-                            {line.labelInstructions}
-                          </span>
-                        )}
-                        {line.labelInstructions &&
-                          (
-                            [
-                              ['shake_well', 'Shake well'],
-                              ['complete_course', 'Complete the course'],
-                            ] as const
-                          ).map(([code, text]) => {
-                            const on = (line.labelWarnings ?? []).includes(code);
-                            return (
+                            className="ds-input !min-h-9 !w-32 !px-2.5 !text-xs font-mono"
+                          />
+                          {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
+                            <Pill
+                              as="button"
+                              key={preset.code}
+                              onClick={() => {
+                                const parsed = parseDosageShorthand(preset.shorthand, unitWord);
+                                updateCart((prev) =>
+                                  updateGroupMeta(prev, lineGroupKey(line), () => ({
+                                    dosageShorthand: preset.shorthand,
+                                    labelInstructions: parsed?.instructions ?? preset.instructions,
+                                    suggestedBaseQty: preset.suggestedBaseQty,
+                                  })),
+                                );
+                              }}
+                            >
+                              {preset.shorthand}
+                            </Pill>
+                          ))}
+                          {line.labelInstructions && (
+                            <span className="font-medium text-accent-ink">
+                              {line.labelInstructions}
+                            </span>
+                          )}
+                          {line.labelInstructions &&
+                            (
+                              [
+                                ['shake_well', 'Shake well'],
+                                ['complete_course', 'Complete the course'],
+                              ] as const
+                            ).map(([code, text]) => {
+                              const on = (line.labelWarnings ?? []).includes(code);
+                              return (
+                                <Pill
+                                  as="button"
+                                  key={code}
+                                  tone={on ? 'low' : 'neutral'}
+                                  data-testid={`warn-${code}-${String(idx)}`}
+                                  aria-pressed={on}
+                                  onClick={() => {
+                                    // The same set on every line of the request: ticked from this
+                                    // line's state, so all lines end up agreeing.
+                                    const turnOn = !on;
+                                    updateCart((prev) =>
+                                      updateGroupMeta(prev, lineGroupKey(line), (l) => {
+                                        const cur = (l.labelWarnings ?? []).filter(
+                                          (c) => c !== code,
+                                        );
+                                        return { labelWarnings: turnOn ? [...cur, code] : cur };
+                                      }),
+                                    );
+                                  }}
+                                >
+                                  {text}
+                                </Pill>
+                              );
+                            })}
+                          {line.suggestedBaseQty &&
+                            doseUnitIsBaseUnit(
+                              unitWord,
+                              productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)
+                                ?.name,
+                            ) && (
                               <Pill
                                 as="button"
-                                key={code}
-                                tone={on ? 'low' : 'neutral'}
-                                data-testid={`warn-${code}-${String(idx)}`}
-                                aria-pressed={on}
+                                tone="brand"
                                 onClick={() => {
-                                  // The same set on every line of the request: ticked from this
-                                  // line's state, so all lines end up agreeing.
-                                  const turnOn = !on;
-                                  updateCart((prev) =>
-                                    updateGroupMeta(prev, lineGroupKey(line), (l) => {
-                                      const cur = (l.labelWarnings ?? []).filter((c) => c !== code);
-                                      return { labelWarnings: turnOn ? [...cur, code] : cur };
-                                    }),
+                                  if (!line.suggestedBaseQty) return;
+                                  const baseLevel = productsById
+                                    .get(line.productId)
+                                    ?.units.find((u) => u.baseQty === 1)?.level;
+                                  // Replaces EVERY line of this product, whatever its unit.
+                                  addProductToCart(
+                                    line.productId,
+                                    line.suggestedBaseQty,
+                                    undefined,
+                                    {
+                                      ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
+                                      replaceKeys: [
+                                        ...new Set(
+                                          cart
+                                            .filter((l) => l.productId === line.productId)
+                                            .map((l) => lineGroupKey(l)),
+                                        ),
+                                      ],
+                                    },
                                   );
                                 }}
                               >
-                                {text}
+                                Set qty {line.suggestedBaseQty}
                               </Pill>
-                            );
-                          })}
-                        {line.suggestedBaseQty &&
-                          doseUnitIsBaseUnit(
-                            unitWord,
-                            productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)
-                              ?.name,
-                          ) && (
-                            <Pill
-                              as="button"
-                              tone="brand"
-                              onClick={() => {
-                                if (!line.suggestedBaseQty) return;
-                                const baseLevel = productsById
-                                  .get(line.productId)
-                                  ?.units.find((u) => u.baseQty === 1)?.level;
-                                // Replaces EVERY line of this product, whatever its unit.
-                                addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
-                                  ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
-                                  replaceKeys: [
-                                    ...new Set(
-                                      cart
-                                        .filter((l) => l.productId === line.productId)
-                                        .map((l) => lineGroupKey(l)),
-                                    ),
-                                  ],
-                                });
-                              }}
-                            >
-                              Set qty {line.suggestedBaseQty}
-                            </Pill>
-                          )}
-                      </div>
+                            )}
+                        </div>
+                      )}
                     </li>
                   );
                 })}

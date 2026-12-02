@@ -13,7 +13,7 @@ import { DOSAGE_FORMS, SEED_GENERICS } from './catalogue-seeds.js';
  */
 
 /** Bump when the compact file layout changes (the app refuses a layout it does not know). */
-export const NDA_DICTIONARY_FORMAT = 1;
+export const NDA_DICTIONARY_FORMAT = 2;
 
 // ---------------------------------------------------------------------------------------------
 // Text cleaning
@@ -21,9 +21,36 @@ export const NDA_DICTIONARY_FORMAT = 1;
 
 /** Trims and collapses every run of whitespace (the register has tabs and newlines inside cells). */
 export function cleanWhitespace(s: unknown): string {
-  return String(s ?? '')
+  return fixMojibake(String(s ?? ''))
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Text that was UTF-8, read once as Windows-1252 and saved again ("Â€™" for an apostrophe). Only the
+ * sequences the NDA files really contain are repaired; nothing else is touched.
+ */
+const MOJIBAKE: ReadonlyArray<readonly [string, string]> = [
+  ['Â€™', '’'],
+  ['Â€˜', '‘'],
+  ['Â€œ', '“'],
+  ['Â€\u009d', '”'],
+  ['Â€“', '–'],
+  ['Â€”', '—'],
+  ['â€™', '’'],
+  ['â€˜', '‘'],
+  ['â€œ', '“'],
+  ['â€“', '–'],
+  ['â€”', '—'],
+  ['Â\u00a0', ' '],
+];
+
+/** Removes a leading byte-order mark and repairs the known mojibake sequences. */
+export function fixMojibake(text: string): string {
+  let out = text.replace(/^\uFEFF/, '');
+  if (!/[Ââ]/.test(out)) return out;
+  for (const [bad, good] of MOJIBAKE) out = out.split(bad).join(good);
+  return out;
 }
 
 /** "INDIA | " -> "India"; "IRELAND | INDIA" -> "Ireland / India": the register ends each country with a pipe. */
@@ -95,9 +122,16 @@ const COUNTED_UNITS: ReadonlyMap<string, string> = new Map([
 /** Volume/weight units: the number is the size of ONE container (a bottle of 100 ml). */
 const MEASURE_UNITS: ReadonlyMap<string, string> = new Map([
   ['ML', 'ml'],
+  ['MLS', 'ml'],
   ['G', 'g'],
+  ['GM', 'g'],
+  ['GMS', 'g'],
+  ['GRAM', 'g'],
+  ['GRAMS', 'g'],
   ['MG', 'mg'],
   ['L', 'l'],
+  ['LTR', 'l'],
+  ['LITRE', 'l'],
   ['MU', 'MU'],
   ['IU', 'IU'],
 ]);
@@ -168,12 +202,17 @@ function wholeProduct(nums: readonly number[]): number | null {
  * Returns null for text it cannot read (the entry is still kept, without that pack).
  */
 export function parsePackSize(text: string): NdaPack | null {
-  const raw = cleanWhitespace(text);
+  const raw = cleanWhitespace(text).replace(ROMAN_PREFIX, '');
   const m = /^(\d+(?:\.\d+)?(?:\s*[Xx*]\s*\d+(?:\.\d+)?)*)\s*(.*)$/.exec(raw);
   if (!m?.[1]) return null;
   const nums = m[1].split(/[Xx*]/).map((s) => Number(s.trim()));
   if (nums.some((n) => !Number.isFinite(n) || n <= 0)) return null;
-  const tail = cleanWhitespace(m[2]).toUpperCase().replace(/\(.*$/, '').trim();
+  const tail = cleanWhitespace(m[2])
+    .toUpperCase()
+    .replace(/\(.*$/, '')
+    .replace(/[.,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!tail) return null;
   const words = tail.split(' ').filter(Boolean);
   const unitWord = words[0] ?? '';
@@ -188,7 +227,7 @@ export function parsePackSize(text: string): NdaPack | null {
     // A bottle of 100 ml: the container is what is sold. "10 x 2 ml ampoule" is a box of 10.
     const container =
       lookupContainer(MEASURE_CONTAINERS, metered ? words.slice(2).join(' ') : containerWord) ??
-      'unit';
+      'piece';
     const perPack = wholeProduct(counts.length > 0 ? counts : [1]);
     if (perPack === null) return null;
     const content = `${formatNumber(size)} ${measure}`;
@@ -237,16 +276,38 @@ function dedupeLevels(levels: NdaPackLevel[]): NdaPackLevel[] {
   return out;
 }
 
+/** "I.", "II." or "IV." before a pack: the register numbers alternative packs. */
+const ROMAN_PREFIX = /^\s*(?:IV|V|I{1,3})\.?\s*(?=\d)/i;
+const STARTS_A_PACK = /^\s*(?:(?:IV|V|I{1,3})\.?\s*)?\d/i;
+
+/**
+ * Splits the register's pack cell into one text per pack. Packs are separated by commas, "&" or a
+ * new line that starts with a number (optionally "I." / "II."); a new line that does not (the cell
+ * wrapped "AMBER PET" and "BOTTLE") continues the pack before it.
+ */
+export function splitPackText(text: unknown): string[] {
+  const lines = fixMojibake(String(text ?? '')).split(/\r?\n/);
+  const packs: string[] = [];
+  for (const line of lines) {
+    if (line.trim() === '') continue;
+    const last = packs.length - 1;
+    if (last >= 0 && !STARTS_A_PACK.test(line)) packs[last] = `${packs[last] ?? ''} ${line}`;
+    else packs.push(line);
+  }
+  return packs
+    .flatMap((p) => p.split(/\s*(?:,\s*&|[,&])\s*(?=(?:(?:IV|V|I{1,3})\.?\s*)?\d)/i))
+    .map((p) => cleanWhitespace(p))
+    .filter((p) => p.length > 0);
+}
+
 /**
  * Splits the register's pack text into packs and parses each ("1X100 ML BOTTLE,1X200 ML BOTTLE"
  * is two). Packs it cannot read are dropped; repeats are kept once.
  */
 export function parsePackSizes(text: unknown): NdaPack[] {
-  const cleaned = cleanWhitespace(text);
-  if (!cleaned) return [];
   const out: NdaPack[] = [];
   const seen = new Set<string>();
-  for (const part of cleaned.split(',')) {
+  for (const part of splitPackText(text)) {
     const pack = parsePackSize(part);
     if (!pack) continue;
     const key = `${pack.baseUnit}|${pack.content ?? ''}|${pack.levels.map((l) => `${l.name}:${String(l.baseQty)}`).join(',')}`;
@@ -399,9 +460,62 @@ export function excelSerialToIsoDate(serial: unknown): string | null {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+export type DateOrder = 'mdy' | 'dmy';
+
+function realIso(y: number, m: number, d: number): string | null {
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * A registration date in any of the forms the NDA files use: an Excel serial number (the 2024
+ * spreadsheet), an ISO date, or `a/b/YYYY` text. For the slash form `order` says which of the two is
+ * the month (the 2026 human and herbal registers are month first; the local traditional register is
+ * day first), but a part above 12 can only be the day, so "29/08/2017" reads right in either file.
+ * Returns null for anything else, or a date that does not exist.
+ */
+export function parseRegistrationDate(value: unknown, order: DateOrder = 'mdy'): string | null {
+  if (typeof value === 'number') return excelSerialToIsoDate(value);
+  const t = cleanWhitespace(value);
+  if (!t) return null;
+  if (/^\d{4,5}$/.test(t)) return excelSerialToIsoDate(Number(t));
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/.exec(t);
+  if (iso) return realIso(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const slash = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(t);
+  if (slash) {
+    const a = Number(slash[1]);
+    const b = Number(slash[2]);
+    const y = Number(slash[3]);
+    if (a > 12) return realIso(y, b, a);
+    if (b > 12) return realIso(y, a, b);
+    return order === 'dmy' ? realIso(y, b, a) : realIso(y, a, b);
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The dictionary
 // ---------------------------------------------------------------------------------------------
+
+/**
+ * Which NDA list an entry comes from. The human register is the medicines list; the two herbal
+ * lists carry no generic name or strength (and the local traditional one a different number format).
+ */
+export type NdaSource = 'nda_human' | 'nda_herbal' | 'nda_local_herbal';
+export const NDA_SOURCES: readonly NdaSource[] = ['nda_human', 'nda_herbal', 'nda_local_herbal'];
+
+export const NDA_SOURCE_LABELS: Record<NdaSource, string> = {
+  nda_human: 'NDA register',
+  nda_herbal: 'NDA herbal register',
+  nda_local_herbal: 'NDA local traditional herbal',
+};
+
+/** An NDA number as a key: spaces collapsed, upper case ("THA 1020", "HDA094"). */
+export function normalizeNdaNumber(v: unknown): string {
+  return cleanWhitespace(v).toUpperCase();
+}
 
 /** One register entry as the app uses it. */
 export interface NdaEntry {
@@ -424,6 +538,13 @@ export interface NdaEntry {
   /** `YYYY-MM-DD` or null. */
   registeredOn: string | null;
   packs: NdaPack[];
+  /** Which NDA list it is from. */
+  source: NdaSource;
+  /**
+   * False when it is in an OLDER snapshot only (a registration not in the newest list of its kind).
+   * Pharmacies still hold such stock, so it is kept and shown with a note, never hidden.
+   */
+  inCurrentRegister: boolean;
 }
 
 export interface NdaRegisterRow {
@@ -437,6 +558,14 @@ export interface NdaRegisterRow {
   form: unknown;
   pack: unknown;
   registeredSerial: unknown;
+  /** The list this row is from (default: the human register). */
+  source?: NdaSource;
+  /** True when the row is in the newest snapshot of its list (default true). */
+  current?: boolean;
+  /** Month or day first in a `a/b/YYYY` date (default month first). */
+  dateOrder?: DateOrder;
+  /** Names the file, so a repeat inside one file is told apart from the same number in two files. */
+  origin?: string;
 }
 
 export interface NdaBuildReport {
@@ -449,6 +578,10 @@ export interface NdaBuildReport {
   packsParsed: number;
   packsUnreadable: string[];
   noPack: number;
+  /** Entries per source, and how many are not in the newest list of their kind. */
+  bySource: Record<string, { entries: number; notCurrent: number }>;
+  /** Rows dropped because the same number is in a newer snapshot or an earlier list. */
+  superseded: number;
 }
 
 const MAX_MANUFACTURER = 70;
@@ -485,6 +618,10 @@ export function manufacturerName(site: unknown): string | null {
  * Turns register rows into entries. Pure and deterministic: the same rows always give the same
  * entries in the same order (sorted by NDA number), so a rebuild with an unchanged register
  * changes nothing. `report` says what was skipped or could not be mapped.
+ *
+ * Rows are a UNION keyed by NDA number, in the order given: the FIRST row for a number wins, so
+ * pass the newest snapshot first and an older one only fills in numbers the newer one lacks.
+ * The same number twice inside ONE file is a mistake in the file and is skipped and reported.
  */
 export function buildNdaEntries(
   rows: readonly NdaRegisterRow[],
@@ -501,11 +638,13 @@ export function buildNdaEntries(
     packsParsed: 0,
     packsUnreadable: [],
     noPack: 0,
+    bySource: {},
+    superseded: 0,
   };
   const entries: NdaEntry[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, string | undefined>();
   rows.forEach((r, i) => {
-    const nda = cleanWhitespace(r.nda);
+    const nda = normalizeNdaNumber(r.nda);
     const brand = smartCase(cleanWhitespace(r.brand));
     const generic = smartCase(cleanWhitespace(r.generic));
     if (!nda || !brand) {
@@ -513,11 +652,17 @@ export function buildNdaEntries(
       return;
     }
     if (seen.has(nda)) {
-      report.skipped.push({ row: i + 2, reason: `duplicate NDA number ${nda}` });
+      if (seen.get(nda) === r.origin) {
+        report.skipped.push({ row: i + 2, reason: `duplicate NDA number ${nda}` });
+      } else {
+        report.superseded += 1;
+      }
       return;
     }
-    seen.add(nda);
+    seen.set(nda, r.origin);
 
+    const source = r.source ?? 'nda_human';
+    const current = r.current !== false;
     const genericId = generic ? matchGeneric(generic) : null;
     if (genericId) report.genericMatched += 1;
 
@@ -528,12 +673,11 @@ export function buildNdaEntries(
       report.formUnmapped[rawForm || '(blank)'] =
         (report.formUnmapped[rawForm || '(blank)'] ?? 0) + 1;
 
-    const packText = cleanWhitespace(r.pack);
-    const packs = parsePackSizes(packText);
+    const packs = parsePackSizes(r.pack);
     report.packsParsed += packs.length;
     if (packs.length === 0) report.noPack += 1;
-    for (const part of packText.split(',')) {
-      if (part.trim() && !parsePackSize(part)) report.packsUnreadable.push(part.trim());
+    for (const part of splitPackText(r.pack)) {
+      if (!parsePackSize(part)) report.packsUnreadable.push(part);
     }
 
     const strengthText = cleanWhitespace(r.strength);
@@ -552,9 +696,14 @@ export function buildNdaEntries(
         ? smartCase(cleanWhitespace(r.licenceHolder))
         : null,
       country: cleanCountry(r.country),
-      registeredOn: excelSerialToIsoDate(r.registeredSerial),
+      registeredOn: parseRegistrationDate(r.registeredSerial, r.dateOrder ?? 'mdy'),
       packs,
+      source,
+      inCurrentRegister: current,
     });
+    const per = (report.bySource[source] ??= { entries: 0, notCurrent: 0 });
+    per.entries += 1;
+    if (!current) per.notCurrent += 1;
   });
   entries.sort((a, b) => (a.nda < b.nda ? -1 : a.nda > b.nda ? 1 : 0));
   report.entries = entries.length;
@@ -574,7 +723,16 @@ export interface NdaDictionaryFile {
   format: typeof NDA_DICTIONARY_FORMAT;
   /** Identifies the register this was built from; shown in the app ("NDA register Feb 2024"). */
   version: string;
-  source: { file: string; registerDate: string; rows: number };
+  /** The files it was built from, newest first. */
+  source: {
+    files: Array<{
+      file: string;
+      list: NdaSource;
+      registerDate: string;
+      rows: number;
+      current: boolean;
+    }>;
+  };
   strings: string[];
   /** Per entry: see `decodeNdaDictionary` for the order. */
   entries: unknown[][];
@@ -593,12 +751,16 @@ type Tuple = [
   licenceHolder: number,
   country: number,
   registeredOn: string,
+  /** Index into `NDA_SOURCES`. */
+  source: number,
+  /** 1 when in the newest list of its kind. */
+  current: number,
   packs: Array<[totalBase: number, baseUnit: number, content: number, levels: number[]]>,
 ];
 
 export function encodeNdaDictionary(
   entries: readonly NdaEntry[],
-  meta: { version: string; file: string; registerDate: string; rows: number },
+  meta: { version: string; files: NdaDictionaryFile['source']['files'] },
 ): NdaDictionaryFile {
   const strings: string[] = [''];
   const index = new Map<string, number>([['', 0]]);
@@ -624,6 +786,8 @@ export function encodeNdaDictionary(
       s(e.licenceHolder),
       s(e.country),
       e.registeredOn ?? '',
+      Math.max(0, NDA_SOURCES.indexOf(e.source)),
+      e.inCurrentRegister ? 1 : 0,
       e.packs.map((p) => [
         p.totalBase,
         s(p.baseUnit),
@@ -635,7 +799,7 @@ export function encodeNdaDictionary(
   return {
     format: NDA_DICTIONARY_FORMAT,
     version: meta.version,
-    source: { file: meta.file, registerDate: meta.registerDate, rows: meta.rows },
+    source: { files: meta.files },
     strings,
     entries: tuples,
   };
@@ -659,7 +823,9 @@ export function decodeNdaDictionary(file: NdaDictionaryFile): NdaEntry[] {
     licenceHolder: str(t[9]),
     country: str(t[10]),
     registeredOn: t[11] || null,
-    packs: t[12].map(([totalBase, baseUnit, content, flat]) => {
+    source: NDA_SOURCES[t[12]] ?? 'nda_human',
+    inCurrentRegister: t[13] === 1,
+    packs: t[14].map(([totalBase, baseUnit, content, flat]) => {
       const levels: NdaPackLevel[] = [];
       for (let i = 0; i + 1 < flat.length; i += 2) {
         levels.push({ name: str(flat[i] ?? 0) ?? '', baseQty: flat[i + 1] ?? 1 });
