@@ -425,20 +425,13 @@ if spam appears.
    Add both to **Production** (and Preview if used). **Retry deployment** (the build adds the
    Turnstile script host to the page's Content-Security-Policy by itself).
 
-**M5. R2 bucket for the Windows installer**
+**M5. The Windows installer download**
 
-1. Left menu **R2 object storage** → **Create bucket**. Name `dawatill-downloads`. Location: automatic. **Create bucket**.
-2. Open the bucket → **Objects** → **Upload** → the installer file from the GitHub release / the
-   build artifact of the "desktop-windows" workflow (a file like `DawaTill_x.y.z_x64-setup.exe`;
-   the owner or maintainer supplies it, never commit it to the repository). Rename it to a stable
-   name such as `DawaTill-Setup.exe` (or keep the real name and use it below).
-3. Bucket → **Settings** → **Custom Domains** → **Add** → `downloads.dawatill.app` → **Continue** →
-   **Connect domain**. Wait until the status is **Active**. **Do not** turn on the `r2.dev` public URL.
-4. Open `https://downloads.dawatill.app/DawaTill-Setup.exe` in a browser: the download must start.
-5. Pages project `dawatill-site` → **Settings** → **Variables and Secrets** → add (type **Text**,
-   Production): `SITE_DOWNLOAD_URL` = `https://downloads.dawatill.app/DawaTill-Setup.exe`, and optionally
-   `SITE_DOWNLOAD_VERSION` (for example `0.2.0`) and `SITE_DOWNLOAD_SIZE` (for example `about 60 MB`).
-   **Retry deployment**. `/download/` now shows the real button instead of "coming soon".
+The installer is published **automatically** by the GitHub workflow "Publish public installer" into a
+public R2 bucket behind `downloads.dawatill.app`; the website's Download button already points there.
+Set it up once with the runbook "Public installer (downloads.dawatill.app)" below (P1 to P7), then come back.
+(No manual upload is needed. The variables `SITE_DOWNLOAD_URL`, `SITE_DOWNLOAD_MANIFEST_URL`,
+`SITE_DOWNLOAD_VERSION` and `SITE_DOWNLOAD_SIZE` exist only to override the defaults.)
 
 **M6. Optional: the demo video**
 
@@ -564,6 +557,90 @@ Sending to anyone other than a verified address needs the Workers Paid plan.
 | `dawatill.app` says the domain is already in use | It is still attached to `pharmacy` (M7 step 3). |
 | `dawatill.app` still shows the app after M7 | Old CNAME record left in DNS, or the browser cached it: M7 step 3, then try a private window. |
 | Browser blocks the video | The video host must be https; the build adds exactly that host to the page policy. Retry deployment after changing `SITE_VIDEO_URL`. |
+
+## Public installer (downloads.dawatill.app)
+
+**What this is.** The workflow **Publish public installer** (`.github/workflows/publish-installer.yml`)
+runs on every push to the default branch (`claude/nice-rubin-dz8yqk`) and on **Run workflow**. It builds
+the **generic** (default brand) Windows installer that trusts the **real** licence public keys (the
+repository variable `LICENCE_PUBLIC_KEYS`), so it can be activated with real licences, and uploads to the
+R2 bucket `dawatill-downloads`:
+
+| File | Cache | What it is |
+|---|---|---|
+| `DawaTill-Setup-<version>.exe` | 1 hour | that version of the installer |
+| `DawaTill-Setup-latest.exe` | never cached | the same file; **the website's Download button** |
+| `latest.json` | never cached | `{version, file, sha256, size, builtAt, commit}`; the Download page reads it to show the version, size, date and SHA-256 |
+
+`latest.json` is uploaded **last**, so it never points at a file that is not there yet.
+
+- It is **never** the throw-away-key smoke build: the job **fails** if `LICENCE_PUBLIC_KEYS` is empty
+  or contains the test key. (The existing "Windows Desktop Build" workflow and its smoke test are unchanged.)
+- Until the two secrets below exist, the job builds the installer, keeps it as a run artifact for 14 days,
+  and **skips the upload with a warning** (the run stays green).
+- **Branding model.** The public installer is **generic**: the pharmacy's name on screens and documents comes
+  from its **licence**. A client-branded installer (with the client's logo and name in the window) is still built
+  per client with the brand-pack flow of the other workflow ([RUNBOOK §1.3](../pilot/RUNBOOK.md)). Every build
+  says "Powered by DawaTill".
+- The installer is **unsigned** until the `WINDOWS_CERTIFICATE` secret exists; the Download page explains
+  the SmartScreen "More info → Run anyway" step.
+
+**Runbook for the desktop assistant** (the owner is signed in to Cloudflare and GitHub; **never ask the owner to
+paste a token into chat, and never read or repeat a token's value**: it goes only from the Cloudflare screen into the GitHub secret box).
+
+P1. **Create the bucket.** Cloudflare dashboard → **R2 object storage** → **Create bucket** → name
+    `dawatill-downloads` → location automatic → **Create bucket**. (If the bucket was made earlier for M5, reuse it.)
+P2. **Public address.** Bucket → **Settings** → **Custom Domains** → **Add** → `downloads.dawatill.app` →
+    **Continue** → **Connect domain**; wait for **Active**. **Do not** switch on the `r2.dev` public URL.
+P3. **CORS (so the Download page can read `latest.json`).** Bucket → **Settings** → **CORS Policy** → **Add CORS
+    policy** → **JSON** tab → replace the contents with:
+
+    ```json
+    [
+      {
+        "AllowedOrigins": ["https://dawatill.app", "https://www.dawatill.app"],
+        "AllowedMethods": ["GET", "HEAD"],
+        "AllowedHeaders": ["*"],
+        "MaxAgeSeconds": 3600
+      }
+    ]
+    ```
+
+    **Save**. (Without it the Download button still works; the page shows "we could not check the latest version".)
+P4. **Create the API token with the least permission wrangler needs.** Cloudflare dashboard → **Manage account**
+    → **Account API tokens** (or profile → **API Tokens**) → **Create token** → **Create Custom Token**:
+    - Token name: `github-publish-installer`;
+    - Permissions: **Account** → **Workers R2 Storage** → **Edit**. **Nothing else.**
+    - Account resources: **Include** → **only this account**. Add an expiry (for example 1 year) and set a reminder.
+    - **Continue to summary** → **Create Token**. The value is shown **once**: leave the page open for P6.
+    - *Limit to know:* R2 can scope a token to a single bucket only for the **S3-compatible** API
+      (R2 → Manage API tokens, "Object Read & Write", per bucket), and wrangler uses the Cloudflare REST API,
+      which needs the account-wide **Workers R2 Storage: Edit**. If one-bucket scoping is wanted later, the upload step can be changed to the S3 API.
+P5. **Find the account ID.** Cloudflare dashboard → **Workers & Pages** (overview) → **Account ID** is shown on the
+    right (or the 32-character code in the dashboard address after `dash.cloudflare.com/`). Copy it (it is an identifier, not a secret).
+P6. **Add both as GitHub repository secrets.** GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Secrets and
+    variables** → **Actions** → **Secrets** tab → **New repository secret**:
+    1. Name `CLOUDFLARE_API_TOKEN`, Secret = the token from P4 (paste it **directly** from the Cloudflare page into this box) → **Add secret**.
+    2. Name `CLOUDFLARE_ACCOUNT_ID`, Secret = the account ID from P5 → **Add secret**.
+    Then close the Cloudflare token page. Also check the **Variables** tab has `LICENCE_PUBLIC_KEYS` (the vendor *public* key, RUNBOOK §1.2); without it the workflow refuses to publish.
+P7. **Run it once and verify.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (branch: the default
+    branch) → wait (about 15 to 30 minutes). The run summary shows the published version and `latest.json`. Then:
+    1. `https://downloads.dawatill.app/latest.json` opens in a browser and shows version, sha256, size.
+    2. `https://downloads.dawatill.app/DawaTill-Setup-latest.exe` starts a download of about the size in `latest.json`.
+    3. `https://dawatill.app/download/` shows **This release** (version, size, date, SHA-256) under the Download button.
+       If it says "We could not check the latest version", recheck P3 (CORS) and P2 (domain Active).
+    4. In PowerShell: `Get-FileHash DawaTill-Setup-latest.exe` equals the `sha256` in `latest.json`.
+    5. Install it on a test PC: the first screen says "This computer is not activated yet" and a **real** licence activates it.
+
+**If something goes wrong (installer)**
+
+| What you see | Do this |
+|---|---|
+| Run fails at "Resolve the REAL licence public keys": `LICENCE_PUBLIC_KEYS is empty` | Set the repository variable (RUNBOOK §1.2). The workflow will not publish a build nobody can activate. |
+| Run is green but the summary says "NOT published" (warning) | The two secrets are missing: P6. Then **Run workflow** again. |
+| Upload step fails with 10000 / "Authentication error" | The token lacks **Workers R2 Storage: Edit**, expired, or is for another account: redo P4 and P6. |
+| Upload step fails "bucket not found" | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID. |
+| `Installer ... does not carry the app version` | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together. |
 
 ## Things to know (and not to switch on)
 

@@ -10,6 +10,7 @@ export interface SiteConfig {
   email: string;
   hours: string;
   downloadUrl: string;
+  downloadManifestUrl: string;
   downloadVersion: string;
   downloadSize: string;
   videoUrl: string;

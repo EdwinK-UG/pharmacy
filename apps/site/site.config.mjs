@@ -53,16 +53,26 @@ export const siteConfig = {
   hours: env('SITE_HOURS', ''),
 
   /**
-   * TODO(owner): the Windows installer address. It will be a file on Cloudflare R2 behind a public
-   * custom domain, e.g. "https://downloads.dawatill.app/DawaTill-Setup.exe". While empty, the
-   * Download page says the installer is coming soon and offers the contact options instead.
+   * The Windows installer address: the file the "Publish public installer" workflow keeps in the
+   * public R2 bucket behind downloads.dawatill.app (docs/hosting/CLOUDFLARE.md, "Public installer").
+   * Set it to an empty value to show "coming soon" and the contact options instead.
    */
-  downloadUrl: env('SITE_DOWNLOAD_URL', ''),
+  downloadUrl: env('SITE_DOWNLOAD_URL', 'https://downloads.dawatill.app/DawaTill-Setup-latest.exe'),
 
-  /** The version number shown next to the download button (leave empty to hide). */
+  /**
+   * The release manifest (latest.json: version, file, sha256, size, builtAt, commit) next to the
+   * installer. The Download page reads it in the visitor's browser to show the version, size, date
+   * and SHA-256. The bucket needs a CORS rule for this site (runbook). Empty: nothing is fetched.
+   */
+  downloadManifestUrl: env(
+    'SITE_DOWNLOAD_MANIFEST_URL',
+    'https://downloads.dawatill.app/latest.json',
+  ),
+
+  /** Optional fixed version text shown until (or instead of) the manifest; leave empty normally. */
   downloadVersion: env('SITE_DOWNLOAD_VERSION', ''),
 
-  /** The installer size, e.g. "about 60 MB" (leave empty to hide). */
+  /** Optional fixed size text, e.g. "about 60 MB"; leave empty normally (the manifest has the size). */
   downloadSize: env('SITE_DOWNLOAD_SIZE', ''),
 
   /**

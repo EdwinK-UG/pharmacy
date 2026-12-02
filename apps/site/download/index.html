@@ -8,7 +8,7 @@
       content="Download the {{productName}} installer for Windows, or use {{productName}} in your browser."
     />
     <link rel="canonical" href="{{siteUrl}}/download/" />
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/download.ts"></script>
   </head>
   <body>
     <!--include:header page=download-->
@@ -29,9 +29,34 @@
             >
             <a class="btn btn-ghost" href="{{appUrl}}" rel="noopener">Use it in your browser</a>
           </div>
-          <!--if:downloadSize-->
-          <p class="muted">File size: {{downloadSize}}. Please download on Wi-Fi if you can.</p>
-          <!--/if:downloadSize-->
+          <p class="muted">
+            <!--if:downloadSize-->File size: {{downloadSize}}.
+            <!--/if:downloadSize-->Please download on Wi-Fi if you can.
+          </p>
+          <!--if:downloadManifestUrl-->
+          <div id="release" data-manifest="{{downloadManifestUrl}}" class="release" hidden>
+            <h3>This release</h3>
+            <dl>
+              <dt>Version</dt>
+              <dd id="rel-version"></dd>
+              <dt>Size</dt>
+              <dd id="rel-size"></dd>
+              <dt>Built</dt>
+              <dd id="rel-date"></dd>
+              <dt>SHA-256</dt>
+              <dd><code id="rel-sha"></code></dd>
+            </dl>
+            <p class="muted">
+              To check your download is the real file, open PowerShell in your Downloads folder and
+              run <code>Get-FileHash DawaTill-Setup-latest.exe</code>: the long code must match the
+              SHA-256 above.
+            </p>
+          </div>
+          <p id="release-fallback" class="muted" hidden>
+            We could not check the latest version just now. If the download does not start,
+            <a href="/activate/">contact us</a> and we will send you the installer.
+          </p>
+          <!--/if:downloadManifestUrl-->
           <!--/if:downloadUrl-->
           <!--ifnot:downloadUrl-->
           <div class="callout">

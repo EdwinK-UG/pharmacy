@@ -942,3 +942,33 @@ input[type='file'] {
   border: 1.5px dashed var(--line);
   border-radius: 12px;
 }
+
+.release {
+  margin-top: 20px;
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.release dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 8px 0 12px;
+}
+.release dt {
+  color: var(--ink-3);
+  font-weight: 600;
+}
+.release dd {
+  margin: 0;
+  min-width: 0;
+}
+.release code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+.btn-row + .muted {
+  margin-top: 14px;
+}

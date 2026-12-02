@@ -105,3 +105,20 @@ describe('contact details', () => {
     expect(v['companyName']).toBe('');
   });
 });
+
+describe('public installer address (S3)', () => {
+  it('ships pointing at the downloads address and its manifest, and allows only that origin to be fetched', () => {
+    expect(siteConfig.downloadUrl).toBe('https://downloads.dawatill.app/DawaTill-Setup-latest.exe');
+    expect(siteConfig.downloadManifestUrl).toBe('https://downloads.dawatill.app/latest.json');
+    expect(buildHeadersFile(siteConfig)).toContain(
+      "connect-src 'self' https://downloads.dawatill.app",
+    );
+  });
+  it('with no manifest address nothing extra is allowed, and an empty download address shows "coming soon"', () => {
+    expect(buildHeadersFile({ ...empty, downloadManifestUrl: '' })).toContain(
+      "connect-src 'self';",
+    );
+    const t = '<!--ifnot:downloadUrl-->soon<!--/ifnot:downloadUrl-->';
+    expect(renderTemplate(t, { ...empty, downloadUrl: '' })).toBe('soon');
+  });
+});

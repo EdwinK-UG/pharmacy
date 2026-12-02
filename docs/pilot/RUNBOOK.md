@@ -99,6 +99,12 @@ the pilot installer is the `titanium` one, which uses this variable.
 
 ### 1.3 Build the branded installer
 
+> **Two kinds of installer.** The **public installer** on the website (downloads.dawatill.app) is built
+> automatically by the workflow "Publish public installer" and is **generic**: the pharmacy's name comes from
+> its licence, and it trusts the real licence key. A **client-branded** installer (the client's name and logo
+> in the window) is still built per client, here, with the brand pack
+> (docs/hosting/CLOUDFLARE.md, "Public installer"). Both say "Powered by DawaTill".
+
 GitHub → **Actions → Windows Desktop Build (Tauri 2) → Run workflow**:
 
 - **Use workflow from:** `dev/phase-1` until the final merge (§1 note), the default branch after it.

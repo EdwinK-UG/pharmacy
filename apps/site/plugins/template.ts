@@ -99,6 +99,7 @@ export function templateValues(cfg: SiteConfig): Record<string, string> {
       : '',
     hours: esc(cfg.hours),
     downloadUrl: esc(download),
+    downloadManifestUrl: esc(safeHttpsUrl(cfg.downloadManifestUrl)),
     downloadVersion: esc(cfg.downloadVersion),
     downloadSize: esc(cfg.downloadSize),
     turnstileSiteKey: esc(cfg.turnstileSiteKey),
@@ -177,6 +178,9 @@ export function buildHeadersFile(cfg: SiteConfig): string {
   const script = ["'self'", turnstile].filter(Boolean).join(' ');
   const frame = [turnstile, vo].filter(Boolean).join(' ') || "'none'";
   const media = ["'self'", vo].filter(Boolean).join(' ');
+  // The Download page reads the release manifest from the (public, CORS-enabled) downloads address.
+  const manifestOrigin = videoOrigin(safeHttpsUrl(cfg.downloadManifestUrl));
+  const connect = ["'self'", manifestOrigin].filter(Boolean).join(' ');
   const csp = [
     "default-src 'self'",
     `script-src ${script}`,
@@ -184,7 +188,7 @@ export function buildHeadersFile(cfg: SiteConfig): string {
     "img-src 'self' data:",
     `media-src ${media}`,
     `frame-src ${frame}`,
-    "connect-src 'self'",
+    `connect-src ${connect}`,
     "form-action 'self'",
     "base-uri 'none'",
     "object-src 'none'",
