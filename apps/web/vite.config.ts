@@ -23,14 +23,15 @@ const buildEnv = resolveBuildEnv(process.env);
 for (const w of buildEnv.warnings) console.warn(`[dawa-build] WARNING: ${w}`);
 console.log(
   `[dawa-build] environment: ${buildEnv.name}${buildEnv.label ? ` (${buildEnv.label})` : ''}` +
-    `${buildEnv.testMode ? ', TEST licence mode' : ''}`,
+    `${buildEnv.testMode ? ', TEST licence mode' : ''}${buildEnv.demo ? ', DEMO' : ''}`,
 );
 const licencePublicKeys = buildEnv.licenceKeys;
 /** Built for Cloudflare Pages (its 25 MiB per-file limit applies). */
 const pagesBuild = isPagesBuild(process.env);
 /** Test builds label themselves in the app name, so an installed test PWA is never mistaken for the real one. */
-const appDisplayName = buildEnv.testMode ? `${brand.appName} TEST` : brand.appName;
-const appShortName = buildEnv.testMode ? `${brand.shortName} TEST` : brand.shortName;
+const marker = buildEnv.demo ? 'DEMO' : 'TEST';
+const appDisplayName = buildEnv.testMode ? `${brand.appName} ${marker}` : brand.appName;
+const appShortName = buildEnv.testMode ? `${brand.shortName} ${marker}` : brand.shortName;
 const enableSpikes = process.env['VITE_ENABLE_SPIKES'] === 'true';
 
 /**
@@ -107,6 +108,7 @@ function buildInfoPlugin(): Plugin {
             app: brand.appName,
             env: buildEnv.name,
             testMode: buildEnv.testMode,
+            demo: buildEnv.demo,
             label: buildEnv.label,
             pages: pagesBuild,
           },
@@ -150,6 +152,8 @@ export default defineConfig({
     __DAWA_LICENCE_PUBKEYS__: JSON.stringify(licencePublicKeys),
     /** True ONLY in staging and preview builds: the test licence, TEST banner and stamps (ADR-016). */
     __DAWA_TEST_MODE__: JSON.stringify(buildEnv.testMode),
+    /** True ONLY in the public demo build (DAWA_ENV=demo). */
+    __DAWA_DEMO__: JSON.stringify(buildEnv.demo),
     /** `production`, `staging` or `preview`. */
     __DAWA_BUILD_ENV__: JSON.stringify(buildEnv.name),
     /** Test builds only: "staging · dev/phase-1 · abc1234" (shown in the banner). */

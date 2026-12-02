@@ -1744,3 +1744,22 @@ input[type='radio'] {
     overflow-x: auto;
   }
 }
+
+/* The public DEMO strip (S2): same place and weight as the TEST strip, a calmer amber. */
+.ds-test-strip.ds-demo-strip {
+  background: linear-gradient(90deg, #92400e, #b45309 50%, #92400e);
+}
+.ds-demo-reset {
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.7);
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ds-demo-reset:hover {
+  background: rgb(255 255 255 / 0.18);
+}

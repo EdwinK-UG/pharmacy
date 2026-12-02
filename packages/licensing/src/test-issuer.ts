@@ -8,6 +8,7 @@ import {
   type LicenceDevice,
 } from './licence.js';
 import {
+  DEMO_STAMP,
   TEST_LICENCE_FEATURE,
   TEST_LICENCE_ID,
   TEST_PHARMACY,
@@ -39,6 +40,18 @@ export function testKeyMatchesPinnedPublicKey(): boolean {
   return publicKeyFromSecret(testSecretKeyHex()) === TEST_PUBLIC_KEY_HEX;
 }
 
+/**
+ * The pharmacy the public DEMO build's built-in licence names (S2). Same test key, same test
+ * markers (so production still rejects it); only the name on screens and documents differs.
+ */
+export const DEMO_PHARMACY = {
+  legalName: 'Demo Pharmacy, Kampala',
+  tradingName: 'Demo Pharmacy, Kampala',
+  premisesLicenceNo: DEMO_STAMP,
+  address: 'Demo build, Kampala, Uganda',
+  tin: null,
+} as const;
+
 /** Test builds: a licence for a handful of devices, so several browsers can try the same data. */
 export const TEST_LICENCE_SEATS = 20;
 
@@ -51,6 +64,7 @@ export function issueTestLicenceForDevice(
   device: { deviceId: string; pubKey: string; fingerprintHash: string },
   nowMs: number,
   previous: Licence | null = null,
+  tenant: typeof TEST_PHARMACY | typeof DEMO_PHARMACY = TEST_PHARMACY,
 ): Licence {
   const secret = testSecretKeyHex();
   const others = (previous?.devices ?? []).filter((d) => d.deviceId !== device.deviceId);
@@ -65,7 +79,7 @@ export function issueTestLicenceForDevice(
     v: LICENCE_FORMAT_VERSION,
     licenceId: TEST_LICENCE_ID,
     type: 'perpetual',
-    tenant: { ...TEST_PHARMACY },
+    tenant: { ...tenant },
     licenceProfile: 'wholesale_and_retail',
     branches: 1,
     seats: TEST_LICENCE_SEATS,

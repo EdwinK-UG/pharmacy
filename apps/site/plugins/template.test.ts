@@ -105,3 +105,18 @@ describe('contact details', () => {
     expect(v['companyName']).toBe('');
   });
 });
+
+describe('demo link', () => {
+  it('"Try the demo" is hidden while the demo address is unset, shown when it is set', () => {
+    const t = '<!--if:demoUrl--><a href="{{demoUrl}}">Try the demo</a><!--/if:demoUrl-->';
+    expect(renderTemplate(t, { ...empty, demoUrl: '' })).toBe('');
+    expect(renderTemplate(t, { ...empty, demoUrl: 'https://demo.dawatill.app' })).toBe(
+      '<a href="https://demo.dawatill.app/">Try the demo</a>',
+    );
+    // Only https addresses are ever linked.
+    expect(renderTemplate(t, { ...empty, demoUrl: 'javascript:alert(1)' })).toBe('');
+  });
+  it('the shipped default leaves the demo unset until the owner sets SITE_DEMO_URL', () => {
+    expect(siteConfig.demoUrl).toBe('');
+  });
+});

@@ -12,6 +12,9 @@
 /** What every document, export and screen of a test build says. */
 export const TEST_STAMP = 'TEST — NOT FOR SALE';
 
+/** What every document, export and screen of the public DEMO build says (S2). */
+export const DEMO_STAMP = 'DEMO, NOT A REAL RECEIPT';
+
 /** The one licence id a test licence ever carries. */
 export const TEST_LICENCE_ID = 'lic_TESTBUILD0001';
 
