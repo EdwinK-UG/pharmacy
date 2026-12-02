@@ -9,6 +9,7 @@ export type ValidationCode =
   | 'EXPIRED_STOCK'
   | 'SHORT_EXPIRY'
   | 'MISSING_EXPIRY'
+  | 'MEDICINE_NO_EXPIRY'
   | 'MISSING_BATCH'
   | 'AUTO_BATCH'
   | 'UNMATCHED_PRODUCT'
@@ -58,6 +59,8 @@ export function validateDraftGrn(params: {
   priceChangeThresholdPct?: number;
   /** The owner allows automatic batch ids (`receiving.autoBatchId`). Default: not allowed. */
   autoBatchAllowed?: boolean;
+  /** Products that are NOT medicines (device, cosmetic, supplement, other): they may have no expiry. */
+  expiryOptionalProductIds?: ReadonlySet<string>;
 }): GrnValidationResult {
   const {
     draft,
@@ -68,6 +71,7 @@ export function validateDraftGrn(params: {
     minShelfLifeMonths = 6,
     priceChangeThresholdPct = 10,
     autoBatchAllowed = false,
+    expiryOptionalProductIds = new Set<string>(),
   } = params;
 
   const issues: GrnValidationIssue[] = [];
@@ -138,7 +142,21 @@ export function validateDraftGrn(params: {
     }
 
     // 4. Expiry plausibility (built-in safety block for expired; warning for short-dated)
-    if (!line.expiryDate) {
+    const noExpiryOk =
+      line.noExpiry === true &&
+      line.matchedProductId !== undefined &&
+      line.matchedProductId !== null &&
+      expiryOptionalProductIds.has(line.matchedProductId);
+    if (line.noExpiry === true && !noExpiryOk) {
+      issues.push({
+        code: 'MEDICINE_NO_EXPIRY',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): only a medical device, cosmetic, supplement or other non-medicine item may have no expiry. A medicine needs its expiry date.`,
+      });
+    } else if (noExpiryOk) {
+      // Fine: stock with no expiry is sold oldest received first, after any dated stock.
+    } else if (!line.expiryDate) {
       issues.push({
         code: 'MISSING_EXPIRY',
         severity: 'error',

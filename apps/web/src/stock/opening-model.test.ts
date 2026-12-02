@@ -38,11 +38,36 @@ describe('opening count: suggestions', () => {
       entries,
       { ndaNumbers: new Set(['NDA/3']) },
     );
-    expect(s.map((x) => (x.kind === 'product' ? `P:${x.brandName}` : `N:${x.entry.nda}`))).toEqual([
-      'P:Amoxyl',
-      'N:NDA/2',
-      'N:NDA/4',
-    ]);
+    expect(
+      s.map((x) =>
+        x.kind === 'product' ? `P:${x.brandName}` : x.kind === 'nda' ? `N:${x.entry.nda}` : 'D',
+      ),
+    ).toEqual(['P:Amoxyl', 'N:NDA/2', 'N:NDA/4']);
+  });
+
+  it('adds common non-drug items after the register, unless the shop already has one by that name', () => {
+    const item = (name: string) => ({
+      id: `nd-${name}`,
+      name,
+      kind: 'medical_device_consumable' as const,
+      units: ['piece', 'box'],
+    });
+    const s = mergeSuggestions(
+      [{ productId: 'p9', brandName: 'IV cannula 22G', strengthLabel: '' }],
+      [],
+      { ndaNumbers: new Set() },
+      8,
+      [item('IV cannula 22G'), item('IV cannula 20G')],
+    );
+    expect(
+      s.map((x) =>
+        x.kind === 'product'
+          ? `P:${x.brandName}`
+          : x.kind === 'non_drug'
+            ? `D:${x.item.name}`
+            : 'N',
+      ),
+    ).toEqual(['P:IV cannula 22G', 'D:IV cannula 20G']);
   });
 
   it('caps the list', () => {
@@ -86,6 +111,20 @@ describe('opening count: quantity, cost and expiry', () => {
     expect(readExpiry('nonsense', '2026-12-02').problem).toMatch(/MM\/YYYY/);
     expect(readExpiry('03/2026', '2026-12-02')).toMatchObject({ iso: '2026-03-31', expired: true });
     expect(expiryLabel('2028-06-30')).toBe('06/2028');
+    // A non-medicine may have none.
+    expect(readExpiry('', '2026-12-02', true)).toEqual({
+      iso: '9999-12-31',
+      problem: null,
+      expired: false,
+    });
+    expect(expiryLabel('9999-12-31')).toBe('No expiry');
+    // A non-medicine may have none.
+    expect(readExpiry('', '2026-12-02', true)).toEqual({
+      iso: '9999-12-31',
+      problem: null,
+      expired: false,
+    });
+    expect(expiryLabel('9999-12-31')).toBe('No expiry');
   });
 });
 

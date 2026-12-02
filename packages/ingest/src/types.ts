@@ -32,6 +32,8 @@ export interface DraftInvoiceLine {
    * or type); with none there either, an automatic batch id is made when the owner allows it.
    */
   noBatchOnInvoice?: boolean;
+  /** A non-medicine with no expiry on it (gloves, a cannula). A medicine always needs one. */
+  noExpiry?: boolean;
   expiryDate: string | null; // YYYY-MM-DD (month-end when day omitted)
   invoicedQty: number;
   receivedQty: number;

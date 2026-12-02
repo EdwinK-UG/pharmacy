@@ -310,3 +310,139 @@ test('receiving: a line with no batch on the invoice says how to fix it, then po
   // The seeded, typed batches are not flagged.
   expect(batches.filter((b) => !b.batchAuto).length).toBeGreaterThan(0);
 });
+
+test('non-medicines: built-in item list, no generic or dose fields, optional expiry, counted, received and sold with no dose row', async ({
+  page,
+}) => {
+  const external = await blockExternal(page);
+  await openApp(page);
+  await page.getByTestId('nav-products').click();
+
+  // Quick Add: "cannula" offers the built-in list only (a consumable is never matched to a drug).
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill('cannula');
+  await expect(page.getByTestId('non-drug-suggestion').first()).toContainText('IV cannula');
+  await expect(page.getByTestId('non-drug-suggestion').first()).toContainText(
+    'Common non-drug item',
+  );
+  await expect(page.getByTestId('nda-suggestion')).toHaveCount(0);
+  await page.getByTestId('non-drug-suggestion').filter({ hasText: '22G' }).click();
+
+  await expect(page.getByTestId('qa-nondrug-chip')).toBeVisible();
+  await expect(page.getByTestId('qa-brand')).toHaveValue('IV cannula 22G');
+  await expect(page.getByTestId('qa-kind')).toHaveValue('medical_device_consumable');
+  // No generic, strength, dose form or class for a non-medicine; no invented pack size.
+  for (const id of ['qa-generic', 'qa-form', 'qa-strength', 'qa-class']) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
+  await expect(page.getByTestId('qa-base-unit')).toHaveValue('piece');
+  await expect(page.getByTestId('qa-base-qty')).toHaveValue('');
+  await page.getByTestId('qa-price').fill('50000');
+  await page.getByTestId('qa-base-qty').fill('50');
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('qa-brand')).toHaveCount(0);
+  const row = page.getByTestId('catalogue-item').filter({ hasText: 'IV cannula 22G' });
+  await expect(row).toContainText('Medical device / consumable');
+  await expect(row).toContainText('UGX 50,000');
+
+  // Count it: the expiry is optional ("No expiry on it"); a medicine would still need one.
+  await page.getByTestId('count-opening-stock-btn').click();
+  await page.getByTestId('oc-label').fill('Back store');
+  await page.getByTestId('oc-start').click();
+  await page.getByTestId('oc-search').fill('cannula');
+  await page.getByTestId('oc-suggestion-product').first().click();
+  await page.getByTestId('oc-qty').fill('3');
+  await page.getByTestId('oc-unit').selectOption('pack');
+  await page.getByTestId('oc-no-expiry').check();
+  await expect(page.getByTestId('oc-expiry')).toBeDisabled();
+  await page.getByTestId('oc-save').click();
+  await expect(page.getByTestId('oc-line').first()).toContainText('No expiry');
+  const batches = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __DAWA_TEST_BATCHES__: () => Promise<Array<{ expiryDate: string; qtyBase: number }>>;
+      }
+    ).__DAWA_TEST_BATCHES__(),
+  );
+  expect(batches).toEqual([expect.objectContaining({ expiryDate: '9999-12-31', qtyBase: 150 })]);
+
+  // The built-in list also offers new items inside the count, marked as such.
+  await page.getByTestId('oc-search').fill('gloves');
+  await expect(page.getByTestId('oc-suggestion-nondrug').first()).toContainText(
+    'common non-drug item',
+  );
+  await expect(page.getByTestId('oc-suggestion-nda')).toHaveCount(0);
+
+  // Sell it: the till shows it with no dose row, and no expiry.
+  await page.getByTestId('nav-retail-pos').click();
+  const search = page.getByTestId('pos-search-input');
+  await expect(async () => {
+    await search.fill('cannula');
+    await expect(page.getByTestId('pos-search-results')).toContainText('IV cannula 22G', {
+      timeout: 1_000,
+    });
+  }).toPass({ timeout: 15_000 });
+  await page.keyboard.press('Enter');
+  const lines = page.getByTestId('pos-cart-lines');
+  await expect(lines).toContainText('IV cannula 22G');
+  await expect(lines).toContainText('No expiry');
+  await expect(page.getByPlaceholder('Dose e.g. 1x3x5')).toHaveCount(0);
+
+  expect(external).toEqual([]);
+});
+
+test('non-medicines: Receive offers "No expiry" only for an item that is not a medicine', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+  // A non-medicine in the catalogue.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill('glove');
+  await page.getByTestId('non-drug-suggestion').filter({ hasText: 'Examination gloves' }).click();
+  await page.getByTestId('qa-base-qty').fill('100');
+  await page.getByTestId('qa-price').fill('20000');
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('qa-brand')).toHaveCount(0);
+
+  await page.getByTestId('nav-receiving').click();
+  await page.getByTestId('grn-new-supplier-toggle').click();
+  await page.getByTestId('grn-new-supplier-name').fill('Kampala Pharma Distributors');
+  await page.getByTestId('grn-new-supplier-save').click();
+  await expect(page.getByTestId('grn-status-banner')).toContainText('Kampala Pharma Distributors');
+  await page.getByTestId('grn-invoice-no').fill('INV-GL-1');
+
+  // A medicine line: no "No expiry" tick is offered, and the expiry stays required.
+  await page.getByTestId('grn-add-line-btn').click();
+  await page.getByTestId('grn-line-product-0').selectOption('prod-e2e-pcm');
+  await page.getByTestId('grn-line-batch-0').fill('PCM-9');
+  await expect(page.getByTestId('grn-line-noexpiry-0')).toHaveCount(0);
+  await expect(page.getByTestId('grn-validation-panel')).toContainText(
+    'valid expiry date is required',
+  );
+
+  // The gloves line: tick "No expiry", with a batch, and it posts.
+  await page.getByTestId('grn-add-line-btn').click();
+  await page.getByTestId('grn-line-product-1').selectOption({ label: 'Examination gloves' });
+  await page.getByTestId('grn-line-batch-1').fill('GL-1');
+  await page.getByTestId('grn-line-noexpiry-1').check();
+  await page.getByTestId('grn-line-expiry-0').fill('08/2028');
+  await page.getByTestId('grn-line-verify-0').check();
+  await page.getByTestId('grn-line-verify-1').check();
+  await expect(page.getByTestId('grn-validation-panel')).toHaveCount(0);
+  await page.getByTestId('grn-post-btn').click();
+  await expect(page.getByTestId('grn-status-banner')).toContainText('Posted GRN-');
+  const batches = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __DAWA_TEST_BATCHES__: () => Promise<Array<{ batchNo: string; expiryDate: string }>>;
+      }
+    ).__DAWA_TEST_BATCHES__(),
+  );
+  expect(batches.find((b) => b.batchNo === 'GL-1')?.expiryDate).toBe('9999-12-31');
+  expect(batches.find((b) => b.batchNo === 'PCM-9')?.expiryDate).toBe('2028-08-31');
+});
