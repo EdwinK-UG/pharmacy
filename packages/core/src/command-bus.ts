@@ -29,6 +29,12 @@ import {
   type LicenceReadout,
 } from './licence-gate.js';
 import { loadSettings } from './settings.js';
+import {
+  guardOpeningSectionFinished,
+  guardOpeningStockCounted,
+  guardOpeningStockVoided,
+} from './opening-count.js';
+import { guardGrnAutoBatches } from './receiving-guards.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
@@ -326,6 +332,7 @@ export class CommandBus {
             `Duplicate supplier invoice "${grnPayload.invoiceNo}" already posted on GRN ${dup.grn_no}`,
           );
         }
+        await guardGrnAutoBatches(trx, grnPayload, await loadSettings(trx));
         for (const line of grnPayload.lines) {
           if (line.qtyBaseReceived > 0 && line.expiryDate < asOfDate) {
             throw new SafetyBlockError(
@@ -335,6 +342,24 @@ export class CommandBus {
             );
           }
         }
+      }
+
+      if (cmd.type === 'opening_stock.counted') {
+        await guardOpeningStockCounted(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['opening_stock.counted'],
+          await loadSettings(trx),
+        );
+      } else if (cmd.type === 'opening_stock.voided') {
+        await guardOpeningStockVoided(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['opening_stock.voided'],
+        );
+      } else if (cmd.type === 'opening_section.finished') {
+        await guardOpeningSectionFinished(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['opening_section.finished'],
+        );
       }
 
       if (cmd.type === 'wholesale.invoice_issued') {

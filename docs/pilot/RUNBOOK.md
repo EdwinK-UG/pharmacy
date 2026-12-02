@@ -28,6 +28,7 @@ designed to work with none.
 | 11 | Measurements to take on the pilot PC | You or your helper | 45 min |
 | 12 | Troubleshooting | | |
 | 13 | Windows code signing (to remove the warning later) | You | when you buy a certificate |
+| 14 | Onboarding a pharmacy with no records (count the shelves, in-store barcodes, no-batch invoices) | You and staff | 2 to 3 days |
 | A | Demo script (10 minutes) | | |
 
 **Golden rules for the pilot**
@@ -327,6 +328,7 @@ All regulatory rules are **off** and nothing is recorded for them. You can switc
 | **Wholesale Desk → Settings** | A return worth more than the invoice still owes | **Pay the excess back** (default). Choose "Keep as account credit" to make credit the default. Each return can still choose |
 | **Wholesale Desk → Settings** | Credit limit exceeded | Manager PIN override |
 | **Wholesale Desk → Settings** | Minimum shelf life when picking | 6 months (warns, can be overridden with a reason) |
+| **Wholesale Desk → Settings → Receiving** | Allow automatic batch ids when an invoice and its pack show no batch | **On** (§14.5). Switch it off if you would rather block such lines |
 
 **How a wholesale return works (so staff can explain it):** the credit first cancels whatever the
 customer still owes on that invoice. Anything left over is paid back, in cash from the open shift
@@ -437,6 +439,7 @@ them by their speed, so **the cursor need not be in the search box**.
 3. If a scanner adds a prefix or suffix, or types too slowly (some Bluetooth models), tell the
    vendor which model it is.
 4. A photo of a code can be read too: the **Scan Image** button in the POS takes a picture or an image file.
+5. A pack with **no barcode** gets an in-store one that the scanner reads like any other (§14.3).
 
 ---
 
@@ -519,9 +522,11 @@ tick-box consent, only**: the pharmacy chooses what to share. Nothing is sent an
    total must agree. A line whose item is not in the catalogue yet shows **BLOCKED: select a
    catalogue product, or choose + New product**. In that line's product list choose
    **+ New product…** (or use **+ New product** at the top of the screen). The Quick Add form opens
-   with the name, pack and barcode taken from the line. Check them, choose the **generic**,
-   **strength** and **price** yourself (nothing is filled in for you), and **Save Product**: the
-   line is matched to the new product and the block goes away.
+   with the name, pack and barcode taken from the line. **Start typing the brand or generic name:**
+   the offline drug dictionary (the NDA register of human medicines) suggests matches; pick one and
+   the brand, generic, strength, dosage form, pack units and manufacturer are filled in (§14.1).
+   Check every field, set the **price** yourself, and **Save Product**: the line is matched to the new
+   product and the block goes away. The register only suggests: nothing is saved until you save.
 3. Tick **"Consent to export redacted invoice + verified JSON"**, leave the type on **Invoice**, and
    click **Export Bundle**. A file `capture-<invoice number>.json` is downloaded.
 4. Post the GRN as usual.
@@ -607,6 +612,9 @@ Notes:
 | "SAFETY BLOCK" on a scan | The batch is expired, recalled, quarantined or damaged. This is deliberate. Take it off the shelf. Releasing a quarantined batch needs a user with the "release stock" permission |
 | Search finds nothing | Check **Caps Lock**, try the generic name, or **Alt+N** to add the product. Newly added products appear at once |
 | Receiving says "BLOCKED: select a catalogue product, or choose + New product" | The item is not in the catalogue. In that line's product list choose **+ New product…**, check the form, **Save Product** (§10 step 2). The line is matched to the new product. A product already in the catalogue is chosen from the same list |
+| Receiving says "BLOCKED: … batch number is required" | Neither the invoice nor the pack was read. Type the batch from the invoice or the pack, **scan the pack**, or tick **No batch on invoice** on that line (§14.5). The expiry is still required |
+| Receiving says "marked No batch on invoice, but there is no batch yet" | The owner switched off automatic batch ids. Scan or type the batch from the pack, or ask the owner to switch them on again (Wholesale Desk → Settings → Receiving) |
+| Opening count says "N unit(s) from this batch were sold after it was counted" | You tried to delete or correct a counted line that has since sold. Leave the line and fix the number with a stock adjustment (§14.2) |
 | Scanner types into the wrong place | Click the search box once. If it still fails, note the scanner model for the vendor |
 | Receipt prints nothing | **Print setup** → check the Windows default printer; use **Reprint** on the POS. The sale itself is saved either way |
 | Receipt prints twice | Two print dialogs: see §7.2 (5) |
@@ -651,6 +659,151 @@ with the warning; signing is about trust, not function. When you want to remove 
    never stored in the repository.
 5. Delete the `.pfx` and the base64 text from your computer when done, keeping the original in your
    safe place.
+
+---
+
+## 14. Onboarding a pharmacy with no records
+
+For a pharmacy that opens on DawaTill with **no stock list at all**, some packs with **no barcode**,
+and some supplier invoices with **no batch numbers**. Everything below works with no internet, and
+**selling keeps working the whole time**: you do not close the shop to count.
+
+**The order that works** (the same advice, in steps):
+
+1. Day 1, morning: set up as in §2 to §9. Sign in as the **owner**.
+2. Create products by **typing a name** and picking from the drug dictionary (§14.1). Never type a
+   whole product by hand if the dictionary has it.
+3. **Count the stock section by section** while you sell (§14.2). **Fast movers first**: the shelf
+   behind the counter and the fridge, the 50 or so items sold every day. Those are the ones the
+   till needs most.
+4. **The rest over the next two or three days**: one shelf at a time, five to ten minutes at a time
+   between customers. A shelf not counted yet is simply not in the system yet; selling it still
+   works (below).
+5. New **deliveries** go through **Receive** from day one (§10 and §14.5), not through the count.
+   The count is for what was already on the shelves.
+6. Print **in-store barcodes** for the packs that have none (§14.3) and keep the **scan book** at
+   the counter (§14.4).
+
+### 14.1 The drug dictionary (autocomplete)
+
+DawaTill carries a copy of the NDA register of human medicines (February 2024, 3,988 entries). It
+works offline, and it is a **reference, not your catalogue**: it never creates a product or any stock
+by itself.
+
+- Wherever a product is created (**Add product**, **+ New product…** on Receive, and the count
+  screen), type a brand or generic name. Matching register entries appear under the box.
+- Pick one: the **brand, generic, strength, form, pack units** (box, strip or blister, tablet) and
+  **manufacturer** are filled in, with the NDA number kept on the product. A line "From the NDA
+  register" shows where they came from; **Not this one** clears it.
+- **You still confirm every field and set the price.** Where the register has several pack sizes,
+  choose the one you stock. The register does not give a price or a regulatory class, so those are
+  yours.
+- A note on pack sizes: the register writes a tablet blister pack as for example `1x10x12` (a box of
+  10 blisters of 12 tablets, 120 tablets in all). The total is always right; if the strip or blister
+  size shown looks wrong for your pack, correct **Units per strip / blister**: the field is always
+  editable.
+- A newer register (NDA publishes one now and then): see §14.7.
+
+### 14.2 Count opening stock, shelf by shelf
+
+**Products → Count opening stock** (owner, pharmacist and stock clerk may use it; a cashier cannot).
+
+1. Type a **section name** (Shelf A, Fridge, Back store). It is optional. **Start counting**.
+2. For each item on the shelf: **scan its barcode**, or type its name. You see your own products
+   first, then register entries that are not yet in your catalogue (marked **New · from NDA
+   register**). A product that is not in the catalogue is created right there, prefilled from the
+   register (§14.1) and with its price set by you.
+3. Enter the **quantity** in any unit (boxes, strips, pieces), the **expiry** (required: type
+   `06/2028`), the **batch** if the pack shows one, and the **cost** if you know it (both optional).
+   **Enter** adds the line. A pack with no batch number gets an **automatic batch id** (§14.5).
+4. The list under the box shows everything counted in this section. **Edit** or **Delete** a line
+   until you press **Finish section** (a line whose batch has since sold cannot be deleted: adjust
+   the stock instead). **Finish section** closes it; start the next shelf.
+5. **If the PC restarts or the power goes in the middle**, open the count again: every line already
+   added is saved, and the section is waiting under **Not finished yet**.
+
+What the count does (so the numbers make sense): each line becomes a batch with an **opening
+stock** movement, like a delivery with no supplier. The product page then shows the quantity. You
+**do not** need to enter old sales: if something was sold before you counted it (the till let you
+sell it on "no stock"), the count already reflects it, because you count what is on the shelf **now**.
+Anything sold between the moment you counted an item and the moment you pressed Enter is taken off
+the new batch automatically. The screen tells you how many were already sold before the count.
+
+If the same product is already counted, or already holds stock, the screen warns you before you add
+more. Count each product once per shelf; a second shelf of the same product is a second line.
+
+**Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
+cannot be sold; write it off from the stock adjustment.
+
+### 14.3 Products with no barcode: in-store barcodes
+
+**Products → "…"** (top right):
+
+- **Give every product without a barcode one**: after a confirmation, each product with no barcode
+  gets a unique **in-store barcode**. These are normal 13-digit barcodes beginning with **2**, the
+  range reserved worldwide for a shop's own use, so they cannot clash with a manufacturer's code.
+  For a single product use the **…** on its row: **Make an in-store barcode**.
+- **Print stickers**: after the codes are made, **Print N stickers** sends small shelf or pack stickers
+  to the label printer (set up in §7; with no label printer the print window opens, and **Save as
+  PDF** also works). The product's own **…** menu prints one sticker. Stick it on the pack or shelf
+  edge. Scan it at the till like any barcode.
+- Searching by **name** works exactly as before; the barcode is an extra way to find the product.
+
+The code is made on this PC and never leaves it. If you run two tills later, make the codes on one
+till.
+
+### 14.4 The scan book
+
+**Products → "…" → Print the scan book (A4)**: sheets with the product name above its barcode, 36 to
+a page, in alphabetical order, with the first and last name of each page at the top. Put it in a
+folder at the counter; when a pack has no barcode, **scan it off the sheet** instead of typing. The
+default book lists the in-store barcodes; the second entry lists every product with a barcode. Print
+it again after adding many products. It prints through the print window (and **Save as PDF**).
+
+### 14.5 Supplier invoices with no batch numbers
+
+On **Receive**, a line that shows no batch on the invoice:
+
+1. Tick **No batch on invoice** on that line.
+2. When you tick the line, **scan the pack** (a square DataMatrix code carries the batch) **or type the
+   batch** from the pack. That batch is used, exactly as for any line.
+3. If the pack has **none either**, leave the batch empty. When you post, the system makes an
+   **automatic batch id** such as `NB-KAMP-20261202-1` (the supplier's first letters, the date, a
+   number). It is **flagged as automatic** in the data and on screen.
+4. **The expiry date is always required**, with or without a batch. Without it first-expiry-first-out
+   and the expiry block cannot work.
+5. **A recall cannot find an automatic batch by its batch number**, because the number means
+   nothing outside your shop. If a supplier recalls a batch, recall by product and delivery date,
+   and look at the **auto** tag on the stock lines.
+
+The owner can switch automatic batch ids off (**Wholesale Desk → Settings → Receiving**); every line
+then needs a real batch from the invoice or the pack. The blocked message always says how to fix
+the line: type it, scan the pack, or tick **No batch on invoice**.
+
+### 14.6 The same on one page (checklist)
+
+| When | Do | Where |
+|---|---|---|
+| Day 1 | Fast movers: count the counter shelf and fridge | Products → Count opening stock |
+| Day 1 | New deliveries | Receive (tick **No batch on invoice** where needed) |
+| Day 1 to 3 | One shelf at a time, finish each section | Count opening stock |
+| Day 2 | Give barcodes to the packs that have none, print stickers | Products → "…" |
+| Day 2 | Print the scan book, put it at the counter | Products → "…" |
+| Day 3 | Back up (§9), check Reports → stock value against what you expect | Reports |
+
+### 14.7 When NDA publishes a newer register (vendor computer)
+
+Put the new spreadsheet in `data/reference/nda/` named `nda-register-human-YYYY-MM.xlsx`, then:
+
+```
+pnpm build                 # the build script uses the compiled core
+pnpm nda:build             # writes apps/web/src/reference/nda-dictionary.json from the newest file
+pnpm nda:check             # (CI does this) fails if the committed file is not what the register builds
+```
+
+Commit the new `nda-dictionary.json`. The script lists any row it skipped, forms it could not map to a
+DawaTill form, and pack sizes it could not read. Existing products keep their data; the dictionary
+only changes what is suggested from then on.
 
 ---
 

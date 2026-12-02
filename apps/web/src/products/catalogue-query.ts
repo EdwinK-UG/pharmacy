@@ -1,3 +1,4 @@
+import { isInternalBarcode } from '@dawa/core';
 import { getAppLedger } from '../db/client.js';
 import { barcodeFromScan } from './scan-code.js';
 
@@ -10,6 +11,8 @@ export interface ProductListItem {
   regClass: string;
   packPriceUgx: number;
   barcode: string | null;
+  /** The barcode is one of this shop's own (EAN-13 starting 20 to 29), not the manufacturer's. */
+  inStoreBarcode: boolean;
   /** Total on hand, in base units (tablets, ml ...). */
   onHandBase: number;
 }
@@ -79,7 +82,10 @@ export async function searchProducts(query: string, limit = 50): Promise<Product
     const primary = units
       .filter((u) => u.product_id === p.id)
       .sort((a, b) => b.base_qty - a.base_qty)[0];
-    const bc = barcodes.find((b) => b.product_id === p.id);
+    const mine = barcodes.filter((b) => b.product_id === p.id);
+    // A manufacturer's code is the one to show; the shop's own only when it is all there is.
+    const bc = mine.find((b) => !isInternalBarcode(b.code)) ?? mine[0];
+    const code = bc?.code ?? primary?.barcode ?? null;
     return {
       id: p.id,
       brandName: p.brand_name,
@@ -88,7 +94,8 @@ export async function searchProducts(query: string, limit = 50): Promise<Product
       dosageForm: p.dosage_form ?? 'tablet',
       regClass: p.reg_class,
       packPriceUgx: primary?.sell_price ?? 0,
-      barcode: bc?.code ?? primary?.barcode ?? null,
+      barcode: code,
+      inStoreBarcode: code !== null && isInternalBarcode(code),
       onHandBase: onHand.get(p.id) ?? 0,
     };
   });

@@ -1,4 +1,10 @@
 import {
+  formatBarcodeStickersHtml,
+  formatEscPosBarcodeStickers,
+  formatTsplBarcodeStickers,
+  type BarcodeStickerDoc,
+} from './barcode.js';
+import {
   formatEscPosLabels,
   formatLabelsHtml,
   type LabelDocument,
@@ -20,6 +26,8 @@ export interface PrinterTransport {
   readonly kind: string;
   printReceipt(doc: ReceiptDocument, opts?: ReceiptOptions): Promise<void>;
   printLabels(docs: readonly LabelDocument[], size: LabelSize): Promise<void>;
+  /** Shelf and pack stickers carrying an in-store barcode (P1). Optional: the queue reports a path without it. */
+  printBarcodeStickers?(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void>;
 }
 
 /** In-memory transport for unit tests, headless E2E, and "no physical printer" mode. */
@@ -35,6 +43,17 @@ export class MockPrinterTransport implements PrinterTransport {
     size: LabelSize;
     escPosBytes: Uint8Array;
   }> = [];
+
+  readonly stickers: Array<{
+    docs: readonly BarcodeStickerDoc[];
+    size: LabelSize;
+    bytes: Uint8Array;
+  }> = [];
+
+  printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
+    this.stickers.push({ docs, size, bytes: formatEscPosBarcodeStickers(docs, size) });
+    return Promise.resolve();
+  }
 
   printReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): Promise<void> {
     this.printed.push({ doc, options: opts, escPosBytes: formatEscPosReceipt(doc, opts) });
@@ -81,6 +100,15 @@ export class RawBytesTransport implements PrinterTransport {
       'label',
     );
   }
+
+  printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
+    return this.write(
+      this.options.labelLanguage === 'tspl'
+        ? formatTsplBarcodeStickers(docs, size, this.options.tspl)
+        : formatEscPosBarcodeStickers(docs, size),
+      'label',
+    );
+  }
 }
 
 /**
@@ -115,6 +143,17 @@ export class FallbackTransport implements PrinterTransport {
       await this.fallback.printLabels(docs, size);
     }
   }
+
+  async printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
+    try {
+      if (!this.primary.printBarcodeStickers) throw new Error('No direct sticker printing');
+      await this.primary.printBarcodeStickers(docs, size);
+    } catch (err) {
+      this.onFallback(err, 'label');
+      if (!this.fallback.printBarcodeStickers) throw err;
+      await this.fallback.printBarcodeStickers(docs, size);
+    }
+  }
 }
 
 /** Uses one transport for receipts and another for labels (two printers, two paths). */
@@ -132,6 +171,12 @@ export class RoutingPrinterTransport implements PrinterTransport {
 
   printLabels(docs: readonly LabelDocument[], size: LabelSize): Promise<void> {
     return this.labels.printLabels(docs, size);
+  }
+
+  printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
+    if (!this.labels.printBarcodeStickers)
+      return Promise.reject(new Error('This printer path cannot print stickers'));
+    return this.labels.printBarcodeStickers(docs, size);
   }
 }
 
@@ -174,7 +219,7 @@ export function printHtmlInHiddenIframe(html: string): Promise<void> {
   return Promise.resolve();
 }
 
-export type HtmlPrintKind = 'receipt' | 'label';
+export type HtmlPrintKind = 'receipt' | 'label' | 'sticker' | 'scanbook';
 
 /**
  * Browser-print fallback: renders the same lines as the ESC/POS output to HTML and prints it
@@ -195,5 +240,9 @@ export class BrowserPrintTransport implements PrinterTransport {
 
   printLabels(docs: readonly LabelDocument[], size: LabelSize): Promise<void> {
     return this.printHtml(formatLabelsHtml(docs, size), 'label');
+  }
+
+  printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
+    return this.printHtml(formatBarcodeStickersHtml(docs, size), 'sticker');
   }
 }

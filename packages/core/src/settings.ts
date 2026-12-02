@@ -53,6 +53,12 @@ export const SETTING_SCHEMAS = {
   'security.autoLockMinutes': z.number().int().min(1).max(240),
   'compliance.preset': z.enum(['off', 'compliance']),
   'stock.separateWholesalePool': z.boolean(),
+  /**
+   * Receive and the opening count may make up a batch number (`NB-<supplier>-<yyyymmdd>-<n>`) when
+   * the invoice and the pack have none. On by default; the batch is flagged as automatic, and a
+   * recall cannot match it by number. Expiry is still required.
+   */
+  'receiving.autoBatchId': z.boolean(),
   /** Alert when the newest backup (file or Drive) is older than this many hours. */
   'backup.overdueAfterHours': z
     .number()
@@ -118,6 +124,10 @@ export interface AppSettings {
   stock: {
     separateWholesalePool: boolean;
   };
+  receiving: {
+    /** Allow an automatic batch id when there is no batch number anywhere. Default on. */
+    autoBatchId: boolean;
+  };
   backup: {
     overdueAfterHours: number;
     drive: {
@@ -147,6 +157,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   security: { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES },
   stock: { separateWholesalePool: false },
+  receiving: { autoBatchId: true },
   backup: {
     overdueAfterHours: 48,
     drive: { enabled: false, clientId: '', segmentMinutes: 15, snapshotHours: 24 },
@@ -162,6 +173,7 @@ export function cloneDefaultSettings(): AppSettings {
     compliance: { ...DEFAULT_APP_SETTINGS.compliance },
     security: { ...DEFAULT_APP_SETTINGS.security },
     stock: { ...DEFAULT_APP_SETTINGS.stock },
+    receiving: { ...DEFAULT_APP_SETTINGS.receiving },
     backup: {
       ...DEFAULT_APP_SETTINGS.backup,
       drive: { ...DEFAULT_APP_SETTINGS.backup.drive },
@@ -231,6 +243,9 @@ export function applySettingValue(
       return;
     case 'stock.separateWholesalePool':
       settings.stock.separateWholesalePool = value as boolean;
+      return;
+    case 'receiving.autoBatchId':
+      settings.receiving.autoBatchId = value as boolean;
       return;
     case 'backup.overdueAfterHours':
       settings.backup.overdueAfterHours = value as number;

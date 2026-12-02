@@ -101,6 +101,42 @@ export interface BatchesTable {
   received_at: string;
   status: string;
   location_id: string | null;
+  /** 1 when the batch number was made up by the app because the invoice and pack had none (P1). */
+  batch_auto: number;
+}
+
+/** One line of an opening stock count (P1): what was counted, in which section, and whether it still stands. */
+export interface OpeningCountEntriesTable {
+  id: string;
+  section_id: string;
+  product_id: string;
+  batch_id: string;
+  movement_id: string;
+  qty_base: number;
+  unit_level: string;
+  unit_qty: number;
+  batch_no: string;
+  batch_auto: number;
+  expiry_date: string;
+  cost_per_base_unit: number;
+  counted_at: string;
+  counted_by: string;
+  /** `active` or `voided`. */
+  status: string;
+  voided_at: string | null;
+  /** Units sold before the count that the count already excludes (see the unallocated rows). */
+  absorbed_base: number;
+  /** Units sold after the count started that were charged to this batch. */
+  reconciled_base: number;
+}
+
+export interface OpeningCountSectionsTable {
+  id: string;
+  label: string | null;
+  started_at: string;
+  started_by: string;
+  /** Null while the section is open. */
+  finished_at: string | null;
 }
 
 export interface StockMovementsTable {
@@ -628,6 +664,8 @@ export interface LedgerDatabase {
   stock_movements: StockMovementsTable;
   stock_levels: StockLevelsTable;
   unallocated_stock_movements: UnallocatedStockMovementsTable;
+  opening_count_entries: OpeningCountEntriesTable;
+  opening_count_sections: OpeningCountSectionsTable;
   sales: SalesTable;
   sale_lines: SaleLinesTable;
   payments: PaymentsTable;
@@ -1408,6 +1446,54 @@ async function writeSchemaVersion(
   await sql.raw(`PRAGMA user_version = ${version}`).execute(db);
 }
 
+/**
+ * Pilot onboarding (P1): `batches.batch_auto` marks a batch number the app made up, and the opening
+ * count projections. The projections are filled by replaying the ops, so the step rebuilds them.
+ */
+async function addOnboarding(trx: Trx): Promise<void> {
+  const cols = await sql<{ name: string }>`PRAGMA table_info(batches)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'batch_auto')) {
+    await sql`ALTER TABLE batches ADD COLUMN batch_auto INTEGER NOT NULL DEFAULT 0`.execute(trx);
+  }
+  await sql`
+    CREATE TABLE IF NOT EXISTS opening_count_sections (
+      id TEXT PRIMARY KEY NOT NULL,
+      label TEXT,
+      started_at TEXT NOT NULL,
+      started_by TEXT NOT NULL,
+      finished_at TEXT
+    )
+  `.execute(trx);
+  await sql`
+    CREATE TABLE IF NOT EXISTS opening_count_entries (
+      id TEXT PRIMARY KEY NOT NULL,
+      section_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      batch_id TEXT NOT NULL,
+      movement_id TEXT NOT NULL,
+      qty_base INTEGER NOT NULL,
+      unit_level TEXT NOT NULL,
+      unit_qty INTEGER NOT NULL,
+      batch_no TEXT NOT NULL,
+      batch_auto INTEGER NOT NULL DEFAULT 0,
+      expiry_date TEXT NOT NULL,
+      cost_per_base_unit INTEGER NOT NULL,
+      counted_at TEXT NOT NULL,
+      counted_by TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      voided_at TEXT,
+      absorbed_base INTEGER NOT NULL DEFAULT 0,
+      reconciled_base INTEGER NOT NULL DEFAULT 0
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_opening_entries_section ON opening_count_entries (section_id)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_opening_entries_product ON opening_count_entries (product_id)`.execute(
+    trx,
+  );
+}
+
 async function addShiftCashEvents(trx: Trx): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS shift_cash_events (
@@ -1454,6 +1540,14 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     // Rows for sales already in the ledger come from replaying the ops.
     rebuildProjections: true,
   },
+  {
+    id: 5,
+    name: 'opening stock count projections and batches.batch_auto (pilot onboarding P1)',
+    up: addOnboarding,
+    // No old op has an auto batch or an opening count, but a rebuild keeps the rule simple: new
+    // projection tables are always filled from the ops.
+    rebuildProjections: true,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length - 1]?.id ?? 0;
@@ -1483,26 +1577,42 @@ export async function runLedgerMigrations(
     );
   }
   const applied: string[] = [];
-  for (const m of list.slice(from)) {
-    // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
-    // function on a new database (the tests and the first start).
-    const hasOps =
-      m.rebuildProjections === true &&
-      (await sql<{ n: number }>`SELECT COUNT(*) AS n FROM ops`.execute(db)).rows[0]?.n !== 0;
-    if (m.rebuildProjections && (hasOps || options.rebuild)) {
-      if (!options.rebuild) {
-        throw new Error(`Migration ${m.id} (${m.name}) needs a projection rebuild, none was given`);
-      }
-      await db.transaction().execute((trx) => m.up(trx));
-      await options.rebuild(db);
-      await writeSchemaVersion(db, m.id);
-    } else {
+  const pending = list.slice(from);
+  // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
+  // function on a new database (the tests and the first start). Asked when first needed: on a new
+  // database the `ops` table only exists once the baseline step has run.
+  const hasOps = async (): Promise<boolean> =>
+    (await sql<{ n: number }>`SELECT COUNT(*) AS n FROM ops`.execute(db)).rows[0]?.n !== 0;
+  for (let i = 0; i < pending.length; i += 1) {
+    const m = pending[i];
+    if (!m) continue;
+    const wantsRebuild =
+      m.rebuildProjections === true && (options.rebuild !== undefined || (await hasOps()));
+    if (!wantsRebuild) {
       await db.transaction().execute(async (trx) => {
         await m.up(trx);
         await writeSchemaVersion(trx, m.id);
       });
+      applied.push(`${String(m.id)}: ${m.name}`);
+      continue;
     }
-    applied.push(`${m.id}: ${m.name}`);
+    if (!options.rebuild) {
+      throw new Error(
+        `Migration ${String(m.id)} (${m.name}) needs a projection rebuild, none was given`,
+      );
+    }
+    // The rebuild replays every op with TODAY's code, so it must run on the FINAL schema: a table or
+    // column added by a later step has to exist first. So from the first step that needs a rebuild,
+    // every remaining step runs its (idempotent) `up`, then ONE rebuild, and only then is the newest
+    // version recorded. A power cut anywhere in between leaves the old version, and the next start
+    // repeats the same steps.
+    for (const r of pending.slice(i)) {
+      await db.transaction().execute((trx) => r.up(trx));
+      applied.push(`${String(r.id)}: ${r.name}`);
+    }
+    await options.rebuild(db);
+    await writeSchemaVersion(db, latest);
+    break;
   }
   return { from, to: Math.max(from, latest), applied };
 }

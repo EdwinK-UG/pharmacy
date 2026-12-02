@@ -1,15 +1,23 @@
 import {
-  divRoundHalfUpUgx,
   DOSAGE_FORMS,
   SEED_GENERICS,
-  ugx,
   type QuickAddProductInput,
   type RegulatoryClass,
 } from '@dawa/core';
+import { describePack, type NdaEntry } from '@dawa/core/nda-dictionary';
 import { useState, type FormEvent } from 'react';
+import {
+  barcodeUnitLevel,
+  buildUnits,
+  formFillFromNda,
+  packFieldsFrom,
+  type PackFields,
+} from '../products/nda-prefill.js';
 import { barcodeFromScan } from '../products/scan-code.js';
+import { useNdaSuggestions } from '../reference/useNdaSuggestions.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Button, Modal } from '../ui/components.js';
+import { NdaSuggestList } from './NdaSuggestList.js';
 
 /** Suggestions a caller can put in the form (the user edits them; nothing here is clinical). */
 export interface QuickAddPrefill {
@@ -17,6 +25,8 @@ export interface QuickAddPrefill {
   /** Base units per pack. */
   packBaseQty?: number;
   barcode?: string;
+  /** An entry of the NDA register to start from (the count screen passes the one the person picked). */
+  nda?: NdaEntry;
 }
 
 export interface QuickAddProductModalProps {
@@ -44,24 +54,63 @@ export function QuickAddProductModal({
   onSave,
   prefill,
 }: QuickAddProductModalProps) {
-  const [brandName, setBrandName] = useState(prefill?.brandName ?? '');
-  const [genericId, setGenericId] = useState<string>('');
-  const [strengthValue, setStrengthValue] = useState('');
-  const [strengthUnit, setStrengthUnit] = useState('mg');
-  const [dosageForm, setDosageForm] = useState('tablet');
-  const [regClass, setRegClass] = useState<RegulatoryClass>('OTC');
+  const initial = prefill?.nda ? formFillFromNda(prefill.nda) : null;
+  const [brandName, setBrandName] = useState(initial?.brandName ?? prefill?.brandName ?? '');
+  const [genericId, setGenericId] = useState<string>(initial?.genericId ?? '');
+  const [newGeneric, setNewGeneric] = useState(initial?.newGeneric ?? null);
+  const [strengthValue, setStrengthValue] = useState(initial?.strengthValue ?? '');
+  const [strengthUnit, setStrengthUnit] = useState(initial?.strengthUnit || 'mg');
+  const [dosageForm, setDosageForm] = useState(initial?.dosageForm ?? 'tablet');
+  const [regClass, setRegClass] = useState<RegulatoryClass>(initial?.regClass ?? 'OTC');
   const [sellPriceStr, setSellPriceStr] = useState('');
-  const [packBaseQtyStr, setPackBaseQtyStr] = useState(
-    prefill?.packBaseQty ? String(prefill.packBaseQty) : '10',
-  );
+  const [pack, setPack] = useState<PackFields>(() => ({
+    baseUnitName: '',
+    content: '',
+    packBaseQty: prefill?.packBaseQty ? String(prefill.packBaseQty) : '10',
+    innerQty: '',
+    innerName: 'strip',
+    topName: 'Pack',
+    splittable: null,
+    ...(initial?.pack ?? {}),
+  }));
+  const [nda, setNda] = useState<NdaEntry | null>(prefill?.nda ?? null);
+  const [packIdx, setPackIdx] = useState(0);
+  const [manufacturer, setManufacturer] = useState(initial?.manufacturer ?? '');
   const [barcode, setBarcode] = useState(prefill?.barcode ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [brandFocused, setBrandFocused] = useState(false);
+  const [highlight, setHighlight] = useState(0);
+  const suggestions = useNdaSuggestions(brandName, brandFocused && nda === null);
 
   if (!open) return null;
 
   const selectedForm = DOSAGE_FORMS.find((f) => f.code === dosageForm) ?? DOSAGE_FORMS[0];
-  const splittable = selectedForm?.defaultSplittable ?? true;
+  const splittable = pack.splittable ?? selectedForm?.defaultSplittable ?? true;
+
+  /** Picks an NDA register entry: fills the form from it. The person still checks every field. */
+  function applyNda(entry: NdaEntry, index = 0) {
+    const fill = formFillFromNda(entry, index);
+    setNda(entry);
+    setPackIdx(index);
+    setBrandName(fill.brandName);
+    setGenericId(fill.genericId);
+    setNewGeneric(fill.newGeneric);
+    setStrengthValue(fill.strengthValue);
+    setStrengthUnit(fill.strengthUnit || 'mg');
+    if (fill.dosageForm) setDosageForm(fill.dosageForm);
+    if (fill.regClass) setRegClass(fill.regClass);
+    setManufacturer(fill.manufacturer);
+    if (fill.pack) setPack(fill.pack);
+    setHighlight(0);
+  }
+
+  function clearNda() {
+    setNda(null);
+    setNewGeneric(null);
+    setManufacturer('');
+    setPack((p) => ({ ...p, baseUnitName: '', content: '', innerQty: '', splittable: null }));
+  }
 
   function handleGenericChange(nextGenericId: string) {
     setGenericId(nextGenericId);
@@ -87,48 +136,42 @@ export function QuickAddProductModal({
       return;
     }
 
-    const parsedBaseQty = splittable ? Number(packBaseQtyStr) : 1;
+    const parsedBaseQty = splittable ? Number(pack.packBaseQty) : 1;
     if (!Number.isSafeInteger(parsedBaseQty) || parsedBaseQty <= 0) {
       setError('Pack base quantity must be a positive whole number.');
       return;
     }
+    if (splittable && pack.innerQty.trim() !== '') {
+      const inner = Number(pack.innerQty);
+      if (
+        !Number.isSafeInteger(inner) ||
+        inner <= 1 ||
+        inner >= parsedBaseQty ||
+        parsedBaseQty % inner !== 0
+      ) {
+        setError(
+          `A strip or blister must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`,
+        );
+        return;
+      }
+    }
 
-    const baseUnitName = selectedForm?.defaultBaseUnitName ?? 'unit';
-    const units: QuickAddProductInput['units'] = splittable
-      ? [
-          {
-            level: baseUnitName,
-            name: baseUnitName,
-            baseQty: 1,
-            sellPriceUgx: divRoundHalfUpUgx(ugx(parsedPrice), parsedBaseQty) as number,
-            splittable: true,
-          },
-          {
-            level: 'pack',
-            name: `Pack (${String(parsedBaseQty)})`,
-            baseQty: parsedBaseQty,
-            sellPriceUgx: parsedPrice,
-            barcode: barcode.trim() || null,
-            splittable: true,
-          },
-        ]
-      : [
-          {
-            level: baseUnitName,
-            name: baseUnitName,
-            baseQty: 1,
-            sellPriceUgx: parsedPrice,
-            barcode: barcode.trim() || null,
-            splittable: false,
-          },
-        ];
+    const units = buildUnits({
+      dosageForm,
+      pack: { ...pack, splittable },
+      packPriceUgx: parsedPrice,
+      barcode: barcode.trim() || null,
+    });
 
     const trimmedBarcode = barcode.trim();
     setSaving(true);
     try {
       await onSave({
         brandName: trimmedBrand,
-        genericId: genericId || null,
+        genericId: newGeneric && genericId === newGeneric.id ? null : genericId || null,
+        newGeneric: newGeneric && genericId === newGeneric.id ? newGeneric : null,
+        manufacturer: manufacturer.trim() || null,
+        ndaRegNo: nda?.nda ?? null,
         strengthValue: strengthValue.trim() || null,
         strengthUnit: strengthValue.trim() ? strengthUnit.trim() || null : null,
         dosageForm,
@@ -141,7 +184,7 @@ export function QuickAddProductModal({
               {
                 code: trimmedBarcode,
                 symbology: trimmedBarcode.length === 13 ? 'EAN13' : 'CODE128',
-                unitLevel: splittable ? 'pack' : baseUnitName,
+                unitLevel: barcodeUnitLevel(units),
               },
             ]
           : [],
@@ -149,6 +192,8 @@ export function QuickAddProductModal({
 
       setBrandName('');
       setGenericId('');
+      setNewGeneric(null);
+      setNda(null);
       setStrengthValue('');
       setSellPriceStr('');
       setBarcode('');
@@ -185,7 +230,7 @@ export function QuickAddProductModal({
             </div>
           )}
 
-          <div>
+          <div className="relative">
             <label htmlFor="qa-brand" className="block text-xs font-medium text-slate-700 mb-1">
               Brand / Product Name *
             </label>
@@ -194,11 +239,82 @@ export function QuickAddProductModal({
               data-testid="qa-brand"
               type="text"
               autoFocus
+              autoComplete="off"
+              role="combobox"
+              aria-expanded={suggestions.results.length > 0}
+              aria-controls="nda-suggestions"
               value={brandName}
-              onChange={(e) => setBrandName(e.target.value)}
-              placeholder="e.g. Panadol Extra"
+              onChange={(e) => {
+                setBrandName(e.target.value);
+                setHighlight(0);
+                // Typing again after a pick means this is no longer that register entry.
+                if (nda) clearNda();
+              }}
+              onFocus={() => setBrandFocused(true)}
+              onBlur={() => setBrandFocused(false)}
+              onKeyDown={(e) => {
+                const r = suggestions.results;
+                if (r.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlight((h) => Math.min(r.length - 1, h + 1));
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlight((h) => Math.max(0, h - 1));
+                } else if (e.key === 'Enter') {
+                  const pick = r[highlight];
+                  if (pick) {
+                    e.preventDefault();
+                    applyNda(pick);
+                  }
+                }
+              }}
+              placeholder="e.g. Panadol Extra: type a brand or generic name"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
+            {nda === null && brandFocused && (
+              <NdaSuggestList
+                results={suggestions.results}
+                highlighted={highlight}
+                onHover={setHighlight}
+                onPick={(entry) => applyNda(entry)}
+              />
+            )}
+            {nda && (
+              <div
+                data-testid="qa-nda-chip"
+                className="mt-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs text-sky-900"
+              >
+                <strong>From the NDA register</strong> {nda.nda}
+                {nda.country ? ` · made in ${nda.country}` : ''}. Check every field below; the price
+                is yours to set.{' '}
+                <button type="button" className="underline" onClick={clearNda}>
+                  Not this one
+                </button>
+                {nda.packs.length > 1 && (
+                  <label className="mt-1 block">
+                    Pack:{' '}
+                    <select
+                      data-testid="qa-nda-pack"
+                      value={packIdx}
+                      onChange={(e) => {
+                        const i = Number(e.target.value);
+                        const p = nda.packs[i];
+                        setPackIdx(i);
+                        if (p) setPack(packFieldsFrom(p));
+                      }}
+                      className="rounded border border-slate-300 bg-white px-1 py-0.5"
+                    >
+                      {nda.packs.map((p, i) => (
+                        <option key={describePack(p)} value={i}>
+                          {describePack(p)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -214,6 +330,9 @@ export function QuickAddProductModal({
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
                 <option value="">— Select Generic —</option>
+                {newGeneric && (
+                  <option value={newGeneric.id}>{newGeneric.innName} (NDA register)</option>
+                )}
                 {SEED_GENERICS.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.innName}
@@ -230,7 +349,10 @@ export function QuickAddProductModal({
                 id="qa-form"
                 data-testid="qa-form"
                 value={dosageForm}
-                onChange={(e) => setDosageForm(e.target.value)}
+                onChange={(e) => {
+                  setDosageForm(e.target.value);
+                  setPack((p) => ({ ...p, splittable: null, baseUnitName: '', content: '' }));
+                }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
                 {DOSAGE_FORMS.map((f) => (
@@ -325,16 +447,58 @@ export function QuickAddProductModal({
                   type="number"
                   step="1"
                   min="1"
-                  value={packBaseQtyStr}
-                  onChange={(e) => setPackBaseQtyStr(e.target.value)}
+                  value={pack.packBaseQty}
+                  onChange={(e) => setPack((p) => ({ ...p, packBaseQty: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
                 />
               </div>
             ) : (
               <div className="flex items-end pb-2 text-xs text-slate-500">
-                Non-splittable ({selectedForm?.defaultBaseUnitName})
+                Sold as one {pack.baseUnitName || selectedForm?.defaultBaseUnitName}
+                {pack.content ? ` of ${pack.content}` : ''}
               </div>
             )}
+          </div>
+
+          {splittable && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="qa-strip-qty"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Units per strip / blister (optional)
+                </label>
+                <input
+                  id="qa-strip-qty"
+                  data-testid="qa-strip-qty"
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={pack.innerQty}
+                  onChange={(e) => setPack((p) => ({ ...p, innerQty: e.target.value }))}
+                  placeholder="10"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div className="flex items-end pb-2 text-xs text-slate-500">
+                A strip lets the counter sell and count loose strips.
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="qa-mfr" className="block text-xs font-medium text-slate-700 mb-1">
+              Manufacturer (optional)
+            </label>
+            <input
+              id="qa-mfr"
+              data-testid="qa-mfr"
+              type="text"
+              value={manufacturer}
+              onChange={(e) => setManufacturer(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
           </div>
 
           <div>
