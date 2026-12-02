@@ -13,8 +13,8 @@ an optional GitHub token (step 4).
 
 | What | Which branch | Where you open it | What it is |
 |---|---|---|---|
-| **Production** | `claude/nice-rubin-dz8yqk` | `https://<project>.pages.dev`, later `app.dawatill.com` | The real app. Accepts only **real licences** (the vendor key). Looks and behaves exactly like the app you install. |
-| **Staging** | `dev/phase-1` | `https://dev-phase-1.<project>.pages.dev`, later `staging.dawatill.com` | A **TEST BUILD**: sells at once with a built-in test licence. |
+| **Production** | `claude/nice-rubin-dz8yqk` | **`https://dawatill.app`** (live since 2026-12-03; also `https://<project>.pages.dev`) | The real app. Accepts only **real licences** (the vendor key). Looks and behaves exactly like the app you install. |
+| **Staging** | `dev/phase-1` | `https://dev-phase-1.<project>.pages.dev`, later `staging.dawatill.app` | A **TEST BUILD**: sells at once with a built-in test licence. |
 | **Preview** | every other branch and pull request | a new link per branch or PR (GitHub shows it on the PR) | Also a **TEST BUILD**, so you can try a change before it is merged. |
 
 A **TEST BUILD** has a red banner on every screen, the licence "DawaTill Test Pharmacy", and
@@ -37,7 +37,7 @@ Each browser keeps its own data; nothing is shared or sent anywhere.
 - The vendor **public** key (64 letters and digits), the same one you put in the GitHub variable
   `LICENCE_PUBLIC_KEYS` for the installer ([RUNBOOK §1.2](../pilot/RUNBOOK.md)). It is public;
   the secret signing key is never needed here.
-- Optional: the domain `dawatill.com` (step 9).
+- The domain `dawatill.app` (step 9; done 2026-12-03).
 
 ## Quick path (Cloudflare dashboard as of December 2026)
 
@@ -65,7 +65,7 @@ The dashboard changed after this guide was first written. This is the route that
    under **Deployments**, with a "Branch alias"). It uses the test licence: red TEST BUILD
    banner, "Load sample data". Other branches and pull requests get their own preview
    addresses the same way. Step 9's separate staging project is only needed if you want
-   `staging.dawatill.com`.
+   `staging.dawatill.app`.
 7. Check both with **Step 10**.
 
 ## Step 1: create the project
@@ -185,16 +185,25 @@ can limit them to invited e-mail addresses:
 This protects previews and the staging branch link, **not the production site**. Cloudflare Zero
 Trust's free plan covers a small team (see the plans page, below).
 
-## Step 9: your own addresses (later, when you own `dawatill.com`)
+## Step 9: your own addresses
 
-You need the domain on Cloudflare first (register it with **Domains → Registrar**, or add an
-existing one with **Add a domain** and change its name servers as Cloudflare tells you).
+**Done (2026-12-03): production is live at `https://dawatill.app`.** The domain was registered at
+Name.com (GitHub Student Pack offer), added to Cloudflare (Free plan, name servers
+`leland.ns.cloudflare.com` and `love.ns.cloudflare.com`), and attached to the `pharmacy` project
+as a custom domain. Cloudflare issues and renews the SSL certificate free: **never buy the
+registrar's SSL add-on.** `.app` domains only work over HTTPS, so the site is unreachable until
+the certificate exists (minutes after the custom domain turns Active).
 
-**Production → `app.dawatill.com`:** project → **Custom domains** → **Set up a custom domain** →
-`app.dawatill.com` → **Activate**. Cloudflare adds the DNS record for you when the domain is in
-the same account.
+**Required zone setting:** **dawatill.app → Caching → Configuration → Browser Cache TTL → Respect
+Existing Headers.** A new zone defaults to 4 hours. That overrides the app's `no-cache` on
+`/sw.js` (and `index.html`), which delays updates, and the step-10 check fails with
+"/sw.js is never long-cached".
 
-**Staging → `staging.dawatill.com`:** a custom domain always points at a project's **production
+To add another domain later: register it, or add an existing one with **Add a domain** and change
+its name servers as Cloudflare says. Then go to project → **Custom domains** → **Set up a custom
+domain** → the domain → **Activate**, set the Browser Cache TTL as above, and run the step-10 check.
+
+**Staging → `staging.dawatill.app` (optional, not set up):** a custom domain always points at a project's **production
 branch**, so staging needs its own small project:
 
 1. Repeat steps 1 and 2 with project name `dawatill-staging` and **Production branch =
@@ -208,12 +217,11 @@ branch**, so staging needs its own small project:
    > add one by mistake the build stops with a message saying so: delete the variable.
 2. In its **Settings → Builds → Branch control**, set **Preview branches: None**, so each push
    builds once, not twice.
-3. **Custom domains** → `staging.dawatill.com`.
+3. **Custom domains** → `staging.dawatill.app`.
 4. To limit it to invited people, use **Zero Trust → Access → Applications → Add an application →
-   Self-hosted**, domain `staging.dawatill.com`, policy **Allow → Emails**.
+   Self-hosted**, domain `staging.dawatill.app`, policy **Allow → Emails**.
 
-(`dawatill.com` itself and `dawatill.com/download` are a separate marketing site; nothing here
-touches them.)
+(A marketing site or download page, e.g. `dawatill.app/download`, is separate; nothing here touches it.)
 
 ## Step 10 (last): check each environment, once
 
@@ -222,7 +230,7 @@ production branch or any variable in steps 3 to 5.
 
 **Without a terminal (by eye, 5 minutes).** Open each address in Chrome or Edge:
 
-| Check | Production (`app.dawatill.com` or `<project>.pages.dev`) | Staging / preview |
+| Check | Production (`dawatill.app` or `<project>.pages.dev`) | Staging / preview |
 |---|---|---|
 | Add `/dawa-build.json` to the address and read it | `"env": "production"` and `"testMode": false` | `"env": "staging"` (or `"preview"`) and `"testMode": true` |
 | Red **TEST BUILD** banner at the very top of every screen | **None** | Yes, on every screen |
@@ -237,8 +245,8 @@ Then, on a computer with Node 22 and the repository (or ask your maintainer to r
 automatic version of the same check, which also tests caching and file types:
 
 ```bash
-node scripts/verify-deployed-headers.mjs https://app.dawatill.com --expect production
-node scripts/verify-deployed-headers.mjs https://staging.dawatill.com --expect staging
+node scripts/verify-deployed-headers.mjs https://dawatill.app --expect production
+node scripts/verify-deployed-headers.mjs https://staging.dawatill.app --expect staging
 ```
 
 (Before the domain exists, use the `pages.dev` addresses from step 6 and step 7.) It prints PASS or

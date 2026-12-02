@@ -68,8 +68,9 @@ GitHub repo:
 - **Auto-updates:** Tauri updater (signed) served from R2. The PWA updates itself.
 - **Code signing** before wide rollout, to avoid SmartScreen warnings: an OV certificate, or
   a cheaper cloud signing service.
-- **Brand decided:** **DawaTill**, at **dawatill.com** (owner to register, e.g. via Cloudflare
-  Registrar). The download page lives at `dawatill.com/download`.
+- **Brand decided:** **DawaTill**. **`dawatill.app` is registered and live** (production web app,
+  2026-12-03). `dawatill.com` is not registered yet. The download page will live at
+  `dawatill.app/download` unless `.com` is bought later.
 
 ## Free trial & sales demo (proposed 2026-11-28)
 
