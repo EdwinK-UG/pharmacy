@@ -4,7 +4,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { demoBarcode, selectDemoProducts, type DemoProductSpec } from './demo-catalogue.js';
+import {
+  demoBarcode,
+  selectAllDemoProducts,
+  selectDemoProducts,
+  type DemoProductSpec,
+} from './demo-catalogue.js';
 import { generateDemoCatalogueAndSales } from './demo-generator.js';
 import { decodeNdaDictionary, type NdaDictionaryFile, type NdaEntry } from './nda-dictionary.js';
 import { NO_EXPIRY_DATE } from './product-kind.js';
@@ -145,5 +150,57 @@ describe.skipIf(!have)('demo data from real NDA identities', () => {
       expect(baseUnit?.sell_price ?? 0, id).toBeGreaterThan(costs.get(id) ?? 0);
     }
     expect(summary.sales).toBeGreaterThan(30);
+  });
+});
+
+describe.skipIf(!have)('the whole-dictionary sample set (P1c)', () => {
+  const key = (s: DemoProductSpec) => (s.kind === 'nda' ? s.entry.nda : s.item.id);
+
+  it('holds every usable entry once (2024-only and herbal included), deterministically, best-sellers first', () => {
+    const { specs, bestSellers } = selectAllDemoProducts(entries);
+    expect(selectAllDemoProducts(entries).specs.map(key)).toEqual(specs.map(key));
+    const ndas = specs.map(nda).filter((e): e is NdaEntry => e !== null);
+    const usable = entries.filter((e) => e.packs.length > 0 && e.brand);
+    expect(ndas).toHaveLength(usable.length);
+    expect(new Set(ndas.map((e) => e.nda)).size).toBe(ndas.length);
+    expect(ndas.some((e) => !e.inCurrentRegister)).toBe(true);
+    expect(ndas.some((e) => e.source === 'nda_herbal')).toBe(true);
+    expect(ndas.some((e) => e.source === 'nda_local_herbal')).toBe(true);
+    expect(specs.some((s) => s.kind === 'non_drug')).toBe(true);
+    // The product owner's example: Panadol Extra exists only in the 2024 register, and is first in line.
+    const headBrands = specs
+      .slice(0, bestSellers)
+      .map(nda)
+      .filter((e): e is NdaEntry => e !== null)
+      .map((e) => e.brand);
+    expect(headBrands.some((b) => /^panadol extra/i.test(b))).toBe(true);
+    expect(headBrands.some((b) => /^coartem/i.test(b))).toBe(true);
+  });
+
+  it('loads as a valid ledger, sells only from the pool, and rebuilds identically', async () => {
+    const { specs } = selectAllDemoProducts(entries);
+    const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+    await runLedgerMigrations(db);
+    const sample = specs.slice(0, 120);
+    let last = 0;
+    const s = await generateDemoCatalogueAndSales(db, {
+      catalogue: sample,
+      daysOfSales: 10,
+      salesPerDay: 5,
+      salesPoolSize: 20,
+      onProgress: (d) => (last = d),
+    });
+    expect(last).toBe(120);
+    expect(s.products).toBe(120);
+    const sold = await db.selectFrom('sale_lines').select('product_id').distinct().execute();
+    expect(sold.length).toBeGreaterThan(0);
+    expect(sold.length).toBeLessThanOrEqual(20);
+    expect((await verifyLedgerIntegrity(db)).valid).toBe(true);
+    const before = await db.selectFrom('stock_levels').selectAll().orderBy('batch_id').execute();
+    await rebuildProjections(db);
+    expect(await db.selectFrom('stock_levels').selectAll().orderBy('batch_id').execute()).toEqual(
+      before,
+    );
+    await db.destroy();
   });
 });

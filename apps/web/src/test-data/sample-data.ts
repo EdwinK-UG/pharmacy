@@ -1,6 +1,6 @@
 import {
   generateDemoCatalogueAndSales,
-  selectDemoProducts,
+  selectAllDemoProducts,
   verifyLedgerIntegrity,
   type DemoGenerationSummary,
 } from '@dawa/core';
@@ -23,31 +23,15 @@ import { getAppLedger } from '../db/client.js';
  * module from a production build (`pnpm check:dist` fails the build if it does not), and
  * `loadSampleData` itself refuses to run when the flag is off.
  */
-export type SampleSize = 'standard' | 'large';
-
-export interface SampleSizeSpec {
-  label: string;
-  productCount: number;
-  daysOfSales: number;
-  salesPerDay: number;
-}
-
-export const SAMPLE_SIZES: Record<SampleSize, SampleSizeSpec> = {
-  /** Quick to load: a modest pharmacy with two months of selling. */
-  standard: {
-    label: '500 products, 60 days of sales',
-    productCount: 500,
-    daysOfSales: 60,
-    salesPerDay: 5,
-  },
-  /** The full demo set: 2,000 products and two years of selling. Takes a while on a phone. */
-  large: {
-    label: '2,000 products, 2 years of sales',
-    productCount: 2000,
-    daysOfSales: 730,
-    salesPerDay: 5,
-  },
-};
+/**
+ * The sample set (P1c): the WHOLE NDA dictionary as products (human, herbal, local traditional, and
+ * 2024-only registrations too) plus the built-in non-drug items, each with made-up stock, batch and
+ * price. Sales history is made on a realistic subset only (the curated best-sellers first, then the
+ * start of the list), so the load stays quick however many products there are.
+ */
+export const SAMPLE_DAYS_OF_SALES = 60;
+export const SAMPLE_SALES_PER_DAY = 5;
+export const SAMPLE_SALES_POOL = 600;
 
 /** The device chain the sample records live on (separate from this till's own chain). */
 export const SAMPLE_DEVICE_ID = 'dev-sample-data';
@@ -71,27 +55,29 @@ export async function hasSampleData(): Promise<boolean> {
 }
 
 export async function loadSampleData(
-  size: SampleSize,
   nowMs: number = Date.now(),
-): Promise<DemoGenerationSummary> {
+  onProgress?: (done: number, total: number) => void,
+): Promise<DemoGenerationSummary & { loadMs: number }> {
   if (!__DAWA_TEST_MODE__) {
     throw new SampleDataError('Sample data is available in test builds only');
   }
   if (await hasSampleData()) {
     throw new SampleDataError(
-      'Sample data is already loaded here. To start again, clear this site’s data in the browser settings.',
+      'Sample data is already loaded here. To start again, use “Erase practice data and start again”.',
     );
   }
-  const spec = SAMPLE_SIZES[size];
+  const t0 = performance.now();
   const { db } = await getAppLedger();
   const dictionary = (await import('../reference/nda-dictionary.json')) as unknown as {
     default: NdaDictionaryFile;
   };
-  const catalogue = selectDemoProducts(decodeNdaDictionary(dictionary.default), spec.productCount);
+  const catalogue = selectAllDemoProducts(decodeNdaDictionary(dictionary.default)).specs;
   const summary = await generateDemoCatalogueAndSales(db, {
     catalogue,
-    daysOfSales: spec.daysOfSales,
-    salesPerDay: spec.salesPerDay,
+    daysOfSales: SAMPLE_DAYS_OF_SALES,
+    salesPerDay: SAMPLE_SALES_PER_DAY,
+    salesPoolSize: SAMPLE_SALES_POOL,
+    ...(onProgress ? { onProgress } : {}),
     // Selling history ends today and stock expires in the months after it, so alerts, FEFO and
     // reports all have something real-looking to show.
     endTimestampMs: nowMs,
@@ -104,5 +90,5 @@ export async function loadSampleData(
   if (!integrity.valid) {
     throw new SampleDataError('The sample data failed its integrity check');
   }
-  return summary;
+  return { ...summary, loadMs: Math.round(performance.now() - t0) };
 }

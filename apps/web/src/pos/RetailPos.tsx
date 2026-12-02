@@ -48,6 +48,8 @@ import {
   type LabelMode,
   type PrintSettings,
 } from '../print/print-settings.js';
+import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
+import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -146,8 +148,10 @@ export interface RetailPosProps {
   catalogVersion: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
-  /** Opens the add-product dialog ("No match? Add product"). */
-  onAddProduct?: () => void;
+  /** Opens the add-product dialog ("No match? Add product"), optionally filled from the NDA register. */
+  onAddProduct?: (prefill?: QuickAddPrefill) => void;
+  /** May this user add products (`catalogue.edit`)? Others are told to ask the owner. */
+  canAddProduct?: boolean;
 }
 
 export function RetailPos({
@@ -155,6 +159,7 @@ export function RetailPos({
   onCartActiveChange,
   onCatalogMutated,
   onAddProduct,
+  canAddProduct = false,
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -663,6 +668,24 @@ export function RetailPos({
       },
     });
   }, [handleBarcodeOrGs1Scan]);
+
+  // "No good match": no hit holds every word that was typed (a stocked "Panadol" is not "panadol
+  // extra"), so the register is looked at too (P1c).
+  const hasGoodMatch = useMemo(() => {
+    const words = parseQtyPrefixedSearch(query)
+      .query.toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+    if (words.length === 0) return true;
+    // One word (a name, an alias such as "pcm"): the search's own ranking is trusted.
+    if (words.length === 1) return hits.length > 0;
+    return hits.some((h) => {
+      const p = productsById.get(h.productId);
+      if (!p) return false;
+      const text = `${p.brandName} ${p.genericName} ${p.synonyms.join(' ')}`.toLowerCase();
+      return words.every((w) => text.includes(w));
+    });
+  }, [query, hits, productsById]);
 
   const subtotalUgx = useMemo(
     () => ugx(cart.reduce((sum, l) => sum + l.qty * l.unitPriceUgx, 0)),
@@ -1843,10 +1866,19 @@ export function RetailPos({
               <p className="text-sm text-fg-2">
                 Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
               </p>
-              <Button variant="tonal" className="mt-2" onClick={onAddProduct}>
-                No match? Add product
-              </Button>
+              {canAddProduct && (
+                <Button variant="tonal" className="mt-2" onClick={() => onAddProduct()}>
+                  No match? Add product
+                </Button>
+              )}
             </div>
+          )}
+          {query.trim().length >= 2 && !hasGoodMatch && onAddProduct && (
+            <NotInYourProducts
+              query={query.trim()}
+              canAdd={canAddProduct}
+              onAdd={(prefill) => onAddProduct(prefill)}
+            />
           )}
         </GlassPanel>
 

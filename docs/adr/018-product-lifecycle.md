@@ -57,3 +57,18 @@ open, so it writes a one-line pending note and reloads; the NEW page runs `apply
 remove every OPFS entry (retrying while the old page lets go), clear local and session storage and
 reload. A typed `ERASE` is required. `pnpm check:dist` fails a production bundle containing the
 button or the pending-note key.
+
+## Addendum (P1c-2): whole-register sample data and the Sell "Not in your products" row
+
+- **Sample data** is now the whole dictionary: `selectAllDemoProducts` returns every entry with a
+  brand and a pack (human, herbal, local traditional; 2024-only registrations included) plus every
+  built-in non-drug item, the curated best-sellers (`DEMO_BEST_SELLERS`: Panadol Extra/Advance/Night/
+  Baby, Hedon, Mara Moja, Action, Cetamol and paracetamols, Coartem and artemether-lumefantrine,
+  Amoxil, Augmentin, Flagyl, ORS, zinc, Septrin/cotrimoxazole, Zentel/albendazole, ibuprofen, cough
+  syrups, Vitamin C, Lydia/Postinor, Eno, Strepsils, diclofenac; matched by brand text, current
+  register first) at the head. Sales history uses only the first `salesPoolSize` (600) products, so
+  its volume is unchanged. The "large set" button is gone (the 20,000-product performance generator
+  is untouched).
+- **Sell** looks the typed text up in the NDA dictionary (the existing worker, debounced) only when no
+  catalogue hit holds every typed word. It creates nothing; "Add product" opens Quick Add filled from
+  the entry. Without `catalogue.edit` the person sees "Not found. Ask the owner to add it."
