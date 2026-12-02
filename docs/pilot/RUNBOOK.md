@@ -732,6 +732,11 @@ the new batch automatically. The screen tells you how many were already sold bef
 If the same product is already counted, or already holds stock, the screen warns you before you add
 more. Count each product once per shelf; a second shelf of the same product is a second line.
 
+**If a product is kept in more than one place (the shelf and the back store), count both places in
+the same sitting, while the shop is quiet.** A sale made after the shelf was counted is taken from
+the counted batch even if the pack really came from the back store; counting the back store later
+then subtracts it a second time. Counting every place of the same product together avoids this.
+
 **Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
 cannot be sold; write it off from the stock adjustment.
 

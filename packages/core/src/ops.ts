@@ -906,7 +906,8 @@ export const OpeningStockCountedPayloadSchema = z.object({
   unitQty: safeInt.positive(),
   gtin: z.string().nullable().optional(),
   locationId: z.string().nullable().optional(),
-  countedAt: z.string().min(1),
+  /** ISO-8601 UTC, like every sale's `createdAt` (it is compared with them as text). */
+  countedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
 });
 
 /** Takes one counted line back (a wrong entry) before its section is finished. */

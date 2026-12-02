@@ -446,3 +446,18 @@ test('non-medicines: Receive offers "No expiry" only for an item that is not a m
   expect(batches.find((b) => b.batchNo === 'GL-1')?.expiryDate).toBe('9999-12-31');
   expect(batches.find((b) => b.batchNo === 'PCM-9')?.expiryDate).toBe('2028-08-31');
 });
+
+test('Quick Add refuses an empty selling price (a product must not silently sell for 0)', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill('Zinc Sulphate');
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByRole('alert')).toContainText('Enter the selling price');
+  await expect(page.getByTestId('qa-brand')).toBeVisible();
+  await page.getByTestId('qa-price').fill('0');
+  await page.getByTestId('qa-submit').click(); // an explicit 0 is allowed
+  await expect(page.getByTestId('qa-brand')).toHaveCount(0);
+});

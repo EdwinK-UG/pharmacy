@@ -39,7 +39,13 @@ export async function guardOpeningStockCounted(
   trx: Trx,
   p: LedgerOpPayloadMap['opening_stock.counted'],
   settings: AppSettings,
+  nowMs: number = Date.now(),
 ): Promise<void> {
+  // `countedAt` decides which no-stock sales the count absorbs (those made before it), so a time in
+  // the future would swallow sales that are still owed. A few minutes of clock slack is allowed.
+  if (Date.parse(p.countedAt) > nowMs + 5 * 60_000) {
+    throw new OpeningCountError('The counting time is in the future: check the PC clock');
+  }
   if (!isRealIsoDate(p.expiryDate)) {
     throw new OpeningCountError(`"${p.expiryDate}" is not a real expiry date`);
   }
@@ -174,13 +180,14 @@ export interface OpeningCountResult {
   batchAuto: boolean;
 }
 
-/** Records one counted line. Looks up the unit, makes the ids and (if needed) the automatic batch id. */
-export async function recordOpeningCount(
-  bus: CommandBus,
+type CountedPayload = LedgerOpPayloadMap['opening_stock.counted'];
+
+/** Works out the op for one counted line (unit, ids, automatic batch id). Writes nothing. */
+async function buildCountedPayload(
   db: Kysely<LedgerDatabase>,
   input: OpeningCountInput,
   ctx: CommandContext,
-): Promise<OpeningCountResult> {
+): Promise<{ payload: CountedPayload; result: OpeningCountResult }> {
   const unit = await db
     .selectFrom('product_units')
     .select('base_qty')
@@ -212,30 +219,38 @@ export async function recordOpeningCount(
   const costPerBase = cost > 0 ? (divRoundHalfUpUgx(ugx(cost), unit.base_qty) as number) : 0;
   const entryId = `oc-${generateUlid(nowMs)}`;
   const batchId = `batch-${generateUlid(nowMs)}`;
-  await bus.dispatch(
-    {
-      type: 'opening_stock.counted',
-      payload: {
-        entryId,
-        sectionId: input.sectionId,
-        sectionLabel: input.sectionLabel?.trim() || null,
-        productId: input.productId,
-        batchId,
-        movementId: `mov-oc-${generateUlid(nowMs)}`,
-        batchNo,
-        batchAuto,
-        expiryDate: input.expiryDate,
-        costPerBaseUnit: costPerBase,
-        qtyBase: unit.base_qty * input.unitQty,
-        unitLevel: input.unitLevel,
-        unitQty: input.unitQty,
-        gtin: input.gtin ?? null,
-        countedAt: input.countedAtIso ?? new Date(nowMs).toISOString(),
-      },
+  return {
+    payload: {
+      entryId,
+      sectionId: input.sectionId,
+      sectionLabel: input.sectionLabel?.trim() || null,
+      productId: input.productId,
+      batchId,
+      movementId: `mov-oc-${generateUlid(nowMs)}`,
+      batchNo,
+      batchAuto,
+      expiryDate: input.expiryDate,
+      costPerBaseUnit: costPerBase,
+      qtyBase: unit.base_qty * input.unitQty,
+      unitLevel: input.unitLevel,
+      unitQty: input.unitQty,
+      gtin: input.gtin ?? null,
+      countedAt: input.countedAtIso ?? new Date(nowMs).toISOString(),
     },
-    ctx,
-  );
-  return { entryId, batchId, batchNo, batchAuto };
+    result: { entryId, batchId, batchNo, batchAuto },
+  };
+}
+
+/** Records one counted line. Looks up the unit, makes the ids and (if needed) the automatic batch id. */
+export async function recordOpeningCount(
+  bus: CommandBus,
+  db: Kysely<LedgerDatabase>,
+  input: OpeningCountInput,
+  ctx: CommandContext,
+): Promise<OpeningCountResult> {
+  const { payload, result } = await buildCountedPayload(db, input, ctx);
+  await bus.dispatch({ type: 'opening_stock.counted', payload }, ctx);
+  return result;
 }
 
 /** Takes one line back (guarded: nothing from its batch may have been sold since). */
@@ -260,7 +275,12 @@ export async function voidOpeningCount(
   );
 }
 
-/** Corrects a line: takes the old one back and records the new one in the same section. */
+/**
+ * Corrects a line: takes the old one back and records the new one in the same section. The new
+ * line is built and checked against every rule FIRST (a dry run in a rolled-back transaction), so a
+ * correction that would be refused (product switched off, automatic batch ids turned off, a bad
+ * date) leaves the old line standing instead of voiding it and recording nothing.
+ */
 export async function replaceOpeningCount(
   bus: CommandBus,
   db: Kysely<LedgerDatabase>,
@@ -268,8 +288,22 @@ export async function replaceOpeningCount(
   input: OpeningCountInput,
   ctx: CommandContext,
 ): Promise<OpeningCountResult> {
+  const nowMs = (ctx.nowMs ?? Date.now()) + 1;
+  const next = await buildCountedPayload(db, input, { ...ctx, nowMs });
+  const settings = await loadSettings(db);
+  await db.transaction().execute(async (trx) => {
+    await guardOpeningStockCounted(trx, next.payload, settings, nowMs);
+    // The line being replaced must still be there to take back (a finished section, or a batch
+    // that has sold, is refused here too).
+    await guardOpeningStockVoided(trx, {
+      entryId,
+      movementId: 'dry-run',
+      voidedAt: new Date(nowMs).toISOString(),
+    });
+  });
   await voidOpeningCount(bus, entryId, 'Corrected', ctx);
-  return recordOpeningCount(bus, db, input, { ...ctx, nowMs: (ctx.nowMs ?? Date.now()) + 1 });
+  await bus.dispatch({ type: 'opening_stock.counted', payload: next.payload }, { ...ctx, nowMs });
+  return next.result;
 }
 
 export async function finishOpeningSection(

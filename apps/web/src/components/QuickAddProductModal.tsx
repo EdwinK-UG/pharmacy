@@ -183,6 +183,10 @@ export function QuickAddProductModal({
       return;
     }
 
+    if (sellPriceStr.trim() === '') {
+      setError('Enter the selling price in UGX (type 0 only if the item really is free).');
+      return;
+    }
     const parsedPrice = Number(sellPriceStr);
     if (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0) {
       setError('Sell price must be a whole-number UGX amount (no decimals).');

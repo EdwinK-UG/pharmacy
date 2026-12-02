@@ -1406,6 +1406,12 @@ export interface LedgerMigration {
   /** 1, 2, 3, ... with no gaps. Never renumber or edit a migration that has shipped. */
   id: number;
   name: string;
+  /**
+   * MUST be idempotent (safe to run again on a database that already has its changes): the runner
+   * repeats it after a power cut, and from the first step that needs a projection rebuild it runs
+   * EVERY later step's `up` again until the newest version is recorded. A test runs every step
+   * twice on a populated database.
+   */
   up: (trx: Trx) => Promise<void>;
   /**
    * The step changes what a projection holds, so projections must be rebuilt from the ops. The

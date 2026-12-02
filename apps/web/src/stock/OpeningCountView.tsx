@@ -654,7 +654,11 @@ export function OpeningCountView({
                         role="option"
                         aria-selected={i === highlight}
                         data-testid={
-                          s.kind === 'product' ? 'oc-suggestion-product' : 'oc-suggestion-nda'
+                          s.kind === 'product'
+                            ? 'oc-suggestion-product'
+                            : s.kind === 'nda'
+                              ? 'oc-suggestion-nda'
+                              : 'oc-suggestion-nondrug'
                         }
                         onMouseEnter={() => setHighlight(i)}
                         onMouseDown={(ev) => {

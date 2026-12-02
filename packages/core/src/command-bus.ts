@@ -355,6 +355,7 @@ export class CommandBus {
           trx,
           validatedPayload as LedgerOpPayloadMap['opening_stock.counted'],
           await loadSettings(trx),
+          ctx.nowMs ?? Date.now(),
         );
       } else if (cmd.type === 'opening_stock.voided') {
         await guardOpeningStockVoided(
