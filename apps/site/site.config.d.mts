@@ -2,6 +2,7 @@ export interface SiteConfig {
   productName: string;
   siteUrl: string;
   appUrl: string;
+  demoUrl: string;
   companyName: string;
   companyLocation: string;
   whatsappNumber: string;

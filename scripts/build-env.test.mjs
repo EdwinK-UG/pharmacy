@@ -170,3 +170,79 @@ test('the separate staging project (its Pages "production branch" is dev/phase-1
   assert.equal(ok.name, 'staging');
   assert.deepEqual(ok.licenceKeys, [TEST_PUBLIC_KEY_HEX]);
 });
+
+// ---- DEMO build (S2) -------------------------------------------------------------------------
+
+test('DAWA_ENV=demo is a test-licence build marked demo, from any branch, trusting only the test key', () => {
+  for (const env of [
+    { DAWA_ENV: 'demo' },
+    cf('claude/nice-rubin-dz8yqk', { DAWA_ENV: 'demo' }),
+    cf('dev/phase-1', { DAWA_ENV: 'demo' }),
+    cf('some/feature', { DAWA_ENV: 'demo', CF_PAGES_COMMIT_SHA: 'abcdef1234' }),
+  ]) {
+    const e = resolveBuildEnv(env);
+    assert.equal(e.name, 'demo');
+    assert.equal(e.demo, true);
+    assert.equal(e.testMode, true);
+    assert.deepEqual(e.licenceKeys, [TEST_PUBLIC_KEY_HEX]);
+    assert.match(e.label, /^demo/);
+  }
+});
+
+test('a demo is never derived: no other environment is demo, and none is flagged demo', () => {
+  for (const env of [
+    {},
+    cf('claude/nice-rubin-dz8yqk', { DAWA_ENV: 'production' }),
+    cf('dev/phase-1'),
+    cf('feature/x'),
+  ]) {
+    const e = resolveBuildEnv(env);
+    assert.notEqual(e.name, 'demo');
+    assert.equal(e.demo, false);
+  }
+});
+
+test('a DEMO build refuses to build with ANY real licence key, on Cloudflare or not', () => {
+  for (const keys of [{ LICENCE_PUBLIC_KEYS: REAL }, { VITE_LICENCE_PUBKEYS: REAL }]) {
+    assert.throws(
+      () => resolveBuildEnv({ DAWA_ENV: 'demo', ...keys }),
+      /DEMO build must never hold real licence keys/,
+    );
+    assert.throws(
+      () => resolveBuildEnv(cf('claude/nice-rubin-dz8yqk', { DAWA_ENV: 'demo', ...keys })),
+      /DEMO build must never hold real licence keys/,
+    );
+  }
+});
+
+test('a DEMO build refuses to build in a project that marks itself as the real app (DAWA_PRODUCTION_BRANCH)', () => {
+  assert.throws(
+    () =>
+      resolveBuildEnv(
+        cf('claude/nice-rubin-dz8yqk', {
+          DAWA_ENV: 'demo',
+          DAWA_PRODUCTION_BRANCH: 'claude/nice-rubin-dz8yqk',
+        }),
+      ),
+    /marks the real app project/,
+  );
+});
+
+test('the real app project cannot be turned into a demo by a mistyped DAWA_ENV: its keys stop the build', () => {
+  // The production project always holds LICENCE_PUBLIC_KEYS in its Production variables.
+  assert.throws(
+    () =>
+      resolveBuildEnv(
+        cf('claude/nice-rubin-dz8yqk', {
+          DAWA_ENV: 'demo',
+          LICENCE_PUBLIC_KEYS: REAL,
+          DAWA_PRODUCTION_BRANCH: 'claude/nice-rubin-dz8yqk',
+        }),
+      ),
+    /DEMO build/,
+  );
+});
+
+test('an unknown DAWA_ENV still fails and names demo as valid', () => {
+  assert.throws(() => resolveBuildEnv({ DAWA_ENV: 'qa' }), /production, staging, preview, demo/);
+});

@@ -87,6 +87,10 @@ export const PRODUCTION_FORBIDDEN = [
   ['dev-sample-data', 'the sample-data loader'],
   ['test-build-banner', 'the TEST BUILD banner'],
   ['sample-data-panel', 'the "Load sample data" button'],
+  ['demo-banner', 'the DEMO banner'],
+  ['DEMO, NOT A REAL RECEIPT', 'the DEMO stamp'],
+  ['Demo Pharmacy, Kampala', 'the demo licence identity'],
+  ['dawa-demo-reset', 'the "Reset demo" machinery'],
 ];
 
 /** The forbidden markers found in one text asset of a production build. */

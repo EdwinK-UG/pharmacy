@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 /**
- * Captures the product screenshots used on the marketing site from the TEST build of the web app
- * ("Load sample data": real NDA product names, made-up prices and stock, a fictional pharmacy).
+ * Captures the product screenshots used on the marketing site from the public DEMO build of the web
+ * app (DAWA_ENV=demo: "Demo Pharmacy, Kampala", the DEMO strip, sample data with real NDA product
+ * names and made-up prices and stock, loaded automatically). A TEST build (DAWA_ENV=staging) also
+ * works: the script then presses "Load sample data" itself.
  *
- *   DAWA_ENV=staging pnpm --filter @dawa/web... build
+ *   DAWA_ENV=demo DAWA_PAGES_BUILD=1 pnpm --filter @dawa/web... build
  *   pnpm --filter @dawa/web exec vite preview --port 4174 --strictPort &
  *   pnpm --filter @dawa/site screenshots          (BASE_URL, OUT_DIR, RAW=1 to keep full frames)
  *
- * The app's TEST markings are never edited out; a shot is only cropped to the panel it shows.
+ * The app's DEMO/TEST markings are never edited out: every shot keeps the strip at the top.
  * Output: WebP files in apps/site/public/img with explicit sizes in the page markup.
  */
 /* global window */
@@ -55,10 +57,17 @@ await page.getByTestId('fr-pin2').fill(OWNER.pin);
 await page.getByTestId('fr-submit').click();
 await page.getByTestId('session-user').waitFor({ timeout: 30000 });
 
-await page.getByTestId('nav-products').click();
-await page.getByTestId('sample-data-panel').scrollIntoViewIfNeeded();
-await page.getByTestId('load-sample-data').click();
-await page.getByTestId('sample-data-message').waitFor({ timeout: 240000 });
+const isDemo = (await page.getByTestId('demo-banner').count()) > 0;
+if (isDemo) {
+  // The demo loads its sample data by itself once the owner is in.
+  await page.getByTestId('demo-setup').waitFor({ state: 'detached', timeout: 240000 });
+  await page.getByTestId('nav-products').click();
+} else {
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('sample-data-panel').scrollIntoViewIfNeeded();
+  await page.getByTestId('load-sample-data').click();
+  await page.getByTestId('sample-data-message').waitFor({ timeout: 240000 });
+}
 await page.waitForTimeout(1500);
 await shot('products');
 

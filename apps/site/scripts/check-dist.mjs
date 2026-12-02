@@ -61,8 +61,14 @@ for (const page of PAGES) {
     if (!existsSync(join(dist, m[1]))) fail(`${page}: missing ${m[1]}`);
     else total += size(m[1]);
   }
-  for (const m of html.matchAll(/(?:href|src|srcset)="(\/(?:img|video)\/[^"]+)"/g)) {
-    if (!existsSync(join(dist, m[1]))) fail(`${page}: missing ${m[1]}`);
+  // src, srcset (and the preload's imagesrcset): each candidate is "<url> <descriptor>".
+  for (const m of html.matchAll(
+    /(?:href|src|srcset|imagesrcset)="([^"]*\/(?:img|video)\/[^"]*)"/g,
+  )) {
+    for (const candidate of m[1].split(',')) {
+      const url = candidate.trim().split(/\s+/)[0];
+      if (url && !existsSync(join(dist, url))) fail(`${page}: missing ${url}`);
+    }
   }
   console.log(`${page.padEnd(32)} ${(total / 1024).toFixed(1)} KB (html+css+js)`);
   if (total > BUDGET)

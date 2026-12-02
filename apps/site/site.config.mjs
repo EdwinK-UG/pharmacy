@@ -23,6 +23,12 @@ export const siteConfig = {
   /** The public address of this marketing site (used for links, the sitemap and canonical tags). */
   siteUrl: env('SITE_URL', 'https://dawatill.app'),
 
+  /**
+   * The public DEMO of the app (a separate Pages project, docs/hosting/CLOUDFLARE.md "Demo site"),
+   * e.g. "https://demo.dawatill.app". While empty, the "Try the demo" buttons are hidden.
+   */
+  demoUrl: env('SITE_DEMO_URL', ''),
+
   /** Where the POS web app lives. */
   appUrl: env('SITE_APP_URL', 'https://app.dawatill.app'),
 

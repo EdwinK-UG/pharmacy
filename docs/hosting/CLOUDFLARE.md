@@ -264,7 +264,7 @@ Finally, by hand:
 
 ## Marketing site and app.dawatill.app
 
-**What this is.** From now on there are **two** Cloudflare Pages projects:
+**What this is.** From now on there are **two** Cloudflare Pages projects for the real product (a third, for the public demo, is described in "Demo site" below):
 
 | Project | Code | Address (after this section is done) | What it is |
 |---|---|---|---|
@@ -641,6 +641,90 @@ P7. **Run it once and verify.** GitHub → **Actions** → **Publish public inst
 | Upload step fails with 10000 / "Authentication error" | The token lacks **Workers R2 Storage: Edit**, expired, or is for another account: redo P4 and P6. |
 | Upload step fails "bucket not found" | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID. |
 | `Installer ... does not carry the app version` | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together. |
+
+## Demo site (demo.dawatill.app)
+
+**What it is.** A **third** Pages project, `dawatill-demo`, serving a **DEMO build** of the app at
+`https://demo.dawatill.app`. It is for the public "Try the demo" button on the marketing site and for
+recording the marketing video. Visitors get a working pharmacy with sample data and nothing to install.
+
+| Project | Address | Build | Licences it accepts |
+|---|---|---|---|
+| `pharmacy` | `app.dawatill.app` | production | real vendor licences only |
+| `dawatill-site` | `dawatill.app` | the marketing site | n/a |
+| `dawatill-demo` (new) | `demo.dawatill.app` | **DEMO** (`DAWA_ENV=demo`) | the built-in test licence only, named **"Demo Pharmacy, Kampala"** |
+
+**What a demo build is (and is not).**
+
+- It reuses the test-licence path (ADR-016) but says **DEMO**, not TEST: a calm amber strip on **every
+  screen** ("DEMO · Sample data, not for real use", with a **Reset demo** button), and **every printed
+  document, label, invoice, report and export** carries `DEMO, NOT A REAL RECEIPT`.
+- The sample data (real NDA product names, practice prices, stock and sales) **loads by itself** the
+  first time a visitor signs in. The owner sign-in form and the agreement name are pre-filled so a
+  visitor is in the app in two clicks.
+- **All data stays in the visitor's browser.** **Reset demo** erases that browser's data for the demo
+  address and starts again. Nothing is sent to us.
+- It can **never** become the real app:
+  1. **Build-time refusals** (`scripts/build-env.mjs`, mirrors the production/staging ones): the demo is
+     chosen **only** by `DAWA_ENV=demo` (never from a branch name); the build **stops** if any real
+     licence key (`LICENCE_PUBLIC_KEYS`, `VITE_LICENCE_PUBKEYS`) is set, and on Cloudflare also if
+     `DAWA_PRODUCTION_BRANCH` is set. It trusts only the built-in test key.
+  2. **Run-time guard** (`apps/web/src/demo/host-guard.ts`): a demo build **refuses to start** on
+     `dawatill.app`, `www.dawatill.app` or `app.dawatill.app`, and every other build (production,
+     staging, preview) refuses to start on `demo.dawatill.app`. So even a wrongly deployed file cannot work as the other one.
+  3. **Deploy-time check** (`node scripts/check-dist-no-external-urls.mjs --deploy --expect demo`,
+     run by `pnpm cf:build`): a **production** build must contain none of the demo code (banner, stamp,
+     "Demo Pharmacy, Kampala", the reset machinery); a demo build must say `"env": "demo"`.
+
+**Runbook for the desktop assistant** (same style as the marketing-site runbook above).
+
+D1. **Create the `dawatill-demo` Pages project.** Workers & Pages → **Create application** → "Continue to
+    Pages" → **Import an existing Git repository** → `EdwinK-UG/pharmacy` → **Begin setup**:
+
+    | Field | Value |
+    |---|---|
+    | Project name | `dawatill-demo` |
+    | Production branch | the repository's **default branch** (the same one `pharmacy` uses) |
+    | Framework preset | **None** |
+    | Build command | `pnpm install --frozen-lockfile && pnpm cf:build` |
+    | Build output directory | `apps/web/dist` |
+    | Root directory | leave **empty** (the repository root) |
+
+D2. **Variables** (Settings → Variables and secrets; **Production and Preview**): add **only**
+    `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0` and **`DAWA_ENV` = `demo`**.
+    **Do NOT add** `LICENCE_PUBLIC_KEYS`, `VITE_LICENCE_PUBKEYS` or `DAWA_PRODUCTION_BRANCH` to this
+    project, not even to its Production list: the demo never holds the real key, and the build refuses to run if it does.
+D3. **Save and Deploy.** The log must show `[dawa-build] environment: demo (demo), TEST licence mode, DEMO`
+    and `[check-dist] deployment OK: environment demo`.
+D4. Settings → **Builds → Branch control** → Preview branches: **None** (one build per push).
+D5. **Custom domain:** project `dawatill-demo` → **Custom domains** → **Set up a custom domain** →
+    `demo.dawatill.app` → **Activate domain**; wait for **Active**. The zone's **Browser Cache TTL** stays
+    **Respect Existing Headers** (step 9). Never attach `dawatill.app` or `app.dawatill.app` to this project.
+D6. **Verify:**
+
+    ```bash
+    node scripts/verify-deployed-headers.mjs https://demo.dawatill.app --expect demo
+    ```
+
+    By eye: open `https://demo.dawatill.app/dawa-build.json` (`"env": "demo"`, `"demo": true`); the amber
+    DEMO strip is at the top of every screen; after "I agree" and the pre-filled owner form the sample data
+    loads by itself; a sale's receipt says `DEMO, NOT A REAL RECEIPT`; **Reset demo** returns to the first screen.
+    Opening the **same file** on `app.dawatill.app` or `dawatill.app` is impossible (the page says it cannot run there).
+D7. **Show it on the website:** project `dawatill-site` → Settings → Variables and secrets → add (Text,
+    Production) `SITE_DEMO_URL` = `https://demo.dawatill.app` → **Retry deployment**. The **Try the demo**
+    buttons then appear (they are hidden while the variable is unset).
+D8. Optional, to record the marketing video: use a desktop browser at `https://demo.dawatill.app` in a
+    private window (a fresh, empty demo every time); press **Reset demo** between takes.
+
+**If something goes wrong (demo)**
+
+| What you see | Do this |
+|---|---|
+| Build log: `A DEMO build must never hold real licence keys` | Delete `LICENCE_PUBLIC_KEYS` / `VITE_LICENCE_PUBKEYS` from `dawatill-demo` (both lists). If this is the real `pharmacy` project, delete `DAWA_ENV=demo` from it instead. |
+| Build log: `DAWA_ENV=demo but DAWA_PRODUCTION_BRANCH is set` | Delete `DAWA_PRODUCTION_BRANCH` from `dawatill-demo`; it belongs to the real app project only. |
+| The page says "This page cannot run here" | A build is on the wrong address. A demo build must only be on `demo.dawatill.app`; the real app never on it. Check which project the custom domain is attached to. |
+| `[check-dist] ... but "demo" was expected` | `DAWA_ENV=demo` is missing from `dawatill-demo` (D2). |
+| "The demo data could not be loaded" | Press **Try again**; if it repeats, **Reset demo** and reload. The browser may be in a private window with storage blocked. |
 
 ## Things to know (and not to switch on)
 

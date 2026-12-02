@@ -1,6 +1,9 @@
 /**
  * Which environment is this web build for? (ADR-016, docs/hosting/CLOUDFLARE.md)
  *
+ *   demo        the public demo (demo.dawatill.app). Only ever chosen by an explicit DAWA_ENV=demo: never
+ *               derived from a branch. It reuses the built-in test licence path but is marked DEMO
+ *               (banner, "DEMO, NOT A REAL RECEIPT" on every document) and holds NO real key.
  *   production  the default branch. Trusts ONLY the real vendor key(s) in LICENCE_PUBLIC_KEYS.
  *               This is also what every build outside Cloudflare is, so `pnpm build`, CI and the
  *               desktop installer behave exactly as before.
@@ -25,12 +28,19 @@
  *     DAWA_ENV=production in the Production variables only, so production never depends on the
  *     branch-name match alone: if the branch and DAWA_ENV disagree the build fails.
  *   - a production build refuses the TEST public key in its key list.
+ *   - a DEMO build refuses to build if ANY real licence key is set (LICENCE_PUBLIC_KEYS or
+ *     VITE_LICENCE_PUBKEYS), anywhere, and on Cloudflare also if DAWA_PRODUCTION_BRANCH is set (that
+ *     marks the real app project, never the demo project). The demo project holds neither.
+ *     The built page adds a second, run-time guard: it refuses to run on dawatill.app or
+ *     app.dawatill.app, and a non-demo build refuses to run on demo.dawatill.app (host-guard.ts).
  */
 import { TEST_PUBLIC_KEY_HEX } from '../packages/licensing/dist/index.js';
 
 export const DEFAULT_PRODUCTION_BRANCH = 'claude/nice-rubin-dz8yqk';
 export const DEFAULT_STAGING_BRANCH = 'dev/phase-1';
 export const ENV_NAMES = ['production', 'staging', 'preview'];
+/** Chosen only by an explicit DAWA_ENV=demo (never derived from a branch). */
+export const DEMO_ENV = 'demo';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -88,8 +98,41 @@ export function resolveBuildEnv(env) {
     'holds the real key. Do NOT set DAWA_PRODUCTION_BRANCH to this branch.';
 
   const explicit = env['DAWA_ENV']?.trim().toLowerCase() || null;
-  if (explicit && !ENV_NAMES.includes(explicit)) {
-    throw new Error(`DAWA_ENV must be one of ${ENV_NAMES.join(', ')} (got "${explicit}")`);
+  if (explicit && !ENV_NAMES.includes(explicit) && explicit !== DEMO_ENV) {
+    throw new Error(
+      `DAWA_ENV must be one of ${[...ENV_NAMES, DEMO_ENV].join(', ')} (got "${explicit}")`,
+    );
+  }
+
+  if (explicit === DEMO_ENV) {
+    const realKeys = (env['LICENCE_PUBLIC_KEYS'] || env['VITE_LICENCE_PUBKEYS'] || '').trim();
+    if (realKeys !== '') {
+      throw new Error(
+        'A DEMO build must never hold real licence keys, but LICENCE_PUBLIC_KEYS (or ' +
+          'VITE_LICENCE_PUBKEYS) is set. Real keys belong to the PRODUCTION project only. If this is ' +
+          'the real app project, remove DAWA_ENV=demo from it; if it is the demo project, delete the keys.',
+      );
+    }
+    if (onCloudflare && env['DAWA_PRODUCTION_BRANCH']?.trim()) {
+      throw new Error(
+        'DAWA_ENV=demo but DAWA_PRODUCTION_BRANCH is set: that variable marks the real app project. ' +
+          'The demo project sets only NODE_VERSION, PNPM_VERSION and DAWA_ENV=demo ' +
+          '(docs/hosting/CLOUDFLARE.md, "Demo site"). Refusing to build.',
+      );
+    }
+    const commit = env['CF_PAGES_COMMIT_SHA']?.slice(0, 7) || null;
+    return {
+      name: 'demo',
+      testMode: true,
+      demo: true,
+      onCloudflare,
+      branch,
+      commit,
+      // The built-in test key only: the demo can never accept a real licence.
+      licenceKeys: [TEST_PUBLIC_KEY_HEX],
+      label: ['demo', branch, commit].filter((p) => p !== null && p !== '').join(' · '),
+      warnings: [],
+    };
   }
 
   let name;
@@ -157,5 +200,15 @@ export function resolveBuildEnv(env) {
   const label = testMode
     ? [name, branch, commit].filter((p) => p !== null && p !== '').join(' · ')
     : null;
-  return { name, testMode, onCloudflare, branch, commit, licenceKeys, label, warnings };
+  return {
+    name,
+    testMode,
+    demo: false,
+    onCloudflare,
+    branch,
+    commit,
+    licenceKeys,
+    label,
+    warnings,
+  };
 }

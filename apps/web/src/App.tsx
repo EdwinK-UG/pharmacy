@@ -15,6 +15,7 @@ import { QuickAddProductModal, type QuickAddPrefill } from './components/QuickAd
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
 import { TestBuildBanner } from './components/TestBuildBanner.js';
 import { SampleDataPanel } from './components/SampleDataPanel.js';
+import { DemoBootstrap } from './demo/DemoBootstrap.js';
 import { AlertsView } from './alerts/AlertsView.js';
 import { getPosCatalogue } from './pos/catalogue-app.js';
 import { BackgroundServices } from './background/BackgroundServices.js';
@@ -688,6 +689,15 @@ function AppShell() {
 
   return (
     <LayerContext.Provider value={layer}>
+      {__DAWA_DEMO__ && (
+        <DemoBootstrap
+          onLoaded={() => {
+            setCatalogVersion((v) => v + 1);
+            getPosCatalogue().markStale();
+            onStockChanged();
+          }}
+        />
+      )}
       <div className="ds-app text-fg-1">
         {wide && (
           <Sidebar
@@ -831,7 +841,8 @@ function AppShell() {
                     setCatalogVersion((v) => v + 1);
                   }}
                   footer={
-                    __DAWA_TEST_MODE__ ? (
+                    // The demo loads its sample data by itself (DemoBootstrap): no button.
+                    __DAWA_TEST_MODE__ && !__DAWA_DEMO__ ? (
                       <SampleDataPanel
                         onLoaded={async () => {
                           setCatalogVersion((v) => v + 1);
