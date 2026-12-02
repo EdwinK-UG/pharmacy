@@ -30,6 +30,8 @@
       rel="preload"
       as="image"
       href="/img/app-pos.webp"
+      imagesrcset="/img/app-pos.webp 1280w, /img/app-pos-1920.webp 1920w"
+      imagesizes="(min-width: 1152px) 1088px, 94vw"
       type="image/webp"
       media="(min-width: 640px)"
       fetchpriority="high"
@@ -41,7 +43,7 @@
     <main id="main">
       <section class="hero">
         <div class="wrap hero-grid">
-          <div>
+          <div class="hero-copy">
             <span class="eyebrow">For pharmacies in Uganda</span>
             <h1>Sell fast. Never lose a day to <em>bad internet</em>.</h1>
             <p class="lead">
@@ -52,6 +54,9 @@
             <div class="btn-row">
               <a class="btn btn-primary" href="/download/">Download for Windows</a>
               <a class="btn btn-ghost" href="{{appUrl}}" rel="noopener">Use it in your browser</a>
+              <!--if:demoUrl--><a class="btn btn-ghost" href="{{demoUrl}}" rel="noopener"
+                >Try the demo</a
+              ><!--/if:demoUrl-->
             </div>
             <ul class="trust">
               <li>Works offline</li>
@@ -68,9 +73,11 @@
                 height="760" />
               <img
                 src="/img/app-pos.webp"
+                srcset="/img/app-pos.webp 1280w, /img/app-pos-1920.webp 1920w"
+                sizes="(min-width: 1152px) 1088px, 94vw"
                 width="1280"
                 height="750"
-                alt="The DawaTill selling screen with three medicines in the cart and a total in UGX"
+                alt="The DawaTill selling screen in the demo pharmacy, with three medicines in the cart and a total in UGX"
                 fetchpriority="high"
             /></picture>
           </figure>
@@ -347,9 +354,9 @@
             <span class="eyebrow">Screenshots</span>
             <h2>Clear, calm and quick to learn</h2>
             <p>
-              These pictures come from a test copy of the software with practice data, a made-up
-              pharmacy and real product names from the NDA register. The test marking at the top is
-              part of that copy.
+              These pictures come from the public demo of {{productName}}: a made-up "Demo Pharmacy,
+              Kampala" with practice prices, stock and sales, and real product names from the NDA
+              register. The amber DEMO strip at the top is part of the demo.
             </p>
           </div>
           <div class="screens">
@@ -509,6 +516,9 @@
             </p>
             <div class="btn-row">
               <a class="btn btn-primary" href="/download/">Download for Windows</a>
+              <!--if:demoUrl--><a class="btn btn-ghost" href="{{demoUrl}}" rel="noopener"
+                >Try the demo</a
+              ><!--/if:demoUrl-->
               <a class="btn btn-ghost" href="/activate/">Activate / request installation</a>
             </div>
           </div>

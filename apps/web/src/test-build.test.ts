@@ -1,4 +1,4 @@
-import { TEST_STAMP } from '@dawa/licensing';
+import { DEMO_STAMP, TEST_STAMP } from '@dawa/licensing';
 import { describe, expect, it } from 'vitest';
 import { buildReceiptDocument } from './print/documents.js';
 import { stampForMode, testStamp } from './test-build.js';
@@ -36,5 +36,15 @@ describe('test build helpers (ADR-016)', () => {
       changeUgx: 0,
     });
     expect(doc.stamp).toBeNull();
+  });
+});
+
+describe('demo stamp (S2)', () => {
+  it('a demo build stamps "DEMO, NOT A REAL RECEIPT"; production none; other test builds TEST', () => {
+    expect(DEMO_STAMP).toBe('DEMO, NOT A REAL RECEIPT');
+    expect(stampForMode(true, true)).toBe(DEMO_STAMP);
+    expect(stampForMode(true)).toBe('TEST — NOT FOR SALE');
+    expect(stampForMode(false)).toBeNull();
+    expect(stampForMode(false, true)).toBeNull();
   });
 });

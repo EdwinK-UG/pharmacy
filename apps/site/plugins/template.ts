@@ -85,6 +85,7 @@ export function templateValues(cfg: SiteConfig): Record<string, string> {
     productName: esc(cfg.productName),
     siteUrl: esc(cfg.siteUrl.replace(/\/$/, '')),
     appUrl: esc(cfg.appUrl.replace(/\/$/, '')),
+    demoUrl: esc(safeHttpsUrl(cfg.demoUrl)),
     companyName: esc(cfg.companyName),
     companyLocation: esc(cfg.companyLocation),
     whatsappNumber: esc(wa),

@@ -4,7 +4,7 @@
  *
  *   THE APP (apps/web/public/_headers), for example https://app.dawatill.app (or the pages.dev address
  *   of the "pharmacy" project):
- *     node scripts/verify-deployed-headers.mjs https://app.dawatill.app [--expect production|staging|preview]
+ *     node scripts/verify-deployed-headers.mjs https://app.dawatill.app [--expect production|staging|preview|demo]
  *
  *   THE MARKETING SITE (apps/site, generated _headers), for example https://dawatill.app:
  *     node scripts/verify-deployed-headers.mjs https://dawatill.app --site
@@ -22,7 +22,7 @@ const expectIdx = args.indexOf('--expect');
 const expectEnv = expectIdx >= 0 ? args[expectIdx + 1] : null;
 if (!base) {
   console.error(
-    'usage: node scripts/verify-deployed-headers.mjs <https://host> [--expect production|staging|preview | --site]',
+    'usage: node scripts/verify-deployed-headers.mjs <https://host> [--expect production|staging|preview|demo | --site]',
   );
   process.exit(2);
 }

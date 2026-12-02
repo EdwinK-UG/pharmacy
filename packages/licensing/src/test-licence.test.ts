@@ -6,6 +6,7 @@ import { evaluateLicence } from './status.js';
 import { ephemeralIssuer } from './testing.js';
 import {
   claimsTestLicence,
+  DEMO_STAMP,
   isTestPublicKey,
   TEST_KEY_ID,
   TEST_LICENCE_FEATURE,
@@ -14,6 +15,7 @@ import {
   TEST_PUBLIC_KEY_HEX,
 } from './test-markers.js';
 import {
+  DEMO_PHARMACY,
   issueTestLicenceForDevice,
   TEST_LICENCE_SEATS,
   testKeyMatchesPinnedPublicKey,
@@ -168,5 +170,22 @@ describe('the built-in test licence (ADR-016)', () => {
   it('a hand-built licence body matches the format the verifier expects', () => {
     expect(LICENCE_FORMAT_VERSION).toBe(1);
     expect(issueTestLicenceForDevice(DEVICE, NOW).tenant.legalName).toBe('DawaTill Test Pharmacy');
+  });
+});
+
+describe('demo licence identity (S2)', () => {
+  it('names "Demo Pharmacy, Kampala", still carries every test marker, and is still refused by production', () => {
+    const l = issueTestLicenceForDevice(
+      { deviceId: 'd1', pubKey: 'ab'.repeat(32), fingerprintHash: 'cd'.repeat(32) },
+      Date.UTC(2026, 11, 2),
+      null,
+      DEMO_PHARMACY,
+    );
+    expect(l.tenant.legalName).toBe('Demo Pharmacy, Kampala');
+    expect(l.tenant.premisesLicenceNo).toBe(DEMO_STAMP);
+    expect(claimsTestLicence(l)).toBe(true);
+    // Accepted only by a build that allows the test licence; a production build refuses it.
+    expect(verifyLicence(l, [TEST_PUBLIC_KEY_HEX], { allowTestLicence: true }).ok).toBe(true);
+    expect(verifyLicence(l, [TEST_PUBLIC_KEY_HEX]).ok).toBe(false);
   });
 });

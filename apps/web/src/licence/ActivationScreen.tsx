@@ -174,7 +174,7 @@ export function ExportDataButton({ className = '' }: { className?: string }) {
 function EulaStep() {
   const { acceptEula, status } = useLicence();
   const [agree, setAgree] = useState(false);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(__DAWA_DEMO__ ? 'Demo Visitor' : '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (

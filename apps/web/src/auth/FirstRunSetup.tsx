@@ -4,6 +4,13 @@ import { passwordProblem, pinProblem } from '@dawa/core';
 import { useState } from 'react';
 import { useTenantIdentity } from '../tenant.js';
 
+const DEMO_OWNER = {
+  name: 'Demo Owner',
+  initials: 'DO',
+  password: 'demo-owner-pass',
+  pin: '1234',
+} as const;
+
 /**
  * First run on a fresh ledger: create the owner. Nothing else can happen until an owner exists,
  * so a till can never be left without an administrator (PLAN §13).
@@ -19,12 +26,15 @@ export function FirstRunSetup({
   }) => Promise<void>;
 }) {
   const tenant = useTenantIdentity();
-  const [name, setName] = useState('');
-  const [initials, setInitials] = useState('');
-  const [password, setPassword] = useState('');
-  const [password2, setPassword2] = useState('');
-  const [pin, setPin] = useState('');
-  const [pin2, setPin2] = useState('');
+  // The public demo (S2) fills the form in, so a visitor reaches the sample data in one click. These
+  // values exist only behind `__DAWA_DEMO__`: a real build starts empty.
+  const demo = __DAWA_DEMO__ ? DEMO_OWNER : null;
+  const [name, setName] = useState(demo?.name ?? '');
+  const [initials, setInitials] = useState(demo?.initials ?? '');
+  const [password, setPassword] = useState(demo?.password ?? '');
+  const [password2, setPassword2] = useState(demo?.password ?? '');
+  const [pin, setPin] = useState(demo?.pin ?? '');
+  const [pin2, setPin2] = useState(demo?.pin ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 

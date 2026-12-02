@@ -59,7 +59,8 @@ async function installTestLicenceIfNeeded(
   if (testInstallAttempts >= 3) return false;
   testInstallAttempts += 1;
   try {
-    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const { issueTestLicenceForDevice, DEMO_PHARMACY } =
+      await import('@dawa/licensing/test-issuer');
     const previous = readout.licence && claimsTestLicence(readout.licence) ? readout.licence : null;
     const licence = issueTestLicenceForDevice(
       {
@@ -69,6 +70,8 @@ async function installTestLicenceIfNeeded(
       },
       Date.now(),
       previous,
+      // The public demo's licence names "Demo Pharmacy, Kampala" (same test key and markers).
+      __DAWA_DEMO__ ? DEMO_PHARMACY : undefined,
     );
     await handle.bus.dispatch(
       {
