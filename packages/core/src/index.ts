@@ -92,6 +92,17 @@ export {
   type OpeningSectionSummary,
   type ProductCountState,
 } from './opening-count.js';
+export {
+  expiryText,
+  guardExpiryForKind,
+  hasExpiry,
+  isNonMedicine,
+  isProductKind,
+  NO_EXPIRY_DATE,
+  PRODUCT_KIND_LABELS,
+  PRODUCT_KINDS,
+  type ProductKind,
+} from './product-kind.js';
 export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
 export {
   assertMayExport,
@@ -117,6 +128,15 @@ export {
   type LicencePolicy,
   type LicenceReadout,
 } from './licence-gate.js';
+export {
+  DEFAULT_DEMO_SEED,
+  demoBarcode,
+  planCatalogueProduct,
+  selectDemoProducts,
+  type DemoProductPlan,
+  type DemoProductSpec,
+  type SelectDemoOptions,
+} from './demo-catalogue.js';
 export {
   generateDemoCatalogueAndSales,
   type DemoGenerationSummary,

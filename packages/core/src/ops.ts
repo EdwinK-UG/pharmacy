@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
 import { PERMISSIONS, ROLES } from './permissions.js';
+import { PRODUCT_KINDS } from './product-kind.js';
 import { parseSettingValue, ReturnExcessSchema } from './settings.js';
 
 const safeInt = z.number().int().safe();
@@ -61,6 +62,8 @@ export const LocationKindSchema = z.enum([
   'quarantine',
 ]);
 
+export const ProductKindSchema = z.enum(PRODUCT_KINDS);
+
 export const GenericUpsertedPayloadSchema = z.object({
   genericId: z.string().min(1),
   fields: z.object({
@@ -81,6 +84,8 @@ export const ProductUpsertedPayloadSchema = z.object({
     manufacturer: z.string().nullable().optional(),
     ndaRegNo: z.string().nullable().optional(),
     regClass: RegulatoryClassSchema.optional(),
+    /** What the product is; absent means a medicine (every product made before P1b). */
+    kind: ProductKindSchema.optional(),
     isControlled: z.boolean().optional(),
     coldChain: z.boolean().optional(),
     storageNote: z.string().nullable().optional(),
@@ -901,7 +906,8 @@ export const OpeningStockCountedPayloadSchema = z.object({
   unitQty: safeInt.positive(),
   gtin: z.string().nullable().optional(),
   locationId: z.string().nullable().optional(),
-  countedAt: z.string().min(1),
+  /** ISO-8601 UTC, like every sale's `createdAt` (it is compared with them as text). */
+  countedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
 });
 
 /** Takes one counted line back (a wrong entry) before its section is finished. */

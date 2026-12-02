@@ -60,6 +60,7 @@ export function parseGs1ExpiryDate(yymmdd: string): string {
  * Formats an ISO YYYY-MM-DD expiry date as MM/YYYY per PLAN §3.6 display convention.
  */
 export function formatExpiryMmYyyy(expiryDateIso: string): string {
+  if (expiryDateIso === '9999-12-31') return 'No expiry'; // NO_EXPIRY_DATE (product-kind.ts)
   const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(expiryDateIso);
   if (!m?.[1] || !m[2]) return expiryDateIso;
   return `${m[2]}/${m[1]}`;

@@ -90,3 +90,58 @@ describe('receiving a line with no batch on the invoice', () => {
     expect(old.errors.map((e) => e.code)).toContain('EXPIRED_STOCK');
   });
 });
+
+describe('a line with no expiry (a non-medicine)', () => {
+  const kinds = new Set(['p-cannula']);
+  const run = (l: DraftInvoiceLine) => {
+    const draft: DraftInvoice = {
+      sourceTier: 'MANUAL',
+      supplierName: 'K',
+      invoiceNo: 'I1',
+      invoiceDate: '2026-12-01',
+      subtotalUgx: 5000,
+      discountUgx: 0,
+      taxUgx: 0,
+      totalUgx: 5000,
+      lines: [l],
+    };
+    return validateDraftGrn({
+      draft,
+      supplierId: 's',
+      asOfDateIso: '2026-12-02',
+      existingSupplierInvoiceNos: [],
+      lastCostPerBaseUnitByProductId: new Map(),
+      autoBatchAllowed: true,
+      expiryOptionalProductIds: kinds,
+    });
+  };
+
+  it('a non-medicine ticked "no expiry" posts without one', () => {
+    const r = run(
+      line({ batchNo: 'B', expiryDate: null, noExpiry: true, matchedProductId: 'p-cannula' }),
+    );
+    expect(r.canPost).toBe(true);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('a medicine can never skip the expiry, ticked or not', () => {
+    const ticked = run(line({ batchNo: 'B', expiryDate: null, noExpiry: true }));
+    expect(ticked.canPost).toBe(false);
+    expect(ticked.errors.map((e) => e.code)).toEqual(['MEDICINE_NO_EXPIRY']);
+    const blank = run(line({ batchNo: 'B', expiryDate: null }));
+    expect(blank.errors.map((e) => e.code)).toEqual(['MISSING_EXPIRY']);
+  });
+
+  it('a non-medicine with a date still has it checked, and with neither a date nor the tick is blocked', () => {
+    expect(
+      run(
+        line({ batchNo: 'B', expiryDate: '2026-01-31', matchedProductId: 'p-cannula' }),
+      ).errors.map((e) => e.code),
+    ).toEqual(['EXPIRED_STOCK']);
+    expect(
+      run(line({ batchNo: 'B', expiryDate: null, matchedProductId: 'p-cannula' })).errors.map(
+        (e) => e.code,
+      ),
+    ).toEqual(['MISSING_EXPIRY']);
+  });
+});

@@ -513,6 +513,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             manufacturer: payload.fields.manufacturer ?? null,
             nda_reg_no: payload.fields.ndaRegNo ?? null,
             reg_class: payload.fields.regClass ?? 'OTC',
+            kind: payload.fields.kind ?? 'medicine',
             is_controlled: payload.fields.isControlled ? 1 : 0,
             cold_chain: payload.fields.coldChain ? 1 : 0,
             storage_note: payload.fields.storageNote ?? null,
@@ -542,6 +543,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['manufacturer', 'manufacturer', payload.fields.manufacturer],
         ['ndaRegNo', 'nda_reg_no', payload.fields.ndaRegNo],
         ['regClass', 'reg_class', payload.fields.regClass],
+        ['kind', 'kind', payload.fields.kind],
         [
           'isControlled',
           'is_controlled',

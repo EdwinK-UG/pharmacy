@@ -4,7 +4,13 @@ import {
   type QuickAddProductInput,
   type RegulatoryClass,
 } from '@dawa/core';
-import { describePack, type NdaEntry } from '@dawa/core/nda-dictionary';
+import { PRODUCT_KIND_LABELS, PRODUCT_KINDS, type ProductKind } from '@dawa/core';
+import {
+  describePack,
+  NDA_SOURCE_LABELS,
+  type NdaEntry,
+  type NonDrugItem,
+} from '@dawa/core/reference';
 import { useState, type FormEvent } from 'react';
 import {
   barcodeUnitLevel,
@@ -14,7 +20,7 @@ import {
   type PackFields,
 } from '../products/nda-prefill.js';
 import { barcodeFromScan } from '../products/scan-code.js';
-import { useNdaSuggestions } from '../reference/useNdaSuggestions.js';
+import { useNdaSuggestions, type RefSuggestion } from '../reference/useNdaSuggestions.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Button, Modal } from '../ui/components.js';
 import { NdaSuggestList } from './NdaSuggestList.js';
@@ -27,6 +33,8 @@ export interface QuickAddPrefill {
   barcode?: string;
   /** An entry of the NDA register to start from (the count screen passes the one the person picked). */
   nda?: NdaEntry;
+  /** A common non-drug item to start from (a cannula, gloves ...). */
+  nonDrug?: NonDrugItem;
 }
 
 export interface QuickAddProductModalProps {
@@ -38,6 +46,20 @@ export interface QuickAddProductModalProps {
    * form for each opening gives the modal a new `key`.
    */
   prefill?: QuickAddPrefill;
+}
+
+/** The pack fields for a non-drug item: its own unit names, and NO invented quantity (the shop types it). */
+function nonDrugPack(item: NonDrugItem): PackFields {
+  const top = item.units[1] ?? 'box';
+  return {
+    baseUnitName: item.units[0] ?? 'piece',
+    content: '',
+    packBaseQty: '',
+    innerQty: '',
+    innerName: 'strip',
+    topName: top.charAt(0).toUpperCase() + top.slice(1),
+    splittable: null,
+  };
 }
 
 const REG_CLASSES: ReadonlyArray<{ value: RegulatoryClass; label: string }> = [
@@ -55,7 +77,12 @@ export function QuickAddProductModal({
   prefill,
 }: QuickAddProductModalProps) {
   const initial = prefill?.nda ? formFillFromNda(prefill.nda) : null;
-  const [brandName, setBrandName] = useState(initial?.brandName ?? prefill?.brandName ?? '');
+  const startItem = prefill?.nonDrug ?? null;
+  const [brandName, setBrandName] = useState(
+    initial?.brandName ?? startItem?.name ?? prefill?.brandName ?? '',
+  );
+  const [kind, setKind] = useState<ProductKind>(startItem?.kind ?? 'medicine');
+  const [nonDrug, setNonDrug] = useState<NonDrugItem | null>(startItem);
   const [genericId, setGenericId] = useState<string>(initial?.genericId ?? '');
   const [newGeneric, setNewGeneric] = useState(initial?.newGeneric ?? null);
   const [strengthValue, setStrengthValue] = useState(initial?.strengthValue ?? '');
@@ -72,6 +99,7 @@ export function QuickAddProductModal({
     topName: 'Pack',
     splittable: null,
     ...(initial?.pack ?? {}),
+    ...(startItem ? nonDrugPack(startItem) : {}),
   }));
   const [nda, setNda] = useState<NdaEntry | null>(prefill?.nda ?? null);
   const [packIdx, setPackIdx] = useState(0);
@@ -81,12 +109,19 @@ export function QuickAddProductModal({
   const [saving, setSaving] = useState(false);
   const [brandFocused, setBrandFocused] = useState(false);
   const [highlight, setHighlight] = useState(0);
-  const suggestions = useNdaSuggestions(brandName, brandFocused && nda === null);
+  const suggestions = useNdaSuggestions(
+    brandName,
+    brandFocused && nda === null && nonDrug === null,
+  );
 
   if (!open) return null;
 
   const selectedForm = DOSAGE_FORMS.find((f) => f.code === dosageForm) ?? DOSAGE_FORMS[0];
-  const splittable = pack.splittable ?? selectedForm?.defaultSplittable ?? true;
+  const nonMed = kind !== 'medicine';
+  // A non-medicine is sold by the piece and, when its pack holds more than one, by the pack too.
+  const splittable = nonMed
+    ? Number(pack.packBaseQty) > 1
+    : (pack.splittable ?? selectedForm?.defaultSplittable ?? true);
 
   /** Picks an NDA register entry: fills the form from it. The person still checks every field. */
   function applyNda(entry: NdaEntry, index = 0) {
@@ -105,7 +140,30 @@ export function QuickAddProductModal({
     setHighlight(0);
   }
 
+  /** Picks a common non-drug item: a different kind of product, with no generic, strength or dose. */
+  function applyNonDrug(item: NonDrugItem) {
+    setNda(null);
+    setNewGeneric(null);
+    setGenericId('');
+    setStrengthValue('');
+    setKind(item.kind);
+    setNonDrug(item);
+    setBrandName(item.name);
+    setManufacturer('');
+    setPack(nonDrugPack(item));
+    setHighlight(0);
+  }
+
+  function applySuggestion(r: RefSuggestion) {
+    if (r.source === 'nda') {
+      setKind('medicine');
+      setNonDrug(null);
+      applyNda(r.entry);
+    } else applyNonDrug(r.item);
+  }
+
   function clearNda() {
+    setNonDrug(null);
     setNda(null);
     setNewGeneric(null);
     setManufacturer('');
@@ -130,18 +188,22 @@ export function QuickAddProductModal({
       return;
     }
 
+    if (sellPriceStr.trim() === '') {
+      setError('Enter the selling price in UGX (type 0 only if the item really is free).');
+      return;
+    }
     const parsedPrice = Number(sellPriceStr);
     if (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0) {
       setError('Sell price must be a whole-number UGX amount (no decimals).');
       return;
     }
 
-    const parsedBaseQty = splittable ? Number(pack.packBaseQty) : 1;
+    const parsedBaseQty = splittable || nonMed ? Number(pack.packBaseQty) : 1;
     if (!Number.isSafeInteger(parsedBaseQty) || parsedBaseQty <= 0) {
       setError('Pack base quantity must be a positive whole number.');
       return;
     }
-    if (splittable && pack.innerQty.trim() !== '') {
+    if (splittable && !nonMed && pack.innerQty.trim() !== '') {
       const inner = Number(pack.innerQty);
       if (
         !Number.isSafeInteger(inner) ||
@@ -157,8 +219,10 @@ export function QuickAddProductModal({
     }
 
     const units = buildUnits({
-      dosageForm,
-      pack: { ...pack, splittable },
+      dosageForm: nonMed ? 'tablet' : dosageForm,
+      pack: nonMed
+        ? { ...pack, baseUnitName: pack.baseUnitName.trim() || 'piece', innerQty: '', splittable }
+        : { ...pack, splittable },
       packPriceUgx: parsedPrice,
       barcode: barcode.trim() || null,
     });
@@ -168,16 +232,23 @@ export function QuickAddProductModal({
     try {
       await onSave({
         brandName: trimmedBrand,
-        genericId: newGeneric && genericId === newGeneric.id ? null : genericId || null,
-        newGeneric: newGeneric && genericId === newGeneric.id ? newGeneric : null,
+        kind,
+        genericId: nonMed
+          ? null
+          : newGeneric && genericId === newGeneric.id
+            ? null
+            : genericId || null,
+        newGeneric: !nonMed && newGeneric && genericId === newGeneric.id ? newGeneric : null,
         manufacturer: manufacturer.trim() || null,
-        ndaRegNo: nda?.nda ?? null,
-        strengthValue: strengthValue.trim() || null,
-        strengthUnit: strengthValue.trim() ? strengthUnit.trim() || null : null,
-        dosageForm,
-        regClass,
-        isControlled: regClass === 'Controlled',
-        coldChain: SEED_GENERICS.find((g) => g.id === genericId)?.coldChain ?? false,
+        ndaRegNo: nonMed ? null : (nda?.nda ?? null),
+        strengthValue: nonMed ? null : strengthValue.trim() || null,
+        strengthUnit: !nonMed && strengthValue.trim() ? strengthUnit.trim() || null : null,
+        dosageForm: nonMed ? null : dosageForm,
+        regClass: nonMed ? 'Unclassified' : regClass,
+        isControlled: !nonMed && regClass === 'Controlled',
+        coldChain: nonMed
+          ? false
+          : (SEED_GENERICS.find((g) => g.id === genericId)?.coldChain ?? false),
         units,
         barcodes: trimmedBarcode
           ? [
@@ -194,6 +265,8 @@ export function QuickAddProductModal({
       setGenericId('');
       setNewGeneric(null);
       setNda(null);
+      setNonDrug(null);
+      setKind('medicine');
       setStrengthValue('');
       setSellPriceStr('');
       setBarcode('');
@@ -248,7 +321,7 @@ export function QuickAddProductModal({
                 setBrandName(e.target.value);
                 setHighlight(0);
                 // Typing again after a pick means this is no longer that register entry.
-                if (nda) clearNda();
+                if (nda || nonDrug) clearNda();
               }}
               onFocus={() => setBrandFocused(true)}
               onBlur={() => setBrandFocused(false)}
@@ -265,19 +338,19 @@ export function QuickAddProductModal({
                   const pick = r[highlight];
                   if (pick) {
                     e.preventDefault();
-                    applyNda(pick);
+                    applySuggestion(pick);
                   }
                 }
               }}
               placeholder="e.g. Panadol Extra: type a brand or generic name"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
-            {nda === null && brandFocused && (
+            {nda === null && nonDrug === null && brandFocused && (
               <NdaSuggestList
                 results={suggestions.results}
                 highlighted={highlight}
                 onHover={setHighlight}
-                onPick={(entry) => applyNda(entry)}
+                onPick={(r) => applySuggestion(r)}
               />
             )}
             {nda && (
@@ -285,9 +358,16 @@ export function QuickAddProductModal({
                 data-testid="qa-nda-chip"
                 className="mt-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs text-sky-900"
               >
-                <strong>From the NDA register</strong> {nda.nda}
-                {nda.country ? ` · made in ${nda.country}` : ''}. Check every field below; the price
-                is yours to set.{' '}
+                <strong>From the {NDA_SOURCE_LABELS[nda.source].toLowerCase()}</strong> {nda.nda}
+                {nda.country ? ` · made in ${nda.country}` : ''}.
+                {!nda.inCurrentRegister && (
+                  <span data-testid="qa-nda-not-current">
+                    {' '}
+                    Not in the current NDA register (an older list): check the pack before you use
+                    it.
+                  </span>
+                )}{' '}
+                Check every field below; the price is yours to set.{' '}
                 <button type="button" className="underline" onClick={clearNda}>
                   Not this one
                 </button>
@@ -315,110 +395,181 @@ export function QuickAddProductModal({
                 )}
               </div>
             )}
+            {nonDrug && (
+              <div
+                data-testid="qa-nondrug-chip"
+                className="mt-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-900"
+              >
+                <strong>Common non-drug item</strong> (built in, not from the NDA register). Set the
+                size of the pack and the price yourself.{' '}
+                <button type="button" className="underline" onClick={clearNda}>
+                  Not this one
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="qa-generic" className="block text-xs font-medium text-slate-700 mb-1">
-                Generic (WHO INN)
+              <label htmlFor="qa-kind" className="block text-xs font-medium text-slate-700 mb-1">
+                What is it?
               </label>
               <select
-                id="qa-generic"
-                data-testid="qa-generic"
-                value={genericId}
-                onChange={(e) => handleGenericChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-              >
-                <option value="">— Select Generic —</option>
-                {newGeneric && (
-                  <option value={newGeneric.id}>{newGeneric.innName} (NDA register)</option>
-                )}
-                {SEED_GENERICS.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.innName}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="qa-form" className="block text-xs font-medium text-slate-700 mb-1">
-                Dosage Form
-              </label>
-              <select
-                id="qa-form"
-                data-testid="qa-form"
-                value={dosageForm}
+                id="qa-kind"
+                data-testid="qa-kind"
+                value={kind}
                 onChange={(e) => {
-                  setDosageForm(e.target.value);
-                  setPack((p) => ({ ...p, splittable: null, baseUnitName: '', content: '' }));
+                  setKind(e.target.value as ProductKind);
+                  if (e.target.value !== 'medicine') setNda(null);
                 }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                {DOSAGE_FORMS.map((f) => (
-                  <option key={f.code} value={f.code}>
-                    {f.label}
+                {PRODUCT_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {PRODUCT_KIND_LABELS[k]}
                   </option>
                 ))}
               </select>
             </div>
+            {nonMed && (
+              <div>
+                <label
+                  htmlFor="qa-base-unit"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Sold by the (unit)
+                </label>
+                <input
+                  id="qa-base-unit"
+                  data-testid="qa-base-unit"
+                  type="text"
+                  value={pack.baseUnitName}
+                  onChange={(e) => setPack((p) => ({ ...p, baseUnitName: e.target.value }))}
+                  placeholder="piece"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label
-                htmlFor="qa-strength"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Strength
-              </label>
-              <input
-                id="qa-strength"
-                data-testid="qa-strength"
-                type="text"
-                value={strengthValue}
-                onChange={(e) => setStrengthValue(e.target.value)}
-                placeholder="500"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label htmlFor="qa-unit" className="block text-xs font-medium text-slate-700 mb-1">
-                Unit
-              </label>
-              <input
-                id="qa-unit"
-                type="text"
-                value={strengthUnit}
-                onChange={(e) => setStrengthUnit(e.target.value)}
-                placeholder="mg"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label htmlFor="qa-class" className="block text-xs font-medium text-slate-700 mb-1">
-                Reg Class
-              </label>
-              <select
-                id="qa-class"
-                data-testid="qa-class"
-                value={regClass}
-                onChange={(e) => setRegClass(e.target.value as RegulatoryClass)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-              >
-                {REG_CLASSES.map((rc) => (
-                  <option key={rc.value} value={rc.value}>
-                    {rc.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          {!nonMed && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="qa-generic"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Generic (WHO INN)
+                  </label>
+                  <select
+                    id="qa-generic"
+                    data-testid="qa-generic"
+                    value={genericId}
+                    onChange={(e) => handleGenericChange(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="">— Select Generic —</option>
+                    {newGeneric && (
+                      <option value={newGeneric.id}>{newGeneric.innName} (NDA register)</option>
+                    )}
+                    {SEED_GENERICS.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.innName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="qa-form"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Dosage Form
+                  </label>
+                  <select
+                    id="qa-form"
+                    data-testid="qa-form"
+                    value={dosageForm}
+                    onChange={(e) => {
+                      setDosageForm(e.target.value);
+                      setPack((p) => ({ ...p, splittable: null, baseUnitName: '', content: '' }));
+                    }}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {DOSAGE_FORMS.map((f) => (
+                      <option key={f.code} value={f.code}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="qa-strength"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Strength
+                  </label>
+                  <input
+                    id="qa-strength"
+                    data-testid="qa-strength"
+                    type="text"
+                    value={strengthValue}
+                    onChange={(e) => setStrengthValue(e.target.value)}
+                    placeholder="500"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="qa-unit"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Unit
+                  </label>
+                  <input
+                    id="qa-unit"
+                    type="text"
+                    value={strengthUnit}
+                    onChange={(e) => setStrengthUnit(e.target.value)}
+                    placeholder="mg"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="qa-class"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Reg Class
+                  </label>
+                  <select
+                    id="qa-class"
+                    data-testid="qa-class"
+                    value={regClass}
+                    onChange={(e) => setRegClass(e.target.value as RegulatoryClass)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {REG_CLASSES.map((rc) => (
+                      <option key={rc.value} value={rc.value}>
+                        {rc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="qa-price" className="block text-xs font-medium text-slate-700 mb-1">
-                {splittable ? 'Pack Sell Price (UGX) *' : 'Unit Sell Price (UGX) *'}
+                {splittable || nonMed ? 'Pack Sell Price (UGX) *' : 'Unit Sell Price (UGX) *'}
               </label>
               <input
                 id="qa-price"
@@ -433,7 +584,7 @@ export function QuickAddProductModal({
               />
             </div>
 
-            {splittable ? (
+            {splittable || nonMed ? (
               <div>
                 <label
                   htmlFor="qa-base-qty"
@@ -460,7 +611,7 @@ export function QuickAddProductModal({
             )}
           </div>
 
-          {splittable && (
+          {splittable && !nonMed && (
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label

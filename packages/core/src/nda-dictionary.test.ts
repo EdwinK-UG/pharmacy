@@ -9,13 +9,17 @@ import {
   decodeNdaDictionary,
   describePack,
   encodeNdaDictionary,
+  cleanWhitespace,
   excelSerialToIsoDate,
+  fixMojibake,
   genericMatchKey,
   makeGenericMatcher,
   manufacturerName,
   mapDosageForm,
   parsePackSize,
   parsePackSizes,
+  parseRegistrationDate,
+  splitPackText,
   parseStrength,
   smartCase,
   type NdaDictionaryFile,
@@ -254,10 +258,10 @@ describe('NDA dictionary: build and compact file', () => {
   it('round-trips through the compact file and refuses an unknown layout', () => {
     const { entries } = buildNdaEntries([ROW, { ...ROW, nda: 'NDA/MAL/HDP/0007', pack: '' }]);
     const file = encodeNdaDictionary(entries, {
-      version: 'nda-human-test',
-      file: 'x.xlsx',
-      registerDate: '2024-02',
-      rows: 2,
+      version: 'nda-test',
+      files: [
+        { file: 'x.xlsx', list: 'nda_human', registerDate: '2024-02', rows: 2, current: true },
+      ],
     });
     expect(JSON.parse(JSON.stringify(file))).toEqual(file);
     expect(decodeNdaDictionary(file)).toEqual(entries);
@@ -267,17 +271,169 @@ describe('NDA dictionary: build and compact file', () => {
   });
 });
 
+describe('NDA dictionary: the November 2026 files (robust reading)', () => {
+  it('drops a byte-order mark and repairs the mojibake the herbal file carries', () => {
+    expect(fixMojibake('\uFEFFNDA REGISTRATION NUMBER')).toBe('NDA REGISTRATION NUMBER');
+    expect(fixMojibake('KING\u00C2\u20AC\u2122S HERBAL')).toBe('KING\u2019S HERBAL');
+    expect(fixMojibake('A \u00C2\u20AC\u201D B')).toBe('A \u2014 B');
+    expect(fixMojibake('5 \u00C2\u20AC\u201C 10 MG')).toBe('5 \u2013 10 MG');
+    // The real text of the file: the three-byte sequences read as Windows-1252.
+    expect(fixMojibake('KING\u00C3\u00A2\u00E2\u201A\u00AC\u00E2\u201E\u00A2S')).toContain('KING');
+    // Honest text with an accent is left alone.
+    expect(fixMojibake('Z\u00E9ro')).toBe('Z\u00E9ro');
+    expect(cleanWhitespace('\uFEFF  X \u00C2\u20AC\u2122 Y  ')).toBe('X \u2019 Y');
+  });
+
+  it('reads multi-line pack sizes, with "I." / "II." prefixes and "*" separators', () => {
+    const text = '1*50*2 LOZENGE BLISTER\n1*10*2 LOZENGE BLISTER';
+    expect(splitPackText(text)).toEqual(['1*50*2 LOZENGE BLISTER', '1*10*2 LOZENGE BLISTER']);
+    const packs = parsePackSizes(text);
+    expect(packs.map((p) => p.totalBase)).toEqual([100, 20]);
+    expect(packs[0]).toMatchObject({ baseUnit: 'lozenge' });
+    const roman = parsePackSizes('I. 1*10*10 TABLET BLISTER\nII. 1*3*10 TABLET BLISTER');
+    expect(roman.map((p) => p.totalBase)).toEqual([100, 30]);
+    // A line that carries on the previous pack is not a pack of its own.
+    expect(splitPackText('1.0X10.0 TABLET BLISTER\nIN A CARTON')).toEqual([
+      '1.0X10.0 TABLET BLISTER IN A CARTON',
+    ]);
+    // Windows line ends, as in the file.
+    expect(parsePackSizes('1*10*2 TABLET BLISTER\r\n1*5*2 TABLET BLISTER')).toHaveLength(2);
+  });
+
+  it('reads a free-text pack of the local traditional list without guessing', () => {
+    // One jar or bar of 100 g and one of 120 g: counted as one piece each, the size kept as text.
+    expect(parsePackSizes('100GM & 120GM').map((p) => [p.totalBase, p.content])).toEqual([
+      [1, '100 g'],
+      [1, '120 g'],
+    ]);
+    expect(parsePackSizes('')).toEqual([]);
+    // Text it cannot read yields no pack (and the build reports it), never an invented one.
+    expect(parsePackSizes('see leaflet')).toEqual([]);
+  });
+
+  it('reads dates as Excel serials, ISO text and a/b/YYYY in either order', () => {
+    expect(parseRegistrationDate(41821)).toBe('2014-07-01');
+    expect(parseRegistrationDate('41821')).toBe('2014-07-01');
+    expect(parseRegistrationDate('2022-03-07')).toBe('2022-03-07');
+    expect(parseRegistrationDate('2022-03-07T00:00:00.000Z')).toBe('2022-03-07');
+    // The 2026 human and herbal lists are month first ...
+    expect(parseRegistrationDate('3/7/2022')).toBe('2022-03-07');
+    expect(parseRegistrationDate('3/7/2022', 'mdy')).toBe('2022-03-07');
+    expect(parseRegistrationDate('7/1/2011')).toBe('2011-07-01');
+    // ... the local traditional list is day first.
+    expect(parseRegistrationDate('3/7/2022', 'dmy')).toBe('2022-07-03');
+    // A part above 12 can only be the day, whatever the order says.
+    expect(parseRegistrationDate('29/08/2017', 'mdy')).toBe('2017-08-29');
+    expect(parseRegistrationDate('08/29/2017', 'dmy')).toBe('2017-08-29');
+    expect(parseRegistrationDate('  1/2/2020  ')).toBe('2020-01-02');
+    // Not a date: null, never a made-up one.
+    for (const bad of ['', 'n/a', '31/31/2020', '2/30/2021', '1/1/20', null, undefined, {}])
+      expect(parseRegistrationDate(bad), String(bad)).toBeNull();
+  });
+
+  it('keeps NDA numbers that are not NDA/MAL/... (HDA094, THA 1020, HDA129/02/16)', () => {
+    const rows = ['HDA094', 'THA 1020', 'hda129/02/16', ' HDA094 '].map((nda, i) => ({
+      ...ROW,
+      nda,
+      brand: `HERB ${String(i)}`,
+      generic: '',
+      strength: '',
+      source: 'nda_local_herbal' as const,
+    }));
+    const { entries, report } = buildNdaEntries(rows);
+    // The fourth is the first again after trimming: a repeat inside one file.
+    expect(entries.map((e) => e.nda)).toEqual(['HDA094', 'HDA129/02/16', 'THA 1020']);
+    expect(report.skipped).toHaveLength(1);
+  });
+
+  it('keeps newlines in names and addresses out of the entry', () => {
+    const { entries } = buildNdaEntries([
+      {
+        ...ROW,
+        brand: 'SAMONA\nHERBAL SOAP',
+        licenceHolder: 'SAMONA PRODUCTS LIMITED\nP.O BOX 70447\nKAMPALA',
+        site: 'SAMONA PRODUCTS LIMITED\nP.O BOX 70447\nKAMPALA,TEL: 0414 271 214',
+        country: 'UGANDA',
+      },
+    ]);
+    const e = entries[0];
+    expect(e?.brand).toBe('Samona Herbal Soap');
+    expect(e?.licenceHolder).not.toMatch(/[\r\n]/);
+    expect(e?.manufacturer ?? '').not.toMatch(/[\r\n]/);
+  });
+
+  it('a newer list wins by NDA number; an older-only number is kept and marked', () => {
+    const { entries, report } = buildNdaEntries([
+      { ...ROW, nda: 'NDA/1', brand: 'ALPHA', current: true, origin: '2026.xlsx' },
+      { ...ROW, nda: 'NDA/2', brand: 'ONLY 2026', current: true, origin: '2026.xlsx' },
+      { ...ROW, nda: 'NDA/1', brand: 'BETA', current: false, origin: '2024.xlsx' },
+      { ...ROW, nda: 'NDA/3', brand: 'ONLY 2024', current: false, origin: '2024.xlsx' },
+    ]);
+    expect(entries.map((e) => [e.nda, e.brand, e.inCurrentRegister])).toEqual([
+      ['NDA/1', 'Alpha', true],
+      ['NDA/2', 'Only 2026', true],
+      ['NDA/3', 'Only 2024', false],
+    ]);
+    expect(report.superseded).toBe(1);
+    expect(report.skipped).toEqual([]);
+    expect(report.bySource.nda_human).toEqual({ entries: 3, notCurrent: 1 });
+  });
+
+  it('counts each source, and carries the source and current flag through the compact file', () => {
+    const { entries, report } = buildNdaEntries([
+      ROW,
+      { ...ROW, nda: 'H1', source: 'nda_herbal', generic: '', strength: '' },
+      { ...ROW, nda: 'HDA1', source: 'nda_local_herbal', current: false, generic: '' },
+    ]);
+    expect(report.bySource).toEqual({
+      nda_human: { entries: 1, notCurrent: 0 },
+      nda_herbal: { entries: 1, notCurrent: 0 },
+      nda_local_herbal: { entries: 1, notCurrent: 1 },
+    });
+    const file = encodeNdaDictionary(entries, { version: 'nda-test', files: [] });
+    const back = decodeNdaDictionary(JSON.parse(JSON.stringify(file)) as NdaDictionaryFile);
+    expect(back).toEqual(entries);
+    expect(back.map((e) => [e.source, e.inCurrentRegister])).toEqual([
+      ['nda_herbal', true],
+      ['nda_local_herbal', false],
+      ['nda_human', true],
+    ]);
+  });
+});
+
 describe('NDA dictionary: the committed register build', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const path = join(here, '../../../apps/web/src/reference/nda-dictionary.json');
 
-  it.skipIf(!existsSync(path))('holds every row of the Feb 2024 register, well formed', () => {
+  it.skipIf(!existsSync(path))('holds every register row, well formed, with its source', () => {
     const file = JSON.parse(readFileSync(path, 'utf8')) as NdaDictionaryFile;
-    expect(file.version).toBe('nda-human-2024-02');
-    expect(file.source.rows).toBe(3988);
+    expect(file.version).toBe('nda-2026-11');
+    const rowsBy = Object.fromEntries(file.source.files.map((f) => [f.file, f.rows]));
+    expect(rowsBy).toEqual({
+      'nda-register-human-2026-11.xlsx': 2454,
+      'nda-register-human-2024-02.xlsx': 3988,
+      'nda-register-herbal-human-2026-11.csv': 68,
+      'nda-register-local-traditional-herbal-2026-11.csv': 409,
+    });
     const entries = decodeNdaDictionary(file);
-    expect(entries).toHaveLength(3988);
-    expect(new Set(entries.map((e) => e.nda)).size).toBe(3988);
+    const count = (src: string, current?: boolean) =>
+      entries.filter(
+        (e) => e.source === src && (current === undefined || e.inCurrentRegister === current),
+      ).length;
+    // 2,454 in the 2026 list, plus the 2,164 that are only in 2024 (kept, marked), 68 + 409 herbal.
+    expect(count('nda_human', true)).toBe(2454);
+    expect(count('nda_human', false)).toBe(2164);
+    expect(count('nda_herbal')).toBe(68);
+    expect(count('nda_local_herbal')).toBe(409);
+    expect(entries).toHaveLength(5095);
+    expect(new Set(entries.map((e) => e.nda)).size).toBe(5095);
+    // The 2026 row wins for a number in both lists (the Diamide row is in both).
+    expect(entries.find((e) => e.nda === 'NDA/MAL/HDP/0006')?.inCurrentRegister).toBe(true);
+    // Local traditional numbers are not NDA/MAL/... and must survive.
+    expect(entries.find((e) => e.nda === 'HDA094')).toMatchObject({
+      source: 'nda_local_herbal',
+      registeredOn: '2017-08-29',
+    });
     const forms = new Set(DOSAGE_FORMS.map((f) => f.code));
     const genericIds = new Set(SEED_GENERICS.map((g) => g.id));
     for (const e of entries) {

@@ -1,5 +1,6 @@
 import type { CommandBus, CommandContext } from './command-bus.js';
 import type { BarcodeSymbologySchema, LocationKindSchema, RegulatoryClassSchema } from './ops.js';
+import type { ProductKind } from './product-kind.js';
 import { generateUlid } from './ulid.js';
 import type { z } from 'zod';
 
@@ -677,6 +678,8 @@ export interface QuickAddProductInput {
   manufacturer?: string | null;
   ndaRegNo?: string | null;
   regClass?: RegulatoryClass;
+  /** What it is (default: a medicine). */
+  kind?: ProductKind;
   isControlled?: boolean;
   coldChain?: boolean;
   units: ReadonlyArray<{
@@ -758,6 +761,7 @@ export async function quickAddProduct(
           manufacturer: input.manufacturer ?? null,
           ndaRegNo: input.ndaRegNo ?? null,
           regClass: input.regClass ?? 'OTC',
+          ...(input.kind ? { kind: input.kind } : {}),
           isControlled: input.isControlled ?? input.regClass === 'Controlled',
           coldChain: input.coldChain ?? false,
           active: true,

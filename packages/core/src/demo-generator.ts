@@ -7,8 +7,22 @@ import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
 import { generateUlid } from './ulid.js';
+import {
+  mulberry32,
+  planCatalogueProduct,
+  type DemoProductPlan,
+  type DemoProductSpec,
+} from './demo-catalogue.js';
+import { NO_EXPIRY_DATE } from './product-kind.js';
 
 export interface DemoGeneratorOptions {
+  /**
+   * Real product identities to use (see `selectDemoProducts`): "Load sample data". When given,
+   * `productCount` is its length. Costs, prices, quantities, batches and sales are still made up.
+   * Left out, the products are the SYNTHETIC ones the scale and performance tests use (brands such
+   * as "KampaParacetamol 3"); never use that for anything a person looks at.
+   */
+  catalogue?: readonly DemoProductSpec[];
   /** Number of products to generate (default: 2000 per HANDOFF §3 M04). */
   productCount?: number;
   /** Number of calendar days of sales history to generate (default: 730 = 2 years). */
@@ -38,16 +52,6 @@ export interface DemoGenerationSummary {
   sales: number;
   totalOps: number;
   elapsedMs: number;
-}
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function ean13WithCheckDigit(twelveDigits: string): string {
@@ -173,6 +177,101 @@ interface ActiveBatchTracker {
   remainingBase: number;
 }
 
+/** What the synthetic (scale-test) path makes of product `i`. Its output is part of the perf baselines: do not change it. */
+function planSyntheticProduct(
+  i: number,
+  rand: () => number,
+  endTimestampMs: number,
+  _supplierId: string,
+): (DemoProductPlan & { batchNo: string; gtin: string }) | null {
+  const gen = SEED_GENERICS[i % SEED_GENERICS.length];
+  const form = DOSAGE_FORMS[i % DOSAGE_FORMS.length];
+  const strength = STRENGTH_PRESETS[Math.floor(rand() * STRENGTH_PRESETS.length)];
+  const prefix = BRAND_PREFIXES[i % BRAND_PREFIXES.length];
+  const mfr = MANUFACTURERS[i % MANUFACTURERS.length];
+  if (!gen || !form || !strength || !prefix || !mfr) return null;
+  const variantNo = Math.floor(i / SEED_GENERICS.length) + 1;
+  const brandName = `${prefix}${gen.innName.split(' ')[0] ?? 'Med'} ${String(variantNo)}`;
+  const locationId = gen.coldChain
+    ? 'loc-fridge-01'
+    : gen.defaultRegClass === 'Controlled'
+      ? 'loc-ctrl-01'
+      : (SEED_LOCATIONS[i % 4]?.id ?? 'loc-disp-a1');
+  // Base cost in integer UGX (e.g., 50–1,500 UGX per base unit, rounded to 50)
+  const costBaseUgx = (1 + Math.floor(rand() * 30)) * 50;
+  const retailBaseUgx = Math.ceil((costBaseUgx * 135) / 100 / 50) * 50;
+  const ean = ean13WithCheckDigit(`616000${String(i + 1).padStart(6, '0')}`);
+  const base = form.defaultBaseUnitName;
+  const units: DemoProductPlan['units'] = form.defaultSplittable
+    ? [
+        {
+          level: base,
+          name: base,
+          baseQty: 1,
+          sellPriceUgx: retailBaseUgx,
+          splittable: true,
+          barcode: null,
+        },
+        {
+          level: 'strip',
+          name: 'Strip (10)',
+          baseQty: 10,
+          sellPriceUgx: retailBaseUgx * 10,
+          splittable: true,
+          barcode: null,
+        },
+        {
+          level: 'box',
+          name: 'Box (10x10)',
+          baseQty: 100,
+          sellPriceUgx: Math.floor((retailBaseUgx * 100 * 95) / 100 / 50) * 50,
+          splittable: true,
+          barcode: ean,
+        },
+      ]
+    : [
+        {
+          level: base,
+          name: base,
+          baseQty: 1,
+          sellPriceUgx: retailBaseUgx * 10,
+          splittable: false,
+          barcode: ean,
+        },
+      ];
+  const expiryDate = addDaysIsoDate(endTimestampMs, 120 + Math.floor(rand() * 540));
+  const initialQtyBase = form.defaultSplittable ? 500 : 120;
+  return {
+    fields: {
+      genericId: gen.id,
+      brandName,
+      strengthValue: strength.value,
+      strengthUnit: strength.unit,
+      dosageForm: form.code,
+      manufacturer: mfr,
+      ndaRegNo: `NDA/DEMO/${String(10000 + i)}`,
+      regClass: gen.defaultRegClass,
+      isControlled: gen.defaultRegClass === 'Controlled',
+      coldChain: Boolean(gen.coldChain),
+      therapeuticClass: gen.therapeuticClass,
+      active: true,
+    },
+    newGeneric: null,
+    units,
+    costBaseUgx,
+    expiryDate,
+    initialQtyBase,
+    sell: {
+      level: form.defaultSplittable ? 'strip' : base,
+      baseQty: form.defaultSplittable ? 10 : 1,
+      priceUgx: retailBaseUgx * 10,
+    },
+    locationId,
+    batchNo: `B${String(2025 + (i % 2))}${String(i + 1).padStart(4, '0')}`,
+    gtin: ean,
+  };
+}
+
 /**
  * Generates a deterministic, hash-chain-valid demo ledger with 2,000 products and 2 years
  * of sales history (HANDOFF §3 M04). Every row is emitted as a real Op and projected through
@@ -183,7 +282,8 @@ export async function generateDemoCatalogueAndSales(
   options: DemoGeneratorOptions = {},
 ): Promise<DemoGenerationSummary> {
   const t0 = performance.now();
-  const productCount = options.productCount ?? 2000;
+  const catalogue = options.catalogue;
+  const productCount = catalogue ? catalogue.length : (options.productCount ?? 2000);
   const daysOfSales = options.daysOfSales ?? 730;
   const salesPerDay = options.salesPerDay ?? 5;
   const seed = options.seed ?? 20260418;
@@ -339,157 +439,84 @@ export async function generateDemoCatalogueAndSales(
   let productUnitsCount = 0;
   let barcodesCount = 0;
   let batchesCount = 0;
+  let genericsCount = SEED_GENERICS.length;
+  const knownGenerics = new Set<string>(SEED_GENERICS.map((g) => g.id));
   const activeBatches: ActiveBatchTracker[] = [];
 
   for (let i = 0; i < productCount; i++) {
-    const gen = SEED_GENERICS[i % SEED_GENERICS.length];
-    const form = DOSAGE_FORMS[i % DOSAGE_FORMS.length];
-    const strength = STRENGTH_PRESETS[Math.floor(rand() * STRENGTH_PRESETS.length)];
-    const prefix = BRAND_PREFIXES[i % BRAND_PREFIXES.length];
-    const mfr = MANUFACTURERS[i % MANUFACTURERS.length];
     const sup = DEMO_SUPPLIERS[i % DEMO_SUPPLIERS.length];
-    if (!gen || !form || !strength || !prefix || !mfr || !sup) continue;
+    if (!sup) continue;
+    const chosen = catalogue?.[i];
+    const plan: DemoProductPlan | null = chosen
+      ? planCatalogueProduct(chosen, rand, {
+          index: i,
+          expiryFor: (r) => addDaysIsoDate(endTimestampMs, 120 + Math.floor(r() * 540)),
+        })
+      : planSyntheticProduct(i, rand, endTimestampMs, sup.id);
+    if (!plan) continue;
 
     const productId = `prod-demo-${String(i + 1).padStart(4, '0')}`;
-    const variantNo = Math.floor(i / SEED_GENERICS.length) + 1;
-    const brandName = `${prefix}${gen.innName.split(' ')[0] ?? 'Med'} ${String(variantNo)}`;
-    const locationId = gen.coldChain
-      ? 'loc-fridge-01'
-      : gen.defaultRegClass === 'Controlled'
-        ? 'loc-ctrl-01'
-        : (SEED_LOCATIONS[i % 4]?.id ?? 'loc-disp-a1');
-
-    await emit(
-      'product.upserted',
-      {
-        productId,
-        fields: {
-          genericId: gen.id,
-          brandName,
-          strengthValue: strength.value,
-          strengthUnit: strength.unit,
-          dosageForm: form.code,
-          manufacturer: mfr,
-          ndaRegNo: `NDA/DEMO/${String(10000 + i)}`,
-          regClass: gen.defaultRegClass,
-          isControlled: gen.defaultRegClass === 'Controlled',
-          coldChain: Boolean(gen.coldChain),
-          therapeuticClass: gen.therapeuticClass,
-          active: true,
+    if (plan.newGeneric && !knownGenerics.has(plan.newGeneric.id)) {
+      knownGenerics.add(plan.newGeneric.id);
+      genericsCount += 1;
+      await emit(
+        'generic.upserted',
+        {
+          genericId: plan.newGeneric.id,
+          fields: { innName: plan.newGeneric.innName, synonyms: [] },
         },
-      },
-      setupNow++,
-    );
+        setupNow++,
+      );
+    }
+    await emit('product.upserted', { productId, fields: plan.fields }, setupNow++);
 
-    // Base cost in integer UGX (e.g., 50–1,500 UGX per base unit, rounded to 50)
-    const costBaseUgx = (1 + Math.floor(rand() * 30)) * 50;
-    const retailBaseUgx = Math.ceil((costBaseUgx * 135) / 100 / 50) * 50;
-    const ean = ean13WithCheckDigit(`616000${String(i + 1).padStart(6, '0')}`);
-
-    if (form.defaultSplittable) {
-      // 3-tier unit hierarchy: box(100) -> strip(10) -> base(1)
+    for (const u of plan.units) {
       await emit(
         'product_unit.upserted',
         {
           productId,
-          level: form.defaultBaseUnitName,
-          name: form.defaultBaseUnitName,
-          baseQty: 1,
-          sellPriceUgx: retailBaseUgx,
-          barcode: null,
-          splittable: true,
-        },
-        setupNow++,
-      );
-      await emit(
-        'product_unit.upserted',
-        {
-          productId,
-          level: 'strip',
-          name: 'Strip (10)',
-          baseQty: 10,
-          sellPriceUgx: retailBaseUgx * 10,
-          barcode: null,
-          splittable: true,
-        },
-        setupNow++,
-      );
-      await emit(
-        'product_unit.upserted',
-        {
-          productId,
-          level: 'box',
-          name: 'Box (10x10)',
-          baseQty: 100,
-          sellPriceUgx: Math.floor((retailBaseUgx * 100 * 95) / 100 / 50) * 50,
-          barcode: ean,
-          splittable: true,
-        },
-        setupNow++,
-      );
-      productUnitsCount += 3;
-
-      await emit(
-        'product_barcode.upserted',
-        {
-          barcodeId: `bc-demo-${String(i + 1).padStart(4, '0')}`,
-          productId,
-          code: ean,
-          symbology: 'EAN13',
-          unitLevel: 'box',
-        },
-        setupNow++,
-      );
-      barcodesCount += 1;
-    } else {
-      // Non-splittable unit (e.g., bottle/tube/vial/inhaler)
-      await emit(
-        'product_unit.upserted',
-        {
-          productId,
-          level: form.defaultBaseUnitName,
-          name: form.defaultBaseUnitName,
-          baseQty: 1,
-          sellPriceUgx: retailBaseUgx * 10,
-          barcode: ean,
-          splittable: false,
+          level: u.level,
+          name: u.name,
+          baseQty: u.baseQty,
+          sellPriceUgx: u.sellPriceUgx,
+          barcode: u.barcode,
+          splittable: u.splittable,
         },
         setupNow++,
       );
       productUnitsCount += 1;
-
-      await emit(
-        'product_barcode.upserted',
-        {
-          barcodeId: `bc-demo-${String(i + 1).padStart(4, '0')}`,
-          productId,
-          code: ean,
-          symbology: 'EAN13',
-          unitLevel: form.defaultBaseUnitName,
-        },
-        setupNow++,
-      );
-      barcodesCount += 1;
+      if (u.barcode) {
+        await emit(
+          'product_barcode.upserted',
+          {
+            barcodeId: `bc-demo-${String(i + 1).padStart(4, '0')}`,
+            productId,
+            code: u.barcode,
+            symbology: 'EAN13',
+            unitLevel: u.level,
+          },
+          setupNow++,
+        );
+        barcodesCount += 1;
+      }
     }
 
     // Receive an initial batch with long shelf-life (valid throughout the 2-year simulation + beyond)
     const batchId = `batch-demo-${String(i + 1).padStart(4, '0')}-a`;
-    const expiryDate = addDaysIsoDate(endTimestampMs, 120 + Math.floor(rand() * 540));
-    const initialQtyBase = form.defaultSplittable ? 500 : 120;
-
+    const expiryDate = plan.expiryDate ?? NO_EXPIRY_DATE;
     await emit(
       'batch.received',
       {
         batchId,
         productId,
-        batchNo: `B${String(2025 + (i % 2))}${String(i + 1).padStart(4, '0')}`,
+        batchNo: plan.batchNo ?? `DEMO-${String(i + 1).padStart(5, '0')}-A`,
         expiryDate,
-        gtin: ean,
+        gtin: plan.gtin ?? null,
         supplierId: sup.id,
-        costPerBaseUnit: costBaseUgx,
+        costPerBaseUnit: plan.costBaseUgx,
         receivedAt: new Date(startTimestampMs - 3_600_000).toISOString(),
-        locationId,
-        qtyBase: initialQtyBase,
+        locationId: plan.locationId,
+        qtyBase: plan.initialQtyBase,
         movementId: `mov-rcv-demo-${String(i + 1).padStart(4, '0')}`,
         refType: 'grn',
         refId: `GRN-DEMO-${String((i % 20) + 1).padStart(3, '0')}`,
@@ -502,11 +529,11 @@ export async function generateDemoCatalogueAndSales(
       batchId,
       productId,
       expiryDate,
-      costBaseUgx,
-      sellPriceUnitUgx: form.defaultSplittable ? retailBaseUgx * 10 : retailBaseUgx * 10,
-      unitLevel: form.defaultSplittable ? 'strip' : form.defaultBaseUnitName,
-      unitBaseQty: form.defaultSplittable ? 10 : 1,
-      remainingBase: initialQtyBase,
+      costBaseUgx: plan.costBaseUgx,
+      sellPriceUnitUgx: plan.sell.priceUgx,
+      unitLevel: plan.sell.level,
+      unitBaseQty: plan.sell.baseQty,
+      remainingBase: plan.initialQtyBase,
     });
   }
 
@@ -585,7 +612,7 @@ export async function generateDemoCatalogueAndSales(
   await flush();
 
   return {
-    generics: SEED_GENERICS.length,
+    generics: genericsCount,
     locations: SEED_LOCATIONS.length,
     suppliers: DEMO_SUPPLIERS.length,
     products: productCount,

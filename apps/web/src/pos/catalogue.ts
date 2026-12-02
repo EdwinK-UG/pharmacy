@@ -1,5 +1,6 @@
 import {
   baseQty,
+  isNonMedicine,
   checkBatchSellable,
   toKampalaIsoDate,
   ugx,
@@ -106,6 +107,7 @@ export async function loadWholeCatalogue(
         'strength_unit',
         'dosage_form',
         'reg_class',
+        'kind',
       ])
       .where('active', '=', 1)
       .execute(),
@@ -164,7 +166,8 @@ export async function loadWholeCatalogue(
       synonyms,
       strengthValue: p.strength_value ?? '',
       strengthUnit: p.strength_unit ?? '',
-      dosageForm: p.dosage_form ?? 'tablet',
+      dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
+      kind: p.kind,
       regClass: p.reg_class,
       units: unitsByProduct.get(p.id) ?? [],
       barcodes: pBarcodes,
@@ -177,7 +180,7 @@ export async function loadWholeCatalogue(
       genericName: gen?.inn_name ?? p.brand_name,
       synonyms,
       strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
-      dosageForm: p.dosage_form ?? 'tablet',
+      dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
       barcodes: pBarcodes,
       inStock: totalSellableBase > 0,
       salesFreq: 1,

@@ -5,6 +5,9 @@ import {
   listOpeningSections,
   loadSettings,
   productCountState,
+  hasExpiry,
+  isNonMedicine,
+  PRODUCT_KIND_LABELS,
   recordOpeningCount,
   replaceOpeningCount,
   toKampalaIsoDate,
@@ -13,7 +16,15 @@ import {
   type OpeningSectionSummary,
   type ProductCountState,
 } from '@dawa/core';
-import { ndaEntryDetail, ndaEntryLabel, type NdaEntry } from '@dawa/core/nda-dictionary';
+import {
+  looksLikeConsumable,
+  NDA_SOURCE_LABELS,
+  ndaEntryDetail,
+  ndaEntryLabel,
+  searchNonDrug,
+  type NdaEntry,
+  type NonDrugItem,
+} from '@dawa/core/reference';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
 import { actorId } from '../auth/session.js';
@@ -79,6 +90,8 @@ interface FormState {
   unitLevel: string;
   qty: string;
   expiry: string;
+  /** A non-medicine with no expiry date on it (a cannula, gloves). Medicines always need one. */
+  noExpiry: boolean;
   batch: string;
   cost: string;
 }
@@ -230,9 +243,12 @@ export function OpeningCountView({
               strengthLabel: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '',
             });
         }
-        const nda = await searchNda(q, 8).catch(() => [] as NdaEntry[]);
+        // A line that is plainly a consumable is never offered a drug (the invoice reader's rule).
+        const consumable = looksLikeConsumable(q);
+        const nda = consumable ? [] : await searchNda(q, 8).catch(() => [] as NdaEntry[]);
+        const common = searchNonDrug(q, 4).map((h) => h.item);
         if (alive) {
-          setSuggestions(mergeSuggestions(cat, nda, { ndaNumbers }));
+          setSuggestions(mergeSuggestions(cat, nda, { ndaNumbers }, 8, common));
           setHighlight(0);
         }
       })();
@@ -256,6 +272,7 @@ export function OpeningCountView({
         unitLevel: top?.level ?? p.units[0]?.level ?? '',
         qty: '',
         expiry: '',
+        noExpiry: false,
         batch: '',
         cost: '',
       });
@@ -272,9 +289,10 @@ export function OpeningCountView({
   );
 
   const createFromNda = useCallback(
-    (entry: NdaEntry | null, brand = '', barcode = '') => {
+    (entry: NdaEntry | null, brand = '', barcode = '', item: NonDrugItem | null = null) => {
       const prefill: QuickAddPrefill = {};
       if (entry) prefill.nda = entry;
+      else if (item) prefill.nonDrug = item;
       else if (brand) prefill.brandName = brand;
       if (barcode) prefill.barcode = barcode;
       onNewProduct(prefill, (saved) => {
@@ -289,7 +307,8 @@ export function OpeningCountView({
   function pick(s: Suggestion | undefined) {
     if (!s) return;
     if (s.kind === 'product') void startForProduct(s.productId);
-    else createFromNda(s.entry);
+    else if (s.kind === 'nda') createFromNda(s.entry);
+    else createFromNda(null, '', '', s.item);
   }
 
   /** Enter in the search box: a scan or a typed code goes straight to its product. */
@@ -352,7 +371,8 @@ export function OpeningCountView({
 
   // ---- saving a line -----------------------------------------------------------------------
   const unit = product?.units.find((u) => u.level === form?.unitLevel);
-  const expiry = form ? readExpiry(form.expiry, today) : null;
+  const nonMedicine = isNonMedicine(product?.kind);
+  const expiry = form ? readExpiry(form.expiry, today, nonMedicine && form.noExpiry) : null;
 
   async function save(addAnother = true) {
     if (!form || !active || !product || busy) return;
@@ -438,7 +458,8 @@ export function OpeningCountView({
       productId: entry.productId,
       unitLevel: entry.unitLevel,
       qty: String(entry.unitQty),
-      expiry: expiryLabel(entry.expiryDate),
+      expiry: hasExpiry(entry.expiryDate) ? expiryLabel(entry.expiryDate) : '',
+      noExpiry: !hasExpiry(entry.expiryDate),
       batch: entry.batchAuto ? '' : entry.batchNo,
       cost:
         entry.costPerBaseUnitUgx > 0
@@ -624,11 +645,21 @@ export function OpeningCountView({
                   >
                     {suggestions.map((s, i) => (
                       <li
-                        key={s.kind === 'product' ? s.productId : s.entry.nda}
+                        key={
+                          s.kind === 'product'
+                            ? s.productId
+                            : s.kind === 'nda'
+                              ? s.entry.nda
+                              : s.item.id
+                        }
                         role="option"
                         aria-selected={i === highlight}
                         data-testid={
-                          s.kind === 'product' ? 'oc-suggestion-product' : 'oc-suggestion-nda'
+                          s.kind === 'product'
+                            ? 'oc-suggestion-product'
+                            : s.kind === 'nda'
+                              ? 'oc-suggestion-nda'
+                              : 'oc-suggestion-nondrug'
                         }
                         onMouseEnter={() => setHighlight(i)}
                         onMouseDown={(ev) => {
@@ -647,7 +678,7 @@ export function OpeningCountView({
                             </span>
                             <Pill tone="brand">In catalogue</Pill>
                           </>
-                        ) : (
+                        ) : s.kind === 'nda' ? (
                           <>
                             <span>
                               <span className="font-semibold text-fg-1">
@@ -656,8 +687,26 @@ export function OpeningCountView({
                               <span className="block text-xs text-fg-3">
                                 {ndaEntryDetail(s.entry)} · {s.entry.nda}
                               </span>
+                              {!s.entry.inCurrentRegister && (
+                                <span
+                                  data-testid="nda-not-current"
+                                  className="block text-xs text-amber-800"
+                                >
+                                  Not in the current NDA register. You may still hold stock of it.
+                                </span>
+                              )}
                             </span>
-                            <Pill tone="neutral">New · from NDA register</Pill>
+                            <Pill tone="neutral">New · {NDA_SOURCE_LABELS[s.entry.source]}</Pill>
+                          </>
+                        ) : (
+                          <>
+                            <span>
+                              <span className="font-semibold text-fg-1">{s.item.name}</span>
+                              <span className="block text-xs text-fg-3">
+                                {PRODUCT_KIND_LABELS[s.item.kind]}
+                              </span>
+                            </span>
+                            <Pill tone="neutral">New · common non-drug item</Pill>
                           </>
                         )}
                       </li>
@@ -754,15 +803,27 @@ export function OpeningCountView({
                   </div>
                   <div>
                     <label htmlFor="oc-expiry" className="ds-field-label">
-                      Expiry (MM/YYYY) *
+                      Expiry (MM/YYYY) {nonMedicine ? '' : '*'}
                     </label>
                     <Input
                       id="oc-expiry"
                       data-testid="oc-expiry"
-                      placeholder="06/2028"
-                      value={form.expiry}
+                      placeholder={form.noExpiry ? 'No expiry' : '06/2028'}
+                      disabled={form.noExpiry}
+                      value={form.noExpiry ? '' : form.expiry}
                       onChange={(e) => setForm({ ...form, expiry: e.target.value })}
                     />
+                    {nonMedicine && (
+                      <label className="mt-1 flex items-center gap-1 text-xs text-fg-3">
+                        <input
+                          type="checkbox"
+                          data-testid="oc-no-expiry"
+                          checked={form.noExpiry}
+                          onChange={(e) => setForm({ ...form, noExpiry: e.target.checked })}
+                        />
+                        No expiry on it
+                      </label>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="oc-batch" className="ds-field-label">
