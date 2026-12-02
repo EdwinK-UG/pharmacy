@@ -254,3 +254,26 @@ describe('explicit resolution helpers', () => {
     expect(ref.batchNo).toBe('A1');
   });
 });
+
+describe('a line marked "No batch on invoice"', () => {
+  it('takes its batch and expiry from the pack when the pack is scanned', () => {
+    const out = resolveScanToTick(
+      [line({ batchNo: '' })],
+      scan({ batchNo: 'PK778', expiryDateIso: '2028-03-31' }),
+    );
+    expect(out).toMatchObject({ kind: 'verified', lineIndex: 0 });
+    if (out.kind === 'verified') {
+      expect(out.patch).toMatchObject({
+        batchNo: 'PK778',
+        expiryDate: '2028-03-31',
+        verified: true,
+      });
+    }
+  });
+
+  it('is ticked without inventing a batch when the pack carries none (the post step then makes the flagged id)', () => {
+    const out = resolveScanToTick([line({ batchNo: '' })], scan({ batchNo: null }));
+    expect(out).toMatchObject({ kind: 'verified', lineIndex: 0 });
+    if (out.kind === 'verified') expect(out.patch.batchNo).toBeUndefined();
+  });
+});

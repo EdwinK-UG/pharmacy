@@ -1,3 +1,4 @@
+export * from './barcode.js';
 export * from './escpos.js';
 export * from './i18n.js';
 export * from './label.js';

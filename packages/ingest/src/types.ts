@@ -27,6 +27,11 @@ export interface DraftInvoiceLine {
   packText: string;
   packBaseQty: number;
   batchNo: string;
+  /**
+   * The person marked this line "No batch on invoice". The batch then comes from the pack (scan
+   * or type); with none there either, an automatic batch id is made when the owner allows it.
+   */
+  noBatchOnInvoice?: boolean;
   expiryDate: string | null; // YYYY-MM-DD (month-end when day omitted)
   invoicedQty: number;
   receivedQty: number;

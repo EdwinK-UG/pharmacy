@@ -3,9 +3,13 @@ import { describeSaved, saveFile } from '../files/save-file.js';
 import {
   divRoundHalfUpUgx,
   formatUgx,
+  autoBatchNo,
   generateUlid,
+  loadSettings,
+  nextAutoBatchSeq,
   nextDocumentNumber,
   parseScanInput,
+  supplierShortCode,
   toKampalaIsoDate,
   ugx,
 } from '@dawa/core';
@@ -111,6 +115,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     Map<string, CsvColumnMap>
   >(() => new Map());
   const [recentGrns, setRecentGrns] = useState<RecentGrnSummary[]>([]);
+  // Owner setting (default on): a line with no batch anywhere may get a made-up, flagged batch id.
+  const [autoBatchAllowed, setAutoBatchAllowed] = useState(true);
 
   const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
   const [confidences, setConfidences] = useState<CellConfidence[]>([]);
@@ -177,6 +183,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         db.selectFrom('batches').selectAll().orderBy('received_at', 'desc').execute(),
         db.selectFrom('supplier_import_templates').selectAll().execute(),
       ]);
+
+    setAutoBatchAllowed((await loadSettings(db)).receiving.autoBatchId);
 
     const sups: SupplierOption[] = supRows.map((s) => ({
       id: s.id,
@@ -316,8 +324,16 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         asOfDateIso,
         existingSupplierInvoiceNos: existingInvoicesBySupplier.get(selectedSupplierId) ?? [],
         lastCostPerBaseUnitByProductId: lastCostByProduct,
+        autoBatchAllowed,
       }),
-    [draft, selectedSupplierId, asOfDateIso, existingInvoicesBySupplier, lastCostByProduct],
+    [
+      draft,
+      selectedSupplierId,
+      asOfDateIso,
+      existingInvoicesBySupplier,
+      lastCostByProduct,
+      autoBatchAllowed,
+    ],
   );
 
   const lowConfKeySet = useMemo(() => {
@@ -679,6 +695,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       };
 
       const productById = new Map(catalogue.map((p) => [p.id, p]));
+      // A line marked "No batch on invoice" with no batch from the pack gets a made-up id, flagged
+      // as automatic: NB-<supplier>-<yyyymmdd>-<n>, numbered after the highest already used.
+      const supplierName = suppliers.find((x) => x.id === selectedSupplierId)?.name ?? '';
+      const short = supplierShortCode(supplierName);
+      let nextSeq = await nextAutoBatchSeq(db, short, asOfDateIso);
+      const autoNos = new Map<number, string>();
+      draft.lines.forEach((l, i) => {
+        if (l.noBatchOnInvoice && !normalizeBatchNo(l.batchNo)) {
+          autoNos.set(i, autoBatchNo(short, asOfDateIso, nextSeq));
+          nextSeq += 1;
+        }
+      });
       const grnLines = draft.lines.map((l, idx) => {
         const prod = l.matchedProductId ? productById.get(l.matchedProductId) : undefined;
         const unit = prod?.units.find((u) => u.level === l.matchedUnitLevel) ?? prod?.units[0];
@@ -708,7 +736,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           unitCostUgx: l.unitCostUgx,
           costPerBaseUnitUgx,
           lineTotalUgx: l.lineTotalUgx,
-          batchNo: normalizeBatchNo(l.batchNo),
+          batchNo: autoNos.get(idx) ?? normalizeBatchNo(l.batchNo),
+          ...(autoNos.has(idx) ? { batchAuto: true } : {}),
           expiryDate: l.expiryDate ?? asOfDateIso,
           gtin: l.gtin ?? null,
           discrepancyReason: l.discrepancyReason ?? null,
@@ -1325,7 +1354,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           type="text"
                           data-testid={`grn-line-batch-${String(idx)}`}
                           value={line.batchNo}
-                          placeholder="Batch No"
+                          placeholder={line.noBatchOnInvoice ? 'From the pack' : 'Batch No'}
                           onChange={(e) => updateLine(idx, { batchNo: e.target.value })}
                           className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
                             isLowConf(idx, 'batchNo')
@@ -1333,6 +1362,31 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               : 'border-slate-300'
                           }`}
                         />
+                        <label
+                          className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
+                          title="The invoice shows no batch number. Scan the pack or type the batch from it when you tick the line. If the pack has none either, an automatic batch id is made (when the owner allows it) and flagged. The expiry is still required."
+                        >
+                          <input
+                            type="checkbox"
+                            data-testid={`grn-line-nobatch-${String(idx)}`}
+                            checked={line.noBatchOnInvoice === true}
+                            onChange={(e) =>
+                              updateLine(idx, { noBatchOnInvoice: e.target.checked })
+                            }
+                          />
+                          No batch on invoice
+                        </label>
+                        {line.noBatchOnInvoice === true && !normalizeBatchNo(line.batchNo) && (
+                          <div
+                            data-testid={`grn-line-autobatch-${String(idx)}`}
+                            title="An automatic batch id is made when you post. A recall cannot find it by batch number."
+                            className="mt-0.5 text-[11px] text-amber-800"
+                          >
+                            {autoBatchAllowed
+                              ? 'auto id when posted'
+                              : 'needs a batch from the pack'}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 px-1.5 w-28">
                         <input

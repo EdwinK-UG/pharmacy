@@ -9,3 +9,4 @@ apps/web/public/ocr-models/
 docs/
 data/fixtures-private/
 packages/print/src/__golden__/
+apps/web/src/reference/nda-dictionary.json

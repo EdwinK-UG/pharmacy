@@ -1,5 +1,11 @@
 import {
   BackgroundPrintQueue,
+  formatScanBookHtml,
+  printHtmlInHiddenIframe,
+  type BarcodeStickerDoc,
+  type HtmlPrintKind,
+  type ScanBookEntry,
+  type ScanBookOptions,
   BrowserPrintTransport,
   FallbackTransport,
   MockPrinterTransport,
@@ -19,7 +25,7 @@ import {
 import { loadPrintSettings, type PrintSettings } from './print-settings.js';
 
 export interface CapturedPrint {
-  kind: 'receipt' | 'label';
+  kind: HtmlPrintKind;
   html: string;
 }
 
@@ -81,6 +87,20 @@ export class SettingsRoutedTransport implements PrinterTransport {
     return this.viaFallback(direct).printLabels(docs, size);
   }
 
+  printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
+    const s = this.settings();
+    if (!s.labelPrinter || !this.canPrintDirect()) {
+      return this.dialog.printBarcodeStickers
+        ? this.dialog.printBarcodeStickers(docs, size)
+        : Promise.reject(new Error('This print path cannot print barcode stickers'));
+    }
+    const direct = new RawBytesTransport(
+      (bytes) => this.write(s.labelPrinter, 'Barcode stickers', bytes),
+      { labelLanguage: s.labelLanguage },
+    );
+    return this.viaFallback(direct).printBarcodeStickers?.(docs, size) ?? Promise.resolve();
+  }
+
   private viaFallback(direct: PrinterTransport): PrinterTransport {
     return new FallbackTransport(
       {
@@ -91,6 +111,10 @@ export class SettingsRoutedTransport implements PrinterTransport {
         },
         printLabels: async (d, s) => {
           await direct.printLabels(d, s);
+          clearDirectPrintFallback();
+        },
+        printBarcodeStickers: async (d, s) => {
+          await direct.printBarcodeStickers?.(d, s);
           clearDirectPrintFallback();
         },
       },
@@ -119,4 +143,21 @@ export function createPrintQueue(): BackgroundPrintQueue {
     return new BackgroundPrintQueue(new MockPrinterTransport());
   }
   return new BackgroundPrintQueue(new SettingsRoutedTransport(new BrowserPrintTransport()));
+}
+
+/**
+ * Prints the A4 scan book through the browser (the print dialog, which also offers Save as PDF).
+ * It is a sheet of paper for the counter, never a label, so it always goes through the browser
+ * path, even when a label printer is set up.
+ */
+export function printScanBook(
+  entries: readonly ScanBookEntry[],
+  opts: ScanBookOptions,
+): Promise<void> {
+  const html = formatScanBookHtml(entries, opts);
+  if (isAutomated()) {
+    (window.__dawaPrinted ??= []).push({ kind: 'scanbook', html });
+    return Promise.resolve();
+  }
+  return printHtmlInHiddenIframe(html);
 }

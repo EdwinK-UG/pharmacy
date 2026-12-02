@@ -16,6 +16,8 @@ export {
   type MigrationReport,
   type BackupStatusTable,
   type BatchesTable,
+  type OpeningCountEntriesTable,
+  type OpeningCountSectionsTable,
   type ComplianceOverridesTable,
   type CreditNoteLinesTable,
   type CustomerLedgerTable,

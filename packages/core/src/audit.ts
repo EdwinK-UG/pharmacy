@@ -50,6 +50,9 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'batch.received': 'stock',
   'batch.status_changed': 'stock',
   'stock.moved': 'stock',
+  'opening_stock.counted': 'stock',
+  'opening_stock.voided': 'stock',
+  'opening_section.finished': 'stock',
   'grn.posted': 'stock',
   'supplier.alias_learned': 'stock',
   'supplier.template_saved': 'stock',
@@ -130,6 +133,16 @@ export function describeOp(type: string, payload: unknown): string {
       const b = p as LedgerOpPayloadMap['batch.status_changed'];
       return `Batch ${b.batchId} set to ${b.status}${b.reason ? `: ${b.reason}` : ''}`;
     }
+    case 'opening_stock.counted': {
+      const c = p as LedgerOpPayloadMap['opening_stock.counted'];
+      return `Opening stock counted: ${String(c.unitQty)} ${c.unitLevel} of ${c.productId}${c.sectionLabel ? ` (${c.sectionLabel})` : ''}${c.batchAuto ? ', automatic batch id' : ''}`;
+    }
+    case 'opening_stock.voided': {
+      const v = p as LedgerOpPayloadMap['opening_stock.voided'];
+      return `Opening stock line ${v.entryId} taken back${v.reason ? `: ${v.reason}` : ''}`;
+    }
+    case 'opening_section.finished':
+      return `Finished opening stock section ${(p as LedgerOpPayloadMap['opening_section.finished']).sectionId}`;
     case 'stock.moved': {
       const m = p as LedgerOpPayloadMap['stock.moved'];
       return `Stock ${m.movementType}: ${String(m.qtyBase)} units of ${m.productId}${m.reason ? ` (${m.reason})` : ''}`;
