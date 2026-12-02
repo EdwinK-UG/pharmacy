@@ -193,6 +193,24 @@ export function SettingsPanel({
         </div>
       </section>
       <section>
+        <h3 className="font-semibold">Receiving</h3>
+        <label className="mt-1 flex items-center gap-2 text-sm">
+          <input
+            data-testid="ws-set-auto-batch"
+            type="checkbox"
+            checked={settings.receiving.autoBatchId}
+            onChange={(e) => change('receiving.autoBatchId', e.target.checked)}
+          />
+          Allow automatic batch ids when the invoice and the pack show no batch number (on by
+          default)
+        </label>
+        <p className="mt-1 text-xs text-slate-500">
+          The id looks like NB-KAMP-20261202-1 and is flagged as automatic. The expiry date is still
+          required. A recall cannot find an automatic batch by its number, so such stock is recalled
+          by product and delivery date instead. With this off, every line needs a real batch number.
+        </p>
+      </section>
+      <section>
         <h3 className="font-semibold">Override logging</h3>
         <label className="mt-1 flex items-center gap-2 text-sm">
           <input
