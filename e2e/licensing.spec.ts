@@ -64,6 +64,35 @@ async function downloadExport(page: Page) {
 }
 
 test.describe('M11 licensing, activation and branding', () => {
+  test('the activation screen is friendly, sends the request to the website, and keeps Copy code', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __opened: string[] }).__opened = [];
+      window.open = (url) => {
+        (window as unknown as { __opened: string[] }).__opened.push(String(url));
+        return null;
+      };
+    });
+    await page.goto('/');
+    const screen = page.getByTestId('activation-screen');
+    await expect(screen).toBeVisible();
+    await expect(
+      screen.getByRole('heading', { name: 'This computer is not activated yet' }),
+    ).toBeVisible();
+    // "Unlicensed copy" is for printed documents only, never a title on this screen.
+    await expect(screen).not.toContainText('Unlicensed');
+    await expect(screen.getByTestId('brand-wordmark')).toBeVisible();
+    await expect(screen.getByTestId('copy-activation-code')).toHaveText('Copy code');
+
+    const code = await page.getByTestId('activation-request-code').inputValue();
+    await screen.getByTestId('send-activation-request').click();
+    const opened = await page.evaluate(
+      () => (window as unknown as { __opened: string[] }).__opened,
+    );
+    expect(opened).toEqual([`https://dawatill.app/activate/#code=${code}`]);
+  });
+
   test('a new copy cannot be used until it is activated; identity comes only from the signed licence', async ({
     page,
   }) => {
@@ -121,13 +150,25 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('licence-id')).toHaveText(licence.licenceId);
     await expect(page.getByTestId('licence-panel')).toContainText('Not provided'); // TIN optional
     await expect(page.getByTestId('licence-panel')).toContainText('Accepted');
-    await expect(page.getByTestId('attribution')).toBeVisible();
+    await expect(page.getByTestId('attribution')).toHaveText('Powered by DawaTill · dawatill.app');
 
     // The agreement click-through is a ledger op, and the draft marker is on screen at first run.
     const exp = await downloadExport(page);
     expect(exp.ops.map((o) => o.type)).toEqual(
       expect.arrayContaining(['licence.installed', 'eula.accepted']),
     );
+  });
+
+  test('"Powered by DawaTill" shows by default and only a vendor-issued licence hides it (Q14)', async ({
+    page,
+  }) => {
+    await openApp(page, '/', { showAttribution: false });
+    await expect(page.getByTestId('session-user')).toBeVisible();
+    await expect(page.getByTestId('attribution')).toHaveCount(0);
+    // The sign-in (lock) screen follows the same licence term.
+    await page.getByTestId('session-lock').click();
+    await expect(page.getByTestId('lock-screen')).toBeVisible();
+    await expect(page.getByTestId('lock-screen').getByTestId('powered-by')).toHaveCount(0);
   });
 
   test('the draft agreement text is marked for legal review', async ({ page }) => {

@@ -41,6 +41,7 @@ import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js
 import { actorId, requireUser } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
+import { showPoweredBy } from '../licence/store.js';
 import {
   loadPrintSettings,
   sanitizePrintSettings,
@@ -859,7 +860,7 @@ export function RetailPos({
             changeUgx: summary.changeDueUgx as number,
           });
           const queue = getPrintQueue();
-          const receipt = queue.enqueue(receiptDoc, receiptOptionsFor(settings));
+          const receipt = queue.enqueue(receiptDoc, receiptOptionsFor(settings, showPoweredBy()));
           const labelDocs = labelDocumentsFromReceipt(receiptDoc);
           const labels =
             settings.labelSize !== 'off' && labelDocs.length > 0

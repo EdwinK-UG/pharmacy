@@ -49,3 +49,17 @@ export function useTenantIdentity(): TenantIdentity {
   const status = useLicenceStatus();
   return status?.identity ?? UNLICENSED_IDENTITY;
 }
+
+/**
+ * Whether "Powered by DawaTill" is shown (Q14, owner decision 2026-12-02): always, unless the vendor
+ * deliberately issued THIS pharmacy's licence with `showAttribution: false`. No licence, a licence
+ * that fails verification, and every test or demo build show it.
+ */
+export function attributionVisible(status: LicenceStatus | null, testMode: boolean): boolean {
+  if (testMode) return true;
+  return status?.showAttribution !== false;
+}
+
+export function showPoweredBy(): boolean {
+  return attributionVisible(getLicenceStatus(), __DAWA_TEST_MODE__);
+}

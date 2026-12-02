@@ -135,6 +135,9 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
  * With a label printer the labels carry the dose and the receipt keeps a compact copy as backup;
  * without one the receipt carries tear-off slips (PLAN §9.6 "Budget" setup).
  */
-export function receiptOptionsFor(settings: PrintSettings): ReceiptOptions {
-  return { dose: settings.labelSize === 'off' ? 'tearOff' : 'list' };
+export function receiptOptionsFor(settings: PrintSettings, poweredBy = true): ReceiptOptions {
+  return {
+    dose: settings.labelSize === 'off' ? 'tearOff' : 'list',
+    ...(poweredBy ? {} : { poweredBy: false }),
+  };
 }

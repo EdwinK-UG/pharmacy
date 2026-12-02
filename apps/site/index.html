@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <!--include:head-->
+    <title>{{productName}}: pharmacy software that works without internet</title>
+    <meta
+      name="description"
+      content="{{productName}} is point-of-sale and stock software for Ugandan pharmacies. It keeps selling when the internet is down, warns you before medicines expire, and books in supplier invoices from a photo, PDF or Excel file."
+    />
+    <link rel="canonical" href="{{siteUrl}}/" />
+    <meta
+      property="og:title"
+      content="{{productName}}: pharmacy software that works without internet"
+    />
+    <meta
+      property="og:description"
+      content="Fast counter, expiry alerts, supplier invoices and the NDA register in one program for your pharmacy."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="{{siteUrl}}/" />
+    <link
+      rel="preload"
+      as="image"
+      href="/img/app-pos-phone.webp"
+      type="image/webp"
+      media="(max-width: 639px)"
+      fetchpriority="high"
+    />
+    <link
+      rel="preload"
+      as="image"
+      href="/img/app-pos.webp"
+      imagesrcset="/img/app-pos.webp 1280w, /img/app-pos-1920.webp 1920w"
+      imagesizes="(min-width: 1152px) 1088px, 94vw"
+      type="image/webp"
+      media="(min-width: 640px)"
+      fetchpriority="high"
+    />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <!--include:header page=home-->
+    <main id="main">
+      <section class="hero">
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <span class="eyebrow">For pharmacies in Uganda</span>
+            <h1>Sell fast. Never lose a day to <em>bad internet</em>.</h1>
+            <p class="lead">
+              {{productName}} runs your counter and your stock on your own computer. It warns you
+              before medicines expire, books in supplier invoices from a photo, and keeps your
+              records safe, with or without internet.
+            </p>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="/download/">Download for Windows</a>
+              <a class="btn btn-ghost" href="{{appUrl}}" rel="noopener">Use it in your browser</a>
+              <!--if:demoUrl--><a class="btn btn-ghost" href="{{demoUrl}}" rel="noopener"
+                >Try the demo</a
+              ><!--/if:demoUrl-->
+            </div>
+            <ul class="trust">
+              <li>Works offline</li>
+              <li>Barcode scanning</li>
+              <li>NDA register built in</li>
+            </ul>
+          </div>
+          <figure class="shot m-0">
+            <picture
+              ><source
+                media="(max-width: 639px)"
+                srcset="/img/app-pos-phone.webp"
+                width="390"
+                height="760" />
+              <img
+                src="/img/app-pos.webp"
+                srcset="/img/app-pos.webp 1280w, /img/app-pos-1920.webp 1920w"
+                sizes="(min-width: 1152px) 1088px, 94vw"
+                width="1280"
+                height="750"
+                alt="The DawaTill selling screen in the demo pharmacy, with three medicines in the cart and a total in UGX"
+                fetchpriority="high"
+            /></picture>
+          </figure>
+        </div>
+      </section>
+
+      <section id="features">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">What it does</span>
+            <h2>Everything a busy counter needs, nothing it does not</h2>
+            <p>
+              Built around how Ugandan pharmacies really work: power cuts, slow data, paper invoices
+              and a queue at the counter.
+            </p>
+          </div>
+          <div class="grid cols-3">
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d="M2 8.8a15 15 0 0 1 4-2.6M22 8.8a15 15 0 0 0-9.5-3.7M5 12.9a10 10 0 0 1 3-1.8M19 12.9a10 10 0 0 0-4.2-2.5M8.5 16.4a5 5 0 0 1 7 0M12 20h.01M2 2l20 20"
+                  />
+                </svg>
+              </div>
+              <h3>Works without internet</h3>
+              <p>
+                Sales, stock and reports all run on your computer. Internet is only needed when you
+                choose to send a backup or an e-mail.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M3 5v14M7 5v14M11 5v14M15 5v14M19 5v14M21 5v14" />
+                </svg>
+              </div>
+              <h3>Fast counter, barcode scanning</h3>
+              <p>
+                Scan with a USB scanner or your camera, or type a few letters. Add the strip, the
+                pack or the bottle, and print the receipt and the label.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3 2" />
+                </svg>
+              </div>
+              <h3>First-expiry-first-out and expiry alerts</h3>
+              <p>
+                The oldest batch is sold first. You are told what will expire soon, while there is
+                still time to sell it or return it to the supplier.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6"
+                  />
+                </svg>
+              </div>
+              <h3>Receive stock from the supplier's invoice</h3>
+              <p>
+                Take a photo of the invoice, or open the PDF or Excel file. {{productName}} reads
+                the lines and you check them before they go on the shelf.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6zM9 12l2 2 4-4" />
+                </svg>
+              </div>
+              <h3>The NDA register is built in</h3>
+              <p>
+                Start with real product names from the National Drug Authority register, so you are
+                not typing hundreds of medicines by hand.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9" />
+                </svg>
+              </div>
+              <h3>Stock counts that add up</h3>
+              <p>
+                Count the shelves, see what does not match the book, and fix it with a clear record
+                of who changed what.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01" />
+                </svg>
+              </div>
+              <h3>Shifts and the Z-report</h3>
+              <p>
+                Open a shift, close it, and see the takings, cash, discounts and refunds for the day
+                on one page. Export to Excel or PDF.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d="M1 6h13v10H1zM14 9h4l3 3v4h-7M5.5 19a1.5 1.5 0 1 0 0-.01M17.5 19a1.5 1.5 0 1 0 0-.01"
+                  />
+                </svg>
+              </div>
+              <h3>Wholesale and receivables</h3>
+              <p>
+                Sell on account to clinics and other shops, print invoices, record payments received
+                on account and see who owes you and for how long.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="24"
+                  height="24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="3" y="11" width="18" height="10" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </div>
+              <h3>Roles, PINs and backups</h3>
+              <p>
+                The owner, pharmacist and cashier each see only what they should. Backups are
+                protected with a passphrase and can go to a flash disk or your Google Drive.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="how" class="alt">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">How it works</span>
+            <h2>From download to your first sale</h2>
+          </div>
+          <ol class="steps four">
+            <li>
+              <h3>Install</h3>
+              <p>
+                Download {{productName}} for Windows and run the installer. Or open it in your
+                browser to try it first.
+              </p>
+            </li>
+            <li>
+              <h3>Activate</h3>
+              <p>
+                The app shows an activation request code. Send it to us with your pharmacy details
+                and we send your licence back.
+              </p>
+            </li>
+            <li>
+              <h3>Load your products</h3>
+              <p>
+                Start from the NDA register, add your prices, and book in your stock from a supplier
+                invoice or a count.
+              </p>
+            </li>
+            <li>
+              <h3>Sell</h3>
+              <p>
+                Scan, take payment, print the receipt. Your records stay on your computer and grow
+                with every sale.
+              </p>
+            </li>
+          </ol>
+          <div class="btn-row">
+            <a class="btn btn-primary" href="/activate/">Activate / request installation</a>
+          </div>
+        </div>
+      </section>
+
+      <section id="video">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">See it working</span>
+            <h2>A short tour of {{productName}}</h2>
+          </div>
+          {{video}}
+        </div>
+      </section>
+
+      <section id="screens" class="alt">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">Screenshots</span>
+            <h2>Clear, calm and quick to learn</h2>
+            <p>
+              These pictures come from the public demo of {{productName}}: a made-up "Demo Pharmacy,
+              Kampala" with practice prices, stock and sales, and real product names from the NDA
+              register. The amber DEMO strip at the top is part of the demo.
+            </p>
+          </div>
+          <div class="screens">
+            <figure class="m-0">
+              <div class="shot">
+                <img
+                  src="/img/app-alerts.webp"
+                  width="1280"
+                  height="750"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The alerts screen listing batches that will expire soon, with the stock value at risk in UGX"
+                />
+              </div>
+              <figcaption class="shot-caption">
+                Expiry alerts: what is about to expire, how much of it, and its value.
+              </figcaption>
+            </figure>
+            <figure class="m-0">
+              <div class="shot">
+                <img
+                  src="/img/app-products.webp"
+                  width="1280"
+                  height="750"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The product list showing medicines with the amount on hand and the price in UGX"
+                />
+              </div>
+              <figcaption class="shot-caption">
+                Your product list, with what is on the shelf and the selling price.
+              </figcaption>
+            </figure>
+            <div class="wide phone-row">
+              <div class="stack">
+                <h3>Comfortable on a small screen too</h3>
+                <p class="muted">
+                  The same selling screen fits a phone or tablet, so you can use it in the browser
+                  while you are away from the counter computer.
+                </p>
+              </div>
+              <div class="shot phone">
+                <img
+                  src="/img/app-pos-phone.webp"
+                  width="390"
+                  height="760"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The selling screen on a phone"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="pricing">
+        <div class="wrap narrow">
+          <div class="section-head">
+            <span class="eyebrow">Price</span>
+            <h2>One-time purchase. Talk to us.</h2>
+            <p>
+              You buy {{productName}} once, and the licence is yours. The price depends on how many
+              computers you use, so we would rather talk to you first. Send a request or contact us
+              and we will reply with a clear price in UGX.
+            </p>
+          </div>
+          <div class="btn-row mt-0">
+            <a class="btn btn-primary" href="/activate/">Send a request</a>
+            <a class="btn btn-ghost" href="#contact">Contact us</a>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq" class="alt">
+        <div class="wrap narrow">
+          <div class="section-head">
+            <span class="eyebrow">Questions</span>
+            <h2>Questions pharmacies ask us</h2>
+          </div>
+          <details>
+            <summary>Do I need internet to sell?</summary>
+            <p>
+              No. Selling, stock, reports and printing all work with no internet at all. Internet is
+              only used if you choose to back up to Google Drive or send alert e-mails.
+            </p>
+          </details>
+          <details>
+            <summary>What happens if the power goes off mid-sale?</summary>
+            <p>
+              Each sale is saved to disk as it is completed, so a power cut should not lose a
+              finished sale. We still recommend a UPS for the counter computer, and regular backups.
+            </p>
+          </details>
+          <details>
+            <summary>How do I activate it?</summary>
+            <p>
+              The app shows an activation request code. Press "Send activation request" and fill in
+              a short form, or send the code to us on WhatsApp. We reply with your licence, which
+              you paste into the app. The computer does not need internet for this step.
+            </p>
+          </details>
+          <details>
+            <summary>What computer do I need?</summary>
+            <p>
+              A Windows computer (Windows 10, 64-bit, was used for our testing) with 4 GB of memory
+              or more. A USB barcode scanner and a receipt printer are helpful but not required. You
+              can also use {{productName}} in a modern browser.
+            </p>
+          </details>
+          <details>
+            <summary>Where is my data kept?</summary>
+            <p>
+              On your own computer. It is not sent to us. You can export all of it at any time, and
+              make protected backups to a flash disk or your Google Drive.
+            </p>
+          </details>
+          <details>
+            <summary>Can I bring my medicines in from an invoice or a spreadsheet?</summary>
+            <p>
+              Yes. You can receive stock from a supplier's PDF, a photo of the invoice, or an Excel
+              or CSV file. You check the lines before they are added.
+            </p>
+          </details>
+          <details>
+            <summary>Can it carry my pharmacy's name and logo?</summary>
+            <p>
+              Yes, each installation is branded for your pharmacy. Your name (and your logo, if you
+              send one) appears on your screens and receipts.
+            </p>
+          </details>
+          <details>
+            <summary>Is it only for retail?</summary>
+            <p>
+              No. It also handles wholesale sales on account, invoices, part-payments and a list of
+              who owes you.
+            </p>
+          </details>
+          <details>
+            <summary>Does it replace my regulatory records?</summary>
+            <p>
+              {{productName}} helps you keep clear records and includes the NDA register as a
+              product list. Which rules you switch on is your choice as the owner, and you stay
+              responsible for your own licence and obligations.
+            </p>
+          </details>
+        </div>
+      </section>
+
+      <section id="contact">
+        <div class="wrap">
+          <div class="cta-band">
+            <h2>Ready to try {{productName}}?</h2>
+            <p>
+              Download it, open it in your browser, or send us your activation request. We reply in
+              plain English and we are happy to show you around.
+            </p>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="/download/">Download for Windows</a>
+              <!--if:demoUrl--><a class="btn btn-ghost" href="{{demoUrl}}" rel="noopener"
+                >Try the demo</a
+              ><!--/if:demoUrl-->
+              <a class="btn btn-ghost" href="/activate/">Activate / request installation</a>
+            </div>
+          </div>
+          <div class="grid cols-2 mt-8">
+            <div class="card">
+              <h3>Contact us</h3>
+              <!--if:anyContact-->
+              <ul class="contact-list mt-4">
+                <!--if:whatsappLink-->
+                <li>
+                  <strong>WhatsApp</strong><a href="{{whatsappLink}}" rel="noopener">Message us</a>
+                </li>
+                <!--/if:whatsappLink-->
+                <!--if:telLink-->
+                <li><strong>Phone</strong><a href="{{telLink}}">{{phone}}</a></li>
+                <!--/if:telLink-->
+                <!--if:emailLink-->
+                <li><strong>E-mail</strong>{{emailLink}}</li>
+                <!--/if:emailLink-->
+                <!--if:hours-->
+                <li><strong>Hours</strong><span>{{hours}}</span></li>
+                <!--/if:hours-->
+              </ul>
+              <!--/if:anyContact-->
+              <!--ifnot:anyContact-->
+              <p>
+                Our phone and WhatsApp details are being added. For now, please use the
+                <a href="/activate/">request form</a> and we will contact you.
+              </p>
+              <!--/ifnot:anyContact-->
+            </div>
+            <div class="card">
+              <h3>Already have the app?</h3>
+              <p>
+                Open the activation screen, press <strong>Send activation request</strong>, and the
+                form here opens with your code filled in.
+              </p>
+              <div class="btn-row mt-4">
+                <a class="btn btn-ghost btn-small" href="/activate/">Open the request form</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!--include:footer-->
+  </body>
+</html>

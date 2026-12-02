@@ -659,3 +659,26 @@ describe('M11: the licence-ID watermark rides in the metadata, never on the pape
     expect(formatReceiptHtml(pilotReceipt, { dose: 'list' })).not.toContain('dawa-licence-id');
   });
 });
+
+describe('powered-by credit', () => {
+  it('is the last line of every customer receipt (production) and fits a 58 mm roll', async () => {
+    const { pilotReceipt } = await import('./test-fixtures.js');
+    const { formatReceiptText, layoutReceipt, poweredByLine } = await import('./receipt.js');
+    const lines = layoutReceipt(pilotReceipt, { dose: 'none' }).body.map((l) => l.text.trim());
+    expect(lines.at(-1)).toBe('Powered by DawaTill - dawatill.app');
+    expect(formatReceiptText(pilotReceipt)).toContain('Powered by DawaTill');
+    expect(poweredByLine(32)).toBe('Powered by DawaTill');
+    expect(poweredByLine(32).length).toBeLessThanOrEqual(32);
+    expect(poweredByLine(42).length).toBeLessThanOrEqual(42);
+  });
+});
+
+describe('powered-by credit can be turned off only by an explicit option', () => {
+  it('omits the line when poweredBy is false, and keeps it otherwise', async () => {
+    const { pilotReceipt } = await import('./test-fixtures.js');
+    const { formatReceiptText } = await import('./receipt.js');
+    expect(formatReceiptText(pilotReceipt, { poweredBy: false })).not.toContain('Powered by');
+    expect(formatReceiptText(pilotReceipt, { poweredBy: true })).toContain('Powered by DawaTill');
+    expect(formatReceiptText(pilotReceipt, {})).toContain('Powered by DawaTill');
+  });
+});

@@ -1,3 +1,4 @@
+import { wipeBrowserData } from '../demo/reset.js';
 import { isTauriRuntime } from '../pwa.js';
 
 /**
@@ -50,29 +51,6 @@ export function erasePending(): boolean {
   }
 }
 
-/** Removes every entry of the origin's private file system, retrying while the old page lets go. */
-async function wipeOpfs(): Promise<void> {
-  const storage = navigator.storage as StorageManager | undefined;
-  if (typeof storage?.getDirectory !== 'function') return;
-  const root = await storage.getDirectory();
-  const names: string[] = [];
-  // `keys()` is not in every TypeScript DOM lib yet.
-  const iter = (root as unknown as { keys: () => AsyncIterable<string> }).keys();
-  for await (const name of iter) names.push(name);
-  for (const name of names) {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        await root.removeEntry(name, { recursive: true });
-        break;
-      } catch (err) {
-        // The previous page's SQLite worker can hold the file for a few seconds after a reload.
-        if (attempt >= 40) throw err;
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    }
-  }
-}
-
 /** Step 2: runs at start, before the database is opened. Does nothing unless an erase is pending. */
 export async function applyPendingErase(): Promise<boolean> {
   if (!erasePending()) return false;
@@ -84,15 +62,14 @@ export async function applyPendingErase(): Promise<boolean> {
   if ('caches' in window) {
     for (const key of await caches.keys()) await caches.delete(key);
   }
-  if (typeof indexedDB.databases === 'function') {
-    for (const info of await indexedDB.databases()) {
-      if (info.name) indexedDB.deleteDatabase(info.name);
-    }
+  // The one wipe shared with the demo's "Reset demo" (S2): OPFS (retrying while the old page lets
+  // go), IndexedDB, then session and local storage last, so the pending note goes with everything.
+  const stuck = await wipeBrowserData();
+  if (stuck.length > 0) {
+    // Keep the note: the next start tries again rather than leave a half-erased browser.
+    window.localStorage.setItem(PENDING_KEY, '1');
+    console.warn('[dawa] erase could not remove:', stuck.join(', '));
   }
-  await wipeOpfs();
-  // Last: the pending note itself goes with everything else, so a failure above retries next start.
-  window.localStorage.clear();
-  window.sessionStorage.clear();
   // The cache and service worker are gone: reload once more so the first-run screen is a clean page.
   window.location.reload();
   // Never resolves: the page is going away. Holding here stops the old state opening the ledger.
