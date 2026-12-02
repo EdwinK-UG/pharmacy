@@ -38,6 +38,7 @@ import { AppearanceMenu } from './ui/AppearanceMenu.js';
 import { Button, GlassPanel, ToastProvider, type NavItem } from './ui/components.js';
 import { Icon } from './ui/Icon.js';
 import { ProductsView } from './products/ProductsView.js';
+import { OpeningCountView } from './stock/OpeningCountView.js';
 import { BottomBar, Sidebar, StatusDot } from './ui/Shell.js';
 import { useMedia } from './ui/use-media.js';
 import { LayerContext } from './ui/layer-context.js';
@@ -59,6 +60,7 @@ const SpikeHarness = __DAWA_ENABLE_SPIKES__
 type DeskMode =
   | 'retail_pos'
   | 'products'
+  | 'opening_count'
   | 'receiving'
   | 'wholesale_desk'
   | 'alerts'
@@ -666,7 +668,7 @@ function AppShell() {
           <Sidebar
             primary={primaryNav}
             more={moreNav}
-            value={desk}
+            value={desk === 'opening_count' ? 'products' : desk}
             onSelect={goTo}
             logo={
               <span className="flex items-center gap-2.5">
@@ -796,6 +798,13 @@ function AppShell() {
                 <ProductsView
                   catalogVersion={catalogVersion}
                   onAdd={() => openQuickAdd()}
+                  {...(auth.can('stock.adjust')
+                    ? { onCountOpeningStock: () => setDesk('opening_count') }
+                    : {})}
+                  onCatalogChanged={() => {
+                    getPosCatalogue().markStale();
+                    setCatalogVersion((v) => v + 1);
+                  }}
                   footer={
                     __DAWA_TEST_MODE__ ? (
                       <SampleDataPanel
@@ -808,6 +817,20 @@ function AppShell() {
                     ) : null
                   }
                 />
+              ) : desk === 'opening_count' ? (
+                auth.can('stock.adjust') ? (
+                  <OpeningCountView
+                    catalogVersion={catalogVersion}
+                    onNewProduct={openQuickAdd}
+                    onCatalogMutated={() => {
+                      getPosCatalogue().markStale();
+                      onStockChanged();
+                    }}
+                    onClose={() => setDesk('products')}
+                  />
+                ) : (
+                  <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
+                )
               ) : desk === 'alerts' ? (
                 <AlertsView engine={alerts} />
               ) : desk === 'users' ? (
@@ -851,7 +874,12 @@ function AppShell() {
             </footer>
           )}
         </div>
-        {!wide && <BottomBar primary={primaryNav} more={moreNav} value={desk} onSelect={goTo} />}
+        {!wide && <BottomBar
+            primary={primaryNav}
+            more={moreNav}
+            value={desk === 'opening_count' ? 'products' : desk}
+            onSelect={goTo}
+          />}
 
         <QuickAddProductModal
           key={quickAddSeq}

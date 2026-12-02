@@ -1,29 +1,71 @@
-import { formatUgx, SEED_GENERICS, ugx } from '@dawa/core';
-import { useEffect, useState, type ReactNode } from 'react';
+import { formatUgx, isValidEan13, SEED_GENERICS, ugx } from '@dawa/core';
+import type { PrintJobStatus } from '@dawa/print';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPrintQueue, printScanBook } from '../print/queue.js';
+import { loadPrintSettings } from '../print/print-settings.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
-import { Button, GlassPanel, Input, Pill } from '../ui/components.js';
+import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
+import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
+import { useToast } from '../ui/toast-context.js';
+import { useLicenceStatus } from '../licence/store.js';
+import { useTenantIdentity } from '../tenant.js';
+import { makeWatermark } from '@dawa/licensing';
+import { testStamp } from '../test-build.js';
+import {
+  barcodeSummary,
+  makeBarcodeFor,
+  makeBarcodesForAll,
+  printableBarcodes,
+  stickerSize,
+  toScanBook,
+  toStickers,
+  type BarcodeSummary,
+} from './barcodes.js';
 import { searchProducts, type ProductListItem } from './catalogue-query.js';
 import { barcodeFromScan } from './scan-code.js';
 
+function todayDdMmYyyy(): string {
+  const d = new Date(Date.now() + 3 * 3_600_000); // Africa/Kampala
+  return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCFullYear())}`;
+}
+
 /**
  * Products: the catalogue and what is on hand, with one job: find a product (type a name, scan a
- * pack, or use the camera) or add a new one. It used to sit under every screen.
+ * pack, or use the camera) or add a new one. Secondary jobs sit behind the "…" menu: counting the
+ * opening stock, in-store barcodes for products that have none, and printing them.
  */
 export function ProductsView({
   catalogVersion,
   onAdd,
+  onCountOpeningStock,
+  onCatalogChanged,
   footer,
 }: {
   catalogVersion: number;
   onAdd: () => void;
+  /** Opens the opening stock count. Omitted for users who may not count stock. */
+  onCountOpeningStock?: () => void;
+  /** A barcode was added: the till's catalogue must read it. */
+  onCatalogChanged?: () => void;
   /** Test builds: the sample-data panel. */
   footer?: ReactNode;
 }) {
+  const toast = useToast();
+  const tenant = useTenantIdentity();
+  const licence = useLicenceStatus();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<ProductListItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [summary, setSummary] = useState<BarcodeSummary | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [justMade, setJustMade] = useState<string[]>([]);
+  const [job, setJob] = useState<PrintJobStatus | null>(null);
+  const queueRef = useRef<ReturnType<typeof createPrintQueue> | null>(null);
+  const queue = useCallback(() => (queueRef.current ??= createPrintQueue()), []);
 
   useEffect(() => {
     let alive = true;
@@ -46,7 +88,132 @@ export function ProductsView({
       alive = false;
       window.clearTimeout(id);
     };
-  }, [query, catalogVersion]);
+  }, [query, catalogVersion, version]);
+
+  useEffect(() => {
+    let alive = true;
+    void barcodeSummary().then(
+      (s) => {
+        if (alive) setSummary(s);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [catalogVersion, version]);
+
+  useEffect(() => {
+    const q = queue();
+    return q.subscribe(() => {
+      const latest = q.getRecentJobs().find((j) => j.kind === 'stickers');
+      setJob(latest ? { ...latest } : null);
+    });
+  }, [queue]);
+
+  const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
+
+  async function printStickersFor(rows: Awaited<ReturnType<typeof printableBarcodes>>) {
+    if (rows.length === 0) {
+      toast('No in-store barcodes to print yet.', 'stock');
+      return;
+    }
+    const size = stickerSize(loadPrintSettings().labelSize);
+    queue().enqueueStickers(toStickers(rows), size, `${String(rows.length)} barcode sticker${rows.length === 1 ? '' : 's'}`);
+    toast(`Sending ${String(rows.length)} sticker${rows.length === 1 ? '' : 's'} to the label printer`, 'stock');
+  }
+
+  async function printBook(all: boolean) {
+    try {
+      const rows = await printableBarcodes({ all });
+      if (rows.length === 0) {
+        toast(all ? 'No products with a barcode yet.' : 'No in-store barcodes yet: make some first.', 'stock');
+        return;
+      }
+      const stamp = testStamp();
+      await printScanBook(toScanBook(rows), {
+        title: all ? 'Scan book: all products' : 'Scan book: in-store barcodes',
+        pharmacyName: tenant.tradingName,
+        printedOn: todayDdMmYyyy(),
+        ...(stamp ? { stamp } : {}),
+        watermark: licence?.licenceId
+          ? makeWatermark(licence.licenceId, 'scanbook', todayDdMmYyyy(), Date.now())
+          : null,
+      });
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  async function giveAll() {
+    setConfirmAll(false);
+    setError(null);
+    setProgress({ done: 0, total: summary?.withoutBarcode ?? 0 });
+    try {
+      const ids = await makeBarcodesForAll((done, total) => setProgress({ done, total }));
+      setJustMade(ids);
+      setVersion((v) => v + 1);
+      onCatalogChanged?.();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setProgress(null);
+    }
+  }
+
+  async function giveOne(item: ProductListItem) {
+    setError(null);
+    try {
+      const code = await makeBarcodeFor(item.id);
+      toast(`In-store barcode ${code} made for ${item.brandName}`, 'stock');
+      setVersion((v) => v + 1);
+      onCatalogChanged?.();
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  async function printOne(item: ProductListItem) {
+    try {
+      const rows = await printableBarcodes({ all: true, onlyProducts: [item.id] });
+      await printStickersFor(rows);
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  const pageMenu: MenuEntry[] = useMemo(() => {
+    const n = summary?.withoutBarcode ?? 0;
+    const inStore = summary?.inStore ?? 0;
+    return [
+      {
+        label: 'Give every product without a barcode one',
+        hint: String(n),
+        testId: 'menu-assign-all',
+        disabled: n === 0,
+        onSelect: () => setConfirmAll(true),
+      },
+      {
+        label: 'Print stickers for in-store barcodes',
+        hint: String(inStore),
+        testId: 'menu-print-stickers',
+        disabled: inStore === 0,
+        onSelect: () => void printableBarcodes({}).then(printStickersFor, fail),
+      },
+      {
+        label: 'Print the scan book (A4), in-store barcodes',
+        testId: 'menu-print-scanbook',
+        disabled: inStore === 0,
+        onSelect: () => void printBook(false),
+      },
+      {
+        label: 'Print the scan book (A4), every product',
+        testId: 'menu-print-scanbook-all',
+        onSelect: () => void printBook(true),
+      },
+    ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [summary]);
 
   return (
     <div className="space-y-5" data-area="stock">
@@ -57,11 +224,75 @@ export function ProductsView({
             {SEED_GENERICS.length} generics known &middot; prices in whole UGX
           </p>
         </div>
-        <Button variant="primary" data-testid="quick-add-product-btn" onClick={onAdd}>
-          <Icon name="plus" size={16} />
-          Add product (Alt+N)
-        </Button>
+        <div className="flex items-center gap-2">
+          {onCountOpeningStock && (
+            <Button data-testid="count-opening-stock-btn" onClick={onCountOpeningStock}>
+              <Icon name="box" size={16} />
+              Count opening stock
+            </Button>
+          )}
+          <Button variant="primary" data-testid="quick-add-product-btn" onClick={onAdd}>
+            <Icon name="plus" size={16} />
+            Add product (Alt+N)
+          </Button>
+          <OverflowMenu entries={pageMenu} label="Barcodes and printing" testId="products-more" />
+        </div>
       </div>
+
+      {confirmAll && (
+        <Banner tone="brand" data-testid="assign-all-confirm" className="flex flex-wrap items-center justify-between gap-3">
+          <span>
+            {String(summary?.withoutBarcode ?? 0)} products have no barcode. Give each an in-store barcode? These are
+            numbers starting with 2, which are reserved for a shop&rsquo;s own use, so they never clash with a
+            manufacturer&rsquo;s code. Searching by name works as before.
+          </span>
+          <span className="flex gap-2">
+            <Button variant="primary" size="sm" data-testid="assign-all-go" onClick={() => void giveAll()}>
+              Give barcodes
+            </Button>
+            <Button size="sm" onClick={() => setConfirmAll(false)}>
+              Cancel
+            </Button>
+          </span>
+        </Banner>
+      )}
+      {progress && (
+        <Banner tone="brand" role="status" data-testid="assign-all-progress">
+          Making barcodes: {String(progress.done)} of {String(progress.total)}
+        </Banner>
+      )}
+      {justMade.length > 0 && !progress && (
+        <Banner tone="ok" data-testid="assign-all-done" className="flex flex-wrap items-center justify-between gap-3">
+          <span>{String(justMade.length)} product{justMade.length === 1 ? '' : 's'} now {justMade.length === 1 ? 'has' : 'have'} an in-store barcode.</span>
+          <span className="flex gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="print-new-stickers"
+              onClick={() => void printableBarcodes({ onlyProducts: justMade }).then(printStickersFor, fail)}
+            >
+              Print {String(justMade.length)} stickers
+            </Button>
+            <Button size="sm" data-testid="print-new-scanbook" onClick={() => void printBook(false)}>
+              Print the scan book
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setJustMade([])}>
+              Dismiss
+            </Button>
+          </span>
+        </Banner>
+      )}
+      {job && (
+        <Banner tone={job.status === 'failed' ? 'expired' : 'brand'} role="status" data-testid="sticker-job">
+          Stickers ({job.receiptNumber}): {job.status}
+          {job.error ? `: ${job.error}` : ''}
+          {job.status === 'failed' && (
+            <Button size="sm" className="ml-2" onClick={() => queue().retry(job.id)}>
+              Try again
+            </Button>
+          )}
+        </Banner>
+      )}
 
       <GlassPanel area="stock" className="space-y-3 p-4">
         <div className="flex flex-wrap items-start gap-2">
@@ -103,6 +334,7 @@ export function ProductsView({
             {items.map((item) => (
               <li
                 key={item.id}
+                data-testid="catalogue-item"
                 className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
               >
                 <div className="min-w-0">
@@ -113,7 +345,21 @@ export function ProductsView({
                   <div className="text-xs text-fg-3">
                     {item.dosageForm}
                     {item.genericName ? ` · ${item.genericName}` : ''} · {item.regClass}
-                    {item.barcode ? ` · ${item.barcode}` : ''}
+                    {item.barcode ? (
+                      <>
+                        {' · '}
+                        <span data-testid="item-barcode">{item.barcode}</span>
+                        {item.inStoreBarcode && (
+                          <span className="ml-1 rounded bg-glass-1 px-1" title="A barcode made by this shop (it starts with 2). Print it as a sticker for the pack or shelf.">
+                            in-store
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="ml-1" data-testid="item-no-barcode">
+                        {' · '}no barcode
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
@@ -123,6 +369,11 @@ export function ProductsView({
                   <span className="ds-num whitespace-nowrap font-bold text-fg-1">
                     {formatUgx(ugx(item.packPriceUgx))}
                   </span>
+                  <ItemMenu
+                    item={item}
+                    onMake={() => void giveOne(item)}
+                    onPrint={() => void printOne(item)}
+                  />
                 </div>
               </li>
             ))}
@@ -132,4 +383,24 @@ export function ProductsView({
       {footer}
     </div>
   );
+}
+
+/** The "…" menu of one product row; it shows nothing when it has nothing to offer. */
+function ItemMenu({
+  item,
+  onMake,
+  onPrint,
+}: {
+  item: ProductListItem;
+  onMake: () => void;
+  onPrint: () => void;
+}) {
+  const entries: MenuEntry[] = [];
+  if (item.barcode === null) {
+    entries.push({ label: 'Make an in-store barcode', testId: 'item-make-barcode', onSelect: onMake });
+  } else if (isValidEan13(item.barcode)) {
+    entries.push({ label: 'Print barcode sticker', testId: 'item-print-sticker', onSelect: onPrint });
+  }
+  if (entries.length === 0) return null;
+  return <OverflowMenu label={`More for ${item.brandName}`} testId="item-more" entries={entries} />;
 }
