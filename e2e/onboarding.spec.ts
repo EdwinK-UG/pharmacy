@@ -461,3 +461,32 @@ test('Quick Add refuses an empty selling price (a product must not silently sell
   await page.getByTestId('qa-submit').click(); // an explicit 0 is allowed
   await expect(page.getByTestId('qa-brand')).toHaveCount(0);
 });
+
+test('the dictionary also holds the herbal lists and registrations no longer in the current register', async ({
+  page,
+}) => {
+  const external = await blockExternal(page);
+  await openApp(page);
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await page.getByTestId('oc-label').fill('Shelf H');
+  await page.getByTestId('oc-start').click();
+
+  // An older-list registration is still offered, with a small note, never hidden.
+  await page.getByTestId('oc-search').fill('clopixol acuphase');
+  const old = page.getByTestId('oc-suggestion-nda').first();
+  await expect(old).toContainText('NDA/MAL/HDP/0051');
+  await expect(old.getByTestId('nda-not-current')).toContainText('Not in the current NDA register');
+
+  // A local traditional herbal (a different number format, no generic name or strength).
+  await page.getByTestId('oc-search').fill('samona herbal soap');
+  const herbal = page.getByTestId('oc-suggestion-nda').first();
+  await expect(herbal).toContainText('HDA094');
+  await expect(herbal).toContainText('NDA local traditional herbal');
+  await expect(herbal.getByTestId('nda-not-current')).toHaveCount(0);
+  await herbal.click();
+  await expect(page.getByTestId('qa-nda-chip')).toContainText('HDA094');
+  await expect(page.getByTestId('qa-brand')).toHaveValue('Samona Herbal Soap');
+  await expect(page.getByTestId('qa-price')).toHaveValue('');
+  expect(external).toEqual([]);
+});

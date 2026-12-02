@@ -1,5 +1,10 @@
 import { PRODUCT_KIND_LABELS } from '@dawa/core';
-import { describePack, ndaEntryDetail, ndaEntryLabel } from '@dawa/core/nda-dictionary';
+import {
+  describePack,
+  NDA_SOURCE_LABELS,
+  ndaEntryDetail,
+  ndaEntryLabel,
+} from '@dawa/core/nda-dictionary';
 import type { RefSuggestion } from '../reference/useNdaSuggestions.js';
 
 /**
@@ -54,9 +59,14 @@ export function NdaSuggestList({
                   {ndaEntryDetail(r.entry)}
                   {r.entry.packs[0] ? ` · ${describePack(r.entry.packs[0])}` : ''}
                 </span>
+                {!r.entry.inCurrentRegister && (
+                  <span data-testid="nda-not-current" className="block text-[11px] text-amber-800">
+                    Not in the current NDA register. You may still hold stock of it.
+                  </span>
+                )}
               </span>
               <span className="shrink-0 rounded bg-sky-50 px-1.5 text-[11px] text-sky-800">
-                NDA register
+                {NDA_SOURCE_LABELS[r.entry.source]}
               </span>
             </>
           ) : (

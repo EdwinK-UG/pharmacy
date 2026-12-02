@@ -18,6 +18,7 @@ import {
 } from '@dawa/core';
 import {
   looksLikeConsumable,
+  NDA_SOURCE_LABELS,
   ndaEntryDetail,
   ndaEntryLabel,
   searchNonDrug,
@@ -686,8 +687,16 @@ export function OpeningCountView({
                               <span className="block text-xs text-fg-3">
                                 {ndaEntryDetail(s.entry)} · {s.entry.nda}
                               </span>
+                              {!s.entry.inCurrentRegister && (
+                                <span
+                                  data-testid="nda-not-current"
+                                  className="block text-xs text-amber-800"
+                                >
+                                  Not in the current NDA register. You may still hold stock of it.
+                                </span>
+                              )}
                             </span>
-                            <Pill tone="neutral">New · from NDA register</Pill>
+                            <Pill tone="neutral">New · {NDA_SOURCE_LABELS[s.entry.source]}</Pill>
                           </>
                         ) : (
                           <>

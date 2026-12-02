@@ -100,4 +100,6 @@ implementation in a follow-up commit or milestone.
 | Q87 | Contents of the built-in non-drug list | "Generic: no brands or specs invented." | Names (with the sizes the trade itself uses, such as 22G and 5 ml), a kind, and unit names only. No box quantities, brands or prices. | §6 | `defaulted` |
 | Q88 | The candidate matcher and the invoice reader | Suggestions only; catalogue and supplier aliases win first; names only. | Exported as `rankCandidates` and not wired in; a P2 carry-over. A consumable line never gets an NDA drug. | §5.3 | `deferred` |
 | Q89 | Must a price be typed in Quick Add? | Review of #29: an empty price saved a product at UGX 0. | Yes: empty is refused; a typed `0` is accepted. | §4 | `defaulted` |
-
+| Q90 | What do we do with a registration that is in the 2024 list but not in the 2026 one? | Product owner: keep them; show "not in current NDA register"; never hide. | Kept, flagged `inCurrentRegister: false`, shown with a note, ranked just behind current ones on a tie. | §14.1 | `defaulted` |
+| Q91 | Day or month first in `3/7/2022`? | The 2026 human and herbal files read month first; the local traditional file reads day first. | By list (month first, day first for local traditional); a part above 12 is the day in either. A date it cannot read is left empty. | §14.7 | `defaulted` |
+| Q92 | A pack such as `100GM & 120GM` (no count) | Free text in the local traditional list. | Read as two packs of one piece each, the size kept as the pack content; text with no number stays unreadable and is reported. | §14.7 | `defaulted` |

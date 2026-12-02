@@ -5,7 +5,12 @@ import {
   type RegulatoryClass,
 } from '@dawa/core';
 import { PRODUCT_KIND_LABELS, PRODUCT_KINDS, type ProductKind } from '@dawa/core';
-import { describePack, type NdaEntry, type NonDrugItem } from '@dawa/core/reference';
+import {
+  describePack,
+  NDA_SOURCE_LABELS,
+  type NdaEntry,
+  type NonDrugItem,
+} from '@dawa/core/reference';
 import { useState, type FormEvent } from 'react';
 import {
   barcodeUnitLevel,
@@ -353,9 +358,16 @@ export function QuickAddProductModal({
                 data-testid="qa-nda-chip"
                 className="mt-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs text-sky-900"
               >
-                <strong>From the NDA register</strong> {nda.nda}
-                {nda.country ? ` · made in ${nda.country}` : ''}. Check every field below; the price
-                is yours to set.{' '}
+                <strong>From the {NDA_SOURCE_LABELS[nda.source].toLowerCase()}</strong> {nda.nda}
+                {nda.country ? ` · made in ${nda.country}` : ''}.
+                {!nda.inCurrentRegister && (
+                  <span data-testid="qa-nda-not-current">
+                    {' '}
+                    Not in the current NDA register (an older list): check the pack before you use
+                    it.
+                  </span>
+                )}{' '}
+                Check every field below; the price is yours to set.{' '}
                 <button type="button" className="underline" onClick={clearNda}>
                   Not this one
                 </button>

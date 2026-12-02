@@ -686,8 +686,9 @@ and some supplier invoices with **no batch numbers**. Everything below works wit
 
 ### 14.1 The drug dictionary (autocomplete)
 
-DawaTill carries a copy of the NDA register of human medicines (February 2024, 3,988 entries). It
-works offline, and it is a **reference, not your catalogue**: it never creates a product or any stock
+DawaTill carries a copy of the NDA registers: human medicines (the November 2026 list, plus the
+February 2024 registrations that are no longer in it), human herbal medicines and local traditional
+herbal products (5,095 entries in all). It works offline, and it is a **reference, not your catalogue**: it never creates a product or any stock
 by itself.
 
 - Wherever a product is created (**Add product**, **+ New product…** on Receive, and the count
@@ -702,6 +703,9 @@ by itself.
   10 blisters of 12 tablets, 120 tablets in all). The total is always right; if the strip or blister
   size shown looks wrong for your pack, correct **Units per strip / blister**: the field is always
   editable.
+- A suggestion marked **Not in the current NDA register** comes from the older 2024 list. It is
+  there because you may still hold stock of it; check the pack before you use it. Herbal entries
+  have no generic name or strength: nothing is invented, so those fields stay empty for you to fill.
 - A newer register (NDA publishes one now and then): see §14.7.
 
 ### 14.2 Count opening stock, shelf by shelf
@@ -798,17 +802,28 @@ the line: type it, scan the pack, or tick **No batch on invoice**.
 
 ### 14.7 When NDA publishes a newer register (vendor computer)
 
-Put the new spreadsheet in `data/reference/nda/` named `nda-register-human-YYYY-MM.xlsx`, then:
+Put the new file in `data/reference/nda/`, named for its list and month, and keep the older files
+beside it (an older registration is kept and marked "not in the current register"):
+
+| List | File name |
+|---|---|
+| Human medicines | `nda-register-human-YYYY-MM.xlsx` |
+| Human herbal | `nda-register-herbal-human-YYYY-MM.csv` |
+| Local traditional herbal | `nda-register-local-traditional-herbal-YYYY-MM.csv` |
+
+Then:
 
 ```
 pnpm build                 # the build script uses the compiled core
-pnpm nda:build             # writes apps/web/src/reference/nda-dictionary.json from the newest file
-pnpm nda:check             # (CI does this) fails if the committed file is not what the register builds
+pnpm nda:build             # reads every file in that folder, writes apps/web/src/reference/nda-dictionary.json
+pnpm nda:check             # (CI does this) fails if the committed file is not what the files build
 ```
 
-Commit the new `nda-dictionary.json`. The script lists any row it skipped, forms it could not map to a
-DawaTill form, and pack sizes it could not read. Existing products keep their data; the dictionary
-only changes what is suggested from then on.
+Commit the new `nda-dictionary.json`. The newest month of each list is "current"; where a number is in
+several months the newest wins. The script prints the files, the entries per list (and how many are
+not in the current register), and lists any row it skipped, forms it could not map to a DawaTill
+form, and pack sizes it could not read. Existing products keep their data; the dictionary only
+changes what is suggested from then on.
 
 ### 14.8 Items that are not medicines (cannulas, syringes, gloves, pads, sunscreen ...)
 

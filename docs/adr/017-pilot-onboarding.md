@@ -115,3 +115,27 @@ every remaining `up` from the first rebuilding step, performs **one** rebuild, t
   suggestions the person confirms.
 - Reports group by kind where there is no therapeutic class; low-stock counts no-expiry stock as sellable.
 
+
+## Addendum (P1b): the dictionary is a union of four NDA files
+
+The product owner added the November 2026 snapshots (`data/reference/nda/SOURCES.md`). The dictionary is now
+built from every `nda-register-*` file in that folder:
+
+- **Lists and sources.** Human medicines (`nda_human`, xlsx), human herbal (`nda_herbal`, csv) and local
+  traditional herbal (`nda_local_herbal`, csv). Every entry keeps its `source`; a herbal entry has no generic or
+  strength (nothing is invented) and defaults to kind medicine.
+- **Union by NDA number, newest first.** Within a list the newest month wins; a number found only in an older
+  file is **kept** with `inCurrentRegister: false` (the 2026 list has 2,164 fewer numbers than 2024, which looks
+  like registrations not renewed, and pharmacies still hold that stock). The screens show "Not in the current
+  NDA register. You may still hold stock of it." and never hide it; the search gives the current ones a small
+  lead on a tie. A number in two lists belongs to the first; the same number twice inside one file is skipped and
+  reported.
+- **Reading the files.** Header row found by name (the 2026 sheet has a blank and a note column and calls the site
+  "COMPLIANT SITE"); optional generic/strength/licence-holder columns; byte-order mark dropped; the known mojibake
+  (`Â€™`, `Â€—`, `Â€“`) repaired; newlines in names and addresses folded to spaces; a pack cell may hold several
+  lines ("I." / "II." prefixes, `*` as the multiplication sign) or free text ("100GM & 120GM"). Dates are read
+  as Excel serials, ISO text or `a/b/YYYY` (month first in the human and herbal lists, day first in the local
+  traditional one; a part above 12 is always the day). Numbers such as `HDA094`, `THA 1020` or `HDA129/02/16` are
+  kept as they are.
+- **Format 2** of the compact file adds the source and the current flag per entry and lists the files it was
+  built from. Cost: the lazy chunk is 839 KB (was 634 KB); it is still never loaded at start-up.
