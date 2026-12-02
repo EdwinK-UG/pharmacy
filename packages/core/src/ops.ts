@@ -148,6 +148,8 @@ export const BatchReceivedPayloadSchema = z.object({
   movementId: z.string().min(1),
   refType: z.string().nullable().optional(),
   refId: z.string().nullable().optional(),
+  /** True when `batchNo` was made up by the app (no number on the invoice or pack). */
+  batchAuto: z.boolean().optional(),
 });
 
 export const BatchStatusChangedPayloadSchema = z.object({
@@ -288,6 +290,8 @@ export const GrnLinePayloadSchema = z.object({
   costPerBaseUnitUgx: safeInt.nonnegative(),
   lineTotalUgx: safeInt.nonnegative(),
   batchNo: z.string().min(1),
+  /** True when `batchNo` was made up by the app because the invoice and the pack had none. */
+  batchAuto: z.boolean().optional(),
   expiryDate: isoDate,
   gtin: z.string().nullable().optional(),
   locationId: z.string().nullable().optional(),
@@ -868,6 +872,54 @@ export const LedgerRestoredPayloadSchema = z.object({
     .refine((r) => Object.keys(r).length <= 20_000, 'too many redacted ops'),
 });
 
+
+// ---------------------------------------------------------------------------------------------
+// P1 pilot onboarding: opening stock count (see docs/adr/017-opening-stock-count.md)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One counted line of an opening stock count: a new batch with an opening movement, in one op.
+ * `qtyBase` is the quantity in base units; `unitLevel` and `unitQty` keep how it was entered
+ * ("3 boxes") and must agree with the product's unit (checked by the command bus).
+ * `countedAt` is when the quantity was OBSERVED on the shelf: units sold before then were already
+ * gone from the shelf, units sold after it were not (the count reconciles them differently).
+ */
+export const OpeningStockCountedPayloadSchema = z.object({
+  entryId: z.string().min(1),
+  /** Counting happens shelf by shelf; the first entry of a section opens it. */
+  sectionId: z.string().min(1),
+  sectionLabel: z.string().trim().max(60).nullable().optional(),
+  productId: z.string().min(1),
+  batchId: z.string().min(1),
+  movementId: z.string().min(1),
+  batchNo: z.string().min(1),
+  batchAuto: z.boolean().optional(),
+  expiryDate: isoDate,
+  /** 0 when the cost is not known (cost is optional at the shelf). */
+  costPerBaseUnit: safeInt.nonnegative(),
+  qtyBase: safeInt.positive(),
+  unitLevel: z.string().min(1),
+  unitQty: safeInt.positive(),
+  gtin: z.string().nullable().optional(),
+  locationId: z.string().nullable().optional(),
+  countedAt: z.string().min(1),
+});
+
+/** Takes one counted line back (a wrong entry) before its section is finished. */
+export const OpeningStockVoidedPayloadSchema = z.object({
+  entryId: z.string().min(1),
+  /** The reversing movement. */
+  movementId: z.string().min(1),
+  reason: z.string().trim().max(200).nullable().optional(),
+  voidedAt: z.string().min(1),
+});
+
+/** Closes a section: its lines can no longer be edited (use a stock adjustment from then on). */
+export const OpeningSectionFinishedPayloadSchema = z.object({
+  sectionId: z.string().min(1),
+  finishedAt: z.string().min(1),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'backup.completed': BackupCompletedPayloadSchema,
   'ledger.restored': LedgerRestoredPayloadSchema,
@@ -882,6 +934,9 @@ export const OP_PAYLOAD_SCHEMAS = {
   'batch.received': BatchReceivedPayloadSchema,
   'batch.status_changed': BatchStatusChangedPayloadSchema,
   'stock.moved': StockMovedPayloadSchema,
+  'opening_stock.counted': OpeningStockCountedPayloadSchema,
+  'opening_stock.voided': OpeningStockVoidedPayloadSchema,
+  'opening_section.finished': OpeningSectionFinishedPayloadSchema,
   'sale.completed': SaleCompletedPayloadSchema,
   'sale.refunded': SaleRefundedPayloadSchema,
   'sale.voided': SaleVoidedPayloadSchema,

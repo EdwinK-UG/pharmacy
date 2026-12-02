@@ -789,7 +789,7 @@ describe('migration 4: shift_cash_events', () => {
     const h = await setup();
     try {
       const { sql } = await import('kysely');
-      const { runLedgerMigrations } = await import('@dawa/db');
+      const { LATEST_SCHEMA_VERSION, runLedgerMigrations } = await import('@dawa/db');
       await receiveBatch(h, {
         batchId: 'b1',
         productId: 'p1',
@@ -811,7 +811,8 @@ describe('migration 4: shift_cash_events', () => {
       const r = await runLedgerMigrations(h.db, {
         rebuild: async (d) => void (await rebuildProjections(d)),
       });
-      expect(r.to).toBe(4);
+      expect(r.to).toBe(LATEST_SCHEMA_VERSION); // 4 and every later step
+      expect(r.applied[0]).toMatch(/^4:/);
       expect(await projectionSnapshot(h)).toEqual(before);
     } finally {
       h.close();

@@ -194,6 +194,57 @@ async function reconcileUnallocatedStockForBatch(
   }
 }
 
+
+/**
+ * An opening stock count reads what is on the shelf NOW. Goods sold before that moment on "no stock"
+ * (the till's negative-stock path, Q06) were already gone from the shelf when the person counted, so
+ * charging them to the counted batch again would count them twice: the count settles those rows
+ * with no movement (marker `COUNTED`). Goods sold after `countedAt` were still on the shelf when it
+ * was counted, so they ARE charged to the batch (the normal `negative_reconcile` movement, capped
+ * at the batch quantity). Returns the quantity settled each way.
+ */
+async function settleUnallocatedForOpeningCount(
+  trx: DbOrTrx,
+  opId: string,
+  batchId: string,
+  productId: string,
+  countedAt: string,
+  qtyBase: number,
+): Promise<{ absorbedBase: number; reconciledBase: number }> {
+  const earlier = await trx
+    .selectFrom('unallocated_stock_movements')
+    .selectAll()
+    .where('product_id', '=', productId)
+    .where('reconciled_batch_id', 'is', null)
+    .where('created_at', '<=', countedAt)
+    .execute();
+  let absorbedBase = 0;
+  for (const row of earlier) {
+    absorbedBase += Math.abs(row.qty_base);
+    await trx
+      .updateTable('unallocated_stock_movements')
+      .set({ qty_base: 0, reconciled_batch_id: 'COUNTED', reconciled_op_id: opId })
+      .where('id', '=', row.id)
+      .execute();
+  }
+  await reconcileUnallocatedStockForBatch(
+    trx,
+    opId,
+    batchId,
+    productId,
+    qtyBase,
+    'Reconciled a no-stock sale made after the opening count of this item',
+  );
+  const sold = await trx
+    .selectFrom('stock_movements')
+    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
+    .where('batch_id', '=', batchId)
+    .where('ref_type', '=', 'negative_reconcile')
+    .where('op_id', '=', opId)
+    .executeTakeFirst();
+  return { absorbedBase, reconciledBase: Math.abs(Number(sold?.total ?? 0)) };
+}
+
 /** Cash that stayed in the drawer for a sale: cash tendered minus the change handed back. */
 async function saleNetCashUgx(trx: DbOrTrx, saleId: string): Promise<number> {
   const sale = await trx
@@ -737,6 +788,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             received_at: p.receivedAt,
             status: 'available',
             location_id: p.locationId ?? null,
+            batch_auto: p.batchAuto ? 1 : 0,
           })
           .onConflict((oc) => oc.column('id').doNothing())
           .execute();
@@ -793,6 +845,121 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         refId: p.refId ?? null,
         reason: p.reason ?? null,
       });
+      return;
+    }
+
+    case 'opening_stock.counted': {
+      const p = validateOpPayload('opening_stock.counted', op.payload);
+      await trx
+        .insertInto('opening_count_sections')
+        .values({
+          id: p.sectionId,
+          label: p.sectionLabel?.trim() || null,
+          started_at: p.countedAt,
+          started_by: op.actorUserId,
+          finished_at: null,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      await trx
+        .insertInto('batches')
+        .values({
+          id: p.batchId,
+          product_id: p.productId,
+          batch_no: p.batchNo,
+          expiry_date: p.expiryDate,
+          gtin: p.gtin ?? null,
+          supplier_id: null,
+          cost_per_base_unit: p.costPerBaseUnit,
+          received_at: p.countedAt,
+          status: 'available',
+          location_id: p.locationId ?? null,
+          batch_auto: p.batchAuto ? 1 : 0,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      await shouldApplyField(trx, 'batch', p.batchId, 'status', op.hlc, op.id);
+      await recordMovement(trx, {
+        id: p.movementId,
+        opId: op.id,
+        batchId: p.batchId,
+        productId: p.productId,
+        qtyBase: p.qtyBase,
+        type: 'receive',
+        refType: 'opening_count',
+        refId: p.sectionId,
+        reason: 'Opening stock count',
+      });
+      const settled = await settleUnallocatedForOpeningCount(
+        trx,
+        op.id,
+        p.batchId,
+        p.productId,
+        p.countedAt,
+        p.qtyBase,
+      );
+      await trx
+        .insertInto('opening_count_entries')
+        .values({
+          id: p.entryId,
+          section_id: p.sectionId,
+          product_id: p.productId,
+          batch_id: p.batchId,
+          movement_id: p.movementId,
+          qty_base: p.qtyBase,
+          unit_level: p.unitLevel,
+          unit_qty: p.unitQty,
+          batch_no: p.batchNo,
+          batch_auto: p.batchAuto ? 1 : 0,
+          expiry_date: p.expiryDate,
+          cost_per_base_unit: p.costPerBaseUnit,
+          counted_at: p.countedAt,
+          counted_by: op.actorUserId,
+          status: 'active',
+          voided_at: null,
+          absorbed_base: settled.absorbedBase,
+          reconciled_base: settled.reconciledBase,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      return;
+    }
+
+    case 'opening_stock.voided': {
+      const p = validateOpPayload('opening_stock.voided', op.payload);
+      const entry = await trx
+        .selectFrom('opening_count_entries')
+        .selectAll()
+        .where('id', '=', p.entryId)
+        .executeTakeFirst();
+      if (!entry || entry.status === 'voided') return;
+      await recordMovement(trx, {
+        id: p.movementId,
+        opId: op.id,
+        batchId: entry.batch_id,
+        productId: entry.product_id,
+        qtyBase: -entry.qty_base,
+        type: 'adjust',
+        refType: 'opening_count_void',
+        refId: entry.id,
+        reason: p.reason?.trim() || 'Opening stock line taken back',
+      });
+      await trx
+        .updateTable('opening_count_entries')
+        .set({ status: 'voided', voided_at: p.voidedAt })
+        .where('id', '=', entry.id)
+        .execute();
+      return;
+    }
+
+    case 'opening_section.finished': {
+      const p = validateOpPayload('opening_section.finished', op.payload);
+      await trx
+        .updateTable('opening_count_sections')
+        .set({ finished_at: p.finishedAt })
+        .where('id', '=', p.sectionId)
+        .where('finished_at', 'is', null)
+        .execute();
       return;
     }
 
@@ -1018,6 +1185,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
                 received_at: p.postedAt,
                 status: 'available',
                 location_id: line.locationId ?? null,
+                batch_auto: line.batchAuto ? 1 : 0,
               })
               .onConflict((oc) => oc.column('id').doNothing())
               .execute();
@@ -1539,6 +1707,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             received_at: p.createdAt,
             status: 'quarantined',
             location_id: null,
+            batch_auto: origBatch.batch_auto,
           })
           .onConflict((oc) => oc.column('id').doNothing())
           .execute();
@@ -2208,6 +2377,8 @@ export async function rebuildProjections(
     await trx.deleteFrom('payments').execute();
     await trx.deleteFrom('sale_lines').execute();
     await trx.deleteFrom('sales').execute();
+    await trx.deleteFrom('opening_count_entries').execute();
+    await trx.deleteFrom('opening_count_sections').execute();
     await trx.deleteFrom('unallocated_stock_movements').execute();
     await trx.deleteFrom('stock_levels').execute();
     await trx.deleteFrom('stock_movements').execute();

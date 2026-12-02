@@ -55,6 +55,42 @@ export {
   type NdaPackLevel,
   type NdaRegisterRow,
 } from './nda-dictionary.js';
+export {
+  AUTO_BATCH_PREFIX,
+  autoBatchNo,
+  isAutoBatchNo,
+  nextAutoBatchSeq,
+  supplierShortCode,
+} from './auto-batch.js';
+export {
+  assignInternalBarcode,
+  assignInternalBarcodesToAll,
+  cryptoDigits,
+  ean13CheckDigit,
+  isInternalBarcode,
+  isValidEan13,
+  makeInternalEan13,
+  productsWithoutBarcode,
+  uniqueInternalBarcode,
+  type AssignOptions,
+  type BarcodelessProduct,
+  type DigitSource,
+} from './internal-barcode.js';
+export {
+  finishOpeningSection,
+  listOpeningEntries,
+  listOpeningSections,
+  OpeningCountError,
+  productCountState,
+  recordOpeningCount,
+  replaceOpeningCount,
+  voidOpeningCount,
+  type OpeningCountInput,
+  type OpeningCountResult,
+  type OpeningEntryRow,
+  type OpeningSectionSummary,
+  type ProductCountState,
+} from './opening-count.js';
 export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
 export {
   assertMayExport,

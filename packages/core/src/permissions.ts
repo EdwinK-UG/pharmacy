@@ -288,6 +288,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
         ? [need('stock.writeoff', 'Write off stock')]
         : [need('stock.adjust', 'Adjust stock')];
     },
+    'opening_stock.counted': () => [need('stock.adjust', 'Count opening stock')],
+    'opening_stock.voided': () => [need('stock.adjust', 'Correct an opening stock count')],
+    'opening_section.finished': () => [need('stock.adjust', 'Finish an opening stock section')],
     'sale.completed': () => {
       const p = payload as LedgerOpPayloadMap['sale.completed'];
       const out = [need('sale.create', 'Complete a sale')];
