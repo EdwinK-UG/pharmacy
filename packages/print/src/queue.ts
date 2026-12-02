@@ -1,10 +1,11 @@
+import type { BarcodeStickerDoc } from './barcode.js';
 import type { LabelDocument, LabelSize } from './label.js';
 import type { ReceiptDocument, ReceiptOptions } from './receipt.js';
 import type { PrinterTransport } from './transports.js';
 
 export interface PrintJobStatus {
   id: string;
-  kind: 'receipt' | 'labels';
+  kind: 'receipt' | 'labels' | 'stickers';
   /** The sale this job belongs to, for the status line and for reprints. */
   receiptNumber: string;
   status: 'queued' | 'printing' | 'printed' | 'failed';
@@ -13,7 +14,8 @@ export interface PrintJobStatus {
 
 type JobPayload =
   | { kind: 'receipt'; doc: ReceiptDocument; options: ReceiptOptions }
-  | { kind: 'labels'; docs: readonly LabelDocument[]; size: LabelSize };
+  | { kind: 'labels'; docs: readonly LabelDocument[]; size: LabelSize }
+  | { kind: 'stickers'; docs: readonly BarcodeStickerDoc[]; size: LabelSize };
 
 export interface PrintQueueOptions {
   /** A transport call that has not finished after this long is marked failed (default 30 s). */
@@ -47,6 +49,15 @@ export class BackgroundPrintQueue {
   /** Queues a receipt (with its dose section as configured in `options`). */
   enqueue(doc: ReceiptDocument, options: ReceiptOptions = {}): PrintJobStatus {
     return this.add({ kind: 'receipt', doc, options }, doc.receiptNumber);
+  }
+
+  /** Queues one job of in-store barcode stickers (P1). `title` shows in the print status line. */
+  enqueueStickers(
+    docs: readonly BarcodeStickerDoc[],
+    size: LabelSize,
+    title = 'Barcode stickers',
+  ): PrintJobStatus {
+    return this.add({ kind: 'stickers', docs, size }, title);
   }
 
   /** Queues one print job holding every dispensing label of a sale. */
@@ -119,9 +130,14 @@ export class BackgroundPrintQueue {
   }
 
   private run(payload: JobPayload): Promise<void> {
-    return payload.kind === 'receipt'
-      ? this.transport.printReceipt(payload.doc, payload.options)
-      : this.transport.printLabels(payload.docs, payload.size);
+    if (payload.kind === 'receipt') return this.transport.printReceipt(payload.doc, payload.options);
+    if (payload.kind === 'stickers') {
+      const t = this.transport;
+      return t.printBarcodeStickers
+        ? t.printBarcodeStickers(payload.docs, payload.size)
+        : Promise.reject(new Error('This print path cannot print barcode stickers'));
+    }
+    return this.transport.printLabels(payload.docs, payload.size);
   }
 
   private async withTimeout(work: Promise<void>): Promise<void> {
