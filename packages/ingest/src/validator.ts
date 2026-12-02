@@ -10,6 +10,7 @@ export type ValidationCode =
   | 'SHORT_EXPIRY'
   | 'MISSING_EXPIRY'
   | 'MISSING_BATCH'
+  | 'AUTO_BATCH'
   | 'UNMATCHED_PRODUCT'
   | 'PRICE_CHANGE_ALERT'
   | 'DISCREPANCY_NO_REASON'
@@ -55,6 +56,8 @@ export function validateDraftGrn(params: {
   lastCostPerBaseUnitByProductId: ReadonlyMap<string, number>;
   minShelfLifeMonths?: number;
   priceChangeThresholdPct?: number;
+  /** The owner allows automatic batch ids (`receiving.autoBatchId`). Default: not allowed. */
+  autoBatchAllowed?: boolean;
 }): GrnValidationResult {
   const {
     draft,
@@ -64,6 +67,7 @@ export function validateDraftGrn(params: {
     lastCostPerBaseUnitByProductId,
     minShelfLifeMonths = 6,
     priceChangeThresholdPct = 10,
+    autoBatchAllowed = false,
   } = params;
 
   const issues: GrnValidationIssue[] = [];
@@ -107,12 +111,30 @@ export function validateDraftGrn(params: {
       });
     }
     if (!line.batchNo.trim()) {
-      issues.push({
-        code: 'MISSING_BATCH',
-        severity: 'error',
-        lineIndex: line.lineIndex,
-        message: `Line ${String(line.lineIndex + 1)} (${line.description}): batch number is required.`,
-      });
+      const where = `Line ${String(line.lineIndex + 1)} (${line.description})`;
+      if (line.noBatchOnInvoice && autoBatchAllowed) {
+        // Not a block: the delivery goes in under a made-up id that is flagged as automatic.
+        issues.push({
+          code: 'AUTO_BATCH',
+          severity: 'warning',
+          lineIndex: line.lineIndex,
+          message: `${where}: no batch number, so an automatic batch id (NB-...) will be made and flagged. Scan or type the batch from the pack to use the real one. A recall cannot find an automatic batch by number. The expiry is still required.`,
+        });
+      } else if (line.noBatchOnInvoice) {
+        issues.push({
+          code: 'MISSING_BATCH',
+          severity: 'error',
+          lineIndex: line.lineIndex,
+          message: `${where}: marked "No batch on invoice", but there is no batch yet. Scan the pack or type the batch from it, or ask the owner to allow automatic batch ids (Settings, Receiving).`,
+        });
+      } else {
+        issues.push({
+          code: 'MISSING_BATCH',
+          severity: 'error',
+          lineIndex: line.lineIndex,
+          message: `${where}: batch number is required. Type it from the invoice or the pack, scan the pack, or tick "No batch on invoice" if neither shows one.`,
+        });
+      }
     }
 
     // 4. Expiry plausibility (built-in safety block for expired; warning for short-dated)
