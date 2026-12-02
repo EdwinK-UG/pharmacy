@@ -1,6 +1,7 @@
+import { quickAddProduct } from './catalogue-seeds.js';
 import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
-import { quickAddProduct } from './catalogue-seeds.js';
+
 import { requiredPermissions, resolveRolePermissions, roleCan } from './permissions.js';
 import { NO_EXPIRY_DATE } from './product-kind.js';
 import {
@@ -348,6 +349,148 @@ describe('migration 7 (products.lifecycle)', () => {
       await sql.raw('PRAGMA user_version = 6').execute(h.db);
       await runLedgerMigrations(h.db);
       expect(await lifecycleOf(h, 'p-off')).toEqual({ lifecycle: 'discontinued', active: 0 });
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('review fixes (PR #36)', () => {
+  it('a removed product gives its barcode back: the product can be added again with the same barcode, and a rebuild agrees', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p-typo');
+      await h.bus.dispatch(
+        {
+          type: 'product_barcode.upserted',
+          payload: {
+            barcodeId: 'bc-typo',
+            productId: 'p-typo',
+            code: '6161100123456',
+            symbology: 'EAN13',
+            unitLevel: 'tablet',
+          },
+        },
+        h.ctx(),
+      );
+      await remove(h, 'p-typo', 'Typo in name');
+      await quickAddProduct(
+        h.bus,
+        {
+          productId: 'p-right',
+          brandName: 'Panadol',
+          units: UNITS,
+          barcodes: [{ code: '6161100123456', symbology: 'EAN13', unitLevel: 'piece' }],
+        },
+        h.ctx(),
+      );
+      const owner = async () =>
+        await h.db.selectFrom('product_barcodes').select(['code', 'product_id']).execute();
+      expect(await owner()).toEqual([{ code: '6161100123456', product_id: 'p-right' }]);
+      await rebuildProjections(h.db);
+      expect(await owner()).toEqual([{ code: '6161100123456', product_id: 'p-right' }]);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('switching a product on or off needs catalogue.remove, and a removed product cannot be edited or revived', async () => {
+    const h = await setupHarness();
+    try {
+      expect(
+        requiredPermissions('product.upserted', { productId: 'p', fields: { active: false } }).map(
+          (r) => r.permission,
+        ),
+      ).toEqual(['catalogue.edit', 'catalogue.remove']);
+      expect(
+        requiredPermissions('product.upserted', { productId: 'p', fields: { kind: 'other' } }).map(
+          (r) => r.permission,
+        ),
+      ).toEqual(['catalogue.edit']);
+      await addProduct(h, 'p-gone');
+      await remove(h, 'p-gone');
+      await expect(
+        h.bus.dispatch(
+          { type: 'product.upserted', payload: { productId: 'p-gone', fields: { active: true } } },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed and cannot be edited/);
+      expect(await lifecycleOf(h, 'p-gone')).toEqual({ lifecycle: 'removed', active: 0 });
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('a removed product takes nothing new (review NIT of #36)', () => {
+  it('barcode, unit and alias ops on a removed product are refused, and removal releases its alias', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p-x');
+      await h.bus.dispatch(
+        {
+          type: 'supplier.alias_learned',
+          payload: {
+            aliasId: 'al-1',
+            supplierId: 'sup-1',
+            normalizedDescription: 'panadol x',
+            productId: 'p-x',
+            unitLevel: 'tablet',
+            createdAt: new Date().toISOString(),
+          },
+        },
+        h.ctx(),
+      );
+      expect(await h.db.selectFrom('supplier_aliases').select('id').execute()).toHaveLength(1);
+      await remove(h, 'p-x');
+      expect(await h.db.selectFrom('supplier_aliases').select('id').execute()).toHaveLength(0);
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'product_barcode.upserted',
+            payload: {
+              barcodeId: 'bc-x',
+              productId: 'p-x',
+              code: '6161100999999',
+              symbology: 'EAN13',
+              unitLevel: 'tablet',
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed from the catalogue/);
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'product_unit.upserted',
+            payload: {
+              productId: 'p-x',
+              level: 'box',
+              name: 'Box',
+              baseQty: 10,
+              sellPriceUgx: 100,
+              splittable: false,
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed from the catalogue/);
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'supplier.alias_learned',
+            payload: {
+              aliasId: 'al-2',
+              supplierId: 'sup-1',
+              normalizedDescription: 'panadol x',
+              productId: 'p-x',
+              unitLevel: 'tablet',
+              createdAt: new Date().toISOString(),
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed from the catalogue/);
     } finally {
       h.close();
     }

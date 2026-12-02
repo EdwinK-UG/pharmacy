@@ -266,7 +266,8 @@ export function EditProductModal({
                       disabled={busy || !reasonOk || !typedOk}
                       onClick={() =>
                         void run(
-                          () => discontinueProduct(productId, reason.trim(), stockOnHand),
+                          () =>
+                            discontinueProduct(productId, reason.trim(), Math.max(0, stockOnHand)),
                           'Discontinued.',
                           true,
                         )

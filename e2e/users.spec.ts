@@ -158,6 +158,9 @@ test.describe('M10 users, roles & audit', () => {
     // Lock button: nothing behind it can be used, a wrong PIN stays locked.
     await page.getByTestId('session-lock').click();
     await expect(page.getByTestId('lock-screen')).toBeVisible();
+    await expect(page.getByTestId('lock-screen').getByTestId('powered-by')).toHaveText(
+      'Powered by DawaTill · dawatill.app',
+    );
     await page.getByTestId('login-pin').fill('0000');
     await page.getByTestId('login-submit').click();
     await expect(page.getByTestId('login-error')).toContainText('Wrong PIN');

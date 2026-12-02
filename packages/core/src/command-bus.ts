@@ -39,6 +39,7 @@ import { guardExpiryForKind } from './product-kind.js';
 import {
   guardProductKindChange,
   guardProductLifecycle,
+  guardProductNotRemoved,
   guardProductsActive,
 } from './product-lifecycle.js';
 import { HlcClock } from './hlc.js';
@@ -360,6 +361,20 @@ export class CommandBus {
         await guardProductKindChange(
           trx,
           validatedPayload as LedgerOpPayloadMap['product.upserted'],
+        );
+      } else if (
+        cmd.type === 'product_barcode.upserted' ||
+        cmd.type === 'product_unit.upserted' ||
+        cmd.type === 'supplier.alias_learned'
+      ) {
+        await guardProductNotRemoved(
+          trx,
+          (validatedPayload as { productId: string }).productId,
+          cmd.type === 'product_barcode.upserted'
+            ? 'Barcode'
+            : cmd.type === 'product_unit.upserted'
+              ? 'Unit'
+              : 'Supplier alias',
         );
       } else if (cmd.type === 'sale.completed') {
         await guardProductsActive(

@@ -70,6 +70,15 @@ traceability, white-label brand packs, and rules for what a lapsed or tampered l
     never used once a user exists. The data export needs `data.export` (owner by default) once the
     ledger has users, and credential hashes are redacted from op payloads (Q54).
 
+## Amendment 2026-12-02 (S1): attribution is on by default
+
+Owner decision (relayed): every client build shows "Powered by DawaTill · dawatill.app" by default.
+Whether removal is ever offered (for example as a paid option) is open; only the vendor can turn it
+off, per licence. So `showAttribution` (Q14) is still honoured: the app and the receipt layout hide
+the credit only when the verified licence says `false`. No licence, an invalid licence, and every
+test or demo build always show it. The vendor CLI warns on `--no-attribution`. Licence schema and
+cryptography are unchanged.
+
 ## Consequences and known limits
 
 - A determined cracker can patch the web bundle; layers 1–4 of PLAN §14.3 (identity binding,

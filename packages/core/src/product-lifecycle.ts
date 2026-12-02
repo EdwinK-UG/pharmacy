@@ -142,6 +142,14 @@ export async function guardProductKindChange(
   trx: Trx,
   p: LedgerOpPayloadMap['product.upserted'],
 ): Promise<void> {
+  const state = await trx
+    .selectFrom('products')
+    .select(['brand_name', 'lifecycle'])
+    .where('id', '=', p.productId)
+    .executeTakeFirst();
+  if (state?.lifecycle === 'removed') {
+    throw new ProductLifecycleError(`${state.brand_name} was removed and cannot be edited`);
+  }
   if (p.fields.kind !== 'medicine') return;
   const product = await trx
     .selectFrom('products')
@@ -178,4 +186,20 @@ export async function guardProductsActive(
       ? `${what}: ${bad.brand_name} was removed from the catalogue`
       : `${what}: ${bad.brand_name} is a discontinued product. Reactivate it on the Products screen first.`,
   );
+}
+
+/** Barcode, unit and supplier-alias ops cannot attach anything to a product that was removed. */
+export async function guardProductNotRemoved(
+  trx: Trx,
+  productId: string,
+  what: string,
+): Promise<void> {
+  const row = await trx
+    .selectFrom('products')
+    .select(['brand_name', 'lifecycle'])
+    .where('id', '=', productId)
+    .executeTakeFirst();
+  if (row?.lifecycle === 'removed') {
+    throw new ProductLifecycleError(`${what}: ${row.brand_name} was removed from the catalogue`);
+  }
 }

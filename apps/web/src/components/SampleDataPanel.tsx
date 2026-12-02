@@ -29,7 +29,9 @@ export function SampleDataPanel({ onLoaded }: { onLoaded: () => Promise<void> | 
     setBusy(true);
     setMessage(null);
     try {
-      const s = await loadSampleData(Date.now(), (done, total) => setProgress({ done, total }));
+      const s = await loadSampleData({
+        onProgress: (done, total) => setProgress({ done, total }),
+      });
       setLoaded(true);
       await onLoaded();
       setMessage({

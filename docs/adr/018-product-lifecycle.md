@@ -58,6 +58,16 @@ remove every OPFS entry (retrying while the old page lets go), clear local and s
 reload. A typed `ERASE` is required. `pnpm check:dist` fails a production bundle containing the
 button or the pending-note key.
 
+## Addendum (review of PR #36)
+
+- `product.removed` also deletes the product's `product_barcodes` and `supplier_aliases` rows and
+  clears its unit barcodes, so the real pack barcode can go on the product added again. The till's
+  "discontinued" answer covers discontinued products only.
+- `product.upserted { active }` now needs `catalogue.remove` too, shares the single `lifecycle`
+  register with the three ops (so devices converge), cannot touch a removed product, and any
+  `product.upserted` on a removed product is refused. New-product ops no longer carry `active: true`
+  (the default).
+
 ## Addendum (P1c-2): whole-register sample data and the Sell "Not in your products" row
 
 - **Sample data** is now the whole dictionary: `selectAllDemoProducts` returns every entry with a
@@ -72,3 +82,13 @@ button or the pending-note key.
 - **Sell** looks the typed text up in the NDA dictionary (the existing worker, debounced) only when no
   catalogue hit holds every typed word. It creates nothing; "Add product" opens Quick Add filled from
   the entry. Without `catalogue.edit` the person sees "Not found. Ask the owner to add it."
+
+## Addendum (P1c-2 follow-ups)
+
+- The core also refuses `product_barcode.upserted`, `product_unit.upserted` and `supplier.alias_learned`
+  for a removed product (`guardProductNotRemoved`).
+- The test-build erase uses the demo's all-or-nothing `wipeBrowserData` (S2). If a file is still
+  held (a second tab), nothing is cleared, the pending note stays, and the page shows "Close the
+  other windows, then reload" instead of reloading in a loop.
+- The public demo keeps a quick 500-product set (`loadSampleData({ limit: 500 })`, best-sellers
+  first); test builds load the whole register.

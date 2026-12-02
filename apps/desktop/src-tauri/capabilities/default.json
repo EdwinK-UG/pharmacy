@@ -10,6 +10,9 @@
       "allow": [
         {
           "url": "https://accounts.google.com/*"
+        },
+        {
+          "url": "https://dawatill.app/*"
         }
       ]
     }

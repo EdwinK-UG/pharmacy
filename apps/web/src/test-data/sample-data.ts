@@ -55,8 +55,12 @@ export async function hasSampleData(): Promise<boolean> {
 }
 
 export async function loadSampleData(
-  nowMs: number = Date.now(),
-  onProgress?: (done: number, total: number) => void,
+  options: {
+    nowMs?: number;
+    onProgress?: (done: number, total: number) => void;
+    /** Only the first N products of the set (the public demo uses a quick 500; test builds use all). */
+    limit?: number;
+  } = {},
 ): Promise<DemoGenerationSummary & { loadMs: number }> {
   if (!__DAWA_TEST_MODE__) {
     throw new SampleDataError('Sample data is available in test builds only');
@@ -71,16 +75,19 @@ export async function loadSampleData(
   const dictionary = (await import('../reference/nda-dictionary.json')) as unknown as {
     default: NdaDictionaryFile;
   };
-  const catalogue = selectAllDemoProducts(decodeNdaDictionary(dictionary.default)).specs;
+  const catalogue = selectAllDemoProducts(decodeNdaDictionary(dictionary.default)).specs.slice(
+    0,
+    options.limit,
+  );
   const summary = await generateDemoCatalogueAndSales(db, {
     catalogue,
     daysOfSales: SAMPLE_DAYS_OF_SALES,
     salesPerDay: SAMPLE_SALES_PER_DAY,
     salesPoolSize: SAMPLE_SALES_POOL,
-    ...(onProgress ? { onProgress } : {}),
+    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     // Selling history ends today and stock expires in the months after it, so alerts, FEFO and
     // reports all have something real-looking to show.
-    endTimestampMs: nowMs,
+    endTimestampMs: options.nowMs ?? Date.now(),
     tenantId: 'ten-local',
     branchId: 'br-main',
     deviceId: SAMPLE_DEVICE_ID,

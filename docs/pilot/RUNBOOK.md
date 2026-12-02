@@ -253,6 +253,11 @@ A test build can never be used as a real till: the real app refuses the test lic
 
 ## 3. Activating the licence
 
+> **Release gate:** the app's **Send activation request** button opens `https://dawatill.app/activate/`.
+> Do not hand out an installer that has this button until that address shows the DawaTill request
+> form (docs/hosting/CLOUDFLARE.md, "Marketing site and app.dawatill.app", steps M1 to M7). Otherwise
+> the pharmacist lands on the app's own activation screen. "Copy code" always works.
+
 The licence is tied to this one PC. This is done by exchanging short codes, so the PC does not need
 internet.
 

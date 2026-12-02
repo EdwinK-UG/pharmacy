@@ -304,3 +304,21 @@ describe('discontinued products at the till (P1c)', () => {
     expect(store.snapshot().discontinuedBarcodes.size).toBe(0);
   });
 });
+
+describe('a removed product gives its barcode to the product added again (review of #36)', () => {
+  it('scanning the released code finds the new product, not a "discontinued" one', async () => {
+    const { l, store } = await setup();
+    await l.addProduct('p-typo', 'Amoxill', '6161100555555'); // no stock, so it has no history
+    await l.bus.dispatch(
+      { type: 'product.removed', payload: { productId: 'p-typo', reason: 'Typo in the name' } },
+      l.ctx(),
+    );
+    // Added again, with the same pack barcode.
+    await l.addProduct('p-amx2', 'Amoxil Right', '6161100555555');
+    await store.reloadAll(1);
+    const cat = store.snapshot();
+    expect(cat.barcodeToProductId.get('6161100555555')).toBe('p-amx2');
+    expect(cat.discontinuedBarcodes.has('6161100555555')).toBe(false);
+    expect(cat.productsById.has('p-typo')).toBe(false);
+  });
+});

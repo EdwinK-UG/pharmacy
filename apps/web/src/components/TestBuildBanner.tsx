@@ -1,4 +1,5 @@
 import { TEST_STAMP } from '@dawa/licensing';
+import { DemoBanner } from './DemoBanner.js';
 
 /**
  * The persistent TEST BUILD strip of staging and preview builds (ADR-016). It is rendered ONLY when
@@ -9,6 +10,8 @@ import { TEST_STAMP } from '@dawa/licensing';
  */
 export function TestBuildBanner() {
   if (!__DAWA_TEST_MODE__) return null;
+  // The public demo has its own, calmer strip (DemoBanner); staging and previews keep this red one.
+  if (__DAWA_DEMO__) return <DemoBanner />;
   return (
     <div
       role="status"

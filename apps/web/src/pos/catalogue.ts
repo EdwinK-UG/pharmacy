@@ -32,7 +32,7 @@ export interface PosCatalogue {
   /** Barcodes of ACTIVE products only. */
   barcodeToProductId: ReadonlyMap<string, string>;
   /**
-   * Barcodes of discontinued or removed products, with the product's name: a scan of one of these
+   * Barcodes of discontinued products, with the product's name: a scan of one of these
    * says "discontinued product" instead of selling it or claiming the barcode is unknown (P1c).
    */
   discontinuedBarcodes: ReadonlyMap<string, string>;
@@ -129,8 +129,12 @@ export async function loadWholeCatalogue(
     db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
     // Same query as `loadBatchesOf`, so an incremental refresh equals a full load.
     batchesWithStock(db).execute(),
-    // Discontinued and removed products: only their names, to answer a scan of their barcode.
-    db.selectFrom('products').select(['id', 'brand_name']).where('active', '=', 0).execute(),
+    // Discontinued products (a removed one has no barcodes left): only their names, to answer a scan of their barcode.
+    db
+      .selectFrom('products')
+      .select(['id', 'brand_name'])
+      .where('lifecycle', '=', 'discontinued')
+      .execute(),
   ]);
 
   const inactiveName = new Map(inactive.map((p) => [p.id, p.brand_name]));

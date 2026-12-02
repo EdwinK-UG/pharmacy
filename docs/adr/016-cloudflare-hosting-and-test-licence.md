@@ -173,3 +173,16 @@ checked by `scripts/verify-deployed-headers.mjs <url> --expect <env>` after the 
   against Drive sign-in and OCR workers on a real deployment); refuse to *restore* a test-stamped
   backup into a production install (today the restored ledger just cannot sell); run
   `pnpm test:testbuild` (the test-build browser test) in CI if the owner wants it gated.
+
+## Amendment 2026-12-02 (S2): the DEMO build
+
+A fourth `DAWA_ENV`, `demo`, serves the public demo at `demo.dawatill.app` (its own Pages project).
+It reuses the test-licence path (`__DAWA_TEST_MODE__` is true, only the built-in test key is trusted,
+production-side rejection of the test key is unchanged) and adds `__DAWA_DEMO__`. Differences from a
+TEST build: a calmer "DEMO" strip, the stamp `DEMO, NOT A REAL RECEIPT`, the licence name
+"Demo Pharmacy, Kampala", sample data loaded automatically after first sign-in (through the existing
+`loadSampleData` entry point), and a "Reset demo" that erases the browser's data at the next start.
+Guards mirror the production/staging ones: explicit `DAWA_ENV=demo` only; refuse any real licence key
+or `DAWA_PRODUCTION_BRANCH`; a run-time host guard (demo never on dawatill.app / app.dawatill.app, others
+never on demo.dawatill.app); and `check:dist` forbids the demo markers in a production build.
+Runbook: docs/hosting/CLOUDFLARE.md, "Demo site".
