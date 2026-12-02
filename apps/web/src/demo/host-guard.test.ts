@@ -38,6 +38,11 @@ describe('demo / real host guard', () => {
       expect(hostProblem(false, h)).toBeNull();
     }
   });
+  it('a demo build refuses to run inside the desktop app, on any host; other builds are unaffected', () => {
+    expect(hostProblem(true, 'tauri.localhost', true)).toMatch(/desktop app/);
+    expect(hostProblem(true, 'demo.dawatill.app', true)).toMatch(/desktop app/);
+    expect(hostProblem(false, 'tauri.localhost', true)).toBeNull();
+  });
   it('a look-alike host is not confused with the real ones', () => {
     expect(hostProblem(true, 'notdawatill.app')).toBeNull();
     expect(hostProblem(true, 'demo.dawatill.app.evil.example')).toBeNull();

@@ -65,7 +65,8 @@ export function resetIsPending(env: Pick<ResetEnv, 'localStorage'> = browserEnv(
 
 /**
  * Erases the demo's data in this browser. A file may be briefly locked while the old page's worker
- * shuts down, so each entry is retried a few times. Returns the names it could not remove.
+ * shuts down, so each entry is retried a few times. Returns the names it could not remove; when
+ * there are any, NOTHING else is cleared (all or nothing).
  */
 export async function wipeBrowserData(env: ResetEnv = browserEnv()): Promise<string[]> {
   const stuck: string[] = [];
@@ -86,6 +87,10 @@ export async function wipeBrowserData(env: ResetEnv = browserEnv()): Promise<str
       if (!removed) stuck.push(name);
     }
   }
+  // All or nothing: if a file is still held (for example by a second tab that has the database open),
+  // leave local storage and IndexedDB alone too. Clearing them under a running tab would half-reset
+  // the demo; the note stays, so the next clean start finishes the job.
+  if (stuck.length > 0) return stuck;
   for (const name of await env.idbNames()) await env.idbDelete(name);
   env.sessionStorage.clear();
   env.localStorage.clear();
