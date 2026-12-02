@@ -316,12 +316,16 @@ async function main() {
     if (!target) throw new Error(`--assert-variant ${args.assertVariant} not found`);
     const rates = ev.headlineRates(target.metrics);
     const failed = [];
-    for (const rule of args.assert.split(',').map((r) => r.trim()).filter(Boolean)) {
+    for (const rule of args.assert
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean)) {
       const m = /^([A-Za-z0-9]+)\s*>=\s*([\d.]+)$/.exec(rule);
       if (!m) throw new Error(`Bad --assert rule "${rule}" (use name>=percent)`);
       const got = rates[m[1]];
       if (got === undefined) throw new Error(`Unknown rate "${m[1]}" in --assert`);
-      if (got === null || got < Number(m[2])) failed.push(`${m[1]} ${got === null ? 'n/a' : got.toFixed(1)} < ${m[2]}`);
+      if (got === null || got < Number(m[2]))
+        failed.push(`${m[1]} ${got === null ? 'n/a' : got.toFixed(1)} < ${m[2]}`);
     }
     if (failed.length > 0) {
       console.error(`ASSERTION FAILED (${target.name}): ${failed.join('; ')}`);

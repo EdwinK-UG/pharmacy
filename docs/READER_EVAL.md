@@ -158,7 +158,20 @@ CI runs the gate (`reader-eval.mjs --flags all --assert ...`) in the e2e job and
 Measured on the synthetic set (this container, headless Chromium, wasm, one CPU thread; the numbers
 are about the synthetic renderer, **not** a forecast for real photos):
 
-SYNTHETIC_TABLE
+| Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
+| --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
+| baseline (none) | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
+| blue-ink | 52.9 | 46.5 | 52.9 | 52.9 | 52.9 | 36.8 | 36.8 | 50.0 | 4265 |
+| deskew | 93.5 | 100.0 | 93.5 | 93.5 | 93.5 | 77.6 | 88.2 | 87.5 | 3646 |
+| reference | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
+| layout-memory | 58.0 | 52.3 | 58.0 | 58.0 | 58.0 | 44.7 | 46.1 | 50.0 | 4022 |
+| row-check | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
+| cleanup | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 94.7 | 100.0 | 100.0 | 4046 |
+
+Percent of the 138 truth lines (end-to-end, a missed line counts as wrong). `reference`, `row-check`
+and `cleanup` show no change alone: matching and flags do not alter these cells, and the synthetic
+set has no misread row to flag. Their unit tests cover them.
 
 ## 6. Private-set workflow (for the machine that holds the real invoices)
 
