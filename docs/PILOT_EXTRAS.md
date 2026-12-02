@@ -45,7 +45,7 @@ GitHub repo:
 
 ## Distribution & activation (proposed 2026-11-28, pending owner decisions)
 
-- **Download page** on Cloudflare Pages (`dawatill.com/download`):
+- **Download page** on the marketing site (`dawatill.app/download`, Cloudflare Pages project `dawatill-site`, `apps/site`):
   - The Windows installer and update files are hosted in **Cloudflare R2**. Pages has a
     25 MB per-file limit, and the private repo's GitHub Releases are not public.
   - The page links "Use in browser" (the PWA) and "Download for Windows".
@@ -69,8 +69,10 @@ GitHub repo:
 - **Code signing** before wide rollout, to avoid SmartScreen warnings: an OV certificate, or
   a cheaper cloud signing service.
 - **Brand decided:** **DawaTill**. **`dawatill.app` is registered and live** (production web app,
-  2026-12-03). `dawatill.com` is not registered yet. The download page will live at
-  `dawatill.app/download` unless `.com` is bought later.
+  2026-12-03). `dawatill.com` is not registered yet. `dawatill.app` is the **marketing site**
+  (what it does, a demo video, Download, the activation-request form, privacy). The POS web app
+  moves to **`app.dawatill.app`** (docs/hosting/CLOUDFLARE.md, "Marketing site and app.dawatill.app").
+  The installer is hosted on R2 at a download address such as `downloads.dawatill.app`.
 
 ## Free trial & sales demo (proposed 2026-11-28)
 

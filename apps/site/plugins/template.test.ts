@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { siteConfig, type SiteConfig } from '../site.config.mjs';
+import { buildHeadersFile, renderTemplate, templateValues } from './template.js';
+
+const empty: SiteConfig = {
+  ...siteConfig,
+  companyName: '',
+  whatsappNumber: '',
+  phone: '',
+  email: '',
+  downloadUrl: '',
+  videoUrl: '',
+  turnstileSiteKey: '',
+};
+const full: SiteConfig = {
+  ...empty,
+  companyName: 'Example Ltd',
+  whatsappNumber: '+256 700 000 000',
+  phone: '+256 700 000 000',
+  email: 'hello@example.com',
+  downloadUrl: 'https://downloads.example.com/DawaTill-Setup.exe',
+};
+
+describe('templates', () => {
+  it('hides blocks whose value is not set, shows them when set, and escapes values', () => {
+    const t =
+      'A<!--if:whatsappLink-->[{{whatsappLink}}]<!--/if:whatsappLink--><!--ifnot:whatsappLink-->none<!--/ifnot:whatsappLink-->';
+    expect(renderTemplate(t, empty)).toBe('Anone');
+    expect(renderTemplate(t, full)).toBe('A[https://wa.me/256700000000]');
+    expect(templateValues({ ...full, companyName: '<script>"x"' })['companyName']).toBe(
+      '&lt;script&gt;&quot;x&quot;',
+    );
+  });
+  it('fails the build on a typo instead of shipping {{typo}}', () => {
+    expect(() => renderTemplate('{{nope}}', empty)).toThrow(/Unknown/);
+    expect(() => renderTemplate('<!--if:nope-->x<!--/if:nope-->', empty)).toThrow(/Unknown/);
+  });
+  it('marks the current page in a partial', () => {
+    const out = renderTemplate('<!--include:h page=home-->', empty, {
+      h: '<a{{current_home}}>1</a><a{{current_x}}>2</a>',
+    });
+    expect(out).toBe('<a aria-current="page">1</a><a>2</a>');
+  });
+  it('drops a non-https download or video address', () => {
+    expect(templateValues({ ...full, downloadUrl: 'javascript:alert(1)' })['downloadUrl']).toBe('');
+    expect(
+      templateValues({ ...full, downloadUrl: 'http://insecure.example.com/a.exe' })['downloadUrl'],
+    ).toBe('');
+  });
+  it('video slot: placeholder, file, and click-to-load embed', () => {
+    expect(templateValues(empty)['video']).toContain('Demo video coming soon');
+    expect(templateValues({ ...empty, videoUrl: '/video/demo.mp4' })['video']).toContain('<video');
+    const embed = templateValues({
+      ...empty,
+      videoUrl: 'https://www.youtube-nocookie.com/embed/abc',
+    })['video'];
+    expect(embed).toContain('data-embed="https://www.youtube-nocookie.com/embed/abc"');
+    expect(embed).not.toContain('<iframe');
+  });
+});
+
+describe('_headers', () => {
+  const rules = (text: string) => text.split('\n').filter((l) => l && !l.startsWith('#'));
+  it('has the security headers and exactly one Cache-Control per path rule', () => {
+    const h = buildHeadersFile(empty);
+    expect(h).toContain('X-Content-Type-Options: nosniff');
+    expect(h).toContain("frame-ancestors 'none'");
+    expect(h).toContain("script-src 'self';");
+    const blocks = rules(h)
+      .join('\n')
+      .split(/\n(?=\S)/);
+    for (const b of blocks.slice(1))
+      expect(b.match(/Cache-Control/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    expect(rules(h).filter((l) => !l.startsWith(' ')).length).toBeLessThanOrEqual(100);
+  });
+  it('allows Turnstile and the video host only when configured', () => {
+    const h = buildHeadersFile({
+      ...empty,
+      turnstileSiteKey: 'k',
+      videoUrl: 'https://www.youtube-nocookie.com/embed/abc',
+    });
+    expect(h).toContain("script-src 'self' https://challenges.cloudflare.com");
+    expect(h).toContain(
+      'frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com',
+    );
+    expect(buildHeadersFile(empty)).toContain("frame-src 'none'");
+  });
+});

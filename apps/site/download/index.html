@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <!--include:head-->
+    <title>Download {{productName}} for Windows</title>
+    <meta
+      name="description"
+      content="Download the {{productName}} installer for Windows, or use {{productName}} in your browser."
+    />
+    <link rel="canonical" href="{{siteUrl}}/download/" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <!--include:header page=download-->
+    <main id="main">
+      <section>
+        <div class="wrap narrow">
+          <span class="eyebrow">Download</span>
+          <h1>Get {{productName}} for Windows</h1>
+          <p class="lead">
+            Install it on your counter computer. It works without internet once it is installed.
+          </p>
+
+          <!--if:downloadUrl-->
+          <div class="btn-row">
+            <a class="btn btn-primary" href="{{downloadUrl}}" rel="noopener"
+              >Download for Windows<!--if:downloadVersion-->
+              (version {{downloadVersion}})<!--/if:downloadVersion--></a
+            >
+            <a class="btn btn-ghost" href="{{appUrl}}" rel="noopener">Use it in your browser</a>
+          </div>
+          <!--if:downloadSize-->
+          <p class="muted">File size: {{downloadSize}}. Please download on Wi-Fi if you can.</p>
+          <!--/if:downloadSize-->
+          <!--/if:downloadUrl-->
+          <!--ifnot:downloadUrl-->
+          <div class="callout">
+            <h3>The Windows installer is coming soon</h3>
+            <p>
+              We are getting the installer ready. In the meantime you can try {{productName}} in
+              your browser, or contact us and we will send you the installer directly.
+            </p>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="{{appUrl}}" rel="noopener">Use it in your browser</a>
+              <a class="btn btn-ghost" href="/activate/">Contact us / request installation</a>
+            </div>
+          </div>
+          <!--/ifnot:downloadUrl-->
+        </div>
+      </section>
+
+      <section class="alt">
+        <div class="wrap narrow">
+          <div class="section-head"><h2>What you need</h2></div>
+          <table class="req">
+            <tbody>
+              <tr>
+                <th scope="row">Computer</th>
+                <td>Windows 10 or newer, 64-bit. Tested on Windows 10.</td>
+              </tr>
+              <tr>
+                <th scope="row">Memory</th>
+                <td>4 GB or more.</td>
+              </tr>
+              <tr>
+                <th scope="row">Internet</th>
+                <td>Only to download the installer. {{productName}} then works offline.</td>
+              </tr>
+              <tr>
+                <th scope="row">Optional</th>
+                <td>USB barcode scanner and a receipt printer.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <div class="wrap narrow">
+          <div class="callout">
+            <h3>Windows may show a blue warning screen</h3>
+            <p>
+              Our installer is not yet signed with a paid Windows certificate, so Windows
+              SmartScreen may say "Windows protected your PC". This is expected. To continue:
+            </p>
+            <ol>
+              <li>Click <strong>More info</strong>.</li>
+              <li>Click <strong>Run anyway</strong>.</li>
+            </ol>
+            <p>
+              Only run an installer you downloaded from this website or received directly from us.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="alt">
+        <div class="wrap narrow">
+          <div class="section-head">
+            <h2>After you install</h2>
+          </div>
+          <ol class="steps">
+            <li>
+              <h3>Open {{productName}}</h3>
+              <p>The first screen says "This computer is not activated yet".</p>
+            </li>
+            <li>
+              <h3>Press "Send activation request"</h3>
+              <p>
+                Your browser opens our request form with your code filled in. Add your pharmacy
+                details and send it.
+              </p>
+            </li>
+            <li>
+              <h3>Paste the licence we send back</h3>
+              <p>Then accept the agreement and set up your owner sign-in.</p>
+            </li>
+          </ol>
+          <div class="btn-row">
+            <a class="btn btn-ghost" href="/activate/">Open the request form</a>
+          </div>
+          <h3 class="mt-8">Prefer not to install anything?</h3>
+          <p class="muted">
+            You can use {{productName}} in a modern browser at
+            <a href="{{appUrl}}" rel="noopener">{{appUrl}}</a>. Your data is then kept in that
+            browser on that computer, so use the same computer and browser each time, and make
+            regular backups.
+          </p>
+        </div>
+      </section>
+    </main>
+    <!--include:footer-->
+  </body>
+</html>

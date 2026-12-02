@@ -1,0 +1,22 @@
+{
+  "name": "@dawa/site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5174 --strictPort",
+    "build": "vite build && node scripts/check-dist.mjs",
+    "preview": "vite preview --port 4174 --strictPort",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "screenshots": "node scripts/capture-screenshots.mjs"
+  },
+  "dependencies": {
+    "@dawa/licensing": "workspace:*"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.2.1",
+    "tailwindcss": "4.2.1",
+    "vite": "6.4.1"
+  }
+}

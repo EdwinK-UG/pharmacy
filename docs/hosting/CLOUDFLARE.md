@@ -13,7 +13,7 @@ an optional GitHub token (step 4).
 
 | What | Which branch | Where you open it | What it is |
 |---|---|---|---|
-| **Production** | `claude/nice-rubin-dz8yqk` | **`https://dawatill.app`** (live since 2026-12-03; also `https://<project>.pages.dev`) | The real app. Accepts only **real licences** (the vendor key). Looks and behaves exactly like the app you install. |
+| **Production** | `claude/nice-rubin-dz8yqk` | **`https://app.dawatill.app`** once the move below is done (it was `https://dawatill.app` from 2026-12-03; also `https://<project>.pages.dev`). `https://dawatill.app` becomes the marketing site | The real app. Accepts only **real licences** (the vendor key). Looks and behaves exactly like the app you install. |
 | **Staging** | `dev/phase-1` | `https://dev-phase-1.<project>.pages.dev`, later `staging.dawatill.app` | A **TEST BUILD**: sells at once with a built-in test licence. |
 | **Preview** | every other branch and pull request | a new link per branch or PR (GitHub shows it on the PR) | Also a **TEST BUILD**, so you can try a change before it is merged. |
 
@@ -54,7 +54,7 @@ The dashboard changed after this guide was first written. This is the route that
    apply to Production **and** Preview, so do **not** add `DAWA_ENV` or `LICENCE_PUBLIC_KEYS`
    here.
 4. **Save and Deploy**. The production address is `<project>.pages.dev`. It shows
-   "Unlicensed copy" and asks to activate, with no TEST banner. That is correct.
+   "This computer is not activated yet" and asks to activate, with no TEST banner. That is correct.
 5. Open the project → **Settings**. The box at the **top right** says **Production**: that is
    the environment switch, and everything on the page then applies to the live site only.
    Under **Variables and secrets** → **+ Add**: Type **Text**, Name `DAWA_ENV`, Value
@@ -187,7 +187,7 @@ Trust's free plan covers a small team (see the plans page, below).
 
 ## Step 9: your own addresses
 
-**Done (2026-12-03): production is live at `https://dawatill.app`.** The domain was registered at
+**Done (2026-12-03): production went live at `https://dawatill.app`; it moves to `https://app.dawatill.app` when the owner follows "Marketing site and app.dawatill.app" (M7), and `dawatill.app` then serves the marketing site.** The domain was registered at
 Name.com (GitHub Student Pack offer), added to Cloudflare (Free plan, name servers
 `leland.ns.cloudflare.com` and `love.ns.cloudflare.com`), and attached to the `pharmacy` project
 as a custom domain. Cloudflare issues and renews the SSL certificate free: **never buy the
@@ -221,7 +221,7 @@ branch**, so staging needs its own small project:
 4. To limit it to invited people, use **Zero Trust → Access → Applications → Add an application →
    Self-hosted**, domain `staging.dawatill.app`, policy **Allow → Emails**.
 
-(A marketing site or download page, e.g. `dawatill.app/download`, is separate; nothing here touches it.)
+(The marketing site and the download page are a **separate** project, `dawatill-site`: see "Marketing site and app.dawatill.app" below. Nothing in steps 1 to 10 touches it.)
 
 ## Step 10 (last): check each environment, once
 
@@ -230,7 +230,7 @@ production branch or any variable in steps 3 to 5.
 
 **Without a terminal (by eye, 5 minutes).** Open each address in Chrome or Edge:
 
-| Check | Production (`dawatill.app` or `<project>.pages.dev`) | Staging / preview |
+| Check | Production (`app.dawatill.app`, or `dawatill.app` before the move, or `<project>.pages.dev`) | Staging / preview |
 |---|---|---|
 | Add `/dawa-build.json` to the address and read it | `"env": "production"` and `"testMode": false` | `"env": "staging"` (or `"preview"`) and `"testMode": true` |
 | Red **TEST BUILD** banner at the very top of every screen | **None** | Yes, on every screen |
@@ -245,8 +245,9 @@ Then, on a computer with Node 22 and the repository (or ask your maintainer to r
 automatic version of the same check, which also tests caching and file types:
 
 ```bash
-node scripts/verify-deployed-headers.mjs https://dawatill.app --expect production
+node scripts/verify-deployed-headers.mjs https://app.dawatill.app --expect production
 node scripts/verify-deployed-headers.mjs https://staging.dawatill.app --expect staging
+node scripts/verify-deployed-headers.mjs https://dawatill.app --site     # the marketing site
 ```
 
 (Before the domain exists, use the `pages.dev` addresses from step 6 and step 7.) It prints PASS or
@@ -260,6 +261,272 @@ Finally, by hand:
 1. Staging or preview: sell something, check the receipt, press **Load sample data** (wait for the
    green line).
 2. Reload with the internet off. The app must still open (it works offline once loaded).
+
+## Marketing site and app.dawatill.app
+
+**What this is.** From now on there are **two** Cloudflare Pages projects:
+
+| Project | Code | Address (after this section is done) | What it is |
+|---|---|---|---|
+| `pharmacy` (the one built in steps 1 to 10 above; yours may be named `dawatill`) | `apps/web` | **`https://app.dawatill.app`** | The POS web app (PWA). Unchanged. |
+| `dawatill-site` (new) | `apps/site` | **`https://dawatill.app`** and `https://www.dawatill.app` | The marketing website: what DawaTill does, a demo-video slot, Download, "Use it in your browser" (links to `app.dawatill.app`), and the **Activate / request installation** form. |
+
+Everything in steps 1 to 10 above still describes the **app** project. Where it says
+`dawatill.app` for the app, read `app.dawatill.app` once step M7 below is done. Until then the
+app stays at `dawatill.app` and nothing breaks.
+
+The **desktop (Windows) app is not affected**: it carries its own copy of the screens inside the
+installer (`frontendDist` in `apps/desktop/src-tauri/tauri.conf.json`) and never loads a web page.
+**Licences are not tied to a web address.** A licence is signed for a pharmacy and, once
+activated, for a device key; neither contains an address (`packages/licensing`). The one thing
+that *does* depend on the address is data kept **in a browser** (see M9).
+
+**How the request form works.** The app's activation screen has a **Send activation request**
+button that opens `https://dawatill.app/activate/#code=DAWA-REQ-…` in the system browser. The code
+is in the part after `#`, which a browser never sends to a server in the page request. The form
+posts to the Pages Function `/api/activation-request` (`apps/site/functions`), which:
+
+1. rejects anything over 16 KB, wrong content types and a filled-in hidden trap field;
+2. validates every field and **verifies the signature of the request code** (`@dawa/licensing`);
+3. checks Cloudflare Turnstile **only if** the secret `TURNSTILE_SECRET` exists;
+4. **stores the request in D1 first** (table `activation_requests`, binding `DB`,
+   `apps/site/migrations/0001_activation_requests.sql`), and returns a reference like `DT-261202-K7QH`;
+5. then asks the notifier Worker (service binding `NOTIFIER`) to e-mail the owner. If the
+   e-mail fails the request is **still in D1** (columns `notified` and `notify_error` say what happened).
+
+Only business contact details are stored: no patient or customer data.
+
+**Why a second Worker for the e-mail.** Cloudflare's current docs (read on 2026-12-02) describe
+the `send_email` binding for **Workers** ([Email Sending, Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/),
+[send bindings](https://developers.cloudflare.com/email-service/configuration/send-bindings/)).
+The list of bindings that **Pages Functions** support
+([Pages bindings](https://developers.cloudflare.com/pages/functions/bindings/)) has no `send_email`.
+So the smallest working design is a tiny Worker (`apps/site/notifier/worker.js`, about 40 lines, no
+build step) that holds the `send_email` binding, and the Pages Function calls it through a
+private **service binding**. On the Workers Free plan Email Sending can only deliver to
+**verified destination addresses** (the owner's own address is one), which is exactly this use.
+The Cloudflare dashboard may call this product "Email Service" or "Email Routing": the
+`send_email` binding is the same.
+
+### Runbook for the desktop assistant (do the steps in order; stop and report if a screen differs)
+
+You are doing this for the owner in the Cloudflare dashboard at <https://dash.cloudflare.com>,
+already signed in by the owner. **Never ask for a password, API token or the vendor signing key,
+and never paste secrets into chat.** Where a step needs a value from the owner (marked 🟡), ask
+the owner and type it into the dashboard field yourself. Cloudflare's labels move around: if a
+label differs slightly, pick the closest one and mention it in your report.
+
+**M1. Create the `dawatill-site` Pages project**
+
+1. Left menu **Workers & Pages** → **Create application**. At the bottom click **"Need to use the
+   legacy Pages workflow? Continue to Pages"** (see the Quick path above).
+2. **Import an existing Git repository** → choose the GitHub account → repository
+   **`EdwinK-UG/pharmacy`** → **Begin setup**. (If the repository is not listed, GitHub →
+   Settings → Applications → Cloudflare Pages → Configure → add the repository.)
+3. Fill in:
+
+   | Field | Value |
+   |---|---|
+   | Project name | `dawatill-site` |
+   | Production branch | the repository's **default branch** (the same one the `pharmacy` project uses; GitHub → Settings → Branches shows it) |
+   | Framework preset | **None** |
+   | Build command | `pnpm install --frozen-lockfile --filter @dawa/site... && pnpm --filter @dawa/site... build` |
+   | Build output directory | `dist` |
+   | Root directory (advanced) | `apps/site` |
+
+   The root directory **must** be `apps/site`: Pages looks for the `functions` folder there, and
+   `dist` is relative to it (so the output is `apps/site/dist`).
+4. Under **Environment variables (advanced)** add `NODE_VERSION` = `22` and `PNPM_VERSION` =
+   `12.21.0`. Add nothing else yet. (Optional text variables, all *public* site details, come later: M5, M6.)
+5. **Save and Deploy**. The build log must end with `[site:check] OK`. The site is then at
+   `https://dawatill-site.pages.dev`. The home page, `/download/`, `/activate/` and `/privacy/` all
+   open. The form cannot save yet (M2), and the contact lines say "being added" until the owner's details are set (M8).
+6. Project → **Settings** → **Builds** → **Branch control**: leave **All non-production branches**
+   on (previews of the site are harmless) or set **None**.
+
+**M2. Create the D1 database and bind it**
+
+1. Left menu **Storage & databases** → **D1 SQL database** → **Create database**. Name
+   `dawatill-site-db`. Location: automatic. **Create**.
+2. Open the database → **Console**. Open the file `apps/site/migrations/0001_activation_requests.sql`
+   from the repository (GitHub → the file → **Raw** → copy all), paste it into the console and
+   click **Execute**. Then run `SELECT name FROM sqlite_master WHERE type='table';` and confirm
+   `activation_requests` is listed.
+3. Pages project `dawatill-site` → **Settings** → **Bindings** (older dashboards: **Functions** →
+   **D1 database bindings**) → **Add** → **D1 database**. Variable name **`DB`** (exactly, capitals).
+   Database `dawatill-site-db`. **Save**. Add it for **Production**; repeat for **Preview** only if
+   you want to test from preview deployments.
+4. **Deployments** → on the latest production deployment **⋯** → **Retry deployment** (bindings
+   apply to the next deployment).
+
+**M3. E-mail the owner (Email Routing, verified address, notifier Worker)**
+
+1. Left menu → **Domains** (or **Websites**) → **`dawatill.app`** → **Email** → **Email Routing**
+   (may appear as **Email Service**). Click **Get started / Enable Email Routing** and accept the
+   DNS records it offers to add (MX and TXT records). They coexist with the website.
+2. **Destination addresses** → **Add destination address** → 🟡 the owner's e-mail address that
+   should receive requests. Cloudflare sends a verification e-mail: ask the owner to open it and
+   click **Verify email address**. The status must show **Verified**.
+3. **Workers & Pages** → **Create application** → **Create Worker** (Hello World template). Name
+   **`dawatill-notify`** → **Deploy** → **Edit code**. Select all, delete, and paste the whole of
+   `apps/site/notifier/worker.js` from the repository. **Deploy**.
+4. Worker `dawatill-notify` → **Settings** → **Bindings** → **Add** → **Email** (the `send_email`
+   binding). Name **`EMAIL`**. Choose **Allowed destination addresses / destination address** and
+   pick the verified owner address (this makes it impossible for the Worker to mail anyone else).
+   **Save/Deploy**.
+5. Same Worker → **Settings** → **Variables and Secrets** → **Add** → type **Text**:
+   `NOTIFY_TO` = the verified owner address; `NOTIFY_FROM` = a sender on the domain, for example
+   `requests@dawatill.app` (Email Sending requires the sender domain to be onboarded in the same
+   account: it is, from step 1). **Deploy**.
+6. Pages project `dawatill-site` → **Settings** → **Bindings** → **Add** → **Service binding**.
+   Variable name **`NOTIFIER`**, Service **`dawatill-notify`**, Environment **production**. **Save**.
+   Then **Retry deployment** as in M2 step 4.
+7. Test (M10 step 4). If no e-mail arrives, the request is still in D1: see "Read the requests" below.
+
+**M4. Optional: Cloudflare Turnstile (spam check)**
+
+Skip this at first: the hidden trap field and size limits already stop simple bots. Turn it on
+if spam appears.
+
+1. Left menu **Turnstile** → **Add widget**. Name `dawatill-site`. Hostnames: `dawatill.app`,
+   `www.dawatill.app`, `dawatill-site.pages.dev`. Widget mode **Managed**. **Create**.
+2. Copy the **Site key** (public) and the **Secret key**. Do **not** paste the secret anywhere except step 3.
+3. Pages project `dawatill-site` → **Settings** → **Variables and Secrets** → **Add**:
+   - Type **Text**, name `SITE_TURNSTILE_SITE_KEY`, value the **Site key** (this is baked into the page at build time);
+   - Type **Secret**, name `TURNSTILE_SECRET`, value the **Secret key**.
+   Add both to **Production** (and Preview if used). **Retry deployment** (the build adds the
+   Turnstile script host to the page's Content-Security-Policy by itself).
+
+**M5. R2 bucket for the Windows installer**
+
+1. Left menu **R2 object storage** → **Create bucket**. Name `dawatill-downloads`. Location: automatic. **Create bucket**.
+2. Open the bucket → **Objects** → **Upload** → the installer file from the GitHub release / the
+   build artifact of the "desktop-windows" workflow (a file like `DawaTill_x.y.z_x64-setup.exe`;
+   the owner or maintainer supplies it, never commit it to the repository). Rename it to a stable
+   name such as `DawaTill-Setup.exe` (or keep the real name and use it below).
+3. Bucket → **Settings** → **Custom Domains** → **Add** → `downloads.dawatill.app` → **Continue** →
+   **Connect domain**. Wait until the status is **Active**. **Do not** turn on the `r2.dev` public URL.
+4. Open `https://downloads.dawatill.app/DawaTill-Setup.exe` in a browser: the download must start.
+5. Pages project `dawatill-site` → **Settings** → **Variables and Secrets** → add (type **Text**,
+   Production): `SITE_DOWNLOAD_URL` = `https://downloads.dawatill.app/DawaTill-Setup.exe`, and optionally
+   `SITE_DOWNLOAD_VERSION` (for example `0.2.0`) and `SITE_DOWNLOAD_SIZE` (for example `about 60 MB`).
+   **Retry deployment**. `/download/` now shows the real button instead of "coming soon".
+
+**M6. Optional: the demo video**
+
+Host the video file in the same R2 bucket (for example `https://downloads.dawatill.app/demo.mp4`)
+or use a YouTube "no-cookie" embed. Add `SITE_VIDEO_URL` (and for a file, optionally
+`SITE_VIDEO_POSTER`) the same way as M5 step 5, then **Retry deployment**. A file plays directly
+on the page; an embed loads only when a visitor presses play (nothing from YouTube is requested before that).
+A file in the `apps/site/public/video/` folder of the repository works too (small files only).
+
+**M7. Move the custom domains (order matters)**
+
+A custom domain can belong to only one Pages project, so the old project must let go before the
+new one takes it. Do these in order and **do not skip the checks**:
+
+1. **Add `app.dawatill.app` to the `pharmacy` project first.** Project `pharmacy` → **Custom
+   domains** → **Set up a custom domain** → `app.dawatill.app` → **Continue** → **Activate domain**.
+   Wait until it shows **Active** (a few minutes; the certificate is issued free).
+2. **Verify the app on the new address** (M10, "App checks"). Do not go on until they all pass.
+   Also open `https://app.dawatill.app` and confirm it asks for a licence and has no red banner.
+3. **Free the old name.** Project `pharmacy` → **Custom domains** → `dawatill.app` → **⋯ → Remove
+   domain**. Do the same for `www.dawatill.app` if it is listed. Then **DNS** → **Records** for
+   `dawatill.app` and delete the leftover `CNAME` records for `@` (`dawatill.app`) and `www` that
+   point to `pharmacy.pages.dev` (or `dawatill.pages.dev`) if Cloudflare did not remove them. **Leave
+   the `app` record and any MX/TXT records alone.** From here until step 4 finishes, `dawatill.app`
+   shows nothing: do steps 3 and 4 in one sitting, a few minutes.
+4. **Give the names to `dawatill-site`.** Project `dawatill-site` → **Custom domains** → **Set up a
+   custom domain** → `dawatill.app` → **Continue** → **Activate domain**; then again for
+   `www.dawatill.app`. Wait until both are **Active**.
+5. **Send `www` to the main address.** Domain `dawatill.app` → **Rules** → **Redirect Rules** →
+   **Create rule** (the "Redirect from WWW to root" template if offered). If
+   Hostname **equals** `www.dawatill.app` then **Dynamic** redirect to
+   `concat("https://dawatill.app", http.request.uri.path)`, status **301**, **Preserve query string**
+   on. **Deploy**. (`_redirects` cannot match on host names, which is why this is done here.)
+6. Check the zone setting from step 9 still reads **Caching → Configuration → Browser Cache TTL →
+   Respect Existing Headers** (it applies to both names).
+7. Run the **site checks** (M10). Open `https://dawatill.app` on a phone: it must show the
+   marketing site, not an activation screen.
+
+**M8. Put the owner's details on the site (no code change needed)**
+
+Ask the owner for: company name, WhatsApp number (international form, digits only, for example
+`2567XXXXXXXX`), phone number, e-mail address, opening hours, town. Add them as **Text** variables
+on `dawatill-site` (Production), then **Retry deployment**:
+`SITE_COMPANY_NAME`, `SITE_COMPANY_LOCATION`, `SITE_WHATSAPP_NUMBER`, `SITE_PHONE`, `SITE_EMAIL`, `SITE_HOURS`.
+They are public contact details, not secrets. (The same keys can instead be written into
+`apps/site/site.config.mjs` by a maintainer.) Until they are set the site hides those buttons and
+says "being added": nothing wrong is shown. The WhatsApp button on the request form appears when
+`SITE_WHATSAPP_NUMBER` is set.
+
+**M9. Tell the owner: browser data does not move**
+
+Anything saved in a browser at the **old** `dawatill.app` address (the web app's database, an
+installed web app, a licence activated in that browser) **stays on that old address and does not
+appear at `app.dawatill.app`**, because browsers keep data per address. Before step M7.3, anyone
+who has used the web app at `dawatill.app` for real work should open **Backup** and save a backup,
+then restore it at `app.dawatill.app`, and re-install the web app icon. The web copy at the new
+address needs **its own activation** (a browser copy has its own device key). The Windows
+installer is unaffected. Test or practice data at the old address can be discarded.
+
+**M10. Verify**
+
+From a computer with Node 22 and this repository (or ask the maintainer):
+
+```bash
+# App checks (both pass only once app.dawatill.app is Active)
+node scripts/verify-deployed-headers.mjs https://app.dawatill.app --expect production
+# Marketing site checks (pages, headers, immutable assets, real 404, form endpoint refuses bad requests)
+node scripts/verify-deployed-headers.mjs https://dawatill.app --site
+```
+
+By eye:
+
+1. `https://dawatill.app` shows the marketing site; the **Use it in your browser** button opens `https://app.dawatill.app`.
+2. `https://www.dawatill.app/download/` redirects to `https://dawatill.app/download/`.
+3. `https://dawatill.app/download/` shows the Windows button (or "coming soon" until M5 is done).
+4. **Form test:** open `https://dawatill.app/activate/`, paste a real activation request code from
+   a test copy of the app (activation screen → **Copy code**), fill in the details with the
+   owner's own name and phone, tick the box, **Send**. A confirmation with a reference like
+   `DT-YYMMDD-XXXX` must appear, and the owner receives an e-mail with that reference in the subject.
+   A made-up code is refused with "damaged": that is correct.
+5. In a copy of the desktop app (or the browser app), on the activation screen press **Send
+   activation request**: the system browser opens `https://dawatill.app/activate/` with the code already filled in.
+
+**Read the requests** (D1 has no inbox; the owner reads them in the dashboard): **Storage &
+databases → D1 → `dawatill-site-db` → Console**, run
+
+```sql
+SELECT reference, created_at, status, pharmacy_name, town, contact_name, phone, email, computers, notified
+FROM activation_requests ORDER BY id DESC LIMIT 50;
+```
+
+and `SELECT request_code FROM activation_requests WHERE reference = 'DT-…';` to copy the code
+for `dawa-licence sign-activation`. After issuing a licence, mark it:
+`UPDATE activation_requests SET status = 'licensed' WHERE reference = 'DT-…';`.
+Rows with `notified = 0` and a `notify_error` did not e-mail: check M3.
+
+**Limits and costs.** The site is static files plus one small Function. D1, Pages Functions,
+R2 (10 GB free, no egress fees) and e-mail to a verified address are on free plans at this
+volume; check [Pages Functions pricing](https://developers.cloudflare.com/pages/functions/pricing/),
+[D1](https://developers.cloudflare.com/d1/platform/pricing/), [R2](https://developers.cloudflare.com/r2/pricing/)
+and [Email Service](https://developers.cloudflare.com/email-service/platform/pricing/) before relying on a number.
+Sending to anyone other than a verified address needs the Workers Paid plan.
+
+**If something goes wrong**
+
+| What you see | Do this |
+|---|---|
+| Build log: `pnpm: command not found` / Node too old | Add `PNPM_VERSION` / `NODE_VERSION` (M1 step 4), retry. |
+| Build log: `ERR_PNPM_OUTDATED_LOCKFILE` | Tell the maintainer; do not remove `--frozen-lockfile`. |
+| `[site:check] FAILED` | The message names the problem (budget, inline script, missing file). Tell the maintainer; the previous site stays live. |
+| Form says "Our form is not available right now" (503) | The `DB` binding is missing or its name is not exactly `DB`: M2 step 3, then retry deployment. |
+| Form works but no e-mail, `notify_error` is set | M3: verify the destination address, the `EMAIL` binding on `dawatill-notify`, the `NOTIFY_TO` / `NOTIFY_FROM` variables, and the `NOTIFIER` service binding (then retry deployment). |
+| Form says "security check did not pass" | Turnstile secret and site key do not belong to the same widget, or the hostname is not listed on the widget (M4). |
+| `dawatill.app` says the domain is already in use | It is still attached to `pharmacy` (M7 step 3). |
+| `dawatill.app` still shows the app after M7 | Old CNAME record left in DNS, or the browser cached it: M7 step 3, then try a private window. |
+| Browser blocks the video | The video host must be https; the build adds exactly that host to the page policy. Retry deployment after changing `SITE_VIDEO_URL`. |
 
 ## Things to know (and not to switch on)
 

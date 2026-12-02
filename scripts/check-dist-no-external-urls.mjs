@@ -45,6 +45,10 @@ const RUNTIME_HOSTS = new Map([
   ['accounts.google.com', 'Google Drive backup: OAuth sign-in page (owner turned Drive backup on)'],
   ['oauth2.googleapis.com', 'Google Drive backup: OAuth token exchange'],
   ['www.googleapis.com', 'Google Drive backup: Drive API (drive.file scope only)'],
+  [
+    'dawatill.app',
+    'the "Send activation request" button opens the marketing site activation page in the user\'s own browser; the app sends nothing',
+  ],
   ['wa.me', 'the "send by WhatsApp" link opened by the user; no request from the app'],
   ['127.0.0.1', 'the loopback address used as the OAuth redirect (nothing leaves the PC)'],
   ['localhost', 'loopback'],

@@ -64,6 +64,35 @@ async function downloadExport(page: Page) {
 }
 
 test.describe('M11 licensing, activation and branding', () => {
+  test('the activation screen is friendly, sends the request to the website, and keeps Copy code', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __opened: string[] }).__opened = [];
+      window.open = (url) => {
+        (window as unknown as { __opened: string[] }).__opened.push(String(url));
+        return null;
+      };
+    });
+    await page.goto('/');
+    const screen = page.getByTestId('activation-screen');
+    await expect(screen).toBeVisible();
+    await expect(
+      screen.getByRole('heading', { name: 'This computer is not activated yet' }),
+    ).toBeVisible();
+    // "Unlicensed copy" is for printed documents only, never a title on this screen.
+    await expect(screen).not.toContainText('Unlicensed');
+    await expect(screen.getByTestId('brand-wordmark')).toBeVisible();
+    await expect(screen.getByTestId('copy-activation-code')).toHaveText('Copy code');
+
+    const code = await page.getByTestId('activation-request-code').inputValue();
+    await screen.getByTestId('send-activation-request').click();
+    const opened = await page.evaluate(
+      () => (window as unknown as { __opened: string[] }).__opened,
+    );
+    expect(opened).toEqual([`https://dawatill.app/activate/#code=${code}`]);
+  });
+
   test('a new copy cannot be used until it is activated; identity comes only from the signed licence', async ({
     page,
   }) => {
