@@ -1,4 +1,9 @@
-import { describePack, ndaEntryDetail, ndaEntryLabel, type NdaEntry } from '@dawa/core/nda-dictionary';
+import {
+  describePack,
+  ndaEntryDetail,
+  ndaEntryLabel,
+  type NdaEntry,
+} from '@dawa/core/nda-dictionary';
 
 /**
  * The drop-down of NDA register matches under a product-name field. Picking one only FILLS the
@@ -23,7 +28,10 @@ export function NdaSuggestList({
       data-testid="nda-suggestions"
       className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-auto rounded-lg border border-slate-200 bg-white text-sm shadow-lg"
     >
-      <li className="px-3 pt-2 text-[11px] uppercase tracking-wide text-slate-500" aria-hidden="true">
+      <li
+        className="px-3 pt-2 text-[11px] uppercase tracking-wide text-slate-500"
+        aria-hidden="true"
+      >
         From the NDA register (offline). Pick one to fill the form.
       </li>
       {results.map((e, i) => (

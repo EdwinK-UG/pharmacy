@@ -1,6 +1,12 @@
 import type { NdaEntry } from '@dawa/core/nda-dictionary';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { loadNdaDictionary, ndaStatus, searchNda, subscribeNda, type NdaStatus } from './nda-client.js';
+import {
+  loadNdaDictionary,
+  ndaStatus,
+  searchNda,
+  subscribeNda,
+  type NdaStatus,
+} from './nda-client.js';
 
 /**
  * Suggestions from the NDA dictionary for what is being typed. `active` is true while the field

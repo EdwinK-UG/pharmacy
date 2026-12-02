@@ -139,14 +139,21 @@ export function OpeningCountView({
         const [list, settings, known] = await Promise.all([
           listOpeningSections(db),
           loadSettings(db),
-          db.selectFrom('products').select('nda_reg_no').where('nda_reg_no', 'is not', null).execute(),
+          db
+            .selectFrom('products')
+            .select('nda_reg_no')
+            .where('nda_reg_no', 'is not', null)
+            .execute(),
         ]);
         if (!alive) return;
         setSections(list);
         setAutoBatchAllowed(settings.receiving.autoBatchId);
-        setNdaNumbers(new Set(known.map((k) => k.nda_reg_no).filter((n): n is string => n !== null)));
+        setNdaNumbers(
+          new Set(known.map((k) => k.nda_reg_no).filter((n): n is string => n !== null)),
+        );
         setActiveId((cur) => {
-          if (cur && (list.some((s) => s.id === cur && !s.finishedAt) || pending?.id === cur)) return cur;
+          if (cur && (list.some((s) => s.id === cur && !s.finishedAt) || pending?.id === cur))
+            return cur;
           const open = list.filter((s) => !s.finishedAt);
           if (open.length === 1 && !pending) return open[0]?.id ?? null;
           if (pending && open.length === 0) return pending.id;
@@ -181,7 +188,14 @@ export function OpeningCountView({
     const known = sections.find((s) => s.id === activeId);
     if (known) return known;
     if (pending?.id === activeId) {
-      return { id: pending.id, label: pending.label || null, startedAt: '', finishedAt: null, lines: 0, products: 0 };
+      return {
+        id: pending.id,
+        label: pending.label || null,
+        startedAt: '',
+        finishedAt: null,
+        lines: 0,
+        products: 0,
+      };
     }
     return null;
   }, [activeId, sections, pending]);
@@ -209,7 +223,12 @@ export function OpeningCountView({
           }));
         if (byCode && !cat.some((c) => c.productId === byCode)) {
           const p = productsById.get(byCode);
-          if (p) cat.unshift({ productId: p.id, brandName: p.brandName, strengthLabel: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '' });
+          if (p)
+            cat.unshift({
+              productId: p.id,
+              brandName: p.brandName,
+              strengthLabel: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '',
+            });
         }
         const nda = await searchNda(q, 8).catch(() => [] as NdaEntry[]);
         if (alive) {
@@ -228,10 +247,18 @@ export function OpeningCountView({
 
   const startForProduct = useCallback(
     async (productId: string) => {
-      const p = productsById.get(productId);
+      // The newest catalogue, not this render's copy: a product just created is only in the newer one.
+      const p = catalogue.snapshot().productsById.get(productId);
       if (!p) return;
       const top = [...p.units].sort((a, b) => b.baseQty - a.baseQty)[0];
-      setForm({ productId, unitLevel: top?.level ?? p.units[0]?.level ?? '', qty: '', expiry: '', batch: '', cost: '' });
+      setForm({
+        productId,
+        unitLevel: top?.level ?? p.units[0]?.level ?? '',
+        qty: '',
+        expiry: '',
+        batch: '',
+        cost: '',
+      });
       setEditingId(null);
       setCountedAt(new Date().toISOString());
       setQuery('');
@@ -241,7 +268,7 @@ export function OpeningCountView({
       setState(await productCountState(db, productId));
       window.setTimeout(() => qtyRef.current?.focus(), 0);
     },
-    [productsById],
+    [catalogue],
   );
 
   const createFromNda = useCallback(
@@ -251,7 +278,9 @@ export function OpeningCountView({
       else if (brand) prefill.brandName = brand;
       if (barcode) prefill.barcode = barcode;
       onNewProduct(prefill, (saved) => {
-        void catalogue.ensureCurrent(catalogVersion + 1).finally(() => void startForProduct(saved.productId));
+        void catalogue
+          .ensureCurrent(catalogVersion + 1)
+          .finally(() => void startForProduct(saved.productId));
       });
     },
     [onNewProduct, catalogue, catalogVersion, startForProduct],
@@ -297,8 +326,16 @@ export function OpeningCountView({
     setError(null);
     try {
       const { bus, deviceId } = await getAppLedger();
-      await finishOpeningSection(bus, active.id, { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() });
-      toast(`Finished ${active.label ?? 'section'}: ${String(active.lines)} line${active.lines === 1 ? '' : 's'}`, 'stock');
+      await finishOpeningSection(bus, active.id, {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorId(),
+      });
+      toast(
+        `Finished ${active.label ?? 'section'}: ${String(active.lines)} line${active.lines === 1 ? '' : 's'}`,
+        'stock',
+      );
       if (pending?.id === active.id) {
         writePending(null);
         setPending(null);
@@ -325,7 +362,9 @@ export function OpeningCountView({
     const cost = parseOptionalUgx(form.cost);
     if (cost === 'bad') return setError('Cost must be a whole UGX amount, or left empty.');
     if (!form.batch.trim() && !autoBatchAllowed) {
-      return setError('Type the batch number from the pack. Automatic batch ids are switched off (Settings, Receiving).');
+      return setError(
+        'Type the batch number from the pack. Automatic batch ids are switched off (Settings, Receiving).',
+      );
     }
     setBusy(true);
     setError(null);
@@ -353,7 +392,10 @@ export function OpeningCountView({
       }
       await catalogue.refreshProducts([form.productId]).catch(() => undefined);
       onCatalogMutated();
-      toast(`${product.brandName}: ${String(qty)} ${unit?.name ?? form.unitLevel}${result.batchAuto ? ` (automatic batch ${result.batchNo})` : ''}`, 'stock');
+      toast(
+        `${product.brandName}: ${String(qty)} ${unit?.name ?? form.unitLevel}${result.batchAuto ? ` (automatic batch ${result.batchNo})` : ''}`,
+        'stock',
+      );
       setForm(null);
       setEditingId(null);
       setState(null);
@@ -372,7 +414,12 @@ export function OpeningCountView({
     setError(null);
     try {
       const { bus, deviceId } = await getAppLedger();
-      await voidOpeningCount(bus, entry.id, 'Deleted from the count', { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() });
+      await voidOpeningCount(bus, entry.id, 'Deleted from the count', {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorId(),
+      });
       await catalogue.refreshProducts([entry.productId]).catch(() => undefined);
       onCatalogMutated();
       refresh();
@@ -393,7 +440,14 @@ export function OpeningCountView({
       qty: String(entry.unitQty),
       expiry: expiryLabel(entry.expiryDate),
       batch: entry.batchAuto ? '' : entry.batchNo,
-      cost: entry.costPerBaseUnitUgx > 0 ? String(entry.costPerBaseUnitUgx * (productsById.get(entry.productId)?.units.find((u) => u.level === entry.unitLevel)?.baseQty ?? 1)) : '',
+      cost:
+        entry.costPerBaseUnitUgx > 0
+          ? String(
+              entry.costPerBaseUnitUgx *
+                (productsById.get(entry.productId)?.units.find((u) => u.level === entry.unitLevel)
+                  ?.baseQty ?? 1),
+            )
+          : '',
     });
   }
 
@@ -408,12 +462,18 @@ export function OpeningCountView({
         <div>
           <h2 className="text-2xl font-bold">Count opening stock</h2>
           <p className="text-sm text-fg-3">
-            Shelf by shelf, while you keep selling. {String(totalLines)} line{totalLines === 1 ? '' : 's'} counted so far.
+            Shelf by shelf, while you keep selling. {String(totalLines)} line
+            {totalLines === 1 ? '' : 's'} counted so far.
           </p>
         </div>
         <div className="flex items-center gap-2">
           {active && (
-            <Button variant="primary" data-testid="oc-finish-section" disabled={busy || entries.length === 0} onClick={() => void finishSection()}>
+            <Button
+              variant="primary"
+              data-testid="oc-finish-section"
+              disabled={busy || entries.length === 0}
+              onClick={() => void finishSection()}
+            >
               <Icon name="check" size={16} />
               Finish section
             </Button>
@@ -460,9 +520,14 @@ export function OpeningCountView({
                 {openSections.map((s) => (
                   <li key={s.id} className="flex items-center justify-between py-2">
                     <span>
-                      {s.label ?? 'Unnamed section'} <span className="text-fg-3">· {String(s.lines)} lines</span>
+                      {s.label ?? 'Unnamed section'}{' '}
+                      <span className="text-fg-3">· {String(s.lines)} lines</span>
                     </span>
-                    <Button size="sm" data-testid={`oc-resume-${s.id}`} onClick={() => setActiveId(s.id)}>
+                    <Button
+                      size="sm"
+                      data-testid={`oc-resume-${s.id}`}
+                      onClick={() => setActiveId(s.id)}
+                    >
                       Resume
                     </Button>
                   </li>
@@ -472,12 +537,16 @@ export function OpeningCountView({
           )}
           {doneSections.length > 0 && (
             <details>
-              <summary className="cursor-pointer text-sm text-fg-2">Finished sections ({String(doneSections.length)})</summary>
+              <summary className="cursor-pointer text-sm text-fg-2">
+                Finished sections ({String(doneSections.length)})
+              </summary>
               <ul className="mt-2 divide-y divide-hairline text-sm" data-testid="oc-finished-list">
                 {doneSections.map((s) => (
                   <li key={s.id} className="flex items-center justify-between py-2">
                     <span>{s.label ?? 'Unnamed section'}</span>
-                    <span className="text-fg-3">{String(s.lines)} lines · {String(s.products)} products</span>
+                    <span className="text-fg-3">
+                      {String(s.lines)} lines · {String(s.products)} products
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -493,7 +562,9 @@ export function OpeningCountView({
               <Pill tone="stock" dot data-testid="oc-active-section">
                 {active.label ?? 'Unnamed section'}
               </Pill>
-              <span className="text-sm text-fg-3">{String(entries.length)} line{entries.length === 1 ? '' : 's'}</span>
+              <span className="text-sm text-fg-3">
+                {String(entries.length)} line{entries.length === 1 ? '' : 's'}
+              </span>
               <span className="flex-1" />
               <OverflowMenu
                 testId="oc-more"
@@ -540,16 +611,25 @@ export function OpeningCountView({
                       }}
                     />
                   </div>
-                  <CameraScanButton size="lg" onDetected={(text) => setQuery(barcodeFromScan(text))} />
+                  <CameraScanButton
+                    size="lg"
+                    onDetected={(text) => setQuery(barcodeFromScan(text))}
+                  />
                 </div>
                 {suggestions.length > 0 && (
-                  <ul role="listbox" data-testid="oc-suggestions" className="mt-2 divide-y divide-hairline rounded-lg border border-hairline text-sm">
+                  <ul
+                    role="listbox"
+                    data-testid="oc-suggestions"
+                    className="mt-2 divide-y divide-hairline rounded-lg border border-hairline text-sm"
+                  >
                     {suggestions.map((s, i) => (
                       <li
                         key={s.kind === 'product' ? s.productId : s.entry.nda}
                         role="option"
                         aria-selected={i === highlight}
-                        data-testid={s.kind === 'product' ? 'oc-suggestion-product' : 'oc-suggestion-nda'}
+                        data-testid={
+                          s.kind === 'product' ? 'oc-suggestion-product' : 'oc-suggestion-nda'
+                        }
                         onMouseEnter={() => setHighlight(i)}
                         onMouseDown={(ev) => {
                           ev.preventDefault();
@@ -561,15 +641,21 @@ export function OpeningCountView({
                           <>
                             <span>
                               <span className="font-semibold text-fg-1">{s.brandName}</span>
-                              {s.strengthLabel && <span className="ml-2 text-fg-2">{s.strengthLabel}</span>}
+                              {s.strengthLabel && (
+                                <span className="ml-2 text-fg-2">{s.strengthLabel}</span>
+                              )}
                             </span>
                             <Pill tone="brand">In catalogue</Pill>
                           </>
                         ) : (
                           <>
                             <span>
-                              <span className="font-semibold text-fg-1">{ndaEntryLabel(s.entry)}</span>
-                              <span className="block text-xs text-fg-3">{ndaEntryDetail(s.entry)} · {s.entry.nda}</span>
+                              <span className="font-semibold text-fg-1">
+                                {ndaEntryLabel(s.entry)}
+                              </span>
+                              <span className="block text-xs text-fg-3">
+                                {ndaEntryDetail(s.entry)} · {s.entry.nda}
+                              </span>
                             </span>
                             <Pill tone="neutral">New · from NDA register</Pill>
                           </>
@@ -581,7 +667,11 @@ export function OpeningCountView({
                 {query.trim().length >= 2 && suggestions.length === 0 && (
                   <div className="mt-2 text-sm text-fg-3">
                     Nothing matches “{query.trim()}”.{' '}
-                    <Button size="sm" data-testid="oc-create-typed" onClick={() => createFromNda(null, query.trim())}>
+                    <Button
+                      size="sm"
+                      data-testid="oc-create-typed"
+                      onClick={() => createFromNda(null, query.trim())}
+                    >
                       Create “{query.trim()}”
                     </Button>
                   </div>
@@ -602,10 +692,16 @@ export function OpeningCountView({
                   <div>
                     <span className="text-lg font-bold text-fg-1">{product.brandName}</span>
                     {product.strengthValue && (
-                      <span className="ml-2 text-fg-2">{`${product.strengthValue} ${product.strengthUnit}`.trim()}</span>
+                      <span className="ml-2 text-fg-2">
+                        {`${product.strengthValue} ${product.strengthUnit}`.trim()}
+                      </span>
                     )}
                     <span className="ml-2 text-xs text-fg-3">{product.dosageForm}</span>
-                    {editingId && <Pill tone="low" className="ml-2">Editing a line</Pill>}
+                    {editingId && (
+                      <Pill tone="low" className="ml-2">
+                        Editing a line
+                      </Pill>
+                    )}
                   </div>
                   <Button
                     variant="ghost"
@@ -626,11 +722,22 @@ export function OpeningCountView({
                 )}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
-                    <label htmlFor="oc-qty" className="ds-field-label">Quantity *</label>
-                    <Input id="oc-qty" ref={qtyRef} data-testid="oc-qty" inputMode="numeric" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} />
+                    <label htmlFor="oc-qty" className="ds-field-label">
+                      Quantity *
+                    </label>
+                    <Input
+                      id="oc-qty"
+                      ref={qtyRef}
+                      data-testid="oc-qty"
+                      inputMode="numeric"
+                      value={form.qty}
+                      onChange={(e) => setForm({ ...form, qty: e.target.value })}
+                    />
                   </div>
                   <div>
-                    <label htmlFor="oc-unit" className="ds-field-label">Counted in</label>
+                    <label htmlFor="oc-unit" className="ds-field-label">
+                      Counted in
+                    </label>
                     <select
                       id="oc-unit"
                       data-testid="oc-unit"
@@ -646,11 +753,21 @@ export function OpeningCountView({
                     </select>
                   </div>
                   <div>
-                    <label htmlFor="oc-expiry" className="ds-field-label">Expiry (MM/YYYY) *</label>
-                    <Input id="oc-expiry" data-testid="oc-expiry" placeholder="06/2028" value={form.expiry} onChange={(e) => setForm({ ...form, expiry: e.target.value })} />
+                    <label htmlFor="oc-expiry" className="ds-field-label">
+                      Expiry (MM/YYYY) *
+                    </label>
+                    <Input
+                      id="oc-expiry"
+                      data-testid="oc-expiry"
+                      placeholder="06/2028"
+                      value={form.expiry}
+                      onChange={(e) => setForm({ ...form, expiry: e.target.value })}
+                    />
                   </div>
                   <div>
-                    <label htmlFor="oc-batch" className="ds-field-label">Batch (optional)</label>
+                    <label htmlFor="oc-batch" className="ds-field-label">
+                      Batch (optional)
+                    </label>
                     <Input
                       id="oc-batch"
                       data-testid="oc-batch"
@@ -662,17 +779,32 @@ export function OpeningCountView({
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
-                    <label htmlFor="oc-cost" className="ds-field-label">Cost per {unit?.name ?? 'unit'} (UGX, optional)</label>
-                    <Input id="oc-cost" data-testid="oc-cost" inputMode="numeric" value={form.cost} onChange={(e) => setForm({ ...form, cost: e.target.value })} />
+                    <label htmlFor="oc-cost" className="ds-field-label">
+                      Cost per {unit?.name ?? 'unit'} (UGX, optional)
+                    </label>
+                    <Input
+                      id="oc-cost"
+                      data-testid="oc-cost"
+                      inputMode="numeric"
+                      value={form.cost}
+                      onChange={(e) => setForm({ ...form, cost: e.target.value })}
+                    />
                   </div>
                   <div className="col-span-2 flex items-end gap-2 text-xs text-fg-3 sm:col-span-3">
                     {expiry?.expired && (
-                      <span data-testid="oc-expired-note" className="text-[color:var(--ds-expired,#b91c1c)]">
-                        This date has passed: the stock is counted but blocked from sale. Write it off from Stock adjust.
+                      <span
+                        data-testid="oc-expired-note"
+                        className="text-[color:var(--ds-expired,#b91c1c)]"
+                      >
+                        This date has passed: the stock is counted but blocked from sale. Write it
+                        off from Stock adjust.
                       </span>
                     )}
                     {!form.batch.trim() && autoBatchAllowed && !expiry?.expired && (
-                      <span>No batch typed: the app makes an automatic batch id and flags it. A recall cannot find it by number.</span>
+                      <span>
+                        No batch typed: the app makes an automatic batch id and flags it. A recall
+                        cannot find it by number.
+                      </span>
                     )}
                   </div>
                 </div>
@@ -688,29 +820,53 @@ export function OpeningCountView({
           <GlassPanel area="stock" className="p-4">
             <h3 className="mb-2 text-sm font-semibold text-fg-2">This section</h3>
             {entries.length === 0 ? (
-              <p className="text-sm text-fg-3" data-testid="oc-empty">Nothing counted here yet. Scan or search for the first item.</p>
+              <p className="text-sm text-fg-3" data-testid="oc-empty">
+                Nothing counted here yet. Scan or search for the first item.
+              </p>
             ) : (
               <ul className="divide-y divide-hairline text-sm" data-testid="oc-lines">
                 {entries.map((e) => (
-                  <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="oc-line">
+                  <li
+                    key={e.id}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2"
+                    data-testid="oc-line"
+                  >
                     <div className="min-w-0">
                       <span className="font-semibold text-fg-1">{e.brandName}</span>
                       {e.strength && <span className="ml-2 text-fg-2">{e.strength}</span>}
                       <div className="text-xs text-fg-3">
-                        {String(e.unitQty)} {e.unitLevel} · exp {expiryLabel(e.expiryDate)} · batch {e.batchNo}
+                        {String(e.unitQty)} {e.unitLevel} · exp {expiryLabel(e.expiryDate)} · batch{' '}
+                        {e.batchNo}
                         {e.batchAuto && (
-                          <span title="Made up by the app because there was no batch number. A recall cannot find it by number." className="ml-1 rounded bg-amber-100 px-1 text-amber-900" data-testid="oc-auto-badge">
+                          <span
+                            title="Made up by the app because there was no batch number. A recall cannot find it by number."
+                            className="ml-1 rounded bg-amber-100 px-1 text-amber-900"
+                            data-testid="oc-auto-badge"
+                          >
                             auto
                           </span>
                         )}
-                        {e.absorbedBase > 0 && ` · ${String(e.absorbedBase)} already sold before the count`}
+                        {e.absorbedBase > 0 &&
+                          ` · ${String(e.absorbedBase)} already sold before the count`}
                       </div>
                     </div>
                     <div className="flex items-center gap-1">
-                      <Button size="sm" variant="ghost" data-testid="oc-edit" disabled={busy} onClick={() => void editLine(e)}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid="oc-edit"
+                        disabled={busy}
+                        onClick={() => void editLine(e)}
+                      >
                         Edit
                       </Button>
-                      <Button size="sm" variant="ghost" data-testid="oc-delete" disabled={busy} onClick={() => void removeLine(e)}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid="oc-delete"
+                        disabled={busy}
+                        onClick={() => void removeLine(e)}
+                      >
                         Delete
                       </Button>
                     </div>

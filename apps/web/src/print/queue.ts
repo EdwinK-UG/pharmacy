@@ -150,7 +150,10 @@ export function createPrintQueue(): BackgroundPrintQueue {
  * It is a sheet of paper for the counter, never a label, so it always goes through the browser
  * path, even when a label printer is set up.
  */
-export function printScanBook(entries: readonly ScanBookEntry[], opts: ScanBookOptions): Promise<void> {
+export function printScanBook(
+  entries: readonly ScanBookEntry[],
+  opts: ScanBookOptions,
+): Promise<void> {
   const html = formatScanBookHtml(entries, opts);
   if (isAutomated()) {
     (window.__dawaPrinted ??= []).push({ kind: 'scanbook', html });

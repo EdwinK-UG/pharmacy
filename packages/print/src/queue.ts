@@ -130,7 +130,8 @@ export class BackgroundPrintQueue {
   }
 
   private run(payload: JobPayload): Promise<void> {
-    if (payload.kind === 'receipt') return this.transport.printReceipt(payload.doc, payload.options);
+    if (payload.kind === 'receipt')
+      return this.transport.printReceipt(payload.doc, payload.options);
     if (payload.kind === 'stickers') {
       const t = this.transport;
       return t.printBarcodeStickers

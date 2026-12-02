@@ -11,7 +11,12 @@ import {
   type ScanBookEntry,
 } from './barcode.js';
 import { BackgroundPrintQueue } from './queue.js';
-import { BrowserPrintTransport, FallbackTransport, MockPrinterTransport, RawBytesTransport } from './transports.js';
+import {
+  BrowserPrintTransport,
+  FallbackTransport,
+  MockPrinterTransport,
+  RawBytesTransport,
+} from './transports.js';
 
 /** An EAN-13 with a correct check digit from 12 digits. */
 function ean(body12: string): string {
@@ -20,8 +25,30 @@ function ean(body12: string): string {
   return `${body12}${String((10 - (sum % 10)) % 10)}`;
 }
 
-const L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
-const PARITY = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'];
+const L = [
+  '0001101',
+  '0011001',
+  '0010011',
+  '0111101',
+  '0100011',
+  '0110001',
+  '0101111',
+  '0111011',
+  '0110111',
+  '0001011',
+];
+const PARITY = [
+  'LLLLLL',
+  'LLGLGG',
+  'LLGGLG',
+  'LLGGGL',
+  'LGLLGG',
+  'LGGLLG',
+  'LGGGLL',
+  'LGLGLG',
+  'LGLGGL',
+  'LGGLGL',
+];
 
 /** An independent reader of the 95 modules, built from the L set alone (R = complement, G = reversed R). */
 function decode(modules: string): string {
@@ -54,7 +81,13 @@ describe('EAN-13 modules', () => {
       const code = ean(`${String(first)}12345678901`.slice(0, 12));
       expect(decode(ean13Modules(code))).toBe(code);
     }
-    for (const body of ['200000000000', '298765432109', '215000000001', '590123412345', '400638133393']) {
+    for (const body of [
+      '200000000000',
+      '298765432109',
+      '215000000001',
+      '590123412345',
+      '400638133393',
+    ]) {
       expect(decode(ean13Modules(ean(body)))).toBe(ean(body));
     }
   });
@@ -68,7 +101,9 @@ describe('EAN-13 modules', () => {
   it('draws an svg with one rect per run of bars and the digits underneath', () => {
     const svg = ean13Svg(ean('200000000123'));
     expect(svg).toContain('<svg');
-    expect(svg).toContain('aria-label="2000000001236"'.replace('2000000001236', ean('200000000123')));
+    expect(svg).toContain(
+      'aria-label="2000000001236"'.replace('2000000001236', ean('200000000123')),
+    );
     const bars = ean13Modules(ean('200000000123')).match(/1+/g) ?? [];
     expect((svg.match(/<rect /g) ?? []).length).toBe(bars.length);
     expect(ean13Svg(ean('200000000123'), { text: false })).not.toContain('<text');
@@ -101,7 +136,9 @@ describe('barcode stickers', () => {
       formatTsplBarcodeStickers([{ name: 'Say "hi" \\ now', code }], '50x30'),
     );
     expect(text).toContain('"Say \'hi\' / now"');
-    expect(() => formatTsplBarcodeStickers([{ name: 'X', code: '2000000001230' }], '50x30')).toThrow();
+    expect(() =>
+      formatTsplBarcodeStickers([{ name: 'X', code: '2000000001230' }], '50x30'),
+    ).toThrow();
   });
 
   it('TSPL: a test-build stamp prints on the sticker, a production one does not', () => {
@@ -109,7 +146,9 @@ describe('barcode stickers', () => {
       formatTsplBarcodeStickers([{ name: 'X', code, stamp: 'TEST - NOT FOR SALE' }], '50x30'),
     );
     expect(stamped).toContain('TEST - NOT FOR SALE');
-    expect(new TextDecoder().decode(formatTsplBarcodeStickers([{ name: 'X', code }], '50x30'))).not.toContain('TEST');
+    expect(
+      new TextDecoder().decode(formatTsplBarcodeStickers([{ name: 'X', code }], '50x30')),
+    ).not.toContain('TEST');
   });
 
   it('ESC/POS: prints a native EAN-13 once per copy', () => {
@@ -125,7 +164,9 @@ describe('barcode stickers', () => {
     expect(html.match(/class="sticker"/g)).toHaveLength(3);
     expect(html).toContain(`data-code="${code}"`);
     expect(html).toContain('<svg');
-    expect(formatBarcodeStickersHtml([{ name: '<b>x</b>', code }], '60x40')).not.toContain('<b>x</b>');
+    expect(formatBarcodeStickersHtml([{ name: '<b>x</b>', code }], '60x40')).not.toContain(
+      '<b>x</b>',
+    );
   });
 });
 
@@ -137,11 +178,17 @@ describe('barcode stickers through the print queue', () => {
     const q = new BackgroundPrintQueue(mock);
     q.enqueueStickers([{ name: 'A', code }], '50x30', 'Shelf stickers');
     await q.idle();
-    expect(q.getRecentJobs()[0]).toMatchObject({ kind: 'stickers', status: 'printed', receiptNumber: 'Shelf stickers' });
+    expect(q.getRecentJobs()[0]).toMatchObject({
+      kind: 'stickers',
+      status: 'printed',
+      receiptNumber: 'Shelf stickers',
+    });
     expect(mock.stickers).toHaveLength(1);
 
     const html: string[] = [];
-    const q2 = new BackgroundPrintQueue(new BrowserPrintTransport((h) => (html.push(h), Promise.resolve())));
+    const q2 = new BackgroundPrintQueue(
+      new BrowserPrintTransport((h) => (html.push(h), Promise.resolve())),
+    );
     q2.enqueueStickers([{ name: 'A', code }], '50x30');
     await q2.idle();
     expect(html[0]).toContain('class="sticker"');
@@ -149,7 +196,9 @@ describe('barcode stickers through the print queue', () => {
 
   it('sends TSPL to a TSPL label printer and ESC/POS to an ESC/POS one', async () => {
     const sent: Uint8Array[] = [];
-    const tspl = new RawBytesTransport((b) => (sent.push(b), Promise.resolve()), { labelLanguage: 'tspl' });
+    const tspl = new RawBytesTransport((b) => (sent.push(b), Promise.resolve()), {
+      labelLanguage: 'tspl',
+    });
     const escpos = new RawBytesTransport((b) => (sent.push(b), Promise.resolve()));
     await tspl.printBarcodeStickers([{ name: 'A', code }], '50x30');
     await escpos.printBarcodeStickers([{ name: 'A', code }], '50x30');
@@ -159,8 +208,13 @@ describe('barcode stickers through the print queue', () => {
 
   it('falls back to the browser when the printer fails, and fails clearly with no sticker path', async () => {
     const html: string[] = [];
-    const broken = new RawBytesTransport(() => Promise.reject(new Error('printer off')), { labelLanguage: 'tspl' });
-    const t = new FallbackTransport(broken, new BrowserPrintTransport((h) => (html.push(h), Promise.resolve())));
+    const broken = new RawBytesTransport(() => Promise.reject(new Error('printer off')), {
+      labelLanguage: 'tspl',
+    });
+    const t = new FallbackTransport(
+      broken,
+      new BrowserPrintTransport((h) => (html.push(h), Promise.resolve())),
+    );
     const q = new BackgroundPrintQueue(t);
     q.enqueueStickers([{ name: 'A', code }], '50x30');
     await q.idle();
@@ -188,7 +242,10 @@ describe('scan book', () => {
 
   it('sorts by name and puts 36 on an A4 page, with the range and page count in each header', () => {
     expect(SCAN_BOOK_PER_PAGE).toBe(36);
-    const html = formatScanBookHtml(entries, { pharmacyName: 'Titanium Family Medicare', printedOn: '02/12/2026' });
+    const html = formatScanBookHtml(entries, {
+      pharmacyName: 'Titanium Family Medicare',
+      printedOn: '02/12/2026',
+    });
     expect(html).toContain('@page { size: A4 portrait');
     expect(html.match(/class="page"/g)).toHaveLength(3); // 80 products = 36 + 36 + 8
     expect(html).toContain('page 1 of 3');
@@ -198,7 +255,11 @@ describe('scan book', () => {
     expect(html.match(/class="cell"/g)).toHaveLength(80);
     for (const e of entries) expect(html).toContain(`data-code="${e.code}"`);
     const sorted = sortScanBook([...entries].reverse());
-    expect(sorted.map((e) => e.name)).toEqual([...entries].map((e) => e.name).sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' })));
+    expect(sorted.map((e) => e.name)).toEqual(
+      [...entries]
+        .map((e) => e.name)
+        .sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' })),
+    );
     expect(html.indexOf(sorted[0]?.code ?? '')).toBeLessThan(html.indexOf(sorted[79]?.code ?? ''));
   });
 

@@ -85,7 +85,11 @@ export async function productsWithoutBarcode(
     .select(['id', 'brand_name'])
     .where('active', '=', 1)
     .where((eb) =>
-      eb.not(eb.exists(eb.selectFrom('product_barcodes').select('id').whereRef('product_id', '=', 'products.id'))),
+      eb.not(
+        eb.exists(
+          eb.selectFrom('product_barcodes').select('id').whereRef('product_id', '=', 'products.id'),
+        ),
+      ),
     )
     .where((eb) =>
       eb.not(
@@ -104,11 +108,15 @@ export async function productsWithoutBarcode(
     .limit(limit)
     .execute();
   if (products.length === 0) return [];
-  const units = await db.selectFrom('product_units').select(['product_id', 'level', 'base_qty']).execute();
+  const units = await db
+    .selectFrom('product_units')
+    .select(['product_id', 'level', 'base_qty'])
+    .execute();
   const best = new Map<string, { level: string; baseQty: number }>();
   for (const u of units) {
     const cur = best.get(u.product_id);
-    if (!cur || u.base_qty > cur.baseQty) best.set(u.product_id, { level: u.level, baseQty: u.base_qty });
+    if (!cur || u.base_qty > cur.baseQty)
+      best.set(u.product_id, { level: u.level, baseQty: u.base_qty });
   }
   const out: BarcodelessProduct[] = [];
   for (const p of products) {
@@ -119,9 +127,17 @@ export async function productsWithoutBarcode(
 }
 
 async function barcodeTaken(db: Kysely<LedgerDatabase>, code: string): Promise<boolean> {
-  const a = await db.selectFrom('product_barcodes').select('id').where('code', '=', code).executeTakeFirst();
+  const a = await db
+    .selectFrom('product_barcodes')
+    .select('id')
+    .where('code', '=', code)
+    .executeTakeFirst();
   if (a) return true;
-  const b = await db.selectFrom('product_units').select('level').where('barcode', '=', code).executeTakeFirst();
+  const b = await db
+    .selectFrom('product_units')
+    .select('level')
+    .where('barcode', '=', code)
+    .executeTakeFirst();
   return Boolean(b);
 }
 
@@ -169,7 +185,13 @@ export async function assignInternalBarcodesToAll(
   const todo = await productsWithoutBarcode(db);
   const out: Array<{ productId: string; code: string }> = [];
   for (const [i, p] of todo.entries()) {
-    const code = await assignInternalBarcode(bus, db, p, { ...ctx, nowMs: (ctx.nowMs ?? Date.now()) + i }, options);
+    const code = await assignInternalBarcode(
+      bus,
+      db,
+      p,
+      { ...ctx, nowMs: (ctx.nowMs ?? Date.now()) + i },
+      options,
+    );
     out.push({ productId: p.id, code });
     options.onProgress?.(i + 1, todo.length);
   }

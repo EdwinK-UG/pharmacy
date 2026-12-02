@@ -1,9 +1,5 @@
 import { DOSAGE_FORMS, SEED_GENERICS, divRoundHalfUpUgx, ugx } from '@dawa/core';
-import {
-  ndaGenericId,
-  type NdaEntry,
-  type NdaPack,
-} from '@dawa/core/nda-dictionary';
+import { ndaGenericId, type NdaEntry, type NdaPack } from '@dawa/core/nda-dictionary';
 import type { QuickAddProductInput, RegulatoryClass } from '@dawa/core';
 
 /**
@@ -71,7 +67,8 @@ export function formFillFromNda(entry: NdaEntry, packIndex = 0): NdaFormFill {
   return {
     brandName: entry.brand,
     genericId: seed ? seed.id : entry.generic ? ndaGenericId(entry.generic) : '',
-    newGeneric: !seed && entry.generic ? { id: ndaGenericId(entry.generic), innName: entry.generic } : null,
+    newGeneric:
+      !seed && entry.generic ? { id: ndaGenericId(entry.generic), innName: entry.generic } : null,
     strengthValue: entry.strengthValue ?? '',
     strengthUnit: entry.strengthUnit ?? (entry.strengthValue ? '' : 'mg'),
     dosageForm: entry.form,
@@ -128,7 +125,11 @@ export function buildUnits(input: UnitBuildInput): QuickAddProductInput['units']
       splittable: true,
     },
   ];
-  const innerOk = Number.isSafeInteger(innerQty) && innerQty > 1 && innerQty < packQty && packQty % innerQty === 0;
+  const innerOk =
+    Number.isSafeInteger(innerQty) &&
+    innerQty > 1 &&
+    innerQty < packQty &&
+    packQty % innerQty === 0;
   if (innerOk) {
     const innerName = input.pack.innerName.trim() || 'strip';
     units.push({

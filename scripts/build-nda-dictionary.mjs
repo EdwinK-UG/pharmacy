@@ -60,7 +60,8 @@ export function readRegisterRows(file) {
   const col = {};
   for (const [key, name] of Object.entries(HEADERS)) {
     const i = header.indexOf(name);
-    if (i < 0) throw new Error(`The register has no "${name}" column (found: ${header.join(' | ')})`);
+    if (i < 0)
+      throw new Error(`The register has no "${name}" column (found: ${header.join(' | ')})`);
     col[key] = i;
   }
   return matrix
@@ -99,7 +100,9 @@ async function main() {
       );
       process.exit(1);
     }
-    console.log(`[nda] ${basename(outFile)} matches ${basename(inFile)} (${report.entries} entries).`);
+    console.log(
+      `[nda] ${basename(outFile)} matches ${basename(inFile)} (${report.entries} entries).`,
+    );
     return;
   }
 
@@ -115,9 +118,11 @@ async function main() {
   const unmapped = Object.entries(report.formUnmapped).sort((a, b) => b[1] - a[1]);
   if (unmapped.length > 0) {
     console.warn(`[nda] dosage forms with no app equivalent (kept without a form):`);
-    for (const [f, n] of unmapped.slice(0, 15)) console.warn(`        ${String(n).padStart(4)}  ${f}`);
+    for (const [f, n] of unmapped.slice(0, 15))
+      console.warn(`        ${String(n).padStart(4)}  ${f}`);
   }
-  for (const p of report.packsUnreadable.slice(0, 10)) console.warn(`[nda] unreadable pack text: ${p}`);
+  for (const p of report.packsUnreadable.slice(0, 10))
+    console.warn(`[nda] unreadable pack text: ${p}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -89,9 +89,9 @@ describe('NDA dictionary: pack size parser', () => {
   it('splits several packs and keeps each once', () => {
     const packs = parsePackSizes('1.0X100.0 ML BOTTLE,1.0X200.0 ML BOTTLE');
     expect(packs.map((p) => p.content)).toEqual(['100 ml', '200 ml']);
-    expect(parsePackSizes('1.0X10.0X10.0 TABLET BLISTER,1.0X10.0X10.0 TABLET BLISTER')).toHaveLength(
-      1,
-    );
+    expect(
+      parsePackSizes('1.0X10.0X10.0 TABLET BLISTER,1.0X10.0X10.0 TABLET BLISTER'),
+    ).toHaveLength(1);
     expect(parsePackSizes(',  1X60 ML BOTTLE')).toHaveLength(1);
   });
 
@@ -176,9 +176,9 @@ describe('NDA dictionary: forms, generics, strength, text', () => {
     expect(smartCase('PENGESIC SR')).toBe('Pengesic SR');
     expect(smartCase('Already Mixed')).toBe('Already Mixed');
     expect(manufacturerName('HOVID BHDLOT 56442, 7 1/2 MILES JALAN IPOH')).toBe('Hovid BHD');
-    expect(manufacturerName('ABACUS PARENTERAL DRUGS LTD.PLOT NO. 114, BLOCK 191,\n\t MUKONO')).toBe(
-      'Abacus Parenteral Drugs LTD',
-    );
+    expect(
+      manufacturerName('ABACUS PARENTERAL DRUGS LTD.PLOT NO. 114, BLOCK 191,\n\t MUKONO'),
+    ).toBe('Abacus Parenteral Drugs LTD');
     expect(manufacturerName('')).toBeNull();
   });
 
@@ -261,9 +261,9 @@ describe('NDA dictionary: build and compact file', () => {
     });
     expect(JSON.parse(JSON.stringify(file))).toEqual(file);
     expect(decodeNdaDictionary(file)).toEqual(entries);
-    expect(() => decodeNdaDictionary({ ...file, format: 99 } as unknown as NdaDictionaryFile)).toThrow(
-      /format/,
-    );
+    expect(() =>
+      decodeNdaDictionary({ ...file, format: 99 } as unknown as NdaDictionaryFile),
+    ).toThrow(/format/);
   });
 });
 
@@ -307,7 +307,9 @@ describe('NDA dictionary: a generic that is not in the catalogue yet', () => {
     const { ndaGenericId } = await import('./nda-dictionary.js');
     expect(ndaGenericId('Montelukast Sodium')).toBe('gen-nda-montelukast');
     expect(ndaGenericId('MONTELUKAST')).toBe('gen-nda-montelukast');
-    expect(ndaGenericId('Glibenclamide + Metformin Hydrochloride')).toBe('gen-nda-glibenclamide-metformin');
+    expect(ndaGenericId('Glibenclamide + Metformin Hydrochloride')).toBe(
+      'gen-nda-glibenclamide-metformin',
+    );
     expect(ndaGenericId('Metformin + Glibenclamide')).toBe('gen-nda-glibenclamide-metformin');
     expect(ndaGenericId('')).toBe('gen-nda-unknown');
   });
@@ -322,17 +324,34 @@ describe('NDA dictionary: a generic that is not in the catalogue yet', () => {
         {
           productId: 'p-nda',
           brandName: 'Diamide',
-          newGeneric: { id: 'gen-nda-glibenclamide-metformin', innName: 'Glibenclamide + Metformin Hydrochloride' },
+          newGeneric: {
+            id: 'gen-nda-glibenclamide-metformin',
+            innName: 'Glibenclamide + Metformin Hydrochloride',
+          },
           manufacturer: 'Hovid Berhad',
           ndaRegNo: 'NDA/MAL/HDP/0006',
-          units: [{ level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 100, splittable: true }],
+          units: [
+            { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 100, splittable: true },
+          ],
         },
         h.ctx(),
       );
-      const g = await h.db.selectFrom('generics').selectAll().where('id', '=', 'gen-nda-glibenclamide-metformin').executeTakeFirst();
+      const g = await h.db
+        .selectFrom('generics')
+        .selectAll()
+        .where('id', '=', 'gen-nda-glibenclamide-metformin')
+        .executeTakeFirst();
       expect(g?.inn_name).toBe('Glibenclamide + Metformin Hydrochloride');
-      const p = await h.db.selectFrom('products').selectAll().where('id', '=', 'p-nda').executeTakeFirstOrThrow();
-      expect(p).toMatchObject({ generic_id: 'gen-nda-glibenclamide-metformin', manufacturer: 'Hovid Berhad', nda_reg_no: 'NDA/MAL/HDP/0006' });
+      const p = await h.db
+        .selectFrom('products')
+        .selectAll()
+        .where('id', '=', 'p-nda')
+        .executeTakeFirstOrThrow();
+      expect(p).toMatchObject({
+        generic_id: 'gen-nda-glibenclamide-metformin',
+        manufacturer: 'Hovid Berhad',
+        nda_reg_no: 'NDA/MAL/HDP/0006',
+      });
     } finally {
       h.close();
     }

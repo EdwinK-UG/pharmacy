@@ -47,7 +47,11 @@ export function subscribeNda(listener: () => void): () => void {
   };
 }
 
-type RequestBody = NdaWorkerRequest extends infer R ? (R extends unknown ? Omit<R, 'id'> : never) : never;
+type RequestBody = NdaWorkerRequest extends infer R
+  ? R extends unknown
+    ? Omit<R, 'id'>
+    : never
+  : never;
 
 function call<T>(req: RequestBody): Promise<T> {
   if (!worker) {

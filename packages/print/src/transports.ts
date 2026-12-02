@@ -44,7 +44,11 @@ export class MockPrinterTransport implements PrinterTransport {
     escPosBytes: Uint8Array;
   }> = [];
 
-  readonly stickers: Array<{ docs: readonly BarcodeStickerDoc[]; size: LabelSize; bytes: Uint8Array }> = [];
+  readonly stickers: Array<{
+    docs: readonly BarcodeStickerDoc[];
+    size: LabelSize;
+    bytes: Uint8Array;
+  }> = [];
 
   printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
     this.stickers.push({ docs, size, bytes: formatEscPosBarcodeStickers(docs, size) });
@@ -170,7 +174,8 @@ export class RoutingPrinterTransport implements PrinterTransport {
   }
 
   printBarcodeStickers(docs: readonly BarcodeStickerDoc[], size: LabelSize): Promise<void> {
-    if (!this.labels.printBarcodeStickers) return Promise.reject(new Error('This printer path cannot print stickers'));
+    if (!this.labels.printBarcodeStickers)
+      return Promise.reject(new Error('This printer path cannot print stickers'));
     return this.labels.printBarcodeStickers(docs, size);
   }
 }

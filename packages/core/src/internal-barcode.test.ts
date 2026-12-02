@@ -45,7 +45,10 @@ describe('internal EAN-13: check digit', () => {
   });
 
   it('looks like a plain EAN-13 to the scanner, never as GS1 data (prefix 21 is an AI)', () => {
-    for (const code of [makeInternalEan13(() => '10000000000'), makeInternalEan13(() => '12345678901')]) {
+    for (const code of [
+      makeInternalEan13(() => '10000000000'),
+      makeInternalEan13(() => '12345678901'),
+    ]) {
       expect(code.startsWith('21')).toBe(true);
       expect(parseScanInput(code)).toMatchObject({ kind: 'barcode', symbology: 'EAN13', code });
     }
@@ -72,7 +75,9 @@ describe('internal EAN-13: check digit', () => {
       () => sources[i++] ?? '99999999999',
     );
     expect(code).not.toBe(first);
-    await expect(uniqueInternalBarcode(() => Promise.resolve(true), cryptoDigits, 3)).rejects.toThrow(/free internal barcode/);
+    await expect(
+      uniqueInternalBarcode(() => Promise.resolve(true), cryptoDigits, 3),
+    ).rejects.toThrow(/free internal barcode/);
   });
 });
 
@@ -84,7 +89,13 @@ describe('internal EAN-13: assigning to products', () => {
       await h.bus.dispatch(
         {
           type: 'product_barcode.upserted',
-          payload: { barcodeId: 'bc-real', productId: 'p-has', code: '4006381333931', symbology: 'EAN13', unitLevel: 'box' },
+          payload: {
+            barcodeId: 'bc-real',
+            productId: 'p-has',
+            code: '4006381333931',
+            symbology: 'EAN13',
+            unitLevel: 'box',
+          },
         },
         h.ctx(),
       );
@@ -92,10 +103,22 @@ describe('internal EAN-13: assigning to products', () => {
         { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 100, splittable: true },
       ]);
       await h.bus.dispatch(
-        { type: 'product_unit.upserted', payload: { productId: 'p-unit', level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 100, barcode: '5901234123457', splittable: true } },
+        {
+          type: 'product_unit.upserted',
+          payload: {
+            productId: 'p-unit',
+            level: 'tablet',
+            name: 'Tablet',
+            baseQty: 1,
+            sellPriceUgx: 100,
+            barcode: '5901234123457',
+            splittable: true,
+          },
+        },
         h.ctx(),
       );
-      for (let i = 0; i < 30; i += 1) await addProduct(h, `p-${String(i)}`, { brandName: `Item ${String(i).padStart(2, '0')}` });
+      for (let i = 0; i < 30; i += 1)
+        await addProduct(h, `p-${String(i)}`, { brandName: `Item ${String(i).padStart(2, '0')}` });
 
       const todo = await productsWithoutBarcode(h.db);
       expect(todo).toHaveLength(30);
@@ -103,7 +126,8 @@ describe('internal EAN-13: assigning to products', () => {
 
       // A digit source that collides on purpose: every first draw is the same code.
       let calls = 0;
-      const digits = () => (calls++ % 2 === 0 ? '12345678901' : String(100_000_000_00 + calls).slice(0, 11));
+      const digits = () =>
+        calls++ % 2 === 0 ? '12345678901' : String(100_000_000_00 + calls).slice(0, 11);
       const progress: number[] = [];
       const done = await assignInternalBarcodesToAll(h.bus, h.db, h.ctx(), {
         digits,
@@ -115,7 +139,11 @@ describe('internal EAN-13: assigning to products', () => {
       expect(new Set(codes).size).toBe(30);
       expect(codes.every(isInternalBarcode)).toBe(true);
 
-      const rows = await h.db.selectFrom('product_barcodes').selectAll().where('product_id', 'like', 'p-%').execute();
+      const rows = await h.db
+        .selectFrom('product_barcodes')
+        .selectAll()
+        .where('product_id', 'like', 'p-%')
+        .execute();
       expect(rows.filter((r) => isInternalBarcode(r.code))).toHaveLength(30);
       expect(rows.find((r) => r.product_id === 'p-has')?.code).toBe('4006381333931'); // untouched
 
@@ -124,7 +152,9 @@ describe('internal EAN-13: assigning to products', () => {
 
       const before = await h.db.selectFrom('product_barcodes').selectAll().orderBy('id').execute();
       await rebuildProjections(h.db);
-      expect(await h.db.selectFrom('product_barcodes').selectAll().orderBy('id').execute()).toEqual(before);
+      expect(await h.db.selectFrom('product_barcodes').selectAll().orderBy('id').execute()).toEqual(
+        before,
+      );
     } finally {
       h.close();
     }
@@ -135,21 +165,32 @@ describe('internal EAN-13: assigning to products', () => {
     try {
       await addProduct(h, 'p1', {}, TEST_UNITS);
       await addProduct(h, 'p2', {}, TEST_UNITS);
-      const code = await assignInternalBarcode(h.bus, h.db, { id: 'p1', unitLevel: 'box' }, h.ctx());
+      const code = await assignInternalBarcode(
+        h.bus,
+        h.db,
+        { id: 'p1', unitLevel: 'box' },
+        h.ctx(),
+      );
       expect(isInternalBarcode(code)).toBe(true);
       expect(await h.bus.findBarcodeProductId(code)).toBe('p1');
       expect((await productsWithoutBarcode(h.db)).map((p) => p.id)).toEqual(['p2']);
       // Same digits again: the helper sees the clash and draws another.
-      const again = await assignInternalBarcode(h.bus, h.db, { id: 'p2', unitLevel: 'box' }, h.ctx(), {
-        digits: (() => {
-          let first = true;
-          return () => {
-            const d = first ? code.slice(1, 12) : '55555555555';
-            first = false;
-            return d;
-          };
-        })(),
-      });
+      const again = await assignInternalBarcode(
+        h.bus,
+        h.db,
+        { id: 'p2', unitLevel: 'box' },
+        h.ctx(),
+        {
+          digits: (() => {
+            let first = true;
+            return () => {
+              const d = first ? code.slice(1, 12) : '55555555555';
+              first = false;
+              return d;
+            };
+          })(),
+        },
+      );
       expect(again).not.toBe(code);
     } finally {
       h.close();

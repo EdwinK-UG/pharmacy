@@ -24,7 +24,11 @@ describe('automatic batch ids', () => {
   });
 });
 
-async function grn(h: TestHarness, id: string, lines: Array<{ batchNo: string; batchAuto?: boolean; expiryDate?: string }>) {
+async function grn(
+  h: TestHarness,
+  id: string,
+  lines: Array<{ batchNo: string; batchAuto?: boolean; expiryDate?: string }>,
+) {
   return h.bus.dispatch(
     {
       type: 'grn.posted',
@@ -70,7 +74,13 @@ async function grn(h: TestHarness, id: string, lines: Array<{ batchNo: string; b
 async function setup(): Promise<TestHarness> {
   const h = await setupHarness();
   await addProduct(h, 'p1');
-  await h.bus.dispatch({ type: 'supplier.upserted', payload: { supplierId: 'sup-1', fields: { name: 'Kampala Pharma' } } }, h.ctx());
+  await h.bus.dispatch(
+    {
+      type: 'supplier.upserted',
+      payload: { supplierId: 'sup-1', fields: { name: 'Kampala Pharma' } },
+    },
+    h.ctx(),
+  );
   return h;
 }
 
@@ -79,16 +89,26 @@ describe('no batch on the invoice: GRN with an automatic batch id', () => {
     const h = await setup();
     try {
       await grn(h, 'a', [{ batchNo: 'NB-KAMP-20261128-1', batchAuto: true }, { batchNo: 'REAL1' }]);
-      const rows = await h.db.selectFrom('batches').select(['batch_no', 'batch_auto', 'expiry_date']).orderBy('batch_no').execute();
+      const rows = await h.db
+        .selectFrom('batches')
+        .select(['batch_no', 'batch_auto', 'expiry_date'])
+        .orderBy('batch_no')
+        .execute();
       expect(rows).toEqual([
         { batch_no: 'NB-KAMP-20261128-1', batch_auto: 1, expiry_date: '2028-06-30' },
         { batch_no: 'REAL1', batch_auto: 0, expiry_date: '2028-06-30' },
       ]);
       const before = await h.db.selectFrom('batches').selectAll().orderBy('id').execute();
-      const levels = await h.db.selectFrom('stock_levels').selectAll().orderBy('batch_id').execute();
+      const levels = await h.db
+        .selectFrom('stock_levels')
+        .selectAll()
+        .orderBy('batch_id')
+        .execute();
       await rebuildProjections(h.db);
       expect(await h.db.selectFrom('batches').selectAll().orderBy('id').execute()).toEqual(before);
-      expect(await h.db.selectFrom('stock_levels').selectAll().orderBy('batch_id').execute()).toEqual(levels);
+      expect(
+        await h.db.selectFrom('stock_levels').selectAll().orderBy('batch_id').execute(),
+      ).toEqual(levels);
     } finally {
       h.close();
     }
@@ -98,7 +118,10 @@ describe('no batch on the invoice: GRN with an automatic batch id', () => {
     const h = await setup();
     try {
       expect(await nextAutoBatchSeq(h.db, 'KAMP', '2026-11-28')).toBe(1);
-      await grn(h, 'a', [{ batchNo: 'NB-KAMP-20261128-1', batchAuto: true }, { batchNo: 'NB-KAMP-20261128-2', batchAuto: true }]);
+      await grn(h, 'a', [
+        { batchNo: 'NB-KAMP-20261128-1', batchAuto: true },
+        { batchNo: 'NB-KAMP-20261128-2', batchAuto: true },
+      ]);
       expect(await nextAutoBatchSeq(h.db, 'KAMP', '2026-11-28')).toBe(3);
       expect(await nextAutoBatchSeq(h.db, 'KAMP', '2026-11-29')).toBe(1);
       expect(await nextAutoBatchSeq(h.db, 'OTHR', '2026-11-28')).toBe(1);
@@ -117,7 +140,42 @@ describe('no batch on the invoice: GRN with an automatic batch id', () => {
         h.bus.dispatch(
           {
             type: 'grn.posted',
-            payload: { grnId: 'g', grnNo: 'G', supplierId: 'sup-1', invoiceNo: 'I', invoiceDate: '2026-11-28', subtotalUgx: 0, discountUgx: 0, taxUgx: 0, totalUgx: 0, payableId: 'a', verifiedBy: 'u', postedAt: '2026-11-28T09:00:00Z', lines: [{ lineId: 'l', movementId: 'm', batchId: 'b', productId: 'p1', description: 'd', invoicedQty: 1, receivedQty: 1, freeQty: 0, unitLevel: 'box', unitBaseQty: 100, qtyBaseReceived: 100, unitCostUgx: 0, costPerBaseUnitUgx: 0, lineTotalUgx: 0, batchNo: 'NB-KAMP-20261128-1', batchAuto: true, expiryDate: 'soon', verified: true }] },
+            payload: {
+              grnId: 'g',
+              grnNo: 'G',
+              supplierId: 'sup-1',
+              invoiceNo: 'I',
+              invoiceDate: '2026-11-28',
+              subtotalUgx: 0,
+              discountUgx: 0,
+              taxUgx: 0,
+              totalUgx: 0,
+              payableId: 'a',
+              verifiedBy: 'u',
+              postedAt: '2026-11-28T09:00:00Z',
+              lines: [
+                {
+                  lineId: 'l',
+                  movementId: 'm',
+                  batchId: 'b',
+                  productId: 'p1',
+                  description: 'd',
+                  invoicedQty: 1,
+                  receivedQty: 1,
+                  freeQty: 0,
+                  unitLevel: 'box',
+                  unitBaseQty: 100,
+                  qtyBaseReceived: 100,
+                  unitCostUgx: 0,
+                  costPerBaseUnitUgx: 0,
+                  lineTotalUgx: 0,
+                  batchNo: 'NB-KAMP-20261128-1',
+                  batchAuto: true,
+                  expiryDate: 'soon',
+                  verified: true,
+                },
+              ],
+            },
           } as never,
           h.ctx(),
         ),
@@ -130,9 +188,19 @@ describe('no batch on the invoice: GRN with an automatic batch id', () => {
   it('refuses an automatic id when the owner switched it off, or one that is not in the automatic shape', async () => {
     const h = await setup();
     try {
-      await expect(grn(h, 'bad', [{ batchNo: 'AB123', batchAuto: true }])).rejects.toThrow(/must look like NB-/);
-      await h.bus.dispatch({ type: 'setting.changed', payload: { key: 'receiving.autoBatchId', value: false } as never }, h.ctx());
-      await expect(grn(h, 'off', [{ batchNo: 'NB-KAMP-20261128-1', batchAuto: true }])).rejects.toThrow(/switched off/);
+      await expect(grn(h, 'bad', [{ batchNo: 'AB123', batchAuto: true }])).rejects.toThrow(
+        /must look like NB-/,
+      );
+      await h.bus.dispatch(
+        {
+          type: 'setting.changed',
+          payload: { key: 'receiving.autoBatchId', value: false } as never,
+        },
+        h.ctx(),
+      );
+      await expect(
+        grn(h, 'off', [{ batchNo: 'NB-KAMP-20261128-1', batchAuto: true }]),
+      ).rejects.toThrow(/switched off/);
       // A typed batch number is unaffected by the setting.
       await grn(h, 'typed', [{ batchNo: 'REAL2' }]);
       expect(await h.db.selectFrom('batches').select('id').execute()).toHaveLength(1);

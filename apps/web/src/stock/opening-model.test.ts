@@ -11,8 +11,17 @@ import {
 } from './opening-model.js';
 
 const row = (over: Partial<NdaRegisterRow>): NdaRegisterRow => ({
-  nda: 'NDA/MAL/HDP/0001', licenceHolder: 'A', brand: 'AMOXYL', generic: 'AMOXICILLIN', strength: '500MG',
-  site: 'ACME LTD', country: 'INDIA', form: 'ORAL SOLID ORDINARY CAPSULES', pack: '1.0X10.0X10.0 CAPSULE BLISTER', registeredSerial: 41821, ...over,
+  nda: 'NDA/MAL/HDP/0001',
+  licenceHolder: 'A',
+  brand: 'AMOXYL',
+  generic: 'AMOXICILLIN',
+  strength: '500MG',
+  site: 'ACME LTD',
+  country: 'INDIA',
+  form: 'ORAL SOLID ORDINARY CAPSULES',
+  pack: '1.0X10.0X10.0 CAPSULE BLISTER',
+  registeredSerial: 41821,
+  ...over,
 });
 const nda = (rows: Partial<NdaRegisterRow>[]) => buildNdaEntries(rows.map(row)).entries;
 
@@ -29,11 +38,20 @@ describe('opening count: suggestions', () => {
       entries,
       { ndaNumbers: new Set(['NDA/3']) },
     );
-    expect(s.map((x) => (x.kind === 'product' ? `P:${x.brandName}` : `N:${x.entry.nda}`))).toEqual(['P:Amoxyl', 'N:NDA/2', 'N:NDA/4']);
+    expect(s.map((x) => (x.kind === 'product' ? `P:${x.brandName}` : `N:${x.entry.nda}`))).toEqual([
+      'P:Amoxyl',
+      'N:NDA/2',
+      'N:NDA/4',
+    ]);
   });
 
   it('caps the list', () => {
-    const many = nda(Array.from({ length: 20 }, (_, i) => ({ nda: `NDA/${String(i)}`, brand: `DRUG${String(i)}` })));
+    const many = nda(
+      Array.from({ length: 20 }, (_, i) => ({
+        nda: `NDA/${String(i)}`,
+        brand: `DRUG${String(i)}`,
+      })),
+    );
     expect(mergeSuggestions([], many, { ndaNumbers: new Set() }, 5)).toHaveLength(5);
   });
 
@@ -59,7 +77,11 @@ describe('opening count: quantity, cost and expiry', () => {
   it('expiry is required and read as a month end', () => {
     expect(readExpiry('', '2026-12-02')).toMatchObject({ iso: null, expired: false });
     expect(readExpiry('', '2026-12-02').problem).toMatch(/required/);
-    expect(readExpiry('06/2028', '2026-12-02')).toEqual({ iso: '2028-06-30', problem: null, expired: false });
+    expect(readExpiry('06/2028', '2026-12-02')).toEqual({
+      iso: '2028-06-30',
+      problem: null,
+      expired: false,
+    });
     expect(readExpiry('2027-02', '2026-12-02').iso).toBe('2027-02-28');
     expect(readExpiry('nonsense', '2026-12-02').problem).toMatch(/MM\/YYYY/);
     expect(readExpiry('03/2026', '2026-12-02')).toMatchObject({ iso: '2026-03-31', expired: true });
@@ -71,9 +93,23 @@ describe('opening count: double counting', () => {
   it('names where a product was already counted, and what the system already holds', () => {
     expect(doubleCountWarning({ onHandBase: 0, counted: [] }, null)).toBeNull();
     expect(doubleCountWarning({ onHandBase: 40, counted: [] }, null)).toMatch(/already holds 40/);
-    const w = doubleCountWarning({ onHandBase: 100, counted: [{ entryId: 'e1', sectionLabel: 'Shelf A', unitQty: 2, unitLevel: 'box' }] }, null);
+    const w = doubleCountWarning(
+      {
+        onHandBase: 100,
+        counted: [{ entryId: 'e1', sectionLabel: 'Shelf A', unitQty: 2, unitLevel: 'box' }],
+      },
+      null,
+    );
     expect(w).toContain('2 box in Shelf A');
     // The line being edited does not warn about itself.
-    expect(doubleCountWarning({ onHandBase: 100, counted: [{ entryId: 'e1', sectionLabel: null, unitQty: 2, unitLevel: 'box' }] }, 'e1')).toMatch(/already holds/);
+    expect(
+      doubleCountWarning(
+        {
+          onHandBase: 100,
+          counted: [{ entryId: 'e1', sectionLabel: null, unitQty: 2, unitLevel: 'box' }],
+        },
+        'e1',
+      ),
+    ).toMatch(/already holds/);
   });
 });

@@ -1,4 +1,9 @@
-import { buildNdaEntries, type NdaRegisterRow } from '@dawa/core/nda-dictionary';
+import {
+  buildNdaEntries,
+  type NdaEntry,
+  type NdaPack,
+  type NdaRegisterRow,
+} from '@dawa/core/nda-dictionary';
 import { describe, expect, it } from 'vitest';
 import { barcodeUnitLevel, buildUnits, formFillFromNda, packFieldsFrom } from './nda-prefill.js';
 
@@ -15,7 +20,16 @@ const row = (over: Partial<NdaRegisterRow>): NdaRegisterRow => ({
   registeredSerial: 41821,
   ...over,
 });
-const entry = (over: Partial<NdaRegisterRow> = {}) => buildNdaEntries([row(over)]).entries[0]!;
+const entry = (over: Partial<NdaRegisterRow> = {}): NdaEntry => {
+  const e = buildNdaEntries([row(over)]).entries[0];
+  if (!e) throw new Error('the row was skipped');
+  return e;
+};
+const firstPack = (e: NdaEntry): NdaPack => {
+  const p = e.packs[0];
+  if (!p) throw new Error('no pack');
+  return p;
+};
 
 describe('filling the form from an NDA entry', () => {
   it('fills brand, strength, form, manufacturer, NDA number and the generic it matches', () => {
@@ -31,7 +45,14 @@ describe('filling the form from an NDA entry', () => {
       manufacturer: 'Acme Labs LTD',
       ndaRegNo: 'NDA/MAL/HDP/0001',
     });
-    expect(fill.pack).toMatchObject({ baseUnitName: 'tablet', packBaseQty: '100', innerQty: '10', innerName: 'blister', topName: 'Box', splittable: true });
+    expect(fill.pack).toMatchObject({
+      baseUnitName: 'tablet',
+      packBaseQty: '100',
+      innerQty: '10',
+      innerName: 'blister',
+      topName: 'Box',
+      splittable: true,
+    });
   });
 
   it('keeps a generic that is not in the catalogue as a NEW generic, and no class guess', () => {
@@ -42,8 +63,16 @@ describe('filling the form from an NDA entry', () => {
   });
 
   it('takes the chosen pack, and a compound strength whole with no unit', () => {
-    const e = entry({ pack: '1.0X100.0 ML BOTTLE,1.0X200.0 ML BOTTLE', strength: '125MG/5ML', form: 'ORAL LIQUID ORDINARY SYRUPS' });
-    expect(formFillFromNda(e, 1).pack).toMatchObject({ baseUnitName: 'bottle', content: '200 ml', splittable: false });
+    const e = entry({
+      pack: '1.0X100.0 ML BOTTLE,1.0X200.0 ML BOTTLE',
+      strength: '125MG/5ML',
+      form: 'ORAL LIQUID ORDINARY SYRUPS',
+    });
+    expect(formFillFromNda(e, 1).pack).toMatchObject({
+      baseUnitName: 'bottle',
+      content: '200 ml',
+      splittable: false,
+    });
     expect(formFillFromNda(e).strengthUnit).toBe('mg/5ml');
     const combo = formFillFromNda(entry({ strength: '5MG + 500MG' }));
     expect(combo).toMatchObject({ strengthValue: '5mg + 500mg' });
@@ -55,10 +84,15 @@ describe('filling the form from an NDA entry', () => {
 });
 
 describe('unit levels from the pack fields', () => {
-  const pack = packFieldsFrom(entry().packs[0]!);
+  const pack = packFieldsFrom(firstPack(entry()));
 
   it('builds tablet, blister and box, priced pro rata in whole UGX (half up), barcode on the box', () => {
-    const units = buildUnits({ dosageForm: 'tablet', pack, packPriceUgx: 10_000, barcode: '6161100123456' });
+    const units = buildUnits({
+      dosageForm: 'tablet',
+      pack,
+      packPriceUgx: 10_000,
+      barcode: '6161100123456',
+    });
     expect(units.map((u) => [u.level, u.name, u.baseQty, u.sellPriceUgx])).toEqual([
       ['tablet', 'Tablet', 1, 100],
       ['blister', 'Blister (10)', 10, 1000],
@@ -74,21 +108,53 @@ describe('unit levels from the pack fields', () => {
 
   it('skips a strip size that does not fit the pack', () => {
     const bad = { ...pack, innerQty: '7' };
-    expect(buildUnits({ dosageForm: 'tablet', pack: bad, packPriceUgx: 10_000, barcode: null }).map((u) => u.level)).toEqual(['tablet', 'pack']);
-    expect(buildUnits({ dosageForm: 'tablet', pack: { ...pack, innerQty: '' }, packPriceUgx: 10_000, barcode: null })).toHaveLength(2);
+    expect(
+      buildUnits({ dosageForm: 'tablet', pack: bad, packPriceUgx: 10_000, barcode: null }).map(
+        (u) => u.level,
+      ),
+    ).toEqual(['tablet', 'pack']);
+    expect(
+      buildUnits({
+        dosageForm: 'tablet',
+        pack: { ...pack, innerQty: '' },
+        packPriceUgx: 10_000,
+        barcode: null,
+      }),
+    ).toHaveLength(2);
   });
 
   it('a bottle is one unit carrying its content, the price and the barcode', () => {
-    const bottle = packFieldsFrom(entry({ pack: '1.0X100.0 ML BOTTLE', form: 'ORAL LIQUID ORDINARY SYRUPS' }).packs[0]!);
-    const units = buildUnits({ dosageForm: 'syrup', pack: bottle, packPriceUgx: 4500, barcode: '123' });
+    const bottle = packFieldsFrom(
+      firstPack(entry({ pack: '1.0X100.0 ML BOTTLE', form: 'ORAL LIQUID ORDINARY SYRUPS' })),
+    );
+    const units = buildUnits({
+      dosageForm: 'syrup',
+      pack: bottle,
+      packPriceUgx: 4500,
+      barcode: '123',
+    });
     expect(units).toEqual([
-      { level: 'bottle', name: 'Bottle (100 ml)', baseQty: 1, sellPriceUgx: 4500, barcode: '123', splittable: false },
+      {
+        level: 'bottle',
+        name: 'Bottle (100 ml)',
+        baseQty: 1,
+        sellPriceUgx: 4500,
+        barcode: '123',
+        splittable: false,
+      },
     ]);
   });
 
   it('a box of ampoules sells the ampoule singly and the box', () => {
-    const amp = packFieldsFrom(entry({ pack: '1.0X10.0X2.0 ML AMPOULE', form: 'PARENTERAL ORDINARY AMPOULES' }).packs[0]!);
-    const units = buildUnits({ dosageForm: 'injection', pack: amp, packPriceUgx: 5000, barcode: null });
+    const amp = packFieldsFrom(
+      firstPack(entry({ pack: '1.0X10.0X2.0 ML AMPOULE', form: 'PARENTERAL ORDINARY AMPOULES' })),
+    );
+    const units = buildUnits({
+      dosageForm: 'injection',
+      pack: amp,
+      packPriceUgx: 5000,
+      barcode: null,
+    });
     expect(units.map((u) => [u.level, u.baseQty, u.sellPriceUgx])).toEqual([
       ['ampoule', 1, 500],
       ['pack', 10, 5000],
@@ -96,11 +162,27 @@ describe('unit levels from the pack fields', () => {
   });
 
   it('without the register, follows the dosage form like before', () => {
-    const manual = { baseUnitName: '', content: '', packBaseQty: '30', innerQty: '', innerName: 'strip', topName: 'Pack', splittable: null };
-    expect(buildUnits({ dosageForm: 'tablet', pack: manual, packPriceUgx: 3000, barcode: null }).map((u) => [u.level, u.baseQty, u.sellPriceUgx])).toEqual([
+    const manual = {
+      baseUnitName: '',
+      content: '',
+      packBaseQty: '30',
+      innerQty: '',
+      innerName: 'strip',
+      topName: 'Pack',
+      splittable: null,
+    };
+    expect(
+      buildUnits({ dosageForm: 'tablet', pack: manual, packPriceUgx: 3000, barcode: null }).map(
+        (u) => [u.level, u.baseQty, u.sellPriceUgx],
+      ),
+    ).toEqual([
       ['tablet', 1, 100],
       ['pack', 30, 3000],
     ]);
-    expect(buildUnits({ dosageForm: 'syrup', pack: manual, packPriceUgx: 3000, barcode: null }).map((u) => [u.level, u.baseQty])).toEqual([['bottle', 1]]);
+    expect(
+      buildUnits({ dosageForm: 'syrup', pack: manual, packPriceUgx: 3000, barcode: null }).map(
+        (u) => [u.level, u.baseQty],
+      ),
+    ).toEqual([['bottle', 1]]);
   });
 });

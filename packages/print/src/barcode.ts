@@ -16,11 +16,55 @@ import { TSPL_DOTS_PER_MM, tsplText, type TsplOptions } from './tspl.js';
 // EAN-13 encoding
 // ---------------------------------------------------------------------------------------------
 
-const L_CODES = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
-const G_CODES = ['0100111', '0110011', '0011011', '0100001', '0011101', '0111001', '0000101', '0010001', '0001001', '0010111'];
-const R_CODES = ['1110010', '1100110', '1101100', '1000010', '1011100', '1001110', '1010000', '1000100', '1001000', '1110100'];
+const L_CODES = [
+  '0001101',
+  '0011001',
+  '0010011',
+  '0111101',
+  '0100011',
+  '0110001',
+  '0101111',
+  '0111011',
+  '0110111',
+  '0001011',
+];
+const G_CODES = [
+  '0100111',
+  '0110011',
+  '0011011',
+  '0100001',
+  '0011101',
+  '0111001',
+  '0000101',
+  '0010001',
+  '0001001',
+  '0010111',
+];
+const R_CODES = [
+  '1110010',
+  '1100110',
+  '1101100',
+  '1000010',
+  '1011100',
+  '1001110',
+  '1010000',
+  '1000100',
+  '1001000',
+  '1110100',
+];
 /** Which of the first six digits use the G set, by the first digit. */
-const PARITY = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'];
+const PARITY = [
+  'LLLLLL',
+  'LLGLGG',
+  'LLGGLG',
+  'LLGGGL',
+  'LGLLGG',
+  'LGGLLG',
+  'LGGGLL',
+  'LGLGLG',
+  'LGLGGL',
+  'LGGLGL',
+];
 
 function checkDigitOk(code: string): boolean {
   let sum = 0;
@@ -71,7 +115,9 @@ export function ean13Svg(code: string, opts: Ean13SvgOptions = {}): string {
     }
     let j = i;
     while (modules[j] === '1') j += 1;
-    rects.push(`<rect x="${String(left + i)}" y="0" width="${String(j - i)}" height="${String(barHeight)}"/>`);
+    rects.push(
+      `<rect x="${String(left + i)}" y="0" width="${String(j - i)}" height="${String(barHeight)}"/>`,
+    );
     i = j;
   }
   const digits = text
@@ -107,7 +153,9 @@ const EOL = '\r\n';
 
 function textLines(doc: BarcodeStickerDoc, cols: number): string[] {
   const name = wrapText(toPrinterAscii(doc.name.trim()), cols).slice(0, 2);
-  const detail = doc.detail?.trim() ? [wrapText(toPrinterAscii(doc.detail.trim()), cols)[0] ?? ''] : [];
+  const detail = doc.detail?.trim()
+    ? [wrapText(toPrinterAscii(doc.detail.trim()), cols)[0] ?? '']
+    : [];
   return [...name, ...detail].filter((l) => l.length > 0);
 }
 
@@ -143,11 +191,17 @@ export function formatTsplBarcodeStickers(
     const lines = textLines(doc, cols);
     const textX = Math.max(0, Math.floor((wDots - cols * 8) / 2));
     const out = [...head];
-    lines.forEach((l, i) => out.push(`TEXT ${String(textX)},${String(6 + i * 20)},"1",0,1,1,"${tsplText(l)}"`));
+    lines.forEach((l, i) =>
+      out.push(`TEXT ${String(textX)},${String(6 + i * 20)},"1",0,1,1,"${tsplText(l)}"`),
+    );
     const barY = 6 + Math.max(1, lines.length) * 20 + 6;
-    out.push(`BARCODE ${String(barX)},${String(barY)},"EAN13",${String(barHeight)},1,0,${String(narrow)},${String(narrow)},"${doc.code.slice(0, 12)}"`);
+    out.push(
+      `BARCODE ${String(barX)},${String(barY)},"EAN13",${String(barHeight)},1,0,${String(narrow)},${String(narrow)},"${doc.code.slice(0, 12)}"`,
+    );
     if (doc.stamp?.trim()) {
-      out.push(`TEXT ${String(textX)},${String(hDots - 16)},"1",0,1,1,"${tsplText(doc.stamp.trim())}"`);
+      out.push(
+        `TEXT ${String(textX)},${String(hDots - 16)},"1",0,1,1,"${tsplText(doc.stamp.trim())}"`,
+      );
     }
     out.push(`PRINT ${String(copiesOf(doc))},1`);
     commands.push(...out);
@@ -190,7 +244,9 @@ export function formatBarcodeStickersHtml(
   const stickers = docs.flatMap((d) =>
     Array.from({ length: copiesOf(d) }, () => {
       const stamp = d.stamp?.trim() ? `<div class="stamp">${escapeHtml(d.stamp.trim())}</div>` : '';
-      const detail = d.detail?.trim() ? `<div class="detail">${escapeHtml(d.detail.trim())}</div>` : '';
+      const detail = d.detail?.trim()
+        ? `<div class="detail">${escapeHtml(d.detail.trim())}</div>`
+        : '';
       return `<section class="sticker" data-code="${escapeHtml(d.code)}">${stamp}<div class="pname">${escapeHtml(d.name.trim())}</div>${detail}${ean13Svg(d.code, { barHeight: 44 })}</section>`;
     }),
   );
@@ -244,7 +300,8 @@ export const SCAN_BOOK_PER_PAGE = SCAN_BOOK_COLUMNS * SCAN_BOOK_ROWS;
 /** Entries sorted by name (case-insensitive), the order the book is read in. */
 export function sortScanBook(entries: readonly ScanBookEntry[]): ScanBookEntry[] {
   return [...entries].sort(
-    (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.code.localeCompare(b.code),
+    (a, b) =>
+      a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.code.localeCompare(b.code),
   );
 }
 
@@ -253,11 +310,15 @@ export function sortScanBook(entries: readonly ScanBookEntry[]): ScanBookEntry[]
  * product name above its barcode. Each page header shows the range it covers ("Amoxyl ... Diclo")
  * and "page 3 of 9", so a pharmacist finds an item in seconds and scans straight off the sheet.
  */
-export function formatScanBookHtml(entries: readonly ScanBookEntry[], opts: ScanBookOptions = {}): string {
+export function formatScanBookHtml(
+  entries: readonly ScanBookEntry[],
+  opts: ScanBookOptions = {},
+): string {
   const sorted = sortScanBook(entries);
   sorted.forEach((e) => ean13Modules(e.code));
   const pages: ScanBookEntry[][] = [];
-  for (let i = 0; i < sorted.length; i += SCAN_BOOK_PER_PAGE) pages.push(sorted.slice(i, i + SCAN_BOOK_PER_PAGE));
+  for (let i = 0; i < sorted.length; i += SCAN_BOOK_PER_PAGE)
+    pages.push(sorted.slice(i, i + SCAN_BOOK_PER_PAGE));
   if (pages.length === 0) pages.push([]);
   const title = opts.title ?? 'Scan book';
   const pageHtml = pages.map((page, pi) => {
@@ -268,7 +329,9 @@ export function formatScanBookHtml(entries: readonly ScanBookEntry[], opts: Scan
       (e) =>
         `<div class="cell" data-code="${escapeHtml(e.code)}"><div class="n">${escapeHtml(e.name)}</div>${e.detail?.trim() ? `<div class="d">${escapeHtml(e.detail.trim())}</div>` : ''}${ean13Svg(e.code, { barHeight: 40 })}</div>`,
     );
-    const stamp = opts.stamp?.trim() ? `<span class="stamp">${escapeHtml(opts.stamp.trim())}</span>` : '';
+    const stamp = opts.stamp?.trim()
+      ? `<span class="stamp">${escapeHtml(opts.stamp.trim())}</span>`
+      : '';
     return `<section class="page" data-page="${String(pi + 1)}">
 <header><strong>${escapeHtml(title)}</strong>${opts.pharmacyName ? ` &middot; ${escapeHtml(opts.pharmacyName)}` : ''}${opts.printedOn ? ` &middot; ${escapeHtml(opts.printedOn)}` : ''} ${stamp}<span class="range">${range}</span><span class="pg">page ${String(pi + 1)} of ${String(pages.length)}</span></header>
 <div class="grid">${cells.join('')}</div>

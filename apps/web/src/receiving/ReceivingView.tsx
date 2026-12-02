@@ -1370,7 +1370,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             type="checkbox"
                             data-testid={`grn-line-nobatch-${String(idx)}`}
                             checked={line.noBatchOnInvoice === true}
-                            onChange={(e) => updateLine(idx, { noBatchOnInvoice: e.target.checked })}
+                            onChange={(e) =>
+                              updateLine(idx, { noBatchOnInvoice: e.target.checked })
+                            }
                           />
                           No batch on invoice
                         </label>
@@ -1380,7 +1382,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             title="An automatic batch id is made when you post. A recall cannot find it by batch number."
                             className="mt-0.5 text-[11px] text-amber-800"
                           >
-                            {autoBatchAllowed ? 'auto id when posted' : 'needs a batch from the pack'}
+                            {autoBatchAllowed
+                              ? 'auto id when posted'
+                              : 'needs a batch from the pack'}
                           </div>
                         )}
                       </td>

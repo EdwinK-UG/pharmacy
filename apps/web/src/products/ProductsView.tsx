@@ -119,15 +119,25 @@ export function ProductsView({
       return;
     }
     const size = stickerSize(loadPrintSettings().labelSize);
-    queue().enqueueStickers(toStickers(rows), size, `${String(rows.length)} barcode sticker${rows.length === 1 ? '' : 's'}`);
-    toast(`Sending ${String(rows.length)} sticker${rows.length === 1 ? '' : 's'} to the label printer`, 'stock');
+    queue().enqueueStickers(
+      toStickers(rows),
+      size,
+      `${String(rows.length)} barcode sticker${rows.length === 1 ? '' : 's'}`,
+    );
+    toast(
+      `Sending ${String(rows.length)} sticker${rows.length === 1 ? '' : 's'} to the label printer`,
+      'stock',
+    );
   }
 
   async function printBook(all: boolean) {
     try {
       const rows = await printableBarcodes({ all });
       if (rows.length === 0) {
-        toast(all ? 'No products with a barcode yet.' : 'No in-store barcodes yet: make some first.', 'stock');
+        toast(
+          all ? 'No products with a barcode yet.' : 'No in-store barcodes yet: make some first.',
+          'stock',
+        );
         return;
       }
       const stamp = testStamp();
@@ -240,14 +250,24 @@ export function ProductsView({
       </div>
 
       {confirmAll && (
-        <Banner tone="brand" data-testid="assign-all-confirm" className="flex flex-wrap items-center justify-between gap-3">
+        <Banner
+          tone="brand"
+          data-testid="assign-all-confirm"
+          className="flex flex-wrap items-center justify-between gap-3"
+        >
           <span>
-            {String(summary?.withoutBarcode ?? 0)} products have no barcode. Give each an in-store barcode? These are
-            numbers starting with 2, which are reserved for a shop&rsquo;s own use, so they never clash with a
-            manufacturer&rsquo;s code. Searching by name works as before.
+            {String(summary?.withoutBarcode ?? 0)} products have no barcode. Give each an in-store
+            barcode? These are numbers starting with 2, which are reserved for a shop&rsquo;s own
+            use, so they never clash with a manufacturer&rsquo;s code. Searching by name works as
+            before.
           </span>
           <span className="flex gap-2">
-            <Button variant="primary" size="sm" data-testid="assign-all-go" onClick={() => void giveAll()}>
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="assign-all-go"
+              onClick={() => void giveAll()}
+            >
               Give barcodes
             </Button>
             <Button size="sm" onClick={() => setConfirmAll(false)}>
@@ -262,18 +282,31 @@ export function ProductsView({
         </Banner>
       )}
       {justMade.length > 0 && !progress && (
-        <Banner tone="ok" data-testid="assign-all-done" className="flex flex-wrap items-center justify-between gap-3">
-          <span>{String(justMade.length)} product{justMade.length === 1 ? '' : 's'} now {justMade.length === 1 ? 'has' : 'have'} an in-store barcode.</span>
+        <Banner
+          tone="ok"
+          data-testid="assign-all-done"
+          className="flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>
+            {String(justMade.length)} product{justMade.length === 1 ? '' : 's'} now{' '}
+            {justMade.length === 1 ? 'has' : 'have'} an in-store barcode.
+          </span>
           <span className="flex gap-2">
             <Button
               size="sm"
               variant="primary"
               data-testid="print-new-stickers"
-              onClick={() => void printableBarcodes({ onlyProducts: justMade }).then(printStickersFor, fail)}
+              onClick={() =>
+                void printableBarcodes({ onlyProducts: justMade }).then(printStickersFor, fail)
+              }
             >
               Print {String(justMade.length)} stickers
             </Button>
-            <Button size="sm" data-testid="print-new-scanbook" onClick={() => void printBook(false)}>
+            <Button
+              size="sm"
+              data-testid="print-new-scanbook"
+              onClick={() => void printBook(false)}
+            >
               Print the scan book
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setJustMade([])}>
@@ -283,7 +316,11 @@ export function ProductsView({
         </Banner>
       )}
       {job && (
-        <Banner tone={job.status === 'failed' ? 'expired' : 'brand'} role="status" data-testid="sticker-job">
+        <Banner
+          tone={job.status === 'failed' ? 'expired' : 'brand'}
+          role="status"
+          data-testid="sticker-job"
+        >
           Stickers ({job.receiptNumber}): {job.status}
           {job.error ? `: ${job.error}` : ''}
           {job.status === 'failed' && (
@@ -350,7 +387,10 @@ export function ProductsView({
                         {' · '}
                         <span data-testid="item-barcode">{item.barcode}</span>
                         {item.inStoreBarcode && (
-                          <span className="ml-1 rounded bg-glass-1 px-1" title="A barcode made by this shop (it starts with 2). Print it as a sticker for the pack or shelf.">
+                          <span
+                            className="ml-1 rounded bg-glass-1 px-1"
+                            title="A barcode made by this shop (it starts with 2). Print it as a sticker for the pack or shelf."
+                          >
                             in-store
                           </span>
                         )}
@@ -397,9 +437,17 @@ function ItemMenu({
 }) {
   const entries: MenuEntry[] = [];
   if (item.barcode === null) {
-    entries.push({ label: 'Make an in-store barcode', testId: 'item-make-barcode', onSelect: onMake });
+    entries.push({
+      label: 'Make an in-store barcode',
+      testId: 'item-make-barcode',
+      onSelect: onMake,
+    });
   } else if (isValidEan13(item.barcode)) {
-    entries.push({ label: 'Print barcode sticker', testId: 'item-print-sticker', onSelect: onPrint });
+    entries.push({
+      label: 'Print barcode sticker',
+      testId: 'item-print-sticker',
+      onSelect: onPrint,
+    });
   }
   if (entries.length === 0) return null;
   return <OverflowMenu label={`More for ${item.brandName}`} testId="item-more" entries={entries} />;

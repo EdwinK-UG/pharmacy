@@ -1577,26 +1577,42 @@ export async function runLedgerMigrations(
     );
   }
   const applied: string[] = [];
-  for (const m of list.slice(from)) {
-    // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
-    // function on a new database (the tests and the first start).
-    const hasOps =
-      m.rebuildProjections === true &&
-      (await sql<{ n: number }>`SELECT COUNT(*) AS n FROM ops`.execute(db)).rows[0]?.n !== 0;
-    if (m.rebuildProjections && (hasOps || options.rebuild)) {
-      if (!options.rebuild) {
-        throw new Error(`Migration ${m.id} (${m.name}) needs a projection rebuild, none was given`);
-      }
-      await db.transaction().execute((trx) => m.up(trx));
-      await options.rebuild(db);
-      await writeSchemaVersion(db, m.id);
-    } else {
+  const pending = list.slice(from);
+  // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
+  // function on a new database (the tests and the first start). Asked when first needed: on a new
+  // database the `ops` table only exists once the baseline step has run.
+  const hasOps = async (): Promise<boolean> =>
+    (await sql<{ n: number }>`SELECT COUNT(*) AS n FROM ops`.execute(db)).rows[0]?.n !== 0;
+  for (let i = 0; i < pending.length; i += 1) {
+    const m = pending[i];
+    if (!m) continue;
+    const wantsRebuild =
+      m.rebuildProjections === true && (options.rebuild !== undefined || (await hasOps()));
+    if (!wantsRebuild) {
       await db.transaction().execute(async (trx) => {
         await m.up(trx);
         await writeSchemaVersion(trx, m.id);
       });
+      applied.push(`${String(m.id)}: ${m.name}`);
+      continue;
     }
-    applied.push(`${m.id}: ${m.name}`);
+    if (!options.rebuild) {
+      throw new Error(
+        `Migration ${String(m.id)} (${m.name}) needs a projection rebuild, none was given`,
+      );
+    }
+    // The rebuild replays every op with TODAY's code, so it must run on the FINAL schema: a table or
+    // column added by a later step has to exist first. So from the first step that needs a rebuild,
+    // every remaining step runs its (idempotent) `up`, then ONE rebuild, and only then is the newest
+    // version recorded. A power cut anywhere in between leaves the old version, and the next start
+    // repeats the same steps.
+    for (const r of pending.slice(i)) {
+      await db.transaction().execute((trx) => r.up(trx));
+      applied.push(`${String(r.id)}: ${r.name}`);
+    }
+    await options.rebuild(db);
+    await writeSchemaVersion(db, latest);
+    break;
   }
   return { from, to: Math.max(from, latest), applied };
 }

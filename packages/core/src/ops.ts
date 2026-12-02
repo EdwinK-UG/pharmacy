@@ -872,7 +872,6 @@ export const LedgerRestoredPayloadSchema = z.object({
     .refine((r) => Object.keys(r).length <= 20_000, 'too many redacted ops'),
 });
 
-
 // ---------------------------------------------------------------------------------------------
 // P1 pilot onboarding: opening stock count (see docs/adr/017-opening-stock-count.md)
 // ---------------------------------------------------------------------------------------------

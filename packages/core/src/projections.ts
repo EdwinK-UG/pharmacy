@@ -194,7 +194,6 @@ async function reconcileUnallocatedStockForBatch(
   }
 }
 
-
 /**
  * An opening stock count reads what is on the shelf NOW. Goods sold before that moment on "no stock"
  * (the till's negative-stock path, Q06) were already gone from the shelf when the person counted, so

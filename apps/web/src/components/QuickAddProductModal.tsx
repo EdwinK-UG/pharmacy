@@ -143,8 +143,15 @@ export function QuickAddProductModal({
     }
     if (splittable && pack.innerQty.trim() !== '') {
       const inner = Number(pack.innerQty);
-      if (!Number.isSafeInteger(inner) || inner <= 1 || inner >= parsedBaseQty || parsedBaseQty % inner !== 0) {
-        setError(`A strip or blister must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`);
+      if (
+        !Number.isSafeInteger(inner) ||
+        inner <= 1 ||
+        inner >= parsedBaseQty ||
+        parsedBaseQty % inner !== 0
+      ) {
+        setError(
+          `A strip or blister must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`,
+        );
         return;
       }
     }
@@ -279,8 +286,8 @@ export function QuickAddProductModal({
                 className="mt-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs text-sky-900"
               >
                 <strong>From the NDA register</strong> {nda.nda}
-                {nda.country ? ` · made in ${nda.country}` : ''}. Check every field below; the
-                price is yours to set.{' '}
+                {nda.country ? ` · made in ${nda.country}` : ''}. Check every field below; the price
+                is yours to set.{' '}
                 <button type="button" className="underline" onClick={clearNda}>
                   Not this one
                 </button>
@@ -456,7 +463,10 @@ export function QuickAddProductModal({
           {splittable && (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="qa-strip-qty" className="block text-xs font-medium text-slate-700 mb-1">
+                <label
+                  htmlFor="qa-strip-qty"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
                   Units per strip / blister (optional)
                 </label>
                 <input

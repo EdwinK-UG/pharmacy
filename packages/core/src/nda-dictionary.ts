@@ -343,12 +343,7 @@ function componentKey(part: string): string {
 
 /** Normal form of a generic name for matching: salts and release codes dropped, parts sorted. */
 export function genericMatchKey(name: string): string {
-  return name
-    .split('+')
-    .map(componentKey)
-    .filter(Boolean)
-    .sort()
-    .join('+');
+  return name.split('+').map(componentKey).filter(Boolean).sort().join('+');
 }
 
 export interface GenericRef {
@@ -382,9 +377,10 @@ export function makeGenericMatcher(
 export function parseStrength(raw: unknown): { value: string | null; unit: string | null } {
   const s = cleanWhitespace(raw);
   if (!s || /^(n\/?a|multi-?\s*ingredient|-|nil)$/i.test(s)) return { value: null, unit: null };
-  const single = /^(\d+(?:\.\d+)?)\s*(mg|g|mcg|µg|ug|iu|ml|mu|%(?:\s*w\/[wv])?|[a-z]+(?:\/\d*\s*[a-z]+)?)$/i.exec(
-    s,
-  );
+  const single =
+    /^(\d+(?:\.\d+)?)\s*(mg|g|mcg|µg|ug|iu|ml|mu|%(?:\s*w\/[wv])?|[a-z]+(?:\/\d*\s*[a-z]+)?)$/i.exec(
+      s,
+    );
   if (single?.[1] && single[2]) {
     return { value: single[1], unit: single[2].toLowerCase().replace(/\s+/g, '') };
   }
@@ -471,16 +467,17 @@ function cap(s: string, n: number): string {
 export function manufacturerName(site: unknown): string | null {
   const text = cleanWhitespace(site);
   if (!text) return null;
-  const company = /\b(?:LTD|LIMITED|BHD|BERHAD|PVT|GMBH|LLC|PLC|INC|CORP|CO)\b\.?|\b(?:LTD|LIMITED|BHD|BERHAD|PVT|GMBH)(?=[A-Z]{3})/i.exec(
-    text,
-  );
+  const company =
+    /\b(?:LTD|LIMITED|BHD|BERHAD|PVT|GMBH|LLC|PLC|INC|CORP|CO)\b\.?|\b(?:LTD|LIMITED|BHD|BERHAD|PVT|GMBH)(?=[A-Z]{3})/i.exec(
+      text,
+    );
   let name: string;
   if (company && company.index + company[0].length <= 70) {
     name = text.slice(0, company.index + company[0].replace(/\.$/, '').length);
   } else {
     name = text.split(',')[0]?.split(/\d/)[0] ?? '';
   }
-  name = name.replace(/[\s,.\-]+$/, '').trim();
+  name = name.replace(/[\s,.-]+$/, '').trim();
   return name ? cap(smartCase(name), MAX_MANUFACTURER) : null;
 }
 
@@ -527,7 +524,9 @@ export function buildNdaEntries(
     const rawForm = cleanWhitespace(r.form);
     const form = mapDosageForm(rawForm);
     if (form) report.formMapped += 1;
-    else report.formUnmapped[rawForm || '(blank)'] = (report.formUnmapped[rawForm || '(blank)'] ?? 0) + 1;
+    else
+      report.formUnmapped[rawForm || '(blank)'] =
+        (report.formUnmapped[rawForm || '(blank)'] ?? 0) + 1;
 
     const packText = cleanWhitespace(r.pack);
     const packs = parsePackSizes(packText);
@@ -611,26 +610,28 @@ export function encodeNdaDictionary(
     index.set(v, strings.length - 1);
     return strings.length - 1;
   };
-  const tuples = entries.map((e): Tuple => [
-    e.nda,
-    s(e.brand),
-    s(e.generic),
-    s(e.genericId),
-    s(e.strengthValue),
-    s(e.strengthUnit),
-    s(e.strengthText),
-    s(e.form),
-    s(e.manufacturer),
-    s(e.licenceHolder),
-    s(e.country),
-    e.registeredOn ?? '',
-    e.packs.map((p) => [
-      p.totalBase,
-      s(p.baseUnit),
-      s(p.content),
-      p.levels.flatMap((l) => [s(l.name), l.baseQty]),
-    ]),
-  ]);
+  const tuples = entries.map(
+    (e): Tuple => [
+      e.nda,
+      s(e.brand),
+      s(e.generic),
+      s(e.genericId),
+      s(e.strengthValue),
+      s(e.strengthUnit),
+      s(e.strengthText),
+      s(e.form),
+      s(e.manufacturer),
+      s(e.licenceHolder),
+      s(e.country),
+      e.registeredOn ?? '',
+      e.packs.map((p) => [
+        p.totalBase,
+        s(p.baseUnit),
+        s(p.content),
+        p.levels.flatMap((l) => [s(l.name), l.baseQty]),
+      ]),
+    ],
+  );
   return {
     format: NDA_DICTIONARY_FORMAT,
     version: meta.version,

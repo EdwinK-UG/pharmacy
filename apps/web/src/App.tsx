@@ -38,10 +38,14 @@ import { AppearanceMenu } from './ui/AppearanceMenu.js';
 import { Button, GlassPanel, ToastProvider, type NavItem } from './ui/components.js';
 import { Icon } from './ui/Icon.js';
 import { ProductsView } from './products/ProductsView.js';
-import { OpeningCountView } from './stock/OpeningCountView.js';
 import { BottomBar, Sidebar, StatusDot } from './ui/Shell.js';
 import { useMedia } from './ui/use-media.js';
 import { LayerContext } from './ui/layer-context.js';
+
+// The opening stock count is used for a few days at onboarding: it loads when first opened.
+const OpeningCountView = lazy(() =>
+  import('./stock/OpeningCountView.js').then((m) => ({ default: m.OpeningCountView })),
+);
 
 const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
 import { useOnline } from './ui/use-online.js';
@@ -200,6 +204,9 @@ function AppShell() {
         ops: number;
         integrityValid: boolean;
       }>;
+      __DAWA_TEST_BATCHES__?: () => Promise<
+        Array<{ batchNo: string; batchAuto: boolean; qtyBase: number; expiryDate: string }>
+      >;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
@@ -450,6 +457,22 @@ function AppShell() {
         .execute();
       return rows;
     };
+    // Onboarding tests (P1): the batches on the system, and whether each was made up by the app.
+    win.__DAWA_TEST_BATCHES__ = async () => {
+      const { db } = await getAppLedger();
+      const rows = await db
+        .selectFrom('batches as b')
+        .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+        .select(['b.batch_no', 'b.batch_auto', 'b.expiry_date', 's.qty_base'])
+        .orderBy('b.received_at', 'asc')
+        .execute();
+      return rows.map((r) => ({
+        batchNo: r.batch_no,
+        batchAuto: r.batch_auto === 1,
+        qtyBase: r.qty_base ?? 0,
+        expiryDate: r.expiry_date,
+      }));
+    };
     // Crash tests (M14): what is really committed, and whether the ledger still verifies.
     win.__DAWA_TEST_LEDGER_STATS__ = async () => {
       const { db } = await getAppLedger();
@@ -529,6 +552,7 @@ function AppShell() {
       delete win.__DAWA_TEST_SEED_USERS__;
       delete win.__DAWA_TEST_SEED_20K__;
       delete win.__DAWA_TEST_LEDGER_STATS__;
+      delete win.__DAWA_TEST_BATCHES__;
     };
   }, [auth]);
 
@@ -819,15 +843,17 @@ function AppShell() {
                 />
               ) : desk === 'opening_count' ? (
                 auth.can('stock.adjust') ? (
-                  <OpeningCountView
-                    catalogVersion={catalogVersion}
-                    onNewProduct={openQuickAdd}
-                    onCatalogMutated={() => {
-                      getPosCatalogue().markStale();
-                      onStockChanged();
-                    }}
-                    onClose={() => setDesk('products')}
-                  />
+                  <Suspense fallback={null}>
+                    <OpeningCountView
+                      catalogVersion={catalogVersion}
+                      onNewProduct={openQuickAdd}
+                      onCatalogMutated={() => {
+                        getPosCatalogue().markStale();
+                        onStockChanged();
+                      }}
+                      onClose={() => setDesk('products')}
+                    />
+                  </Suspense>
                 ) : (
                   <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
                 )
@@ -874,12 +900,14 @@ function AppShell() {
             </footer>
           )}
         </div>
-        {!wide && <BottomBar
+        {!wide && (
+          <BottomBar
             primary={primaryNav}
             more={moreNav}
             value={desk === 'opening_count' ? 'products' : desk}
             onSelect={goTo}
-          />}
+          />
+        )}
 
         <QuickAddProductModal
           key={quickAddSeq}

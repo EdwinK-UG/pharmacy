@@ -185,7 +185,8 @@ export async function recordOpeningCount(
     .where('product_id', '=', input.productId)
     .where('level', '=', input.unitLevel)
     .executeTakeFirst();
-  if (!unit) throw new OpeningCountError(`The product has no "${input.unitLevel}" unit to count in`);
+  if (!unit)
+    throw new OpeningCountError(`The product has no "${input.unitLevel}" unit to count in`);
   if (!Number.isSafeInteger(input.unitQty) || input.unitQty <= 0) {
     throw new OpeningCountError('Quantity must be a whole number above zero');
   }
@@ -404,7 +405,12 @@ export interface ProductCountState {
   /** What the system already holds for the product, in base units (all batches). */
   onHandBase: number;
   /** Lines of THIS count that are still standing for the product, newest first. */
-  counted: Array<{ entryId: string; sectionLabel: string | null; unitQty: number; unitLevel: string }>;
+  counted: Array<{
+    entryId: string;
+    sectionLabel: string | null;
+    unitQty: number;
+    unitLevel: string;
+  }>;
 }
 
 /** What the screen shows before a line is added, to warn about counting a product twice. */

@@ -106,7 +106,9 @@ export async function printableBarcodes(options: {
     if (!options.all && !internal) continue;
     const prev = byProduct.get(r.id);
     if (prev && (isInternalBarcode(prev.code) || !internal)) continue;
-    const strength = r.strength_value ? ` ${r.strength_value}${r.strength_unit ? ` ${r.strength_unit}` : ''}`.trimEnd() : '';
+    const strength = r.strength_value
+      ? ` ${r.strength_value}${r.strength_unit ? ` ${r.strength_unit}` : ''}`.trimEnd()
+      : '';
     byProduct.set(r.id, {
       id: r.id,
       name: `${r.brand_name}${strength}`,

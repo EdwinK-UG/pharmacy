@@ -75,18 +75,30 @@ export interface ExpiryReading {
 /** Reads "06/2028", "6/28", "2028-06" or a full date. Expiry is REQUIRED (FEFO and the expiry blocks need it). */
 export function readExpiry(raw: string, todayIso: string): ExpiryReading {
   const t = raw.trim();
-  if (!t) return { iso: null, problem: 'Expiry is required: read it from the pack.', expired: false };
+  if (!t)
+    return { iso: null, problem: 'Expiry is required: read it from the pack.', expired: false };
   const iso = normalizeExpiry(t);
-  if (!iso) return { iso: null, problem: 'Type the expiry as MM/YYYY, for example 06/2028.', expired: false };
+  if (!iso)
+    return {
+      iso: null,
+      problem: 'Type the expiry as MM/YYYY, for example 06/2028.',
+      expired: false,
+    };
   return { iso, problem: null, expired: iso < todayIso };
 }
 
 /** What to say before a product is counted when the system already holds some of it. */
-export function doubleCountWarning(state: ProductCountState, editingEntryId: string | null): string | null {
+export function doubleCountWarning(
+  state: ProductCountState,
+  editingEntryId: string | null,
+): string | null {
   const others = state.counted.filter((c) => c.entryId !== editingEntryId);
   if (others.length > 0) {
     const where = others
-      .map((c) => `${String(c.unitQty)} ${c.unitLevel}${c.sectionLabel ? ` in ${c.sectionLabel}` : ''}`)
+      .map(
+        (c) =>
+          `${String(c.unitQty)} ${c.unitLevel}${c.sectionLabel ? ` in ${c.sectionLabel}` : ''}`,
+      )
       .join(', ');
     return `Already counted: ${where}. Add this only if it is a different shelf, batch or expiry.`;
   }
