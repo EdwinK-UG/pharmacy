@@ -83,6 +83,8 @@ export const PRODUCTION_FORBIDDEN = [
   ['dev-sample-data', 'the sample-data loader'],
   ['test-build-banner', 'the TEST BUILD banner'],
   ['sample-data-panel', 'the "Load sample data" button'],
+  ['erase-practice-data', 'the "Erase practice data and start again" button'],
+  ['dawa.test.erase.pending', 'the erase-practice-data loader'],
 ];
 
 /** The forbidden markers found in one text asset of a production build. */

@@ -520,6 +520,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             therapeutic_class: payload.fields.therapeuticClass ?? null,
             lasa_flag: payload.fields.lasaFlag ? 1 : 0,
             active: payload.fields.active === false ? 0 : 1,
+            lifecycle: payload.fields.active === false ? 'discontinued' : 'active',
             vat_code: payload.fields.vatCode ?? null,
             efris_commodity_code: payload.fields.efrisCommodityCode ?? null,
           })
@@ -587,6 +588,18 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         );
         if (win) {
           updates[colName] = val;
+          // Switching a product off or on by hand is the same thing as discontinuing or reactivating
+          // it; a removed product stays removed.
+          if (fieldKey === 'active') {
+            const cur = await trx
+              .selectFrom('products')
+              .select('lifecycle')
+              .where('id', '=', payload.productId)
+              .executeTakeFirst();
+            if (cur?.lifecycle !== 'removed') {
+              updates.lifecycle = val === 1 ? 'active' : 'discontinued';
+            }
+          }
         }
       }
 
@@ -597,6 +610,27 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('id', '=', payload.productId)
           .execute();
       }
+      return;
+    }
+
+    case 'product.removed':
+    case 'product.discontinued':
+    case 'product.reactivated': {
+      // One last-writer-wins field per product, so ops from several devices converge identically.
+      const p = validateOpPayload(op.type, op.payload);
+      if (!(await shouldApplyField(trx, 'product', p.productId, 'lifecycle', op.hlc, op.id)))
+        return;
+      const lifecycle =
+        op.type === 'product.removed'
+          ? 'removed'
+          : op.type === 'product.discontinued'
+            ? 'discontinued'
+            : 'active';
+      await trx
+        .updateTable('products')
+        .set({ lifecycle, active: lifecycle === 'active' ? 1 : 0 })
+        .where('id', '=', p.productId)
+        .execute();
       return;
     }
 

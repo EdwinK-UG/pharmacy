@@ -20,18 +20,28 @@ export interface ProductListItem {
   inStoreBarcode: boolean;
   /** Total on hand, in base units (tablets, ml ...). */
   onHandBase: number;
+  /** `active`, or `discontinued` (only listed when "Show discontinued" is on). */
+  lifecycle: 'active' | 'discontinued';
 }
 
 /**
- * The Products list: active products, newest names first by brand, 50 at a time. A search matches the
+ * The Products list: active products (and the discontinued ones on request), newest names first by brand, 50 at a time. A search matches the
  * brand name, the generic (INN) name or an exact barcode (any unit), so a scanned pack finds its row.
  */
-export async function searchProducts(query: string, limit = 50): Promise<ProductListItem[]> {
+export async function searchProducts(
+  query: string,
+  limit = 50,
+  options: { includeDiscontinued?: boolean } = {},
+): Promise<ProductListItem[]> {
   const q = query.trim();
   // A scanned pack finds its product by barcode: a GS1 string is reduced to its GTIN first.
   const code = barcodeFromScan(q);
   const { db } = await getAppLedger();
-  let sel = db.selectFrom('products').selectAll().where('active', '=', 1);
+  // A removed product is never listed; a discontinued one only when asked for.
+  let sel = db.selectFrom('products').selectAll();
+  sel = options.includeDiscontinued
+    ? sel.where('lifecycle', '<>', 'removed')
+    : sel.where('active', '=', 1);
   if (q) {
     // A literal, case-insensitive substring match (instr), not LIKE: "50%" or "a_b" must match as typed.
     const needle = q.toLowerCase();
@@ -104,6 +114,7 @@ export async function searchProducts(query: string, limit = 50): Promise<Product
       barcode: code,
       inStoreBarcode: code !== null && isInternalBarcode(code),
       onHandBase: onHand.get(p.id) ?? 0,
+      lifecycle: p.lifecycle === 'discontinued' ? 'discontinued' : 'active',
     };
   });
 }

@@ -212,6 +212,9 @@ Cloudflare builds it from GitHub, so it uses none of your GitHub build minutes:
   label, report and export. A **Load sample data** button fills it with 500 real products from the NDA
   register (made-up prices, stock and sales) and 60 days of sales, or the 2,000-product / 2-year
   set, which is the sales demo. Its batches are numbered `DEMO-…` and its barcodes are in-store ones.
+  To start again, press **Erase practice data and start again** under it, type `ERASE` and confirm:
+  everything this browser holds for the site is deleted and you land on the first screen. (Only test
+  builds have it; the real app never does.)
 - **Production** accepts only real licences (your `LICENCE_PUBLIC_KEYS`), exactly like the installer.
 
 Steps to click through (about 30 minutes, once): [docs/hosting/CLOUDFLARE.md](../hosting/CLOUDFLARE.md).
@@ -846,6 +849,36 @@ A pharmacy sells many things that are not medicines, and the count and Receive h
   alerts, the stock value and the sales reports include it, grouped under its kind (for example
   "Medical devices / consumables").
 - A cannula with no batch number on the pack gets an automatic batch id like any other item (§14.5).
+
+### 14.9 Removing, discontinuing and reactivating a product
+
+Nothing in the books is ever deleted: every sale, receipt and stock count stays as it was. So a
+product you no longer want is handled in one of two ways, and the app picks the right one for you.
+Open **Products**, find the product, press **…** on its row and choose **Edit product…** or
+**Remove or discontinue…**. Only the **owner and the pharmacist** may do this (the owner can allow
+other roles in Users & roles; a role already customised keeps its saved list, so tick **Remove,
+discontinue or reactivate a product** for it there).
+
+- **Remove** is for a product that **never had anything happen to it** (added by mistake, or a
+  duplicate). It disappears from search, Sell, Receive and counts. You type a reason; the removal is
+  kept in the audit trail with your name. It cannot be undone, but you can simply add the product
+  again.
+- **Discontinue** is for a product that has **stock, sales, receipts or counts behind it**. It is
+  hidden from search, Sell, Receive matching and new counts, but all its history and your reports
+  stay as they are. Tick **Show discontinued products** on the Products screen to see it again, and
+  use **Reactivate product…** to put it back.
+  - If it **still has stock on hand**, the app warns you and asks you to type `DISCONTINUE`. That
+    stock **stays on hand and stays in your stock reports and stock value**; discontinuing does not
+    sell it or write it off. Deal with it through the normal stock adjustment or write-off steps.
+- **At the till**, scanning the barcode of a discontinued product shows **"Discontinued product:
+  … cannot be sold"** instead of adding it or saying the barcode is unknown. A sale, a Receive line
+  or a wholesale invoice that includes a discontinued product is refused until it is reactivated.
+- **Changing what kind of product it is** (for example Other to Cosmetic) is in **Edit product…**.
+  A product cannot be changed **to Medicine** while it holds stock with **no expiry date**, because
+  a medicine always needs an expiry: sell, adjust or write off that stock first.
+- Adding a product now needs a **price**, or you tick **No price yet** on purpose (it is saved at
+  UGX 0 so you can set it later). **Alt+N** opens Add product once; pressing it again while the form
+  is open leaves what you typed alone.
 
 ---
 

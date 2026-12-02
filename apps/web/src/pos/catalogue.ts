@@ -29,7 +29,13 @@ type Db = DawaLedgerDb;
 
 export interface PosCatalogue {
   productsById: ReadonlyMap<string, PosProductRecord>;
+  /** Barcodes of ACTIVE products only. */
   barcodeToProductId: ReadonlyMap<string, string>;
+  /**
+   * Barcodes of discontinued or removed products, with the product's name: a scan of one of these
+   * says "discontinued product" instead of selling it or claiming the barcode is unknown (P1c).
+   */
+  discontinuedBarcodes: ReadonlyMap<string, string>;
 }
 
 /** Where the search index lives (a Web Worker in the app, in memory in tests). */
@@ -40,7 +46,11 @@ export interface SearchPort {
   dispose(): void;
 }
 
-const EMPTY: PosCatalogue = { productsById: new Map(), barcodeToProductId: new Map() };
+const EMPTY: PosCatalogue = {
+  productsById: new Map(),
+  barcodeToProductId: new Map(),
+  discontinuedBarcodes: new Map(),
+};
 const ID_CHUNK = 400;
 
 function chunk<T>(xs: readonly T[], n: number): T[][] {
@@ -96,7 +106,7 @@ export async function loadWholeCatalogue(
 ): Promise<{ catalogue: PosCatalogue; searchable: IndexedProduct[] }> {
   // Only the columns the POS reads: the rows cross from the SQLite worker by structured clone and
   // are decoded on the main thread, so unused columns cost start-up time on a 20,000-product shelf.
-  const [products, generics, units, barcodes, batches] = await Promise.all([
+  const [products, generics, units, barcodes, batches, inactive] = await Promise.all([
     db
       .selectFrom('products')
       .select([
@@ -119,12 +129,21 @@ export async function loadWholeCatalogue(
     db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
     // Same query as `loadBatchesOf`, so an incremental refresh equals a full load.
     batchesWithStock(db).execute(),
+    // Discontinued and removed products: only their names, to answer a scan of their barcode.
+    db.selectFrom('products').select(['id', 'brand_name']).where('active', '=', 0).execute(),
   ]);
 
+  const inactiveName = new Map(inactive.map((p) => [p.id, p.brand_name]));
   const genericMap = new Map(generics.map((g) => [g.id, g]));
   const bcMap = new Map<string, string>();
   const barcodesByProduct = new Map<string, string[]>();
+  const discontinuedBarcodes = new Map<string, string>();
   for (const bc of barcodes) {
+    const off = inactiveName.get(bc.product_id);
+    if (off !== undefined) {
+      discontinuedBarcodes.set(bc.code, off);
+      continue;
+    }
     bcMap.set(bc.code, bc.product_id);
     const list = barcodesByProduct.get(bc.product_id) ?? [];
     list.push(bc.code);
@@ -186,7 +205,10 @@ export async function loadWholeCatalogue(
       salesFreq: 1,
     });
   }
-  return { catalogue: { productsById, barcodeToProductId: bcMap }, searchable };
+  return {
+    catalogue: { productsById, barcodeToProductId: bcMap, discontinuedBarcodes },
+    searchable,
+  };
 }
 
 /** The batches (with their stock) of just these products. */

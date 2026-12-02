@@ -76,6 +76,7 @@ export const PERMISSIONS = [
   'shift.manage',
   'catalogue.edit',
   'catalogue.price',
+  'catalogue.remove',
   'stock.receive',
   'stock.adjust',
   'stock.writeoff',
@@ -112,6 +113,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'shift.manage': 'Open and close cash shifts',
   'catalogue.edit': 'Add and edit products, suppliers and locations',
   'catalogue.price': 'Change selling prices and price lists',
+  'catalogue.remove': 'Remove, discontinue or reactivate a product',
   'stock.receive': 'Receive stock (GRN)',
   'stock.adjust': 'Count and adjust stock, quarantine batches',
   'stock.writeoff': 'Write off expired or damaged stock',
@@ -273,6 +275,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
   const reqs: Record<LedgerOpType, () => PermissionRequirement[]> = {
     'generic.upserted': () => [need('catalogue.edit', 'Edit the catalogue')],
     'product.upserted': () => [need('catalogue.edit', 'Edit the catalogue')],
+    'product.removed': () => [need('catalogue.remove', 'Remove a product')],
+    'product.discontinued': () => [need('catalogue.remove', 'Discontinue a product')],
+    'product.reactivated': () => [need('catalogue.remove', 'Reactivate a product')],
     'product_unit.upserted': () => [
       need('catalogue.edit', 'Edit the catalogue'),
       need('catalogue.price', 'Set a selling price'),
