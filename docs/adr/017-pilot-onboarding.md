@@ -91,3 +91,27 @@ every remaining `up` from the first rebuilding step, performs **one** rebuild, t
   the precache grows by about 690 KB, almost all of it the dictionary.
 - Existing ledgers upgrade through migration 5 with a rebuild on first start.
 - A later milestone could move the register's generic matching to a user-editable synonym list.
+
+## Addendum (P1b): non-medicine items and the candidate matcher
+
+- **Kind.** `products.kind` is `medicine | medical_device_consumable | cosmetic_personal_care | supplement | other`
+  (migration 6; an absent kind means a medicine, so every existing product is right with no rebuild).
+  A non-medicine is stored with `regClass 'Unclassified'` (no class rule or buyer-licence check applies),
+  no generic, strength or dose form.
+- **No expiry.** The expiry stays a required date in every op; stock with none stores the far date
+  `9999-12-31` (`NO_EXPIRY_DATE`). Every comparison keeps working with no special case (never expired, never in
+  an alert window, always long enough shelf life), FEFO sorts it after every dated batch and, among such batches,
+  oldest received first (batch ids are time-ordered), and the expiry-risk report leaves it out. The screens say
+  "No expiry". **A medicine can never have it**: `guardExpiryForKind` runs in the command bus for
+  `batch.received`, `grn.posted` and `opening_stock.counted`, and the Receive validator refuses the tick for a
+  medicine (`MEDICINE_NO_EXPIRY`).
+- **Non-drug dictionary** (`non-drug-dictionary.ts`): about 50 generic items (names, kind, unit names; no
+  brands, no pack quantities, nothing clinical). Searched next to the NDA register with a source tag.
+- **Matcher** (`reference-match.ts`, exported from `@dawa/core/reference`): `rankCandidates(description, entries,
+  {strength, form, packBaseQty})` returns ranked, scored candidates, tolerating a misspelt or cut-short name. A
+  line that looks like a consumable gets non-drug candidates and **never** an NDA drug. It reads names only
+  (quantities, batches and prices in the text do not move the result). **It is not wired into `matchInvoiceLine`:**
+  when it is (P2, reader improvements) the catalogue and supplier aliases must win first and candidates are only
+  suggestions the person confirms.
+- Reports group by kind where there is no therapeutic class; low-stock counts no-expiry stock as sellable.
+

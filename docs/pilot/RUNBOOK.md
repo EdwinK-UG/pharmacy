@@ -810,6 +810,27 @@ Commit the new `nda-dictionary.json`. The script lists any row it skipped, forms
 DawaTill form, and pack sizes it could not read. Existing products keep their data; the dictionary
 only changes what is suggested from then on.
 
+### 14.8 Items that are not medicines (cannulas, syringes, gloves, pads, sunscreen ...)
+
+A pharmacy sells many things that are not medicines, and the count and Receive handle them.
+
+- In **Add product** (and **+ New product…** on Receive, and the count screen), the first question is
+  **What is it?** : Medicine, Medical device / consumable, Cosmetic / personal care, Supplement, or
+  Other. Typing a name such as `cannula`, `syringe` or `gloves` offers the **Common non-drug items**
+  list built into the app (marked as such, next to the NDA register's matches). A consumable is never
+  matched to a drug.
+- For a non-medicine the form **hides the generic, strength, dose form and class**, and there is **no
+  dispensing label and no dose row at the till**. The list only gives names and unit names ("piece",
+  "box"): **you type how many are in a pack and the price**, nothing is guessed.
+- **Expiry is optional for a non-medicine**: tick **No expiry on it** in the count, or **No expiry**
+  on a Receive line. For a **medicine the expiry is always required**: the tick is not offered, and
+  the system refuses it even if sent another way.
+- With **no expiry**, selling takes stock that has an expiry date first, then the no-expiry stock
+  **oldest received first**. No expiry alert is ever raised for it; it shows as **No expiry**. Low-stock
+  alerts, the stock value and the sales reports include it, grouped under its kind (for example
+  "Medical devices / consumables").
+- A cannula with no batch number on the pack gets an automatic batch id like any other item (§14.5).
+
 ---
 
 ## A. Demo script (10 minutes)
