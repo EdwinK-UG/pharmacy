@@ -3,8 +3,9 @@ import { formatDate, formatSize, parseManifest } from './shared/release.js';
 
 /**
  * Shows the version, size, date and SHA-256 of the published installer, read from latest.json in the
- * visitor's browser. If it cannot be read (offline, bucket not set up, bad file) the page says so and
- * points to "contact us"; the Download button itself works regardless.
+ * visitor's browser. If it cannot be read (offline, bucket not set up, CORS missing, bad file) the
+ * Download button is hidden, so a visitor is never given a dead link, and the page says the installer
+ * is not available just now and points to "contact us". Without JavaScript the button simply stays.
  */
 const box = document.getElementById('release');
 const manifestUrl = box?.dataset['manifest'];
@@ -28,6 +29,8 @@ if (box && manifestUrl) {
       box.hidden = false;
     })
     .catch(() => {
+      const button = document.getElementById('download-btn');
+      if (button) button.hidden = true;
       if (fallback) fallback.hidden = false;
     })
     .finally(() => clearTimeout(timer));

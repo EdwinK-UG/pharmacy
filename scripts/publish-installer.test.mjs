@@ -10,6 +10,7 @@ import {
   buildManifest,
   prepare,
   releaseNames,
+  shouldPublish,
 } from './publish-installer.mjs';
 
 const REAL = 'ab'.repeat(32);
@@ -89,4 +90,22 @@ test('the manifest is validated', () => {
   assert.throws(() => buildManifest({ ...ok, sha256: 'zz' }), /sha256/);
   assert.throws(() => buildManifest({ ...ok, size: 0 }), /size/);
   assert.throws(() => buildManifest({ ...ok, commit: 'not a sha' }), /commit/);
+});
+
+test('a tab, newline or space separated key list is accepted and normalised', () => {
+  assert.deepEqual(assertRealPublicKeys(`${REAL}\t${'cd'.repeat(32)}\n${REAL}`), [
+    REAL,
+    'cd'.repeat(32),
+  ]);
+});
+
+test('a version that is already published is not overwritten unless republish is asked', () => {
+  const published = { version: '0.2.0', sha256: 'a'.repeat(64) };
+  assert.equal(shouldPublish(null, '0.2.0').publish, true);
+  assert.equal(shouldPublish(undefined, '0.2.0').publish, true);
+  assert.equal(shouldPublish(published, '0.3.0').publish, true);
+  const same = shouldPublish(published, '0.2.0');
+  assert.equal(same.publish, false);
+  assert.match(same.reason, /already published/);
+  assert.equal(shouldPublish(published, '0.2.0', true).publish, true);
 });

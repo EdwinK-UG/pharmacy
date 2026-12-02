@@ -23,7 +23,7 @@
 
           <!--if:downloadUrl-->
           <div class="btn-row">
-            <a class="btn btn-primary" href="{{downloadUrl}}" rel="noopener"
+            <a id="download-btn" class="btn btn-primary" href="{{downloadUrl}}" rel="noopener"
               >Download for Windows<!--if:downloadVersion-->
               (version {{downloadVersion}})<!--/if:downloadVersion--></a
             >
@@ -50,14 +50,15 @@
               <dd><code id="rel-sha"></code></dd>
             </dl>
             <p class="muted">
-              To check your download is the real file, open PowerShell in your Downloads folder and
-              run <code>Get-FileHash DawaTill-Setup-latest.exe</code>: the long code must match the
-              SHA-256 above.
+              To check that your download is complete and not damaged, open PowerShell in your
+              Downloads folder and run <code>Get-FileHash</code> followed by the name of the file
+              you downloaded (for example <code>Get-FileHash DawaTill-Setup-latest.exe</code>): the
+              long code must match the SHA-256 above.
             </p>
           </div>
           <p id="release-fallback" class="muted" hidden>
-            We could not check the latest version just now. If the download does not start,
-            <a href="/activate/">contact us</a> and we will send you the installer.
+            The installer is not available just now. Please <a href="/activate/">contact us</a> and
+            we will send it to you, or use {{productName}} in your browser.
           </p>
           <!--/if:downloadManifestUrl-->
           <!--/if:downloadUrl-->

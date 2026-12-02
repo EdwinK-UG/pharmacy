@@ -560,6 +560,12 @@ Sending to anyone other than a verified address needs the Workers Paid plan.
 
 ## Public installer (downloads.dawatill.app)
 
+> **RELEASE GATE.** Finish **P1 to P6 below BEFORE** the first merge to the default branch: that merge
+> publishes the site (whose Download button points at `downloads.dawatill.app`) and also starts this workflow
+> for the first time. With the bucket, domain, CORS and secrets in place, the first run (P7) fills the bucket.
+> Until a release has been published the Download page hides its button and says the installer is not
+> available (it never shows a dead link), but do not rely on that for a launch.
+
 **What this is.** The workflow **Publish public installer** (`.github/workflows/publish-installer.yml`)
 runs on every push to the default branch (`claude/nice-rubin-dz8yqk`) and on **Run workflow**. It builds
 the **generic** (default brand) Windows installer that trusts the **real** licence public keys (the
@@ -574,6 +580,14 @@ R2 bucket `dawatill-downloads`:
 
 `latest.json` is uploaded **last**, so it never points at a file that is not there yet.
 
+- **Only the default branch publishes.** The upload is a separate job that runs only for the default branch,
+  inside the GitHub Environment `public-installer` (P6), whose secrets only that branch can read. A manual run
+  from any other branch builds the installer and keeps it as a run artifact, but publishes **nothing**.
+- **A published version is never silently replaced.** If `latest.json` on the download address already has this
+  app version, the upload is skipped with a notice. To publish a new build, bump the version in all four places
+  ([RUNBOOK §1.3](../pilot/RUNBOOK.md)) or start the run with **republish** ticked.
+- The upload uses a **pinned** wrangler (a root devDependency, `pnpm-lock.yaml`) and runs in a job with no
+  third-party actions and no code-signing certificate.
 - It is **never** the throw-away-key smoke build: the job **fails** if `LICENCE_PUBLIC_KEYS` is empty
   or contains the test key. (The existing "Windows Desktop Build" workflow and its smoke test are unchanged.)
 - Until the two secrets below exist, the job builds the installer, keeps it as a run artifact for 14 days,
@@ -607,24 +621,34 @@ P3. **CORS (so the Download page can read `latest.json`).** Bucket → **Setting
     ```
 
     **Save**. (Without it the Download button still works; the page shows "we could not check the latest version".)
-P4. **Create the API token with the least permission wrangler needs.** Cloudflare dashboard → **Manage account**
+P4. **Create the API token for wrangler.** Cloudflare dashboard → **Manage account**
     → **Account API tokens** (or profile → **API Tokens**) → **Create token** → **Create Custom Token**:
     - Token name: `github-publish-installer`;
     - Permissions: **Account** → **Workers R2 Storage** → **Edit**. **Nothing else.**
     - Account resources: **Include** → **only this account**. Add an expiry (for example 1 year) and set a reminder.
     - **Continue to summary** → **Create Token**. The value is shown **once**: leave the page open for P6.
-    - *Limit to know:* R2 can scope a token to a single bucket only for the **S3-compatible** API
-      (R2 → Manage API tokens, "Object Read & Write", per bucket), and wrangler uses the Cloudflare REST API,
-      which needs the account-wide **Workers R2 Storage: Edit**. If one-bucket scoping is wanted later, the upload step can be changed to the S3 API.
+    - *Be aware:* **Workers R2 Storage: Edit** is **broader than this job needs**: it can create and delete buckets,
+      change bucket settings and read, write and list objects in **every** bucket of the account. Cloudflare's
+      one-bucket "Object Read & Write" tokens (R2 → Manage API tokens) work with the S3-compatible API only. If a
+      narrower token is wanted later, try the API permission group **Workers R2 Storage Bucket Item Write**
+      (read, write and list objects) created through the API, and check that wrangler's `r2 object put` accepts it
+      (not documented), or switch the upload step to the S3 API with a bucket-scoped token. The token is therefore
+      kept in a GitHub Environment limited to the default branch (P6), expires after a year, and lives in no other place.
 P5. **Find the account ID.** Cloudflare dashboard → **Workers & Pages** (overview) → **Account ID** is shown on the
     right (or the 32-character code in the dashboard address after `dash.cloudflare.com/`). Copy it (it is an identifier, not a secret).
-P6. **Add both as GitHub repository secrets.** GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Secrets and
-    variables** → **Actions** → **Secrets** tab → **New repository secret**:
-    1. Name `CLOUDFLARE_API_TOKEN`, Secret = the token from P4 (paste it **directly** from the Cloudflare page into this box) → **Add secret**.
-    2. Name `CLOUDFLARE_ACCOUNT_ID`, Secret = the account ID from P5 → **Add secret**.
-    Then close the Cloudflare token page. Also check the **Variables** tab has `LICENCE_PUBLIC_KEYS` (the vendor *public* key, RUNBOOK §1.2); without it the workflow refuses to publish.
-P7. **Run it once and verify.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (branch: the default
-    branch) → wait (about 15 to 30 minutes). The run summary shows the published version and `latest.json`. Then:
+P6. **Add both as secrets of a GitHub Environment limited to the default branch.** GitHub → `EdwinK-UG/pharmacy` →
+    **Settings** → **Environments** → **New environment** → name exactly **`public-installer`** → **Configure environment**:
+    1. **Deployment branches and tags** → **Selected branches and tags** → **Add deployment branch or tag rule** →
+       the default branch name (`claude/nice-rubin-dz8yqk`) → **Add rule**. (This is what stops a workflow edited on any
+       other branch from reading the token.)
+    2. **Environment secrets** → **Add environment secret**: Name `CLOUDFLARE_API_TOKEN`, Value = the token from P4
+       (paste it **directly** from the Cloudflare page into this box) → **Add secret**.
+    3. **Add environment secret**: Name `CLOUDFLARE_ACCOUNT_ID`, Value = the account ID from P5 → **Add secret**.
+    Then close the Cloudflare token page. Do **not** add these two as ordinary repository secrets. Also check
+    **Settings → Secrets and variables → Actions → Variables** has `LICENCE_PUBLIC_KEYS` (the vendor *public* key,
+    RUNBOOK §1.2); without it the workflow refuses to build.
+P7. **Run it once and verify.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (branch: **the default
+    branch**; any other branch only builds and publishes nothing) → wait (about 15 to 30 minutes). The run summary shows the published version and `latest.json`. Then:
     1. `https://downloads.dawatill.app/latest.json` opens in a browser and shows version, sha256, size.
     2. `https://downloads.dawatill.app/DawaTill-Setup-latest.exe` starts a download of about the size in `latest.json`.
     3. `https://dawatill.app/download/` shows **This release** (version, size, date, SHA-256) under the Download button.
@@ -637,7 +661,10 @@ P7. **Run it once and verify.** GitHub → **Actions** → **Publish public inst
 | What you see | Do this |
 |---|---|
 | Run fails at "Resolve the REAL licence public keys": `LICENCE_PUBLIC_KEYS is empty` | Set the repository variable (RUNBOOK §1.2). The workflow will not publish a build nobody can activate. |
-| Run is green but the summary says "NOT published" (warning) | The two secrets are missing: P6. Then **Run workflow** again. |
+| Run is green but the summary says "NOT published" (warning) | The two secrets are missing from the Environment `public-installer` (P6). Then **Run workflow** again. |
+| Run is green, the upload job says "Not uploaded. Version ... is already published" | By design: bump the app version in all four places (RUNBOOK §1.3), or **Run workflow** with **republish** ticked. |
+| The upload job is not there / skipped | The run is not on the default branch (by design), or the build job failed first. |
+| Upload job waits or fails with "Branch ... is not allowed to deploy to public-installer" | The Environment's deployment branch rule (P6 step 1) names a different branch than the one running; fix the rule. |
 | Upload step fails with 10000 / "Authentication error" | The token lacks **Workers R2 Storage: Edit**, expired, or is for another account: redo P4 and P6. |
 | Upload step fails "bucket not found" | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID. |
 | `Installer ... does not carry the app version` | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together. |

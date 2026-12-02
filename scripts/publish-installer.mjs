@@ -3,7 +3,7 @@
  * Helpers for the "Publish public installer" workflow (.github/workflows/publish-installer.yml, S3).
  *
  *   node scripts/publish-installer.mjs check-keys
- *       Fails unless LICENCE_PUBLIC_KEYS holds at least one REAL licence public key: the public
+ *       Prints the normalised, comma-joined key list (stdout) and fails unless LICENCE_PUBLIC_KEYS holds at least one REAL licence public key: the public
  *       installer must be activatable with real licences, so it is never the ephemeral-key smoke
  *       build and never trusts the test key.
  *   node scripts/publish-installer.mjs prepare --installer <file.exe> --commit <sha> --out <dir>
@@ -13,6 +13,9 @@
  *
  * The files are then uploaded to R2 by the workflow (versioned file, latest file, latest.json LAST,
  * so latest.json never points at a file that is not there yet).
+ *
+ *   node scripts/publish-installer.mjs decide --published latest.json --version V [--republish true]
+ *       Prints publish=true|false: a version that is already published is not overwritten.
  */
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -53,6 +56,36 @@ export function assertRealPublicKeys(text) {
     }
   }
   return [...new Set(keys)];
+}
+
+/**
+ * Never silently replace a published version with a different build: Tauri/NSIS builds are not
+ * byte-reproducible, so "0.2.0" would mean several different files over time. A version that is
+ * already published is left alone unless this run asked to republish. `published` is the parsed
+ * latest.json on the download address, or null when it could not be read (first publish).
+ */
+export function shouldPublish(published, version, republish = false) {
+  if (!published || typeof published !== 'object') {
+    return { publish: true, reason: 'nothing is published yet (or latest.json could not be read)' };
+  }
+  if (published.version !== version) {
+    return {
+      publish: true,
+      reason: `a new version: ${String(published.version)} is published, this build is ${version}`,
+    };
+  }
+  if (republish) {
+    return {
+      publish: true,
+      reason: `version ${version} is already published; republishing as asked`,
+    };
+  }
+  return {
+    publish: false,
+    reason:
+      `version ${version} is already published. Bump the app version in all four places ` +
+      '(docs/pilot/RUNBOOK.md 1.3) to publish a new build, or run the workflow with "republish" ticked.',
+  };
 }
 
 export function releaseNames(version) {
@@ -114,7 +147,24 @@ function main(argv) {
   const [cmd, ...args] = argv;
   if (cmd === 'check-keys') {
     const keys = assertRealPublicKeys(process.env['LICENCE_PUBLIC_KEYS']);
-    console.log(`OK: ${String(keys.length)} real licence public key(s).`);
+    console.error(`OK: ${String(keys.length)} real licence public key(s).`);
+    // One function decides the list: the workflow uses exactly this comma-joined form.
+    console.log(keys.join(','));
+    return;
+  }
+  if (cmd === 'decide') {
+    const publishedFile = arg(args, '--published');
+    const version = arg(args, '--version');
+    if (!version) throw new Error('usage: decide --published FILE --version V [--republish true]');
+    let published = null;
+    try {
+      published = publishedFile ? JSON.parse(readFileSync(publishedFile, 'utf8')) : null;
+    } catch {
+      published = null;
+    }
+    const d = shouldPublish(published, version, arg(args, '--republish') === 'true');
+    console.log(`publish=${String(d.publish)}`);
+    console.error(d.reason);
     return;
   }
   if (cmd === 'prepare') {
