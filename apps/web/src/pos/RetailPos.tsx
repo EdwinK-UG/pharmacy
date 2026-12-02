@@ -670,23 +670,14 @@ export function RetailPos({
     });
   }, [handleBarcodeOrGs1Scan]);
 
-  // "No good match": no hit holds every word that was typed (a stocked "Panadol" is not "panadol
-  // extra"), so the register is looked at too (P1c).
+  // "No good match": no hit covers every word that was typed (a stocked "Panadol" is not "panadol
+  // extra"), so the register is looked at too (P1c). The search engine's own answer is used, so a
+  // typed strength or form ("amoxil 500", "pcm 500") and a close spelling count like in the ranking.
   const hasGoodMatch = useMemo(() => {
-    const words = parseQtyPrefixedSearch(query)
-      .query.toLowerCase()
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
-    if (words.length === 0) return true;
-    // One word (a name, an alias such as "pcm"): the search's own ranking is trusted.
-    if (words.length === 1) return hits.length > 0;
-    return hits.some((h) => {
-      const p = productsById.get(h.productId);
-      if (!p) return false;
-      const text = `${p.brandName} ${p.genericName} ${p.synonyms.join(' ')}`.toLowerCase();
-      return words.every((w) => text.includes(w));
-    });
-  }, [query, hits, productsById]);
+    const typed = parseQtyPrefixedSearch(query).query.trim();
+    if (typed.length < 2) return true;
+    return hits.some((h) => h.coversAllTokens === true);
+  }, [query, hits]);
 
   const subtotalUgx = useMemo(
     () => ugx(cart.reduce((sum, l) => sum + l.qty * l.unitPriceUgx, 0)),
@@ -1878,6 +1869,7 @@ export function RetailPos({
             <NotInYourProducts
               query={query.trim()}
               canAdd={canAddProduct}
+              noHits={hits.length === 0}
               onAdd={(prefill) => onAddProduct(prefill)}
             />
           )}

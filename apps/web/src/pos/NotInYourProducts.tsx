@@ -13,15 +13,19 @@ import { Button } from '../ui/components.js';
 export function NotInYourProducts({
   query,
   canAdd,
+  noHits,
   onAdd,
 }: {
   query: string;
   canAdd: boolean;
+  /** The catalogue search found nothing at all (the cashier's "ask the owner" line is only for that). */
+  noHits: boolean;
   onAdd: (prefill: QuickAddPrefill) => void;
 }) {
-  const { results } = useNdaSuggestions(query, true, 3);
+  const { results } = useNdaSuggestions(query, canAdd, 3);
   const entries = results.flatMap((r) => (r.source === 'nda' ? [r.entry] : []));
   if (!canAdd) {
+    if (!noHits) return null;
     return (
       <p data-testid="pos-ask-owner" className="mt-2 text-xs text-fg-3">
         Not found. Ask the owner to add it.

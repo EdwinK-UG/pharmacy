@@ -15,6 +15,8 @@ export interface SearchHit {
   productId: string;
   score: number;
   inStock: boolean;
+  /** Every typed word matched this product (name, generic, synonym, strength, form, or a close spelling). */
+  coversAllTokens?: boolean;
 }
 
 export interface ProductSearchEngine {

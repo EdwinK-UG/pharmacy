@@ -81,7 +81,7 @@ export const DEMO_BEST_SELLERS: ReadonlyArray<{ match: RegExp; take: number }> =
   { match: /\bibuprofen\b/i, take: 3 },
   { match: /\bcough\b|\bsyrup\b.*(cough|expectorant)|benylin|piriton/i, take: 4 },
   { match: /^vitamin c\b/i, take: 2 },
-  { match: /^(lydia|postinor|marvelon|microgynon|depo)/i, take: 5 },
+  { match: /^(lydia|postinor|marvelon|microgynon|depo[- ]provera)/i, take: 5 },
   { match: /^eno\b/i, take: 1 },
   { match: /^strepsils\b/i, take: 2 },
   { match: /^diclofenac\b/i, take: 2 },
