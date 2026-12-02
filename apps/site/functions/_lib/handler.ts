@@ -1,13 +1,21 @@
 import { parseActivationRequestCode } from '@dawa/licensing';
 import {
   HEARD_FROM_LABELS,
+  LOGO_EXTENSIONS,
+  LOGO_MAX_BYTES,
+  sniffLogoType,
   validateActivationForm,
   type ActivationFormValue,
+  type LogoType,
 } from '../../src/shared/activation-form.js';
 import type { Env } from './types.js';
 
 /** Far bigger than a real form (about 3 KB with a code) and far smaller than anything abusive. */
 export const MAX_BODY_BYTES = 16 * 1024;
+/** A form with a logo: the logo plus room for the other fields and the multipart framing. */
+export const MAX_UPLOAD_BODY_BYTES = LOGO_MAX_BYTES + 64 * 1024;
+/** A logo up to this size is attached to the owner's e-mail; a bigger one is only in R2. */
+export const ATTACH_MAX_BYTES = 1024 * 1024;
 
 const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -32,6 +40,14 @@ export function defaultDeps(waitUntil: (p: Promise<unknown>) => void): HandlerDe
     },
     waitUntil,
   };
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
 }
 
 /** DT-YYMMDD-XXXX: short enough to read over the phone, no 0/O or 1/I. */
@@ -72,18 +88,18 @@ function htmlError(status: number, message: string): Response {
   );
 }
 
-async function readLimited(request: Request): Promise<string | 'too_large'> {
+async function readLimited(request: Request, max: number): Promise<Uint8Array | 'too_large'> {
   const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) return 'too_large';
+  if (declared > max) return 'too_large';
   const reader = request.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return new Uint8Array(0);
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_BODY_BYTES) {
+    if (total > max) {
       void reader.cancel();
       return 'too_large';
     }
@@ -95,7 +111,7 @@ async function readLimited(request: Request): Promise<string | 'too_large'> {
     all.set(c, off);
     off += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
 }
 
 async function checkTurnstile(
@@ -122,6 +138,7 @@ async function checkTurnstile(
 export function notificationText(
   reference: string,
   v: ActivationFormValue,
+  logoNote = 'Logo: none',
 ): { subject: string; text: string } {
   const heard = v.heardFrom ? HEARD_FROM_LABELS[v.heardFrom] : '(not said)';
   return {
@@ -138,6 +155,7 @@ export function notificationText(
       `Computers: ${String(v.computers)}`,
       `Heard about us: ${heard}`,
       `Notes: ${v.notes || '(none)'}`,
+      logoNote,
       '',
       'Activation request code:',
       v.requestCode,
@@ -166,22 +184,36 @@ export async function handleActivationRequest(
     html ? htmlError(status, message) : json(status, { ok: false, message, errors });
 
   const isJson = contentType.includes('application/json');
-  if (!isJson && !contentType.includes('application/x-www-form-urlencoded')) {
+  const isMultipart = contentType.includes('multipart/form-data');
+  if (!isJson && !isMultipart && !contentType.includes('application/x-www-form-urlencoded')) {
     return fail(415, 'Unsupported content type.');
   }
 
-  const raw = await readLimited(request);
+  const raw = await readLimited(request, isMultipart ? MAX_UPLOAD_BODY_BYTES : MAX_BODY_BYTES);
   if (raw === 'too_large') return fail(413, 'That request is too large.');
 
   let input: Record<string, unknown>;
+  let logoFile: File | null = null;
   try {
     if (isJson) {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+      const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('shape');
+      }
       input = parsed as Record<string, unknown>;
+    } else if (isMultipart) {
+      const form = await new Request('https://form.invalid/', {
+        method: 'POST',
+        headers: { 'content-type': contentType },
+        body: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer,
+      }).formData();
+      input = {};
+      for (const [k, v] of form.entries()) {
+        if (typeof v === 'string') input[k] = v;
+        else if (k === 'logo' && v.size > 0) logoFile = v;
+      }
     } else {
-      input = Object.fromEntries(new URLSearchParams(raw));
+      input = Object.fromEntries(new URLSearchParams(new TextDecoder().decode(raw)));
     }
   } catch {
     return fail(400, 'We could not read that request.');
@@ -223,6 +255,22 @@ export async function handleActivationRequest(
     );
   }
 
+  let logo: { bytes: Uint8Array; type: LogoType } | null = null;
+  if (logoFile) {
+    const bytes = new Uint8Array(await (logoFile as File).arrayBuffer());
+    const type = sniffLogoType(bytes);
+    const problem =
+      bytes.length > LOGO_MAX_BYTES
+        ? 'This picture is bigger than 2 MB. Please choose a smaller one.'
+        : type === null
+          ? 'Please choose a PNG, JPEG or WebP picture. Other kinds of file are not accepted.'
+          : null;
+    if (problem || type === null) {
+      return fail(422, problem ?? 'Please choose a PNG, JPEG or WebP picture.', { logo: problem });
+    }
+    logo = { bytes, type };
+  }
+
   if (!env.DB) {
     return fail(
       503,
@@ -239,8 +287,9 @@ export async function handleActivationRequest(
       await env.DB.prepare(
         `INSERT INTO activation_requests
            (reference, created_at, request_code, code_device_id, code_licence_id, pharmacy_name, town,
-            district, contact_name, phone, email, nda_licence_no, computers, heard_from, notes, consent)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1)`,
+            district, contact_name, phone, email, nda_licence_no, computers, heard_from, notes, consent,
+            logo_type, logo_bytes)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1,?16,?17)`,
       )
         .bind(
           reference,
@@ -258,6 +307,8 @@ export async function handleActivationRequest(
           v.computers,
           v.heardFrom || null,
           v.notes || null,
+          logo?.type ?? null,
+          logo?.bytes.length ?? null,
         )
         .run();
       stored = true;
@@ -275,9 +326,39 @@ export async function handleActivationRequest(
     return fail(503, 'We could not save your request just now. Please try again, or use WhatsApp.');
 
   const db = env.DB;
+
+  // The logo goes to the PRIVATE bucket after the row is safe; a failure here never loses the request.
+  let logoSaved: boolean | undefined;
+  if (logo) {
+    logoSaved = false;
+    if (env.LOGOS) {
+      try {
+        await env.LOGOS.put(reference, logo.bytes, {
+          httpMetadata: { contentType: logo.type },
+          customMetadata: { reference },
+        });
+        logoSaved = true;
+        await db
+          .prepare('UPDATE activation_requests SET logo_stored = 1 WHERE reference = ?1')
+          .bind(reference)
+          .run();
+      } catch {
+        /* the row says logo_stored = 0; the e-mail says so too */
+      }
+    }
+  }
+
   const notifier = env.NOTIFIER;
   if (notifier) {
-    const { subject, text } = notificationText(reference, v);
+    const attach = logo !== null && logo.bytes.length <= ATTACH_MAX_BYTES;
+    const logoNote = logo
+      ? attach
+        ? `Logo: attached (${logo.type}, ${String(logo.bytes.length)} bytes)${logoSaved ? ` and stored in R2 as ${reference}` : ' (could NOT be stored in R2)'}.`
+        : logoSaved
+          ? `Logo: ${logo.type}, ${String(logo.bytes.length)} bytes, too big to attach. It is in the private R2 bucket, object key ${reference}.`
+          : 'Logo: sent but could NOT be stored (too big to attach). Ask them to send it on WhatsApp.'
+      : 'Logo: none';
+    const { subject, text } = notificationText(reference, v, logoNote);
     deps.waitUntil(
       (async () => {
         let error: string | null = null;
@@ -285,7 +366,20 @@ export async function handleActivationRequest(
           const res = await notifier.fetch('https://notifier.internal/send', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ subject, text, replyTo: v.email }),
+            body: JSON.stringify({
+              subject,
+              text,
+              replyTo: v.email,
+              ...(logo && attach
+                ? {
+                    attachment: {
+                      filename: `logo-${reference}.${LOGO_EXTENSIONS[logo.type]}`,
+                      type: logo.type,
+                      content: toBase64(logo.bytes),
+                    },
+                  }
+                : {}),
+            }),
           });
           if (!res.ok) error = `notifier answered ${String(res.status)}`;
         } catch (e) {
@@ -307,8 +401,11 @@ export async function handleActivationRequest(
 
   return html
     ? Response.redirect(
-        new URL(`/activate/received/?ref=${reference}`, request.url).toString(),
+        new URL(
+          `/activate/received/?ref=${reference}${logoSaved === false ? '&logo=failed' : ''}`,
+          request.url,
+        ).toString(),
         303,
       )
-    : json(200, { ok: true, reference });
+    : json(200, { ok: true, reference, ...(logoSaved === undefined ? {} : { logoSaved }) });
 }

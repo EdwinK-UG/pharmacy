@@ -52,3 +52,13 @@ document.querySelectorAll<HTMLElement>('.video-embed').forEach((box) => {
     box.replaceChildren(frame);
   });
 });
+
+/** The e-mail address is put together here, so a scraper that does not run scripts never sees it. */
+document.querySelectorAll<HTMLAnchorElement>('a.obf-mail').forEach((a) => {
+  const user = a.dataset['u'];
+  const domain = a.dataset['d'];
+  if (!user || !domain) return;
+  const address = `${user}@${domain}`;
+  a.href = `mailto:${address}`;
+  a.textContent = address;
+});

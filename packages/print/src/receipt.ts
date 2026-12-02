@@ -82,6 +82,16 @@ export interface ReceiptOptions {
 /** 80 mm paper, 72 mm printable, 42 columns of font A (conservative for cheap printers). */
 export const COLS_80MM = 42;
 
+/**
+ * The "powered by" credit, always the last line of the customer's receipt. Not a setting: every
+ * branded build carries it. Printers are ASCII-only here, so the separator is a plain hyphen. On a
+ * narrow roll (58 mm is about 32 columns) it drops the address and keeps the name.
+ */
+export function poweredByLine(cols: number): string {
+  const full = 'Powered by DawaTill - dawatill.app';
+  return full.length <= cols ? full : 'Powered by DawaTill'.slice(0, cols);
+}
+
 /** The receipt as styled lines: the customer's receipt, then zero or more tear-off slips. */
 export interface ReceiptLayout {
   body: PrintLine[];
@@ -245,6 +255,7 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
 
   body.push(sep);
   body.push({ text: centerLine(m.receipt.thanks, cols) });
+  body.push({ text: centerLine(poweredByLine(cols), cols) });
   if (stamp) {
     body.push(sep);
     for (const text of centerWrapped(stamp, cols)) body.push({ text, bold: true });

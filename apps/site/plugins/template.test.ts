@@ -86,3 +86,22 @@ describe('_headers', () => {
     expect(buildHeadersFile(empty)).toContain("frame-src 'none'");
   });
 });
+
+describe('contact details', () => {
+  it('never prints the e-mail address in the page, only the pieces a script puts together', () => {
+    const html = renderTemplate('{{emailLink}}', { ...empty, email: 'hello@dawatill.app' });
+    expect(html).not.toContain('hello@dawatill.app');
+    expect(html).not.toContain('mailto:');
+    expect(html).toContain('data-u="hello"');
+    expect(html).toContain('data-d="dawatill.app"');
+    expect(html).toContain('hello (at) dawatill.app');
+  });
+  it("the shipped defaults are the owner's public WhatsApp, phone and e-mail", () => {
+    const v = templateValues(siteConfig);
+    expect(v['whatsappLink']).toBe('https://wa.me/256755221543');
+    expect(v['phone']).toBe('0755 221 543');
+    expect(v['telLink']).toBe('tel:+256755221543');
+    expect(v['emailLink']).toContain('data-u="hello"');
+    expect(v['companyName']).toBe('');
+  });
+});

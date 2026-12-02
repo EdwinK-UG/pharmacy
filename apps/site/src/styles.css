@@ -931,3 +931,14 @@ footer ul {
     max-width: none;
   }
 }
+
+input[type='file'] {
+  width: 100%;
+  padding: 10px;
+  font: inherit;
+  font-size: 1rem;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1.5px dashed var(--line);
+  border-radius: 12px;
+}

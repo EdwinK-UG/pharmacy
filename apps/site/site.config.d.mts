@@ -6,6 +6,7 @@ export interface SiteConfig {
   companyLocation: string;
   whatsappNumber: string;
   phone: string;
+  phoneTel: string;
   email: string;
   hours: string;
   downloadUrl: string;

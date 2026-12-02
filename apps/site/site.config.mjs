@@ -26,20 +26,28 @@ export const siteConfig = {
   /** Where the POS web app lives. */
   appUrl: env('SITE_APP_URL', 'https://app.dawatill.app'),
 
-  /** TODO(owner): the registered company name shown in the footer and the privacy notice. */
+  /** TODO(owner): the registered company name for the footer and the privacy notice. Empty: the footer shows "DawaTill" alone. */
   companyName: env('SITE_COMPANY_NAME', ''),
 
   /** TODO(owner): town and country line for the footer, e.g. "Kampala, Uganda". Leave empty to hide. */
   companyLocation: env('SITE_COMPANY_LOCATION', ''),
 
-  /** TODO(owner): WhatsApp number in international form, digits only, e.g. "2567XXXXXXXX". */
-  whatsappNumber: env('SITE_WHATSAPP_NUMBER', ''),
+  /** WhatsApp number in international form, digits only (wa.me/256755221543). */
+  whatsappNumber: env('SITE_WHATSAPP_NUMBER', '256755221543'),
 
-  /** TODO(owner): phone number to call, as people dial it, e.g. "+256 7XX XXX XXX". */
-  phone: env('SITE_PHONE', ''),
+  /** The phone number as people read it (shown on the page). */
+  phone: env('SITE_PHONE', '0755 221 543'),
 
-  /** TODO(owner): e-mail address people can write to. Also shown in the privacy notice. */
-  email: env('SITE_EMAIL', ''),
+  /** The same number in international form, for the tap-to-call link. */
+  phoneTel: env('SITE_PHONE_TEL', '+256755221543'),
+
+  /**
+   * The public e-mail address. Cloudflare Email Routing forwards it to the owner's private inbox
+   * (docs/hosting/CLOUDFLARE.md, M3); no personal address belongs in this repository. The page
+   * never prints it as plain text: it is put together in the visitor's browser (scrapers do not
+   * run scripts) and shown as "hello (at) dawatill.app" until then.
+   */
+  email: env('SITE_EMAIL', 'hello@dawatill.app'),
 
   /** TODO(owner): opening hours line, e.g. "Monday to Saturday, 8am to 6pm (East Africa Time)". */
   hours: env('SITE_HOURS', ''),

@@ -72,6 +72,7 @@
               class="form"
               method="post"
               action="/api/activation-request"
+              enctype="multipart/form-data"
               novalidate
             >
               <fieldset>
@@ -170,6 +171,20 @@
                     />
                     <p class="error" id="computers-error" hidden></p>
                   </div>
+                </div>
+                <div class="field" data-field="logo">
+                  <label for="logo">Your pharmacy logo <span class="muted">(optional)</span></label>
+                  <input
+                    type="file"
+                    id="logo"
+                    name="logo"
+                    accept="image/png,image/jpeg,image/webp"
+                    aria-describedby="logo-hint logo-error"
+                  />
+                  <p class="hint" id="logo-hint">
+                    Used on your receipts and screens. PNG, JPEG or WebP, up to 2 MB.
+                  </p>
+                  <p class="error" id="logo-error" hidden></p>
                 </div>
               </fieldset>
 
@@ -304,9 +319,8 @@
               <!--ifnot:whatsappLink-->
               <p>
                 Our WhatsApp number is being added to this page. Until then, please use the form
-                above, or e-mail us<!--if:mailLink-->
-                at <a href="{{mailLink}}">{{email}}</a
-                ><!--/if:mailLink-->.
+                above, or e-mail us<!--if:emailLink-->
+                at {{emailLink}}<!--/if:emailLink-->.
               </p>
               <!--/ifnot:whatsappLink-->
             </div>
@@ -316,6 +330,10 @@
             <h2>Thank you. We have your request.</h2>
             <p>Please keep this reference number:</p>
             <p><span class="ref" id="confirm-ref"></span></p>
+            <p class="banner error-box" id="confirm-logo-note" hidden>
+              We could not keep your logo picture. Please send it to us on WhatsApp or e-mail and
+              mention the reference above.
+            </p>
             <p>
               We will contact you on the phone number or e-mail you gave us. You do not need to do
               anything else, and you do not need to keep this page open.

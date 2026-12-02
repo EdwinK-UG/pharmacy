@@ -289,10 +289,14 @@ posts to the Pages Function `/api/activation-request` (`apps/site/functions`), w
 1. rejects anything over 16 KB, wrong content types and a filled-in hidden trap field;
 2. validates every field and **verifies the signature of the request code** (`@dawa/licensing`);
 3. checks Cloudflare Turnstile **only if** the secret `TURNSTILE_SECRET` exists;
-4. **stores the request in D1 first** (table `activation_requests`, binding `DB`,
+4. checks the optional **logo** (PNG, JPEG or WebP only, at most 2 MB, judged by the file's real
+   first bytes, never by its name; SVG and everything else is refused);
+5. **stores the request in D1 first** (table `activation_requests`, binding `DB`,
    `apps/site/migrations/0001_activation_requests.sql`), and returns a reference like `DT-261202-K7QH`;
-5. then asks the notifier Worker (service binding `NOTIFIER`) to e-mail the owner. If the
-   e-mail fails the request is **still in D1** (columns `notified` and `notify_error` say what happened).
+6. saves the logo in a **private R2 bucket** (binding `LOGOS`, object key = the reference);
+7. then asks the notifier Worker (service binding `NOTIFIER`) to e-mail the owner; a logo of up to
+   1 MiB is attached, a bigger one is only named by its reference. If the e-mail or the logo save
+   fails the request is **still in D1** (columns `notified`, `notify_error`, `logo_stored` say what happened).
 
 Only business contact details are stored: no patient or customer data.
 
@@ -364,24 +368,43 @@ label differs slightly, pick the closest one and mention it in your report.
 1. Left menu → **Domains** (or **Websites**) → **`dawatill.app`** → **Email** → **Email Routing**
    (may appear as **Email Service**). Click **Get started / Enable Email Routing** and accept the
    DNS records it offers to add (MX and TXT records). They coexist with the website.
-2. **Destination addresses** → **Add destination address** → 🟡 the owner's e-mail address that
-   should receive requests. Cloudflare sends a verification e-mail: ask the owner to open it and
-   click **Verify email address**. The status must show **Verified**.
+2. **Destination addresses** → **Add destination address** → 🟡 `<owner's inbox>`: the owner's own
+   private e-mail address (ask the owner; **never write it into the repository**). Cloudflare sends a
+   verification e-mail: ask the owner to open it and click **Verify email address**. The status must
+   show **Verified**.
+   **Public address:** **Routing rules** → **Create address** → custom address `hello` (that is
+   `hello@dawatill.app`, the address shown on the website) → action **Send to an email** →
+   `<owner's inbox>` → **Save**. Visitors write to `hello@dawatill.app`; Cloudflare forwards it to the
+   owner's inbox. The website itself never prints the address as plain text (scraper protection).
 3. **Workers & Pages** → **Create application** → **Create Worker** (Hello World template). Name
    **`dawatill-notify`** → **Deploy** → **Edit code**. Select all, delete, and paste the whole of
    `apps/site/notifier/worker.js` from the repository. **Deploy**.
 4. Worker `dawatill-notify` → **Settings** → **Bindings** → **Add** → **Email** (the `send_email`
    binding). Name **`EMAIL`**. Choose **Allowed destination addresses / destination address** and
-   pick the verified owner address (this makes it impossible for the Worker to mail anyone else).
+   pick the verified `<owner's inbox>` (this makes it impossible for the Worker to mail anyone else).
    **Save/Deploy**.
 5. Same Worker → **Settings** → **Variables and Secrets** → **Add** → type **Text**:
-   `NOTIFY_TO` = the verified owner address; `NOTIFY_FROM` = a sender on the domain, for example
-   `requests@dawatill.app` (Email Sending requires the sender domain to be onboarded in the same
-   account: it is, from step 1). **Deploy**.
+   `NOTIFY_TO` = `<owner's inbox>` (the verified destination; this is where form submissions go);
+   `NOTIFY_FROM` = `requests@dawatill.app`, the sender address on the domain (Email Sending requires
+   the sender's domain to be onboarded in the same account: it is, from step 1; if the dashboard asks
+   for the sender address to be created or verified, do it for `requests@dawatill.app`). **Deploy**.
 6. Pages project `dawatill-site` → **Settings** → **Bindings** → **Add** → **Service binding**.
    Variable name **`NOTIFIER`**, Service **`dawatill-notify`**, Environment **production**. **Save**.
    Then **Retry deployment** as in M2 step 4.
 7. Test (M10 step 4). If no e-mail arrives, the request is still in D1: see "Read the requests" below.
+
+**M3b. Private R2 bucket for the pharmacy logos (the optional logo upload)**
+
+1. **R2 object storage** → **Create bucket**. Name `dawatill-request-logos`. **Create bucket**.
+2. **Leave it private**: do **not** add a custom domain, do **not** turn on the `r2.dev` public URL.
+   (Logos are pharmacy branding supplied for a licence: the owner reads them in the dashboard.)
+3. Pages project `dawatill-site` → **Settings** → **Bindings** → **Add** → **R2 bucket**. Variable
+   name **`LOGOS`** (exactly), bucket `dawatill-request-logos`. **Save** (Production, and Preview if
+   used), then **Retry deployment**.
+4. Without this binding the form still works: the request is stored and the visitor is told their
+   logo could not be kept and to send it on WhatsApp.
+5. To fetch a logo later: R2 → `dawatill-request-logos` → **Objects** → the object whose name is the
+   request reference (for example `DT-261202-K7QH`) → **Download**. (Small logos also arrive attached to the e-mail.)
 
 **M4. Optional: Cloudflare Turnstile (spam check)**
 
@@ -449,16 +472,15 @@ new one takes it. Do these in order and **do not skip the checks**:
 7. Run the **site checks** (M10). Open `https://dawatill.app` on a phone: it must show the
    marketing site, not an activation screen.
 
-**M8. Put the owner's details on the site (no code change needed)**
+**M8. The owner's details on the site (already in the code; change them without a code change)**
 
-Ask the owner for: company name, WhatsApp number (international form, digits only, for example
-`2567XXXXXXXX`), phone number, e-mail address, opening hours, town. Add them as **Text** variables
-on `dawatill-site` (Production), then **Retry deployment**:
-`SITE_COMPANY_NAME`, `SITE_COMPANY_LOCATION`, `SITE_WHATSAPP_NUMBER`, `SITE_PHONE`, `SITE_EMAIL`, `SITE_HOURS`.
-They are public contact details, not secrets. (The same keys can instead be written into
-`apps/site/site.config.mjs` by a maintainer.) Until they are set the site hides those buttons and
-says "being added": nothing wrong is shown. The WhatsApp button on the request form appears when
-`SITE_WHATSAPP_NUMBER` is set.
+`apps/site/site.config.mjs` already holds the owner's public contact details: WhatsApp
+`wa.me/256755221543`, phone `0755 221 543`, e-mail `hello@dawatill.app` (forwarded by Email Routing,
+M3). The footer shows "DawaTill" alone. To change any of them, or to add what is still empty (company
+name, town, opening hours), add **Text** variables on `dawatill-site` (Production) and **Retry
+deployment**: `SITE_COMPANY_NAME`, `SITE_COMPANY_LOCATION`, `SITE_WHATSAPP_NUMBER`, `SITE_PHONE`,
+`SITE_PHONE_TEL`, `SITE_EMAIL`, `SITE_HOURS`. They are public details, not secrets. A value that is
+empty hides its button or line and shows a friendly fallback: nothing wrong is ever shown.
 
 **M9. Tell the owner: browser data does not move**
 
@@ -491,6 +513,9 @@ By eye:
    owner's own name and phone, tick the box, **Send**. A confirmation with a reference like
    `DT-YYMMDD-XXXX` must appear, and the owner receives an e-mail with that reference in the subject.
    A made-up code is refused with "damaged": that is correct.
+   Repeat once with a small PNG picked as the logo: the e-mail has the picture attached and the object
+   named like the reference is in the `dawatill-request-logos` bucket. A file renamed to `.png` that is
+   not really a picture, or an SVG, is refused.
 5. In a copy of the desktop app (or the browser app), on the activation screen press **Send
    activation request**: the system browser opens `https://dawatill.app/activate/` with the code already filled in.
 
@@ -506,6 +531,11 @@ and `SELECT request_code FROM activation_requests WHERE reference = 'DT-…';` t
 for `dawa-licence sign-activation`. After issuing a licence, mark it:
 `UPDATE activation_requests SET status = 'licensed' WHERE reference = 'DT-…';`.
 Rows with `notified = 0` and a `notify_error` did not e-mail: check M3.
+
+**"Powered by DawaTill".** Every build of the app (web, desktop, every pharmacy's branded installer)
+shows "Powered by DawaTill · dawatill.app" on the sign-in and lock screens and in the footer, and
+prints "Powered by DawaTill - dawatill.app" as the last line of the customer's receipt. It is not a
+setting and not a licence option. (Nothing to do in Cloudflare.)
 
 **Limits and costs.** The site is static files plus one small Function. D1, Pages Functions,
 R2 (10 GB free, no egress fees) and e-mail to a verified address are on free plans at this
@@ -523,6 +553,7 @@ Sending to anyone other than a verified address needs the Workers Paid plan.
 | `[site:check] FAILED` | The message names the problem (budget, inline script, missing file). Tell the maintainer; the previous site stays live. |
 | Form says "Our form is not available right now" (503) | The `DB` binding is missing or its name is not exactly `DB`: M2 step 3, then retry deployment. |
 | Form works but no e-mail, `notify_error` is set | M3: verify the destination address, the `EMAIL` binding on `dawatill-notify`, the `NOTIFY_TO` / `NOTIFY_FROM` variables, and the `NOTIFIER` service binding (then retry deployment). |
+| Form says the logo "could not be kept" | The `LOGOS` binding is missing or misnamed (M3b), or R2 is unavailable. The request itself is saved; ask the visitor to send the logo on WhatsApp. |
 | Form says "security check did not pass" | Turnstile secret and site key do not belong to the same widget, or the hostname is not listed on the widget (M4). |
 | `dawatill.app` says the domain is already in use | It is still attached to `pharmacy` (M7 step 3). |
 | `dawatill.app` still shows the app after M7 | Old CNAME record left in DNS, or the browser cached it: M7 step 3, then try a private window. |

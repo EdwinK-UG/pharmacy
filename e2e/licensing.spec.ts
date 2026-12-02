@@ -150,7 +150,7 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('licence-id')).toHaveText(licence.licenceId);
     await expect(page.getByTestId('licence-panel')).toContainText('Not provided'); // TIN optional
     await expect(page.getByTestId('licence-panel')).toContainText('Accepted');
-    await expect(page.getByTestId('attribution')).toBeVisible();
+    await expect(page.getByTestId('attribution')).toHaveText('Powered by DawaTill · dawatill.app');
 
     // The agreement click-through is a ledger op, and the draft marker is on screen at first run.
     const exp = await downloadExport(page);

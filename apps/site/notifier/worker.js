@@ -37,6 +37,25 @@ export default {
     if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(replyTo) && replyTo.length < 255) {
       message.replyTo = replyTo;
     }
+    // An optional picture (the pharmacy's logo), already checked by the form handler; small only.
+    const a = body.attachment;
+    if (
+      a &&
+      typeof a.content === 'string' &&
+      a.content.length < 1500000 &&
+      /^image\/(png|jpeg|webp)$/.test(String(a.type))
+    ) {
+      message.attachments = [
+        {
+          content: a.content,
+          filename: String(a.filename ?? 'logo')
+            .replace(/[^A-Za-z0-9._-]/g, '_')
+            .slice(0, 80),
+          type: a.type,
+          disposition: 'attachment',
+        },
+      ];
+    }
     try {
       await env.EMAIL.send(message);
       return new Response('sent', { status: 200 });

@@ -55,7 +55,7 @@ export interface ActivationFormValue {
   consent: true;
 }
 
-export type FieldName = keyof ActivationFormValue;
+export type FieldName = keyof ActivationFormValue | 'logo';
 export type FieldErrors = Partial<Record<FieldName, string>>;
 
 export type ValidationResult =
@@ -236,4 +236,60 @@ export function codeFromHash(hash: string): string {
   }
   const cleaned = cleanRequestCode(raw);
   return cleaned.startsWith(REQUEST_CODE_PREFIX) ? cleaned.slice(0, LIMITS.requestCode + 20) : '';
+}
+
+/** The pharmacy logo (optional): pictures only, never SVG (it can carry scripts), at most 2 MB. */
+export const LOGO_MAX_BYTES = 2 * 1024 * 1024;
+export type LogoType = 'image/png' | 'image/jpeg' | 'image/webp';
+export const LOGO_EXTENSIONS: Record<LogoType, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+};
+
+/**
+ * What the picture REALLY is, from its first bytes (the file name and the type the browser claims
+ * mean nothing: anyone can rename a file). Returns null for anything that is not a PNG, JPEG or WebP.
+ */
+export function sniffLogoType(bytes: Uint8Array): LogoType | null {
+  const at = (i: number) => bytes[i] ?? -1;
+  if (
+    bytes.length >= 8 &&
+    at(0) === 0x89 &&
+    at(1) === 0x50 &&
+    at(2) === 0x4e &&
+    at(3) === 0x47 &&
+    at(4) === 0x0d &&
+    at(5) === 0x0a &&
+    at(6) === 0x1a &&
+    at(7) === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff) return 'image/jpeg';
+  if (
+    bytes.length >= 12 &&
+    at(0) === 0x52 && // R
+    at(1) === 0x49 && // I
+    at(2) === 0x46 && // F
+    at(3) === 0x46 && // F
+    at(8) === 0x57 && // W
+    at(9) === 0x45 && // E
+    at(10) === 0x42 && // B
+    at(11) === 0x50 // P
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+/** A friendly message when the chosen file is obviously wrong (size or declared type), else null. */
+export function checkLogoMeta(size: number, declaredType: string): string | null {
+  if (size === 0) return null; // no file chosen
+  if (size > LOGO_MAX_BYTES)
+    return 'This picture is bigger than 2 MB. Please choose a smaller one.';
+  if (declaredType && !['image/png', 'image/jpeg', 'image/webp'].includes(declaredType)) {
+    return 'Please choose a PNG, JPEG or WebP picture.';
+  }
+  return null;
 }

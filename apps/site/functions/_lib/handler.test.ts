@@ -293,3 +293,171 @@ describe('makeReference', () => {
     expect(r).toMatch(/^DT-270105-[A-HJ-NP-Z2-9]{4}$/);
   });
 });
+
+// ---- optional pharmacy logo ------------------------------------------------------------------
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46]);
+const WEBP = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50]);
+
+function multipart(
+  file: { bytes: Uint8Array; name: string; type: string } | null,
+  extra: Record<string, unknown> = {},
+) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries({ ...GOOD_FORM(code), ...extra })) fd.append(k, String(v));
+  if (file) fd.append('logo', new File([file.bytes as BlobPart], file.name, { type: file.type }));
+  return new Request('https://dawatill.app/api/activation-request', {
+    method: 'POST',
+    headers: { accept: 'application/json' },
+    body: fd,
+  });
+}
+
+function mockBucket(fail = false) {
+  const puts: { key: string; size: number; type?: string }[] = [];
+  return {
+    puts,
+    bucket: {
+      put: (key: string, value: Uint8Array, opts?: { httpMetadata?: { contentType?: string } }) => {
+        if (fail) return Promise.reject(new Error('r2 down'));
+        puts.push({ key, size: value.byteLength, type: opts?.httpMetadata?.contentType });
+        return Promise.resolve({});
+      },
+    },
+  };
+}
+
+describe('logo upload', () => {
+  it('stores PNG, JPEG and WebP in the private bucket under the request reference', async () => {
+    for (const [bytes, type, name] of [
+      [PNG, 'image/png', 'logo.png'],
+      [JPEG, 'image/jpeg', 'logo.jpg'],
+      [WEBP, 'image/webp', 'logo.webp'],
+    ] as const) {
+      const { db, rows } = mockDb();
+      const r2 = mockBucket();
+      const res = await handleActivationRequest(
+        multipart({ bytes, name, type }),
+        { DB: db, LOGOS: r2.bucket },
+        deps().d,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { reference: string; logoSaved: boolean };
+      expect(body.logoSaved).toBe(true);
+      expect(r2.puts).toEqual([{ key: body.reference, size: bytes.length, type }]);
+      const insert = rows.find((r) => r.sql.startsWith('INSERT'));
+      expect(insert?.values.slice(15)).toEqual([type, bytes.length]);
+      expect(rows.some((r) => r.sql.includes('logo_stored = 1'))).toBe(true);
+    }
+  });
+
+  it('checks the real bytes, not the name or the declared type', async () => {
+    const { db, rows } = mockDb();
+    const r2 = mockBucket();
+    const env: Env = { DB: db, LOGOS: r2.bucket };
+    const text = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    );
+    for (const f of [
+      { bytes: text, name: 'logo.png', type: 'image/png' }, // a renamed SVG
+      { bytes: text, name: 'logo.svg', type: 'image/svg+xml' },
+      { bytes: new TextEncoder().encode('MZ-not-an-image'), name: 'logo.webp', type: 'image/webp' },
+    ]) {
+      const res = await handleActivationRequest(multipart(f), env, deps().d);
+      expect(res.status).toBe(422);
+      expect(((await res.json()) as { errors: { logo: string } }).errors.logo).toMatch(
+        /PNG, JPEG or WebP/,
+      );
+    }
+    expect(rows).toHaveLength(0);
+    expect(r2.puts).toHaveLength(0);
+  });
+
+  it('refuses a logo over 2 MB (by size check, and by body limit when far bigger)', async () => {
+    const { db, rows } = mockDb();
+    const env: Env = { DB: db, LOGOS: mockBucket().bucket };
+    const just = new Uint8Array(2 * 1024 * 1024 + 1);
+    just.set(PNG);
+    const a = await handleActivationRequest(
+      multipart({ bytes: just, name: 'a.png', type: 'image/png' }),
+      env,
+      deps().d,
+    );
+    expect(a.status).toBe(422);
+    const huge = new Uint8Array(3 * 1024 * 1024);
+    huge.set(PNG);
+    const b = await handleActivationRequest(
+      multipart({ bytes: huge, name: 'a.png', type: 'image/png' }),
+      env,
+      deps().d,
+    );
+    expect(b.status).toBe(413);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a request with no logo still works (no file, or an empty file input)', async () => {
+    const { db } = mockDb();
+    const res = await handleActivationRequest(multipart(null), { DB: db }, deps().d);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { logoSaved?: boolean }).logoSaved).toBeUndefined();
+    const empty = await handleActivationRequest(
+      multipart({ bytes: new Uint8Array(0), name: '', type: 'application/octet-stream' }),
+      { DB: db },
+      deps().d,
+    );
+    expect(empty.status).toBe(200);
+  });
+
+  it('keeps the request when the bucket is missing or failing, and says so', async () => {
+    for (const env of [
+      { DB: mockDb().db },
+      { DB: mockDb().db, LOGOS: mockBucket(true).bucket },
+    ] as Env[]) {
+      const res = await handleActivationRequest(
+        multipart({ bytes: PNG, name: 'l.png', type: 'image/png' }),
+        env,
+        deps().d,
+      );
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { logoSaved: boolean }).logoSaved).toBe(false);
+    }
+  });
+
+  it('attaches a small logo to the e-mail, and for a big one only names the reference', async () => {
+    const sent: {
+      text: string;
+      attachment?: { filename: string; type: string; content: string };
+    }[] = [];
+    const notifier = {
+      fetch: (_u: string, init?: { body?: string }) => {
+        sent.push(JSON.parse(init?.body ?? '{}'));
+        return Promise.resolve({ ok: true, status: 200 });
+      },
+    };
+    const a = deps();
+    const small = await handleActivationRequest(
+      multipart({ bytes: PNG, name: 'l.png', type: 'image/png' }),
+      { DB: mockDb().db, LOGOS: mockBucket().bucket, NOTIFIER: notifier },
+      a.d,
+    );
+    const ref = ((await small.json()) as { reference: string }).reference;
+    await a.settle();
+    expect(sent[0]?.attachment?.filename).toBe(`logo-${ref}.png`);
+    expect(Buffer.from(sent[0]?.attachment?.content ?? '', 'base64')).toEqual(Buffer.from(PNG));
+    expect(sent[0]?.text).toContain('attached');
+
+    const big = new Uint8Array(1024 * 1024 + 10);
+    big.set(PNG);
+    const b = deps();
+    const res = await handleActivationRequest(
+      multipart({ bytes: big, name: 'big.png', type: 'image/png' }),
+      { DB: mockDb().db, LOGOS: mockBucket().bucket, NOTIFIER: notifier },
+      b.d,
+    );
+    const ref2 = ((await res.json()) as { reference: string }).reference;
+    await b.settle();
+    expect(sent[1]?.attachment).toBeUndefined();
+    expect(sent[1]?.text).toContain(`object key ${ref2}`);
+  });
+});

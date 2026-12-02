@@ -109,3 +109,27 @@ describe('whatsappMessage', () => {
     expect(text.endsWith(code)).toBe(true);
   });
 });
+
+describe('logo checks', () => {
+  it('recognises PNG, JPEG and WebP by their first bytes only', async () => {
+    const { sniffLogoType, checkLogoMeta } = await import('./activation-form.js');
+    expect(sniffLogoType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(
+      'image/png',
+    );
+    expect(sniffLogoType(new Uint8Array([0xff, 0xd8, 0xff]))).toBe('image/jpeg');
+    expect(
+      sniffLogoType(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])),
+    ).toBe('image/webp');
+    expect(sniffLogoType(new TextEncoder().encode('<svg></svg>'))).toBeNull();
+    expect(sniffLogoType(new TextEncoder().encode('GIF89a......'))).toBeNull();
+    expect(sniffLogoType(new Uint8Array([]))).toBeNull();
+    // RIFF but not WebP (for example a WAV file)
+    expect(
+      sniffLogoType(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])),
+    ).toBeNull();
+    expect(checkLogoMeta(0, '')).toBeNull();
+    expect(checkLogoMeta(3 * 1024 * 1024, 'image/png')).toMatch(/2 MB/);
+    expect(checkLogoMeta(100, 'image/svg+xml')).toMatch(/PNG, JPEG or WebP/);
+    expect(checkLogoMeta(100, 'image/webp')).toBeNull();
+  });
+});

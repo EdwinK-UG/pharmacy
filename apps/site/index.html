@@ -475,6 +475,13 @@
             </p>
           </details>
           <details>
+            <summary>Can it carry my pharmacy's name and logo?</summary>
+            <p>
+              Yes, each installation is branded for your pharmacy. Your name (and your logo, if you
+              send one) appears on your screens and receipts.
+            </p>
+          </details>
+          <details>
             <summary>Is it only for retail?</summary>
             <p>
               No. It also handles wholesale sales on account, invoices, part-payments and a list of
@@ -518,9 +525,9 @@
                 <!--if:telLink-->
                 <li><strong>Phone</strong><a href="{{telLink}}">{{phone}}</a></li>
                 <!--/if:telLink-->
-                <!--if:mailLink-->
-                <li><strong>E-mail</strong><a href="{{mailLink}}">{{email}}</a></li>
-                <!--/if:mailLink-->
+                <!--if:emailLink-->
+                <li><strong>E-mail</strong>{{emailLink}}</li>
+                <!--/if:emailLink-->
                 <!--if:hours-->
                 <li><strong>Hours</strong><span>{{hours}}</span></li>
                 <!--/if:hours-->

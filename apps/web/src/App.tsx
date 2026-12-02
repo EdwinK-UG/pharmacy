@@ -1,3 +1,4 @@
+import { PoweredBy } from './components/PoweredBy.js';
 import {
   addMonthsIso,
   buildUserCreatedPayload,
@@ -894,11 +895,9 @@ function AppShell() {
               ))}
           </main>
 
-          {licence.status?.showAttribution !== false && (
-            <footer data-testid="attribution" className="px-6 py-3 text-center text-xs text-fg-3">
-              Powered by Dawa
-            </footer>
-          )}
+          <footer className="px-6 py-3">
+            <PoweredBy testId="attribution" />
+          </footer>
         </div>
         {!wide && (
           <BottomBar

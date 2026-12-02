@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS activation_requests (
   heard_from      TEXT,
   notes           TEXT,
   consent         INTEGER NOT NULL,                  -- always 1: the form requires the tick
+  logo_type       TEXT,                              -- image/png | image/jpeg | image/webp, when a logo was sent
+  logo_bytes      INTEGER,                           -- its size
+  logo_stored     INTEGER NOT NULL DEFAULT 0,        -- 1 once it is in the private R2 bucket (key = reference)
   notified        INTEGER NOT NULL DEFAULT 0,        -- 1 once the owner e-mail was accepted for delivery
   notify_error    TEXT                               -- why the e-mail did not go (the row is kept anyway)
 );

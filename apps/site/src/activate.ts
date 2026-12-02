@@ -1,5 +1,6 @@
 import './main.js';
 import {
+  checkLogoMeta,
   cleanRequestCode,
   codeFromHash,
   validateActivationForm,
@@ -17,6 +18,7 @@ function init(form: HTMLFormElement) {
   const errorBox = document.getElementById('form-error') as HTMLElement;
   const submit = document.getElementById('submit-btn') as HTMLButtonElement;
   const wa = document.getElementById('wa-btn') as HTMLAnchorElement | null;
+  const logoInput = form.elements.namedItem('logo') as HTMLInputElement | null;
   const codeField = form.elements.namedItem('requestCode') as HTMLTextAreaElement;
 
   // The app opens this page as /activate/#code=DAWA-REQ-...
@@ -72,9 +74,14 @@ function init(form: HTMLFormElement) {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     errorBox.hidden = true;
+    const logo = logoInput?.files?.[0] ?? null;
+    const logoProblem = logo ? checkLogoMeta(logo.size, logo.type) : null;
     const result = validateActivationForm(values());
-    if (!result.ok) {
-      showErrors(result.errors);
+    if (!result.ok || logoProblem) {
+      showErrors({
+        ...(result.ok ? {} : result.errors),
+        ...(logoProblem ? { logo: logoProblem } : {}),
+      });
       const first = form.querySelector<HTMLElement>(
         '.field.invalid input, .field.invalid textarea, .field.invalid select',
       );
@@ -84,24 +91,32 @@ function init(form: HTMLFormElement) {
     showErrors({});
     submit.disabled = true;
     submit.textContent = 'Sending…';
-    void send(values());
+    void send(logo ? new FormData(form) : values());
   });
 
-  async function send(body: Record<string, unknown>) {
+  async function send(body: Record<string, unknown> | FormData) {
     try {
+      // With a logo the browser sends multipart (and sets its own content type); otherwise small JSON.
       const res = await fetch('/api/activation-request', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(body),
+        headers:
+          body instanceof FormData
+            ? { accept: 'application/json' }
+            : { 'content-type': 'application/json', accept: 'application/json' },
+        body: body instanceof FormData ? body : JSON.stringify(body),
       });
       const json = (await res.json().catch(() => null)) as {
         ok?: boolean;
         reference?: string;
+        logoSaved?: boolean;
         message?: string;
         errors?: Partial<Record<FieldName, string>>;
       } | null;
       if (res.ok && json?.ok && json.reference) {
         confirmRef.textContent = json.reference;
+        if (json.logoSaved === false) {
+          document.getElementById('confirm-logo-note')?.removeAttribute('hidden');
+        }
         formArea.hidden = true;
         confirm.hidden = false;
         confirm.focus();

@@ -78,7 +78,8 @@ function videoHtml(cfg: SiteConfig): string {
 /** Every value a page template can use as {{name}} (already safe to put in HTML). */
 export function templateValues(cfg: SiteConfig): Record<string, string> {
   const wa = digitsOnly(cfg.whatsappNumber);
-  const tel = cfg.phone.replace(/[^\d+]/g, '');
+  const tel = (cfg.phoneTel || cfg.phone).replace(/[^\d+]/g, '');
+  const [mailUser = '', mailDomain = ''] = cfg.email.split('@');
   const download = safeHttpsUrl(cfg.downloadUrl);
   return {
     productName: esc(cfg.productName),
@@ -90,8 +91,12 @@ export function templateValues(cfg: SiteConfig): Record<string, string> {
     whatsappLink: wa ? `https://wa.me/${wa}` : '',
     phone: esc(cfg.phone),
     telLink: tel ? `tel:${esc(tel)}` : '',
-    email: esc(cfg.email),
-    mailLink: cfg.email ? `mailto:${esc(cfg.email)}` : '',
+    // Never the plain address: see `emailLink`. `email` only says "an address is set".
+    email: mailDomain ? `${esc(mailUser)} (at) ${esc(mailDomain)}` : '',
+    // The address is assembled in the browser (src/main.ts); without JavaScript this goes to the form.
+    emailLink: mailDomain
+      ? `<a class="obf-mail" href="/activate/" data-u="${esc(mailUser)}" data-d="${esc(mailDomain)}">${esc(mailUser)} (at) ${esc(mailDomain)}</a>`
+      : '',
     hours: esc(cfg.hours),
     downloadUrl: esc(download),
     downloadVersion: esc(cfg.downloadVersion),
@@ -107,7 +112,7 @@ export function templateFlags(cfg: SiteConfig): Record<string, boolean> {
   const v = templateValues(cfg);
   const flags: Record<string, boolean> = {};
   for (const [k, val] of Object.entries(v)) flags[k] = val !== '';
-  flags['anyContact'] = !!(v['whatsappLink'] || v['telLink'] || v['mailLink']);
+  flags['anyContact'] = !!(v['whatsappLink'] || v['telLink'] || v['emailLink']);
   flags['videoReady'] = videoKind(safeHttpsUrl(cfg.videoUrl)) !== 'none';
   return flags;
 }
