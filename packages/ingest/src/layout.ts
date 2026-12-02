@@ -1,4 +1,5 @@
 import {
+  cleanBatchCell,
   normalizeBatchNo,
   normalizeExpiry,
   normalizeInvoiceDate,
@@ -18,59 +19,180 @@ interface TextRow {
   tokens: PositionedTextToken[];
 }
 
-interface ColumnDef {
-  key:
-    | 'description'
-    | 'pack'
-    | 'batchNo'
-    | 'expiryDate'
-    | 'invoicedQty'
-    | 'unitCostUgx'
-    | 'lineTotalUgx';
+/** What a column holds. `serial`, `tax` and `ignore` columns are read but never used. */
+export type PhotoColumnKey =
+  | 'serial'
+  | 'description'
+  | 'pack'
+  | 'batchNo'
+  | 'expiryDate'
+  | 'invoicedQty'
+  | 'unitCostUgx'
+  | 'lineTotalUgx'
+  | 'tax'
+  | 'ignore';
+
+export const PHOTO_COLUMN_KEYS: readonly PhotoColumnKey[] = [
+  'serial',
+  'description',
+  'pack',
+  'batchNo',
+  'expiryDate',
+  'invoicedQty',
+  'unitCostUgx',
+  'lineTotalUgx',
+  'tax',
+  'ignore',
+];
+
+/** A column as a band of the page width (0..1), so it survives a different photo size. */
+export interface PhotoColumn {
+  key: PhotoColumnKey;
   xMin: number;
   xMax: number;
-  xCenter: number;
 }
 
-const HEADER_KEYWORDS: Array<{ key: ColumnDef['key']; pattern: RegExp }> = [
+/**
+ * The columns of one supplier's invoice layout, as the photo reader found or the clerk confirmed
+ * them. Saved with `supplier.template_saved` (sourceKind `ocr`) and reused for that supplier's
+ * next photo (reader improvement 2d).
+ */
+export interface PhotoColumnLayout {
+  version: 1;
+  columns: PhotoColumn[];
+  /** Where this layout came from in the current read (not stored). */
+  source?: 'header' | 'template' | 'carry' | 'override';
+}
+
+export function serializePhotoLayout(layout: PhotoColumnLayout): string {
+  return JSON.stringify({
+    version: 1,
+    columns: layout.columns.map((c) => ({
+      key: c.key,
+      xMin: Number(c.xMin.toFixed(4)),
+      xMax: Number(c.xMax.toFixed(4)),
+    })),
+  });
+}
+
+/** Reads a stored layout; null for anything else (a CSV column map, a corrupt string). */
+export function parsePhotoLayout(json: string | null | undefined): PhotoColumnLayout | null {
+  if (!json) return null;
+  try {
+    const v = JSON.parse(json) as { version?: unknown; columns?: unknown };
+    if (v.version !== 1 || !Array.isArray(v.columns) || v.columns.length < 3) return null;
+    const cols: PhotoColumn[] = [];
+    for (const raw of v.columns as Array<Record<string, unknown>>) {
+      const key = raw['key'];
+      const xMin = raw['xMin'];
+      const xMax = raw['xMax'];
+      if (
+        typeof key !== 'string' ||
+        !PHOTO_COLUMN_KEYS.includes(key as PhotoColumnKey) ||
+        typeof xMin !== 'number' ||
+        typeof xMax !== 'number' ||
+        !(xMax > xMin)
+      ) {
+        return null;
+      }
+      cols.push({ key: key as PhotoColumnKey, xMin, xMax });
+    }
+    return { version: 1, columns: cols };
+  } catch {
+    return null;
+  }
+}
+
+/** Which reader improvements are on (reader improvements 2d and 2e; the others live in the app code). */
+export interface ReconstructFlags {
+  /** 2d: reuse the supplier's saved layout and carry columns across the pages of one invoice. */
+  layoutMemory: boolean;
+  /** 2d: flag a row whose qty x rate does not equal its amount. */
+  rowCheck: boolean;
+  /** 2e: strike-through and tick cleanup of the batch cell. */
+  cleanup: boolean;
+}
+
+export const NO_RECONSTRUCT_FLAGS: ReconstructFlags = {
+  layoutMemory: false,
+  rowCheck: false,
+  cleanup: false,
+};
+
+export interface ReconstructOptions {
+  flags?: Partial<ReconstructFlags>;
+  /** The supplier's saved layout (used only with `flags.layoutMemory`). */
+  template?: PhotoColumnLayout | null;
+  /** Columns the clerk set by hand: used whenever given, whatever the flags say. */
+  columnOverride?: PhotoColumnLayout | null;
+  /** Page width in pixels; estimated from the tokens when missing. */
+  pageWidth?: number;
+}
+
+export interface ReconstructResult extends DraftInvoice {
+  confidences: CellConfidence[];
+  /** The columns used (page 1), for "save this layout". */
+  layout: PhotoColumnLayout | null;
+  /** Per page, how its columns were found. */
+  pageLayoutSources: Array<PhotoColumnLayout['source'] | null>;
+}
+
+interface PxColumn {
+  key: PhotoColumnKey;
+  xMin: number;
+  xMax: number;
+}
+
+const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
+  { key: 'serial', pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i },
   { key: 'description', pattern: /\b(item|description|product|particulars|drug|medicine)\b/i },
   { key: 'pack', pattern: /\b(pack|uom|unit|size)\b/i },
-  { key: 'batchNo', pattern: /\b(batch|lot|b\.?no)\b/i },
+  { key: 'batchNo', pattern: /\b(batch|lot|b\.?\s*no)\b/i },
   { key: 'expiryDate', pattern: /\b(exp|expiry|exp\.?\s*date)\b/i },
-  { key: 'invoicedQty', pattern: /\b(qty|quantity)\b/i },
-  { key: 'unitCostUgx', pattern: /\b(cost|price|rate|unit\s*cost|unit\s*price)\b/i },
-  { key: 'lineTotalUgx', pattern: /\b(amount|total|ext|value)\b/i },
+  { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty)\b/i },
+  { key: 'unitCostUgx', pattern: /\b(cost|price|rate|mrp|unit\s*cost|unit\s*price)\b/i },
+  { key: 'lineTotalUgx', pattern: /\b(amount|amt|total|ext|value)\b/i },
+  { key: 'tax', pattern: /^\s*(?:tax|vat|gst)\s*$/i },
+  { key: 'ignore', pattern: /^\s*per\s*$/i },
 ];
+
+/** Keys that make a header row usable as the table header. */
+const MIN_HEADER_KEYS = 3;
 
 /**
  * Clusters positioned text tokens (from pdf.js T0 text layer or PaddleOCR T1 bounding boxes)
  * into horizontal visual rows sorted top-to-bottom, with tokens in each row sorted left-to-right.
+ * `center` clusters on the vertical centre of each box instead of its top, which is steadier for
+ * OCR boxes of different heights (a "p" or "g" makes a box taller at the bottom only).
  */
 export function clusterTokensIntoRows(
   tokens: readonly PositionedTextToken[],
   yTolerance?: number,
+  options: { center?: boolean } = {},
 ): TextRow[] {
   const valid = tokens.filter((t) => t.text.trim().length > 0);
   if (valid.length === 0) return [];
+  const yOf = (t: PositionedTextToken): number =>
+    options.center ? t.y + (t.height ?? 14) / 2 : t.y;
 
   const heights = valid.map((t) => t.height ?? 14).filter((h) => h > 0);
   const medianH =
     heights.length > 0
       ? ([...heights].sort((a, b) => a - b)[Math.floor(heights.length / 2)] ?? 14)
       : 14;
-  const tol = yTolerance ?? Math.max(8, medianH * 0.65);
+  const tol = yTolerance ?? Math.max(8, medianH * (options.center ? 0.5 : 0.65));
 
-  const sorted = [...valid].sort((a, b) => a.y - b.y || a.x - b.x);
+  const sorted = [...valid].sort((a, b) => yOf(a) - yOf(b) || a.x - b.x);
   const rows: TextRow[] = [];
 
   for (const tok of sorted) {
     const last = rows[rows.length - 1];
-    if (last && Math.abs(tok.y - last.y) <= tol) {
+    if (last && Math.abs(yOf(tok) - last.y) <= tol) {
       last.tokens.push(tok);
       // Maintain running mean y for row stability
-      last.y = last.tokens.reduce((s, t) => s + t.y, 0) / last.tokens.length;
+      last.y = last.tokens.reduce((s, t) => s + yOf(t), 0) / last.tokens.length;
     } else {
-      rows.push({ y: tok.y, tokens: [tok] });
+      rows.push({ y: yOf(tok), tokens: [tok] });
     }
   }
 
@@ -80,21 +202,33 @@ export function clusterTokensIntoRows(
   return rows;
 }
 
+function tokenRight(t: PositionedTextToken): number {
+  return t.x + (t.width ?? 40);
+}
+
 function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
   headerRowIndex: number;
-  columns: ColumnDef[];
+  columns: PxColumn[];
+  distinctKeys: number;
 } | null {
   let bestIdx = -1;
-  let bestHits: Array<{ key: ColumnDef['key']; token: PositionedTextToken }> = [];
+  let bestHits: Array<{ key: PhotoColumnKey; token: PositionedTextToken }> = [];
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) continue;
-    const hits: Array<{ key: ColumnDef['key']; token: PositionedTextToken }> = [];
-    const seen = new Set<ColumnDef['key']>();
+    const hits: Array<{ key: PhotoColumnKey; token: PositionedTextToken }> = [];
+    const seen = new Set<PhotoColumnKey>();
 
     for (const tok of row.tokens) {
       for (const kw of HEADER_KEYWORDS) {
+        if (kw.key === 'ignore') {
+          if (kw.pattern.test(tok.text)) {
+            hits.push({ key: 'ignore', token: tok });
+            break;
+          }
+          continue;
+        }
         if (!seen.has(kw.key) && kw.pattern.test(tok.text)) {
           seen.add(kw.key);
           hits.push({ key: kw.key, token: tok });
@@ -102,39 +236,72 @@ function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
         }
       }
     }
-
-    if (hits.length >= 3 && hits.length > bestHits.length) {
+    const real = hits.filter((h) => h.key !== 'ignore' && h.key !== 'serial' && h.key !== 'tax');
+    if (real.length >= MIN_HEADER_KEYS && hits.length > bestHits.length) {
       bestHits = hits;
       bestIdx = i;
     }
   }
 
-  if (bestIdx < 0 || bestHits.length < 3) return null;
+  if (bestIdx < 0) return null;
 
   bestHits.sort((a, b) => a.token.x - b.token.x);
-  const columns: ColumnDef[] = bestHits.map((h, idx) => {
-    const xCenter = h.token.x + (h.token.width ?? 40) / 2;
+  const columns: PxColumn[] = bestHits.map((h, idx) => {
     const prev = bestHits[idx - 1];
     const next = bestHits[idx + 1];
-    const xMin = prev ? (prev.token.x + h.token.x) / 2 : -Infinity;
-    const xMax = next ? (h.token.x + next.token.x) / 2 : Infinity;
-    return { key: h.key, xMin, xMax, xCenter };
+    // Boundary = middle of the gap between two headers: a number right-aligned under its header
+    // and a description running past its header both stay on the right side of it.
+    const xMin = prev ? (tokenRight(prev.token) + h.token.x) / 2 : -Infinity;
+    const xMax = next ? (tokenRight(h.token) + next.token.x) / 2 : Infinity;
+    return { key: h.key, xMin, xMax };
   });
 
-  return { headerRowIndex: bestIdx, columns };
+  return {
+    headerRowIndex: bestIdx,
+    columns,
+    distinctKeys: new Set(bestHits.map((h) => h.key)).size,
+  };
 }
 
-function assignColumn(tok: PositionedTextToken, columns: readonly ColumnDef[]): ColumnDef['key'] {
-  // Prefer range containment on token start x, fallback to nearest column center
+function toFractions(columns: readonly PxColumn[], pageWidth: number): PhotoColumn[] {
+  const w = Math.max(1, pageWidth);
+  return columns.map((c) => ({
+    key: c.key,
+    xMin: Number.isFinite(c.xMin) ? c.xMin / w : -1,
+    xMax: Number.isFinite(c.xMax) ? c.xMax / w : 2,
+  }));
+}
+
+function fromFractions(columns: readonly PhotoColumn[], pageWidth: number): PxColumn[] {
+  return columns.map((c) => ({
+    key: c.key,
+    xMin: c.xMin <= 0 ? -Infinity : c.xMin * pageWidth,
+    xMax: c.xMax >= 1 ? Infinity : c.xMax * pageWidth,
+  }));
+}
+
+function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): PhotoColumnKey {
+  const left = tok.x;
+  const right = tokenRight(tok);
+  // The column the box overlaps most (a long description that reaches into the next column
+  // still belongs to the description); ties and no overlap go to the nearest column centre.
+  let best: PxColumn | null = null;
+  let bestOverlap = 0;
   for (const col of columns) {
-    if (tok.x >= col.xMin && tok.x < col.xMax) {
-      return col.key;
+    const o = Math.min(right, col.xMax) - Math.max(left, col.xMin);
+    if (o > bestOverlap) {
+      bestOverlap = o;
+      best = col;
     }
   }
-  let bestKey: ColumnDef['key'] = 'description';
+  if (best) return best.key;
+  const centre = (left + right) / 2;
+  let bestKey: PhotoColumnKey = 'description';
   let bestDist = Infinity;
   for (const col of columns) {
-    const d = Math.abs(tok.x - col.xCenter);
+    const lo = Number.isFinite(col.xMin) ? col.xMin : left;
+    const hi = Number.isFinite(col.xMax) ? col.xMax : right;
+    const d = Math.abs(centre - (lo + hi) / 2);
     if (d < bestDist) {
       bestDist = d;
       bestKey = col.key;
@@ -143,85 +310,189 @@ function assignColumn(tok: PositionedTextToken, columns: readonly ColumnDef[]): 
   return bestKey;
 }
 
-/**
- * Reconstructs a structured DraftInvoice + per-cell confidences from positioned text tokens
- * (shared between T0 digital PDF text layers and T1 PaddleOCR bounding boxes per PLAN §5.2).
- */
-export function reconstructInvoiceFromPositionedTokens(
+function parseQty(raw: string): { qty: number; free: number } {
+  const fixed = raw.replace(/(?<=\d)[Oo](?=\d|\b)|(?<=\b)[Oo](?=\d)/g, '0');
+  const plus = /(\d+)\s*\+\s*(\d+)/.exec(fixed);
+  if (plus?.[1] && plus[2]) return { qty: Number(plus[1]), free: Number(plus[2]) };
+  const m = /\d+/.exec(fixed);
+  return { qty: m ? Math.max(0, Number.parseInt(m[0], 10) || 0) : 0, free: 0 };
+}
+
+const DATE_VALUE =
+  '(\\d{1,4}[-/.]\\d{1,2}[-/.]\\d{2,4}|\\d{1,2}[-/.\\s][A-Za-z0-9]{3,9}[-/.\\s,]*\\d{2,4})';
+const INVOICE_NO_PATTERNS: RegExp[] = [
+  /\b(?:INVOICE|INV|BILL)\.?\s*(?:NO|NUMBER|NUM|#)\.?\s*[:：.-]?\s*([A-Z0-9][A-Z0-9/_.-]{2,})/i,
+  /\b(?:INVOICE|INV|BILL)\s*[:：#-]\s*([A-Z0-9][A-Z0-9/_.-]{2,})/i,
+];
+const TOTAL_ROW = /^(?:GRAND\s+|NET\s+|INVOICE\s+|TOTAL\s+)?(?:TOTAL|AMOUNT\s+PAYABLE)\b/i;
+const FINAL_TOTAL_ROW = /^(?:GRAND\s+TOTAL|NET\s+(?:TOTAL|AMOUNT|PAYABLE)|INVOICE\s+TOTAL|AMOUNT\s+PAYABLE|TOTAL\s+AMOUNT)\b/i;
+const SUMMARY_ROW = /^(?:SUB[\s-]*TOTAL|VAT|TAX|DISCOUNT|BALANCE\s*DUE|ROUND(?:ING)?)\b/i;
+const NOT_A_SUPPLIER = /invoice|date|tel|phone|e-?mail|www\.|tin\b|gstin|vat|original|duplicate|copy|page\b|cash|credit/i;
+
+interface PageParse {
+  supplierName: string;
+  invoiceNo: string;
+  invoiceDate: string | null;
+  declaredTotal: { value: number; final: boolean } | null;
+  lines: DraftInvoiceLine[];
+  confidences: CellConfidence[];
+  layout: PhotoColumnLayout | null;
+}
+
+function rowText(row: TextRow): string {
+  return row.tokens
+    .map((t) => t.text)
+    .join(' ')
+    .trim();
+}
+
+/** Value written below a label ("Invoice No." above "1234") in the row under it. */
+function valueBelow(
+  rows: readonly TextRow[],
+  rowIndex: number,
+  label: RegExp,
+  value: RegExp,
+): string | null {
+  const row = rows[rowIndex];
+  const next = rows[rowIndex + 1];
+  if (!row || !next) return null;
+  for (const tok of row.tokens) {
+    if (!label.test(tok.text)) continue;
+    const left = tok.x - 20;
+    const right = tokenRight(tok) + 60;
+    for (const cand of next.tokens) {
+      if (tokenRight(cand) < left || cand.x > right) continue;
+      const m = value.exec(cand.text);
+      if (m?.[1]) return m[1];
+    }
+  }
+  return null;
+}
+
+function parsePage(
   tokens: readonly PositionedTextToken[],
   sourceTier: 'T0_PDF' | 'T1_OCR',
-): DraftInvoice & { confidences: CellConfidence[] } {
-  const rows = clusterTokensIntoRows(tokens);
-  const headerInfo = detectHeaderRowAndColumns(rows);
+  pageWidth: number,
+  options: ReconstructOptions,
+  carry: PhotoColumnLayout | null,
+): PageParse {
+  const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
+  const rows = clusterTokensIntoRows(tokens, undefined, { center: sourceTier === 'T1_OCR' });
+  const header = detectHeaderRowAndColumns(rows);
+
+  // Which columns to use.
+  let layout: PhotoColumnLayout | null = null;
+  let columns: PxColumn[] | null = null;
+  if (options.columnOverride) {
+    layout = { ...options.columnOverride, source: 'override' };
+  } else if (header && header.distinctKeys >= 4) {
+    layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
+  } else if (flags.layoutMemory && carry) {
+    layout = { ...carry, source: 'carry' };
+  } else if (flags.layoutMemory && options.template) {
+    layout = { ...options.template, source: 'template' };
+  } else if (header) {
+    layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
+  }
+  if (layout) {
+    columns =
+      layout.source === 'header'
+        ? (header?.columns ?? fromFractions(layout.columns, pageWidth))
+        : fromFractions(layout.columns, pageWidth);
+  }
+  // A header row exists only when the header was read on this page; with a template or carried
+  // columns the table can start anywhere on the page.
+  const headerRowIndex = header && layout?.source === 'header' ? header.headerRowIndex : -1;
+  const hasHeaderRow = headerRowIndex >= 0 || (header !== null && layout?.source === 'override');
+  const tableStart = hasHeaderRow && header ? header.headerRowIndex + 1 : 0;
 
   let supplierName = '';
   let invoiceNo = '';
   let invoiceDate: string | null = null;
-  let declaredTotalUgx: number | null = null;
+  let declaredTotal: PageParse['declaredTotal'] = null;
 
-  const headerEnd = headerInfo ? headerInfo.headerRowIndex : Math.min(rows.length, 6);
+  const headerEnd = header ? header.headerRowIndex : Math.min(rows.length, 8);
   for (let i = 0; i < headerEnd; i++) {
     const row = rows[i];
     if (!row) continue;
-    const lineText = row.tokens
-      .map((t) => t.text)
-      .join(' ')
-      .trim();
-    if (!supplierName && i === 0 && !/invoice|date|tel/i.test(lineText)) {
+    const lineText = rowText(row);
+    if (
+      !supplierName &&
+      lineText.replace(/[^A-Za-z]/g, '').length >= 5 &&
+      !NOT_A_SUPPLIER.test(lineText)
+    ) {
       supplierName = lineText;
     }
-    const invMatch = /INVOICE\s*(?:NO\.?|#)?\s*[:：-]?\s*([A-Z0-9/_-]{3,})/i.exec(lineText);
-    if (invMatch?.[1] && !invoiceNo) {
-      invoiceNo = invMatch[1].trim();
+    if (!invoiceNo) {
+      for (const re of INVOICE_NO_PATTERNS) {
+        const m = re.exec(lineText);
+        if (m?.[1] && /\d/.test(m[1])) {
+          invoiceNo = m[1].trim().replace(/[.-]+$/, '');
+          break;
+        }
+      }
+      if (!invoiceNo) {
+        const below = valueBelow(
+          rows,
+          i,
+          /invoice\s*no|inv\.?\s*no|bill\s*no/i,
+          /([A-Z0-9][A-Z0-9/_.-]{2,})/i,
+        );
+        if (below && /\d/.test(below)) invoiceNo = below;
+      }
     }
-    const dateMatch = /DATE\s*[:：-]?\s*(\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4})/i.exec(lineText);
-    if (dateMatch?.[1] && !invoiceDate) {
-      invoiceDate = normalizeInvoiceDate(dateMatch[1]);
+    if (!invoiceDate) {
+      const m = new RegExp(`DATE[D]?\\s*[:：-]?\\s*${DATE_VALUE}`, 'i').exec(lineText);
+      if (m?.[1]) invoiceDate = normalizeInvoiceDate(m[1].replace(/[,\s]+/g, '-'));
+      if (!invoiceDate) {
+        const below = valueBelow(rows, i, /^dated?$|invoice\s*date/i, new RegExp(DATE_VALUE, 'i'));
+        if (below) invoiceDate = normalizeInvoiceDate(below.replace(/[,\s]+/g, '-'));
+      }
     }
   }
 
   const lines: DraftInvoiceLine[] = [];
   const confidences: CellConfidence[] = [];
 
-  if (headerInfo) {
-    for (let i = headerInfo.headerRowIndex + 1; i < rows.length; i++) {
+  if (columns) {
+    const cols = columns;
+    for (let i = tableStart; i < rows.length; i++) {
       const row = rows[i];
       if (!row) continue;
-      const fullLine = row.tokens
-        .map((t) => t.text)
-        .join(' ')
-        .trim();
+      const fullLine = rowText(row);
 
-      // Check for footer total line
-      if (/^(?:GRAND\s+|NET\s+)?TOTAL\b/i.test(fullLine)) {
+      // Footer total line
+      if (TOTAL_ROW.test(fullLine)) {
         const totalMatch = /(?:UGX|USH|SHS?)?\s*[:：]?\s*([\d,]+(?:\.\d+)?)/i.exec(
-          fullLine.replace(/^.*?TOTAL\b/i, ''),
+          fullLine.replace(/^.*?(?:TOTAL|PAYABLE)\b/i, ''),
         );
-        if (totalMatch?.[1]) {
-          declaredTotalUgx = normalizeUgx(totalMatch[1]);
+        const value = totalMatch?.[1] ? normalizeUgx(totalMatch[1]) : null;
+        if (value !== null && value > 0) {
+          declaredTotal = { value, final: FINAL_TOTAL_ROW.test(fullLine) };
         }
+        // A plain "TOTAL" under the table ends it (the rows below are tax and bank details).
         break;
       }
 
       // Skip intermediate summary rows (SUBTOTAL, VAT, TAX, DISCOUNT, BALANCE DUE)
-      if (/^(?:SUB[\s-]*TOTAL|VAT|TAX|DISCOUNT|BALANCE\s*DUE)\b/i.test(fullLine)) {
+      if (SUMMARY_ROW.test(fullLine)) {
         continue;
       }
 
-      const buckets = new Map<ColumnDef['key'], PositionedTextToken[]>();
+      const buckets = new Map<PhotoColumnKey, PositionedTextToken[]>();
       for (const tok of row.tokens) {
-        const colKey = assignColumn(tok, headerInfo.columns);
+        const colKey = assignColumn(tok, cols);
         const list = buckets.get(colKey);
         if (list) list.push(tok);
         else buckets.set(colKey, [tok]);
       }
 
-      const textOf = (k: ColumnDef['key']): string =>
+      const textOf = (k: PhotoColumnKey): string =>
         (buckets.get(k) ?? [])
           .map((t) => t.text)
           .join(' ')
           .trim();
-      const confOf = (k: ColumnDef['key'], parsedOk: boolean): number => {
+      const confOf = (k: PhotoColumnKey, parsedOk: boolean): number => {
         const list = buckets.get(k) ?? [];
         if (list.length === 0) return parsedOk ? 0.85 : 0.4;
         const minConf = list.reduce(
@@ -243,16 +514,32 @@ export function reconstructInvoiceFromPositionedTokens(
       if (!description && !batchRaw && !qtyRaw) continue;
 
       const pack = normalizePack(packRaw);
-      const batchNo = normalizeBatchNo(batchRaw);
+      const batchClean = flags.cleanup ? cleanBatchCell(batchRaw) : null;
+      const batchNo = batchClean ? batchClean.value : normalizeBatchNo(batchRaw);
       const expiryDate = expRaw ? normalizeExpiry(expRaw) : null;
-      const invoicedQty = Math.max(0, Number.parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 0);
-      const unitCostUgx = normalizeUgx(costRaw) ?? 0;
-      const lineTotalUgx =
-        amountRaw.length > 0
-          ? (normalizeUgx(amountRaw) ?? invoicedQty * unitCostUgx)
-          : invoicedQty * unitCostUgx;
+      const { qty: invoicedQty, free: freeQty } = parseQty(qtyRaw);
+      const unitCostUgx = normalizeUgx(costRaw.replace(/\s+/g, '')) ?? 0;
+      const amountParsed =
+        amountRaw.length > 0 ? normalizeUgx(amountRaw.replace(/\s+/g, '')) : null;
+      const lineTotalUgx = amountParsed ?? invoicedQty * unitCostUgx;
 
       if (invoicedQty === 0 && unitCostUgx === 0 && lineTotalUgx === 0) continue;
+      // Without a header row the page may contain header text with numbers in it (a phone
+      // number, a date): a table line has a quantity and a price.
+      if (!hasHeaderRow && (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed))) continue;
+
+      let arithmetic: DraftInvoiceLine['arithmetic'];
+      if (flags.rowCheck) {
+        if (invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0) {
+          const expected = invoicedQty * unitCostUgx;
+          arithmetic =
+            Math.abs(expected - amountParsed) <= Math.max(1, expected * 0.005)
+              ? 'ok'
+              : 'mismatch';
+        } else {
+          arithmetic = 'unchecked';
+        }
+      }
 
       const lineIndex = lines.length;
       lines.push({
@@ -264,13 +551,15 @@ export function reconstructInvoiceFromPositionedTokens(
         expiryDate,
         invoicedQty,
         receivedQty: invoicedQty,
-        freeQty: 0,
+        freeQty,
         unitCostUgx,
         lineTotalUgx,
+        ...(arithmetic ? { arithmetic } : {}),
+        ...(batchClean?.struck ? { batchStruck: true } : {}),
         verified: false,
       });
 
-      const fields: Array<[CellFieldName, string, boolean, ColumnDef['key']]> = [
+      const fields: Array<[CellFieldName, string, boolean, PhotoColumnKey]> = [
         ['description', description, description.length > 0, 'description'],
         ['pack', packRaw, packRaw.length > 0, 'pack'],
         ['batchNo', batchRaw, batchNo.length > 0, 'batchNo'],
@@ -280,15 +569,79 @@ export function reconstructInvoiceFromPositionedTokens(
         ['lineTotalUgx', amountRaw, lineTotalUgx > 0, 'lineTotalUgx'],
       ];
       for (const [field, rawText, ok, colKey] of fields) {
-        confidences.push({
-          lineIndex,
-          field,
-          confidence: confOf(colKey, ok),
-          rawText,
-        });
+        let confidence = confOf(colKey, ok);
+        if (field === 'batchNo' && batchClean?.struck) confidence = Math.min(confidence, 0.5);
+        if (
+          arithmetic === 'mismatch' &&
+          (field === 'invoicedQty' || field === 'unitCostUgx' || field === 'lineTotalUgx')
+        ) {
+          confidence = Math.min(confidence, 0.5);
+        }
+        confidences.push({ lineIndex, field, confidence, rawText });
       }
     }
   }
+
+  return { supplierName, invoiceNo, invoiceDate, declaredTotal, lines, confidences, layout };
+}
+
+/**
+ * Reconstructs a structured DraftInvoice + per-cell confidences from positioned text tokens
+ * (shared between T0 digital PDF text layers and T1 PaddleOCR bounding boxes per PLAN §5.2).
+ */
+export function reconstructInvoiceFromPositionedTokens(
+  tokens: readonly PositionedTextToken[],
+  sourceTier: 'T0_PDF' | 'T1_OCR',
+  options: ReconstructOptions = {},
+): ReconstructResult {
+  return reconstructInvoiceFromPages([{ tokens, width: options.pageWidth }], sourceTier, options);
+}
+
+/**
+ * Reconstructs ONE invoice from the tokens of its pages, in order. With `flags.layoutMemory` the
+ * columns found on a page that has a header are carried to the next pages (which usually repeat
+ * no header), and a supplier's saved layout fills in when no header is readable.
+ */
+export function reconstructInvoiceFromPages(
+  pages: ReadonlyArray<{ tokens: readonly PositionedTextToken[]; width?: number | undefined }>,
+  sourceTier: 'T0_PDF' | 'T1_OCR',
+  options: ReconstructOptions = {},
+): ReconstructResult {
+  const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
+  let supplierName = '';
+  let invoiceNo = '';
+  let invoiceDate: string | null = null;
+  let declaredTotal: PageParse['declaredTotal'] = null;
+  const lines: DraftInvoiceLine[] = [];
+  const confidences: CellConfidence[] = [];
+  let firstLayout: PhotoColumnLayout | null = null;
+  let carry: PhotoColumnLayout | null = null;
+  const sources: ReconstructResult['pageLayoutSources'] = [];
+
+  for (const page of pages) {
+    const pageWidth =
+      page.width ??
+      options.pageWidth ??
+      Math.max(1, ...page.tokens.map((t) => tokenRight(t)));
+    const parsed = parsePage(page.tokens, sourceTier, pageWidth, options, carry);
+    sources.push(parsed.layout?.source ?? null);
+    if (!firstLayout && parsed.layout) firstLayout = parsed.layout;
+    if (parsed.layout && (parsed.layout.source === 'header' || parsed.layout.source === 'override')) {
+      carry = parsed.layout;
+    }
+    supplierName ||= parsed.supplierName;
+    invoiceNo ||= parsed.invoiceNo;
+    invoiceDate ??= parsed.invoiceDate;
+    if (parsed.declaredTotal) {
+      if (!declaredTotal || parsed.declaredTotal.final || !declaredTotal.final) {
+        declaredTotal = parsed.declaredTotal;
+      }
+    }
+    const base = lines.length;
+    for (const l of parsed.lines) lines.push({ ...l, lineIndex: l.lineIndex + base });
+    for (const c of parsed.confidences) confidences.push({ ...c, lineIndex: c.lineIndex + base });
+  }
+  void flags;
 
   const subtotalUgx = lines.reduce((sum, l) => sum + l.lineTotalUgx, 0);
   return {
@@ -299,8 +652,10 @@ export function reconstructInvoiceFromPositionedTokens(
     subtotalUgx,
     discountUgx: 0,
     taxUgx: 0,
-    totalUgx: declaredTotalUgx ?? subtotalUgx,
+    totalUgx: declaredTotal?.value ?? subtotalUgx,
     lines,
     confidences,
+    layout: firstLayout,
+    pageLayoutSources: sources,
   };
 }
