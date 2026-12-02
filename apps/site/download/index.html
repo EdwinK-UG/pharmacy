@@ -8,7 +8,7 @@
       content="Download the {{productName}} installer for Windows, or use {{productName}} in your browser."
     />
     <link rel="canonical" href="{{siteUrl}}/download/" />
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/download.ts"></script>
   </head>
   <body>
     <!--include:header page=download-->
@@ -23,7 +23,7 @@
 
           <!--if:downloadUrl-->
           <div class="btn-row">
-            <a class="btn btn-primary" href="{{downloadUrl}}" rel="noopener"
+            <a id="download-btn" class="btn btn-primary" href="{{downloadUrl}}" rel="noopener"
               >Download for Windows<!--if:downloadVersion-->
               (version {{downloadVersion}})<!--/if:downloadVersion--></a
             >
@@ -32,9 +32,35 @@
               >Try the demo</a
             ><!--/if:demoUrl-->
           </div>
-          <!--if:downloadSize-->
-          <p class="muted">File size: {{downloadSize}}. Please download on Wi-Fi if you can.</p>
-          <!--/if:downloadSize-->
+          <p class="muted">
+            <!--if:downloadSize-->File size: {{downloadSize}}.
+            <!--/if:downloadSize-->Please download on Wi-Fi if you can.
+          </p>
+          <!--if:downloadManifestUrl-->
+          <div id="release" data-manifest="{{downloadManifestUrl}}" class="release" hidden>
+            <h3>This release</h3>
+            <dl>
+              <dt>Version</dt>
+              <dd id="rel-version"></dd>
+              <dt>Size</dt>
+              <dd id="rel-size"></dd>
+              <dt>Built</dt>
+              <dd id="rel-date"></dd>
+              <dt>SHA-256</dt>
+              <dd><code id="rel-sha"></code></dd>
+            </dl>
+            <p class="muted">
+              To check that your download is complete and not damaged, open PowerShell in your
+              Downloads folder and run <code>Get-FileHash</code> followed by the name of the file
+              you downloaded (for example <code>Get-FileHash DawaTill-Setup-latest.exe</code>): the
+              long code must match the SHA-256 above.
+            </p>
+          </div>
+          <p id="release-fallback" class="muted" hidden>
+            The installer is not available just now. Please <a href="/activate/">contact us</a> and
+            we will send it to you, or use {{productName}} in your browser.
+          </p>
+          <!--/if:downloadManifestUrl-->
           <!--/if:downloadUrl-->
           <!--ifnot:downloadUrl-->
           <div class="callout">

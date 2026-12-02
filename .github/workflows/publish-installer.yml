@@ -1,0 +1,282 @@
+name: Publish public installer
+
+# S3. Builds the GENERIC (default brand) Windows installer that trusts the REAL licence public keys
+# (the LICENCE_PUBLIC_KEYS repository variable), so a pharmacy can activate it with a real licence,
+# and publishes it to a public Cloudflare R2 bucket behind downloads.dawatill.app, where the
+# website's Download button points. It is NEVER the ephemeral-key smoke build: the job fails if the
+# key variable is empty. The existing "Windows Desktop Build" workflow (and its smoke test) is
+# unchanged; its build steps are repeated here on purpose, so a change to one cannot loosen the other.
+#
+# The pharmacy's name comes from its LICENCE, not from the installer. A client-branded installer
+# (with the client's logo) is still built per client with the brand-pack flow of the other workflow.
+#
+# Two jobs, so the Cloudflare token never meets the Windows build (third-party actions, the signing
+# certificate):
+#   publish  (Windows)  builds the installer and keeps the release files as a run artifact.
+#   upload   (Linux)    runs ONLY for the repository's default branch, inside the GitHub Environment
+#                       "public-installer" (whose secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+#                       are limited to that branch), and puts the files in R2 with a PINNED wrangler.
+# A manual run from any other branch builds and keeps the artifact but publishes NOTHING. While the
+# secrets are missing the upload is skipped with a warning (CI stays green before the one-off setup in
+# docs/hosting/CLOUDFLARE.md, "Public installer"). A version that is already published is not
+# overwritten unless the run is started with "republish" ticked.
+
+on:
+  push:
+    branches:
+      - claude/nice-rubin-dz8yqk
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'apps/site/**'
+  workflow_dispatch:
+    inputs:
+      republish:
+        description: 'Publish even though this app version is already published (replaces that file)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# One publish at a time, and never cancel one half way through an upload.
+concurrency:
+  group: publish-installer
+  cancel-in-progress: false
+
+env:
+  # Never a branded or smoke build.
+  DAWA_BRAND: default
+  # The R2 bucket (public through the custom domain downloads.dawatill.app).
+  R2_BUCKET: dawatill-downloads
+
+jobs:
+  publish:
+    name: Publish public installer
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # The installer trusts licences signed by these PUBLIC keys. They are public by nature; the
+      # vendor's SECRET signing key is never in CI or in the repository.
+      - name: Resolve the REAL licence public keys (fail if none)
+        env:
+          LICENCE_PUBLIC_KEYS: ${{ vars.LICENCE_PUBLIC_KEYS }}
+        run: |
+          # One function checks AND normalises the list (comma separated), so what the build trusts is what was checked.
+          keys="$(node scripts/publish-installer.mjs check-keys)"
+          echo "VITE_LICENCE_PUBKEYS=$keys" >> "$GITHUB_ENV"
+          echo "DAWA_LICENCE_PUBKEYS=$keys" >> "$GITHUB_ENV"
+
+      - name: Setup Rust (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build licensing package
+        run: pnpm --filter @dawa/licensing build
+
+      - name: Check the app version is the same everywhere
+        run: node scripts/check-version-sync.mjs
+
+      - name: Validate the brand pack (no identity fields; colours; logo)
+        run: node scripts/validate-brand-pack.mjs
+
+      - name: Build workspace packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm build
+
+      # The installer bundles this dist: it must reach only reviewed hosts and hold no test-mode
+      # (or demo) code (ADR-016).
+      - name: Verify the dist (allowlisted hosts, no test-mode code)
+        run: pnpm check:dist
+
+      - name: Run Tauri Rust unit tests (includes the Ed25519 licence verifier)
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+
+      # Env-gated, exactly as in desktop-windows.yml: signing happens only when the certificate
+      # secret exists, and only this step ever sees it.
+      - name: Import Windows code-signing certificate (optional)
+        id: cert
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE)) {
+            "has_cert=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Host "::notice::No WINDOWS_CERTIFICATE secret, so the installer is UNSIGNED and Windows SmartScreen will warn on first run (the download page explains it)."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx -Force
+          "DAWA_WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "has_cert=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Tauri Windows installer
+        env:
+          DAWA_WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+          # Never the smoke build: no debug port.
+          DAWA_SMOKE_DEBUG_PORT: ''
+        run: pnpm --filter @dawa/desktop build:windows
+
+      - name: Verify the installer signature (only when signing is on)
+        if: steps.cert.outputs.has_cert == 'true'
+        shell: pwsh
+        run: |
+          $bad = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
+          if ($bad) { Write-Error "Unsigned or invalid signature: $($bad.Name)"; exit 1 }
+
+      - name: Check the installer carries the product name
+        run: |
+          ls apps/desktop/src-tauri/target/release/bundle/nsis/
+          if ! ls apps/desktop/src-tauri/target/release/bundle/nsis/ | grep -qF "DawaTill"; then
+            echo "The installer file name does not contain DawaTill" >&2
+            exit 1
+          fi
+
+      # The three files that will be published: DawaTill-Setup-<version>.exe, DawaTill-Setup-latest.exe
+      # and latest.json {version, file, sha256, size, builtAt, commit}.
+      - name: Prepare the release files
+        run: |
+          installer="$(ls apps/desktop/src-tauri/target/release/bundle/nsis/*.exe | head -n 1)"
+          node scripts/publish-installer.mjs prepare --installer "$installer" --commit "$GITHUB_SHA" --out release
+
+      - name: Keep the files with the run (14 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-installer-release
+          path: release/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Say what happens next
+        run: |
+          {
+            echo "### Release files built"
+            echo
+            echo "Branch: \`$GITHUB_REF_NAME\`. Version and hash:"
+            echo '```json'
+            cat release/latest.json
+            echo '```'
+            if [ "$GITHUB_REF" != "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+              echo
+              echo "**Not published:** only the default branch (\`${{ github.event.repository.default_branch }}\`) publishes to the download address. The files are kept as a run artifact for 14 days."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF" != "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+            echo "::warning::Not published: this run is on '$GITHUB_REF_NAME', not the default branch."
+          fi
+
+  upload:
+    name: Upload to Cloudflare R2
+    needs: publish
+    # Only the default branch ever publishes (a manual run from another branch stops here).
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The token lives in this GitHub Environment, which is limited to the default branch
+    # (docs/hosting/CLOUDFLARE.md, P6): a workflow edited on another branch cannot read it.
+    environment: public-installer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # wrangler is a PINNED devDependency of this repository (pnpm-lock.yaml, with integrity), so no
+      # package is resolved fresh while the token is in reach. pnpm comes from corepack (packageManager
+      # in package.json): no third-party action runs in this job. Scripts are off; the root only.
+      - name: Install the pinned wrangler
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --filter . --ignore-scripts
+
+      - name: Fetch the release files built by the previous job
+        uses: actions/download-artifact@v4
+        with:
+          name: public-installer-release
+          path: release
+
+      # Never silently replace a version that is already published with a different build.
+      - name: Is this version already published?
+        id: decide
+        env:
+          REPUBLISH: ${{ inputs.republish }}
+        run: |
+          version="$(node -e "console.log(JSON.parse(require('fs').readFileSync('release/latest.json','utf8')).version)")"
+          # Only a definite 404 means "nothing published yet". Any other failure (timeout, DNS, 5xx) stops the
+          # run instead of guessing, so a transient error can never overwrite a published version.
+          code="$(curl -sS --max-time 20 -o published.json -w '%{http_code}' https://downloads.dawatill.app/latest.json || true)"
+          if [ "$code" = "404" ]; then
+            rm -f published.json
+          elif [ "$code" != "200" ]; then
+            echo "::error::Could not check what is already published (HTTP '$code'). Run the workflow again; nothing was uploaded."
+            exit 1
+          fi
+          result="$(node scripts/publish-installer.mjs decide --published published.json --version "$version" --republish "${REPUBLISH:-false}" 2>reason.txt)"
+          echo "$result" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cat reason.txt
+          if [ "$result" = "publish=false" ]; then
+            echo "::notice::Not uploaded. $(cat reason.txt)"
+            echo "Not uploaded: $(cat reason.txt)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The token reaches this step only. latest.json goes LAST so it never points at a file that is
+      # not there yet. Missing secrets: a warning, not a failure.
+      - name: Upload to Cloudflare R2
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set (in the GitHub Environment 'public-installer'), so the installer was built but NOT published. Follow docs/hosting/CLOUDFLARE.md, 'Public installer', then run this workflow again."
+            exit 0
+          fi
+          put() { # key, content-type, cache-control
+            pnpm exec wrangler r2 object put "$R2_BUCKET/$1" --remote --file "release/$1" \
+              --content-type "$2" --cache-control "$3"
+          }
+          put "DawaTill-Setup-$VERSION.exe" application/octet-stream "public, max-age=3600"
+          put "DawaTill-Setup-latest.exe" application/octet-stream "no-cache"
+          put "latest.json" application/json "no-cache"
+          echo "Published DawaTill $VERSION to $R2_BUCKET." >> "$GITHUB_STEP_SUMMARY"
+          cat release/latest.json >> "$GITHUB_STEP_SUMMARY"
