@@ -539,8 +539,9 @@ Rows with `notified = 0` and a `notify_error` did not e-mail: check M3.
 
 **"Powered by DawaTill".** Every build of the app (web, desktop, every pharmacy's branded installer)
 shows "Powered by DawaTill · dawatill.app" on the sign-in and lock screens and in the footer, and
-prints "Powered by DawaTill - dawatill.app" as the last line of the customer's receipt. It is not a
-setting and not a licence option. (Nothing to do in Cloudflare.)
+prints "Powered by DawaTill - dawatill.app" as the last line of the customer's receipt, by default.
+Only a licence the vendor deliberately issued with `--no-attribution` hides it (QUESTIONS Q14); test and
+demo builds always show it. (Nothing to do in Cloudflare.)
 
 **Limits and costs.** The site is static files plus one small Function. D1, Pages Functions,
 R2 (10 GB free, no egress fees) and e-mail to a verified address are on free plans at this

@@ -672,3 +672,13 @@ describe('powered-by credit', () => {
     expect(poweredByLine(42).length).toBeLessThanOrEqual(42);
   });
 });
+
+describe('powered-by credit can be turned off only by an explicit option', () => {
+  it('omits the line when poweredBy is false, and keeps it otherwise', async () => {
+    const { pilotReceipt } = await import('./test-fixtures.js');
+    const { formatReceiptText } = await import('./receipt.js');
+    expect(formatReceiptText(pilotReceipt, { poweredBy: false })).not.toContain('Powered by');
+    expect(formatReceiptText(pilotReceipt, { poweredBy: true })).toContain('Powered by DawaTill');
+    expect(formatReceiptText(pilotReceipt, {})).toContain('Powered by DawaTill');
+  });
+});

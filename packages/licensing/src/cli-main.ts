@@ -145,10 +145,10 @@ export function runCli(argv: readonly string[], io: CliIo): number {
           },
         });
         if (values['no-attribution']) {
-          // Product-owner decision 2026-12-02 (Q14): the app always shows "Powered by DawaTill".
+          // Owner decision 2026-12-02 (Q14): every client build shows "Powered by DawaTill" by default.
           io.err(
-            'WARNING: --no-attribution is recorded in the licence, but the app now ignores it: ' +
-              '"Powered by DawaTill" is always shown (docs/QUESTIONS.md Q14). Do not sell it as a feature.',
+            'WARNING: --no-attribution hides "Powered by DawaTill" for this pharmacy only. Every client ' +
+              'build shows it by default; whether removal is ever offered is an open decision (docs/QUESTIONS.md Q14).',
           );
         }
         const secret = readHexKey(values.key, io.env, 'secret');

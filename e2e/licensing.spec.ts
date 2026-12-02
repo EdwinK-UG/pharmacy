@@ -159,6 +159,18 @@ test.describe('M11 licensing, activation and branding', () => {
     );
   });
 
+  test('"Powered by DawaTill" shows by default and only a vendor-issued licence hides it (Q14)', async ({
+    page,
+  }) => {
+    await openApp(page, '/', { showAttribution: false });
+    await expect(page.getByTestId('session-user')).toBeVisible();
+    await expect(page.getByTestId('attribution')).toHaveCount(0);
+    // The sign-in (lock) screen follows the same licence term.
+    await page.getByTestId('session-lock').click();
+    await expect(page.getByTestId('lock-screen')).toBeVisible();
+    await expect(page.getByTestId('lock-screen').getByTestId('powered-by')).toHaveCount(0);
+  });
+
   test('the draft agreement text is marked for legal review', async ({ page }) => {
     await page.goto('/');
     const requestCode = await page.getByTestId('activation-request-code').inputValue();

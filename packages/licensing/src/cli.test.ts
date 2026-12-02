@@ -39,7 +39,7 @@ describe('licence issuer CLI (offline)', () => {
     expect(existsSync(join(process.cwd(), 'tmp-keys-should-not-exist'))).toBe(false);
   });
 
-  it('warns that --no-attribution is ignored by the app (Q14, 2026-12-02)', () => {
+  it('warns that --no-attribution hides the credit for that pharmacy only (Q14)', () => {
     const r = cli([
       'issue',
       '--key',
@@ -60,7 +60,7 @@ describe('licence issuer CLI (offline)', () => {
       '--out',
       join(dir, 'noattr.json'),
     ]);
-    expect(r.err).toMatch(/Powered by DawaTill.*always shown/);
+    expect(r.err).toMatch(/hides "Powered by DawaTill" for this pharmacy only/);
   });
 
   it('issues a licence without a TIN, verifies it, and activates a device offline', () => {
