@@ -30,6 +30,18 @@ export function parseManifest(input: unknown): ReleaseManifest | null {
   return { version, file, sha256, size, builtAt, commit };
 }
 
+/**
+ * What the Download page does when the manifest could not be read. Only a DEFINITE failure (the
+ * server answered with an error, the file is not a valid manifest, or the network refused) hides the
+ * Download button, because then the installer is very likely not there. A timeout proves nothing:
+ * on slow mobile data a small JSON can take longer than the wait while the installer is fine, so the
+ * button stays and only a gentle note is shown.
+ */
+export function manifestFailureAction(error: unknown): 'hide-button' | 'note-only' {
+  const name = error instanceof Error ? error.name : '';
+  return name === 'AbortError' || name === 'TimeoutError' ? 'note-only' : 'hide-button';
+}
+
 /** "58.3 MB": plain, one decimal, megabytes (installers are tens of MB). */
 export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;

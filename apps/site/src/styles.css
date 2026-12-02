@@ -979,3 +979,8 @@ input[type='file'] {
 .btn-row + .muted {
   margin-top: 14px;
 }
+
+/* The "hidden" attribute must win over any display rule (buttons, boxes): a hidden Download button is really gone. */
+[hidden] {
+  display: none !important;
+}

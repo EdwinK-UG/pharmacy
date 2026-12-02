@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatDate, formatSize, parseManifest } from './release.js';
+import { readFileSync } from 'node:fs';
+import { formatDate, formatSize, manifestFailureAction, parseManifest } from './release.js';
 
 const ok = {
   version: '0.2.0',
@@ -34,5 +35,23 @@ describe('release manifest', () => {
     expect(formatSize(61_000_000)).toBe('58.2 MB');
     expect(formatSize(300_000)).toBe('293 KB');
     expect(formatDate('2026-12-02T23:59:00.000Z')).toBe('2 December 2026');
+  });
+});
+
+describe('Download button when the manifest cannot be read', () => {
+  it('is hidden only on a definite failure, never on a timeout', () => {
+    expect(manifestFailureAction(new Error('404'))).toBe('hide-button');
+    expect(manifestFailureAction(new TypeError('Failed to fetch'))).toBe('hide-button');
+    expect(manifestFailureAction(new Error('bad manifest'))).toBe('hide-button');
+    const abort = new Error('aborted');
+    abort.name = 'AbortError';
+    expect(manifestFailureAction(abort)).toBe('note-only');
+    const timeout = new Error('timed out');
+    timeout.name = 'TimeoutError';
+    expect(manifestFailureAction(timeout)).toBe('note-only');
+  });
+  it('the stylesheet lets the hidden attribute beat .btn { display: inline-flex }', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   });
 });

@@ -620,7 +620,7 @@ P3. **CORS (so the Download page can read `latest.json`).** Bucket → **Setting
     ]
     ```
 
-    **Save**. (Without it the Download button still works; the page shows "we could not check the latest version".)
+    **Save**. (Without it the Download page cannot read `latest.json`: it then hides the Download button and says the installer is not available just now.)
 P4. **Create the API token for wrangler.** Cloudflare dashboard → **Manage account**
     → **Account API tokens** (or profile → **API Tokens**) → **Create token** → **Create Custom Token**:
     - Token name: `github-publish-installer`;
@@ -636,8 +636,15 @@ P4. **Create the API token for wrangler.** Cloudflare dashboard → **Manage acc
       kept in a GitHub Environment limited to the default branch (P6), expires after a year, and lives in no other place.
 P5. **Find the account ID.** Cloudflare dashboard → **Workers & Pages** (overview) → **Account ID** is shown on the
     right (or the 32-character code in the dashboard address after `dash.cloudflare.com/`). Copy it (it is an identifier, not a secret).
-P6. **Add both as secrets of a GitHub Environment limited to the default branch.** GitHub → `EdwinK-UG/pharmacy` →
-    **Settings** → **Environments** → **New environment** → name exactly **`public-installer`** → **Configure environment**:
+P6. **Add both as secrets of a GitHub Environment limited to the default branch.**
+    **Prerequisite:** GitHub only offers Environments for a **private** repository on a paid plan (GitHub Pro or an
+    organisation plan); on GitHub Free the Environments page is not available for it. Without it the upload job finds no
+    secrets, warns and publishes nothing (it fails safe). Choose: (a) upgrade to GitHub Pro (recommended), or (b) as a fallback
+    add the two as ordinary **repository** secrets (Settings → Secrets and variables → Actions → New repository secret), knowing
+    that a workflow edited on any branch could then read them; the default-branch rule in the workflow still stops an accidental
+    publish, and the `public-installer` environment reference is harmless.
+    GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → if **`public-installer`** is already listed (GitHub creates it,
+    empty, the first time the workflow runs) open it; otherwise **New environment** → name exactly **`public-installer`** → **Configure environment**:
     1. **Deployment branches and tags** → **Selected branches and tags** → **Add deployment branch or tag rule** →
        the default branch name (`claude/nice-rubin-dz8yqk`) → **Add rule**. (This is what stops a workflow edited on any
        other branch from reading the token.)
@@ -652,7 +659,7 @@ P7. **Run it once and verify.** GitHub → **Actions** → **Publish public inst
     1. `https://downloads.dawatill.app/latest.json` opens in a browser and shows version, sha256, size.
     2. `https://downloads.dawatill.app/DawaTill-Setup-latest.exe` starts a download of about the size in `latest.json`.
     3. `https://dawatill.app/download/` shows **This release** (version, size, date, SHA-256) under the Download button.
-       If it says "We could not check the latest version", recheck P3 (CORS) and P2 (domain Active).
+       If the button is missing and it says "The installer is not available just now", recheck P3 (CORS), P2 (domain Active) and that the run really uploaded (`latest.json` opens in a browser).
     4. In PowerShell: `Get-FileHash DawaTill-Setup-latest.exe` equals the `sha256` in `latest.json`.
     5. Install it on a test PC: the first screen says "This computer is not activated yet" and a **real** licence activates it.
 

@@ -240,7 +240,15 @@ jobs:
           REPUBLISH: ${{ inputs.republish }}
         run: |
           version="$(node -e "console.log(JSON.parse(require('fs').readFileSync('release/latest.json','utf8')).version)")"
-          curl -fsS --max-time 20 https://downloads.dawatill.app/latest.json -o published.json || rm -f published.json
+          # Only a definite 404 means "nothing published yet". Any other failure (timeout, DNS, 5xx) stops the
+          # run instead of guessing, so a transient error can never overwrite a published version.
+          code="$(curl -sS --max-time 20 -o published.json -w '%{http_code}' https://downloads.dawatill.app/latest.json || true)"
+          if [ "$code" = "404" ]; then
+            rm -f published.json
+          elif [ "$code" != "200" ]; then
+            echo "::error::Could not check what is already published (HTTP '$code'). Run the workflow again; nothing was uploaded."
+            exit 1
+          fi
           result="$(node scripts/publish-installer.mjs decide --published published.json --version "$version" --republish "${REPUBLISH:-false}" 2>reason.txt)"
           echo "$result" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"

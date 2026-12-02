@@ -1,5 +1,5 @@
 import './main.js';
-import { formatDate, formatSize, parseManifest } from './shared/release.js';
+import { formatDate, formatSize, manifestFailureAction, parseManifest } from './shared/release.js';
 
 /**
  * Shows the version, size, date and SHA-256 of the published installer, read from latest.json in the
@@ -28,9 +28,11 @@ if (box && manifestUrl) {
       set('rel-sha', m.sha256);
       box.hidden = false;
     })
-    .catch(() => {
-      const button = document.getElementById('download-btn');
-      if (button) button.hidden = true;
+    .catch((error: unknown) => {
+      if (manifestFailureAction(error) === 'hide-button') {
+        const button = document.getElementById('download-btn');
+        if (button) button.hidden = true;
+      }
       if (fallback) fallback.hidden = false;
     })
     .finally(() => clearTimeout(timer));
