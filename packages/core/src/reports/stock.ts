@@ -2,6 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { addMonthsIso } from '../pricing.js';
 import { toKampalaIsoDate } from '../fefo.js';
+import { NO_EXPIRY_DATE, PRODUCT_CATEGORY_SQL } from '../product-kind.js';
 import { requireReportAccess } from './access.js';
 import {
   addDaysIso,
@@ -98,7 +99,7 @@ export async function stockValuationReport(
   const groupBy = params.groupBy ?? 'product';
   const asOfDay = resolveAsOfDay(params.asOfDay, params.nowMs);
 
-  const cat = "COALESCE(NULLIF(p.therapeutic_class, ''), 'Uncategorised')";
+  const cat = PRODUCT_CATEGORY_SQL;
   const keyExpr = groupBy === 'product' ? 'p.id' : cat;
   const labelExpr =
     groupBy === 'product'
@@ -256,7 +257,7 @@ export async function expiryRiskReport(
     FROM stock_levels sl
     JOIN batches b ON b.id = sl.batch_id
     LEFT JOIN base_price bp ON bp.product_id = sl.product_id
-    WHERE sl.qty_base > 0
+    WHERE sl.qty_base > 0 AND b.expiry_date <> ${NO_EXPIRY_DATE}
     GROUP BY m
     ORDER BY m`.execute(db);
 
@@ -390,7 +391,7 @@ export async function expiryRiskBatches(
   if (params.month === 'expired') {
     where = sql`b.expiry_date < ${asOfDay}`;
   } else if (params.month === 'later') {
-    where = sql`substr(b.expiry_date, 1, 7) > ${lastMonth}`;
+    where = sql`substr(b.expiry_date, 1, 7) > ${lastMonth} AND b.expiry_date <> ${NO_EXPIRY_DATE}`;
   } else if (/^\d{4}-\d{2}$/.test(params.month)) {
     where =
       params.month === thisMonth
@@ -553,7 +554,7 @@ export async function moversReport(
       GROUP BY sl.product_id
     )
     SELECT p.id AS product_id, p.brand_name, p.strength_value, p.strength_unit, p.dosage_form,
-           COALESCE(NULLIF(p.therapeutic_class, ''), 'Uncategorised') AS category,
+           ${sql.raw(PRODUCT_CATEGORY_SQL)} AS category,
            COALESCE(pe.sold_qty, 0) AS sold_qty, COALESCE(pe.revenue, 0) AS revenue,
            COALESCE(st.on_hand, 0) AS on_hand, COALESCE(st.on_hand_cost, 0) AS on_hand_cost,
            COALESCE(st.on_hand_retail, 0) AS on_hand_retail,

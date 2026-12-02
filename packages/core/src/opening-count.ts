@@ -5,6 +5,7 @@ import type { CommandBus, CommandContext } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import { divRoundHalfUpUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap } from './ops.js';
+import { guardExpiryForKind } from './product-kind.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { generateUlid } from './ulid.js';
 
@@ -49,6 +50,7 @@ export async function guardOpeningStockCounted(
     .executeTakeFirst();
   if (!product) throw new OpeningCountError(`Unknown product ${p.productId}`);
   if (product.active !== 1) throw new OpeningCountError('That product is switched off');
+  await guardExpiryForKind(trx, p.productId, p.expiryDate, 'Opening count');
   const unit = await trx
     .selectFrom('product_units')
     .select(['base_qty'])

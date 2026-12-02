@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { rangeBounds, ratioBps, SQL_KAMPALA_DAY, type DayRange } from './dates.js';
+import { PRODUCT_CATEGORY_SQL } from '../product-kind.js';
 import { requireReportAccess } from './access.js';
 
 export type SalesGroupBy = 'day' | 'product' | 'category' | 'staff' | 'channel';
@@ -180,7 +181,7 @@ export async function salesReport(
       break;
     case 'category':
       join = 'JOIN products p ON p.id = f.product_id';
-      keyExpr = "COALESCE(NULLIF(p.therapeutic_class, ''), 'Uncategorised')";
+      keyExpr = PRODUCT_CATEGORY_SQL;
       labelExpr = keyExpr;
       break;
     case 'product':

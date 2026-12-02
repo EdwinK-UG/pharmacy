@@ -50,6 +50,8 @@ export interface ProductsTable {
   active: number;
   vat_code: string | null;
   efris_commodity_code: string | null;
+  /** `medicine` (default) or a non-medicine kind (P1b). */
+  kind: string;
 }
 
 export interface ProductUnitsTable {
@@ -1494,6 +1496,14 @@ async function addOnboarding(trx: Trx): Promise<void> {
   );
 }
 
+/** P1b: what a product is. Every product that exists is a medicine, so the default is the truth: no rebuild. */
+async function addProductKind(trx: Trx): Promise<void> {
+  const cols = await sql<{ name: string }>`PRAGMA table_info(products)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'kind')) {
+    await sql`ALTER TABLE products ADD COLUMN kind TEXT NOT NULL DEFAULT 'medicine'`.execute(trx);
+  }
+}
+
 async function addShiftCashEvents(trx: Trx): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS shift_cash_events (
@@ -1547,6 +1557,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     // No old op has an auto batch or an opening count, but a rebuild keeps the rule simple: new
     // projection tables are always filled from the ops.
     rebuildProjections: true,
+  },
+  {
+    id: 6,
+    name: 'products.kind: medicine or a non-medicine kind (pilot onboarding P1b)',
+    up: addProductKind,
+    // Every product that exists is a medicine (the column default); no old op carries a kind.
   },
 ];
 

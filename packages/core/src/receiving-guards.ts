@@ -2,6 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import type { Transaction } from 'kysely';
 import { isAutoBatchNo } from './auto-batch.js';
 import type { LedgerOpPayloadMap } from './ops.js';
+import { guardExpiryForKind } from './product-kind.js';
 import type { AppSettings } from './settings.js';
 
 /**
@@ -11,11 +12,12 @@ import type { AppSettings } from './settings.js';
  * checked as before: an automatic batch still needs a real expiry date.
  */
 export async function guardGrnAutoBatches(
-  _trx: Transaction<LedgerDatabase>,
+  trx: Transaction<LedgerDatabase>,
   grn: LedgerOpPayloadMap['grn.posted'],
   settings: AppSettings,
 ): Promise<void> {
   for (const line of grn.lines) {
+    await guardExpiryForKind(trx, line.productId, line.expiryDate, `Line "${line.description}"`);
     if (!line.batchAuto) continue;
     if (!settings.receiving.autoBatchId) {
       throw new Error(
