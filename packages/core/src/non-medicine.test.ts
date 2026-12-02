@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { computeDesiredAlerts } from './alerts.js';
 import { quickAddProduct } from './catalogue-seeds.js';
+import { ugx } from './money.js';
 import { baseQty } from './units.js';
 import { selectFefoBatches, type BatchCandidate } from './fefo.js';
 import { formatExpiryMmYyyy } from './gs1.js';
@@ -263,7 +264,7 @@ describe('stock with no expiry', () => {
       expiryDate,
       status: 'available',
       qtyBase: baseQty(qty),
-      costPerBaseUnit: 1,
+      costPerBaseUnit: ugx(1),
     });
     // Ids are time-ordered ULIDs: 01 was received before 02.
     const sel = selectFefoBatches(
