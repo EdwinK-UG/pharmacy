@@ -57,3 +57,13 @@ open, so it writes a one-line pending note and reloads; the NEW page runs `apply
 remove every OPFS entry (retrying while the old page lets go), clear local and session storage and
 reload. A typed `ERASE` is required. `pnpm check:dist` fails a production bundle containing the
 button or the pending-note key.
+
+## Addendum (review of PR #36)
+
+- `product.removed` also deletes the product's `product_barcodes` and `supplier_aliases` rows and
+  clears its unit barcodes, so the real pack barcode can go on the product added again. The till's
+  "discontinued" answer covers discontinued products only.
+- `product.upserted { active }` now needs `catalogue.remove` too, shares the single `lifecycle`
+  register with the three ops (so devices converge), cannot touch a removed product, and any
+  `product.upserted` on a removed product is refused. New-product ops no longer carry `active: true`
+  (the default).

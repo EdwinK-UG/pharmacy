@@ -258,7 +258,6 @@ export function planCatalogueProduct(
         isControlled: false,
         coldChain: false,
         therapeuticClass: null,
-        active: true,
       },
       newGeneric: null,
       // No box quantities are known for these, so one unit only; no barcode (a common real case).
@@ -307,7 +306,6 @@ export function planCatalogueProduct(
       isControlled: regClass === 'Controlled',
       coldChain: Boolean(seed?.coldChain),
       therapeuticClass: seed ? seed.therapeuticClass : null,
-      active: true,
     },
     newGeneric: !seed && generic && genericId ? { id: genericId, innName: generic } : null,
     units,

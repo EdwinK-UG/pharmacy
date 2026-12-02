@@ -274,7 +274,16 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
   });
   const reqs: Record<LedgerOpType, () => PermissionRequirement[]> = {
     'generic.upserted': () => [need('catalogue.edit', 'Edit the catalogue')],
-    'product.upserted': () => [need('catalogue.edit', 'Edit the catalogue')],
+    'product.upserted': () => {
+      const p = payload as LedgerOpPayloadMap['product.upserted'];
+      // Switching a product on or off is discontinuing or reactivating it.
+      return p.fields.active === undefined
+        ? [need('catalogue.edit', 'Edit the catalogue')]
+        : [
+            need('catalogue.edit', 'Edit the catalogue'),
+            need('catalogue.remove', 'Switch a product on or off'),
+          ];
+    },
     'product.removed': () => [need('catalogue.remove', 'Remove a product')],
     'product.discontinued': () => [need('catalogue.remove', 'Discontinue a product')],
     'product.reactivated': () => [need('catalogue.remove', 'Reactivate a product')],

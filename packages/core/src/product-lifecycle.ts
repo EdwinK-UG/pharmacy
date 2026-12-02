@@ -142,6 +142,14 @@ export async function guardProductKindChange(
   trx: Trx,
   p: LedgerOpPayloadMap['product.upserted'],
 ): Promise<void> {
+  const state = await trx
+    .selectFrom('products')
+    .select(['brand_name', 'lifecycle'])
+    .where('id', '=', p.productId)
+    .executeTakeFirst();
+  if (state?.lifecycle === 'removed') {
+    throw new ProductLifecycleError(`${state.brand_name} was removed and cannot be edited`);
+  }
   if (p.fields.kind !== 'medicine') return;
   const product = await trx
     .selectFrom('products')

@@ -764,7 +764,6 @@ export async function quickAddProduct(
           ...(input.kind ? { kind: input.kind } : {}),
           isControlled: input.isControlled ?? input.regClass === 'Controlled',
           coldChain: input.coldChain ?? false,
-          active: true,
         },
       },
     },
