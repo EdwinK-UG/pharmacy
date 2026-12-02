@@ -53,9 +53,10 @@ export function SampleDataPanel({ onLoaded }: { onLoaded: () => Promise<void> | 
     >
       <h2 className="text-base font-semibold text-red-900">Sample data (test build only)</h2>
       <p className="mt-1 text-xs text-red-900/80">
-        Fills this browser with made-up products, stock and sales so you can try selling, reports
-        and alerts. It never exists in the real app. It can be loaded once; to start again, clear
-        this site&rsquo;s data in your browser settings.
+        Fills this browser with real products from the NDA register, and made-up prices, stock,
+        batches (marked DEMO) and sales, so you can try selling, reports and alerts. It never exists
+        in the real app. It can be loaded once; to start again, clear this site&rsquo;s data in your
+        browser settings.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button

@@ -1,8 +1,10 @@
 import {
   generateDemoCatalogueAndSales,
+  selectDemoProducts,
   verifyLedgerIntegrity,
   type DemoGenerationSummary,
 } from '@dawa/core';
+import { decodeNdaDictionary, type NdaDictionaryFile } from '@dawa/core/nda-dictionary';
 import { actorIdOr } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 
@@ -10,6 +12,12 @@ import { getAppLedger } from '../db/client.js';
  * "Load sample data" for staging and preview builds ONLY (ADR-016). It runs the same deterministic
  * demo generator the M04/M14 benchmarks use, on this browser's own ledger, under its own device
  * chain so it never touches the till's chain.
+ *
+ * The products are REAL ones from the bundled NDA dictionary (brand, generic, strength, form, pack
+ * units, manufacturer, NDA number), with a few built-in non-drug items. Only what no register holds
+ * is made up: costs, prices, quantities, batches (numbered `DEMO-…`) and sales. Barcodes are
+ * in-store ones (prefix 29), never a GTIN that could belong to a real product. The 20,000-product
+ * performance seeding is a different, synthetic path (`__DAWA_TEST_SEED_20K__`) and is not this.
  *
  * Production never ships this: the button is behind `__DAWA_TEST_MODE__`, the bundler drops the
  * module from a production build (`pnpm check:dist` fails the build if it does not), and
@@ -76,8 +84,12 @@ export async function loadSampleData(
   }
   const spec = SAMPLE_SIZES[size];
   const { db } = await getAppLedger();
+  const dictionary = (await import('../reference/nda-dictionary.json')) as unknown as {
+    default: NdaDictionaryFile;
+  };
+  const catalogue = selectDemoProducts(decodeNdaDictionary(dictionary.default), spec.productCount);
   const summary = await generateDemoCatalogueAndSales(db, {
-    productCount: spec.productCount,
+    catalogue,
     daysOfSales: spec.daysOfSales,
     salesPerDay: spec.salesPerDay,
     // Selling history ends today and stock expires in the months after it, so alerts, FEFO and

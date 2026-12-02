@@ -105,7 +105,7 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
   expect(label).toContain(STAMP);
 
   // 5. Load sample data (the modest default), once.
-  await page.getByTestId('nav-retail-pos').click();
+  await page.getByTestId('nav-products').click();
   const panel = page.getByTestId('sample-data-panel');
   await panel.scrollIntoViewIfNeeded();
   await page.getByTestId('load-sample-data').click();
@@ -113,6 +113,12 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
     timeout: 240_000,
   });
   await expect(page.getByTestId('load-sample-data')).toBeDisabled();
+
+  // The products are real register products (not invented brands), with in-store barcodes only.
+  await page.getByTestId('products-search').fill('paracetamol');
+  const list = page.getByTestId('catalogue-list');
+  await expect(page.getByTestId('catalogue-item').first()).toBeVisible();
+  await expect(list).not.toContainText(/Kampa[A-Z]|Medparacetamol/);
 });
 
 test('a test build still rejects a licence that is not signed by its (test) key', async ({

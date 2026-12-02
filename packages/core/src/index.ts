@@ -129,6 +129,15 @@ export {
   type LicenceReadout,
 } from './licence-gate.js';
 export {
+  DEFAULT_DEMO_SEED,
+  demoBarcode,
+  planCatalogueProduct,
+  selectDemoProducts,
+  type DemoProductPlan,
+  type DemoProductSpec,
+  type SelectDemoOptions,
+} from './demo-catalogue.js';
+export {
   generateDemoCatalogueAndSales,
   type DemoGenerationSummary,
   type DemoGeneratorOptions,

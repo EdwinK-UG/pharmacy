@@ -209,8 +209,9 @@ Cloudflare builds it from GitHub, so it uses none of your GitHub build minutes:
 
 - **Staging** and **every pull request** open as a **TEST BUILD**: a red banner, a built-in test
   licence (so you can sell at once, no activation) and `TEST — NOT FOR SALE` on every receipt,
-  label, report and export. A **Load sample data** button fills it with 500 products and 60 days of
-  sales (or the 2,000-product / 2-year set), which is the sales demo.
+  label, report and export. A **Load sample data** button fills it with 500 real products from the NDA
+  register (made-up prices, stock and sales) and 60 days of sales, or the 2,000-product / 2-year
+  set, which is the sales demo. Its batches are numbered `DEMO-…` and its barcodes are in-store ones.
 - **Production** accepts only real licences (your `LICENCE_PUBLIC_KEYS`), exactly like the installer.
 
 Steps to click through (about 30 minutes, once): [docs/hosting/CLOUDFLARE.md](../hosting/CLOUDFLARE.md).
