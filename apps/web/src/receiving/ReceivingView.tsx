@@ -51,6 +51,7 @@ import {
   matchPatchForNewProduct,
   type QuickAddSaved,
 } from './quick-add-prefill.js';
+import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
   buildNewBatchLine,
   buildUseScannedPatch,
@@ -1304,6 +1305,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               matchedProductId: prodId,
                               matchedUnitLevel: unit?.level ?? null,
                               matchSource: prodId ? 'manual' : null,
+                              // "No expiry" belongs to a non-medicine: re-matching to anything else drops it.
+                              noExpiry: noExpiryAfterRematch(
+                                line.noExpiry,
+                                prodId,
+                                expiryOptionalIds,
+                              ),
                             });
                           }}
                           className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
@@ -1413,7 +1420,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               : 'border-slate-300'
                           }`}
                         />
-                        {line.matchedProductId && expiryOptionalIds.has(line.matchedProductId) && (
+                        {showNoExpiryTick(line, expiryOptionalIds) && (
                           <label
                             className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
                             title="Gloves, cannulas and similar items often carry no expiry date. This is only offered for items that are not medicines: a medicine always needs its expiry."

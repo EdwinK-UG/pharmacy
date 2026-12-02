@@ -430,6 +430,15 @@ test('non-medicines: Receive offers "No expiry" only for an item that is not a m
   await page.getByTestId('grn-line-product-1').selectOption({ label: 'Examination gloves' });
   await page.getByTestId('grn-line-batch-1').fill('GL-1');
   await page.getByTestId('grn-line-noexpiry-1').check();
+  // Re-matching never leaves a dead end: match the line to a medicine and the tick is cleared, the
+  // expiry box can be typed in again and a medicine's expiry is required; then back to the gloves.
+  await expect(page.getByTestId('grn-line-expiry-1')).toBeDisabled();
+  await page.getByTestId('grn-line-product-1').selectOption('prod-e2e-pcm');
+  await expect(page.getByTestId('grn-line-noexpiry-1')).toHaveCount(0);
+  await expect(page.getByTestId('grn-line-expiry-1')).toBeEnabled();
+  await page.getByTestId('grn-line-product-1').selectOption({ label: 'Examination gloves' });
+  await expect(page.getByTestId('grn-line-noexpiry-1')).not.toBeChecked();
+  await page.getByTestId('grn-line-noexpiry-1').check();
   await page.getByTestId('grn-line-expiry-0').fill('08/2028');
   await page.getByTestId('grn-line-verify-0').check();
   await page.getByTestId('grn-line-verify-1').check();
