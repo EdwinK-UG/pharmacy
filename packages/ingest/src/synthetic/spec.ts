@@ -27,37 +27,237 @@ export interface SyntheticProduct {
 }
 
 export const SYNTHETIC_PRODUCTS: SyntheticProduct[] = [
-  { id: 'syn-001', description: 'ZEDOCEF 250 TABS', brand: 'Zedocef', generic: 'Cefuroxime', strength: '250mg', form: 'tablet', rate: [18000, 26000] },
-  { id: 'syn-002', description: 'AMOXIMAX 500 CAPS', brand: 'Amoximax', generic: 'Amoxicillin', strength: '500mg', form: 'capsule', rate: [9000, 15000] },
-  { id: 'syn-003', description: 'PARAFAST TABS', brand: 'Parafast', generic: 'Paracetamol', strength: '500mg', form: 'tablet', rate: [2500, 4500] },
-  { id: 'syn-004', description: 'COFLYN SYRUP', brand: 'Coflyn', generic: 'Cough syrup', strength: '100ml', form: 'syrup', rate: [3500, 6000] },
-  { id: 'syn-005', description: 'NOVAGYL 400 TABS', brand: 'Novagyl', generic: 'Metronidazole', strength: '400mg', form: 'tablet', rate: [3000, 5200] },
-  { id: 'syn-006', description: 'MALARIX DS TABS', brand: 'Malarix DS', generic: 'Artemether/Lumefantrine', strength: '80/480mg', form: 'tablet', rate: [6500, 9500] },
-  { id: 'syn-007', description: 'VITAGLOW SYRUP', brand: 'Vitaglow', generic: 'Multivitamin', strength: '200ml', form: 'syrup', rate: [4500, 7500] },
-  { id: 'syn-008', description: 'ORALYTE SACHETS', brand: 'Oralyte', generic: 'ORS', strength: '20.5g', form: 'sachet', rate: [11000, 16000] },
-  { id: 'syn-009', description: 'BETAFLAM GEL', brand: 'Betaflam', generic: 'Diclofenac', strength: '30g', form: 'gel', rate: [2800, 4800] },
-  { id: 'syn-010', description: 'DOLOSTOP 50 TABS', brand: 'Dolostop', generic: 'Diclofenac', strength: '50mg', form: 'tablet', rate: [5500, 8500] },
-  { id: 'syn-011', description: 'CIPROLEX 500 TABS', brand: 'Ciprolex', generic: 'Ciprofloxacin', strength: '500mg', form: 'tablet', rate: [8000, 12500] },
-  { id: 'syn-012', description: 'AZIROX 250 CAPS', brand: 'Azirox', generic: 'Azithromycin', strength: '250mg', form: 'capsule', rate: [14000, 21000] },
-  { id: 'syn-013', description: 'FLUNEX CAPS', brand: 'Flunex', generic: 'Cold and flu', strength: '', form: 'capsule', rate: [3000, 5000] },
-  { id: 'syn-014', description: 'GASTROCALM SUSP', brand: 'Gastrocalm', generic: 'Antacid', strength: '200ml', form: 'suspension', rate: [3800, 6200] },
-  { id: 'syn-015', description: 'SALBUVENT INHALER', brand: 'Salbuvent', generic: 'Salbutamol', strength: '100mcg', form: 'inhaler', rate: [9000, 13000] },
-  { id: 'syn-016', description: 'LYNZOLID 600 TABS', brand: 'Lynzolid', generic: 'Linezolid', strength: '600mg', form: 'tablet', rate: [28000, 42000] },
-  { id: 'syn-017', description: 'ZINCOVIT DROPS', brand: 'Zincovit', generic: 'Zinc', strength: '15ml', form: 'drops', rate: [2200, 3800] },
-  { id: 'syn-018', description: 'IBUFLEX 400 TABS', brand: 'Ibuflex', generic: 'Ibuprofen', strength: '400mg', form: 'tablet', rate: [3200, 5600] },
-  { id: 'syn-019', description: 'CETRIZON 10 TABS', brand: 'Cetrizon', generic: 'Cetirizine', strength: '10mg', form: 'tablet', rate: [1800, 3200] },
-  { id: 'syn-020', description: 'OMEZOL 20 CAPS', brand: 'Omezol', generic: 'Omeprazole', strength: '20mg', form: 'capsule', rate: [4500, 7500] },
-  { id: 'syn-021', description: 'PEDIAGEL NAPPY CREAM', brand: 'Pediagel', generic: 'Zinc oxide', strength: '50g', form: 'cream', rate: [5200, 8200] },
-  { id: 'syn-022', description: 'FERROMAX TABS', brand: 'Ferromax', generic: 'Ferrous fumarate', strength: '200mg', form: 'tablet', rate: [2600, 4200] },
-  { id: 'syn-023', description: 'GLUCOSTAT 500 TABS', brand: 'Glucostat', generic: 'Metformin', strength: '500mg', form: 'tablet', rate: [4200, 7000] },
-  { id: 'syn-024', description: 'RESPIRON SYRUP', brand: 'Respiron', generic: 'Expectorant', strength: '100ml', form: 'syrup', rate: [3600, 5800] },
+  {
+    id: 'syn-001',
+    description: 'ZEDOCEF 250 TABS',
+    brand: 'Zedocef',
+    generic: 'Cefuroxime',
+    strength: '250mg',
+    form: 'tablet',
+    rate: [18000, 26000],
+  },
+  {
+    id: 'syn-002',
+    description: 'AMOXIMAX 500 CAPS',
+    brand: 'Amoximax',
+    generic: 'Amoxicillin',
+    strength: '500mg',
+    form: 'capsule',
+    rate: [9000, 15000],
+  },
+  {
+    id: 'syn-003',
+    description: 'PARAFAST TABS',
+    brand: 'Parafast',
+    generic: 'Paracetamol',
+    strength: '500mg',
+    form: 'tablet',
+    rate: [2500, 4500],
+  },
+  {
+    id: 'syn-004',
+    description: 'COFLYN SYRUP',
+    brand: 'Coflyn',
+    generic: 'Cough syrup',
+    strength: '100ml',
+    form: 'syrup',
+    rate: [3500, 6000],
+  },
+  {
+    id: 'syn-005',
+    description: 'NOVAGYL 400 TABS',
+    brand: 'Novagyl',
+    generic: 'Metronidazole',
+    strength: '400mg',
+    form: 'tablet',
+    rate: [3000, 5200],
+  },
+  {
+    id: 'syn-006',
+    description: 'MALARIX DS TABS',
+    brand: 'Malarix DS',
+    generic: 'Artemether/Lumefantrine',
+    strength: '80/480mg',
+    form: 'tablet',
+    rate: [6500, 9500],
+  },
+  {
+    id: 'syn-007',
+    description: 'VITAGLOW SYRUP',
+    brand: 'Vitaglow',
+    generic: 'Multivitamin',
+    strength: '200ml',
+    form: 'syrup',
+    rate: [4500, 7500],
+  },
+  {
+    id: 'syn-008',
+    description: 'ORALYTE SACHETS',
+    brand: 'Oralyte',
+    generic: 'ORS',
+    strength: '20.5g',
+    form: 'sachet',
+    rate: [11000, 16000],
+  },
+  {
+    id: 'syn-009',
+    description: 'BETAFLAM GEL',
+    brand: 'Betaflam',
+    generic: 'Diclofenac',
+    strength: '30g',
+    form: 'gel',
+    rate: [2800, 4800],
+  },
+  {
+    id: 'syn-010',
+    description: 'DOLOSTOP 50 TABS',
+    brand: 'Dolostop',
+    generic: 'Diclofenac',
+    strength: '50mg',
+    form: 'tablet',
+    rate: [5500, 8500],
+  },
+  {
+    id: 'syn-011',
+    description: 'CIPROLEX 500 TABS',
+    brand: 'Ciprolex',
+    generic: 'Ciprofloxacin',
+    strength: '500mg',
+    form: 'tablet',
+    rate: [8000, 12500],
+  },
+  {
+    id: 'syn-012',
+    description: 'AZIROX 250 CAPS',
+    brand: 'Azirox',
+    generic: 'Azithromycin',
+    strength: '250mg',
+    form: 'capsule',
+    rate: [14000, 21000],
+  },
+  {
+    id: 'syn-013',
+    description: 'FLUNEX CAPS',
+    brand: 'Flunex',
+    generic: 'Cold and flu',
+    strength: '',
+    form: 'capsule',
+    rate: [3000, 5000],
+  },
+  {
+    id: 'syn-014',
+    description: 'GASTROCALM SUSP',
+    brand: 'Gastrocalm',
+    generic: 'Antacid',
+    strength: '200ml',
+    form: 'suspension',
+    rate: [3800, 6200],
+  },
+  {
+    id: 'syn-015',
+    description: 'SALBUVENT INHALER',
+    brand: 'Salbuvent',
+    generic: 'Salbutamol',
+    strength: '100mcg',
+    form: 'inhaler',
+    rate: [9000, 13000],
+  },
+  {
+    id: 'syn-016',
+    description: 'LYNZOLID 600 TABS',
+    brand: 'Lynzolid',
+    generic: 'Linezolid',
+    strength: '600mg',
+    form: 'tablet',
+    rate: [28000, 42000],
+  },
+  {
+    id: 'syn-017',
+    description: 'ZINCOVIT DROPS',
+    brand: 'Zincovit',
+    generic: 'Zinc',
+    strength: '15ml',
+    form: 'drops',
+    rate: [2200, 3800],
+  },
+  {
+    id: 'syn-018',
+    description: 'IBUFLEX 400 TABS',
+    brand: 'Ibuflex',
+    generic: 'Ibuprofen',
+    strength: '400mg',
+    form: 'tablet',
+    rate: [3200, 5600],
+  },
+  {
+    id: 'syn-019',
+    description: 'CETRIZON 10 TABS',
+    brand: 'Cetrizon',
+    generic: 'Cetirizine',
+    strength: '10mg',
+    form: 'tablet',
+    rate: [1800, 3200],
+  },
+  {
+    id: 'syn-020',
+    description: 'OMEZOL 20 CAPS',
+    brand: 'Omezol',
+    generic: 'Omeprazole',
+    strength: '20mg',
+    form: 'capsule',
+    rate: [4500, 7500],
+  },
+  {
+    id: 'syn-021',
+    description: 'PEDIAGEL NAPPY CREAM',
+    brand: 'Pediagel',
+    generic: 'Zinc oxide',
+    strength: '50g',
+    form: 'cream',
+    rate: [5200, 8200],
+  },
+  {
+    id: 'syn-022',
+    description: 'FERROMAX TABS',
+    brand: 'Ferromax',
+    generic: 'Ferrous fumarate',
+    strength: '200mg',
+    form: 'tablet',
+    rate: [2600, 4200],
+  },
+  {
+    id: 'syn-023',
+    description: 'GLUCOSTAT 500 TABS',
+    brand: 'Glucostat',
+    generic: 'Metformin',
+    strength: '500mg',
+    form: 'tablet',
+    rate: [4200, 7000],
+  },
+  {
+    id: 'syn-024',
+    description: 'RESPIRON SYRUP',
+    brand: 'Respiron',
+    generic: 'Expectorant',
+    strength: '100ml',
+    form: 'syrup',
+    rate: [3600, 5800],
+  },
 ];
 
 /** Catalogue entries that are NOT on any synthetic invoice (they only make matching harder). */
-export const SYNTHETIC_DISTRACTORS: Array<Pick<SyntheticProduct, 'id' | 'brand' | 'generic' | 'strength' | 'form'>> = [
+export const SYNTHETIC_DISTRACTORS: Array<
+  Pick<SyntheticProduct, 'id' | 'brand' | 'generic' | 'strength' | 'form'>
+> = [
   { id: 'syn-d01', brand: 'Zedocef', generic: 'Cefuroxime', strength: '500mg', form: 'tablet' },
   { id: 'syn-d02', brand: 'Amoximax', generic: 'Amoxicillin', strength: '250mg', form: 'capsule' },
-  { id: 'syn-d03', brand: 'Parafast', generic: 'Paracetamol', strength: '120mg/5ml', form: 'syrup' },
+  {
+    id: 'syn-d03',
+    brand: 'Parafast',
+    generic: 'Paracetamol',
+    strength: '120mg/5ml',
+    form: 'syrup',
+  },
   { id: 'syn-d04', brand: 'Novagyl', generic: 'Metronidazole', strength: '200mg', form: 'tablet' },
   { id: 'syn-d05', brand: 'Coflex', generic: 'Cough syrup', strength: '100ml', form: 'syrup' },
   { id: 'syn-d06', brand: 'Malaril', generic: 'Artesunate', strength: '50mg', form: 'tablet' },
@@ -118,8 +318,14 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 export const SYNTHETIC_SUPPLIERS: Record<SyntheticLayout, { name: string; address: string }> = {
-  A: { name: 'NILE VALLEY PHARMA DISTRIBUTORS LTD', address: 'Plot 12, Industrial Area, Kampala - TEL 0700 000 111' },
-  B: { name: 'LAKESIDE MEDICAL SUPPLIES', address: 'Block 4, Market Street, Jinja - TEL 0700 000 222' },
+  A: {
+    name: 'NILE VALLEY PHARMA DISTRIBUTORS LTD',
+    address: 'Plot 12, Industrial Area, Kampala - TEL 0700 000 111',
+  },
+  B: {
+    name: 'LAKESIDE MEDICAL SUPPLIES',
+    address: 'Block 4, Market Street, Jinja - TEL 0700 000 222',
+  },
 };
 
 interface PlanItem {
@@ -132,14 +338,62 @@ interface PlanItem {
 
 /** The fixed plan of the checked-in set: 4 invoices of layout A, 4 of layout B, 12 pages. */
 export const SYNTHETIC_PLAN: PlanItem[] = [
-  { layout: 'A', rowsPerPage: [16], headerOnContinuation: true, photo: { rotationDeg: 3.5, skew: 0.05, folder: true, seed: 11 }, pen: true },
-  { layout: 'A', rowsPerPage: [17, 6], headerOnContinuation: true, photo: { rotationDeg: -2.5, skew: 0.07, folder: true, seed: 12 }, pen: true },
-  { layout: 'A', rowsPerPage: [14, 9], headerOnContinuation: false, photo: { rotationDeg: 1.5, skew: 0.04, folder: true, seed: 13 }, pen: true },
-  { layout: 'A', rowsPerPage: [14], headerOnContinuation: true, photo: { rotationDeg: 0, skew: 0, folder: false, seed: 14 }, pen: false },
-  { layout: 'B', rowsPerPage: [12], headerOnContinuation: true, photo: { rotationDeg: 2, skew: 0.04, folder: true, seed: 21 }, pen: false },
-  { layout: 'B', rowsPerPage: [18], headerOnContinuation: true, photo: { rotationDeg: -3, skew: 0.06, folder: true, seed: 22 }, pen: false },
-  { layout: 'B', rowsPerPage: [10, 8], headerOnContinuation: true, photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 23 }, pen: false },
-  { layout: 'B', rowsPerPage: [14], headerOnContinuation: true, photo: { rotationDeg: 0, skew: 0, folder: false, seed: 24 }, pen: false },
+  {
+    layout: 'A',
+    rowsPerPage: [16],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 3.5, skew: 0.05, folder: true, seed: 11 },
+    pen: true,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [17, 6],
+    headerOnContinuation: true,
+    photo: { rotationDeg: -2.5, skew: 0.07, folder: true, seed: 12 },
+    pen: true,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [14, 9],
+    headerOnContinuation: false,
+    photo: { rotationDeg: 1.5, skew: 0.04, folder: true, seed: 13 },
+    pen: true,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [14],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 0, skew: 0, folder: false, seed: 14 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [12],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 2, skew: 0.04, folder: true, seed: 21 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [18],
+    headerOnContinuation: true,
+    photo: { rotationDeg: -3, skew: 0.06, folder: true, seed: 22 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [10, 8],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 23 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [14],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 0, skew: 0, folder: false, seed: 24 },
+    pen: false,
+  },
 ];
 
 function pad(n: number, w = 2): string {
@@ -150,7 +404,8 @@ function makeBatch(rnd: () => number): string {
   const letters = 'ABCDEFGHKLMNPRSTUVWXYZ';
   const l = (): string => letters[Math.floor(rnd() * letters.length)] ?? 'A';
   const style = Math.floor(rnd() * 3);
-  if (style === 0) return `${l()}${l()}${pad(20 + Math.floor(rnd() * 6))}${pad(Math.floor(rnd() * 99), 3)}`;
+  if (style === 0)
+    return `${l()}${l()}${pad(20 + Math.floor(rnd() * 6))}${pad(Math.floor(rnd() * 99), 3)}`;
   if (style === 1) return `${l()}${String(240000 + Math.floor(rnd() * 99999))}`;
   return `${l()}${l()}${String(1000 + Math.floor(rnd() * 8999))}${l()}`;
 }
@@ -173,11 +428,15 @@ export function buildSyntheticInvoices(seed = 2026): SyntheticInvoiceSpec[] {
         const product = pool[serial] as SyntheticProduct;
         serial++;
         const qty = 1 + Math.floor(rnd() * 24);
-        const rate = Math.round((product.rate[0] + rnd() * (product.rate[1] - product.rate[0])) / 50) * 50;
+        const rate =
+          Math.round((product.rate[0] + rnd() * (product.rate[1] - product.rate[0])) / 50) * 50;
         const em = Math.floor(rnd() * 12);
         const ey = 27 + Math.floor(rnd() * 3);
         const ed = plan.layout === 'A' ? 1 + Math.floor(rnd() * (DAYS_IN_MONTH[em] ?? 28)) : 0;
-        const unit = plan.layout === 'A' ? (['Pkt', 'Box', 'Btl', 'Strp'][Math.floor(rnd() * 4)] ?? 'Pkt') : 'Nos';
+        const unit =
+          plan.layout === 'A'
+            ? (['Pkt', 'Box', 'Btl', 'Strp'][Math.floor(rnd() * 4)] ?? 'Pkt')
+            : 'Nos';
         const roll = rnd();
         const pen: SyntheticRow['pen'] =
           !plan.pen || plan.layout !== 'A'
@@ -213,7 +472,10 @@ export function buildSyntheticInvoices(seed = 2026): SyntheticInvoiceSpec[] {
       layout: plan.layout,
       supplierName: sup.name,
       address: sup.address,
-      invoiceNo: plan.layout === 'A' ? `TI/26/${String(4100 + idx * 37)}` : `LMS-${String(20260 + idx * 13)}`,
+      invoiceNo:
+        plan.layout === 'A'
+          ? `TI/26/${String(4100 + idx * 37)}`
+          : `LMS-${String(20260 + idx * 13)}`,
       invoiceDate,
       pages,
       grandTotal,
@@ -277,7 +539,11 @@ export function syntheticCatalogueCsv(): string {
     ...SYNTHETIC_PRODUCTS.map((p) => [p.id, p.description, p.generic, p.strength, p.form]),
     ...SYNTHETIC_DISTRACTORS.map((p) => [p.id, p.brand, p.generic, p.strength, p.form]),
   ];
-  return ['id,brand_name,generic_name,strength,dosage_form', ...rows.map((r) => r.join(','))].join('\n') + '\n';
+  return (
+    ['id,brand_name,generic_name,strength,dosage_form', ...rows.map((r) => r.join(','))].join(
+      '\n',
+    ) + '\n'
+  );
 }
 
 export function formatMoney(n: number, decimals = 0): string {

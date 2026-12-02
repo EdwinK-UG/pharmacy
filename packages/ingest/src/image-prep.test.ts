@@ -146,7 +146,8 @@ describe('deskew', () => {
     const id = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     const out = warpPerspective(page, id, 120, 90);
     let diff = 0;
-    for (let i = 0; i < out.data.length; i++) diff += Math.abs((out.data[i] ?? 0) - (page.data[i] ?? 0));
+    for (let i = 0; i < out.data.length; i++)
+      diff += Math.abs((out.data[i] ?? 0) - (page.data[i] ?? 0));
     expect(diff / out.data.length).toBeLessThan(1);
   });
 });
@@ -155,18 +156,23 @@ describe('suppressBlueInk over print', () => {
   it('keeps black print that lies under a translucent blue stroke', () => {
     const page = createImage(300, 120, [250, 249, 245]);
     // A black glyph-like bar (20x24) with a translucent blue stroke across its middle and beyond.
-    for (let y = 40; y < 64; y++) for (let x = 100; x < 120; x++) {
-      const i = (y * 300 + x) * 4;
-      page.data[i] = 25;
-      page.data[i + 1] = 25;
-      page.data[i + 2] = 30;
-    }
+    for (let y = 40; y < 64; y++)
+      for (let x = 100; x < 120; x++) {
+        const i = (y * 300 + x) * 4;
+        page.data[i] = 25;
+        page.data[i + 1] = 25;
+        page.data[i + 2] = 30;
+      }
     const alpha = 0.74;
-    for (let y = 50; y < 56; y++) for (let x = 40; x < 260; x++) {
-      const i = (y * 300 + x) * 4;
-      const ink = [28, 52, 176];
-      for (let c = 0; c < 3; c++) page.data[i + c] = Math.round(alpha * (ink[c] ?? 0) + (1 - alpha) * (page.data[i + c] ?? 0));
-    }
+    for (let y = 50; y < 56; y++)
+      for (let x = 40; x < 260; x++) {
+        const i = (y * 300 + x) * 4;
+        const ink = [28, 52, 176];
+        for (let c = 0; c < 3; c++)
+          page.data[i + c] = Math.round(
+            alpha * (ink[c] ?? 0) + (1 - alpha) * (page.data[i + c] ?? 0),
+          );
+      }
     const res = suppressBlueInk(page);
     // Over bare paper: paper again. Over the glyph: still dark.
     expect(res.image.data[(52 * 300 + 60) * 4]).toBeGreaterThan(235);

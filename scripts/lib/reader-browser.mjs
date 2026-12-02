@@ -47,7 +47,10 @@ function rewriteExternalOcrUrlsPlugin() {
       for (const item of Object.values(bundle)) {
         if (item.type === 'chunk') item.code = rewrite(item.code);
         else if (item.type === 'asset' && /\.m?js$/.test(item.fileName)) {
-          const src = typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+          const src =
+            typeof item.source === 'string'
+              ? item.source
+              : Buffer.from(item.source).toString('utf8');
           item.source = rewrite(src);
         }
       }
@@ -150,15 +153,20 @@ export async function startReaderBrowser(options = {}) {
   const browser = await launchChromium(chromium, options.chromiumPath);
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const blocked = [];
-  await context.route(/^https?:\/\/(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$))/i, async (route) => {
-    blocked.push(new URL(route.request().url()).host);
-    await route.abort('blockedbyclient');
-  });
+  await context.route(
+    /^https?:\/\/(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$))/i,
+    async (route) => {
+      blocked.push(new URL(route.request().url()).host);
+      await route.abort('blockedbyclient');
+    },
+  );
   const page = await context.newPage();
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(String(e)));
   await page.goto(`${baseUrl}/harness.html`);
-  await page.waitForFunction(() => window.__dawaReaderReady === true, null, { timeout: 60_000 });
+  await page.waitForFunction(() => globalThis.__dawaReaderReady === true, null, {
+    timeout: 60_000,
+  });
 
   return {
     page,

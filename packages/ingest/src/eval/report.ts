@@ -220,7 +220,9 @@ export function headlineRates(m: Metrics): Record<string, number | null> {
   };
 }
 
-export function compareVariants(variants: readonly VariantReport[]): ReaderEvalReport['comparison'] {
+export function compareVariants(
+  variants: readonly VariantReport[],
+): ReaderEvalReport['comparison'] {
   const base = variants[0];
   if (!base) return [];
   const b = headlineRates(base.metrics);
@@ -230,7 +232,10 @@ export function compareVariants(variants: readonly VariantReport[]): ReaderEvalR
     for (const k of Object.keys(b)) {
       const x = h[k];
       const y = b[k];
-      deltas[k] = x === null || x === undefined || y === null || y === undefined ? null : Math.round((x - y) * 10) / 10;
+      deltas[k] =
+        x === null || x === undefined || y === null || y === undefined
+          ? null
+          : Math.round((x - y) * 10) / 10;
     }
     return { variant: v.name, against: base.name, deltas };
   });
@@ -287,5 +292,6 @@ export function assertAggregateOnly(report: ReaderEvalReport): void {
     }
   };
   visit(report, 'report');
-  if (seen.length > 0) throw new Error(`Report is not aggregate-only: ${seen.slice(0, 5).join('; ')}`);
+  if (seen.length > 0)
+    throw new Error(`Report is not aggregate-only: ${seen.slice(0, 5).join('; ')}`);
 }

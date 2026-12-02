@@ -20,6 +20,9 @@
  *   --flags <spec>         reader flags for a single run: default | none | all | blue-ink,deskew,... | +x,-y
  *   --variants <list>      several runs to compare, "name=spec;name=spec". The first is the baseline.
  *                          Shortcut: --ab = baseline;blue-ink;deskew;reference;layout-memory;row-check;cleanup;all
+ *   --assert <rules>       regression gate on the headline rates (percent) of one variant, e.g.
+ *                          "lineRecall>=95,qty>=95,batch>=85"; exit code 1 when a rule fails
+ *   --assert-variant <n>   which variant the rules apply to (default: the last)
  *   --limit <n>            only the first n invoices
  *   --dump-pages <file>    DEBUG ONLY: write the OCR tokens per page (INVOICE CONTENT: never share)
  *   --chromium <path>      Chromium executable (default: Playwright's, else /opt/pw-browsers/chromium)
@@ -57,6 +60,8 @@ function parseArgs(argv) {
     else if (k === '--ab')
       a.variants =
         'baseline=none;blue-ink=blue-ink;deskew=deskew;reference=reference;layout-memory=layout-memory;row-check=row-check;cleanup=cleanup;all=all';
+    else if (k === '--assert') a.assert = v();
+    else if (k === '--assert-variant') a.assertVariant = v();
     else if (k === '--limit') a.limit = Number(v());
     else if (k === '--chromium') a.chromium = v();
     else if (k === '--dump-pages') a.dumpPages = v();
@@ -93,7 +98,10 @@ function loadTruth(dir, imagesRoot, parseTruthInvoice, limit) {
 }
 
 function expandVariants(args, parseFlags) {
-  const specs = (args.variants ?? `run=${args.flags}`).split(';').map((s) => s.trim()).filter(Boolean);
+  const specs = (args.variants ?? `run=${args.flags}`)
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean);
   return specs.map((s) => {
     const eq = s.indexOf('=');
     const name = eq >= 0 ? s.slice(0, eq).trim() : s;
@@ -105,7 +113,11 @@ function expandVariants(args, parseFlags) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help || !args.truth || !args.imagesRoot || !args.out) {
-    console.log(readFileSync(new URL(import.meta.url), 'utf8').split('*/')[0].replace(/^#!.*\n/, ''));
+    console.log(
+      readFileSync(new URL(import.meta.url), 'utf8')
+        .split('*/')[0]
+        .replace(/^#!.*\n/, ''),
+    );
     process.exit(args.help ? 0 : 2);
   }
   const ingestDist = resolve(root, 'packages/ingest/dist');
@@ -121,9 +133,13 @@ async function main() {
   const variants = expandVariants(args, ingest.parseReaderFlags);
 
   // Matching data: catalogue CSV and the offline NDA dictionary (the same file the app bundles).
-  const catalogue = args.catalogue ? ev.parseCatalogueCsv(readFileSync(resolve(args.catalogue), 'utf8')) : [];
+  const catalogue = args.catalogue
+    ? ev.parseCatalogueCsv(readFileSync(resolve(args.catalogue), 'utf8'))
+    : [];
   const ndaPath = resolve(args.nda ?? resolve(root, 'apps/web/src/reference/nda-dictionary.json'));
-  const ndaEntries = existsSync(ndaPath) ? core.decodeNdaDictionary(JSON.parse(readFileSync(ndaPath, 'utf8'))) : [];
+  const ndaEntries = existsSync(ndaPath)
+    ? core.decodeNdaDictionary(JSON.parse(readFileSync(ndaPath, 'utf8')))
+    : [];
   const makeMatcher = (flags) => {
     if (catalogue.length === 0 && !flags.reference) return undefined;
     const cache = new Map();
@@ -160,8 +176,10 @@ async function main() {
   let initMs = 0;
   let ocrCacheForDump;
   try {
-    ({ initMs } = await harness.page.evaluate(() => window.__dawaReader.initOcr()));
-    console.error(`OCR ready in ${Math.round(initMs)} ms; ${String(invoices.length)} invoice(s), ${String(variants.length)} variant(s)`);
+    ({ initMs } = await harness.page.evaluate(() => globalThis.__dawaReader.initOcr()));
+    console.error(
+      `OCR ready in ${Math.round(initMs)} ms; ${String(invoices.length)} invoice(s), ${String(variants.length)} variant(s)`,
+    );
     // OCR results are cached per (invoice, preprocessing flags): variants that differ only in logic reuse them.
     const ocrCache = new Map();
     ocrCacheForDump = ocrCache;
@@ -178,8 +196,12 @@ async function main() {
           try {
             const urls = inv.images.map((im) => `${harness.baseUrl}${urlOf.get(im.path)}`);
             const res = await harness.page.evaluate(
-              ([u, f]) => window.__dawaReader.ocrPages(u, f),
-              [urls, `${blueInk ? 'blue-ink' : ''},${deskew ? 'deskew' : ''}`.replace(/^,|,$/g, '') || 'none'],
+              ([u, f]) => globalThis.__dawaReader.ocrPages(u, f),
+              [
+                urls,
+                `${blueInk ? 'blue-ink' : ''},${deskew ? 'deskew' : ''}`.replace(/^,|,$/g, '') ||
+                  'none',
+              ],
             );
             pages = res.pages;
           } catch (e) {
@@ -191,7 +213,11 @@ async function main() {
         const supplier = inv.truth.supplier;
         const template = variant.flags.layoutMemory ? (learned.get(supplier) ?? null) : null;
         const draft = ingest.rereadFromTokens(pages, { flags: variant.flags, template });
-        if (variant.flags.layoutMemory && !learned.has(supplier) && draft.layout?.source === 'header') {
+        if (
+          variant.flags.layoutMemory &&
+          !learned.has(supplier) &&
+          draft.layout?.source === 'header'
+        ) {
           learned.set(supplier, { version: 1, columns: draft.layout.columns });
         }
         runs.push({
@@ -255,19 +281,58 @@ async function main() {
 
   // Console summary: aggregate numbers only.
   const pct = (v) => (v === null || v === undefined ? '  n/a' : `${v.toFixed(1).padStart(5)}`);
-  console.log(`\nReader evaluation: ${String(report.dataset.invoices)} invoice(s), ${String(report.dataset.images)} image(s), ${String(report.dataset.truthLines)} truth line(s)`);
-  console.log('variant'.padEnd(16) + ' recall  prec   qty  price  amount  batch expiry   total  ms/page');
+  console.log(
+    `\nReader evaluation: ${String(report.dataset.invoices)} invoice(s), ${String(report.dataset.images)} image(s), ${String(report.dataset.truthLines)} truth line(s)`,
+  );
+  console.log(
+    'variant'.padEnd(16) + ' recall  prec   qty  price  amount  batch expiry   total  ms/page',
+  );
   for (const v of report.variants) {
     const h = ev.headlineRates(v.metrics);
     console.log(
       v.name.padEnd(16) +
-        [h.lineRecall, h.linePrecision, h.qty, h.unitPrice, h.amount, h.batch, h.expiry, h.grandTotal].map(pct).join(' ') +
+        [
+          h.lineRecall,
+          h.linePrecision,
+          h.qty,
+          h.unitPrice,
+          h.amount,
+          h.batch,
+          h.expiry,
+          h.grandTotal,
+        ]
+          .map(pct)
+          .join(' ') +
         `  ${String(v.timing.totalMs.median).padStart(6)}`,
     );
   }
-  console.log(`Report: ${resolve(args.out)}${args.aggregateOnly ? ' (aggregate-only)' : ' (FULL: contains invoice content)'}`);
+  console.log(
+    `Report: ${resolve(args.out)}${args.aggregateOnly ? ' (aggregate-only)' : ' (FULL: contains invoice content)'}`,
+  );
+  if (args.assert) {
+    const target = args.assertVariant
+      ? report.variants.find((v) => v.name === args.assertVariant)
+      : report.variants[report.variants.length - 1];
+    if (!target) throw new Error(`--assert-variant ${args.assertVariant} not found`);
+    const rates = ev.headlineRates(target.metrics);
+    const failed = [];
+    for (const rule of args.assert.split(',').map((r) => r.trim()).filter(Boolean)) {
+      const m = /^([A-Za-z0-9]+)\s*>=\s*([\d.]+)$/.exec(rule);
+      if (!m) throw new Error(`Bad --assert rule "${rule}" (use name>=percent)`);
+      const got = rates[m[1]];
+      if (got === undefined) throw new Error(`Unknown rate "${m[1]}" in --assert`);
+      if (got === null || got < Number(m[2])) failed.push(`${m[1]} ${got === null ? 'n/a' : got.toFixed(1)} < ${m[2]}`);
+    }
+    if (failed.length > 0) {
+      console.error(`ASSERTION FAILED (${target.name}): ${failed.join('; ')}`);
+      process.exit(1);
+    }
+    console.log(`Assertions passed on "${target.name}".`);
+  }
   if (harness.blocked.length > 0) {
-    console.error(`FAILED: ${String(harness.blocked.length)} request(s) to non-local hosts were blocked: ${[...new Set(harness.blocked)].join(', ')}`);
+    console.error(
+      `FAILED: ${String(harness.blocked.length)} request(s) to non-local hosts were blocked: ${[...new Set(harness.blocked)].join(', ')}`,
+    );
     process.exit(1);
   }
   if (harness.pageErrors.length > 0) {

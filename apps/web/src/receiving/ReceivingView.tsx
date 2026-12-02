@@ -25,7 +25,10 @@ import {
   normalizeExpiry,
   normalizePack,
   parseCsvText,
+  parsePhotoLayout,
   parseXlsxBuffer,
+  PHOTO_COLUMN_KEYS,
+  serializePhotoLayout,
   suggestSellingPriceUgx,
   validateDraftGrn,
   type CellConfidence,
@@ -35,10 +38,17 @@ import {
   type DraftInvoiceLine,
   type LearnedSupplierAlias,
   type MatchableProduct,
+  type PhotoColumnKey,
+  type PhotoColumnLayout,
+  type PhotoPageResult,
+  type ReaderFlags,
 } from '@dawa/ingest';
+import { NON_DRUG_ITEMS, type NdaEntry } from '@dawa/core/reference';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
+import { loadAllNdaEntries } from '../reference/nda-client.js';
+import { resolveReaderFlags } from './reader-flags.js';
 import {
   GS1_FNC1,
   isGroupSeparatorKey,
@@ -88,6 +98,19 @@ export interface ReceivingViewProps {
 /** The product select's "create it" choice. Never a product id (those start with `prod-`). */
 const NEW_PRODUCT_OPTION = '__new_product__';
 
+const PHOTO_COLUMN_LABELS: Record<PhotoColumnKey, string> = {
+  serial: 'Serial no.',
+  description: 'Description',
+  pack: 'Pack',
+  batchNo: 'Batch',
+  expiryDate: 'Expiry',
+  invoicedQty: 'Quantity',
+  unitCostUgx: 'Rate',
+  lineTotalUgx: 'Amount',
+  tax: 'Tax',
+  ignore: 'Ignore',
+};
+
 function emptyDraft(): DraftInvoice {
   return {
     sourceTier: 'MANUAL',
@@ -117,6 +140,22 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [savedTemplatesBySupplier, setSavedTemplatesBySupplier] = useState<
     Map<string, CsvColumnMap>
   >(() => new Map());
+  // Photo layouts the clerk confirmed, per supplier (supplier.template_saved, sourceKind 'ocr').
+  const [photoLayoutsBySupplier, setPhotoLayoutsBySupplier] = useState<
+    Map<string, PhotoColumnLayout>
+  >(() => new Map());
+  // The photo being read: its OCR tokens (so columns can be changed without OCR again) and the
+  // columns used. Null for any other source.
+  const [photoSession, setPhotoSession] = useState<{
+    pages: PhotoPageResult[];
+    flags: ReaderFlags;
+    layout: PhotoColumnLayout | null;
+    sources: Array<string | null | undefined>;
+  } | null>(null);
+  const [photoLayoutDraft, setPhotoLayoutDraft] = useState<PhotoColumnLayout | null>(null);
+  // The NDA register for "did you mean" suggestions (loaded in the background, offline).
+  const [ndaEntries, setNdaEntries] = useState<readonly NdaEntry[]>([]);
+  const readerFlags = useMemo(() => resolveReaderFlags(), []);
   const [recentGrns, setRecentGrns] = useState<RecentGrnSummary[]>([]);
   // Owner setting (default on): a line with no batch anywhere may get a made-up, flagged batch id.
   const [autoBatchAllowed, setAutoBatchAllowed] = useState(true);
@@ -163,6 +202,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const csvInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const photoNextPageInputRef = useRef<HTMLInputElement>(null);
 
   const loadReferenceData = useCallback(async () => {
     const { db } = await getAppLedger();
@@ -267,8 +307,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     }
     setLastCostByProduct(costMap);
 
+    const photoMap = new Map<string, PhotoColumnLayout>();
     const tplMap = new Map<string, CsvColumnMap>();
     for (const t of tplRows) {
+      if (t.source_kind === 'ocr') {
+        const layout = parsePhotoLayout(t.column_map_json);
+        if (layout) photoMap.set(t.supplier_id, layout);
+        continue;
+      }
       try {
         const parsed = JSON.parse(t.column_map_json) as CsvColumnMap;
         tplMap.set(`${t.supplier_id}:${t.source_kind}`, parsed);
@@ -277,7 +323,23 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       }
     }
     setSavedTemplatesBySupplier(tplMap);
+    setPhotoLayoutsBySupplier(photoMap);
   }, []);
+
+  useEffect(() => {
+    if (!readerFlags.reference) return;
+    let live = true;
+    loadAllNdaEntries()
+      .then((entries) => {
+        if (live) setNdaEntries(entries);
+      })
+      .catch(() => {
+        // Suggestions are a convenience: with no register the reader simply offers none.
+      });
+    return () => {
+      live = false;
+    };
+  }, [readerFlags.reference]);
 
   useEffect(() => {
     void loadReferenceData();
@@ -304,6 +366,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           packBaseQty: withId.packBaseQty,
           catalogue,
           aliases,
+          reference: readerFlags.reference && ndaEntries.length > 0 ? { ndaEntries } : undefined,
         });
         if (m.bestMatch) {
           return {
@@ -314,11 +377,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             matchScore: m.bestMatch.score,
           };
         }
-        return withId;
+        // Suggestions only: the clerk picks one to start a new product from; nothing is created.
+        return m.suggestions.length > 0
+          ? { ...withId, referenceSuggestions: m.suggestions }
+          : withId;
       });
       return { ...incoming, lines: matchedLines };
     },
-    [catalogue, aliases],
+    [catalogue, aliases, readerFlags.reference, ndaEntries],
   );
 
   const asOfDateIso = toKampalaIsoDate(Date.now());
@@ -389,6 +455,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
+    setPhotoSession(null);
+    setPhotoLayoutDraft(null);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const isXlsx = /\.xlsx?$/i.test(file.name);
@@ -466,6 +534,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
+    setPhotoSession(null);
+    setPhotoLayoutDraft(null);
     setBusyMessage('Extracting digital PDF text layer (T0)...');
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -488,33 +558,132 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     }
   }
 
-  async function handlePhotoUpload(file: File | null) {
+  /** Reads an invoice photo. `appendPage`: it is the next page of the invoice already on screen. */
+  async function handlePhotoUpload(file: File | null, appendPage = false) {
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
-    setBusyMessage('Running offline PaddleOCR (T1) on invoice photo...');
+    setBusyMessage(
+      appendPage
+        ? 'Reading the next page with offline PaddleOCR (T1)...'
+        : 'Running offline PaddleOCR (T1) on invoice photo...',
+    );
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const previewUrl = URL.createObjectURL(file);
-      setAttachedFile({
-        name: file.name,
-        mimeType: file.type || 'image/png',
-        bytes,
-        previewUrl,
+      const append = appendPage && photoSession !== null;
+      if (!append) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const previewUrl = URL.createObjectURL(file);
+        setAttachedFile({
+          name: file.name,
+          mimeType: file.type || 'image/png',
+          bytes,
+          previewUrl,
+        });
+      }
+      const { extractInvoiceFromImageFile, rereadPhotoPages } = await import('./ocr-extractor.js');
+      const template =
+        readerFlags.layoutMemory && selectedSupplierId
+          ? (photoLayoutsBySupplier.get(selectedSupplierId) ?? null)
+          : null;
+      const previousPages = append && photoSession ? photoSession.pages : [];
+      const extracted = await extractInvoiceFromImageFile(file, {
+        flags: readerFlags,
+        template,
+        previousPages,
       });
-      const { extractInvoiceFromImageFile } = await import('./ocr-extractor.js');
-      const extracted = await extractInvoiceFromImageFile(file);
-      const matched = applyAutoMatching(extracted, selectedSupplierId);
-      setDraft(matched);
-      setConfidences(extracted.confidences);
-      setStatusBanner(
-        `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
-      );
+      const matched = applyAutoMatching(extracted.draft, selectedSupplierId);
+      setPhotoSession({
+        pages: extracted.pages,
+        flags: readerFlags,
+        layout: extracted.draft.layout,
+        sources: extracted.draft.pageLayoutSources,
+      });
+      setPhotoLayoutDraft(extracted.draft.layout);
+      if (append) {
+        // Only the lines this page added: the earlier pages' lines may have been edited by now.
+        const before = rereadPhotoPages(previousPages, { flags: readerFlags, template }).lines
+          .length;
+        const added = matched.lines
+          .slice(before)
+          .map((l, i) => ({ ...l, lineIndex: draft.lines.length + i }));
+        const addedConf = extracted.draft.confidences
+          .filter((c) => c.lineIndex >= before)
+          .map((c) => ({ ...c, lineIndex: c.lineIndex - before + draft.lines.length }));
+        const lines = [...draft.lines, ...added];
+        const subtotalUgx = lines.reduce((sum, l) => sum + l.lineTotalUgx, 0);
+        const declared = extracted.draft.totalUgx !== extracted.draft.subtotalUgx;
+        setDraft({
+          ...draft,
+          lines,
+          subtotalUgx,
+          totalUgx: declared
+            ? extracted.draft.totalUgx
+            : subtotalUgx - draft.discountUgx + draft.taxUgx,
+        });
+        setConfidences((prev) => [...prev, ...addedConf]);
+        setStatusBanner(
+          `Page ${String(extracted.pages.length)}: ${String(added.length)} more line(s) read. Review amber cells and tick each line.`,
+        );
+      } else {
+        setDraft(matched);
+        setConfidences(extracted.draft.confidences);
+        setStatusBanner(
+          `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
+        );
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyMessage(null);
     }
+  }
+
+  /** The clerk changed the photo's columns: read the table again from the same OCR text (no OCR). */
+  async function applyPhotoColumns() {
+    if (!photoSession || !photoLayoutDraft) return;
+    const { rereadPhotoPages } = await import('./ocr-extractor.js');
+    const reread = rereadPhotoPages(photoSession.pages, {
+      flags: photoSession.flags,
+      columnOverride: photoLayoutDraft,
+    });
+    const matched = applyAutoMatching(reread, selectedSupplierId);
+    setDraft((prev) => ({
+      ...matched,
+      // keep the header fields as they are on screen (the clerk may have fixed them)
+      supplierName: prev.supplierName || matched.supplierName,
+      invoiceNo: prev.invoiceNo || matched.invoiceNo,
+      invoiceDate: prev.invoiceDate ?? matched.invoiceDate,
+    }));
+    setConfidences(reread.confidences);
+    setStatusBanner(
+      `Read again with your columns: ${String(matched.lines.length)} line(s). Review amber cells and tick each line.`,
+    );
+  }
+
+  /** Remember this supplier's photo columns (confirmed or corrected) for their next photo. */
+  async function savePhotoLayout() {
+    if (!photoLayoutDraft || !selectedSupplierId) {
+      setErrorBanner('Choose the supplier first: the columns are remembered per supplier.');
+      return;
+    }
+    const supplierObj = suppliers.find((s) => s.id === selectedSupplierId);
+    const { bus, deviceId } = await getAppLedger();
+    await bus.dispatch(
+      {
+        type: 'supplier.template_saved',
+        payload: {
+          templateId: `tpl-${selectedSupplierId}-ocr`,
+          supplierId: selectedSupplierId,
+          name: `${supplierObj?.name ?? 'Supplier'} photo layout`,
+          sourceKind: 'ocr',
+          columnMapJson: serializePhotoLayout(photoLayoutDraft),
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+    );
+    await loadReferenceData();
+    setStatusBanner(`Photo columns remembered for ${supplierObj?.name ?? 'this supplier'}.`);
   }
 
   function addManualLine() {
@@ -571,6 +740,33 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (!line.rowId) updateLine(index, { rowId });
     onNewProduct(buildQuickAddPrefill(line), (saved) => {
       // The line may have moved or gone while the form was open: find it again by its row id.
+      setDraft((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) =>
+          l.rowId === rowId ? { ...l, ...matchPatchForNewProduct(l, saved) } : l,
+        ),
+      }));
+    });
+  }
+
+  /** Start a new product from a register suggestion the clerk picked: the form opens prefilled and is checked. */
+  function startNewProductFromSuggestion(
+    line: DraftInvoiceLine,
+    index: number,
+    suggestion: { source: 'nda' | 'non_drug'; refId: string },
+  ) {
+    if (!onNewProduct) return;
+    const rowId = line.rowId ?? generateUlid();
+    if (!line.rowId) updateLine(index, { rowId });
+    const prefill: QuickAddPrefill = { ...buildQuickAddPrefill(line) };
+    if (suggestion.source === 'nda') {
+      const entry = ndaEntries.find((e) => e.nda === suggestion.refId);
+      if (entry) prefill.nda = entry;
+    } else {
+      const item = NON_DRUG_ITEMS.find((i) => i.id === suggestion.refId);
+      if (item) prefill.nonDrug = item;
+    }
+    onNewProduct(prefill, (saved) => {
       setDraft((prev) => ({
         ...prev,
         lines: prev.lines.map((l) =>
@@ -812,6 +1008,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setDraft(emptyDraft());
       setConfidences([]);
       setAcceptedSellPrices({});
+      setPhotoSession(null);
+      setPhotoLayoutDraft(null);
       await loadReferenceData();
       onGrnPosted?.();
     } catch (err) {
@@ -924,6 +1122,30 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Photo OCR (T1)
           </button>
+          {photoSession && (
+            <>
+              <input
+                ref={photoNextPageInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                data-testid="grn-photo-next-page-input"
+                className="hidden"
+                onChange={(e) => {
+                  void handlePhotoUpload(e.target.files?.[0] ?? null, true);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                data-testid="grn-photo-next-page"
+                onClick={() => photoNextPageInputRef.current?.click()}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                + Next page (photo)
+              </button>
+            </>
+          )}
 
           {onNewProduct && (
             <button
@@ -968,6 +1190,78 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         >
           {errorBanner}
         </div>
+      )}
+      {photoSession && photoLayoutDraft && (
+        <details
+          data-testid="grn-photo-columns"
+          className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-700"
+        >
+          <summary className="cursor-pointer font-medium">
+            Photo columns{' '}
+            {photoSession.sources[0] === 'template'
+              ? '(this supplier\u2019s remembered layout)'
+              : photoSession.sources[0] === 'override'
+                ? '(set by you)'
+                : '(found in the table header)'}
+            {photoSession.pages.length > 1
+              ? ` \u2022 ${String(photoSession.pages.length)} pages`
+              : ''}
+          </summary>
+          <div className="mt-2 space-y-2">
+            <p className="text-slate-500">
+              Left to right as they appear on the invoice. If a column is wrong, change what it
+              holds, read the invoice again, and remember it for this supplier&rsquo;s next photo.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {photoLayoutDraft.columns.map((col, ci) => (
+                <label key={`${col.key}-${String(ci)}`} className="flex items-center gap-1">
+                  <span className="text-slate-400">{String(ci + 1)}</span>
+                  <select
+                    data-testid={`grn-photo-col-${String(ci)}`}
+                    value={col.key}
+                    onChange={(e) =>
+                      setPhotoLayoutDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              columns: prev.columns.map((c, i) =>
+                                i === ci ? { ...c, key: e.target.value as PhotoColumnKey } : c,
+                              ),
+                            }
+                          : prev,
+                      )
+                    }
+                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5"
+                  >
+                    {PHOTO_COLUMN_KEYS.map((k) => (
+                      <option key={k} value={k}>
+                        {PHOTO_COLUMN_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="grn-photo-columns-apply"
+                onClick={() => void applyPhotoColumns()}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium hover:bg-slate-50"
+              >
+                Read again with these columns
+              </button>
+              <button
+                type="button"
+                data-testid="grn-photo-columns-save"
+                onClick={() => void savePhotoLayout()}
+                className="rounded-md bg-[var(--brand-primary)] px-2.5 py-1 font-medium text-white hover:opacity-95"
+              >
+                Columns are right: remember for this supplier
+              </button>
+            </div>
+          </div>
+        </details>
       )}
       {scanConflict && (
         <div
@@ -1327,6 +1621,41 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </option>
                           ))}
                         </select>
+                        {line.referenceSuggestions &&
+                          line.referenceSuggestions.length > 0 &&
+                          !matchedProd && (
+                            <div
+                              data-testid={`grn-line-suggestions-${String(idx)}`}
+                              className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
+                            >
+                              <span>Did you mean:</span>
+                              {line.referenceSuggestions.slice(0, 3).map((sg) => (
+                                <button
+                                  key={`${sg.source}-${sg.refId}`}
+                                  type="button"
+                                  disabled={!onNewProduct}
+                                  title={`${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 100))}% \u2014 starts a new product from it; you check it first`}
+                                  onClick={() => startNewProductFromSuggestion(line, idx, sg)}
+                                  className="rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                >
+                                  {sg.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        {line.arithmetic === 'mismatch' && (
+                          <p
+                            data-testid={`grn-line-arith-${String(idx)}`}
+                            className="text-[11px] text-amber-700"
+                          >
+                            Quantity &times; rate does not equal the amount: check all three.
+                          </p>
+                        )}
+                        {line.batchStruck && (
+                          <p className="text-[11px] text-amber-700">
+                            The batch was crossed out on the invoice: check it against the pack.
+                          </p>
+                        )}
                         {matchedProd && matchedProd.units.length > 0 && (
                           <select
                             data-testid={`grn-line-unit-${String(idx)}`}

@@ -13,7 +13,8 @@ import { PharmacySearchIndex } from '@dawa/search';
 
 export type NdaWorkerRequest =
   | { id: number; kind: 'init' }
-  | { id: number; kind: 'search'; query: string; limit: number };
+  | { id: number; kind: 'search'; query: string; limit: number }
+  | { id: number; kind: 'entries' };
 
 export type NdaWorkerResponse =
   | { id: number; ok: true; data: { version: string; size: number } | NdaEntry[] }
@@ -61,6 +62,11 @@ self.addEventListener('message', (event: MessageEvent<NdaWorkerRequest>) => {
           ok: true,
           data: { version, size: entries.length },
         } satisfies NdaWorkerResponse);
+        return;
+      }
+      if (req.kind === 'entries') {
+        // The whole register, for the invoice reader's suggestions (rankCandidates).
+        self.postMessage({ id: req.id, ok: true, data: entries } satisfies NdaWorkerResponse);
         return;
       }
       const hits = index?.search(req.query, req.limit) ?? [];

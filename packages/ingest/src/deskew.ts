@@ -296,8 +296,7 @@ export function detectPageQuad(
     if (ang < 55 || ang > 125) return { reason: 'page corners are not roughly square' };
   }
   // The quad must explain the blob: a blob much smaller than its quad is a mis-detected shape.
-  const quadArea =
-    Math.abs(cross(tl, tr, br) + cross(tl, br, bl)) / 2;
+  const quadArea = Math.abs(cross(tl, tr, br) + cross(tl, br, bl)) / 2;
   if (area < 0.8 * quadArea) return { reason: 'page outline does not fit the bright region' };
   return { quad };
 }
@@ -422,9 +421,13 @@ export function deskewDocument(img: RasterImage, options: DeskewOptions = {}): D
   }
 
   const reason = 'reason' in found ? found.reason : 'homography failed';
-  const skew = estimateTextSkewDeg(img, maxSkew, paper.area > 0.1 * paper.gray.data.length
-    ? { closed: paper.closed, gray: paper.gray }
-    : undefined);
+  const skew = estimateTextSkewDeg(
+    img,
+    maxSkew,
+    paper.area > 0.1 * paper.gray.data.length
+      ? { closed: paper.closed, gray: paper.gray }
+      : undefined,
+  );
   if (skew && Math.abs(skew.angleDeg) >= 0.4 && skew.gain > 1.05) {
     return {
       image: rotateImage(img, -skew.angleDeg),

@@ -163,7 +163,10 @@ export function browserRasterCodec(): RasterCodec {
     toBlob?: (cb: (b: Blob | null) => void, type: string, quality?: number) => void;
   }
   const g = globalThis as unknown as {
-    createImageBitmap(b: Blob, o?: unknown): Promise<{ width: number; height: number; close(): void }>;
+    createImageBitmap(
+      b: Blob,
+      o?: unknown,
+    ): Promise<{ width: number; height: number; close(): void }>;
     OffscreenCanvas?: new (w: number, h: number) => CanvasLike;
     document?: { createElement(tag: 'canvas'): CanvasLike };
     ImageData: new (data: Uint8ClampedArray, w: number, h: number) => unknown;
@@ -199,7 +202,11 @@ export function browserRasterCodec(): RasterCodec {
       const toBlob = canvas.toBlob?.bind(canvas);
       if (!toBlob) throw new Error('Cannot encode canvas');
       return new Promise<Blob>((resolve, reject) => {
-        toBlob((b) => (b ? resolve(b) : reject(new Error('Canvas encode failed'))), 'image/jpeg', 0.95);
+        toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Canvas encode failed'))),
+          'image/jpeg',
+          0.95,
+        );
       });
     },
   };
@@ -238,14 +245,17 @@ export interface PhotoReadResult {
   pages: PhotoPageResult[];
 }
 
-const nowMs = (): number =>
-  typeof performance !== 'undefined' ? performance.now() : Date.now();
+const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 /** Preprocesses one photo according to the flags; returns the Blob to OCR and what was done. */
 export async function preprocessPhoto(
   file: Blob,
   options: Pick<PhotoReadOptions, 'flags' | 'codec' | 'maxDecodeSide'>,
-): Promise<{ blob: Blob; info: PagePreprocessInfo; size: { width: number; height: number } | null }> {
+): Promise<{
+  blob: Blob;
+  info: PagePreprocessInfo;
+  size: { width: number; height: number } | null;
+}> {
   const { flags } = options;
   const info: PagePreprocessInfo = { blueInk: null, deskew: null };
   if (!flags.blueInk && !flags.deskew) return { blob: file, info, size: null };

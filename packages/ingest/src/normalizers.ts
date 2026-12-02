@@ -23,7 +23,8 @@ function lookupMonth(token: string): number | null {
   const exact = MONTH_ABBR[t];
   if (exact) return exact;
   const swapped = t.replace(/0/g, 'O').replace(/5/g, 'S').replace(/8/g, 'B');
-  const viaDigits = MONTH_ABBR[swapped] ?? MONTH_ABBR[t.replace(/1/g, 'I')] ?? MONTH_ABBR[t.replace(/1/g, 'L')];
+  const viaDigits =
+    MONTH_ABBR[swapped] ?? MONTH_ABBR[t.replace(/1/g, 'I')] ?? MONTH_ABBR[t.replace(/1/g, 'L')];
   if (viaDigits) return viaDigits;
   if (swapped.length === 3) {
     const hits = new Set<number>();
@@ -96,12 +97,17 @@ function repairExpiryText(raw: string): string {
     .replace(/[\u2010-\u2015_~=*]+/g, '-')
     .replace(/[’'`´]/g, '')
     .replace(/[^A-Z0-9/.\-\s|]/g, ' ');
-  t = t.replace(/\s*([-/.])\s*/g, '$1').replace(/\s+/g, ' ').trim();
+  t = t
+    .replace(/\s*([-/.])\s*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
   t = t.replace(/^[-/.\s]+|[-/.\s]+$/g, '');
   for (const [full, abbr] of Object.entries(MONTH_NAMES)) t = t.replace(full, abbr);
   t = t.replace(/\bSEPT\b/g, 'SEP');
   // Glued month and year: SEP27 / SEP2027.
-  t = t.replace(/^([A-Z]{3})(\d{2,4})$/, '$1-$2').replace(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/, '$1-$2-$3');
+  t = t
+    .replace(/^([A-Z]{3})(\d{2,4})$/, '$1-$2')
+    .replace(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/, '$1-$2-$3');
   t = t
     .split(/([-/.\s])/)
     .map((part) => fixDigitLookalikes(part))
@@ -452,7 +458,10 @@ export function cleanBatchCell(raw: string): CleanBatchCell {
     .filter((t) => !/^[|/\\IiVvlXx✓✔]$/.test(t));
   const candidates = tokens
     .map((t) => normalizeBatchNo(t))
-    .filter((t) => /^[A-Z0-9][A-Z0-9/-]*$/.test(t) && /\d/.test(t) && t.replace(/[^A-Z0-9]/g, '').length >= 3);
+    .filter(
+      (t) =>
+        /^[A-Z0-9][A-Z0-9/-]*$/.test(t) && /\d/.test(t) && t.replace(/[^A-Z0-9]/g, '').length >= 3,
+    );
   const value = candidates.sort((a, b) => b.length - a.length)[0] ?? '';
   return { value, struck, empty: value === '' };
 }

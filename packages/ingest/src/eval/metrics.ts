@@ -1,10 +1,5 @@
 import { batchNoKey, normalizeExpiryYearMonth, normalizeInvoiceDate } from '../normalizers.js';
-import {
-  alignLines,
-  descriptionSimilarity,
-  editDistance,
-  type AlignableLine,
-} from './align.js';
+import { alignLines, descriptionSimilarity, editDistance, type AlignableLine } from './align.js';
 import type { TruthInvoice, TruthLine } from './truth.js';
 
 export interface Counter {
@@ -150,7 +145,8 @@ export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
   for (const k of Object.keys(into.matching) as Array<keyof InvoiceCounts['matching']>) {
     mergeCounter(into.matching[k], from.matching[k]);
   }
-  for (const [k, v] of Object.entries(from.failures)) into.failures[k] = (into.failures[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(from.failures))
+    into.failures[k] = (into.failures[k] ?? 0) + v;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -161,7 +157,15 @@ const numEq = (a: number | null, b: number | null): boolean =>
   a !== null && b !== null && Math.abs(a - b) <= 0.5;
 const alnum = (s: string | null | undefined): string =>
   (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const isUncertain = (t: TruthLine, f: string): boolean => t.uncertain?.includes(f) ?? false;
+const TRUTH_KEY: Record<string, string[]> = {
+  unitPrice: ['unitPrice', 'unit_price', 'rate'],
+  freeQty: ['freeQty', 'free_qty'],
+  batch: ['batch', 'batch_no'],
+  expiry: ['expiry', 'expiry_raw'],
+};
+/** The truth lists the fields its author is unsure of (by the truth's own names): those are not scored. */
+const isUncertain = (t: TruthLine, f: string): boolean =>
+  (TRUTH_KEY[f] ?? [f]).some((k) => t.uncertain?.includes(k));
 
 /** Error shape of a wrong number, without the numbers themselves (safe to share). */
 export function classifyNumberError(pred: number, truth: number): string {
@@ -229,7 +233,10 @@ export function evaluateInvoice(
   if (grand !== null) {
     const ok = numEq(pred.totalUgx, grand);
     add(c.header.grandTotal, ok);
-    if (!ok) fail(`header.grandTotal:${pred.totalUgx ? classifyNumberError(pred.totalUgx, grand) : 'not_found'}`);
+    if (!ok)
+      fail(
+        `header.grandTotal:${pred.totalUgx ? classifyNumberError(pred.totalUgx, grand) : 'not_found'}`,
+      );
   }
 
   // Lines -----------------------------------------------------------------------------------
@@ -269,8 +276,11 @@ export function evaluateInvoice(
     const tu = num(t.unit_price);
     const ta = num(t.amount);
     const tf = num(t.free_qty);
-    score('description', true, descriptionSimilarity(p?.description ?? '', t.description) >= 0.85, () =>
-      classifyTextError(p?.description ?? '', t.description),
+    score(
+      'description',
+      true,
+      descriptionSimilarity(p?.description ?? '', t.description) >= 0.85,
+      () => classifyTextError(p?.description ?? '', t.description),
     );
     score('qty', tq !== null, numEq(p?.invoicedQty ?? null, tq), () =>
       classifyNumberError(p?.invoicedQty ?? 0, tq ?? 0),
@@ -292,9 +302,7 @@ export function evaluateInvoice(
     });
     const te = t.expiry?.trim() ?? '';
     const predYm = p?.expiryDate ? normalizeExpiryYearMonth(p.expiryDate) : null;
-    score('expiry', te !== '', predYm === te, () =>
-      predYm ? 'wrong_date' : 'read_as_empty',
-    );
+    score('expiry', te !== '', predYm === te, () => (predYm ? 'wrong_date' : 'read_as_empty'));
     if (p) {
       if (tb === '' && !isUncertain(t, 'batch')) {
         add(c.invented.batch, batchNoKey(p.batchNo) !== '');
@@ -350,7 +358,10 @@ export function evaluateInvoice(
   // Sum of the predicted lines against the predicted/declared total.
   if (pred.lines.length > 0 && pred.totalUgx > 0) {
     const sum = pred.lines.reduce((s, l) => s + l.lineTotalUgx, 0);
-    add(c.arithmetic.sumMatchesTotal, Math.abs(sum - pred.totalUgx) <= Math.max(1, pred.totalUgx * 0.005));
+    add(
+      c.arithmetic.sumMatchesTotal,
+      Math.abs(sum - pred.totalUgx) <= Math.max(1, pred.totalUgx * 0.005),
+    );
   }
   return c;
 }

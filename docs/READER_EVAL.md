@@ -1,0 +1,182 @@
+# Invoice photo reader: evaluation harness (P2a)
+
+The photo reader turns a photographed supplier invoice into a draft GRN: preprocessing, OCR
+(PaddleOCR PP-OCRv6 tiny on onnxruntime-web wasm), table reconstruction, product matching. This
+page explains how to **measure** it, what each **improvement flag** does, and the **privacy rule**
+for real invoices. PLAN §5.6 says the reader must be measured before models or parsers are changed;
+this is that harness.
+
+## 1. The privacy rule (read this first)
+
+- **Real invoices never enter git, CI, a pull request, a chat, or any service.** They live on one
+  machine. `data/fixtures-private/` is in `.gitignore`; keep the private set outside the repo anyway.
+- You share **aggregate-only** reports. `--aggregate-only` is the default: the report holds counts,
+  percentages, timings, error _shapes_ (`digit_dropped`, `one_character`), and anonymous labels
+  (`S1`, `S2`, `inv-01`). It holds no invoice text, supplier name, invoice number, product name,
+  value or file name. The harness refuses to write a report that breaks this
+  (`assertAggregateOnly`).
+- `--no-aggregate-only` (and `--dump-pages`) write what was read next to the truth. That is invoice
+  content: use it only to debug on the private machine, and delete the file afterwards.
+- No network. The harness aborts every request that is not to `127.0.0.1` and fails the run if there
+  was one (`environment.blockedExternalRequests`). The reader itself never calls out (HANDOFF §4 rule 7).
+
+## 2. Running it
+
+```
+pnpm build                                   # compiles @dawa/ingest and the packages it uses
+node scripts/prepare-ocr-assets.mjs          # the pinned OCR models + wasm runtime (once)
+pnpm reader:eval \
+  --truth <dir of truth JSON> \
+  --images-root <dir the truth image paths are relative to> \
+  [--catalogue <catalogue.csv>] \
+  --out <report.json>
+```
+
+**What runs where.** The harness runs the reader in **headless Chromium** (Playwright), not in
+Node, because the app's OCR is the browser build of PaddleOCR-js. The page is
+`packages/ingest/eval-web/`, bundled by Vite (the app's bundler) and served from `127.0.0.1` with
+the app's own `/ocr-models` and `/ort` files. It imports **the same module the app uses**
+(`packages/ingest/src/photo-reader.ts`; `apps/web/src/receiving/ocr-extractor.ts` is a thin wrapper
+around it), so preprocessing, OCR and models are identical. Table reconstruction, product matching
+and the metrics run in Node from the compiled `dist` of the same package: same code, no browser
+needed. OCR text is cached per preprocessing choice, so comparing several variants costs one OCR
+pass per distinct preprocessing.
+
+If Playwright's own Chromium is not installed (cloud containers), the harness uses
+`/opt/pw-browsers/chromium`, or `--chromium <path>`, or `DAWA_CHROMIUM_PATH`.
+
+### Options
+
+| Option                   | Meaning                                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--truth <dir>`          | one ground-truth JSON per invoice (format below)                                                                                                              |
+| `--images-root <dir>`    | image paths in the truth are relative to this; paths that escape it are refused                                                                               |
+| `--catalogue <csv>`      | products to match descriptions against: `id,brand_name,generic_name,strength,dosage_form` (+ optional `pack_base_qty`); header names are case-insensitive       |
+| `--nda <json>`           | the NDA dictionary (default: the app's `apps/web/src/reference/nda-dictionary.json`)                                                                          |
+| `--out <file>`           | the report                                                                                                                                                    |
+| `--flags <spec>`         | one run: `default`, `none`, `all`, or a list such as `blue-ink,deskew`, or `+blue-ink,-cleanup` (relative to the app default)                                 |
+| `--variants "n=spec;..."`| several runs to compare; the first is the baseline. `--ab` = baseline, each flag alone, and all                                                              |
+| `--assert "rate>=pct,..."` | exit 1 when a headline rate of one variant is below a floor (used by CI)                                                                                    |
+| `--limit <n>`, `--chromium <path>`, `--aggregate-only` / `--no-aggregate-only`, `--dump-pages <file>` | as above |
+
+### Truth format
+
+One JSON per invoice, as the private set uses it:
+
+```json
+{
+  "supplier": "...", "invoice_number": "...", "invoice_date": "YYYY-MM-DD", "currency": "UGX",
+  "images": [{ "file": "a-p1.jpg", "page": 1, "role": "page" }],
+  "line_items": [{
+    "description": "...", "pack": "...", "qty": 5, "free_qty": 0, "batch": "...",
+    "expiry": "YYYY-MM", "expiry_raw": "30-Sep-27", "unit_price": 12500, "amount": 62500,
+    "row_no": 1, "page": 1, "uncertain": ["batch"], "product_id": "optional"
+  }],
+  "totals": { "grand_total": 92500 },
+  "has_batch_numbers": true, "pen_marks": [], "layout_notes": "..."
+}
+```
+
+- Fields named in a line's `uncertain` are **not scored** (the truth author is unsure of them).
+- `product_id` is optional: the catalogue id (or NDA number, or non-drug id) the description should
+  match. Without it the harness reports _agreement_ instead (below).
+- Images with `role` `ignore` or `skip` are not read. Pages are read in `page` order and read as one
+  invoice.
+
+## 3. What the report contains
+
+`variants[]` (one per run), each with `metrics`, `bySupplier` (`S1`, `S2`, ... sorted by supplier
+name), `perInvoice`, `perImage` (OCR time, deskew method and angle, share of pixels the ink step
+repainted) and `timing` (mean / median / p90 ms per page, preprocessing and OCR separately).
+`comparison[]` gives every later variant minus the first, in percentage points.
+
+Metrics (`rate` = `ok / n`; `n` is always shown so a rate on three lines is visible as such):
+
+- **header**: `supplierMatch` (half of the supplier name's words found), `invoiceNo`, `date`,
+  `grandTotal` (the printed total vs `totals.grand_total`).
+- **lines**: `recall` (truth lines found), `precision` (read lines that are real), `exactLine`
+  (every scored field of a found line right). Lines are paired **in order** by description
+  similarity, amount, qty and rate (an invented or missed line cannot pair two others).
+- **fieldsOnMatched / fieldsOnTruth** for `description` (>= 85 % similar), `qty`, `freeQty`,
+  `unitPrice`, `amount` (within 0.5), `batch` (case, spacing and punctuation ignored), `expiry`
+  (year-month). `fieldsOnTruth` counts a missed line as wrong; **this is the end-to-end number**,
+  `fieldsOnMatched` isolates the cell reading.
+- **invented**: a batch / expiry read where the truth has none.
+- **arithmetic**: `predConsistent` (qty x rate = amount on the lines read), `truthConsistent`
+  (the same on the truth: the ceiling), `sumMatchesTotal`, and for the row check
+  `flagPrecision` / `flagRecall` (when a row is flagged `mismatch`, was a figure really misread; of the
+  misread rows, how many were flagged).
+- **matching** (needs `--catalogue` or the `reference` flag): with `product_id` in the truth,
+  `top1` / `top3` = the right product first / among the first three candidates for the _read_
+  description (`truthTop1/3` = the same for the truth description: the ceiling). Without `product_id`:
+  `agreeTop1` = the read description gives the same first candidate as the truth description,
+  `agreeIn3` = the truth's first candidate is among the read description's first three. The candidate
+  list is `matchInvoiceLine`'s: catalogue candidates first, then NDA, then non-drug suggestions.
+- **failures**: counts of error kinds only: `line.missed`, `line.extra`, `qty:digit_dropped`,
+  `batch:one_character`, `expiry:read_as_empty`, `header.date:not_found`, ... Safe to share.
+
+## 4. The improvements and their flags
+
+Each is switchable so the private set can be A/B-tested without a code change
+(`--variants`, or in the app `localStorage['dawa.reader.flags']`, e.g. `all`, `none`, `+blue-ink`).
+
+| Flag            | What it does                                                                                                                                                                                                                                                                                                                                                                                                           | App default |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `blue-ink`      | 2a. Before OCR, repaints blue/violet ballpoint to paper colour. Paper colour is estimated per block; a pixel is ink when blue is not absorbed while red/green are (`b' - min(r', g')` against that paper), so black print on a bluish photo is untouched. Where ink lies over print, the print under it is kept dark (unmixed from the stroke's brightness). Black ink cannot be told from print by colour and stays. | off         |
+| `deskew`        | 2b. Finds the sheet (biggest bright blob, Otsu), takes its four corners, warps it upright with a homography; falls back to text-line skew (projection profile) when the page is cut off by the frame or the outline is not a sane quadrilateral; returns the image **unchanged** when neither is trustworthy (`reason` in the report). Cannot fix a page rotated 90 degrees.                                           | off         |
+| `reference`     | 2c. `matchInvoiceLine` also returns NDA / non-drug **suggestions** for a line the catalogue could not settle, via `rankCandidates`. Order: learned alias, GTIN, catalogue fuzzy (these win and hide suggestions when confident, score >= 0.8), then NDA, then the non-drug list (a consumable-looking line gets only the latter). `bestMatch` is never a reference entry; the clerk picks a chip to start a new product, which opens Quick Add prefilled and checked. Nothing is created automatically. | on          |
+| `layout-memory` | 2d. (1) Columns found on a page with a header are carried to the next pages of the same invoice (continuation pages rarely repeat the header). (2) The clerk can confirm or correct the columns of a photo (panel under the grid) and "remember for this supplier": saved with `supplier.template_saved`, `sourceKind: 'ocr'`, and used for that supplier's next photo when its header cannot be read. In the harness the first invoice of each supplier teaches the layout for the rest. | on          |
+| `row-check`     | 2d. Flags a row whose qty x rate differs from its amount (0.5 %) and ambers the three cells.                                                                                                                                                                                                                                                                                                                           | on          |
+| `cleanup`       | 2e. Batch cell: drops strike-through runs and tick marks, flags a struck cell (amber, "check it against the pack"); empties a cell that is only pen. (Expiry parsing of `dd-Mon-yy`, `MM/YY`, `MMM-YYYY`, glued and OCR-slipped forms such as `0ct`, is plain parsing and always on.)                                                                                                                                    | on          |
+
+Always on (bug fixes the two supplier layouts needed, not flags): `Sr.No`, `Tax` and `per` columns
+are recognised and ignored; column bands come from the gaps between headers and a token goes to the
+column it overlaps most (right-aligned numbers, long descriptions); rows are clustered on box
+centres; `5 Pkt` / `10+2` quantities; `Invoice No.` / `Dated` labels with the value on the next line;
+`TAX INVOICE` is no longer read as an invoice number.
+
+The two preprocessing flags are **off by default in the app** until the private-set A/B shows they
+help real photos (they change the picture the OCR sees). Run `--ab` on the private set and flip the
+defaults in `packages/ingest/src/photo-reader.ts` (`DEFAULT_READER_FLAGS`) accordingly.
+
+## 5. The synthetic set and the regression gate
+
+`fixtures/synthetic-invoices/` is checked in: 8 invoices (4 per layout), 11 photos, with
+`truth/*.json` in the format above and `catalogue.csv`. Everything is invented (suppliers, trade
+names, batch numbers); each page says `SYNTHETIC TEST DATA`. Layout A imitates the dot-matrix
+"Tax Invoice" (`Sr.No | Description of Goods | Quantity | Batch | Expiry (dd-Mon-yy) | Rate | Amount | Tax`,
+three of the four photos skewed on a dark folder, blue/violet/black ticks and strike-throughs through
+the batch column, one invoice whose second page has no header). Layout B imitates the Tally-style
+invoice (`SI No | Description of Goods | Quantity | Rate | per | Amount`, no batch or expiry).
+
+Regenerate with `pnpm fixtures:synthetic-invoices` (headless Chromium; the spec is
+`packages/ingest/src/synthetic/spec.ts`, seeded). Only do so when the spec changes: fonts differ
+between machines, so the pixels will too.
+
+CI runs the gate (`reader-eval.mjs --flags all --assert ...`) in the e2e job and uploads the report.
+
+Measured on the synthetic set (this container, headless Chromium, wasm, one CPU thread; the numbers
+are about the synthetic renderer, **not** a forecast for real photos):
+
+SYNTHETIC_TABLE
+
+## 6. Private-set workflow (for the machine that holds the real invoices)
+
+1. Put the photos and truth JSON on that machine. Optional: a catalogue CSV of the pharmacy's products.
+2. `pnpm reader:eval --truth <dir> --images-root <dir> --catalogue <csv> --ab --out ab.json`
+3. Read `ab.json` (aggregate-only): `comparison[]` says which flag helps by how many points;
+   `bySupplier` shows whether it helps both layouts; `metrics.failures` says what still goes wrong.
+4. Share `ab.json` and a few sentences describing failures in your own words. Do not share images,
+   truth files, `--no-aggregate-only` reports or `--dump-pages` files.
+5. Flip `DEFAULT_READER_FLAGS` only on the numbers, or set `localStorage['dawa.reader.flags']` on the
+   pilot PC to try a combination there first.
+
+## 7. Limits
+
+- The OCR models are unchanged (`scripts/ocr-model-pins.mjs`). No training or fine-tuning here.
+- A page photographed sideways or upside down is not rotated upright.
+- A multi-page invoice is read as pages of one invoice; the GRN archive keeps the **first** photo as
+  the original document (carry-over: archive every page).
+- Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the
+  columns confirmed again.
+- Row check flags, it never corrects: the clerk confirms every cell.

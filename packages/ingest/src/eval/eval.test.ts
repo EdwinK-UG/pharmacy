@@ -1,0 +1,329 @@
+import { describe, expect, it } from 'vitest';
+import { alignLines, descriptionSimilarity, editDistance } from './align.js';
+import { parseCatalogueCsv } from './catalogue.js';
+import {
+  classifyNumberError,
+  classifyTextError,
+  emptyCounts,
+  evaluateInvoice,
+  mergeCounts,
+  summarize,
+  type PredInvoice,
+} from './metrics.js';
+import {
+  assertAggregateOnly,
+  buildReport,
+  buildVariantReport,
+  compareVariants,
+  supplierLabels,
+  type InvoiceRun,
+} from './report.js';
+import { parseTruthInvoice, type TruthInvoice } from './truth.js';
+import { READER_FLAGS_ALL, READER_FLAGS_NONE } from '../photo-reader.js';
+
+const truth: TruthInvoice = {
+  supplier: 'NILE VALLEY PHARMA DISTRIBUTORS LTD',
+  invoice_number: 'TI/26/4100',
+  invoice_date: '2026-09-25',
+  currency: 'UGX',
+  images: [{ file: 'a.jpg', page: 1, role: 'page' }],
+  has_batch_numbers: true,
+  totals: { grand_total: 92500 },
+  line_items: [
+    {
+      description: 'LYNTAB PILLS',
+      qty: 5,
+      unit_price: 12500,
+      amount: 62500,
+      batch: 'KL2305A',
+      expiry: '2027-09',
+      product_id: 'p1',
+      row_no: 1,
+    },
+    {
+      description: 'ZEDOCEF 250 TABS',
+      qty: 10,
+      unit_price: 3000,
+      amount: 30000,
+      batch: 'ZX4410',
+      expiry: '2028-03',
+      product_id: 'p2',
+      row_no: 2,
+    },
+    {
+      description: 'COFLYN SYRUP',
+      qty: 2,
+      unit_price: 4000,
+      amount: 8000,
+      batch: null,
+      expiry: null,
+      row_no: 3,
+      uncertain: ['unit_price'],
+    },
+  ],
+};
+
+const goodPred: PredInvoice = {
+  supplierName: 'NILE VALLEY PHARMA DISTRIBUTORS LTD',
+  invoiceNo: 'TI/26/4100',
+  invoiceDate: '2026-09-25',
+  totalUgx: 92500,
+  lines: [
+    {
+      description: 'LYNTAB PILLS',
+      batchNo: 'KL2305A',
+      expiryDate: '2027-09-30',
+      invoicedQty: 5,
+      freeQty: 0,
+      unitCostUgx: 12500,
+      lineTotalUgx: 62500,
+      arithmetic: 'ok',
+    },
+    {
+      description: 'ZEDOCEF 250 TABS',
+      batchNo: 'ZX4410',
+      expiryDate: '2028-03-15',
+      invoicedQty: 10,
+      freeQty: 0,
+      unitCostUgx: 3000,
+      lineTotalUgx: 30000,
+      arithmetic: 'ok',
+    },
+    {
+      description: 'COFLYN SYRUP',
+      batchNo: '',
+      expiryDate: null,
+      invoicedQty: 2,
+      freeQty: 0,
+      unitCostUgx: 4000,
+      lineTotalUgx: 8000,
+      arithmetic: 'ok',
+    },
+  ],
+};
+
+describe('alignment', () => {
+  it('edit distance and description similarity', () => {
+    expect(editDistance('kitten', 'sitting')).toBe(3);
+    expect(descriptionSimilarity('ZEDOCEF 250 TABS', 'zedocef  250 tabs')).toBe(1);
+    expect(descriptionSimilarity('ZEDOCEF 250 TABS', 'ZEDOCEF 25O TABS')).toBeGreaterThan(0.9);
+    expect(descriptionSimilarity('AAA', 'ZZZ')).toBe(0);
+  });
+
+  it('pairs lines in order despite a missed and an invented line', () => {
+    const a = (description: string, amount: number) => ({
+      description,
+      qty: 1,
+      unitPrice: amount,
+      amount,
+    });
+    const truthLines = [a('ALPHA', 100), a('BRAVO', 200), a('CHARLIE', 300), a('DELTA', 400)];
+    const pred = [a('ALPHA', 100), a('INVENTED', 999), a('CHARLY', 300), a('DELTA', 400)];
+    const al = alignLines(pred, truthLines);
+    expect(al.truthToPred).toEqual([0, -1, 2, 3]);
+    expect(al.predToTruth).toEqual([0, -1, 2, 3]);
+  });
+
+  it('matches a line whose description is badly misread by its amount', () => {
+    const al = alignLines(
+      [{ description: 'XQZ ?? 1', qty: 5, unitPrice: 12500, amount: 62500 }],
+      [{ description: 'LYNTAB PILLS', qty: 5, unitPrice: 12500, amount: 62500 }],
+    );
+    expect(al.truthToPred).toEqual([0]);
+  });
+});
+
+describe('metrics', () => {
+  it('scores a perfect read at 100% and ignores uncertain truth fields', () => {
+    const c = evaluateInvoice(truth, goodPred);
+    const m = summarize(c, 1);
+    expect(m.lines.recall).toBe(1);
+    expect(m.lines.precision).toBe(1);
+    expect(m.header.invoiceNo.rate).toBe(1);
+    expect(m.header.date.rate).toBe(1);
+    expect(m.header.grandTotal.rate).toBe(1);
+    expect(m.header.supplierMatch.rate).toBe(1);
+    expect(m.fieldsOnMatched.qty).toMatchObject({ n: 3, ok: 3 });
+    expect(m.fieldsOnMatched.unitPrice.n).toBe(2); // line 3 unit_price is uncertain: not scored
+    expect(m.fieldsOnMatched.batch.n).toBe(2); // line 3 has no batch in the truth
+    expect(m.fieldsOnMatched.expiry).toMatchObject({ n: 2, ok: 2 });
+    expect(m.lines.exactLine.rate).toBe(1);
+    expect(m.arithmetic.predConsistent.rate).toBe(1);
+    expect(m.invented.batch).toMatchObject({ n: 1, ok: 0 });
+    expect(m.failures).toEqual({});
+  });
+
+  it('counts a missed line against recall and every field on the truth', () => {
+    const pred: PredInvoice = { ...goodPred, lines: goodPred.lines.slice(0, 2) };
+    const m = summarize(evaluateInvoice(truth, pred), 1);
+    expect(m.lines.recall).toBeCloseTo(2 / 3);
+    expect(m.lines.precision).toBe(1);
+    expect(m.fieldsOnTruth.qty).toMatchObject({ n: 3, ok: 2 });
+    expect(m.fieldsOnMatched.qty).toMatchObject({ n: 2, ok: 2 });
+    expect(m.failures['line.missed']).toBe(1);
+  });
+
+  it('classifies wrong cells without revealing their values', () => {
+    const pred: PredInvoice = {
+      ...goodPred,
+      invoiceNo: 'TI/26/4101',
+      totalUgx: 9250,
+      lines: [
+        {
+          ...(goodPred.lines[0] as PredInvoice['lines'][number]),
+          batchNo: 'KL2305B',
+          unitCostUgx: 1250,
+          lineTotalUgx: 62500,
+          arithmetic: 'mismatch',
+        },
+        goodPred.lines[1] as PredInvoice['lines'][number],
+        goodPred.lines[2] as PredInvoice['lines'][number],
+      ],
+    };
+    const m = summarize(evaluateInvoice(truth, pred), 1);
+    expect(m.failures).toMatchObject({
+      'header.invoiceNo:wrong': 1,
+      'header.grandTotal:digit_dropped': 1,
+      'batch:one_character': 1,
+      'unitPrice:digit_dropped': 1,
+    });
+    expect(JSON.stringify(m.failures)).not.toMatch(/KL2305|12500|NILE/);
+    // the mismatch flag was right: the rate really was misread
+    expect(m.arithmetic.flagPrecision).toMatchObject({ n: 1, ok: 1 });
+    expect(m.arithmetic.flagRecall).toMatchObject({ n: 1, ok: 1 });
+  });
+
+  it('measures product matching against a truth product_id, and agreement without one', () => {
+    const matcher = (d: string): string[] =>
+      d.startsWith('LYNTAB') ? ['p1', 'x'] : d.startsWith('ZEDO') ? ['x', 'p2'] : ['y'];
+    const m = summarize(evaluateInvoice(truth, goodPred, matcher), 1);
+    expect(m.matching.top1).toMatchObject({ n: 2, ok: 1 });
+    expect(m.matching.top3).toMatchObject({ n: 2, ok: 2 });
+    expect(m.matching.agreeTop1).toMatchObject({ n: 1, ok: 1 }); // COFLYN has no product_id
+  });
+
+  it('error shape helpers', () => {
+    expect(classifyNumberError(0, 5)).toBe('read_as_zero_or_missing');
+    expect(classifyNumberError(125, 12500)).not.toBe('digit_dropped');
+    expect(classifyNumberError(1250, 12500)).toBe('digit_dropped');
+    expect(classifyNumberError(125000, 12500)).toBe('digit_added');
+    expect(classifyNumberError(12300, 12500)).toBe('one_digit_substituted');
+    expect(classifyTextError('', 'ABC')).toBe('read_as_empty');
+    expect(classifyTextError('ABD', 'ABC')).toBe('one_character');
+  });
+
+  it('merging counts is additive', () => {
+    const a = evaluateInvoice(truth, goodPred);
+    const b = evaluateInvoice(truth, goodPred);
+    const total = emptyCounts();
+    mergeCounts(total, a);
+    mergeCounts(total, b);
+    expect(total.lines.truth).toBe(6);
+    expect(summarize(total, 2).lines.recall).toBe(1);
+  });
+});
+
+describe('report', () => {
+  const run = (t: TruthInvoice, p: PredInvoice): InvoiceRun => ({
+    truthFile: 'secret-name.json',
+    truth: t,
+    pred: p,
+    pages: [
+      {
+        file: 'IMG_1234.jpg',
+        page: 1,
+        timings: { preprocessMs: 12.4, ocrMs: 3000.2 },
+        tokenCount: 100,
+        preprocess: {
+          blueInk: { maskedFraction: 0.001 },
+          deskew: { method: 'perspective', angleDeg: 0.5, reason: null },
+        },
+      },
+    ],
+  });
+  const otherSupplier: TruthInvoice = { ...truth, supplier: 'LAKESIDE MEDICAL SUPPLIES' };
+
+  it('labels suppliers anonymously and stably', () => {
+    const labels = supplierLabels([truth, otherSupplier, truth]);
+    expect([...labels.values()].sort()).toEqual(['S1', 'S2']);
+    expect(labels.get('LAKESIDE MEDICAL SUPPLIES')).toBe('S1');
+  });
+
+  it('an aggregate-only report holds no invoice text, names or files', () => {
+    const runs = [run(truth, goodPred), run(otherSupplier, goodPred)];
+    const v = buildVariantReport('all', READER_FLAGS_ALL, runs, undefined, { aggregateOnly: true });
+    const report = buildReport([v], runs, { node: 'v22' }, { aggregateOnly: true });
+    expect(() => assertAggregateOnly(report)).not.toThrow();
+    const text = JSON.stringify(report);
+    for (const secret of [
+      'NILE',
+      'LAKESIDE',
+      'LYNTAB',
+      'KL2305A',
+      'IMG_1234',
+      'secret-name',
+      'TI/26/4100',
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+    expect(Object.keys(report.dataset.suppliers).sort()).toEqual(['S1', 'S2']);
+    expect(v.perImage[0]?.preprocess.deskew?.method).toBe('perspective');
+    expect(v.timing.ocrMs.median).toBe(3000);
+  });
+
+  it('a full report carries the raw content, and the guard refuses to call it aggregate-only', () => {
+    const runs = [run(truth, goodPred)];
+    const v = buildVariantReport('all', READER_FLAGS_ALL, runs, undefined, {
+      aggregateOnly: false,
+    });
+    const report = buildReport([v], runs, {}, { aggregateOnly: false });
+    expect(v.raw?.[0]?.truth.supplier).toContain('NILE');
+    expect(() => assertAggregateOnly(report)).toThrow(/not aggregate-only/);
+  });
+
+  it('compares variants against the first, in percentage points', () => {
+    const bad: PredInvoice = { ...goodPred, lines: goodPred.lines.slice(0, 2) };
+    const runsBad = [run(truth, bad)];
+    const runsGood = [run(truth, goodPred)];
+    const base = buildVariantReport('baseline', READER_FLAGS_NONE, runsBad, undefined, {
+      aggregateOnly: true,
+    });
+    const all = buildVariantReport('all', READER_FLAGS_ALL, runsGood, undefined, {
+      aggregateOnly: true,
+    });
+    const cmp = compareVariants([base, all]);
+    expect(cmp[0]).toMatchObject({ variant: 'all', against: 'baseline' });
+    expect(cmp[0]?.deltas['lineRecall']).toBeCloseTo(33.3, 1);
+  });
+});
+
+describe('truth and catalogue input', () => {
+  it('validates the truth format', () => {
+    expect(() => parseTruthInvoice({})).toThrow(/supplier/);
+    expect(() => parseTruthInvoice({ supplier: 'x', images: [], line_items: [] })).toThrow(
+      /images/,
+    );
+    expect(() =>
+      parseTruthInvoice({ supplier: 'x', images: [{ file: 'a' }], line_items: [{}] }),
+    ).toThrow(/description/);
+    expect(
+      parseTruthInvoice({ supplier: 'x', images: [{ file: 'a' }], line_items: [] }).supplier,
+    ).toBe('x');
+  });
+
+  it('parses a catalogue CSV with flexible headers', () => {
+    const c = parseCatalogueCsv(
+      'ID,Name,Generic,Strength,Form\nA1,Lyntab,Paracetamol,500mg,tablet\n,Zedocef,,,\n',
+    );
+    expect(c).toHaveLength(2);
+    expect(c[0]).toMatchObject({
+      id: 'A1',
+      brandName: 'Lyntab',
+      genericName: 'Paracetamol',
+      strength: '500mg',
+      dosageForm: 'tablet',
+    });
+    expect(c[1]?.id).toBe('row-2');
+    expect(() => parseCatalogueCsv('foo,bar\n1,2\n')).toThrow(/brand_name/);
+  });
+});

@@ -20,7 +20,10 @@ let engine: OcrEngine | null = null;
 export interface HarnessApi {
   initOcr(): Promise<{ initMs: number }>;
   /** Preprocess (per the flags) and OCR the photos; table reconstruction is done by the caller. */
-  ocrPages(imageUrls: string[], flagsSpec: string): Promise<{ pages: PhotoPageResult[]; flags: string }>;
+  ocrPages(
+    imageUrls: string[],
+    flagsSpec: string,
+  ): Promise<{ pages: PhotoPageResult[]; flags: string }>;
   renderSynthetic(spec: SyntheticInvoiceSpec): Promise<string[]>;
 }
 

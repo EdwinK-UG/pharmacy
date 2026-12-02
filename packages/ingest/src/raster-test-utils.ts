@@ -3,7 +3,13 @@ import { createImage, type RasterImage } from './image.js';
 /** Test helper: a white page with rows of black "text" bars (word-like blocks) and optional blue ink. */
 export function makeTextPage(w = 600, h = 800): RasterImage {
   const img = createImage(w, h, [250, 249, 245]);
-  const fillRect = (x0: number, y0: number, x1: number, y1: number, rgb: [number, number, number]) => {
+  const fillRect = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    rgb: [number, number, number],
+  ) => {
     for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) {
       for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) {
         const i = (y * w + x) * 4;

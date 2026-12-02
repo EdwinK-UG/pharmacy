@@ -144,7 +144,10 @@ interface PxColumn {
 }
 
 const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
-  { key: 'serial', pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i },
+  {
+    key: 'serial',
+    pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i,
+  },
   { key: 'description', pattern: /\b(item|description|product|particulars|drug|medicine)\b/i },
   { key: 'pack', pattern: /\b(pack|uom|unit|size)\b/i },
   { key: 'batchNo', pattern: /\b(batch|lot|b\.?\s*no)\b/i },
@@ -325,9 +328,11 @@ const INVOICE_NO_PATTERNS: RegExp[] = [
   /\b(?:INVOICE|INV|BILL)\s*[:：#-]\s*([A-Z0-9][A-Z0-9/_.-]{2,})/i,
 ];
 const TOTAL_ROW = /^(?:GRAND\s+|NET\s+|INVOICE\s+|TOTAL\s+)?(?:TOTAL|AMOUNT\s+PAYABLE)\b/i;
-const FINAL_TOTAL_ROW = /^(?:GRAND\s+TOTAL|NET\s+(?:TOTAL|AMOUNT|PAYABLE)|INVOICE\s+TOTAL|AMOUNT\s+PAYABLE|TOTAL\s+AMOUNT)\b/i;
+const FINAL_TOTAL_ROW =
+  /^(?:GRAND\s+TOTAL|NET\s+(?:TOTAL|AMOUNT|PAYABLE)|INVOICE\s+TOTAL|AMOUNT\s+PAYABLE|TOTAL\s+AMOUNT)\b/i;
 const SUMMARY_ROW = /^(?:SUB[\s-]*TOTAL|VAT|TAX|DISCOUNT|BALANCE\s*DUE|ROUND(?:ING)?)\b/i;
-const NOT_A_SUPPLIER = /invoice|date|tel|phone|e-?mail|www\.|tin\b|gstin|vat|original|duplicate|copy|page\b|cash|credit/i;
+const NOT_A_SUPPLIER =
+  /invoice|date|tel|phone|e-?mail|www\.|tin\b|gstin|vat|original|duplicate|copy|page\b|cash|credit/i;
 
 interface PageParse {
   supplierName: string;
@@ -533,9 +538,7 @@ function parsePage(
         if (invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0) {
           const expected = invoicedQty * unitCostUgx;
           arithmetic =
-            Math.abs(expected - amountParsed) <= Math.max(1, expected * 0.005)
-              ? 'ok'
-              : 'mismatch';
+            Math.abs(expected - amountParsed) <= Math.max(1, expected * 0.005) ? 'ok' : 'mismatch';
         } else {
           arithmetic = 'unchecked';
         }
@@ -620,13 +623,14 @@ export function reconstructInvoiceFromPages(
 
   for (const page of pages) {
     const pageWidth =
-      page.width ??
-      options.pageWidth ??
-      Math.max(1, ...page.tokens.map((t) => tokenRight(t)));
+      page.width ?? options.pageWidth ?? Math.max(1, ...page.tokens.map((t) => tokenRight(t)));
     const parsed = parsePage(page.tokens, sourceTier, pageWidth, options, carry);
     sources.push(parsed.layout?.source ?? null);
     if (!firstLayout && parsed.layout) firstLayout = parsed.layout;
-    if (parsed.layout && (parsed.layout.source === 'header' || parsed.layout.source === 'override')) {
+    if (
+      parsed.layout &&
+      (parsed.layout.source === 'header' || parsed.layout.source === 'override')
+    ) {
       carry = parsed.layout;
     }
     supplierName ||= parsed.supplierName;

@@ -19,9 +19,8 @@ const argv = process.argv.slice(2);
 const outIdx = argv.indexOf('--out');
 const out = resolve(root, outIdx >= 0 ? (argv[outIdx + 1] ?? '') : 'fixtures/synthetic-invoices');
 
-const { buildSyntheticInvoices, truthFromSpec, syntheticCatalogueCsv } = await import(
-  '../packages/ingest/dist/synthetic/spec.js'
-);
+const { buildSyntheticInvoices, truthFromSpec, syntheticCatalogueCsv } =
+  await import('../packages/ingest/dist/synthetic/spec.js');
 
 mkdirSync(join(out, 'images'), { recursive: true });
 mkdirSync(join(out, 'truth'), { recursive: true });
@@ -29,12 +28,17 @@ const harness = await startReaderBrowser();
 try {
   for (const spec of buildSyntheticInvoices()) {
     const truth = truthFromSpec(spec);
-    const pages = await harness.page.evaluate((s) => window.__dawaReader.renderSynthetic(s), spec);
+    const pages = await harness.page.evaluate(
+      (s) => globalThis.__dawaReader.renderSynthetic(s),
+      spec,
+    );
     pages.forEach((b64, i) => {
       writeFileSync(join(out, 'images', truth.images[i].file), Buffer.from(b64, 'base64'));
     });
     writeFileSync(join(out, 'truth', `${spec.id}.json`), `${JSON.stringify(truth, null, 2)}\n`);
-    console.log(`${spec.id}: ${String(pages.length)} page(s), ${String(truth.line_items.length)} lines`);
+    console.log(
+      `${spec.id}: ${String(pages.length)} page(s), ${String(truth.line_items.length)} lines`,
+    );
   }
   writeFileSync(join(out, 'catalogue.csv'), syntheticCatalogueCsv());
 } finally {
