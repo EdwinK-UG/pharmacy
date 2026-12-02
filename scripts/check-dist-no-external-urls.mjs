@@ -87,6 +87,8 @@ export const PRODUCTION_FORBIDDEN = [
   ['dev-sample-data', 'the sample-data loader'],
   ['test-build-banner', 'the TEST BUILD banner'],
   ['sample-data-panel', 'the "Load sample data" button'],
+  ['erase-practice-data', 'the "Erase practice data and start again" button'],
+  ['dawa.test.erase.pending', 'the erase-practice-data loader'],
   ['demo-banner', 'the DEMO banner'],
   ['DEMO, NOT A REAL RECEIPT', 'the DEMO stamp'],
   ['Demo Pharmacy, Kampala', 'the demo licence identity'],

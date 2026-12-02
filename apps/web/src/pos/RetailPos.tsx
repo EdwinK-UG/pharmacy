@@ -182,7 +182,7 @@ export function RetailPos({
   // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
   // is typed, kept across desk switches, and refreshed only for what a sale touched.
   const catalogue = getPosCatalogue();
-  const { productsById, barcodeToProductId } = useSyncExternalStore(
+  const { productsById, barcodeToProductId, discontinuedBarcodes } = useSyncExternalStore(
     catalogue.subscribe,
     catalogue.snapshot,
   );
@@ -587,7 +587,14 @@ export function RetailPos({
             (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
 
           if (!prodId) {
-            setSafetyAlert(`Unknown GS1 GTIN: ${parsed.gtin14 ?? raw}`);
+            const off =
+              (parsed.gtin14 ? discontinuedBarcodes.get(parsed.gtin14) : undefined) ??
+              (parsed.ean13 ? discontinuedBarcodes.get(parsed.ean13) : undefined);
+            setSafetyAlert(
+              off !== undefined
+                ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
+                : `Unknown GS1 GTIN: ${parsed.gtin14 ?? raw}`,
+            );
             return;
           }
 
@@ -633,7 +640,12 @@ export function RetailPos({
 
         const prodId = barcodeToProductId.get(parsed.code);
         if (!prodId) {
-          setSafetyAlert(`Barcode not found in catalogue: ${parsed.code}`);
+          const off = discontinuedBarcodes.get(parsed.code);
+          setSafetyAlert(
+            off !== undefined
+              ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
+              : `Barcode not found in catalogue: ${parsed.code}`,
+          );
           return;
         }
         addProductToCart(prodId, 1);
@@ -641,7 +653,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [barcodeToProductId, productsById, addProductToCart],
+    [barcodeToProductId, discontinuedBarcodes, productsById, addProductToCart],
   );
 
   // Attach global HID barcode scanner listener
@@ -1189,7 +1201,7 @@ export function RetailPos({
         /^\(\d{2,4}\)/.test(trimmed) ||
         /^01\d{14}/.test(trimmed);
 
-      if (barcodeToProductId.has(trimmed) || looksLikeGs1) {
+      if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
         handleBarcodeOrGs1Scan(trimmed);
         setQuery('');
         return;

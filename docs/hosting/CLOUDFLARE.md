@@ -20,7 +20,7 @@ an optional GitHub token (step 4).
 A **TEST BUILD** has a red banner on every screen, the licence "DawaTill Test Pharmacy", and
 `TEST — NOT FOR SALE` on every receipt, label, invoice, report, export and backup. It has a
 **Load sample data** button (500 real NDA-register products with made-up prices, stock and 60
-days of sales, or the big 2,000-product / 2-year set) so there is something to sell and report on. **Production never has any of this.**
+days of sales, or the big 2,000-product / 2-year set) so there is something to sell and report on, and an **Erase practice data and start again** button (type `ERASE`) that empties this browser's copy and returns to the first screen. **Production never has any of this.**
 Each browser keeps its own data; nothing is shared or sent anywhere.
 
 > Which build is which is decided from the branch name, and **the build refuses to finish if the
@@ -235,7 +235,7 @@ production branch or any variable in steps 3 to 5.
 | Add `/dawa-build.json` to the address and read it | `"env": "production"` and `"testMode": false` | `"env": "staging"` (or `"preview"`) and `"testMode": true` |
 | Red **TEST BUILD** banner at the very top of every screen | **None** | Yes, on every screen |
 | First screen | Asks for a **licence** (activation) | Goes straight to the licence agreement |
-| **Load sample data** card at the bottom of the home screen | **Not there** | There |
+| **Load sample data** card (with **Erase practice data and start again**) at the bottom of the Products screen | **Not there** | There |
 | A sale's receipt | No `TEST` anywhere | `TEST — NOT FOR SALE` at top and bottom |
 
 If **production** shows a red banner, says `"testMode": true`, or has a "Load sample data" card:

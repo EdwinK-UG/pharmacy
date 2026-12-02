@@ -453,3 +453,5 @@ export {
 } from './permissions.js';
 export * from './reports/index.js';
 export { SaleValidationError } from './sale-guards.js';
+
+export * from './product-lifecycle.js';

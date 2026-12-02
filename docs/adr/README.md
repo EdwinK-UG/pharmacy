@@ -27,3 +27,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [014](014-final-review-a-counter-money.md) | Final review fixes A (open-shift sales, cross-shift refunds, no-stock voids, pro-rated packs) | Accepted | Final review |
 | [015](015-final-review-b-desktop-shell.md) | Final review fixes B (desktop shell) | Accepted | Final review |
 | [016](016-cloudflare-hosting-and-test-licence.md) | Cloudflare hosting, three environments and the test licence | Accepted | H1 |
+| [018](018-product-lifecycle.md) | Removing, discontinuing and reactivating products (append-only ledger) | Accepted | P1c |

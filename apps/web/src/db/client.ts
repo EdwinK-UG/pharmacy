@@ -108,6 +108,11 @@ let ledgerPromise: Promise<AppLedgerHandle> | null = null;
 export function getAppLedger(): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
+      // Test builds only: a requested "erase practice data" runs now, before anything opens the file.
+      if (__DAWA_TEST_MODE__) {
+        const { applyPendingErase } = await import('../test-data/erase.js');
+        await applyPendingErase();
+      }
       let executor: SqliteExecutor;
       const tauriInvoke = isTauriRuntime() ? getTauriInvoke() : null;
 

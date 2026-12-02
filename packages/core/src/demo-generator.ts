@@ -254,7 +254,6 @@ function planSyntheticProduct(
       isControlled: gen.defaultRegClass === 'Controlled',
       coldChain: Boolean(gen.coldChain),
       therapeuticClass: gen.therapeuticClass,
-      active: true,
     },
     newGeneric: null,
     units,

@@ -121,6 +121,55 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
   await expect(list).not.toContainText(/Kampa[A-Z]|Medparacetamol/);
 });
 
+test('Erase practice data: needs the typed word, wipes this browser, and lands on the first-run screen', async ({
+  page,
+}) => {
+  await firstRun(page);
+  // Something to lose: a product the owner made.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill('Practice Tabs');
+  await page.getByTestId('qa-price').fill('1500');
+  await page.getByTestId('qa-submit').click();
+  await page.getByTestId('products-search').fill('Practice Tabs');
+  await expect(page.getByTestId('catalogue-item').first()).toContainText('Practice Tabs');
+
+  await page.getByTestId('erase-practice-data').scrollIntoViewIfNeeded();
+  await page.getByTestId('erase-practice-data').click();
+  await expect(page.getByTestId('erase-practice-go')).toBeDisabled(); // nothing typed yet
+  await page.getByTestId('erase-practice-input').fill('erase me');
+  await expect(page.getByTestId('erase-practice-go')).toBeDisabled(); // wrong word
+  await page.getByTestId('erase-practice-input').fill('ERASE');
+  await page.getByTestId('erase-practice-go').click();
+
+  // Back at the very first screen (the licence agreement; this build has a built-in licence).
+  await expect(page.getByTestId('eula-agree')).toBeVisible({ timeout: 60_000 });
+  const left = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const files: string[] = [];
+    for await (const name of (root as unknown as { keys: () => AsyncIterable<string> }).keys()) {
+      files.push(name);
+    }
+    return { files, pending: window.localStorage.getItem('dawa.test.erase.pending') };
+  });
+  // The pending note is gone, so the next start does not erase again.
+  expect(left.pending).toBeNull();
+  // And the new owner starts from an empty catalogue.
+  await page.getByTestId('eula-agree').check();
+  await page.getByTestId('eula-name').fill(OWNER.name);
+  await page.getByTestId('eula-accept').click();
+  await page.getByTestId('fr-name').fill(OWNER.name);
+  await page.getByTestId('fr-password').fill(OWNER.password);
+  await page.getByTestId('fr-password2').fill(OWNER.password);
+  await page.getByTestId('fr-pin').fill(OWNER.pin);
+  await page.getByTestId('fr-pin2').fill(OWNER.pin);
+  await page.getByTestId('fr-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('products-search').fill('Practice Tabs');
+  await expect(page.getByTestId('products-empty')).toBeVisible();
+});
+
 test('a test build still rejects a licence that is not signed by its (test) key', async ({
   page,
 }) => {
