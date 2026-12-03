@@ -629,39 +629,44 @@ const QTY_THEN_BATCH = new RegExp(
 );
 // In the batch cell only the exact "N Pkt" form (a space after the number) counts: a real batch such
 // as "10PC123" or "12PK1234" must never be read as a quantity.
-const PKT_THEN_BATCH = /^\s*(\d{1,4})\s+(P[kK][tT]s?)\.?\s*([A-Za-z0-9][A-Za-z0-9/-]*)\s*$/;
-const LEADING_PKT = /^\s*Pkt\.?\s*(?=[A-Za-z0-9/-]{3,})/i;
+const PKT_THEN_BATCH = /^\s*(\d{1,4})\s+(P[kK][tT]s?)\.?\s*([A-Za-z0-9][A-Za-z0-9/-]*)\s*$/i;
+// Only the mixed-case OCR form ("Pkt", "pkt"): an all-capitals "PKT2024" is a real batch.
+const LEADING_PKT = /^\s*(?:Pkt|pkt)\.?\s*(?=[A-Za-z0-9/-]{3,})/;
 const QTY_HAS_UNIT = new RegExp(`\\d\\s*${QTY_UNIT_WORD}\\b`, 'i');
 
-/** Pack text ("10x10", "100s", "100") that trails a quantity is not a batch. */
+/** Pack text ("10x10", "100ml", "15gm", "1000s", "1x10x10") is not a batch. */
 function looksLikePackText(t: string): boolean {
-  return /^\d+\s*[xX×*]\s*\d+$/.test(t) || /^\d{1,3}s$/i.test(t) || /^\d{1,3}$/.test(t);
+  return (
+    /^\d+(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
+    /^\d+(?:\.\d+)?\s*(?:ml|mg|mcg|gm|g|kg|l|lt|iu|s|'s|%)$/i.test(t)
+  );
+}
+
+/** A tail is taken as a batch only when it reads like one: letters with digits, or a long number. */
+function looksLikeBatch(t: string): boolean {
+  if (t.startsWith('-') || looksLikePackText(t)) return false;
+  return (/[A-Za-z]/.test(t) && /\d/.test(t)) || /^\d{5,}$/.test(t);
 }
 
 /**
  * One OCR box can run the quantity into the batch ("20 PktA9AAA999", "3 Pkt 999999"): it lands in
  * the qty cell (or the batch cell) and the row would read qty 0 and a batch with the unit letters
- * in front. Splits it: qty = the number and unit, batch = the rest. A batch cell that already holds
- * a value is kept; a leading "Pkt" is stripped from a batch only beside a qty cell with a unit.
+ * in front. Splits it: qty = the number and unit, batch = the rest, but only when the rest reads like
+ * a batch (never pack text such as "10x10" or "100ml"). A batch cell that already holds a value is
+ * kept; a leading "Pkt" is stripped from a batch only beside a qty cell with a unit.
  */
 export function splitQtyBatch(qty: string, batch: string): { qty: string; batch: string } {
   let q = qty;
   let b = batch;
   let split = false;
   const inQty = QTY_THEN_BATCH.exec(q);
-  if (inQty?.[1] && inQty[2] && inQty[3] && /\d/.test(inQty[3]) && inQty[3].length >= 3) {
+  if (inQty?.[1] && inQty[2] && inQty[3] && looksLikeBatch(inQty[3])) {
     q = `${inQty[1]} ${inQty[2]}`;
     split = true;
-    if (!b.trim() && !looksLikePackText(inQty[3])) b = inQty[3];
+    if (!b.trim()) b = inQty[3];
   } else if (!/\d/.test(q)) {
     const inBatch = PKT_THEN_BATCH.exec(b);
-    if (
-      inBatch?.[1] &&
-      inBatch[2] &&
-      inBatch[3] &&
-      /\d/.test(inBatch[3]) &&
-      inBatch[3].length >= 3
-    ) {
+    if (inBatch?.[1] && inBatch[2] && inBatch[3] && looksLikeBatch(inBatch[3])) {
       q = `${inBatch[1]} ${inBatch[2]}`;
       b = inBatch[3];
       split = true;
@@ -669,7 +674,7 @@ export function splitQtyBatch(qty: string, batch: string): { qty: string; batch:
   }
   if (split || QTY_HAS_UNIT.test(q)) {
     const stripped = b.replace(LEADING_PKT, '');
-    if (stripped !== b && /\d/.test(stripped)) b = stripped;
+    if (stripped !== b && looksLikeBatch(stripped)) b = stripped;
   }
   return { qty: q.trim(), batch: b.trim() };
 }

@@ -137,12 +137,31 @@ describe('splitQtyBatch', () => {
     ['', '12PK1234', '', '12PK1234'],
     ['', 'PK12345', '', 'PK12345'],
     ['', 'PKI2301', '', 'PKI2301'],
-    ['5 Pkt', 'PKT2024', '5 Pkt', '2024'],
-    ['5 Pkt 10x10', '', '5 Pkt', ''],
-    ['1 Box 100s', '', '1 Box', ''],
-    ['10 Tabs 100', '', '10 Tabs', ''],
+    ['5 Pkt', 'PKT2024', '5 Pkt', 'PKT2024'],
+    ['1 Btl 100ml', '', '1 Btl 100ml', ''],
+    ['5 Vial 30ml', '', '5 Vial 30ml', ''],
+    ['1 Pcs 15gm', '', '1 Pcs 15gm', ''],
+    ['5 Pkt 1x10x10', '', '5 Pkt 1x10x10', ''],
+    ['2 Box 1000', '', '2 Box 1000', ''],
+    ['', '5 Pkt 10x10', '', '5 Pkt 10x10'],
+    ['', '1 Pkt 100', '', '1 Pkt 100'],
+    ['5 Pkt', 'Pkt 10x10', '5 Pkt', 'Pkt 10x10'],
+    ['', '20 pkt A123', '20 pkt', 'A123'],
+    ['10 Nos', 'Pkt-123', '10 Nos', 'Pkt-123'],
+    ['5 Pkt 10x10', '', '5 Pkt 10x10', ''],
+    ['1 Box 100s', '', '1 Box 100s', ''],
+    ['10 Tabs 100', '', '10 Tabs 100', ''],
     ['', '20 PktA9AAA999', '20 Pkt', 'A9AAA999'],
   ])('%s | %s', (q, b, wantQ, wantB) => {
     expect(splitQtyBatch(q, b)).toEqual({ qty: wantQ, batch: wantB });
   });
+});
+
+describe('qty with trailing pack text', () => {
+  it.each([
+    ['5 Pkt 10x10', 5],
+    ['1 Box 100s', 1],
+    ['10 Tabs 100', 10],
+    ['1 Btl 100ml', 1],
+  ])('%s', (raw, want) => expect(parseQty(raw).qty).toBe(want));
 });
