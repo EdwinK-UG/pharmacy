@@ -184,8 +184,15 @@ export interface PageStats {
   qtyEmptyBatchStartsWithNumber: number;
   /** Qty cell empty, the quantity taken from the front of the batch cell (number x rate = amount). */
   qtyFromBatchCell: number;
+  /** Qty empty, batch cell starts with a number, rule not applied: why (numbers; they add up with qtyFromBatchCell). */
+  qtyBatchNoSplit: number;
+  qtyBatchNoRateAmount: number;
+  qtyBatchNoArithmetic: number;
+  qtyBatchNotBatchShaped: number;
   /** Why rows were not put together in reading order: '' when they were (or nothing to check). */
   orderRefused: string;
+  /** Fragment lines merged into a neighbour before pairing by order (whether or not it then paired). */
+  fragmentsMerged: number;
   /** The table rows were put together in reading order (names and figures had drifted apart). */
   pairedByOrder: boolean;
   /** The layout-fit check emptied the page. */
@@ -945,6 +952,44 @@ export function snapColumnsToData(
 }
 
 /**
+ * Merges neighbouring lines of one side until there are `target` lines (or no merge is allowed): two
+ * lines merge when they are within 0.6 of a line of each other and do not both hold a value in the
+ * same column. The closest such pair goes first.
+ */
+function mergeFragmentLines(
+  lines: readonly TextRow[],
+  target: number,
+  pitch: number,
+  keyOf: (t: PositionedTextToken) => PhotoColumnKey,
+): TextRow[] {
+  const out = lines.map((l) => ({ y: l.y, tokens: [...l.tokens] }));
+  if (!(pitch > 0)) return out;
+  while (out.length > target) {
+    let best = -1;
+    let bestGap = Infinity;
+    for (let i = 0; i + 1 < out.length; i++) {
+      const a = out[i] as TextRow;
+      const b = out[i + 1] as TextRow;
+      const gap = b.y - a.y;
+      if (gap > 0.6 * pitch || gap >= bestGap) continue;
+      const ka = new Set(a.tokens.map(keyOf));
+      if (b.tokens.some((t) => ka.has(keyOf(t)))) continue;
+      best = i;
+      bestGap = gap;
+    }
+    if (best < 0) break;
+    const a = out[best] as TextRow;
+    const b = out[best + 1] as TextRow;
+    const merged = [...a.tokens, ...b.tokens];
+    out.splice(best, 2, {
+      y: (a.y * a.tokens.length + b.y * b.tokens.length) / merged.length,
+      tokens: merged.sort((x, y) => x.x - y.x),
+    });
+  }
+  return out;
+}
+
+/**
  * Rows whose names and figures drift apart down the page (a bowed or curled photo, a skew one global
  * slope cannot undo): near the bottom a figure line sits closer to the name line above or below its
  * own, and clustering by height joins the wrong ones. When the left side (serial, name, pack) and the
@@ -958,22 +1003,28 @@ export function pairRowsByOrder(
   start: number,
   columns: readonly PxColumn[],
   center: boolean,
-  info?: { reason: string },
+  info?: { reason: string; merged?: number },
 ): TextRow[] | null {
   const refuse = (reason: string): null => {
     if (info) info.reason = reason;
     return null;
   };
+  // The table ends at the first total or summary row. A match within the first three rows is a heading of
+  // the page ("TAX INVOICE"), not the end of the table: the table starts after it.
   let end = rows.length;
   for (let i = start; i < rows.length; i++) {
     const text = rowText(rows[i] as TextRow);
     if (TOTAL_ROW.test(text) || SUMMARY_ROW.test(text)) {
+      if (i - start < 3 && i + 1 < rows.length) {
+        start = i + 1;
+        continue;
+      }
       end = i;
       break;
     }
   }
   const slice = rows.slice(start, end);
-  if (slice.length < 4) return refuse('tooFew');
+  if (slice.length < 4) return refuse('tooFewRows');
   const LEFT: ReadonlySet<PhotoColumnKey> = new Set(['serial', 'description', 'pack']);
   const left: PositionedTextToken[] = [];
   const right: PositionedTextToken[] = [];
@@ -981,14 +1032,24 @@ export function pairRowsByOrder(
     for (const t of r.tokens) (LEFT.has(assignColumn(t, columns)) ? left : right).push(t);
   }
   if (left.length === 0 || right.length === 0) return refuse('noSides');
-  const L = clusterTokensIntoRows(left, undefined, { center });
-  const R = clusterTokensIntoRows(right, undefined, { center });
+  let L = clusterTokensIntoRows(left, undefined, { center });
+  let R = clusterTokensIntoRows(right, undefined, { center });
+  if (L.length !== R.length) {
+    // A fragment line (a figure that sits a little lower than the rest of its row, a serial number on
+    // its own line) joins its neighbour when they do not both hold a value in the same column.
+    const pitch0 = median(L.slice(1).map((r, i) => r.y - (L[i] as TextRow).y));
+    const keyOf = (t: PositionedTextToken): PhotoColumnKey => assignColumn(t, columns);
+    const before = L.length + R.length;
+    if (L.length > R.length) L = mergeFragmentLines(L, R.length, pitch0, keyOf);
+    else R = mergeFragmentLines(R, L.length, pitch0, keyOf);
+    if (info) info.merged = before - (L.length + R.length);
+  }
   if (L.length !== R.length) {
     const d = L.length - R.length;
     const n = Math.abs(d) >= 3 ? '3plus' : String(Math.abs(d));
     return refuse(`countsDiffer_${d > 0 ? 'moreNames' : 'moreFigures'}${n}`);
   }
-  if (L.length < 4) return refuse('tooFew');
+  if (L.length < 4) return refuse('tooFewLines');
   const gaps = L.slice(1).map((r, i) => r.y - (L[i] as TextRow).y);
   const pitch = median(gaps);
   if (!(pitch > 0)) return refuse('noPitch');
@@ -1091,12 +1152,14 @@ function parsePage(
   const tableStart = hasHeaderRow && header ? header.headerRowIndex + 1 : 0;
   let rowsPairedByOrder = false;
   let orderRefusedReason = '';
+  let fragmentsMerged = 0;
   if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
     // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
     const pairFrom = header ? Math.max(tableStart, header.headerRowIndex + 1) : tableStart;
-    const pairInfo = { reason: '' };
+    const pairInfo: { reason: string; merged?: number } = { reason: '' };
     const paired = pairRowsByOrder(rows, pairFrom, columns, true, pairInfo);
     orderRefusedReason = pairInfo.reason;
+    fragmentsMerged = pairInfo.merged ?? 0;
     if (paired) {
       rows = paired;
       rowsPairedByOrder = true;
@@ -1172,7 +1235,12 @@ function parsePage(
     qtyEmptyNameEndsInNumber: 0,
     qtyEmptyBatchStartsWithNumber: 0,
     qtyFromBatchCell: 0,
+    qtyBatchNoSplit: 0,
+    qtyBatchNoRateAmount: 0,
+    qtyBatchNoArithmetic: 0,
+    qtyBatchNotBatchShaped: 0,
     orderRefused: orderRefusedReason,
+    fragmentsMerged,
     fitRejected: false,
     lines: 0,
   };
@@ -1275,6 +1343,11 @@ function parsePage(
           const bm = /^(\d{1,4})\s+(\S.*)$/.exec(batchRaw);
           const bq = bm?.[1] ? Number(bm[1]) : 0;
           const rest = bm?.[2]?.trim() ?? '';
+          if (!bm) stats.qtyBatchNoSplit += 1;
+          else if (!(nr > 0 && na > 0)) stats.qtyBatchNoRateAmount += 1;
+          else if (Math.abs(bq * nr - na) > Math.max(1, na * 0.005))
+            stats.qtyBatchNoArithmetic += 1;
+          else if (!looksLikeBatch(rest.split(/\s+/)[0] ?? '')) stats.qtyBatchNotBatchShaped += 1;
           if (
             bq > 0 &&
             nr > 0 &&
