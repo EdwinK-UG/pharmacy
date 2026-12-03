@@ -563,3 +563,74 @@ describe('saved layout: a misread row stays (amber) while the layout fits the pa
     expect(d.lines.map((l) => l.description)).toEqual(['LYNTAB PILLS', '5% DW']);
   });
 });
+
+describe('saved layout page fit with few rows, and the "did not fit" signal', () => {
+  const saved = (): PhotoColumnLayout => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    return first.layout as PhotoColumnLayout;
+  };
+  const twoRows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '2 Pkt',
+      batch: 'ZX4410',
+      exp: '15-Mar-28',
+      rate: '3,000.00',
+      amount: '9,999.00',
+    }, // misread
+  ];
+  it('keeps a page of two rows when one agrees (one misread must not empty it)', () => {
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(twoRows, false, false), 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true, rowCheck: true },
+    });
+    expect(d.lines).toHaveLength(2);
+    expect(d.lines.map((l) => l.arithmetic)).toEqual(['ok', 'mismatch']);
+    expect(d.templateRejected).toBe(false);
+  });
+  it('says the layout did not fit when no row agrees, and when the page gives nothing', () => {
+    const noneAgree = twoRows.map((r) => ({ ...r, amount: '1,000.00' }));
+    const d = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(noneAgree, false, false),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        template: saved(),
+        flags: { layoutMemory: true },
+      },
+    );
+    expect(d.lines).toHaveLength(0);
+    expect(d.templateRejected).toBe(true);
+    const empty = reconstructInvoiceFromPositionedTokens([tok('hello world', 100, 100)], 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true },
+    });
+    expect(empty.templateRejected).toBe(true);
+  });
+  it('is not set when no saved layout was used', () => {
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(ROWS_A, true, true), 'T1_OCR', {
+      pageWidth: 1240,
+      flags: { layoutMemory: true },
+    });
+    expect(d.templateRejected).toBe(false);
+  });
+});

@@ -19,8 +19,8 @@ stock the PC count produces.
      where a product is `{ id, name, strength, form, kind, barcodes[], units[{ level, name, baseQty }] }`.
      No prices, no stock quantities, no batches, no sales, no customers, no users.
    - The **count file** (phone to computer): `{ format, version, fileId, packId, counter, section,
-     startedAt, exportedAt, lines[] }` and a line is `{ lineId, countedAt, barcode, productId | newItem,
-     unitLevel, unitQty, expiry, batchNo, costPerUnitUgx }`.
+startedAt, exportedAt, lines[] }` and a line is `{ lineId, countedAt, barcode, productId | newItem,
+unitLevel, unitQty, expiry, batchNo, costPerUnitUgx }`.
    - `contentHash` is SHA-256 of the file's canonical JSON (keys sorted) without the hash itself.
      It detects a file that was cut short, edited or damaged, and it is the file's identity. **It is
      not a signature**: anyone can compute it, so the computer never trusts a file: the owner reviews

@@ -12,25 +12,25 @@ designed to work with none.
 
 **What this guide covers**
 
-| § | What | Who | Time |
-|---|---|---|---|
-| 1 | Before the visit: licence key, installer, pilot licence, Windows dry run | You, on your own computer | 1 h, once; dry run 45 min |
-| 1.7 | Optional: try the real app in a browser first (Cloudflare) | You | 30 min, once |
-| 2 | Installing on the pilot PC (and the Windows warning) | You | 15 min |
-| 3 | Activating the licence | You and your computer helper | 10 min |
-| 4 | First start: owner account | You | 5 min |
-| 5 | Staff accounts and what each role may do | You | 20 min |
-| 6 | Settings to check | You | 10 min |
-| 7 | Printers and labels | You | 30 min |
-| 8 | Barcode scanners | You | 5 min |
-| 9 | Backups: passphrase, recovery key, Google Drive | You | 30 min |
-| 10 | The data capture kit (40 invoices, 60 pack photos) | Staff | ongoing |
-| 11 | Measurements to take on the pilot PC | You or your helper | 45 min |
-| 12 | Troubleshooting | | |
-| 13 | Windows code signing (to remove the warning later) | You | when you buy a certificate |
-| 14 | Onboarding a pharmacy with no records (count the shelves, in-store barcodes, no-batch invoices) | You and staff | 2 to 3 days |
-| 15 | Updating the app (one click, from inside DawaTill) | You | 5 min |
-| A | Demo script (10 minutes) | | |
+| §   | What                                                                                            | Who                          | Time                       |
+| --- | ----------------------------------------------------------------------------------------------- | ---------------------------- | -------------------------- |
+| 1   | Before the visit: licence key, installer, pilot licence, Windows dry run                        | You, on your own computer    | 1 h, once; dry run 45 min  |
+| 1.7 | Optional: try the real app in a browser first (Cloudflare)                                      | You                          | 30 min, once               |
+| 2   | Installing on the pilot PC (and the Windows warning)                                            | You                          | 15 min                     |
+| 3   | Activating the licence                                                                          | You and your computer helper | 10 min                     |
+| 4   | First start: owner account                                                                      | You                          | 5 min                      |
+| 5   | Staff accounts and what each role may do                                                        | You                          | 20 min                     |
+| 6   | Settings to check                                                                               | You                          | 10 min                     |
+| 7   | Printers and labels                                                                             | You                          | 30 min                     |
+| 8   | Barcode scanners                                                                                | You                          | 5 min                      |
+| 9   | Backups: passphrase, recovery key, Google Drive                                                 | You                          | 30 min                     |
+| 10  | The data capture kit (40 invoices, 60 pack photos)                                              | Staff                        | ongoing                    |
+| 11  | Measurements to take on the pilot PC                                                            | You or your helper           | 45 min                     |
+| 12  | Troubleshooting                                                                                 |                              |                            |
+| 13  | Windows code signing (to remove the warning later)                                              | You                          | when you buy a certificate |
+| 14  | Onboarding a pharmacy with no records (count the shelves, in-store barcodes, no-batch invoices) | You and staff                | 2 to 3 days                |
+| 15  | Updating the app (one click, from inside DawaTill)                                              | You                          | 5 min                      |
+| A   | Demo script (10 minutes)                                                                        |                              |                            |
 
 **Golden rules for the pilot**
 
@@ -48,14 +48,14 @@ designed to work with none.
 You need: a computer with internet, [Node.js 22](https://nodejs.org) and
 [pnpm](https://pnpm.io), and access to the `EdwinK-UG/pharmacy` repository on GitHub.
 
-> **Which branch? (read this first.)** The repository's *default* branch is, for now, a
+> **Which branch? (read this first.)** The repository's _default_ branch is, for now, a
 > documentation-only branch: it holds these guides but **not the program**. The program (and the
 > installer workflow) lives on the branch **`dev/phase-1`** until the final Phase 1 work is merged
 > into the default branch (pull request #5). So:
 >
 > - **Until that merge:** use `-b dev/phase-1` when you clone (§1.1), and choose **`dev/phase-1`**
->   in the "Use workflow from" box when you click **Run workflow** (§1.3, §1.5). The *Mirror OCR
->   models* workflow (§1.5) may not be listed in the Actions tab at all until it is on the default
+>   in the "Use workflow from" box when you click **Run workflow** (§1.3, §1.5). The _Mirror OCR
+>   models_ workflow (§1.5) may not be listed in the Actions tab at all until it is on the default
 >   branch: it is optional, skip it until then.
 > - **After that merge:** a plain `git clone` is enough and the default branch is already selected
 >   in **Run workflow**. Scheduled jobs (the nightly speed measurement) also only start after the
@@ -191,19 +191,19 @@ correctly. So, before you go to the pharmacy, do this once on any Windows 10 or 
 laptop is fine), with the **real installer** from §1.3, the **real licence** from §1.4, and the
 **real printers** if you can borrow them. Allow 45 minutes. Tick each line.
 
-| # | Check | Expected | OK |
-|---|---|---|---|
-| 1 | Run the installer (More info, Run anyway, §2). Open the app from the desktop shortcut. | The window opens with the pharmacy's name; no error. A WebView2 download may start on a PC without it. | |
-| 2 | Activate with the real licence (§3) using the code exchange. | "Licence active"; the agreement screen follows. | |
-| 3 | Create the owner (§4). Add one product with a price and receive some stock (Receiving, add a line; for a product that is not in the catalogue yet choose **+ New product…** in the line's product list). | The product is found in the POS when you type its first letters. | |
-| 4 | Open a shift and make a sale: type the name, **Enter**, **F9**. | A receipt prints (or the print dialog opens: **Cancel** is fine for this test). The cart empties and the next scan works at once. | |
-| 5 | **Print setup**: choose the receipt printer in the list, press **Test receipt**. Do the same for the label printer with **Test label**. | Paper comes out with "DawaTill, Test print"; the label shows an outline and "TOP edge is here". If a printer is not in the list, it is not installed in Windows. | |
-| 6 | Reports, Sales and profit, **Excel**. Then Receiving, tick the consent box, **Export Bundle**. | Each screen says "saved to C:\Users\...\Downloads\DawaTill\...". Open the Excel file: it opens in Excel. | |
-| 7 | Backups: set the passphrase and print the recovery key (§9.1), then **Back up now to a file**. | The note says where the `.dawabak` file was saved. Copy it to a USB stick. | |
-| 8 | Close the app and open it again, sign in with the PIN. | Your product and the sale are still there. | |
-| 9 | Click **Print** on the recovery sheet (Backups) or on a wholesale document. | The Windows print window opens at once and **Cancel** closes it; the app is not stuck. | |
-| 10 | Restore test (§9.4) on a second PC, or after uninstalling and deleting the data folder. | "Restore complete"; the product and the sale are back. | |
-| 11 | Uninstall from Windows Settings, Apps. | The shortcut disappears. Your data folder is kept unless you delete it. | |
+| #   | Check                                                                                                                                                                                                    | Expected                                                                                                                                                         | OK  |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- |
+| 1   | Run the installer (More info, Run anyway, §2). Open the app from the desktop shortcut.                                                                                                                   | The window opens with the pharmacy's name; no error. A WebView2 download may start on a PC without it.                                                           |     |
+| 2   | Activate with the real licence (§3) using the code exchange.                                                                                                                                             | "Licence active"; the agreement screen follows.                                                                                                                  |     |
+| 3   | Create the owner (§4). Add one product with a price and receive some stock (Receiving, add a line; for a product that is not in the catalogue yet choose **+ New product…** in the line's product list). | The product is found in the POS when you type its first letters.                                                                                                 |     |
+| 4   | Open a shift and make a sale: type the name, **Enter**, **F9**.                                                                                                                                          | A receipt prints (or the print dialog opens: **Cancel** is fine for this test). The cart empties and the next scan works at once.                                |     |
+| 5   | **Print setup**: choose the receipt printer in the list, press **Test receipt**. Do the same for the label printer with **Test label**.                                                                  | Paper comes out with "DawaTill, Test print"; the label shows an outline and "TOP edge is here". If a printer is not in the list, it is not installed in Windows. |     |
+| 6   | Reports, Sales and profit, **Excel**. Then Receiving, tick the consent box, **Export Bundle**.                                                                                                           | Each screen says "saved to C:\Users\...\Downloads\DawaTill\...". Open the Excel file: it opens in Excel.                                                         |     |
+| 7   | Backups: set the passphrase and print the recovery key (§9.1), then **Back up now to a file**.                                                                                                           | The note says where the `.dawabak` file was saved. Copy it to a USB stick.                                                                                       |     |
+| 8   | Close the app and open it again, sign in with the PIN.                                                                                                                                                   | Your product and the sale are still there.                                                                                                                       |     |
+| 9   | Click **Print** on the recovery sheet (Backups) or on a wholesale document.                                                                                                                              | The Windows print window opens at once and **Cancel** closes it; the app is not stuck.                                                                           |     |
+| 10  | Restore test (§9.4) on a second PC, or after uninstalling and deleting the data folder.                                                                                                                  | "Restore complete"; the product and the sale are back.                                                                                                           |     |
+| 11  | Uninstall from Windows Settings, Apps.                                                                                                                                                                   | The shortcut disappears. Your data folder is kept unless you delete it.                                                                                          |     |
 
 If any line fails, write down the number and the message on the screen and send it to the vendor
 before the visit. Do not take an installer to the pharmacy that has not passed this table.
@@ -244,7 +244,7 @@ A test build can never be used as a real till: the real app refuses the test lic
 1. Close other programs. Plug in the USB stick.
 2. Double-click the installer `.exe`.
 3. **Windows will probably warn you** ("Windows protected your PC", "Unknown publisher"). This is
-   because the installer is not yet *code signed* (§13). It is expected and does not mean the file
+   because the installer is not yet _code signed_ (§13). It is expected and does not mean the file
    is bad. To continue:
    1. Click **More info**.
    2. Click **Run anyway**.
@@ -284,12 +284,13 @@ internet.
 
    It writes the updated licence and prints it as a code starting `DAWA-LIC-`. Send that code
    back (or the file by USB).
+
 4. At the pharmacy, paste it into the same screen and click to install.
 5. Read and accept the licence agreement. (The text is a **DRAFT** until a lawyer replaces it:
    this is expected for the pilot.)
 
 If the screen says the licence is invalid, check the `LICENCE_PUBLIC_KEYS` variable (§1.2) matches
-the key that signed it, and that you built the installer *after* setting it.
+the key that signed it, and that you built the installer _after_ setting it.
 
 Later, the **Licence** page shows the licence state, lets the owner install a renewed licence, and
 exports the data (export always works, even if the licence has lapsed).
@@ -320,17 +321,17 @@ Open **Users** (the password is asked again as a safety step).
 1. **Add user**: name, role, PIN. Owner and pharmacist roles also need a password.
 2. The default roles (you can edit every role except Owner):
 
-   | Role | Can do |
-   |---|---|
-   | Owner | Everything |
-   | Pharmacist-in-charge | Everything except users, roles and settings; credit override by approval; reports |
-   | Dispenser | Sell, receive stock, wholesale desk. Discounts, voids, refunds and selling below zero stock need an approver |
-   | Cashier | Sell, take payment, shifts. Voids, refunds, discounts and below-zero stock need an approver |
-   | Stock clerk | Receive, count, catalogue. Write-offs need an approver; **cannot** release a recalled or quarantined batch without approval |
-   | Sales rep | Wholesale invoices and customers |
-   | Credit controller | Payments, returns, customers |
+   | Role                 | Can do                                                                                                                      |
+   | -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+   | Owner                | Everything                                                                                                                  |
+   | Pharmacist-in-charge | Everything except users, roles and settings; credit override by approval; reports                                           |
+   | Dispenser            | Sell, receive stock, wholesale desk. Discounts, voids, refunds and selling below zero stock need an approver                |
+   | Cashier              | Sell, take payment, shifts. Voids, refunds, discounts and below-zero stock need an approver                                 |
+   | Stock clerk          | Receive, count, catalogue. Write-offs need an approver; **cannot** release a recalled or quarantined batch without approval |
+   | Sales rep            | Wholesale invoices and customers                                                                                            |
+   | Credit controller    | Payments, returns, customers                                                                                                |
 
-3. **An approver** is a *different* active user who is allowed the action outright: they pick their
+3. **An approver** is a _different_ active user who is allowed the action outright: they pick their
    name and type **their own PIN**.
 4. **Reports (important).** Only the owner and pharmacist-in-charge can open **Reports** by default.
    If you have **customised a role** (for example the pharmacist), tick **"Open business reports"**
@@ -346,16 +347,16 @@ Open **Users** (the password is asked again as a safety step).
 
 All regulatory rules are **off** and nothing is recorded for them. You can switch any on later.
 
-| Where | Setting | Pilot value |
-|---|---|---|
-| **Users → settings** | Lock the till after N idle minutes | 5 |
-| **Users → settings** | Pharmacist on duty for restricted medicines | **Off** (Warn or Block when you want it) |
-| **Users → settings** | Which medicines need a pharmacist | Class A and B (and controlled) by default; Class C joins if you choose "A, B and C". Only matters when the rule above is on |
-| **Wholesale Desk → Settings** | Buyer licence checks, signed orders | Off |
-| **Wholesale Desk → Settings** | A return worth more than the invoice still owes | **Pay the excess back** (default). Choose "Keep as account credit" to make credit the default. Each return can still choose |
-| **Wholesale Desk → Settings** | Credit limit exceeded | Manager PIN override |
-| **Wholesale Desk → Settings** | Minimum shelf life when picking | 6 months (warns, can be overridden with a reason) |
-| **Wholesale Desk → Settings → Receiving** | Allow automatic batch ids when an invoice and its pack show no batch | **On** (§14.5). Switch it off if you would rather block such lines |
+| Where                                     | Setting                                                              | Pilot value                                                                                                                 |
+| ----------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **Users → settings**                      | Lock the till after N idle minutes                                   | 5                                                                                                                           |
+| **Users → settings**                      | Pharmacist on duty for restricted medicines                          | **Off** (Warn or Block when you want it)                                                                                    |
+| **Users → settings**                      | Which medicines need a pharmacist                                    | Class A and B (and controlled) by default; Class C joins if you choose "A, B and C". Only matters when the rule above is on |
+| **Wholesale Desk → Settings**             | Buyer licence checks, signed orders                                  | Off                                                                                                                         |
+| **Wholesale Desk → Settings**             | A return worth more than the invoice still owes                      | **Pay the excess back** (default). Choose "Keep as account credit" to make credit the default. Each return can still choose |
+| **Wholesale Desk → Settings**             | Credit limit exceeded                                                | Manager PIN override                                                                                                        |
+| **Wholesale Desk → Settings**             | Minimum shelf life when picking                                      | 6 months (warns, can be overridden with a reason)                                                                           |
+| **Wholesale Desk → Settings → Receiving** | Allow automatic batch ids when an invoice and its pack show no batch | **On** (§14.5). Switch it off if you would rather block such lines                                                          |
 
 **How a wholesale return works (so staff can explain it):** the credit first cancels whatever the
 customer still owes on that invoice. Anything left over is paid back, in cash from the open shift
@@ -380,13 +381,13 @@ In the POS open **… (More) → Print setup**. At the top, pick the **Receipt p
 **Label printer model** from the list. Choosing a model fills in sensible settings for it, and you can
 change any of them afterwards:
 
-| What it sets | For |
-|---|---|
-| Characters per line (58 mm is about 32, 80 mm is 42 to 48), code page | the receipt |
-| At the end of a receipt: cut (partial or full), or **No cutter** (tear off by hand) | the receipt |
-| Cash drawer: opens only on a sale that includes cash (pin 2 is the usual; pin 5 for a few drawers) | the receipt |
-| Receipt footer: a line of your own words above "Thank you" (optional, up to 120 characters) | the receipt |
-| Language (TSPL), resolution (203 dpi, or 300) and label size | the label printer |
+| What it sets                                                                                       | For               |
+| -------------------------------------------------------------------------------------------------- | ----------------- |
+| Characters per line (58 mm is about 32, 80 mm is 42 to 48), code page                              | the receipt       |
+| At the end of a receipt: cut (partial or full), or **No cutter** (tear off by hand)                | the receipt       |
+| Cash drawer: opens only on a sale that includes cash (pin 2 is the usual; pin 5 for a few drawers) | the receipt       |
+| Receipt footer: a line of your own words above "Thank you" (optional, up to 120 characters)        | the receipt       |
+| Language (TSPL), resolution (203 dpi, or 300) and label size                                       | the label printer |
 
 - **Receipt (ESC/POS):** Xprinter XP-58, XP-80 / XP-80C, XP-Q80; Epson TM-T20, TM-T82; Rongta RP80,
   RP58; Gprinter GP-58, GP-80; HPRT TP805; or **Generic 58 mm / Generic 80 mm** for any other. **Generic
@@ -423,18 +424,19 @@ change any of them afterwards:
 4. **Confirm the real geometry.** Print a label with a long drug name and a long dose. Record, for
    your printer model:
 
-   | Check | Expected | Actual |
-   |---|---|---|
-   | 50×30: characters per line | 42 | |
-   | 50×30: lines per label | 11 | |
-   | 60×40: characters per line | 49 | |
-   | 60×40: lines per label | 15 | |
-   | Resolution (dpi) | 203 | |
-   | Label gap sensor or black mark? | gap | |
-   | Does the text start and end inside the label, nothing cut off? | yes | |
+   | Check                                                          | Expected | Actual |
+   | -------------------------------------------------------------- | -------- | ------ |
+   | 50×30: characters per line                                     | 42       |        |
+   | 50×30: lines per label                                         | 11       |        |
+   | 60×40: characters per line                                     | 49       |        |
+   | 60×40: lines per label                                         | 15       |        |
+   | Resolution (dpi)                                               | 203      |        |
+   | Label gap sensor or black mark?                                | gap      |        |
+   | Does the text start and end inside the label, nothing cut off? | yes      |        |
 
    If the numbers differ, send them to the vendor: they are one constant per label size
    (`LABEL_SPECS` in `packages/print/src/label.ts`) and the printed samples are re-checked.
+
 5. **Two print dialogs.** With a receipt printer and a label printer both going through the Windows
    print dialog, each sale opens two dialogs (receipt, then labels). Use direct printing (§7.3) to
    remove them, or choose "None: print dose slips on the receipt" if you have no label printer.
@@ -469,12 +471,12 @@ Label printers differ in three settings the app cannot know. The **Test label** 
 box, the size, the print direction and the words "TOP edge is here" and "BOTTOM", on a label of the
 size chosen in Print setup (50 x 30 mm or 60 x 40 mm). Check, and write down:
 
-| Check | Expected | Actual |
-|---|---|---|
-| The outline touches none of the label edges and is not cut off | yes | |
-| "TOP edge is here" is at the top, the right way up | yes (if it is upside down, tell the vendor: the print **direction** setting is flipped for your model) | |
-| One label per press; the printer stops at the next gap | yes (if it prints a blank label or drifts, run the printer's own gap-calibration, then tell the vendor if it persists: the **gap or black-mark** setting) | |
-| Text is dark enough to read | yes (if too light or too dark, tell the vendor: the **density** setting) | |
+| Check                                                          | Expected                                                                                                                                                  | Actual |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| The outline touches none of the label edges and is not cut off | yes                                                                                                                                                       |        |
+| "TOP edge is here" is at the top, the right way up             | yes (if it is upside down, tell the vendor: the print **direction** setting is flipped for your model)                                                    |        |
+| One label per press; the printer stops at the next gap         | yes (if it prints a blank label or drifts, run the printer's own gap-calibration, then tell the vendor if it persists: the **gap or black-mark** setting) |        |
+| Text is dark enough to read                                    | yes (if too light or too dark, tell the vendor: the **density** setting)                                                                                  |        |
 
 Then make a real sale with a dose typed (`1x3x5`) and check the dispensing label as in §7.2 step 4.
 If a long dose does not fit one label it **continues on a second label** that says so: nothing is
@@ -607,7 +609,7 @@ the front and the batch/expiry side of the pack, link it to the product, tick co
 **Where the files go.** Copy the downloaded `capture-….json` files to a USB stick. They are put in
 the vendor's `data/fixtures-private/` folder, which is **git-ignored**: real invoices, photos,
 prices and patient or customer data **must never be committed to the repository or put on GitHub**.
-Keep a tally: ____ of 40 invoices, ____ of 60 pack photos.
+Keep a tally: \_**\_ of 40 invoices, \_\_** of 60 pack photos.
 
 ---
 
@@ -634,20 +636,20 @@ slower than the test computer, against a 4 s budget). **The only real proof is t
 
 Do these once, with nothing else running, and write the numbers in. Send the page back to the vendor.
 
-| # | What | How | Budget | Measured |
-|---|---|---|---|---|
-| 1 | Search while typing | POS: type `pcm`, then `amox 500` slowly; results should be on screen before the next key | < 50 ms (feels instant) | |
-| 2 | Scan to line | Scan 10 packs, one after another | < 100 ms each (line appears as the beep ends) | |
-| 3 | 3-item cash sale | Stopwatch: scan 3 packs, press **F9** (exact cash), receipt starts printing | < 10 s, at most 12 keystrokes/scans | |
-| 4 | Cold start | Close the app. Stopwatch: open it, sign in, search works | < 3 s desktop | |
-|  | (cold start, in the app) | After that start, open **Backups, Speed check**: the line **This start-up** shows the seconds to the sign-in screen and to a ready Sell search on this PC. Send it with the stopwatch time. | sign-in screen < 1.8 s | |
-| 4b | Receipt to next scan | After a sale's receipt starts printing, scan the next pack at once | the line appears at once (< 1 s) | |
-| 5 | **Speed check** | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id); the report rows are "on your current data" (a small ledger now: note them, do not treat green as proof) | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN ___ ms · search ___ ms · Argon2id ___ s · sales by day ___ s · by product ___ s · by category ___ s · by staff ___ s · valuation ___ s |
-| 6 | Snapshot time | **Back up now to a file** and read the time and size in the note | note the number | ___ s, ___ MB |
-| 7 | Restore time | The restore test (§9.4): the "Restore complete" page shows the seconds | note the number | ___ s |
-| 8 | Upgrade step | Install a newer build over the pilot data: note how long the first start takes | note the number | ___ s |
-| 9 | Largest export | **Reports → Sales by product, last 2 years → Excel** and **→ PDF**, stopwatch, note the file sizes | < 30 s each | Excel ___ s ___ MB · PDF ___ s ___ MB |
-| 10 | Pull-the-plug | Start a sale (3 items in the cart, not paid), also complete one. Pull the power plug (desktop PC) or hold the power button. Restart | The completed sale is in today's sales; the unpaid cart is back | ✓ / ✗ |
+| #   | What                     | How                                                                                                                                                                                                                                    | Budget                                                                | Measured                                                                                                                                   |
+| --- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Search while typing      | POS: type `pcm`, then `amox 500` slowly; results should be on screen before the next key                                                                                                                                               | < 50 ms (feels instant)                                               |                                                                                                                                            |
+| 2   | Scan to line             | Scan 10 packs, one after another                                                                                                                                                                                                       | < 100 ms each (line appears as the beep ends)                         |                                                                                                                                            |
+| 3   | 3-item cash sale         | Stopwatch: scan 3 packs, press **F9** (exact cash), receipt starts printing                                                                                                                                                            | < 10 s, at most 12 keystrokes/scans                                   |                                                                                                                                            |
+| 4   | Cold start               | Close the app. Stopwatch: open it, sign in, search works                                                                                                                                                                               | < 3 s desktop                                                         |                                                                                                                                            |
+|     | (cold start, in the app) | After that start, open **Backups, Speed check**: the line **This start-up** shows the seconds to the sign-in screen and to a ready Sell search on this PC. Send it with the stopwatch time.                                            | sign-in screen < 1.8 s                                                |                                                                                                                                            |
+| 4b  | Receipt to next scan     | After a sale's receipt starts printing, scan the next pack at once                                                                                                                                                                     | the line appears at once (< 1 s)                                      |                                                                                                                                            |
+| 5   | **Speed check**          | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id); the report rows are "on your current data" (a small ledger now: note them, do not treat green as proof) | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN **_ ms · search _** ms · Argon2id **_ s · sales by day _** s · by product **_ s · by category _** s · by staff **_ s · valuation _** s |
+| 6   | Snapshot time            | **Back up now to a file** and read the time and size in the note                                                                                                                                                                       | note the number                                                       | **_ s, _** MB                                                                                                                              |
+| 7   | Restore time             | The restore test (§9.4): the "Restore complete" page shows the seconds                                                                                                                                                                 | note the number                                                       | \_\_\_ s                                                                                                                                   |
+| 8   | Upgrade step             | Install a newer build over the pilot data: note how long the first start takes                                                                                                                                                         | note the number                                                       | \_\_\_ s                                                                                                                                   |
+| 9   | Largest export           | **Reports → Sales by product, last 2 years → Excel** and **→ PDF**, stopwatch, note the file sizes                                                                                                                                     | < 30 s each                                                           | Excel **_ s _** MB · PDF **_ s _** MB                                                                                                      |
+| 10  | Pull-the-plug            | Start a sale (3 items in the cart, not paid), also complete one. Pull the power plug (desktop PC) or hold the power button. Restart                                                                                                    | The completed sale is in today's sales; the unpaid cart is back       | ✓ / ✗                                                                                                                                      |
 
 Notes:
 
@@ -672,42 +674,42 @@ Notes:
 
 ## 12. Troubleshooting
 
-| Problem | What to do |
-|---|---|
-| Windows warns when installing | Expected until the installer is signed: **More info → Run anyway** (§2, §13) |
-| "Licence needed" after sign-in | The licence row was lost or the PC changed. The **owner** sends the request code shown on that screen (§3). Data is not lost; the owner can still export |
-| "This database is newer than this app" | An older installer was run over newer data. Install the newest installer |
-| Activation says the licence is invalid | The installer's trusted key (§1.2) differs from the key that signed it. Rebuild the installer after setting `LICENCE_PUBLIC_KEYS` |
-| Activation says "All 3 seat(s) are in use. Remove a device first" | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence titanium.licence.json --device-id <the old PC's id> --out titanium.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
-| Cannot sell, banner says read-only | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work |
-| "SAFETY BLOCK" on a scan | The batch is expired, recalled, quarantined or damaged. This is deliberate. Take it off the shelf. Releasing a quarantined batch needs a user with the "release stock" permission |
-| Search finds nothing | Check **Caps Lock**, try the generic name, or **Alt+N** to add the product. Newly added products appear at once |
-| Receiving says "BLOCKED: select a catalogue product, or choose + New product" | The item is not in the catalogue. In that line's product list choose **+ New product…**, check the form, **Save Product** (§10 step 2). The line is matched to the new product. A product already in the catalogue is chosen from the same list |
-| Receiving says "BLOCKED: … batch number is required" | Neither the invoice nor the pack was read. Type the batch from the invoice or the pack, **scan the pack**, or tick **No batch on invoice** on that line (§14.5). The expiry is still required |
-| Receiving says "marked No batch on invoice, but there is no batch yet" | The owner switched off automatic batch ids. Scan or type the batch from the pack, or ask the owner to switch them on again (Wholesale Desk → Settings → Receiving) |
-| Opening count says "N unit(s) from this batch were sold after it was counted" | You tried to delete or correct a counted line that has since sold. Leave the line and fix the number with a stock adjustment (§14.2) |
-| Scanner types into the wrong place | Click the search box once. If it still fails, note the scanner model for the vendor |
-| Receipt prints nothing | **Print setup** → check the Windows default printer; use **Reprint** on the POS. The sale itself is saved either way |
-| Receipt prints twice | Two print dialogs: see §7.2 (5) |
-| Labels cut off or shifted | Record the geometry (§7.2) and tell the vendor |
-| I forgot a user's PIN | The owner resets it from **Users** (asks for the owner's password). A forgotten **owner** PIN can be reset only by another owner. With a single owner, make a second owner account at the start (§5) so this cannot lock you out. The last resort is to restore a backup, which asks for a new owner PIN and password (§9.4) |
-| Wholesale return: "Pay the customer back UGX …" | The invoice is already paid, so the return value must be paid back (cash needs an open shift; or choose MoMo/card). Or choose "Keep any excess as account credit" |
-| Wholesale return: "Nothing to pay back" | The invoice still owes money; the credit just reduces it. Leave the pay-back at zero |
-| Backup says "overdue" | Make a backup (§9). The warning clears itself |
-| Restore says "Update the app first" | The backup was made by a newer DawaTill than the one on this PC, or holds records this version cannot read. Nothing was changed. Install the newest installer, then restore (§9.4) |
-| Backups to Google Drive stopped after a week | The Google app is still in **Testing**: set it to **In production** (§9.3 step 4), then connect again |
-| A report says a date before today is not available | Stock value, expiry at risk and receivables show **the position now**; they cannot show how it stood on a past day. Choose today (a later date projects the same figures forward) |
-| An alert e-mail never arrives for someone | E-mail goes only to people who are switched on and whose role has "Use the notification centre"; and the **value at cost** is shown only to people with "See costs and profit" (§5) |
-| Receipt printer is chosen but prints through the Windows window | The app could not reach the named printer (off, unplugged, renamed) and used the print dialog instead; the yellow note under **Print setup** says why (§7.3) |
-| Backup restore says wrong passphrase | Try the 24-word recovery key. Passphrases are case-sensitive |
-| Reports page missing for a user | Their role lacks **"Open business reports"** (§5) |
-| PC very slow | Close other programs. Check free disk space (needs at least 2 GB). Run the **Speed check** (§11) and send the numbers |
-| Power cut during a sale | Restart. A sale that was completed is there; a half-built cart is restored |
-| Updates: "Updates from inside the app are not set up in this copy" | This copy was built without the update key (older or test build). Install the newest installer once (§15.2); after that **Update now** works |
-| Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
-| Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
-| Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
-| Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
+| Problem                                                                             | What to do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows warns when installing                                                       | Expected until the installer is signed: **More info → Run anyway** (§2, §13)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| "Licence needed" after sign-in                                                      | The licence row was lost or the PC changed. The **owner** sends the request code shown on that screen (§3). Data is not lost; the owner can still export                                                                                                                                                                                                                                                                                                                                                                                                              |
+| "This database is newer than this app"                                              | An older installer was run over newer data. Install the newest installer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Activation says the licence is invalid                                              | The installer's trusted key (§1.2) differs from the key that signed it. Rebuild the installer after setting `LICENCE_PUBLIC_KEYS`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Activation says "All 3 seat(s) are in use. Remove a device first"                   | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence titanium.licence.json --device-id <the old PC's id> --out titanium.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
+| Cannot sell, banner says read-only                                                  | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| "SAFETY BLOCK" on a scan                                                            | The batch is expired, recalled, quarantined or damaged. This is deliberate. Take it off the shelf. Releasing a quarantined batch needs a user with the "release stock" permission                                                                                                                                                                                                                                                                                                                                                                                     |
+| Search finds nothing                                                                | Check **Caps Lock**, try the generic name, or **Alt+N** to add the product. Newly added products appear at once                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Receiving says "BLOCKED: select a catalogue product, or choose + New product"       | The item is not in the catalogue. In that line's product list choose **+ New product…**, check the form, **Save Product** (§10 step 2). The line is matched to the new product. A product already in the catalogue is chosen from the same list                                                                                                                                                                                                                                                                                                                       |
+| Receiving says "BLOCKED: … batch number is required"                                | Neither the invoice nor the pack was read. Type the batch from the invoice or the pack, **scan the pack**, or tick **No batch on invoice** on that line (§14.5). The expiry is still required                                                                                                                                                                                                                                                                                                                                                                         |
+| Receiving says "marked No batch on invoice, but there is no batch yet"              | The owner switched off automatic batch ids. Scan or type the batch from the pack, or ask the owner to switch them on again (Wholesale Desk → Settings → Receiving)                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Opening count says "N unit(s) from this batch were sold after it was counted"       | You tried to delete or correct a counted line that has since sold. Leave the line and fix the number with a stock adjustment (§14.2)                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Scanner types into the wrong place                                                  | Click the search box once. If it still fails, note the scanner model for the vendor                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Receipt prints nothing                                                              | **Print setup** → check the Windows default printer; use **Reprint** on the POS. The sale itself is saved either way                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Receipt prints twice                                                                | Two print dialogs: see §7.2 (5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Labels cut off or shifted                                                           | Record the geometry (§7.2) and tell the vendor                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| I forgot a user's PIN                                                               | The owner resets it from **Users** (asks for the owner's password). A forgotten **owner** PIN can be reset only by another owner. With a single owner, make a second owner account at the start (§5) so this cannot lock you out. The last resort is to restore a backup, which asks for a new owner PIN and password (§9.4)                                                                                                                                                                                                                                          |
+| Wholesale return: "Pay the customer back UGX …"                                     | The invoice is already paid, so the return value must be paid back (cash needs an open shift; or choose MoMo/card). Or choose "Keep any excess as account credit"                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Wholesale return: "Nothing to pay back"                                             | The invoice still owes money; the credit just reduces it. Leave the pay-back at zero                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Backup says "overdue"                                                               | Make a backup (§9). The warning clears itself                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Restore says "Update the app first"                                                 | The backup was made by a newer DawaTill than the one on this PC, or holds records this version cannot read. Nothing was changed. Install the newest installer, then restore (§9.4)                                                                                                                                                                                                                                                                                                                                                                                    |
+| Backups to Google Drive stopped after a week                                        | The Google app is still in **Testing**: set it to **In production** (§9.3 step 4), then connect again                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| A report says a date before today is not available                                  | Stock value, expiry at risk and receivables show **the position now**; they cannot show how it stood on a past day. Choose today (a later date projects the same figures forward)                                                                                                                                                                                                                                                                                                                                                                                     |
+| An alert e-mail never arrives for someone                                           | E-mail goes only to people who are switched on and whose role has "Use the notification centre"; and the **value at cost** is shown only to people with "See costs and profit" (§5)                                                                                                                                                                                                                                                                                                                                                                                   |
+| Receipt printer is chosen but prints through the Windows window                     | The app could not reach the named printer (off, unplugged, renamed) and used the print dialog instead; the yellow note under **Print setup** says why (§7.3)                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Backup restore says wrong passphrase                                                | Try the 24-word recovery key. Passphrases are case-sensitive                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Reports page missing for a user                                                     | Their role lacks **"Open business reports"** (§5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| PC very slow                                                                        | Close other programs. Check free disk space (needs at least 2 GB). Run the **Speed check** (§11) and send the numbers                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Power cut during a sale                                                             | Restart. A sale that was completed is there; a half-built cart is restored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Updates: "Updates from inside the app are not set up in this copy"                  | This copy was built without the update key (older or test build). Install the newest installer once (§15.2); after that **Update now** works                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Updates: "The update did not pass the safety check"                                 | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Updates: "Could not reach the update server"                                        | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Anything else                                                                       | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ---
 
@@ -716,7 +718,7 @@ Notes:
 Until the installer is **code signed**, Windows SmartScreen warns on first run (§2). Everything works
 with the warning; signing is about trust, not function. When you want to remove it:
 
-1. **Buy a code-signing certificate** from a certificate authority (an *OV* or *EV* certificate for
+1. **Buy a code-signing certificate** from a certificate authority (an _OV_ or _EV_ certificate for
    Windows). EV certificates remove the SmartScreen warning immediately; OV certificates build
    reputation over weeks. Expect an identity check on the company (Titanium Family Medicare
    Limited) and a yearly fee. The certificate is delivered as a `.pfx` file (or on a hardware
@@ -794,8 +796,8 @@ by itself.
    register (§14.1) and with its price set by you.
    **A pack with a 2D code (GS1 DataMatrix)**: scan the 2D code instead of typing. It finds the
    product by its barcode and fills the **batch** and **expiry** from the pack; both are marked
-   *from the pack code* and stay editable (editing one removes its mark). The serial number in the
-   code is never used as a batch. The same happens on **Receive**: scan the box in *Scan-to-tick* and
+   _from the pack code_ and stay editable (editing one removes its mark). The serial number in the
+   code is never used as a batch. The same happens on **Receive**: scan the box in _Scan-to-tick_ and
    a blank batch or expiry on the matching line is filled and marked.
 3. Enter the **quantity** in any unit (boxes, strips, pieces), the **expiry** (required: type
    `06/2028`), the **batch** if the pack shows one, and the **cost** if you know it (both optional).
@@ -941,24 +943,24 @@ the line: type it, scan the pack, or tick **No batch on invoice**.
 
 ### 14.6 The same on one page (checklist)
 
-| When | Do | Where |
-|---|---|---|
-| Day 1 | Fast movers: count the counter shelf and fridge | Products → Count opening stock |
-| Day 1 | New deliveries | Receive (tick **No batch on invoice** where needed) |
-| Day 1 to 3 | One shelf at a time, finish each section | Count opening stock |
-| Day 2 | Give barcodes to the packs that have none, print stickers | Products → "…" |
-| Day 2 | Print the scan book, put it at the counter | Products → "…" |
-| Day 3 | Back up (§9), check Reports → stock value against what you expect | Reports |
+| When       | Do                                                                | Where                                               |
+| ---------- | ----------------------------------------------------------------- | --------------------------------------------------- |
+| Day 1      | Fast movers: count the counter shelf and fridge                   | Products → Count opening stock                      |
+| Day 1      | New deliveries                                                    | Receive (tick **No batch on invoice** where needed) |
+| Day 1 to 3 | One shelf at a time, finish each section                          | Count opening stock                                 |
+| Day 2      | Give barcodes to the packs that have none, print stickers         | Products → "…"                                      |
+| Day 2      | Print the scan book, put it at the counter                        | Products → "…"                                      |
+| Day 3      | Back up (§9), check Reports → stock value against what you expect | Reports                                             |
 
 ### 14.7 When NDA publishes a newer register (vendor computer)
 
 Put the new file in `data/reference/nda/`, named for its list and month, and keep the older files
 beside it (an older registration is kept and marked "not in the current register"):
 
-| List | File name |
-|---|---|
-| Human medicines | `nda-register-human-YYYY-MM.xlsx` |
-| Human herbal | `nda-register-herbal-human-YYYY-MM.csv` |
+| List                     | File name                                           |
+| ------------------------ | --------------------------------------------------- |
+| Human medicines          | `nda-register-human-YYYY-MM.xlsx`                   |
+| Human herbal             | `nda-register-herbal-human-YYYY-MM.csv`             |
 | Local traditional herbal | `nda-register-local-traditional-herbal-YYYY-MM.csv` |
 
 Then:
@@ -1059,7 +1061,7 @@ Good to know:
   on the same screen if you prefer not to be told.
 - **No going backwards.** The app refuses an older version than the one it has.
 - Only the **owner** sees the Updates section by default, because an update makes a backup first and backups are an owner permission (§5). If you want a pharmacist to update too, give that role the permission "Set up, run and restore encrypted backups".
-- If the screen says *Updates from inside the app are not set up in this copy*, this copy was built
+- If the screen says _Updates from inside the app are not set up in this copy_, this copy was built
   before the update key existed (or is a test copy). Install the newest installer once; after that
   updates work from inside the app.
 
@@ -1068,11 +1070,11 @@ Good to know:
 Each brand has its **own** feed, so Titanium only ever receives Titanium builds (with the real
 licence keys), and the generic installer only generic ones:
 
-| Brand | Feed the app checks |
-|---|---|
-| default (public installer) | `https://downloads.dawatill.app/updates/default/latest.json` |
-| titanium | `https://downloads.dawatill.app/updates/titanium/latest.json` |
-| a future brand `<name>` | `https://downloads.dawatill.app/updates/<name>/latest.json` (add `brand/<name>.json`) |
+| Brand                      | Feed the app checks                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| default (public installer) | `https://downloads.dawatill.app/updates/default/latest.json`                          |
+| titanium                   | `https://downloads.dawatill.app/updates/titanium/latest.json`                         |
+| a future brand `<name>`    | `https://downloads.dawatill.app/updates/<name>/latest.json` (add `brand/<name>.json`) |
 
 To release:
 

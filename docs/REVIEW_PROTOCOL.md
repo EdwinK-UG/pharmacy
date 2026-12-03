@@ -21,11 +21,13 @@ NEEDS PRODUCT OWNER → ask the product owner in Antigravity; continue on unaffe
 ## Review scope: no double reviewing
 
 Claude has already reviewed **everything up to and including commit `2b9f3d4`**:
+
 - PRs #1–#3 (merged)
 - PR #4 at head `2b9f3d4c5e4c5ec7008d06bb25ecebbf3617b38c`, with the result CHANGES
   REQUESTED
 
 **Carbon reviews only what comes after that:**
+
 - **PR #4:** review only the new commits, `git diff 2b9f3d4..<new head>`, and confirm that
   every MUST/SHOULD item in Claude's review comment is fixed. Don't re-review the code that
   Claude already reviewed, unless the fixes changed it.

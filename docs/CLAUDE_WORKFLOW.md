@@ -7,11 +7,11 @@ this repo. This replaces the Antigravity/Carbon flow in `docs/REVIEW_PROTOCOL.md
 
 ## Roles
 
-| Role | Model | Lifetime | Started by |
-|---|---|---|---|
-| Orchestrator | Opus 5.5 (main planning session `session_013pwkAaykbnt2XU6Hjo5uxF`) | Whole project | — |
-| Implementer | Sonnet 5.5, high | **One session per milestone** | Orchestrator |
-| Reviewer | Opus 5.5, high | **One session per review round** | Implementer |
+| Role         | Model                                                               | Lifetime                         | Started by   |
+| ------------ | ------------------------------------------------------------------- | -------------------------------- | ------------ |
+| Orchestrator | Opus 5.5 (main planning session `session_013pwkAaykbnt2XU6Hjo5uxF`) | Whole project                    | —            |
+| Implementer  | Sonnet 5.5, high                                                    | **One session per milestone**    | Orchestrator |
+| Reviewer     | Opus 5.5, high                                                      | **One session per review round** | Implementer  |
 
 ## Implementer loop (one milestone)
 

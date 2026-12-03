@@ -13,7 +13,7 @@ Until M10 every desk wrote ops as a hard-coded stand-in (`usr-cashier`, `usr-cou
 shared placeholder "manager PIN" (`1234`) compared in the UI. PLAN §13 asks for role checks in the
 command layer (not only the UI), hashed PINs, a password for admin roles, an inactivity lock and an
 audit trail. The reviewer rules still apply: business records (voids, refunds, discounts, price
-changes) are kept; no *compliance* logging exists unless the owner asks; the pharmacist-on-duty rule
+changes) are kept; no _compliance_ logging exists unless the owner asks; the pharmacist-on-duty rule
 (`compliance.pharmacistOnDuty`) is an owner setting, default `off`.
 
 ## Decision
@@ -24,7 +24,7 @@ changes) are kept; no *compliance* logging exists unless the owner asks; the pha
    rebuilt like everything else. A leaver is switched off, never deleted, so history keeps names.
 2. **One permission table (`permissions.ts`), pure data.** Every op type maps to the permission(s)
    it needs (`requiredPermissions`, an exhaustive record: a new op without a decision does not
-   compile). A role either *allows* a permission or lets its holder *request* it: the op then needs
+   compile). A role either _allows_ a permission or lets its holder _request_ it: the op then needs
    a second user who has it outright, named as `approverUserId`. This single mechanism replaces
    every ad-hoc "manager PIN" (discounts, voids, refunds, negative stock, credit-limit override,
    quarantine write-off). The owner can override any other role with `role.permissions_set`; the
@@ -48,7 +48,7 @@ changes) are kept; no *compliance* logging exists unless the owner asks; the pha
    local, persisted in browser storage, never in the ledger) and the inactivity lock.
 7. **Sessions.** Who is signed in lives in the app (`AuthProvider`), not the ledger: a normal PIN
    switch writes no op (the actor is on every op already). The app stays mounted behind the lock
-   screen so a cart in progress survives a switch; while locked there is *no* current user, so a
+   screen so a cart in progress survives a switch; while locked there is _no_ current user, so a
    stray key press or timer cannot post an op under someone's name (`requireUser()` throws). The
    till locks after `security.autoLockMinutes` (owner setting, default 5) of inactivity.
 8. **Pharmacist on duty (`compliance.pharmacistOnDuty`, default `off`).** Rule logic is the rule
@@ -61,7 +61,7 @@ changes) are kept; no *compliance* logging exists unless the owner asks; the pha
    integrity button runs the existing hash-chain and stock check over the same ops. Alert-engine
    chatter is hidden by default.
 10. **Read permissions are UI-level.** Ops are the only writes, so the command layer enforces
-    every *change*. Who may *see* costs or the audit page (`costs.view`, `audit.view`) is decided
+    every _change_. Who may _see_ costs or the audit page (`costs.view`, `audit.view`) is decided
     in the UI from the same table.
 
 ## Deviations from PLAN.md
@@ -87,12 +87,14 @@ is asked again before the admin screen (step-up) (Q38). No PLAN change.
 ## Consequences
 
 ### Positive
+
 - Roles are enforced where data is written; the UI cannot forget a check.
 - One approval mechanism and dialog for every override; the approver is recorded on the op.
 - Nothing extra is logged for a rule that is off.
 
 ### Negative / Trade-offs
-- Anything that can run code in the till can name any actor: the bus enforces the *role table*,
+
+- Anything that can run code in the till can name any actor: the bus enforces the _role table_,
   not the authenticity of `actorUserId` (that is the sign-in service's job). This matches the
   rest of the local-first design; the hash chain and audit trail make misuse visible, not
   impossible.
@@ -101,6 +103,7 @@ is asked again before the admin screen (step-up) (Q38). No PLAN change.
 - Clearing browser storage clears the attempt counters. That needs access to the till already.
 
 ### Follow-up / Validation
+
 - **[VALIDATE]** which catalogue classes count as POM for the pharmacist-on-duty rule (reuses the
   Q17 mapping: Class A, B, C and Controlled).
 - Measure PIN verification time on the pilot PC (RUNBOOK, M14).

@@ -29,10 +29,10 @@ forecasting (§8.3) is a later milestone.
    - a lower tier -> `downgraded` (silent refresh, so it can escalate again later);
    - the same tier -> nothing, however often it runs; a dismissed alert stays dismissed until it
      escalates; an alert that no longer applies -> `alert.resolved`.
-   The command layer (`alert-guards.ts`) rejects a duplicate raise or queue with
-   `NotificationStateError`, so two tabs or a retry cannot double-alert; the evaluator ignores it.
-   Concurrent raises from two devices converge in the projection (first wins, only a strictly
-   higher tier changes an open alert); the next evaluation self-heals any difference.
+     The command layer (`alert-guards.ts`) rejects a duplicate raise or queue with
+     `NotificationStateError`, so two tabs or a retry cannot double-alert; the evaluator ignores it.
+     Concurrent raises from two devices converge in the projection (first wins, only a strictly
+     higher tier changes an open alert); the next evaluation self-heals any difference.
 3. **Rules.** Expiry: lead times in days with a severity each (UI: "6, 3, 1 months" = 180/90/30
    days); the tightest lead reached decides the tier and severity; an expired batch with stock is
    always critical. Stock: a fixed quantity in any unit (converted to base units per product),
@@ -95,7 +95,7 @@ forecasting (§8.3) is a later milestone.
 Implements §8.1 and §8.2 for expiry and fixed-quantity stock alerts, the in-app centre and
 e-mail. **Not built** (not in the HANDOFF M08 row): days-of-cover (seam only), SMS delivery
 (interface only), desktop/PWA OS push, Excel/PDF attachments (M13 owns exports), supplier
-return-window *tracking* (the alert shows "return by" when the supplier has a return policy),
+return-window _tracking_ (the alert shows "return by" when the supplier has a return policy),
 expiry dashboard and actions (M13), dead/slow stock and ABC/VED, recall handling, licence and
 renewal reminders, cold-chain logs, cloud-evaluated alerts. WhatsApp is a "Share via WhatsApp"
 link that opens the share sheet with the summary. See Q28.

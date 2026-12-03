@@ -323,14 +323,21 @@ export async function readPhotoPages(
     let small: RasterImage | null = null;
     let firstTokens: PositionedTextToken[] | null = null;
     const codec = options.codec ?? browserRasterCodec();
+    // Probe results by turn, so a turn is never OCRed twice for one page.
+    const probed = new Map<number, ReturnType<typeof orientationStats>>();
     const probeScore = async (img: RasterImage, t: number) => {
+      const hit = probed.get(t);
+      if (hit) return hit;
       probes++;
+      let st: ReturnType<typeof orientationStats>;
       try {
         const r = await ocr.predict(await codec.encode(rotateQuarterTurns(img, t)));
-        return orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
+        st = orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
       } catch {
-        return orientationStats([]); // a probe that fails never wins: the page stays as stored
+        st = orientationStats([]); // a probe that fails never wins: the page stays as stored
       }
+      probed.set(t, st);
+      return st;
     };
 
     if (canProbe) {
@@ -371,10 +378,12 @@ export async function readPhotoPages(
     if (turns === 0 && small && !looksUpright(orientationStats(firstTokens))) {
       const first = orientationStats(firstTokens);
       const tO = nowMs();
-      let best = { turns: 0, score: first.score };
+      // Compare like with like: the candidates are scored on the small copy, so the page as stored is
+      // scored on the small copy too (not by the full-size first pass, which reads far more and would
+      // out-score every probe of a page that fills only part of the frame).
+      let best = { turns: 0, score: (await probeScore(small, 0)).score };
       for (const t of candidateTurns(first)) {
         const st = await probeScore(small, t);
-        // A downscaled probe reads less than the full pass: it must still win clearly.
         if (st.score > best.score * ROTATION_MARGIN && st.score > 0.05)
           best = { turns: t, score: st.score };
       }

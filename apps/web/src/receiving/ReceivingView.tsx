@@ -646,7 +646,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         setDraft(matched);
         setConfidences(extracted.draft.confidences);
         setStatusBanner(
-          `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
+          extracted.draft.templateRejected
+            ? 'The saved photo layout for this supplier did not fit this page. Open "Photo columns" below, set the columns, and read it again.'
+            : `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
         );
       }
     } catch (err) {

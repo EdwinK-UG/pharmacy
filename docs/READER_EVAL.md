@@ -47,17 +47,17 @@ If Playwright's own Chromium is not installed (cloud containers), the harness us
 
 ### Options
 
-| Option                   | Meaning                                                                                                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--truth <dir>`          | one ground-truth JSON per invoice (format below)                                                                                                              |
-| `--images-root <dir>`    | image paths in the truth are relative to this; paths that escape it are refused                                                                               |
-| `--catalogue <csv>`      | products to match descriptions against: `id,brand_name,generic_name,strength,dosage_form` (+ optional `pack_base_qty`); header names are case-insensitive       |
-| `--nda <json>`           | the NDA dictionary (default: the app's `apps/web/src/reference/nda-dictionary.json`)                                                                          |
-| `--out <file>`           | the report                                                                                                                                                    |
-| `--flags <spec>`         | one run: `default`, `none`, `all`, or a list such as `blue-ink,deskew`, or `+blue-ink,-cleanup` (relative to the app default)                                 |
-| `--variants "n=spec;..."`| several runs to compare; the first is the baseline. `--ab` = baseline, each flag alone, and all                                                              |
-| `--assert "rate>=pct,..."` | exit 1 when a headline rate of one variant is below a floor (used by CI)                                                                                    |
-| `--limit <n>`, `--chromium <path>`, `--aggregate-only` / `--no-aggregate-only`, `--dump-pages <file>` | as above |
+| Option                                                                                                | Meaning                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--truth <dir>`                                                                                       | one ground-truth JSON per invoice (format below)                                                                                                          |
+| `--images-root <dir>`                                                                                 | image paths in the truth are relative to this; paths that escape it are refused                                                                           |
+| `--catalogue <csv>`                                                                                   | products to match descriptions against: `id,brand_name,generic_name,strength,dosage_form` (+ optional `pack_base_qty`); header names are case-insensitive |
+| `--nda <json>`                                                                                        | the NDA dictionary (default: the app's `apps/web/src/reference/nda-dictionary.json`)                                                                      |
+| `--out <file>`                                                                                        | the report                                                                                                                                                |
+| `--flags <spec>`                                                                                      | one run: `default`, `none`, `all`, or a list such as `blue-ink,deskew`, or `+blue-ink,-cleanup` (relative to the app default)                             |
+| `--variants "n=spec;..."`                                                                             | several runs to compare; the first is the baseline. `--ab` = baseline, each flag alone, and all                                                           |
+| `--assert "rate>=pct,..."`                                                                            | exit 1 when a headline rate of one variant is below a floor (used by CI)                                                                                  |
+| `--limit <n>`, `--chromium <path>`, `--aggregate-only` / `--no-aggregate-only`, `--dump-pages <file>` | as above                                                                                                                                                  |
 
 ### Truth format
 
@@ -65,15 +65,32 @@ One JSON per invoice, as the private set uses it:
 
 ```json
 {
-  "supplier": "...", "invoice_number": "...", "invoice_date": "YYYY-MM-DD", "currency": "UGX",
+  "supplier": "...",
+  "invoice_number": "...",
+  "invoice_date": "YYYY-MM-DD",
+  "currency": "UGX",
   "images": [{ "file": "a-p1.jpg", "page": 1, "role": "page" }],
-  "line_items": [{
-    "description": "...", "pack": "...", "qty": 5, "free_qty": 0, "batch": "...",
-    "expiry": "YYYY-MM", "expiry_raw": "30-Sep-27", "unit_price": 12500, "amount": 62500,
-    "row_no": 1, "page": 1, "uncertain": ["batch"], "product_id": "optional"
-  }],
+  "line_items": [
+    {
+      "description": "...",
+      "pack": "...",
+      "qty": 5,
+      "free_qty": 0,
+      "batch": "...",
+      "expiry": "YYYY-MM",
+      "expiry_raw": "30-Sep-27",
+      "unit_price": 12500,
+      "amount": 62500,
+      "row_no": 1,
+      "page": 1,
+      "uncertain": ["batch"],
+      "product_id": "optional"
+    }
+  ],
   "totals": { "grand_total": 92500 },
-  "has_batch_numbers": true, "pen_marks": [], "layout_notes": "..."
+  "has_batch_numbers": true,
+  "pen_marks": [],
+  "layout_notes": "..."
 }
 ```
 
@@ -120,23 +137,27 @@ Metrics (`rate` = `ok / n`; `n` is always shown so a rate on three lines is visi
 Each is switchable so the private set can be A/B-tested without a code change
 (`--variants`, or in the app `localStorage['dawa.reader.flags']`, e.g. `all`, `none`, `+blue-ink`).
 
-| Flag            | What it does                                                                                                                                                                                                                                                                                                                                                                                                           | App default |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `blue-ink`      | 2a. Before OCR, repaints blue/violet ballpoint to paper colour. Paper colour is estimated per block; a pixel is ink when blue is not absorbed while red/green are (`b' - min(r', g')` against that paper), so black print on a bluish photo is untouched. Where ink lies over print, the print under it is kept dark (unmixed from the stroke's brightness). Black ink cannot be told from print by colour and stays. | off         |
-| `deskew`        | 2b. Finds the sheet (biggest bright blob, Otsu), takes its four corners, warps it upright with a homography; falls back to text-line skew (projection profile) when the page is cut off by the frame or the outline is not a sane quadrilateral; returns the image **unchanged** when neither is trustworthy (`reason` in the report). Cannot fix a page rotated 90 degrees.                                           | off         |
+| Flag            | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | App default |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- |
+| `blue-ink`      | 2a. Before OCR, repaints blue/violet ballpoint to paper colour. Paper colour is estimated per block; a pixel is ink when blue is not absorbed while red/green are (`b' - min(r', g')` against that paper), so black print on a bluish photo is untouched. Where ink lies over print, the print under it is kept dark (unmixed from the stroke's brightness). Black ink cannot be told from print by colour and stays.                                                                                                                                                                                                                            | off         |
+| `deskew`        | 2b. Finds the sheet (biggest bright blob, Otsu), takes its four corners, warps it upright with a homography; falls back to text-line skew (projection profile) when the page is cut off by the frame or the outline is not a sane quadrilateral; returns the image **unchanged** when neither is trustworthy (`reason` in the report). Cannot fix a page rotated 90 degrees.                                                                                                                                                                                                                                                                     | off         |
 | `reference`     | 2c. `matchInvoiceLine` also returns NDA / non-drug **suggestions** for a line the catalogue could not settle, via `rankCandidates`. Order: learned alias, GTIN, catalogue fuzzy (these win and hide suggestions when confident, score >= 0.8), then NDA, then the non-drug list (a consumable-looking line gets only the latter). `bestMatch` is never a reference entry; the clerk picks a chip to start a new product, which opens Quick Add prefilled and checked. Nothing is created automatically. In the app only the first 10 unsettled lines of an import are ranked at once (about 8 ms a line); the others get a "Suggest names" link. | on          |
-| `layout-memory` | 2d. (1) Columns found on a page with a header are carried to the next pages of the same invoice (continuation pages rarely repeat the header). (2) The clerk can confirm or correct the columns of a photo (panel under the grid) and "remember for this supplier": saved with `supplier.template_saved`, `sourceKind: 'ocr'`, and used for that supplier's next photo when its header cannot be read. In the harness the first invoice of each supplier teaches the layout for the rest. | on          |
-| `row-check`     | 2d. Flags a row whose qty x rate differs from its amount (0.5 %) and ambers the three cells.                                                                                                                                                                                                                                                                                                                           | on          |
-| `cleanup`       | 2e. Batch cell: drops strike-through runs and tick marks, flags a struck cell (amber, "check it against the pack"); empties a cell that is only pen. (Expiry parsing of `dd-Mon-yy`, `MM/YY`, `MMM-YYYY`, glued and OCR-slipped forms such as `0ct`, is plain parsing and always on.)                                                                                                                                    | on          |
+| `layout-memory` | 2d. (1) Columns found on a page with a header are carried to the next pages of the same invoice (continuation pages rarely repeat the header). (2) The clerk can confirm or correct the columns of a photo (panel under the grid) and "remember for this supplier": saved with `supplier.template_saved`, `sourceKind: 'ocr'`, and used for that supplier's next photo when its header cannot be read. In the harness the first invoice of each supplier teaches the layout for the rest.                                                                                                                                                        | on          |
+| `row-check`     | 2d. Flags a row whose qty x rate differs from its amount (0.5 %) and ambers the three cells.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | on          |
+| `cleanup`       | 2e. Batch cell: drops strike-through runs and tick marks, flags a struck cell (amber, "check it against the pack"); empties a cell that is only pen. (Expiry parsing of `dd-Mon-yy`, `MM/YY`, `MMM-YYYY`, glued and OCR-slipped forms such as `0ct`, is plain parsing and always on.)                                                                                                                                                                                                                                                                                                                                                            | on          |
 
 **Orientation (always on, not a flag).** A photo stored sideways (landscape pixels and no EXIF tag;
 gallery and WhatsApp images often are) or upside down still gives OCR tokens, but as tall thin boxes of
 single characters (90 / 270 degrees) or low-confidence gibberish (180). No header is found, so no
 lines come out. `readPhotoPages` therefore checks every photo: a **landscape** photo skips the full
-pass and tries 90 then 270 degrees on a 768 px copy ; a portrait
-photo whose full pass does not look upright (median box aspect below 1, mean confidence below 0.85, or
-few word-like tokens) tries the candidate turns on the small copy, scored by mean confidence x
-share of word-like tokens x box aspect, and is read again if one clearly wins (1.25x). A page that
+pass and tries 90 then 270 degrees on a 768 px copy. A turn is accepted only if the probe reads like
+upright text (8+ tokens, wide boxes, confidence 0.75 or more): PaddleOCR reads upright text turned
+sideways well, but in tall boxes, so a score alone must never turn a page; otherwise the page is read as
+stored. A portrait photo (or a landscape one no probe accepted) whose full pass does not look upright
+(median box aspect below 1, mean confidence below 0.85, or few word-like tokens) tries the candidate
+turns on the small copy, scored by mean confidence x share of word-like tokens x box aspect, and is
+read again if one clearly wins (1.25x). The page as stored is scored on the same small copy (like with
+like), and no turn is OCRed twice for a page. A page that
 already reads upright costs nothing but a 768 px decode. The chosen rotation and the number of
 probes are in `perImage[].preprocess.rotationDeg` / `orientationProbes`, the time in
 `timings.orientationMs`. Measured here (synthetic, wasm): about 2 s extra for a page that needs one
@@ -172,10 +193,10 @@ CI runs the gate (`reader-eval.mjs --variants "default=default;all=all" --assert
 Measured on the synthetic set (this container, headless Chromium, wasm, one CPU thread; the numbers
 are about the synthetic renderer, **not** a forecast for real photos):
 
-| Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
-| --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) | 50.3 | 46.0 | 50.3 | 50.3 | 50.3 | 45.0 | 45.9 | 46.2 | 4785 |
-| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.4 | 100.0 | 100.0 | 4833 |
+| Variant (flags)              | Line recall | Precision |   Qty |  Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
+| ---------------------------- | ----------: | --------: | ----: | ----: | -----: | ----: | -----: | ----------: | ---------------: |
+| default (what the app ships) |        50.3 |      46.0 |  50.3 |  50.3 |   50.3 |  45.0 |   45.9 |        46.2 |             4785 |
+| all                          |       100.0 |     100.0 | 100.0 | 100.0 |  100.0 |  95.4 |  100.0 |       100.0 |             4833 |
 
 The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
 `layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated
@@ -200,6 +221,6 @@ set has no misread row to flag. Their unit tests cover them.
 - Orientation is detected from OCR output only; a page with almost no text (a photo of a pack, a blank sheet) is left as stored.
 - A multi-page invoice is read as pages of one invoice; the GRN archive keeps the **first** photo as
   the original document (carry-over: archive every page).
-- Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the
+- A saved layout that fits a page badly (fewer than 60 % of the rows with qty, rate and amount agree; with fewer than three such rows, none agrees) yields no lines and the app says so ("the saved photo layout did not fit this page"). Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the
   columns confirmed again.
 - An expiry that was readable only after repairing an OCR slip is shown amber. Row check flags, it never corrects: the clerk confirms every cell.

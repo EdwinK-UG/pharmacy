@@ -28,27 +28,27 @@ runs, baseline and PERF1 measured back to back in the same session.
 
 ## Where start-up time goes (baseline, 5,098 products, one core, about 4x)
 
-| Step | At (ms from page start) |
-|---|---|
-| JavaScript loaded and running (`main`) | 390 |
-| Database file open (SQLite WASM and OPFS) | 750 |
-| Migrations checked, licence and bus ready | 940 |
-| Auth settled, sign-in screen showing | 1,090 |
-| Catalogue read from the database (about 600 ms of reads) | 2,000 |
-| Search index built | 2,650 |
+| Step                                                     | At (ms from page start) |
+| -------------------------------------------------------- | ----------------------- |
+| JavaScript loaded and running (`main`)                   | 390                     |
+| Database file open (SQLite WASM and OPFS)                | 750                     |
+| Migrations checked, licence and bus ready                | 940                     |
+| Auth settled, sign-in screen showing                     | 1,090                   |
+| Catalogue read from the database (about 600 ms of reads) | 2,000                   |
+| Search index built                                       | 2,650                   |
 
 ## Results
 
 In-page marks (ms from page start; lower is better), medians of 5 runs:
 
-| Mode | Metric | Before | After PERF1 |
-|---|---|---|---|
-| 4 cores, unthrottled | sign-in screen showing | 303 | **253** |
-| 4 cores, unthrottled | Sell search ready (index built) | 807 | **680** |
-| 4 cores, main thread 4x | sign-in screen showing | 736 | **701** |
-| 4 cores, main thread 4x | Sell search ready | 1,418 | **1,354** |
-| one core shared, about 4x everywhere | sign-in screen showing | 974 | 1,102 (within noise; earlier runs 850 to 1,000) |
-| one core shared, about 4x everywhere | Sell search ready | 2,421 | 2,641 (earlier runs 2,000 to 2,200) |
+| Mode                                 | Metric                          | Before | After PERF1                                     |
+| ------------------------------------ | ------------------------------- | ------ | ----------------------------------------------- |
+| 4 cores, unthrottled                 | sign-in screen showing          | 303    | **253**                                         |
+| 4 cores, unthrottled                 | Sell search ready (index built) | 807    | **680**                                         |
+| 4 cores, main thread 4x              | sign-in screen showing          | 736    | **701**                                         |
+| 4 cores, main thread 4x              | Sell search ready               | 1,418  | **1,354**                                       |
+| one core shared, about 4x everywhere | sign-in screen showing          | 974    | 1,102 (within noise; earlier runs 850 to 1,000) |
+| one core shared, about 4x everywhere | Sell search ready               | 2,421  | 2,641 (earlier runs 2,000 to 2,200)             |
 
 20,000 products (the PLAN §4.1 reference pharmacy), main thread throttled 4x, `e2e/performance.spec.ts`:
 

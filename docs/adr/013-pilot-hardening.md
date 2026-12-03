@@ -33,7 +33,7 @@ Once the pilot has a real ledger, three things stop being optional:
   written inside the same transaction as the step it records, so a step and its version commit or
   roll back together. It is deliberately **not** a table: a backup snapshot dumps every user table
   (Q56), so a version table would travel in a backup and a restore would overwrite this install's
-  real version with the backup's. The header describes the schema of *this file*.
+  real version with the backup's. The header describes the schema of _this file_.
 - **Each step runs in one transaction** (SQLite DDL is transactional), including its data backfill.
   A power cut leaves the database exactly as before the step; the next start repeats it.
 - **Steps must be idempotent** too. A database written before versioning has version 0 with all
@@ -144,15 +144,18 @@ None. §4.1 and §16 asked for performance budgets in CI and crash safety; this 
 ## Consequences
 
 ### Positive
+
 - A power cut during any schema change is safe, and old databases upgrade in order.
 - The budgets are enforced on every relevant change and nightly, with numbers in the run summary.
 
 ### Negative / Trade-offs
+
 - The perf job takes about 10 minutes (seeding dominates), so it is path-filtered.
 - CPU throttling does not slow workers (above): cold start on the 4 GB PC is unproven.
 - SIGKILL is not a power cut (see above).
 
 ### Follow-up / Validation
+
 - Re-measure on the real 4 GB PC (RUNBOOK §9): upgrade step, search/scan, scrypt, Argon2id,
   snapshot/restore, 2-year reports, largest export.
 - Phase 2 (sync): a migration list shared by several devices needs a rule for devices on different

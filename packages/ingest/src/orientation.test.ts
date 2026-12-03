@@ -207,3 +207,21 @@ describe('orientation timing', () => {
     expect(p?.preprocess.rotationDeg).toBe(0);
   });
 });
+
+describe('orientation probes are not repeated, and compare like with like (follow-up)', () => {
+  it('a landscape page no probe accepts reuses the 90/270 probes in the portrait check', async () => {
+    // Landscape photo whose every orientation reads badly: 90, 270 (landscape probes), then the full
+    // pass, then probe 0 (baseline); 90 and 270 are NOT probed again; 180 is probed once.
+    ocrCalls = 0;
+    const bad: OcrEngine = {
+      predict: () => {
+        ocrCalls++;
+        return Promise.resolve([{ items: items(sideways) }]);
+      },
+    };
+    const [p] = await readPhotoPages([photo(1)], bad, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(0);
+    expect(ocrCalls).toBe(2 + 1 + 1 + 0); // 90, 270, full pass, probe 0 (90 and 270 reused)
+    expect(p?.preprocess.orientationProbes).toBe(3);
+  });
+});

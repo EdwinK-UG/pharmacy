@@ -10,30 +10,30 @@ already reviewed), and the document the product owner reads before the pilot.
 
 ## 1. Milestone pull requests
 
-| Milestone | PR | What |
-|---|---|---|
-| M00 | #1 | Kick-off plan, ADR template, questions log |
-| M01 | #2 | pnpm + Turborepo monorepo, Tauri 2 shell, CI, Windows installer job |
-| M02 | #3 | Spikes: dual SQLite/Kysely (OPFS + native), 20k search, offline PaddleOCR (ADR-002 to 004) |
-| M03 | #4 | Core ledger: ULID, HLC, hash chain, command bus, projections, money/units/FEFO |
-| M04 | #6 | Catalogue, INN seeds, importer stubs, quick-add, demo generator |
-| M05 | #7 | Retail POS: search, scanner/GS1, shorthand, shifts, Z-report, background printing |
-| M06 | #8 | Receiving (GRN), invoice ingestion (CSV/XLSX/PDF/photo OCR), data capture kit |
-| M07 | #9 | Wholesale desk: accounts, price lists, invoices, credit, returns to quarantine |
-| M08 | #10 | Alerts and notifications (+ M07 carry-overs) |
-| M09 | #11 | Labels and receipts (+ M08 carry-overs) |
-| M10 | #12 | Users, roles, PIN switching, audit viewer (+ M09 label carry-overs) |
-| M11 | #13 | Licensing and branding (+ M10 carry-overs) |
-| M12 | #14 | Encrypted backup and restore, Google Drive |
-| M13 | #15 | Reports, Excel and PDF export |
-| M14 | #16 | Pilot hardening (this milestone) |
-| tracking | #5 | "Phase 1 tracking": the long-lived PR into the default branch, **not to be merged until pilot release** |
+| Milestone | PR  | What                                                                                                    |
+| --------- | --- | ------------------------------------------------------------------------------------------------------- |
+| M00       | #1  | Kick-off plan, ADR template, questions log                                                              |
+| M01       | #2  | pnpm + Turborepo monorepo, Tauri 2 shell, CI, Windows installer job                                     |
+| M02       | #3  | Spikes: dual SQLite/Kysely (OPFS + native), 20k search, offline PaddleOCR (ADR-002 to 004)              |
+| M03       | #4  | Core ledger: ULID, HLC, hash chain, command bus, projections, money/units/FEFO                          |
+| M04       | #6  | Catalogue, INN seeds, importer stubs, quick-add, demo generator                                         |
+| M05       | #7  | Retail POS: search, scanner/GS1, shorthand, shifts, Z-report, background printing                       |
+| M06       | #8  | Receiving (GRN), invoice ingestion (CSV/XLSX/PDF/photo OCR), data capture kit                           |
+| M07       | #9  | Wholesale desk: accounts, price lists, invoices, credit, returns to quarantine                          |
+| M08       | #10 | Alerts and notifications (+ M07 carry-overs)                                                            |
+| M09       | #11 | Labels and receipts (+ M08 carry-overs)                                                                 |
+| M10       | #12 | Users, roles, PIN switching, audit viewer (+ M09 label carry-overs)                                     |
+| M11       | #13 | Licensing and branding (+ M10 carry-overs)                                                              |
+| M12       | #14 | Encrypted backup and restore, Google Drive                                                              |
+| M13       | #15 | Reports, Excel and PDF export                                                                           |
+| M14       | #16 | Pilot hardening (this milestone)                                                                        |
+| tracking  | #5  | "Phase 1 tracking": the long-lived PR into the default branch, **not to be merged until pilot release** |
 
 ## 2. Measured numbers
 
 **Read this before trusting any "4x" figure.** Chromium's CPU throttle (`Emulation.setCPUThrottlingRate`)
 slows the page's **main thread only**. This app runs SQLite-WASM and the POS search index in
-**dedicated workers, which the throttle does not slow**. So a "4x" figure is a *lower bound* for a PC
+**dedicated workers, which the throttle does not slow**. So a "4x" figure is a _lower bound_ for a PC
 that is really 4x slower, not a stand-in for it. To be honest about that, the performance spec also
 computes the **uniform-4x upper bound** (4 x the unthrottled figure, as if the workers were slowed
 too). **None of these is a measurement on the real 4 GB PC**; that is the go/no-go in
@@ -45,13 +45,13 @@ Reference pharmacy: **20,000 products with stock and 2 years of sales** in the a
 SQLite-WASM database (OPFS), measured with the main thread throttled 4x in headless Chromium on a development
 machine (the CI runner has different hardware; the CI job prints its own numbers in the run summary).
 
-| Budget (PLAN §4.1) | Target | Unthrottled | Main thread throttled 4x (lower bound) | Uniform-4x upper bound (4 x unthrottled) |
-|---|---|---|---|---|
-| Keystroke to search results rendered | < 50 ms p95 | p95 4 ms (max 5 ms) | **p95 30 ms** (median 10 ms, max 32 ms) | p95 16 ms: **inside the budget** (asserted in CI) |
-| Scan to line added | < 100 ms | max 2 ms | **max 10 ms** (median 5 ms) | max 8 ms: **inside the budget** (asserted in CI) |
-| 3-item cash sale, first scan to receipt printing | < 10 s, at most 12 keystrokes/scans, no mouse | n/a | **0.53 s** (3 scans + F9 = 4 events) | not computed (the time is dominated by test driver round trips) |
-| Cold start to ready-to-sell, including PIN and first search | < 3 s desktop, < 4 s PWA | 2.3 s | 3.7 s | **9.1 s: over the budget; AT RISK** (not proven either way for the real PC) |
-| Power cut mid-sale | completed sales never lost; cart restored | see 2.3 | see 2.3 | see 2.3 |
+| Budget (PLAN §4.1)                                          | Target                                        | Unthrottled         | Main thread throttled 4x (lower bound)  | Uniform-4x upper bound (4 x unthrottled)                                    |
+| ----------------------------------------------------------- | --------------------------------------------- | ------------------- | --------------------------------------- | --------------------------------------------------------------------------- |
+| Keystroke to search results rendered                        | < 50 ms p95                                   | p95 4 ms (max 5 ms) | **p95 30 ms** (median 10 ms, max 32 ms) | p95 16 ms: **inside the budget** (asserted in CI)                           |
+| Scan to line added                                          | < 100 ms                                      | max 2 ms            | **max 10 ms** (median 5 ms)             | max 8 ms: **inside the budget** (asserted in CI)                            |
+| 3-item cash sale, first scan to receipt printing            | < 10 s, at most 12 keystrokes/scans, no mouse | n/a                 | **0.53 s** (3 scans + F9 = 4 events)    | not computed (the time is dominated by test driver round trips)             |
+| Cold start to ready-to-sell, including PIN and first search | < 3 s desktop, < 4 s PWA                      | 2.3 s               | 3.7 s                                   | **9.1 s: over the budget; AT RISK** (not proven either way for the real PC) |
+| Power cut mid-sale                                          | completed sales never lost; cart restored     | see 2.3             | see 2.3                                 | see 2.3                                                                     |
 
 Seeding the reference pharmacy took 3.6 minutes in the browser.
 
@@ -85,7 +85,7 @@ in the worker (on a faster machine).
 ### 2.3 Crash safety (M14)
 
 - `packages/core/src/crash-recovery.test.ts`: a child process sells against a WAL, `synchronous =
-  FULL` file database and is SIGKILLed at varied moments six times in a row. Every announced sale
+FULL` file database and is SIGKILLed at varied moments six times in a row. Every announced sale
   is present and whole, `PRAGMA integrity_check` is ok, the hash chain verifies, projections equal a
   rebuild from the ops, and the till continues on the same chain. Repeated five times with no failure.
 - `e2e/crash.spec.ts`: the whole browser is SIGKILLed mid-cart on a persistent profile and started
@@ -107,21 +107,21 @@ in the worker (on a faster machine).
 
 ## 3. Deviations from PLAN.md and ADRs
 
-| ADR | Topic | Deviation from PLAN |
-|---|---|---|
-| 001 | Tauri CSP, PWA scaffold | none |
-| 002 | Dual SQLite behind Kysely | none; documents that the PWA's OPFS pool uses a rollback journal (accepted), the desktop uses WAL |
-| 003 | Search index (20k) | none |
-| 004 | Offline PaddleOCR ONNX | none |
-| 005 | Receiving parsers | libraries recorded (`xlsx`, `pdfjs-dist`) |
-| 006 | Wholesale ledger design | settings are ops; returns go to a quarantined batch |
-| 007 | Alerts and notifications | trimmed scope, see Q28 (days-of-cover, SMS, push, recalls and others not built) |
-| 008 | Labels and receipts | none (raw printing writer left to the pilot printer, see §5) |
-| 009 | Users, roles, credentials | interpretations Q36 to Q38; no PLAN change |
-| 010 | Licensing and branding | none |
-| 011 | Backup and restore | **deviation:** a logical snapshot read through the shared executor instead of `VACUUM INTO` (Q56), because the browser worker and the Tauri bridge give no file copy and a byte copy cannot leave credentials out |
-| 012 | Reports and exports | none; "customer credit ageing" is receivables ageing |
-| 013 | Pilot hardening | none; `PRAGMA user_version` is the schema version store (not a table), because a backup snapshot dumps every table |
+| ADR | Topic                     | Deviation from PLAN                                                                                                                                                                                               |
+| --- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 001 | Tauri CSP, PWA scaffold   | none                                                                                                                                                                                                              |
+| 002 | Dual SQLite behind Kysely | none; documents that the PWA's OPFS pool uses a rollback journal (accepted), the desktop uses WAL                                                                                                                 |
+| 003 | Search index (20k)        | none                                                                                                                                                                                                              |
+| 004 | Offline PaddleOCR ONNX    | none                                                                                                                                                                                                              |
+| 005 | Receiving parsers         | libraries recorded (`xlsx`, `pdfjs-dist`)                                                                                                                                                                         |
+| 006 | Wholesale ledger design   | settings are ops; returns go to a quarantined batch                                                                                                                                                               |
+| 007 | Alerts and notifications  | trimmed scope, see Q28 (days-of-cover, SMS, push, recalls and others not built)                                                                                                                                   |
+| 008 | Labels and receipts       | none (raw printing writer left to the pilot printer, see §5)                                                                                                                                                      |
+| 009 | Users, roles, credentials | interpretations Q36 to Q38; no PLAN change                                                                                                                                                                        |
+| 010 | Licensing and branding    | none                                                                                                                                                                                                              |
+| 011 | Backup and restore        | **deviation:** a logical snapshot read through the shared executor instead of `VACUUM INTO` (Q56), because the browser worker and the Tauri bridge give no file copy and a byte copy cannot leave credentials out |
+| 012 | Reports and exports       | none; "customer credit ageing" is receivables ageing                                                                                                                                                              |
+| 013 | Pilot hardening           | none; `PRAGMA user_version` is the schema version store (not a table), because a backup snapshot dumps every table                                                                                                |
 
 The questions log (`docs/QUESTIONS.md`) records every default. Answered by the product owner:
 Q05 (compliance opt-in), Q23 (wholesale returns pay back by default), Q39 (default roles) and Q41
@@ -131,7 +131,7 @@ Q05 (compliance opt-in), Q23 (wholesale returns pay back by default), Q39 (defau
 ## 4. What changed in M14 (for the final review)
 
 - **Schema migrations (ADR-013):** versioned, ordered, one transaction per step (`PRAGMA
-  user_version`), refuse-newer, optional rebuild step. The M13 `movement_id` ALTER and backfill are
+user_version`), refuse-newer, optional rebuild step. The M13 `movement_id` ALTER and backfill are
   now atomic, and the backfill is exact (it reads the line/movement pairs out of the
   `sale.completed` op instead of guessing).
 - **Q23:** a wholesale return pays back the part the invoice no longer owes (cash from a shift, or
@@ -181,23 +181,23 @@ pull-forward of several of them:
 Every review MUST item was fixed before its PR merged. The SHOULD/NIT/carry-over items were each
 routed to a later milestone by `docs/REVIEW_GUIDE.md` §7. Status at the end of M14:
 
-| Item (source) | Status | Reason |
-|---|---|---|
-| M12 SHOULD: wrap `finishRestoreRecords` in `serial()` (M12 review) | **Fixed in M13**, confirmed by the M13 review | |
-| M13 SHOULD: `movement_id` backfill not crash-safe | **Fixed in M14** | one transaction with the ALTER (ADR-013) |
-| M13 NIT: backfill skips lines it could link exactly | **Fixed in M14** | exact link via the op payload |
-| M13 NIT: ADR-012 §7 and §8 wording | **Fixed in M14** | |
-| M08: a real migration/versioning mechanism before the pilot | **Fixed in M14** | ADR-013 |
-| M10: `batch.status_changed` release needs a permission; system principal; approver cleared on user switch | **Fixed in M11** (Q39, Q52 and tests) | |
-| M10/M09 NITs (label grouping by base unit, phone numbers on labels, `buildLine` warnings) | **Fixed in M10/M11** (Q33, Q53) | |
-| M06: mirror OCR models to a GitHub Release | **Code done in M14; the release itself is manual** | releases cannot be created from the implementing session; one click, RUNBOOK §1.5 |
-| M06: PWA runtime caching for `/ocr-models/` and `/ort/` | **Done** (CacheFirst in `vite.config.ts`) | |
-| M11 NIT: after licence recovery the owner may have to sign in twice | **Open, not fixed** | `RecoveryScreen` has its own `AuthProvider`; the cost is one extra PIN entry in a rare recovery flow, and keeping the session across the swap risks the "no anonymous identity once users exist" rule that Q55 relies on. Revisit with sync |
-| M07 NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in partial refunds, unapplied account credit | **Fixed in M08/M14** | `appliedToInvoiceUgx` is carried in the payload; a walk-in is always paid back in full; account credit is now an explicit per-return choice (Q23) |
-| M08: outbox coverage by alert id; PWA cancel sweep over all rows | **Fixed in M09** (test "even behind 20+ live ones") | |
-| M13 NIT carry-over: measure 2-year groupings and the largest export on the pilot PC | **Open: a manual pilot step** | RUNBOOK §11 items 5 and 9; the in-app Speed check times the groupings |
-| First-run browser settings in `localStorage` (this PC's licence device key, the backup key set, **and the ledger device id** `dawa.deviceId`) can be lost by a hard kill within seconds of being written | **Open, documented** | Chromium flushes `localStorage` late. A lost device key gives "Licence needed" (Q55); a lost backup key set means using the printed recovery key; a lost device id starts a new device chain on the same ledger, so a shift opened under the old id cannot be closed on the new one (the owner/vendor resolves it). No sale data is lost. RUNBOOK §11 says to wait a minute after activation and key set-up. Fix in Phase 2: store them in the database (a device id row needs thought about restores, which replace every table) |
-| ADR-011 §4 "honest limit": a forged op chain with a forged `ledger.restored` op verifies on a never-restored ledger | **Open, documented** | needs a second device holding the chain head (Phase 2) |
+| Item (source)                                                                                                                                                                                            | Status                                              | Reason                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M12 SHOULD: wrap `finishRestoreRecords` in `serial()` (M12 review)                                                                                                                                       | **Fixed in M13**, confirmed by the M13 review       |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| M13 SHOULD: `movement_id` backfill not crash-safe                                                                                                                                                        | **Fixed in M14**                                    | one transaction with the ALTER (ADR-013)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| M13 NIT: backfill skips lines it could link exactly                                                                                                                                                      | **Fixed in M14**                                    | exact link via the op payload                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| M13 NIT: ADR-012 §7 and §8 wording                                                                                                                                                                       | **Fixed in M14**                                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| M08: a real migration/versioning mechanism before the pilot                                                                                                                                              | **Fixed in M14**                                    | ADR-013                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| M10: `batch.status_changed` release needs a permission; system principal; approver cleared on user switch                                                                                                | **Fixed in M11** (Q39, Q52 and tests)               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| M10/M09 NITs (label grouping by base unit, phone numbers on labels, `buildLine` warnings)                                                                                                                | **Fixed in M10/M11** (Q33, Q53)                     |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| M06: mirror OCR models to a GitHub Release                                                                                                                                                               | **Code done in M14; the release itself is manual**  | releases cannot be created from the implementing session; one click, RUNBOOK §1.5                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| M06: PWA runtime caching for `/ocr-models/` and `/ort/`                                                                                                                                                  | **Done** (CacheFirst in `vite.config.ts`)           |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| M11 NIT: after licence recovery the owner may have to sign in twice                                                                                                                                      | **Open, not fixed**                                 | `RecoveryScreen` has its own `AuthProvider`; the cost is one extra PIN entry in a rare recovery flow, and keeping the session across the swap risks the "no anonymous identity once users exist" rule that Q55 relies on. Revisit with sync                                                                                                                                                                                                                                                                                       |
+| M07 NITs: non-splittable pack splits on wholesale, op-order-dependent `credited_ugx`, walk-in partial refunds, unapplied account credit                                                                  | **Fixed in M08/M14**                                | `appliedToInvoiceUgx` is carried in the payload; a walk-in is always paid back in full; account credit is now an explicit per-return choice (Q23)                                                                                                                                                                                                                                                                                                                                                                                 |
+| M08: outbox coverage by alert id; PWA cancel sweep over all rows                                                                                                                                         | **Fixed in M09** (test "even behind 20+ live ones") |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| M13 NIT carry-over: measure 2-year groupings and the largest export on the pilot PC                                                                                                                      | **Open: a manual pilot step**                       | RUNBOOK §11 items 5 and 9; the in-app Speed check times the groupings                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| First-run browser settings in `localStorage` (this PC's licence device key, the backup key set, **and the ledger device id** `dawa.deviceId`) can be lost by a hard kill within seconds of being written | **Open, documented**                                | Chromium flushes `localStorage` late. A lost device key gives "Licence needed" (Q55); a lost backup key set means using the printed recovery key; a lost device id starts a new device chain on the same ledger, so a shift opened under the old id cannot be closed on the new one (the owner/vendor resolves it). No sale data is lost. RUNBOOK §11 says to wait a minute after activation and key set-up. Fix in Phase 2: store them in the database (a device id row needs thought about restores, which replace every table) |
+| ADR-011 §4 "honest limit": a forged op chain with a forged `ledger.restored` op verifies on a never-restored ledger                                                                                      | **Open, documented**                                | needs a second device holding the chain head (Phase 2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 If the planning reviewer finds an item above that is not actually closed, it goes into a "Final
 review fixes" PR as REVIEW_PROTOCOL rule 8 describes.

@@ -29,10 +29,13 @@ from it. If it deviates, explain why and what changes in the plan.
 ## Consequences
 
 ### Positive
+
 - ...
 
 ### Negative / Trade-offs
+
 - ...
 
 ### Follow-up / Validation
+
 - Any `[VALIDATE]` items or pilot checks required later.

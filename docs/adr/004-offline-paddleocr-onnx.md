@@ -18,6 +18,7 @@ Adopt `@paddleocr/paddleocr-js@0.4.2` (Apache-2.0) running ONNX Runtime Web (`on
 MIT, WASM backend) with the **`PP-OCRv6_tiny`** detection + recognition model pair (**Apache-2.0
 licence**, zero third-party runtime downloads — HANDOFF §4 rule 7, compatible with Tauri
 `connect-src 'self'` CSP):
+
 - `PP-OCRv6_tiny_det_onnx_infer.tar`: **1.71 MB** (1,792,000 bytes), SHA-256:
   `ff6ab415b0a6e0c488550f2fb5d5046f1719848df220b2dc21b56402a65bc05d`
 - `PP-OCRv6_tiny_rec_onnx_infer.tar`: **4.32 MB** (4,526,080 bytes), SHA-256:
@@ -41,17 +42,17 @@ licence**, zero third-party runtime downloads — HANDOFF §4 rule 7, compatible
 Measured via Playwright Chromium (`e2e/spikes.spec.ts`) on a deterministic synthetic 5-line Ugandan
 wholesale pharmacy invoice (`1100×680` PNG, 46 text regions: supplier header, invoice no, date,
 item descriptions, packs, batch numbers, expiries, quantities, unit costs, amounts, and total).
-**All non-`127.0.0.1` network requests are aborted from the very start via `page.route('**/*')`**
+**All non-`127.0.0.1` network requests are aborted from the very start via `page.route('**/\*')`**
 (asserting `blockedExternal.length === 0`), and `context.setOffline(true)` is enabled before
 running both unthrottled and 4× throttled inference:
 
-| Metric | Unthrottled (1×) | 4× CDP CPU Throttled | Notes |
-|---|---:|---:|---|
-| Model pair & total size | `PP-OCRv6_tiny` (**6.03 MB**) | `PP-OCRv6_tiny` (**6.03 MB**) | Apache-2.0 official ONNX models served from `/ocr-models/` |
-| Local-origin cold init (load + ORT/OpenCV init) | **2.75 s** | — | Zero external requests (`blockedExternal = []`) |
-| **Offline inference time / page** | **4.88 s** | **13.71 s** | Zero network access (`setOffline(true)` + external routes aborted) |
-| Text regions detected | **46 / 46** | **46 / 46** | Deterministic across throttling |
-| Exact key-token recall | **83.3% (10 / 12)** | **83.3% (10 / 12)** | Missed tokens were `0`/`O` substitutions (`METRONIDAZ0LE`, `0MP7784`) |
+| Metric                                          |              Unthrottled (1×) |          4× CDP CPU Throttled | Notes                                                                 |
+| ----------------------------------------------- | ----------------------------: | ----------------------------: | --------------------------------------------------------------------- |
+| Model pair & total size                         | `PP-OCRv6_tiny` (**6.03 MB**) | `PP-OCRv6_tiny` (**6.03 MB**) | Apache-2.0 official ONNX models served from `/ocr-models/`            |
+| Local-origin cold init (load + ORT/OpenCV init) |                    **2.75 s** |                             — | Zero external requests (`blockedExternal = []`)                       |
+| **Offline inference time / page**               |                    **4.88 s** |                   **13.71 s** | Zero network access (`setOffline(true)` + external routes aborted)    |
+| Text regions detected                           |                   **46 / 46** |                   **46 / 46** | Deterministic across throttling                                       |
+| Exact key-token recall                          |           **83.3% (10 / 12)** |           **83.3% (10 / 12)** | Missed tokens were `0`/`O` substitutions (`METRONIDAZ0LE`, `0MP7784`) |
 
 ## Go / No-Go Conclusion
 
@@ -76,10 +77,12 @@ None. Implements PLAN §5.2 and §5.4 behind the `@dawa/ingest` `Extractor` inte
 ## Consequences
 
 ### Positive
+
 - 6.03 MB model footprint fits easily on cheap Android phones and slow Ugandan internet links.
 - Strictly lazy-loaded so retail POS cold-start and memory budgets are untouched.
 
 ### Negative / Trade-offs
+
 - `@paddleocr/paddleocr-js` pulls `@techstark/opencv-js` (~11 MB lazy chunk) and
   `onnxruntime-web` WASM (~29 MB lazy asset); acceptable because they are lazy-loaded only when
   photo OCR is invoked, and cached locally once fetched.
@@ -87,6 +90,7 @@ None. Implements PLAN §5.2 and §5.4 behind the `@dawa/ingest` `Extractor` inte
   processing in M06.
 
 ### Follow-up / Validation
+
 - In M06, add `0`/`O` normalization heuristics for strengths (`50OMG` → `500MG`) and cache model
   archives in OPFS/Cache API so even cold starts work offline after first setup.
 - Re-benchmark on the 40 real pilot invoices collected via the M06 Data Capture Kit in Phase 2

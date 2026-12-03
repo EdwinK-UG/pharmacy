@@ -20,11 +20,11 @@ sale. The app must keep working exactly as before for real customers.
 
 `scripts/build-env.mjs` (used by `apps/web/vite.config.ts` and `scripts/cloudflare-pages-build.mjs`):
 
-| Environment | When | Licence trust | Test mode |
-|---|---|---|---|
-| **production** | the default branch `claude/nice-rubin-dz8yqk`, **and every build outside Cloudflare** (`pnpm build`, CI, the desktop installer) | only the real vendor key(s) in `LICENCE_PUBLIC_KEYS` (or `VITE_LICENCE_PUBKEYS`) | off |
-| **staging** | branch `dev/phase-1` | only the built-in test key | on |
-| **preview** | any other branch or PR | only the built-in test key | on |
+| Environment    | When                                                                                                                            | Licence trust                                                                    | Test mode |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------- |
+| **production** | the default branch `claude/nice-rubin-dz8yqk`, **and every build outside Cloudflare** (`pnpm build`, CI, the desktop installer) | only the real vendor key(s) in `LICENCE_PUBLIC_KEYS` (or `VITE_LICENCE_PUBKEYS`) | off       |
+| **staging**    | branch `dev/phase-1`                                                                                                            | only the built-in test key                                                       | on        |
+| **preview**    | any other branch or PR                                                                                                          | only the built-in test key                                                       | on        |
 
 `DAWA_ENV` can set it explicitly, but on Cloudflare a contradiction **fails the build**: the
 production branch can only build as production, and no other branch can build as production. The
@@ -45,11 +45,11 @@ refused (found in the second review). Tests: `scripts/build-env.test.mjs`.
 
 - `@dawa/licensing` `verifyLicence(raw, keys, { allowTestLicence })`: **default `false`**. Without the
   flag it (a) never trusts the test public key, even if it is in the key list, and (b) rejects any
-  licence that *claims* to be a test licence (`kid` = the test key id, `licenceId` =
+  licence that _claims_ to be a test licence (`kid` = the test key id, `licenceId` =
   `lic_TESTBUILD0001`, or the feature `test-build`), with the reason `test_licence_not_allowed`.
 - `@dawa/core` `LicencePolicy.allowTestLicence` is passed to every verification (`readLicence`,
   `guardLicenceInstall`, the cache key). The web app sets it from `__DAWA_TEST_MODE__`, which is
-  `false` in production. A production policy therefore refuses to *install* the test licence and
+  `false` in production. A production policy therefore refuses to _install_ the test licence and
   also blocks selling if a test licence is already in the ledger (a test backup restored into
   production): the status is `invalid`, no identity is shown, export still works.
 - The vendor CLI, the activation helpers and the Rust shell never pass the flag, so they refuse
@@ -72,24 +72,24 @@ at once: no code, no activation, no vendor step. The licence is a perpetual lice
 (`TEST_SIGNING_SEED_PHRASE`), so no key material is in the repository and anyone can derive it.
 That is deliberate, and safe, because the key is **worthless outside test builds**:
 
-1. *Production refuses it by default.* Trust is opt-in per build; the flag is false unless the
+1. _Production refuses it by default._ Trust is opt-in per build; the flag is false unless the
    build is staging or preview. Knowing the key lets someone sign a licence that only a test build
    accepts, and a test build can only ever show test data with a banner and stamps.
-2. *It cannot reach a real licence.* A licence verifies only against the public key whose id equals
+2. _It cannot reach a real licence._ A licence verifies only against the public key whose id equals
    its `kid`. Production trusts only the vendor key, so a licence signed with the test key and
    labelled with the vendor's `kid` fails `bad_signature`; one labelled with the test `kid` or any
    test marker is refused as `test_licence_not_allowed`. Nothing signed with the test key
    verifies against the real key.
-3. *The code is not in a production bundle.* The issuer is imported only behind
+3. _The code is not in a production bundle._ The issuer is imported only behind
    `__DAWA_TEST_MODE__` (a build-time constant), so the seed phrase and the loader are tree-shaken
    out. `pnpm check:dist` (CI, every web build) and `pnpm cf:build` (`--deploy --expect <env>`)
    **fail a production build whose output contains** the seed phrase, the sample-data loader or
    the test banner, judged by the output's own `dawa-build.json` (`testMode: false`). The scan
    runs against what would be uploaded or bundled into the installer, not what a developer hoped.
-4. *Defence in depth for build mistakes:* the default of the flag is off in every API; the build
+4. _Defence in depth for build mistakes:_ the default of the flag is off in every API; the build
    resolver throws on contradictions and fails closed (section 1); `dawa-build.json` records the environment the output really
    is; and the deployed site can be checked with `scripts/verify-deployed-headers.mjs --expect`.
-5. *What an attacker gains:* free use of a clearly marked demo whose data stays in their own
+5. _What an attacker gains:_ free use of a clearly marked demo whose data stays in their own
    browser. They cannot sign a real licence, and a test build's output (receipts, labels, exports,
    reports, backups) all say `TEST — NOT FOR SALE`, so it is useless as a product.
 
@@ -170,7 +170,7 @@ checked by `scripts/verify-deployed-headers.mjs <url> --expect <env>` after the 
 - `turbo.json` now declares the build's environment variables (strict mode would otherwise hide
   them from the web build).
 - Follow-ups, not done here: a Content-Security-Policy header for the web host (needs a run
-  against Drive sign-in and OCR workers on a real deployment); refuse to *restore* a test-stamped
+  against Drive sign-in and OCR workers on a real deployment); refuse to _restore_ a test-stamped
   backup into a production install (today the restored ledger just cannot sell); run
   `pnpm test:testbuild` (the test-build browser test) in CI if the owner wants it gated.
 

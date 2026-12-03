@@ -8,6 +8,7 @@
 ## Context
 
 The system must run offline-first on every device from one React/TypeScript codebase in two shells:
+
 1. **PWA (Chrome/Edge on Windows & Android):** durable browser storage without requiring COOP/COEP
    headers (which complicate PWA hosting and third-party OAuth popups such as Google Drive).
 2. **Tauri 2 Desktop (Windows first):** durable native SQLite file with `PRAGMA journal_mode = WAL`
@@ -47,14 +48,14 @@ Measured via Playwright Chromium (`e2e/spikes.spec.ts`) on a Linux x64 devbox, r
 transactional op inserts, a forced-rollback transaction, 20 point `SELECT` queries, and a full page
 reload persistence check:
 
-| Metric | Unthrottled (1×) | 4× CDP CPU Throttled | Notes |
-|---|---:|---:|---|
-| Active VFS | `opfs-sahpool` | `opfs-sahpool` | Zero COOP/COEP headers required |
-| `journal_mode` / `synchronous` / `foreign_keys` | `delete` / `2 (FULL)` / `1` | `delete` / `2 (FULL)` / `1` | Native `rusqlite` unit test: `wal` / `2 (FULL)` / `1` |
-| Cold DB open + pragmas | **194.3 ms** | **268.2 ms** | Includes WASM + OPFS SAH-pool init |
-| 100-op single transaction insert | **145.5 ms** (~1.46 ms/op) | **280.4 ms** (~2.80 ms/op) | With `synchronous = FULL` |
-| Point `SELECT` (p95, 20 runs) | **3.3 ms** | **5.3 ms** | Worker RPC round-trip included |
-| Rollback isolation & reload persistence | **100/100 rows persisted**, 0 rolled-back rows | **100/100 rows persisted**, 0 rolled-back rows | Verified across full `page.reload()` |
+| Metric                                          |                               Unthrottled (1×) |                           4× CDP CPU Throttled | Notes                                                 |
+| ----------------------------------------------- | ---------------------------------------------: | ---------------------------------------------: | ----------------------------------------------------- |
+| Active VFS                                      |                                 `opfs-sahpool` |                                 `opfs-sahpool` | Zero COOP/COEP headers required                       |
+| `journal_mode` / `synchronous` / `foreign_keys` |                    `delete` / `2 (FULL)` / `1` |                    `delete` / `2 (FULL)` / `1` | Native `rusqlite` unit test: `wal` / `2 (FULL)` / `1` |
+| Cold DB open + pragmas                          |                                   **194.3 ms** |                                   **268.2 ms** | Includes WASM + OPFS SAH-pool init                    |
+| 100-op single transaction insert                |                     **145.5 ms** (~1.46 ms/op) |                     **280.4 ms** (~2.80 ms/op) | With `synchronous = FULL`                             |
+| Point `SELECT` (p95, 20 runs)                   |                                     **3.3 ms** |                                     **5.3 ms** | Worker RPC round-trip included                        |
+| Rollback isolation & reload persistence         | **100/100 rows persisted**, 0 rolled-back rows | **100/100 rows persisted**, 0 rolled-back rows | Verified across full `page.reload()`                  |
 
 ## Go / No-Go Conclusion
 
@@ -79,14 +80,17 @@ preserving `WAL + synchronous = FULL` on native desktop SQLite.
 ## Consequences
 
 ### Positive
+
 - Identical type-safe Kysely queries and migrations across PWA, desktop, and Vitest unit tests.
 - No COOP/COEP header requirements for PWA deployment.
 - Direct control over `WAL`, `synchronous = FULL`, and future `VACUUM INTO` (`.dawabak` in M12).
 
 ### Negative / Trade-offs
+
 - OPFS SAH-pool is single-tab exclusive per origin; M03/M05 must add a `navigator.locks` tab guard
   so opening a second PWA tab shows a clear notice instead of an OPFS lock error.
 
 ### Follow-up / Validation
+
 - Verify `rusqlite` unit test and Windows installer build in CI on `windows-latest`.
 - Add manual "measure on pilot PC" step to `docs/pilot/RUNBOOK.md` in M14.

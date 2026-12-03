@@ -136,6 +136,8 @@ export interface ReconstructResult extends DraftInvoice {
   layout: PhotoColumnLayout | null;
   /** Per page, how its columns were found. */
   pageLayoutSources: Array<PhotoColumnLayout['source'] | null>;
+  /** The supplier's saved layout was tried on a page and did not fit it: the clerk should set the columns. */
+  templateRejected: boolean;
 }
 
 interface PxColumn {
@@ -343,6 +345,8 @@ interface PageParse {
   lines: DraftInvoiceLine[];
   confidences: CellConfidence[];
   layout: PhotoColumnLayout | null;
+  /** A saved layout was used and did not fit this page (it yielded nothing usable). */
+  templateRejected: boolean;
 }
 
 function rowText(row: TextRow): string {
@@ -460,6 +464,7 @@ function parsePage(
   const lines: DraftInvoiceLine[] = [];
   const confidences: CellConfidence[] = [];
   const fit: Array<boolean | null> = [];
+  let templateRejected = false;
 
   if (columns) {
     const cols = columns;
@@ -620,7 +625,11 @@ function parsePage(
     // vanishing; a layout that fits nothing (sideways page, other supplier) yields no lines.
     const full = fit.filter((f): f is boolean => f !== null);
     const agreeing = full.filter(Boolean).length;
-    if (full.length > 0 && agreeing / full.length < 0.6) {
+    // With 3+ full rows 60 % must agree; with fewer, one agreeing row is enough (one misread of two
+    // rows must not empty the page).
+    const fits = full.length < 3 ? agreeing >= 1 : agreeing / full.length >= 0.6;
+    if (full.length > 0 && !fits) {
+      templateRejected = true;
       return {
         supplierName,
         invoiceNo,
@@ -629,10 +638,21 @@ function parsePage(
         lines: [],
         confidences: [],
         layout,
+        templateRejected,
       };
     }
+    if (lines.length === 0) templateRejected = true;
   }
-  return { supplierName, invoiceNo, invoiceDate, declaredTotal, lines, confidences, layout };
+  return {
+    supplierName,
+    invoiceNo,
+    invoiceDate,
+    declaredTotal,
+    lines,
+    confidences,
+    layout,
+    templateRejected,
+  };
 }
 
 /**
@@ -667,12 +687,14 @@ export function reconstructInvoiceFromPages(
   let firstLayout: PhotoColumnLayout | null = null;
   let carry: PhotoColumnLayout | null = null;
   const sources: ReconstructResult['pageLayoutSources'] = [];
+  let anyRejected = false;
 
   for (const page of pages) {
     const pageWidth =
       page.width ?? options.pageWidth ?? Math.max(1, ...page.tokens.map((t) => tokenRight(t)));
     const parsed = parsePage(page.tokens, sourceTier, pageWidth, options, carry);
     sources.push(parsed.layout?.source ?? null);
+    if (parsed.templateRejected) anyRejected = true;
     if (!firstLayout && parsed.layout) firstLayout = parsed.layout;
     if (
       parsed.layout &&
@@ -708,5 +730,6 @@ export function reconstructInvoiceFromPages(
     confidences,
     layout: firstLayout,
     pageLayoutSources: sources,
+    templateRejected: anyRejected,
   };
 }

@@ -11,11 +11,11 @@ an optional GitHub token (step 4).
 
 ## What you will get
 
-| What | Which branch | Where you open it | What it is |
-|---|---|---|---|
-| **Production** | `claude/nice-rubin-dz8yqk` | **`https://app.dawatill.app`** once the move below is done (it was `https://dawatill.app` from 2026-12-03; also `https://<project>.pages.dev`). `https://dawatill.app` becomes the marketing site | The real app. Accepts only **real licences** (the vendor key). Looks and behaves exactly like the app you install. |
-| **Staging** | `dev/phase-1` | `https://dev-phase-1.<project>.pages.dev`, later `staging.dawatill.app` | A **TEST BUILD**: sells at once with a built-in test licence. |
-| **Preview** | every other branch and pull request | a new link per branch or PR (GitHub shows it on the PR) | Also a **TEST BUILD**, so you can try a change before it is merged. |
+| What           | Which branch                        | Where you open it                                                                                                                                                                                 | What it is                                                                                                         |
+| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Production** | `claude/nice-rubin-dz8yqk`          | **`https://app.dawatill.app`** once the move below is done (it was `https://dawatill.app` from 2026-12-03; also `https://<project>.pages.dev`). `https://dawatill.app` becomes the marketing site | The real app. Accepts only **real licences** (the vendor key). Looks and behaves exactly like the app you install. |
+| **Staging**    | `dev/phase-1`                       | `https://dev-phase-1.<project>.pages.dev`, later `staging.dawatill.app`                                                                                                                           | A **TEST BUILD**: sells at once with a built-in test licence.                                                      |
+| **Preview**    | every other branch and pull request | a new link per branch or PR (GitHub shows it on the PR)                                                                                                                                           | Also a **TEST BUILD**, so you can try a change before it is merged.                                                |
 
 A **TEST BUILD** has a red banner on every screen, the licence "DawaTill Test Pharmacy", and
 `TEST — NOT FOR SALE` on every receipt, label, invoice, report, export and backup. It has a
@@ -81,14 +81,14 @@ The dashboard changed after this guide was first written. This is the route that
 
 Fill the form exactly like this:
 
-| Field | Value |
-|---|---|
-| **Project name** | `dawatill` (this becomes `dawatill.pages.dev`; any name works) |
-| **Production branch** | `claude/nice-rubin-dz8yqk` |
-| **Framework preset** | **None** |
-| **Build command** | `pnpm install --frozen-lockfile && pnpm cf:build` |
-| **Build output directory** | `apps/web/dist` |
-| **Root directory** (advanced) | leave **empty** (the repository root) |
+| Field                         | Value                                                          |
+| ----------------------------- | -------------------------------------------------------------- |
+| **Project name**              | `dawatill` (this becomes `dawatill.pages.dev`; any name works) |
+| **Production branch**         | `claude/nice-rubin-dz8yqk`                                     |
+| **Framework preset**          | **None**                                                       |
+| **Build command**             | `pnpm install --frozen-lockfile && pnpm cf:build`              |
+| **Build output directory**    | `apps/web/dist`                                                |
+| **Root directory** (advanced) | leave **empty** (the repository root)                          |
 
 Do **not** click Save and Deploy yet: set the variables first (step 3), or the first build will
 fail or warn.
@@ -99,17 +99,17 @@ Open **Environment variables** (on the same form, or later under the project's *
 **Variables and Secrets**). Cloudflare keeps separate lists for **Production** and **Preview**.
 Add the same two to **both**:
 
-| Variable | Value | Why |
-|---|---|---|
-| `NODE_VERSION` | `22` | The app needs Node 22. |
+| Variable       | Value     | Why                                                                                             |
+| -------------- | --------- | ----------------------------------------------------------------------------------------------- |
+| `NODE_VERSION` | `22`      | The app needs Node 22.                                                                          |
 | `PNPM_VERSION` | `12.21.0` | The version in `package.json`. Cloudflare does not pick pnpm up from the lock file, so name it. |
 
 Add these to the **Production** list **only** (not Preview):
 
-| Variable | Value | Why |
-|---|---|---|
-| `DAWA_ENV` | `production` | Says "this is the live site" out loud. If the branch name ever disagrees (for example the production branch was renamed), the build **stops** instead of publishing a test build on the live address. |
-| `LICENCE_PUBLIC_KEYS` | the vendor public key (several, separated by commas, are fine) | The only licences production will accept. Without it the production site builds but **cannot sell** (the build log says so). |
+| Variable              | Value                                                          | Why                                                                                                                                                                                                   |
+| --------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DAWA_ENV`            | `production`                                                   | Says "this is the live site" out loud. If the branch name ever disagrees (for example the production branch was renamed), the build **stops** instead of publishing a test build on the live address. |
+| `LICENCE_PUBLIC_KEYS` | the vendor public key (several, separated by commas, are fine) | The only licences production will accept. Without it the production site builds but **cannot sell** (the build log says so).                                                                          |
 
 Do **not** put `DAWA_ENV` or `LICENCE_PUBLIC_KEYS` in the **Preview** list. Staging and previews
 use the built-in test licence, and a Preview build that finds `LICENCE_PUBLIC_KEYS` **stops with
@@ -131,10 +131,10 @@ Preview. Nothing else is needed.
 
 ## Step 5: other variables (normally none)
 
-| Variable | When |
-|---|---|
+| Variable                 | When                                                                                                                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DAWA_PRODUCTION_BRANCH` | Only if the production branch is **not** `claude/nice-rubin-dz8yqk` (for example `main` after the final merge). Set it to the same name as the production branch in step 2, in **both** lists. |
-| `DAWA_STAGING_BRANCH` | Only if staging is not `dev/phase-1`. |
+| `DAWA_STAGING_BRANCH`    | Only if staging is not `dev/phase-1`.                                                                                                                                                          |
 
 > **If the production branch changes** (for example to `main` after the final merge), do both in
 > the same sitting: change **Production branch** in **Settings → Builds → Branch control**, and set
@@ -215,6 +215,7 @@ branch**, so staging needs its own small project:
    > (Cloudflare calls `dev/phase-1` its "production" branch, but this is the staging site and
    > must never hold the real key). It builds as **staging** from the branch name alone. If you
    > add one by mistake the build stops with a message saying so: delete the variable.
+
 2. In its **Settings → Builds → Branch control**, set **Preview branches: None**, so each push
    builds once, not twice.
 3. **Custom domains** → `staging.dawatill.app`.
@@ -230,13 +231,13 @@ production branch or any variable in steps 3 to 5.
 
 **Without a terminal (by eye, 5 minutes).** Open each address in Chrome or Edge:
 
-| Check | Production (`app.dawatill.app`, or `dawatill.app` before the move, or `<project>.pages.dev`) | Staging / preview |
-|---|---|---|
-| Add `/dawa-build.json` to the address and read it | `"env": "production"` and `"testMode": false` | `"env": "staging"` (or `"preview"`) and `"testMode": true` |
-| Red **TEST BUILD** banner at the very top of every screen | **None** | Yes, on every screen |
-| First screen | Asks for a **licence** (activation) | Goes straight to the licence agreement |
-| **Load sample data** card (with **Erase practice data and start again**) at the bottom of the Products screen | **Not there** | There |
-| A sale's receipt | No `TEST` anywhere | `TEST — NOT FOR SALE` at top and bottom |
+| Check                                                                                                         | Production (`app.dawatill.app`, or `dawatill.app` before the move, or `<project>.pages.dev`) | Staging / preview                                          |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Add `/dawa-build.json` to the address and read it                                                             | `"env": "production"` and `"testMode": false`                                                | `"env": "staging"` (or `"preview"`) and `"testMode": true` |
+| Red **TEST BUILD** banner at the very top of every screen                                                     | **None**                                                                                     | Yes, on every screen                                       |
+| First screen                                                                                                  | Asks for a **licence** (activation)                                                          | Goes straight to the licence agreement                     |
+| **Load sample data** card (with **Erase practice data and start again**) at the bottom of the Products screen | **Not there**                                                                                | There                                                      |
+| A sale's receipt                                                                                              | No `TEST` anywhere                                                                           | `TEST — NOT FOR SALE` at top and bottom                    |
 
 If **production** shows a red banner, says `"testMode": true`, or has a "Load sample data" card:
 **stop and tell the maintainer at once**; do not let a customer use it.
@@ -266,10 +267,10 @@ Finally, by hand:
 
 **What this is.** From now on there are **two** Cloudflare Pages projects for the real product (a third, for the public demo, is described in "Demo site" below):
 
-| Project | Code | Address (after this section is done) | What it is |
-|---|---|---|---|
-| `pharmacy` (the one built in steps 1 to 10 above; yours may be named `dawatill`) | `apps/web` | **`https://app.dawatill.app`** | The POS web app (PWA). Unchanged. |
-| `dawatill-site` (new) | `apps/site` | **`https://dawatill.app`** and `https://www.dawatill.app` | The marketing website: what DawaTill does, a demo-video slot, Download, "Use it in your browser" (links to `app.dawatill.app`), and the **Activate / request installation** form. |
+| Project                                                                          | Code        | Address (after this section is done)                      | What it is                                                                                                                                                                        |
+| -------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pharmacy` (the one built in steps 1 to 10 above; yours may be named `dawatill`) | `apps/web`  | **`https://app.dawatill.app`**                            | The POS web app (PWA). Unchanged.                                                                                                                                                 |
+| `dawatill-site` (new)                                                            | `apps/site` | **`https://dawatill.app`** and `https://www.dawatill.app` | The marketing website: what DawaTill does, a demo-video slot, Download, "Use it in your browser" (links to `app.dawatill.app`), and the **Activate / request installation** form. |
 
 Everything in steps 1 to 10 above still describes the **app** project. Where it says
 `dawatill.app` for the app, read `app.dawatill.app` once step M7 below is done. Until then the
@@ -279,7 +280,7 @@ The **desktop (Windows) app is not affected**: it carries its own copy of the sc
 installer (`frontendDist` in `apps/desktop/src-tauri/tauri.conf.json`) and never loads a web page.
 **Licences are not tied to a web address.** A licence is signed for a pharmacy and, once
 activated, for a device key; neither contains an address (`packages/licensing`). The one thing
-that *does* depend on the address is data kept **in a browser** (see M9).
+that _does_ depend on the address is data kept **in a browser** (see M9).
 
 **How the request form works.** The app's activation screen has a **Send activation request**
 button that opens `https://dawatill.app/activate/#code=DAWA-REQ-…` in the system browser. The code
@@ -334,19 +335,20 @@ label differs slightly, pick the closest one and mention it in your report.
    Settings → Applications → Cloudflare Pages → Configure → add the repository.)
 3. Fill in:
 
-   | Field | Value |
-   |---|---|
-   | Project name | `dawatill-site` |
-   | Production branch | the repository's **default branch** (the same one the `pharmacy` project uses; GitHub → Settings → Branches shows it) |
-   | Framework preset | **None** |
-   | Build command | `pnpm install --frozen-lockfile --filter @dawa/site... && pnpm --filter @dawa/site... build` |
-   | Build output directory | `dist` |
-   | Root directory (advanced) | `apps/site` |
+   | Field                     | Value                                                                                                                 |
+   | ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+   | Project name              | `dawatill-site`                                                                                                       |
+   | Production branch         | the repository's **default branch** (the same one the `pharmacy` project uses; GitHub → Settings → Branches shows it) |
+   | Framework preset          | **None**                                                                                                              |
+   | Build command             | `pnpm install --frozen-lockfile --filter @dawa/site... && pnpm --filter @dawa/site... build`                          |
+   | Build output directory    | `dist`                                                                                                                |
+   | Root directory (advanced) | `apps/site`                                                                                                           |
 
    The root directory **must** be `apps/site`: Pages looks for the `functions` folder there, and
    `dist` is relative to it (so the output is `apps/site/dist`).
+
 4. Under **Environment variables (advanced)** add `NODE_VERSION` = `22` and `PNPM_VERSION` =
-   `12.21.0`. Add nothing else yet. (Optional text variables, all *public* site details, come later: M5, M6.)
+   `12.21.0`. Add nothing else yet. (Optional text variables, all _public_ site details, come later: M5, M6.)
 5. **Save and Deploy**. The build log must end with `[site:check] OK`. The site is then at
    `https://dawatill-site.pages.dev`. The home page, `/download/`, `/activate/` and `/privacy/` all
    open. The form cannot save yet (M2), and the contact lines say "being added" until the owner's details are set (M8).
@@ -424,8 +426,8 @@ if spam appears.
 3. Pages project `dawatill-site` → **Settings** → **Variables and Secrets** → **Add**:
    - Type **Text**, name `SITE_TURNSTILE_SITE_KEY`, value the **Site key** (this is baked into the page at build time);
    - Type **Secret**, name `TURNSTILE_SECRET`, value the **Secret key**.
-   Add both to **Production** (and Preview if used). **Retry deployment** (the build adds the
-   Turnstile script host to the page's Content-Security-Policy by itself).
+     Add both to **Production** (and Preview if used). **Retry deployment** (the build adds the
+     Turnstile script host to the page's Content-Security-Policy by itself).
 
 **M5. The Windows installer download**
 
@@ -547,18 +549,18 @@ Sending to anyone other than a verified address needs the Workers Paid plan.
 
 **If something goes wrong**
 
-| What you see | Do this |
-|---|---|
-| Build log: `pnpm: command not found` / Node too old | Add `PNPM_VERSION` / `NODE_VERSION` (M1 step 4), retry. |
-| Build log: `ERR_PNPM_OUTDATED_LOCKFILE` | Tell the maintainer; do not remove `--frozen-lockfile`. |
-| `[site:check] FAILED` | The message names the problem (budget, inline script, missing file). Tell the maintainer; the previous site stays live. |
-| Form says "Our form is not available right now" (503) | The `DB` binding is missing or its name is not exactly `DB`: M2 step 3, then retry deployment. |
-| Form works but no e-mail, `notify_error` is set | M3: verify the destination address, the `EMAIL` binding on `dawatill-notify`, the `NOTIFY_TO` / `NOTIFY_FROM` variables, and the `NOTIFIER` service binding (then retry deployment). |
-| Form says the logo "could not be kept" | The `LOGOS` binding is missing or misnamed (M3b), or R2 is unavailable. The request itself is saved; ask the visitor to send the logo on WhatsApp. |
-| Form says "security check did not pass" | Turnstile secret and site key do not belong to the same widget, or the hostname is not listed on the widget (M4). |
-| `dawatill.app` says the domain is already in use | It is still attached to `pharmacy` (M7 step 3). |
-| `dawatill.app` still shows the app after M7 | Old CNAME record left in DNS, or the browser cached it: M7 step 3, then try a private window. |
-| Browser blocks the video | The video host must be https; the build adds exactly that host to the page policy. Retry deployment after changing `SITE_VIDEO_URL`. |
+| What you see                                          | Do this                                                                                                                                                                              |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Build log: `pnpm: command not found` / Node too old   | Add `PNPM_VERSION` / `NODE_VERSION` (M1 step 4), retry.                                                                                                                              |
+| Build log: `ERR_PNPM_OUTDATED_LOCKFILE`               | Tell the maintainer; do not remove `--frozen-lockfile`.                                                                                                                              |
+| `[site:check] FAILED`                                 | The message names the problem (budget, inline script, missing file). Tell the maintainer; the previous site stays live.                                                              |
+| Form says "Our form is not available right now" (503) | The `DB` binding is missing or its name is not exactly `DB`: M2 step 3, then retry deployment.                                                                                       |
+| Form works but no e-mail, `notify_error` is set       | M3: verify the destination address, the `EMAIL` binding on `dawatill-notify`, the `NOTIFY_TO` / `NOTIFY_FROM` variables, and the `NOTIFIER` service binding (then retry deployment). |
+| Form says the logo "could not be kept"                | The `LOGOS` binding is missing or misnamed (M3b), or R2 is unavailable. The request itself is saved; ask the visitor to send the logo on WhatsApp.                                   |
+| Form says "security check did not pass"               | Turnstile secret and site key do not belong to the same widget, or the hostname is not listed on the widget (M4).                                                                    |
+| `dawatill.app` says the domain is already in use      | It is still attached to `pharmacy` (M7 step 3).                                                                                                                                      |
+| `dawatill.app` still shows the app after M7           | Old CNAME record left in DNS, or the browser cached it: M7 step 3, then try a private window.                                                                                        |
+| Browser blocks the video                              | The video host must be https; the build adds exactly that host to the page policy. Retry deployment after changing `SITE_VIDEO_URL`.                                                 |
 
 ## Public installer (downloads.dawatill.app)
 
@@ -574,11 +576,11 @@ the **generic** (default brand) Windows installer that trusts the **real** licen
 repository variable `LICENCE_PUBLIC_KEYS`), so it can be activated with real licences, and uploads to the
 R2 bucket `dawatill-downloads`:
 
-| File | Cache | What it is |
-|---|---|---|
-| `DawaTill-Setup-<version>.exe` | 1 hour | that version of the installer |
-| `DawaTill-Setup-latest.exe` | never cached | the same file; **the website's Download button** |
-| `latest.json` | never cached | `{version, file, sha256, size, builtAt, commit}`; the Download page reads it to show the version, size, date and SHA-256 |
+| File                           | Cache        | What it is                                                                                                               |
+| ------------------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `DawaTill-Setup-<version>.exe` | 1 hour       | that version of the installer                                                                                            |
+| `DawaTill-Setup-latest.exe`    | never cached | the same file; **the website's Download button**                                                                         |
+| `latest.json`                  | never cached | `{version, file, sha256, size, builtAt, commit}`; the Download page reads it to show the version, size, date and SHA-256 |
 
 `latest.json` is uploaded **last**, so it never points at a file that is not there yet.
 
@@ -605,11 +607,11 @@ R2 bucket `dawatill-downloads`:
 paste a token into chat, and never read or repeat a token's value**: it goes only from the Cloudflare screen into the GitHub secret box).
 
 P1. **Create the bucket.** Cloudflare dashboard → **R2 object storage** → **Create bucket** → name
-    `dawatill-downloads` → location automatic → **Create bucket**. (If the bucket was made earlier for M5, reuse it.)
+`dawatill-downloads` → location automatic → **Create bucket**. (If the bucket was made earlier for M5, reuse it.)
 P2. **Public address.** Bucket → **Settings** → **Custom Domains** → **Add** → `downloads.dawatill.app` →
-    **Continue** → **Connect domain**; wait for **Active**. **Do not** switch on the `r2.dev` public URL.
+**Continue** → **Connect domain**; wait for **Active**. **Do not** switch on the `r2.dev` public URL.
 P3. **CORS (so the Download page can read `latest.json`).** Bucket → **Settings** → **CORS Policy** → **Add CORS
-    policy** → **JSON** tab → replace the contents with:
+policy** → **JSON** tab → replace the contents with:
 
     ```json
     [
@@ -623,60 +625,48 @@ P3. **CORS (so the Download page can read `latest.json`).** Bucket → **Setting
     ```
 
     **Save**. (Without it the Download page cannot read `latest.json`: it then hides the Download button and says the installer is not available just now.)
+
 P4. **Create the API token for wrangler.** Cloudflare dashboard → **Manage account**
-    → **Account API tokens** (or profile → **API Tokens**) → **Create token** → **Create Custom Token**:
-    - Token name: `github-publish-installer`;
-    - Permissions: **Account** → **Workers R2 Storage** → **Edit**. **Nothing else.**
-    - Account resources: **Include** → **only this account**. Add an expiry (for example 1 year) and set a reminder.
-    - **Continue to summary** → **Create Token**. The value is shown **once**: leave the page open for P6.
-    - *Be aware:* **Workers R2 Storage: Edit** is **broader than this job needs**: it can create and delete buckets,
-      change bucket settings and read, write and list objects in **every** bucket of the account. Cloudflare's
-      one-bucket "Object Read & Write" tokens (R2 → Manage API tokens) work with the S3-compatible API only. If a
-      narrower token is wanted later, try the API permission group **Workers R2 Storage Bucket Item Write**
-      (read, write and list objects) created through the API, and check that wrangler's `r2 object put` accepts it
-      (not documented), or switch the upload step to the S3 API with a bucket-scoped token. The token is therefore
-      kept in a GitHub Environment limited to the default branch (P6), expires after a year, and lives in no other place.
+→ **Account API tokens** (or profile → **API Tokens**) → **Create token** → **Create Custom Token**: - Token name: `github-publish-installer`; - Permissions: **Account** → **Workers R2 Storage** → **Edit**. **Nothing else.** - Account resources: **Include** → **only this account**. Add an expiry (for example 1 year) and set a reminder. - **Continue to summary** → **Create Token**. The value is shown **once**: leave the page open for P6. - _Be aware:_ **Workers R2 Storage: Edit** is **broader than this job needs**: it can create and delete buckets,
+change bucket settings and read, write and list objects in **every** bucket of the account. Cloudflare's
+one-bucket "Object Read & Write" tokens (R2 → Manage API tokens) work with the S3-compatible API only. If a
+narrower token is wanted later, try the API permission group **Workers R2 Storage Bucket Item Write**
+(read, write and list objects) created through the API, and check that wrangler's `r2 object put` accepts it
+(not documented), or switch the upload step to the S3 API with a bucket-scoped token. The token is therefore
+kept in a GitHub Environment limited to the default branch (P6), expires after a year, and lives in no other place.
 P5. **Find the account ID.** Cloudflare dashboard → **Workers & Pages** (overview) → **Account ID** is shown on the
-    right (or the 32-character code in the dashboard address after `dash.cloudflare.com/`). Copy it (it is an identifier, not a secret).
+right (or the 32-character code in the dashboard address after `dash.cloudflare.com/`). Copy it (it is an identifier, not a secret).
 P6. **Add both as secrets of a GitHub Environment limited to the default branch.**
-    **Prerequisite:** GitHub only offers Environments for a **private** repository on a paid plan (GitHub Pro or an
-    organisation plan); on GitHub Free the Environments page is not available for it. Without it the upload job finds no
-    secrets, warns and publishes nothing (it fails safe). Choose: (a) upgrade to GitHub Pro (recommended), or (b) as a fallback
-    add the two as ordinary **repository** secrets (Settings → Secrets and variables → Actions → New repository secret), knowing
-    that a workflow edited on any branch could then read them; the default-branch rule in the workflow still stops an accidental
-    publish, and the `public-installer` environment reference is harmless.
-    GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → if **`public-installer`** is already listed (GitHub creates it,
-    empty, the first time the workflow runs) open it; otherwise **New environment** → name exactly **`public-installer`** → **Configure environment**:
-    1. **Deployment branches and tags** → **Selected branches and tags** → **Add deployment branch or tag rule** →
-       the default branch name (`claude/nice-rubin-dz8yqk`) → **Add rule**. (This is what stops a workflow edited on any
-       other branch from reading the token.)
-    2. **Environment secrets** → **Add environment secret**: Name `CLOUDFLARE_API_TOKEN`, Value = the token from P4
-       (paste it **directly** from the Cloudflare page into this box) → **Add secret**.
-    3. **Add environment secret**: Name `CLOUDFLARE_ACCOUNT_ID`, Value = the account ID from P5 → **Add secret**.
-    Then close the Cloudflare token page. Do **not** add these two as ordinary repository secrets. Also check
-    **Settings → Secrets and variables → Actions → Variables** has `LICENCE_PUBLIC_KEYS` (the vendor *public* key,
-    RUNBOOK §1.2); without it the workflow refuses to build.
+**Prerequisite:** GitHub only offers Environments for a **private** repository on a paid plan (GitHub Pro or an
+organisation plan); on GitHub Free the Environments page is not available for it. Without it the upload job finds no
+secrets, warns and publishes nothing (it fails safe). Choose: (a) upgrade to GitHub Pro (recommended), or (b) as a fallback
+add the two as ordinary **repository** secrets (Settings → Secrets and variables → Actions → New repository secret), knowing
+that a workflow edited on any branch could then read them; the default-branch rule in the workflow still stops an accidental
+publish, and the `public-installer` environment reference is harmless.
+GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → if **`public-installer`** is already listed (GitHub creates it,
+empty, the first time the workflow runs) open it; otherwise **New environment** → name exactly **`public-installer`** → **Configure environment**: 1. **Deployment branches and tags** → **Selected branches and tags** → **Add deployment branch or tag rule** →
+the default branch name (`claude/nice-rubin-dz8yqk`) → **Add rule**. (This is what stops a workflow edited on any
+other branch from reading the token.) 2. **Environment secrets** → **Add environment secret**: Name `CLOUDFLARE_API_TOKEN`, Value = the token from P4
+(paste it **directly** from the Cloudflare page into this box) → **Add secret**. 3. **Add environment secret**: Name `CLOUDFLARE_ACCOUNT_ID`, Value = the account ID from P5 → **Add secret**.
+Then close the Cloudflare token page. Do **not** add these two as ordinary repository secrets. Also check
+**Settings → Secrets and variables → Actions → Variables** has `LICENCE_PUBLIC_KEYS` (the vendor _public_ key,
+RUNBOOK §1.2); without it the workflow refuses to build.
 P7. **Run it once and verify.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (branch: **the default
-    branch**; any other branch only builds and publishes nothing) → wait (about 15 to 30 minutes). The run summary shows the published version and `latest.json`. Then:
-    1. `https://downloads.dawatill.app/latest.json` opens in a browser and shows version, sha256, size.
-    2. `https://downloads.dawatill.app/DawaTill-Setup-latest.exe` starts a download of about the size in `latest.json`.
-    3. `https://dawatill.app/download/` shows **This release** (version, size, date, SHA-256) under the Download button.
-       If the button is missing and it says "The installer is not available just now", recheck P3 (CORS), P2 (domain Active) and that the run really uploaded (`latest.json` opens in a browser).
-    4. In PowerShell: `Get-FileHash DawaTill-Setup-latest.exe` equals the `sha256` in `latest.json`.
-    5. Install it on a test PC: the first screen says "This computer is not activated yet" and a **real** licence activates it.
+branch**; any other branch only builds and publishes nothing) → wait (about 15 to 30 minutes). The run summary shows the published version and `latest.json`. Then: 1. `https://downloads.dawatill.app/latest.json` opens in a browser and shows version, sha256, size. 2. `https://downloads.dawatill.app/DawaTill-Setup-latest.exe` starts a download of about the size in `latest.json`. 3. `https://dawatill.app/download/` shows **This release** (version, size, date, SHA-256) under the Download button.
+If the button is missing and it says "The installer is not available just now", recheck P3 (CORS), P2 (domain Active) and that the run really uploaded (`latest.json` opens in a browser). 4. In PowerShell: `Get-FileHash DawaTill-Setup-latest.exe` equals the `sha256` in `latest.json`. 5. Install it on a test PC: the first screen says "This computer is not activated yet" and a **real** licence activates it.
 
 **If something goes wrong (installer)**
 
-| What you see | Do this |
-|---|---|
-| Run fails at "Resolve the REAL licence public keys": `LICENCE_PUBLIC_KEYS is empty` | Set the repository variable (RUNBOOK §1.2). The workflow will not publish a build nobody can activate. |
-| Run is green but the summary says "NOT published" (warning) | The two secrets are missing from the Environment `public-installer` (P6). Then **Run workflow** again. |
-| Run is green, the upload job says "Not uploaded. Version ... is already published" | By design: bump the app version in all four places (RUNBOOK §1.3), or **Run workflow** with **republish** ticked. |
-| The upload job is not there / skipped | The run is not on the default branch (by design), or the build job failed first. |
+| What you see                                                                             | Do this                                                                                                           |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Run fails at "Resolve the REAL licence public keys": `LICENCE_PUBLIC_KEYS is empty`      | Set the repository variable (RUNBOOK §1.2). The workflow will not publish a build nobody can activate.            |
+| Run is green but the summary says "NOT published" (warning)                              | The two secrets are missing from the Environment `public-installer` (P6). Then **Run workflow** again.            |
+| Run is green, the upload job says "Not uploaded. Version ... is already published"       | By design: bump the app version in all four places (RUNBOOK §1.3), or **Run workflow** with **republish** ticked. |
+| The upload job is not there / skipped                                                    | The run is not on the default branch (by design), or the build job failed first.                                  |
 | Upload job waits or fails with "Branch ... is not allowed to deploy to public-installer" | The Environment's deployment branch rule (P6 step 1) names a different branch than the one running; fix the rule. |
-| Upload step fails with 10000 / "Authentication error" | The token lacks **Workers R2 Storage: Edit**, expired, or is for another account: redo P4 and P6. |
-| Upload step fails "bucket not found" | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID. |
-| `Installer ... does not carry the app version` | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together. |
+| Upload step fails with 10000 / "Authentication error"                                    | The token lacks **Workers R2 Storage: Edit**, expired, or is for another account: redo P4 and P6.                 |
+| Upload step fails "bucket not found"                                                     | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID.                 |
+| `Installer ... does not carry the app version`                                           | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together.         |
 
 ## In-app updates (downloads.dawatill.app/updates)
 
@@ -688,10 +678,10 @@ and restarts. The owner's data, licence and settings are kept.
 The workflow **Publish public installer** (the same one as above) now also builds **every brand pack** in `brand/`
 (`default`, `titanium`, ...) and publishes each brand's update to its **own** feed in the same R2 bucket:
 
-| File | Cache | What it is |
-|---|---|---|
-| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to |
-| `updates/<brand>/latest.json` | never cached | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
+| File                                                        | Cache                                                                                | What it is                                                                      |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to                                         |
+| `updates/<brand>/latest.json`                               | never cached                                                                         | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
 
 - **Per brand.** An installed Titanium app only asks `updates/titanium/latest.json`, so it only ever receives Titanium-branded
   builds that trust the real licence keys. The generic public installer asks `updates/default/latest.json`.
@@ -718,33 +708,32 @@ U1. **Make the update key (once, on your Mac).** Open **Terminal**, go to the Da
     It asks for a **password**: choose a long one and **do not leave it empty** (the publishing job refuses an empty password).
     Two files appear in the `dawa-vendor-keys` folder in your home folder:
     `update-signing.key` is the **PRIVATE** key (secret, never share) and `update-signing.key.pub` is the **PUBLIC** key (safe to share).
-U2. **Back both up, with the licence key.** Copy the whole `dawa-vendor-keys` folder to the USB stick you keep with the licence signing
-    key, and write the password with it (on paper, not in a file next to the key). If the private key or password is lost, installed apps
-    can no longer be updated from inside; you would make a new key and carry one more installer to each till.
-U3. **Put the PUBLIC key in the repository.** Open `update-signing.key.pub` in TextEdit and copy the single line. Give that line to your
-    computer helper (it is public, so sharing it is fine) to save as `apps/desktop/updater/pubkey.txt` and merge. The build refuses
-    anything that looks like a private key. Builds made after this carry the updater; builds before it do not.
-U4. **Add the two secrets (desktop assistant).** GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → **`public-installer`**
-    (the same Environment as P6) → **Add environment secret**:
-    1. Name `TAURI_SIGNING_PRIVATE_KEY`, Value = the **whole content** of `update-signing.key` (open it in TextEdit, select all, copy,
-       paste straight into the box) → **Add secret**.
-    2. Name `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, Value = the password from U1 → **Add secret**.
-U5. **Run it and check.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (default branch; tick **republish** only if
-    this app version is already published). When it is green, open
-    `https://downloads.dawatill.app/updates/default/latest.json` and `https://downloads.dawatill.app/updates/titanium/latest.json`:
-    each shows a version, notes and a long `signature`.
-U6. **First time at each pharmacy.** Install one build that contains the updater by hand (RUNBOOK §15.2). After that, updates come from
-    inside the app.
 
-| What you see | Do this |
-|---|---|
-| Run is green but the summary says "In-app updates: not published (no TAURI_SIGNING_PRIVATE_KEY yet)" | Do U4, then **Run workflow** again |
-| "...pubkey.txt is empty" warning | Do U3 first: the apps built in that run have no updater |
+U2. **Back both up, with the licence key.** Copy the whole `dawa-vendor-keys` folder to the USB stick you keep with the licence signing
+key, and write the password with it (on paper, not in a file next to the key). If the private key or password is lost, installed apps
+can no longer be updated from inside; you would make a new key and carry one more installer to each till.
+U3. **Put the PUBLIC key in the repository.** Open `update-signing.key.pub` in TextEdit and copy the single line. Give that line to your
+computer helper (it is public, so sharing it is fine) to save as `apps/desktop/updater/pubkey.txt` and merge. The build refuses
+anything that looks like a private key. Builds made after this carry the updater; builds before it do not.
+U4. **Add the two secrets (desktop assistant).** GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → **`public-installer`**
+(the same Environment as P6) → **Add environment secret**: 1. Name `TAURI_SIGNING_PRIVATE_KEY`, Value = the **whole content** of `update-signing.key` (open it in TextEdit, select all, copy,
+paste straight into the box) → **Add secret**. 2. Name `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, Value = the password from U1 → **Add secret**.
+U5. **Run it and check.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (default branch; tick **republish** only if
+this app version is already published). When it is green, open
+`https://downloads.dawatill.app/updates/default/latest.json` and `https://downloads.dawatill.app/updates/titanium/latest.json`:
+each shows a version, notes and a long `signature`.
+U6. **First time at each pharmacy.** Install one build that contains the updater by hand (RUNBOOK §15.2). After that, updates come from
+inside the app.
+
+| What you see                                                                                                    | Do this                                                                                                                                                |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Run is green but the summary says "In-app updates: not published (no TAURI_SIGNING_PRIVATE_KEY yet)"            | Do U4, then **Run workflow** again                                                                                                                     |
+| "...pubkey.txt is empty" warning                                                                                | Do U3 first: the apps built in that run have no updater                                                                                                |
 | Error: "The update signing key in the GitHub environment is NOT the key whose public half is in ... pubkey.txt" | The secret in U4 is from a different key pair than the public key in U3. Paste the right private key, or replace `pubkey.txt` with the matching `.pub` |
-| Error: "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty" | Add the password secret (U4 step 2). The key must have a password |
-| "`<brand>` `<version>` not uploaded. ... already published" | By design. Raise the version, or run with **republish** ticked |
-| "...is already published and is NEWER than this build; a feed never goes back" | By design: a feed never moves back. Raise the version above the published one |
-| In the app: "The update did not pass the safety check" | The app's public key differs from the key that signed the file. Rebuild and install one installer with the right `pubkey.txt` (U3, U6) |
+| Error: "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty"                                                            | Add the password secret (U4 step 2). The key must have a password                                                                                      |
+| "`<brand>` `<version>` not uploaded. ... already published"                                                     | By design. Raise the version, or run with **republish** ticked                                                                                         |
+| "...is already published and is NEWER than this build; a feed never goes back"                                  | By design: a feed never moves back. Raise the version above the published one                                                                          |
+| In the app: "The update did not pass the safety check"                                                          | The app's public key differs from the key that signed the file. Rebuild and install one installer with the right `pubkey.txt` (U3, U6)                 |
 
 ## Demo site (demo.dawatill.app)
 
@@ -752,10 +741,10 @@ U6. **First time at each pharmacy.** Install one build that contains the updater
 `https://demo.dawatill.app`. It is for the public "Try the demo" button on the marketing site and for
 recording the marketing video. Visitors get a working pharmacy with sample data and nothing to install.
 
-| Project | Address | Build | Licences it accepts |
-|---|---|---|---|
-| `pharmacy` | `app.dawatill.app` | production | real vendor licences only |
-| `dawatill-site` | `dawatill.app` | the marketing site | n/a |
+| Project               | Address             | Build                      | Licences it accepts                                                |
+| --------------------- | ------------------- | -------------------------- | ------------------------------------------------------------------ |
+| `pharmacy`            | `app.dawatill.app`  | production                 | real vendor licences only                                          |
+| `dawatill-site`       | `dawatill.app`      | the marketing site         | n/a                                                                |
 | `dawatill-demo` (new) | `demo.dawatill.app` | **DEMO** (`DAWA_ENV=demo`) | the built-in test licence only, named **"Demo Pharmacy, Kampala"** |
 
 **What a demo build is (and is not).**
@@ -783,7 +772,7 @@ recording the marketing video. Visitors get a working pharmacy with sample data 
 **Runbook for the desktop assistant** (same style as the marketing-site runbook above).
 
 D1. **Create the `dawatill-demo` Pages project.** Workers & Pages → **Create application** → "Continue to
-    Pages" → **Import an existing Git repository** → `EdwinK-UG/pharmacy` → **Begin setup**:
+Pages" → **Import an existing Git repository** → `EdwinK-UG/pharmacy` → **Begin setup**:
 
     | Field | Value |
     |---|---|
@@ -795,16 +784,16 @@ D1. **Create the `dawatill-demo` Pages project.** Workers & Pages → **Create a
     | Root directory | leave **empty** (the repository root) |
 
 D2. **Variables** (Settings → Variables and secrets; **Production and Preview**): add **only**
-    `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0` and **`DAWA_ENV` = `demo`**.
-    **Do NOT add** `LICENCE_PUBLIC_KEYS`, `VITE_LICENCE_PUBKEYS` or `DAWA_PRODUCTION_BRANCH` to this
-    project, not even to its Production list: the demo never holds the real key, and the build refuses to run if it does.
+`NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0` and **`DAWA_ENV` = `demo`**.
+**Do NOT add** `LICENCE_PUBLIC_KEYS`, `VITE_LICENCE_PUBKEYS` or `DAWA_PRODUCTION_BRANCH` to this
+project, not even to its Production list: the demo never holds the real key, and the build refuses to run if it does.
 D3. **Save and Deploy.** The log must show a line like `[dawa-build] environment: demo (demo · <branch> · <sha>), TEST licence mode, DEMO`
-    and `[check-dist] deployment OK: environment demo`. If it says `environment: production` (with the warning "No LICENCE_PUBLIC_KEYS"),
-    `DAWA_ENV=demo` is missing (D2): the build quietly made a PRODUCTION build, which then refuses to run on `demo.dawatill.app`. Fix D2 and retry.
+and `[check-dist] deployment OK: environment demo`. If it says `environment: production` (with the warning "No LICENCE_PUBLIC_KEYS"),
+`DAWA_ENV=demo` is missing (D2): the build quietly made a PRODUCTION build, which then refuses to run on `demo.dawatill.app`. Fix D2 and retry.
 D4. Settings → **Builds → Branch control** → Preview branches: **None** (one build per push).
 D5. **Custom domain:** project `dawatill-demo` → **Custom domains** → **Set up a custom domain** →
-    `demo.dawatill.app` → **Activate domain**; wait for **Active**. The zone's **Browser Cache TTL** stays
-    **Respect Existing Headers** (step 9). Never attach `dawatill.app` or `app.dawatill.app` to this project.
+`demo.dawatill.app` → **Activate domain**; wait for **Active**. The zone's **Browser Cache TTL** stays
+**Respect Existing Headers** (step 9). Never attach `dawatill.app` or `app.dawatill.app` to this project.
 D6. **Verify:**
 
     ```bash
@@ -815,21 +804,22 @@ D6. **Verify:**
     DEMO strip is at the top of every screen; after "I agree" and the pre-filled owner form the sample data
     loads by itself; a sale's receipt says `DEMO, NOT A REAL RECEIPT`; **Reset demo** returns to the first screen.
     Opening the **same file** on `app.dawatill.app` or `dawatill.app` is impossible (the page says it cannot run there).
+
 D7. **Show it on the website:** project `dawatill-site` → Settings → Variables and secrets → add (Text,
-    Production) `SITE_DEMO_URL` = `https://demo.dawatill.app` → **Retry deployment**. The **Try the demo**
-    buttons then appear (they are hidden while the variable is unset).
+Production) `SITE_DEMO_URL` = `https://demo.dawatill.app` → **Retry deployment**. The **Try the demo**
+buttons then appear (they are hidden while the variable is unset).
 D8. Optional, to record the marketing video: use a desktop browser at `https://demo.dawatill.app` in a
-    private window (a fresh, empty demo every time); press **Reset demo** between takes.
+private window (a fresh, empty demo every time); press **Reset demo** between takes.
 
 **If something goes wrong (demo)**
 
-| What you see | Do this |
-|---|---|
-| Build log: `A DEMO build must never hold real licence keys` | Delete `LICENCE_PUBLIC_KEYS` / `VITE_LICENCE_PUBKEYS` from `dawatill-demo` (both lists). If this is the real `pharmacy` project, delete `DAWA_ENV=demo` from it instead. |
-| Build log: `DAWA_ENV=demo but DAWA_PRODUCTION_BRANCH is set` | Delete `DAWA_PRODUCTION_BRANCH` from `dawatill-demo`; it belongs to the real app project only. |
-| The page says "This page cannot run here" | A build is on the wrong address. A demo build must only be on `demo.dawatill.app`; the real app never on it. Check which project the custom domain is attached to. |
-| Build log says `environment: production`, and `demo.dawatill.app` says "This page cannot run here" | `DAWA_ENV=demo` is missing (or misspelt) in `dawatill-demo`, so a production build was made: add it (D2), in **both** lists, then **Retry deployment**. |
-| "The demo data could not be loaded" | Press **Try again**; if it repeats, **Reset demo** and reload. The browser may be in a private window with storage blocked. |
+| What you see                                                                                       | Do this                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Build log: `A DEMO build must never hold real licence keys`                                        | Delete `LICENCE_PUBLIC_KEYS` / `VITE_LICENCE_PUBKEYS` from `dawatill-demo` (both lists). If this is the real `pharmacy` project, delete `DAWA_ENV=demo` from it instead. |
+| Build log: `DAWA_ENV=demo but DAWA_PRODUCTION_BRANCH is set`                                       | Delete `DAWA_PRODUCTION_BRANCH` from `dawatill-demo`; it belongs to the real app project only.                                                                           |
+| The page says "This page cannot run here"                                                          | A build is on the wrong address. A demo build must only be on `demo.dawatill.app`; the real app never on it. Check which project the custom domain is attached to.       |
+| Build log says `environment: production`, and `demo.dawatill.app` says "This page cannot run here" | `DAWA_ENV=demo` is missing (or misspelt) in `dawatill-demo`, so a production build was made: add it (D2), in **both** lists, then **Retry deployment**.                  |
+| "The demo data could not be loaded"                                                                | Press **Try again**; if it repeats, **Reset demo** and reload. The browser may be in a private window with storage blocked.                                              |
 
 ## Things to know (and not to switch on)
 
@@ -852,19 +842,19 @@ D8. Optional, to record the marketing video: use a desktop browser at `https://d
 
 From Cloudflare's own pages, read on 2026-12-01 (check them again before relying on a number):
 
-| Limit (Free plan) | Value | Source |
-|---|---|---|
-| Builds per month | 500 | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Builds at the same time | 1 (builds queue) | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| One build may run | 20 minutes | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Files per site | 20,000 (this app: about 40) | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Largest single file | 25 MiB (the build checks this; the largest here is 14.8 MB) | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Custom domains per project | 100 | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Projects per account | 100 | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| `_headers` rules | 100 (this app: 12) | [Headers](https://developers.cloudflare.com/pages/configuration/headers/) |
-| Deployment history kept | the 100 most recent, plus production, for 30 days | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Bandwidth for static files | not metered on the page above | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) |
-| Access (Zero Trust) free users | see the plans page | [Zero Trust plans](https://www.cloudflare.com/plans/zero-trust-services/) |
+| Limit (Free plan)              | Value                                                       | Source                                                                    |
+| ------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Builds per month               | 500                                                         | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Builds at the same time        | 1 (builds queue)                                            | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| One build may run              | 20 minutes                                                  | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Files per site                 | 20,000 (this app: about 40)                                 | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Largest single file            | 25 MiB (the build checks this; the largest here is 14.8 MB) | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Custom domains per project     | 100                                                         | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Projects per account           | 100                                                         | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| `_headers` rules               | 100 (this app: 12)                                          | [Headers](https://developers.cloudflare.com/pages/configuration/headers/) |
+| Deployment history kept        | the 100 most recent, plus production, for 30 days           | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Bandwidth for static files     | not metered on the page above                               | [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)  |
+| Access (Zero Trust) free users | see the plans page                                          | [Zero Trust plans](https://www.cloudflare.com/plans/zero-trust-services/) |
 
 Defaults used here: Node 22 and pnpm via `NODE_VERSION` and `PNPM_VERSION`
 ([build image](https://developers.cloudflare.com/pages/configuration/build-image/)); the built-in
@@ -878,20 +868,20 @@ why there is no catch-all redirect ([serving Pages](https://developers.cloudflar
 
 ## If something goes wrong
 
-| What you see | Do this |
-|---|---|
-| Build log: `Node ... is too old` | Add `NODE_VERSION` = `22` (step 3), then **Retry deployment**. |
-| `pnpm: command not found` or a pnpm version error | Add `PNPM_VERSION` = `12.21.0`, retry. |
-| `ERR_PNPM_OUTDATED_LOCKFILE` | The lock file and code disagree: tell the maintainer; do not remove `--frozen-lockfile`. |
-| `Failed to fetch verified PP-OCRv6...` | A temporary download problem: **Retry deployment**. For good, add the token (step 4). |
-| `DAWA_ENV=... contradicts the branch ...` | In the **main** project: the branch is not the one the build thinks is production (or is, and `DAWA_ENV` says otherwise). If it **is** the production branch, set `DAWA_PRODUCTION_BRANCH` to its name (step 5); if not, remove `DAWA_ENV` from that environment's list. In the **staging** project (the message says "STAGING branch"): **delete** `DAWA_ENV`, `LICENCE_PUBLIC_KEYS` and `DAWA_PRODUCTION_BRANCH` from it; never set `DAWA_PRODUCTION_BRANCH` there. |
-| `Real licence keys (LICENCE_PUBLIC_KEYS) are set` (the main project's version continues "... and they belong to PRODUCTION only") | In the **main** project: either this is the production branch and `DAWA_PRODUCTION_BRANCH` is missing (set it), or `LICENCE_PUBLIC_KEYS` was put in the Preview list (delete it there). In the **staging** project (the message says "STAGING branch"): delete `LICENCE_PUBLIC_KEYS` (and `DAWA_ENV`). The build refuses to run so a test build cannot reach the live address, and a real-key build cannot reach staging. |
-| `DAWA_PRODUCTION_BRANCH and DAWA_STAGING_BRANCH are both ...` | In the **staging** project, delete `DAWA_PRODUCTION_BRANCH` (it must never be set there). In the main project, `DAWA_PRODUCTION_BRANCH` must be your production branch, not `dev/phase-1`. |
-| `a PRODUCTION build contains ...` | Stop. A test feature leaked into production: do not deploy; tell the maintainer. (Cloudflare keeps the previous good site.) |
-| `No LICENCE_PUBLIC_KEYS` warning on production | Add the key (step 3), retry. The site builds without it but cannot sell. |
-| Production site asks for a licence code that your licence "does not trust" | The key in `LICENCE_PUBLIC_KEYS` is not the one that signed the licence. |
-| A staging or preview page shows production's behaviour (no banner) | It was built as production: check the branch name and `DAWA_ENV` against steps 3 and 5, and tell the maintainer. |
-| A page is stuck on an old version | Close every tab of the app, open it again; the update applies when idle. |
+| What you see                                                                                                                      | Do this                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build log: `Node ... is too old`                                                                                                  | Add `NODE_VERSION` = `22` (step 3), then **Retry deployment**.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `pnpm: command not found` or a pnpm version error                                                                                 | Add `PNPM_VERSION` = `12.21.0`, retry.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `ERR_PNPM_OUTDATED_LOCKFILE`                                                                                                      | The lock file and code disagree: tell the maintainer; do not remove `--frozen-lockfile`.                                                                                                                                                                                                                                                                                                                                                                              |
+| `Failed to fetch verified PP-OCRv6...`                                                                                            | A temporary download problem: **Retry deployment**. For good, add the token (step 4).                                                                                                                                                                                                                                                                                                                                                                                 |
+| `DAWA_ENV=... contradicts the branch ...`                                                                                         | In the **main** project: the branch is not the one the build thinks is production (or is, and `DAWA_ENV` says otherwise). If it **is** the production branch, set `DAWA_PRODUCTION_BRANCH` to its name (step 5); if not, remove `DAWA_ENV` from that environment's list. In the **staging** project (the message says "STAGING branch"): **delete** `DAWA_ENV`, `LICENCE_PUBLIC_KEYS` and `DAWA_PRODUCTION_BRANCH` from it; never set `DAWA_PRODUCTION_BRANCH` there. |
+| `Real licence keys (LICENCE_PUBLIC_KEYS) are set` (the main project's version continues "... and they belong to PRODUCTION only") | In the **main** project: either this is the production branch and `DAWA_PRODUCTION_BRANCH` is missing (set it), or `LICENCE_PUBLIC_KEYS` was put in the Preview list (delete it there). In the **staging** project (the message says "STAGING branch"): delete `LICENCE_PUBLIC_KEYS` (and `DAWA_ENV`). The build refuses to run so a test build cannot reach the live address, and a real-key build cannot reach staging.                                             |
+| `DAWA_PRODUCTION_BRANCH and DAWA_STAGING_BRANCH are both ...`                                                                     | In the **staging** project, delete `DAWA_PRODUCTION_BRANCH` (it must never be set there). In the main project, `DAWA_PRODUCTION_BRANCH` must be your production branch, not `dev/phase-1`.                                                                                                                                                                                                                                                                            |
+| `a PRODUCTION build contains ...`                                                                                                 | Stop. A test feature leaked into production: do not deploy; tell the maintainer. (Cloudflare keeps the previous good site.)                                                                                                                                                                                                                                                                                                                                           |
+| `No LICENCE_PUBLIC_KEYS` warning on production                                                                                    | Add the key (step 3), retry. The site builds without it but cannot sell.                                                                                                                                                                                                                                                                                                                                                                                              |
+| Production site asks for a licence code that your licence "does not trust"                                                        | The key in `LICENCE_PUBLIC_KEYS` is not the one that signed the licence.                                                                                                                                                                                                                                                                                                                                                                                              |
+| A staging or preview page shows production's behaviour (no banner)                                                                | It was built as production: check the branch name and `DAWA_ENV` against steps 3 and 5, and tell the maintainer.                                                                                                                                                                                                                                                                                                                                                      |
+| A page is stuck on an old version                                                                                                 | Close every tab of the app, open it again; the update applies when idle.                                                                                                                                                                                                                                                                                                                                                                                              |
 
 For the installer on a pharmacy PC, see the [pilot RUNBOOK](../pilot/RUNBOOK.md). The design and
 the safety reasoning are in [ADR-016](../adr/016-cloudflare-hosting-and-test-licence.md).
