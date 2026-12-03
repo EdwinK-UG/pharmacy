@@ -182,6 +182,40 @@ describe('photo layout B (Tally style, no batch)', () => {
   });
 });
 
+describe('qty and batch run into one OCR box (private-run finding)', () => {
+  const mergeQtyBatch = (tokens: PositionedTextToken[], rows: RowA[]): PositionedTextToken[] => {
+    const out: PositionedTextToken[] = [];
+    for (const t of tokens) {
+      const r = rows.find((x) => x.qty === t.text && t.x === 470);
+      if (r) {
+        out.push({ ...t, text: `${r.qty.replace(/\s*Pkt$/, '')} Pkt${r.batch}`, width: 250 });
+        continue;
+      }
+      if (rows.some((x) => x.batch === t.text && t.x === 580)) continue;
+      out.push(t);
+    }
+    return out;
+  };
+  const rows = ROWS_A.map((r) => ({ ...r, qty: r.qty.replace('10+2 Pkt', '10 Pkt') }));
+  it('reads qty and batch from the merged box, with a header and without one', () => {
+    const page1 = mergeQtyBatch(layoutAPage(rows.slice(0, 1), true, false), rows);
+    const page2 = mergeQtyBatch(layoutAPage(rows.slice(1), false, true, 150), rows);
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1, width: 1240 },
+        { tokens: page2, width: 1240 },
+      ],
+      'T1_OCR',
+      { flags: { cleanup: true } },
+    );
+    expect(d.lines).toHaveLength(2);
+    expect(d.lines.map((l) => l.invoicedQty)).toEqual([5, 10]);
+    expect(d.lines.map((l) => l.batchNo)).toEqual(['KL2305A', 'ZX4410']);
+    expect(d.pageStats?.[1]?.source).toBe('carry');
+    expect(d.pageStats?.[1]?.rows).toBeGreaterThan(0);
+  });
+});
+
 describe('multi-page invoices and supplier layout memory', () => {
   const page1 = layoutAPage(ROWS_A.slice(0, 1), true, false);
   const page2 = layoutAPage(ROWS_A.slice(1), false, true, 150); // continuation: no header
@@ -196,6 +230,19 @@ describe('multi-page invoices and supplier layout memory', () => {
     );
     expect(d.lines).toHaveLength(2);
     expect(d.pageLayoutSources).toEqual(['header', 'carry']);
+  });
+
+  it('a continuation page whose width is 12% larger (totals text reaches further right than the table) keeps the same columns', () => {
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1, width: 1240, widthEstimated: true },
+        { tokens: page2, width: Math.round(1240 * 1.12), widthEstimated: true },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(2);
+    expect(d.lines[1]).toMatchObject({ invoicedQty: 10, unitCostUgx: 3000 });
+    expect(d.lines[1]?.lineTotalUgx).toBe(30000);
   });
 
   it('with layout memory the columns of page 1 are carried to page 2', () => {

@@ -56,6 +56,13 @@ export interface Alignment {
   truthToPred: number[];
   /** predIndex -> truthIndex (or -1). */
   predToTruth: number[];
+  /**
+   * Pairs made by ORDER only, between two content pairs (or the ends) that leave the same number of
+   * unpaired predicted and truth lines. They are not in `truthToPred`: a line whose description AND
+   * figures differ enough is not "found". They let the field scores see a row that was read with
+   * noise in the wrong place. truthIndex -> predIndex (or -1).
+   */
+  truthToPredByOrder: number[];
 }
 
 /**
@@ -98,5 +105,27 @@ export function alignLines(
       j--;
     }
   }
-  return { truthToPred, predToTruth };
+  // Order pairing in the gaps: k unpaired predicted lines and k unpaired truth lines between the same
+  // two content pairs are the same k rows, in order.
+  const truthToPredByOrder = new Array<number>(m).fill(-1);
+  let pi = 0;
+  let ti = 0;
+  const flush = (pEnd: number, tEnd: number): void => {
+    const ps: number[] = [];
+    const ts: number[] = [];
+    for (let k = pi; k < pEnd; k++) if (predToTruth[k] === -1) ps.push(k);
+    for (let k = ti; k < tEnd; k++) if (truthToPred[k] === -1) ts.push(k);
+    if (ps.length === ts.length)
+      ps.forEach((pk, idx) => (truthToPredByOrder[ts[idx] as number] = pk));
+  };
+  for (let t = 0; t < m; t++) {
+    const p = truthToPred[t] ?? -1;
+    if (p >= 0) {
+      flush(p, t);
+      pi = p + 1;
+      ti = t + 1;
+    }
+  }
+  flush(n, m);
+  return { truthToPred, predToTruth, truthToPredByOrder };
 }

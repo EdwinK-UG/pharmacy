@@ -268,6 +268,8 @@ export interface PagePreprocessInfo {
 export interface PhotoPageResult {
   tokens: PositionedTextToken[];
   width: number;
+  /** `width` is the reach of the text (the page was not preprocessed), not the photo's size. */
+  widthEstimated?: boolean;
   height: number;
   preprocess: PagePreprocessInfo;
   timings: { preprocessMs: number; ocrMs: number; orientationMs: number };
@@ -356,6 +358,9 @@ export async function readPhotoPages(
 ): Promise<PhotoPageResult[]> {
   const pages: PhotoPageResult[] = [];
   const canProbe = options.codec !== undefined || createImageBitmapAvailable();
+  // The turn the previous photo needed (photos of one invoice are usually taken the same way up): tried
+  // first on the next photo, so a rotated invoice pays for one small probe instead of a wasted full pass.
+  let hintTurns = 0;
   for (const file of files) {
     const t0 = nowMs();
     let probes = 0;
@@ -392,8 +397,17 @@ export async function readPhotoPages(
         small = null; // no decoder here: read as stored
       }
     }
+    // Same turn as the previous photo: one small probe; accepted only if it reads like upright text.
+    if (small && (hintTurns === 1 || hintTurns === 3)) {
+      const tO = nowMs();
+      const st = await probeScore(small, hintTurns);
+      // Stricter than a landscape probe: an upside-down page also gives wide boxes, so the hinted
+      // turn must read like real upright text (invoice words, or high confidence on real words).
+      if (probeLooksGood(st) && looksUpright(st)) turns = hintTurns;
+      orientationMs = nowMs() - tO;
+    }
     // Landscape photo of a portrait document: try 90 / 270 before spending a full pass.
-    if (small && small.width >= 1.15 * small.height) {
+    if (small && turns === 0 && small.width >= 1.15 * small.height) {
       const tO = nowMs();
       // Only a probe that READS LIKE UPRIGHT TEXT is accepted (wide boxes, good confidence). Upright
       // text turned sideways is still recognised well by PaddleOCR (it turns tall crops itself) but in
@@ -408,7 +422,7 @@ export async function readPhotoPages(
         }
       }
       turns = best;
-      orientationMs = nowMs() - tO;
+      orientationMs += nowMs() - tO;
     }
 
     let pre = await preprocessPhoto(file, { ...options, quarterTurns: turns, decoded });
@@ -446,8 +460,10 @@ export async function readPhotoPages(
       }
     }
     pre.info.orientationProbes = probes;
+    hintTurns = turns;
     let width = pre.size?.width ?? 0;
     let height = pre.size?.height ?? 0;
+    const widthEstimated = !width;
     if (!width) {
       // No preprocessing: the page is as wide as the text reaches.
       width = Math.max(1, ...tokens.map((t) => t.x + (t.width ?? 0)));
@@ -456,6 +472,7 @@ export async function readPhotoPages(
     pages.push({
       tokens,
       width,
+      ...(widthEstimated ? { widthEstimated } : {}),
       height,
       preprocess: pre.info,
       timings: { preprocessMs: preMs, ocrMs, orientationMs },
@@ -484,11 +501,15 @@ export async function readInvoicePhotos(
 
 /** Re-runs only the table reconstruction (clerk changed the columns); no OCR. */
 export function rereadFromTokens(
-  pages: ReadonlyArray<Pick<PhotoPageResult, 'tokens' | 'width'>>,
+  pages: ReadonlyArray<Pick<PhotoPageResult, 'tokens' | 'width' | 'widthEstimated'>>,
   options: Pick<PhotoReadOptions, 'flags' | 'template' | 'columnOverride'>,
 ): ReconstructResult {
   return reconstructInvoiceFromPages(
-    pages.map((p) => ({ tokens: p.tokens, width: p.width })),
+    pages.map((p) => ({
+      tokens: p.tokens,
+      width: p.width,
+      widthEstimated: p.widthEstimated,
+    })),
     'T1_OCR',
     {
       flags: options.flags,
