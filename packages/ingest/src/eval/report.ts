@@ -14,7 +14,7 @@ import type { TruthInvoice } from './truth.js';
 export interface PagePrediction {
   file: string;
   page: number;
-  timings: { preprocessMs: number; ocrMs: number };
+  timings: { preprocessMs: number; ocrMs: number; orientationMs?: number };
   tokenCount: number;
   preprocess: PagePreprocessInfo;
   error?: string;
@@ -31,6 +31,7 @@ export interface InvoiceRun {
 export interface TimingSummary {
   pages: number;
   preprocessMs: { mean: number; median: number; p90: number };
+  orientationMs: { mean: number; median: number; p90: number };
   ocrMs: { mean: number; median: number; p90: number };
   totalMs: { mean: number; median: number; p90: number };
 }
@@ -57,7 +58,7 @@ export interface ImageSummary {
   supplier: string;
   page: number;
   tokenCount: number;
-  timings: { preprocessMs: number; ocrMs: number };
+  timings: { preprocessMs: number; ocrMs: number; orientationMs?: number };
   preprocess: PagePreprocessInfo;
   error?: string;
   file?: string;
@@ -127,6 +128,7 @@ export function buildVariantReport(
   const raw: NonNullable<VariantReport['raw']> = [];
   const pre: number[] = [];
   const ocr: number[] = [];
+  const ori: number[] = [];
   const tot: number[] = [];
 
   runs.forEach((run, idx) => {
@@ -164,6 +166,7 @@ export function buildVariantReport(
         timings: {
           preprocessMs: Math.round(p.timings.preprocessMs),
           ocrMs: Math.round(p.timings.ocrMs),
+          orientationMs: Math.round(p.timings.orientationMs ?? 0),
         },
         preprocess: p.preprocess,
       };
@@ -172,7 +175,8 @@ export function buildVariantReport(
       perImage.push(img);
       pre.push(p.timings.preprocessMs);
       ocr.push(p.timings.ocrMs);
-      tot.push(p.timings.preprocessMs + p.timings.ocrMs);
+      ori.push(p.timings.orientationMs ?? 0);
+      tot.push(p.timings.preprocessMs + p.timings.ocrMs + (p.timings.orientationMs ?? 0));
     });
     if (!options.aggregateOnly) raw.push({ label, truth: run.truth, pred: run.pred });
   });
@@ -191,6 +195,7 @@ export function buildVariantReport(
     timing: {
       pages: tot.length,
       preprocessMs: stats(pre),
+      orientationMs: stats(ori),
       ocrMs: stats(ocr),
       totalMs: stats(tot),
     },

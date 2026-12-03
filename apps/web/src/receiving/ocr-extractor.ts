@@ -33,6 +33,8 @@ export interface PhotoExtractionOptions {
   flags?: ReaderFlags;
   /** The supplier's saved photo layout (used with the `layoutMemory` flag). */
   template?: PhotoColumnLayout | null;
+  /** Columns the clerk set by hand: used for every page, this one included. */
+  columnOverride?: PhotoColumnLayout | null;
   /** Pages of the same invoice read before this one. */
   previousPages?: readonly PhotoPageResult[];
 }
@@ -51,7 +53,11 @@ export async function extractInvoiceFromImageFile(
   const newPages = await readPhotoPages([file], engine, { flags });
   const pages = [...(options.previousPages ?? []), ...newPages];
   return {
-    draft: rereadFromTokens(pages, { flags, template: options.template ?? null }),
+    draft: rereadFromTokens(pages, {
+      flags,
+      template: options.template ?? null,
+      columnOverride: options.columnOverride ?? null,
+    }),
     pages,
     flags,
   };

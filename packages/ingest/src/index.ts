@@ -26,6 +26,7 @@ export {
   batchNoKey,
   batchNosEqual,
   cleanBatchCell,
+  expiryNeededRepair,
   normalizeExpiryYearMonth,
   type CleanBatchCell,
   normalizeBatchNo,
@@ -106,3 +107,11 @@ export {
   type Quad,
 } from './deskew.js';
 export { createImage, type RasterImage } from './image.js';
+export {
+  candidateTurns,
+  looksUpright,
+  orientationStats,
+  ROTATION_MARGIN,
+  type OrientationStats,
+} from './orientation.js';
+export { rotateQuarterTurns } from './image.js';

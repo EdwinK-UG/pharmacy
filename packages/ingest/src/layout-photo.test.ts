@@ -400,3 +400,166 @@ describe('rows of a skewed page', () => {
     });
   });
 });
+
+describe('repaired expiry cells', () => {
+  const rows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '2 Pkt',
+      batch: 'ZX4410',
+      exp: '04-0ct-27',
+      rate: '3,000.00',
+      amount: '6,000.00',
+    },
+  ];
+  it('shows an expiry read only after repairing an OCR slip as amber, and a clean one not', () => {
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(rows, true, false), 'T1_OCR', {
+      pageWidth: 1240,
+      flags: { cleanup: true },
+    });
+    expect(d.lines[1]?.expiryDate).toBe('2027-10-04');
+    const conf = (i: number) =>
+      d.confidences.find((c) => c.lineIndex === i && c.field === 'expiryDate')?.confidence ?? 0;
+    expect(conf(1)).toBeLessThan(0.85);
+    expect(conf(0)).toBeGreaterThanOrEqual(0.85);
+  });
+});
+
+describe('saved layout applied to a page it does not fit', () => {
+  const saved = (): PhotoColumnLayout => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    return first.layout as PhotoColumnLayout;
+  };
+  it('reads no invented lines from junk: letters needed, figures must agree, one line is not enough', () => {
+    const junk: PositionedTextToken[] = [
+      tok('5', 470, 200),
+      tok('x', 140, 200),
+      tok('12', 850, 200),
+      tok('99', 985, 200),
+      tok('7', 470, 250),
+      tok('ab', 140, 250),
+      tok('30', 850, 250),
+      tok('100', 985, 250),
+    ];
+    const d = reconstructInvoiceFromPositionedTokens(junk, 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true },
+    });
+    expect(d.lines).toHaveLength(0);
+  });
+  it('drops a line whose figures disagree under a saved layout, and a lone surviving line', () => {
+    const bad: RowA[] = [
+      {
+        n: 1,
+        desc: 'LYNTAB PILLS',
+        qty: '5 Pkt',
+        batch: 'KL2305A',
+        exp: '30-Sep-27',
+        rate: '12,500.00',
+        amount: '1,000.00',
+      },
+    ];
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(bad, false, false), 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true },
+    });
+    expect(d.lines).toHaveLength(0);
+  });
+});
+
+describe('saved layout: a misread row stays (amber) while the layout fits the page', () => {
+  it('keeps every row of a fitting page and flags the one whose figures disagree', () => {
+    const rows: RowA[] = [
+      {
+        n: 1,
+        desc: 'LYNTAB PILLS',
+        qty: '5 Pkt',
+        batch: 'KL2305A',
+        exp: '30-Sep-27',
+        rate: '12,500.00',
+        amount: '62,500.00',
+      },
+      {
+        n: 2,
+        desc: 'ZEDOCEF 250 TABS',
+        qty: '2 Pkt',
+        batch: 'ZX4410',
+        exp: '15-Mar-28',
+        rate: '3,000.00',
+        amount: '6,000.00',
+      },
+      {
+        n: 3,
+        desc: 'COFLYN SYRUP',
+        qty: '3 Pkt',
+        batch: 'CF1100',
+        exp: '10-Jan-28',
+        rate: '4,000.00',
+        amount: '12,000.00',
+      },
+      {
+        n: 4,
+        desc: 'NOVAGYL 400 TABS',
+        qty: '4 Pkt',
+        batch: 'NV2200',
+        exp: '10-Feb-28',
+        rate: '1,000.00',
+        amount: '9,000.00',
+      }, // misread
+    ];
+    const first = reconstructInvoiceFromPositionedTokens(layoutAPage(rows, true, false), 'T1_OCR', {
+      pageWidth: 1240,
+      flags: { layoutMemory: true },
+    });
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(rows, false, false), 'T1_OCR', {
+      pageWidth: 1240,
+      template: first.layout,
+      flags: { layoutMemory: true, rowCheck: true },
+    });
+    expect(d.lines).toHaveLength(4);
+    expect(d.lines.map((l) => l.arithmetic)).toEqual(['ok', 'ok', 'ok', 'mismatch']);
+  });
+  it('carried columns accept a short name such as "5% DW"', () => {
+    const rows: RowA[] = [
+      {
+        n: 1,
+        desc: 'LYNTAB PILLS',
+        qty: '5 Pkt',
+        batch: 'KL2305A',
+        exp: '30-Sep-27',
+        rate: '12,500.00',
+        amount: '62,500.00',
+      },
+    ];
+    const p1 = layoutAPage(rows, true, false);
+    const p2 = layoutAPage([{ ...(rows[0] as RowA), n: 2, desc: '5% DW' }], false, true, 150);
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: p1, width: 1240 },
+        { tokens: p2, width: 1240 },
+      ],
+      'T1_OCR',
+      { flags: { layoutMemory: true } },
+    );
+    expect(d.lines.map((l) => l.description)).toEqual(['LYNTAB PILLS', '5% DW']);
+  });
+});

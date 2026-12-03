@@ -1,6 +1,7 @@
 import { suppressBlueInk, type BlueInkResult } from './blue-ink.js';
 import { deskewDocument, type DeskewResult } from './deskew.js';
-import type { RasterImage } from './image.js';
+import { rotateQuarterTurns, type RasterImage } from './image.js';
+import { candidateTurns, looksUpright, orientationStats, ROTATION_MARGIN } from './orientation.js';
 import {
   reconstructInvoiceFromPages,
   type PhotoColumnLayout,
@@ -228,6 +229,10 @@ export interface PhotoReadOptions {
 }
 
 export interface PagePreprocessInfo {
+  /** Clockwise degrees the photo was turned to make the text upright (always on; 0 = as stored). */
+  rotationDeg: 0 | 90 | 180 | 270;
+  /** Orientation probe passes run (0 when the first pass already looked upright). */
+  orientationProbes: number;
   blueInk: { maskedFraction: number } | null;
   deskew: { method: DeskewResult['method']; angleDeg: number; reason: string | null } | null;
 }
@@ -237,7 +242,7 @@ export interface PhotoPageResult {
   width: number;
   height: number;
   preprocess: PagePreprocessInfo;
-  timings: { preprocessMs: number; ocrMs: number };
+  timings: { preprocessMs: number; ocrMs: number; orientationMs: number };
 }
 
 export interface PhotoReadResult {
@@ -250,17 +255,26 @@ const nowMs = (): number => (typeof performance !== 'undefined' ? performance.no
 /** Preprocesses one photo according to the flags; returns the Blob to OCR and what was done. */
 export async function preprocessPhoto(
   file: Blob,
-  options: Pick<PhotoReadOptions, 'flags' | 'codec' | 'maxDecodeSide'>,
+  options: Pick<PhotoReadOptions, 'flags' | 'codec' | 'maxDecodeSide'> & {
+    /** Clockwise quarter turns to apply first (orientation fix). */
+    quarterTurns?: number;
+  },
 ): Promise<{
   blob: Blob;
   info: PagePreprocessInfo;
   size: { width: number; height: number } | null;
 }> {
   const { flags } = options;
-  const info: PagePreprocessInfo = { blueInk: null, deskew: null };
-  if (!flags.blueInk && !flags.deskew) return { blob: file, info, size: null };
+  const turns = (((options.quarterTurns ?? 0) % 4) + 4) % 4;
+  const info: PagePreprocessInfo = {
+    rotationDeg: (turns * 90) as PagePreprocessInfo['rotationDeg'],
+    orientationProbes: 0,
+    blueInk: null,
+    deskew: null,
+  };
+  if (!flags.blueInk && !flags.deskew && turns === 0) return { blob: file, info, size: null };
   const codec = options.codec ?? browserRasterCodec();
-  let img = await codec.decode(file, options.maxDecodeSide ?? 3200);
+  let img = rotateQuarterTurns(await codec.decode(file, options.maxDecodeSide ?? 3200), turns);
   if (flags.blueInk) {
     const r: BlueInkResult = suppressBlueInk(img);
     img = r.image;
@@ -274,20 +288,110 @@ export async function preprocessPhoto(
   return { blob: await codec.encode(img), info, size: { width: img.width, height: img.height } };
 }
 
-/** Preprocesses and OCRs the photos (no table reconstruction yet): one entry per photo, in order. */
+/** Longest side of the downscaled copy used to try other orientations. */
+const PROBE_SIDE = 768;
+
+/** A probe that reads like upright text is accepted at once (no need to try the other turn). */
+function probeLooksGood(stats: ReturnType<typeof orientationStats>): boolean {
+  return stats.tokens >= 8 && stats.medianAspect >= 1 && stats.meanConfidence >= 0.75;
+}
+
+/**
+ * Preprocesses and OCRs the photos (no table reconstruction yet): one entry per photo, in order.
+ *
+ * Orientation is always checked. Photos stored sideways (landscape pixels, no EXIF tag; gallery and
+ * WhatsApp images often are) or upside down read as tall thin boxes of single characters or as
+ * gibberish, and no header is found. Cost is paid only by such pages:
+ *  - a LANDSCAPE photo (invoices are portrait) skips the full pass: 90 then 270 degrees are tried on a
+ *    `PROBE_SIDE` copy, the first that reads like text wins, then one full pass runs upright;
+ *  - otherwise the full pass runs; if it does not look upright, the candidate turns are tried on the
+ *    small copy, scored by `orientationStats`, and the page is read again if one clearly wins.
+ * A page that already looks upright costs nothing extra.
+ */
 export async function readPhotoPages(
   files: readonly Blob[],
   ocr: OcrEngine,
   options: Pick<PhotoReadOptions, 'flags' | 'codec' | 'maxDecodeSide'>,
 ): Promise<PhotoPageResult[]> {
   const pages: PhotoPageResult[] = [];
+  const canProbe = options.codec !== undefined || createImageBitmapAvailable();
   for (const file of files) {
     const t0 = nowMs();
-    const pre = await preprocessPhoto(file, options);
-    const t1 = nowMs();
-    const results = await ocr.predict(pre.blob);
-    const t2 = nowMs();
-    const tokens = ocrItemsToTokens(results[0]?.items ?? []);
+    let probes = 0;
+    let orientationMs = 0;
+    let turns = 0;
+    let small: RasterImage | null = null;
+    let firstTokens: PositionedTextToken[] | null = null;
+    const codec = options.codec ?? browserRasterCodec();
+    const probeScore = async (img: RasterImage, t: number) => {
+      probes++;
+      try {
+        const r = await ocr.predict(await codec.encode(rotateQuarterTurns(img, t)));
+        return orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
+      } catch {
+        return orientationStats([]); // a probe that fails never wins: the page stays as stored
+      }
+    };
+
+    if (canProbe) {
+      try {
+        small = await codec.decode(file, PROBE_SIDE);
+      } catch {
+        small = null; // no decoder here: read as stored
+      }
+    }
+    // Landscape photo of a portrait document: try 90 / 270 before spending a full pass.
+    if (small && small.width >= 1.15 * small.height) {
+      const tO = nowMs();
+      // Only a probe that READS LIKE UPRIGHT TEXT is accepted (wide boxes, good confidence). Upright
+      // text turned sideways is still recognised well by PaddleOCR (it turns tall crops itself) but in
+      // tall boxes, so a landscape photo of an upright page is never turned on a score alone. When no
+      // probe qualifies the page is read as stored and the portrait check below can still rescue it.
+      let best = 0;
+      for (const t of [1, 3]) {
+        const st = await probeScore(small, t);
+        if (probeLooksGood(st)) {
+          best = t;
+          break;
+        }
+      }
+      turns = best;
+      orientationMs = nowMs() - tO;
+    }
+
+    let pre = await preprocessPhoto(file, { ...options, quarterTurns: turns });
+    let tPre = nowMs();
+    let preMs = tPre - t0 - orientationMs;
+    let results = await ocr.predict(pre.blob);
+    let ocrMs = nowMs() - tPre;
+    let tokens = ocrItemsToTokens(results[0]?.items ?? []);
+    firstTokens = tokens;
+
+    // Portrait page that still does not read like text (upside down, or sideways and square-ish).
+    if (turns === 0 && small && !looksUpright(orientationStats(firstTokens))) {
+      const first = orientationStats(firstTokens);
+      const tO = nowMs();
+      let best = { turns: 0, score: first.score };
+      for (const t of candidateTurns(first)) {
+        const st = await probeScore(small, t);
+        // A downscaled probe reads less than the full pass: it must still win clearly.
+        if (st.score > best.score * ROTATION_MARGIN && st.score > 0.05)
+          best = { turns: t, score: st.score };
+      }
+      orientationMs += nowMs() - tO;
+      if (best.turns !== 0) {
+        turns = best.turns;
+        orientationMs += ocrMs; // the first full pass was read in the wrong orientation: part of the check's price
+        const tRe = nowMs();
+        pre = await preprocessPhoto(file, { ...options, quarterTurns: turns });
+        tPre = nowMs();
+        preMs += tPre - tRe;
+        results = await ocr.predict(pre.blob);
+        ocrMs = nowMs() - tPre;
+        tokens = ocrItemsToTokens(results[0]?.items ?? []);
+      }
+    }
+    pre.info.orientationProbes = probes;
     let width = pre.size?.width ?? 0;
     let height = pre.size?.height ?? 0;
     if (!width) {
@@ -300,10 +404,15 @@ export async function readPhotoPages(
       width,
       height,
       preprocess: pre.info,
-      timings: { preprocessMs: t1 - t0, ocrMs: t2 - t1 },
+      timings: { preprocessMs: preMs, ocrMs, orientationMs },
     });
   }
   return pages;
+}
+
+/** True in a browser (canvas decoding available): orientation probes need to decode the photo. */
+function createImageBitmapAvailable(): boolean {
+  return typeof (globalThis as { createImageBitmap?: unknown }).createImageBitmap === 'function';
 }
 
 /**

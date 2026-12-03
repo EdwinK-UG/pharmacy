@@ -235,6 +235,8 @@ describe('report', () => {
         timings: { preprocessMs: 12.4, ocrMs: 3000.2 },
         tokenCount: 100,
         preprocess: {
+          rotationDeg: 0,
+          orientationProbes: 0,
           blueInk: { maskedFraction: 0.001 },
           deskew: { method: 'perspective', angleDeg: 0.5, reason: null },
         },
