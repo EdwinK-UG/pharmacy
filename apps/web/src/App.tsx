@@ -67,9 +67,13 @@ const WholesaleDesk = lazy(() =>
 const QuickAddProductModal = lazy(() =>
   import('./components/QuickAddProductModal.js').then((m) => ({ default: m.QuickAddProductModal })),
 );
-const SampleDataPanel = lazy(() =>
-  import('./components/SampleDataPanel.js').then((m) => ({ default: m.SampleDataPanel })),
-);
+// Test builds only: a production bundle must not contain this module at all (`pnpm check:dist`), so
+// it is not even declared there.
+const SampleDataPanel = __DAWA_TEST_MODE__
+  ? lazy(() =>
+      import('./components/SampleDataPanel.js').then((m) => ({ default: m.SampleDataPanel })),
+    )
+  : null;
 
 // The opening stock count is used for a few days at onboarding: it loads when first opened.
 const OpeningCountView = lazy(() =>
@@ -924,7 +928,7 @@ function AppShell() {
                     }}
                     footer={
                       // The demo loads its sample data by itself (DemoBootstrap): no button.
-                      __DAWA_TEST_MODE__ && !__DAWA_DEMO__ ? (
+                      __DAWA_TEST_MODE__ && !__DAWA_DEMO__ && SampleDataPanel ? (
                         <SampleDataPanel
                           onLoaded={async () => {
                             setCatalogVersion((v) => v + 1);
