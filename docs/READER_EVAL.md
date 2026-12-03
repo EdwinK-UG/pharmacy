@@ -296,3 +296,14 @@ A truth file may say how much of the invoice it covers in `line_items_status`: t
 - **Partly transcribed, without that page information:** recall is scored, precision is not (`diag.excluded.partlyNoPageInfo.invoices`, `.linesRead`).
 
 `lines.predicted` is the number of lines the reader produced, whatever the truth covers. `lines.matched`, recall and the field metrics are computed against the truth rows (for a partly transcribed invoice with page information, against the predicted lines on pages with truth rows). Precision is `precisionMatched / precisionPredicted` over the covered lines only. Page information means `page` on the truth lines; an image without a `page` is taken to be page k+1 by its position, and the per-page line counts of the run must add up to the lines read, or the invoice is treated as having no page information.
+
+## Why a field is wrong (`diag.cause.<field>.<cause>`)
+
+For every wrong field on a paired line the report counts a cause, first match wins, from how the wrong value relates to the truth (no values are reported):
+
+- **qty:** `read_as_zero_or_missing`, `took_free_qty` (the free quantity, or qty plus free), `took_pack_size` (a number in the truth's pack text), `took_rate`, `took_amount`, `from_neighbour_row` (the qty of a row up to two above or below), then the digit-error shape (`one_digit_substituted`, `several_digits_wrong`, `digit_dropped`, `digit_added`, `factor_of_ten`, `other`).
+- **unitPrice / amount:** `read_as_zero_or_missing`, `took_amount` / `took_rate` / `took_qty` (another field of the same row), `from_neighbour_row`, then the digit-error shape.
+- **batch:** `read_as_empty`, `from_neighbour_row`, `unit_prefix` (a leading PKT the truth has not), `truncated`, `extra_characters`, then `one_character`, `two_characters`, `different`.
+- **expiry:** `read_as_empty`, `from_neighbour_row`, `month_wrong_year_ok`, `year_off_by_one`, `year_wrong_month_ok`, `month_and_year_wrong`.
+
+`from_neighbour_row` tells whether dense rows take values from the row above or below. A neighbour value that equals the right value is not counted as a neighbour read.
