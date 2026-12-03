@@ -510,6 +510,8 @@ function detectHeaderRowAndColumns(
   headerRowIndex: number;
   columns: PxColumn[];
   distinctKeys: number;
+  /** Read from two neighbouring lines. */
+  merged: boolean;
 } | null {
   let bestIdx = -1;
   let bestHits: HeaderHit[] = [];
@@ -593,6 +595,7 @@ function detectHeaderRowAndColumns(
     headerRowIndex: bestIdx,
     columns,
     distinctKeys: new Set(bestHits.map((h) => h.key)).size,
+    merged,
   };
 }
 
@@ -1292,7 +1295,9 @@ function parsePage(
   let snapStatus: string | null = null;
   if (options.columnOverride) {
     layout = { ...options.columnOverride, source: 'override' };
-  } else if (header && header.distinctKeys >= 4) {
+  } else if (header && header.distinctKeys >= 4 && !header.merged) {
+    // (a header read from two lines never beats carried or saved columns: it is a fallback for pages
+    // that have no header line, and a footer can look like one)
     layout = {
       version: 1,
       columns: toFractions(header.columns, pageWidth),

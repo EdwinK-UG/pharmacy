@@ -400,6 +400,34 @@ describe('header detection on unseen layouts', () => {
     // the header row is the second line: the table starts after it, the first data row is a line
     expect(d.lines.map((l) => l.description)).toEqual(['PRODUCT 0', 'PRODUCT 1', 'PRODUCT 2']);
   });
+  it('a footer read as a two-line header does not override the carried columns', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Exp', 540, 100),
+      t('Qty', 680, 100),
+      t('Rate', 760, 100),
+      t('Amount', 900, 100),
+    ];
+    const page2 = [
+      ...dataRows(100),
+      t('Received the above goods in good condition', 140, 300),
+      t('VAT', 860, 300),
+      t('Total Qty', 140, 340),
+      t('9', 400, 340),
+      t('Total Amount', 560, 340),
+      t('9,000.00', 900, 340),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: [...header, ...dataRows(150)], width: 1240 },
+        { tokens: page2, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.pageLayoutSources).toEqual(['header', 'carry']);
+    expect(d.lines).toHaveLength(6);
+  });
   it('counts what is missing: a header naming no rate column', () => {
     const header = [
       t('Item', 140, 100),
