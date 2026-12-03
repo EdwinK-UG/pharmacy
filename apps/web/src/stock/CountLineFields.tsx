@@ -17,6 +17,9 @@ export interface CountLineValues {
   /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
   batchFromPack?: boolean;
   expiryFromPack?: boolean;
+  /** Filled by tapping Use on a photo reading: still to be checked against the pack. */
+  batchFromPhoto?: boolean;
+  expiryFromPhoto?: boolean;
 }
 
 export function CountLineFields({
@@ -84,7 +87,9 @@ export function CountLineFields({
             placeholder={values.noExpiry ? 'No expiry' : '06/2028'}
             disabled={values.noExpiry}
             value={values.noExpiry ? '' : values.expiry}
-            onChange={(e) => onChange({ expiry: e.target.value, expiryFromPack: false })}
+            onChange={(e) =>
+              onChange({ expiry: e.target.value, expiryFromPack: false, expiryFromPhoto: false })
+            }
           />
           {values.expiryFromPack && (
             <div
@@ -93,6 +98,15 @@ export function CountLineFields({
               title="Read from the 2D code on the pack. Check it against the printing; you can change it."
             >
               from the pack code
+            </div>
+          )}
+          {values.expiryFromPhoto && (
+            <div
+              data-testid="oc-expiry-from-photo"
+              className="mt-1 text-[11px] text-amber-800"
+              title="Read from a photo of the pack. Check it against the printing; you can change it."
+            >
+              from the photo: check it
             </div>
           )}
           {nonMedicine && (
@@ -116,7 +130,9 @@ export function CountLineFields({
             data-testid="oc-batch"
             placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
             value={values.batch}
-            onChange={(e) => onChange({ batch: e.target.value, batchFromPack: false })}
+            onChange={(e) =>
+              onChange({ batch: e.target.value, batchFromPack: false, batchFromPhoto: false })
+            }
           />
           {values.batchFromPack && (
             <div
@@ -125,6 +141,15 @@ export function CountLineFields({
               title="Read from the 2D code on the pack. Check it against the printing; you can change it."
             >
               from the pack code
+            </div>
+          )}
+          {values.batchFromPhoto && (
+            <div
+              data-testid="oc-batch-from-photo"
+              className="mt-1 text-[11px] text-amber-800"
+              title="Read from a photo of the pack. Check it against the printing; you can change it."
+            >
+              from the photo: check it
             </div>
           )}
         </div>

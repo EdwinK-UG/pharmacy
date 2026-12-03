@@ -31,6 +31,9 @@ import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
+import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
+import { usePackPhoto } from '../packscan/use-pack-photo.js';
+import type { ProductCandidate, ProductSearchDeps } from '../packscan/pack-product.js';
 import {
   handleGs1Key,
   mapGroupSeparatorSubstitute,
@@ -104,6 +107,9 @@ interface FormState {
   /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
   batchFromPack?: boolean;
   expiryFromPack?: boolean;
+  /** Typed in by tapping Use on a photo reading: still to be checked against the pack. */
+  batchFromPhoto?: boolean;
+  expiryFromPhoto?: boolean;
 }
 
 export function OpeningCountView({
@@ -149,6 +155,43 @@ export function OpeningCountView({
   /** A camera scan arrives as the product code only: keep its batch / expiry by that code. */
   const cameraPackRef = useRef<{ code: string; fields: PackFields } | null>(null);
   const today = toKampalaIsoDate(Date.now());
+  // NDA entries a photo suggestion can open, by registration number.
+  const photoNdaRef = useRef(new Map<string, NdaEntry>());
+  const photoDeps = useMemo<ProductSearchDeps>(
+    () => ({
+      searchCatalogue: async (q, n) => {
+        const hits = await catalogue.search(q, n).catch(() => []);
+        const out: ProductCandidate[] = [];
+        for (const h of hits) {
+          const p = catalogue.snapshot().productsById.get(h.productId);
+          if (p)
+            out.push({
+              kind: 'product',
+              id: p.id,
+              brand: p.brandName,
+              generic: '',
+              strengthText: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '',
+            });
+        }
+        return out;
+      },
+      searchNda: async (q, n) => {
+        const entries = await searchNda(q, n).catch(() => [] as NdaEntry[]);
+        return entries.map((e) => {
+          photoNdaRef.current.set(e.nda, e);
+          return {
+            kind: 'nda' as const,
+            id: e.nda,
+            brand: e.brand,
+            generic: e.generic,
+            strengthText: e.strengthText,
+          };
+        });
+      },
+    }),
+    [catalogue],
+  );
+  const photo = usePackPhoto(photoDeps);
 
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -357,6 +400,26 @@ export function OpeningCountView({
     }
     pick(suggestions[highlight]);
   }
+
+  /** Tap on a product the photo suggests: open it (the shop's own) or start it from the register. */
+  function pickFromPhoto(sug: { kind: 'product' | 'nda'; id: string }) {
+    if (sug.kind === 'product') {
+      void startForProduct(sug.id);
+      return;
+    }
+    const entry = photoNdaRef.current.get(sug.id);
+    if (entry) createFromNda(entry);
+  }
+
+  // The photo belongs to one item: it is let go when that item's form closes or another item's form
+  // takes its place (Edit on a counted line). Opening the first form from the search box keeps it:
+  // a photo taken before the item was picked is meant for that item.
+  const formKey = form ? `${form.productId}|${editingId ?? ''}` : null;
+  const prevFormKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevFormKey.current !== null && formKey !== prevFormKey.current) photo.clear();
+    prevFormKey.current = formKey;
+  }, [formKey, photo]);
 
   // ---- sections ----------------------------------------------------------------------------
   function startSection() {
@@ -680,6 +743,12 @@ export function OpeningCountView({
                       }}
                     />
                   </div>
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    label="Photo of the pack"
+                    onFile={(f) => void photo.read(f)}
+                  />
                   <CameraScanButton
                     size="lg"
                     onDetected={(text) => {
@@ -778,6 +847,7 @@ export function OpeningCountView({
                     </Button>
                   </div>
                 )}
+                <PackPhotoPanel photo={photo} testId="oc-photo" onPickProduct={pickFromPhoto} />
               </div>
             )}
 
@@ -832,6 +902,35 @@ export function OpeningCountView({
                   expired={Boolean(expiry?.expired)}
                   qtyRef={qtyRef}
                 />
+                <div>
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    onFile={(f) => void photo.read(f)}
+                  />
+                  <PackPhotoPanel
+                    photo={photo}
+                    testId="oc-photo"
+                    onUseBatch={(v) =>
+                      setForm((f) =>
+                        f ? { ...f, batch: v, batchFromPack: false, batchFromPhoto: true } : f,
+                      )
+                    }
+                    onUseExpiry={(label) =>
+                      setForm((f) =>
+                        f
+                          ? {
+                              ...f,
+                              expiry: label,
+                              noExpiry: false,
+                              expiryFromPack: false,
+                              expiryFromPhoto: true,
+                            }
+                          : f,
+                      )
+                    }
+                  />
+                </div>
                 <div className="flex justify-end gap-2">
                   <Button type="submit" variant="primary" data-testid="oc-save" disabled={busy}>
                     {editingId ? 'Save correction' : 'Add to section'} (Enter)

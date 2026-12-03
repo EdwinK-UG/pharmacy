@@ -44,7 +44,7 @@ import {
   type ReaderFlags,
 } from '@dawa/ingest';
 import { NON_DRUG_ITEMS, type NdaEntry } from '@dawa/core/reference';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { loadAllNdaEntries } from '../reference/nda-client.js';
@@ -61,6 +61,8 @@ import {
   matchPatchForNewProduct,
   type QuickAddSaved,
 } from './quick-add-prefill.js';
+import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
+import { usePackPhoto } from '../packscan/use-pack-photo.js';
 import { packFieldsFromScan } from '../products/scan-code.js';
 import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
@@ -198,6 +200,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [packFilled, setPackFilled] = useState<
     Record<string, { batch?: boolean; expiry?: boolean } | undefined>
   >({});
+  // "Read batch & expiry from a photo": one reading at a time, for the line it was taken for.
+  const photo = usePackPhoto();
+  const [photoRow, setPhotoRow] = useState<string | null>(null);
   // Scan-to-tick input
   const [scanTickInput, setScanTickInput] = useState('');
   // A scan whose batch/expiry disagrees with the line: the user must choose before anything changes.
@@ -1640,344 +1645,381 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   const suggestedSell = suggestSellingPriceUgx(line.unitCostUgx, markupPct, 100);
                   const acceptedSell = acceptedSellPrices[rowKey] ?? null;
                   return (
-                    <tr key={rowKey} data-testid={`grn-line-${String(idx)}`} className="align-top">
-                      <td className="py-2 px-1.5">
-                        <input
-                          type="checkbox"
-                          data-testid={`grn-line-verify-${String(idx)}`}
-                          aria-label={`Verify line ${String(idx + 1)}`}
-                          checked={line.verified}
-                          onChange={(e) => updateLine(idx, { verified: e.target.checked })}
-                        />
-                      </td>
-                      <td className="py-2 px-1.5 space-y-1 min-w-48">
-                        <input
-                          type="text"
-                          value={line.description}
-                          placeholder="Item description"
-                          onChange={(e) => updateLine(idx, { description: e.target.value })}
-                          className={`w-full rounded border px-2 py-1 text-xs ${
-                            isLowConf(idx, 'description')
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        <select
-                          data-testid={`grn-line-product-${String(idx)}`}
-                          value={line.matchedProductId ?? ''}
-                          onChange={(e) => {
-                            if (e.target.value === NEW_PRODUCT_OPTION) {
-                              startNewProduct(line, idx);
-                              return;
-                            }
-                            const prodId = e.target.value || null;
-                            const prod = catalogue.find((p) => p.id === prodId);
-                            const unit =
-                              prod?.units.find((u) => u.baseQty === line.packBaseQty) ??
-                              prod?.units[0];
-                            updateLine(idx, {
-                              matchedProductId: prodId,
-                              matchedUnitLevel: unit?.level ?? null,
-                              matchSource: prodId ? 'manual' : null,
-                              // "No expiry" belongs to a non-medicine: re-matching to anything else drops it.
-                              noExpiry: noExpiryAfterRematch(
-                                line.noExpiry,
-                                prodId,
-                                expiryOptionalIds,
-                              ),
-                            });
-                          }}
-                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                        >
-                          {onNewProduct && (
-                            <option value={NEW_PRODUCT_OPTION}>+ New product…</option>
-                          )}
-                          <option value="">-- Match Catalogue Product --</option>
-                          {catalogue.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.brandName}
-                              {p.strength ? ` ${p.strength}` : ''}
-                              {p.genericName ? ` (${p.genericName})` : ''}
-                            </option>
-                          ))}
-                        </select>
-                        {line.referenceSuggestions &&
-                          line.referenceSuggestions.length > 0 &&
-                          !matchedProd && (
-                            <div
-                              data-testid={`grn-line-suggestions-${String(idx)}`}
-                              className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
-                            >
-                              <span>Did you mean:</span>
-                              {line.referenceSuggestions.slice(0, 3).map((sg) => (
-                                <button
-                                  key={`${sg.source}-${sg.refId}`}
-                                  type="button"
-                                  disabled={!onNewProduct}
-                                  title={`${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 100))}% \u2014 starts a new product from it; you check it first`}
-                                  onClick={() => startNewProductFromSuggestion(line, idx, sg)}
-                                  className="rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                                >
-                                  {sg.label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        {readerFlags.reference &&
-                          ndaEntries.length > 0 &&
-                          !matchedProd &&
-                          line.referenceSuggestions === undefined &&
-                          line.description.trim() !== '' && (
-                            <button
-                              type="button"
-                              data-testid={`grn-line-suggest-${String(idx)}`}
-                              onClick={() => suggestForLine(idx)}
-                              className="text-[11px] text-slate-500 underline hover:text-slate-700"
-                            >
-                              Suggest names from the NDA register
-                            </button>
-                          )}
-                        {line.arithmetic === 'mismatch' && (
-                          <p
-                            data-testid={`grn-line-arith-${String(idx)}`}
-                            className="text-[11px] text-amber-700"
-                          >
-                            Quantity &times; rate does not equal the amount: check all three.
-                          </p>
-                        )}
-                        {line.batchStruck && (
-                          <p className="text-[11px] text-amber-700">
-                            The batch was crossed out on the invoice: check it against the pack.
-                          </p>
-                        )}
-                        {matchedProd && matchedProd.units.length > 0 && (
+                    <Fragment key={rowKey}>
+                      <tr data-testid={`grn-line-${String(idx)}`} className="align-top">
+                        <td className="py-2 px-1.5">
+                          <input
+                            type="checkbox"
+                            data-testid={`grn-line-verify-${String(idx)}`}
+                            aria-label={`Verify line ${String(idx + 1)}`}
+                            checked={line.verified}
+                            onChange={(e) => updateLine(idx, { verified: e.target.checked })}
+                          />
+                        </td>
+                        <td className="py-2 px-1.5 space-y-1 min-w-48">
+                          <input
+                            type="text"
+                            value={line.description}
+                            placeholder="Item description"
+                            onChange={(e) => updateLine(idx, { description: e.target.value })}
+                            className={`w-full rounded border px-2 py-1 text-xs ${
+                              isLowConf(idx, 'description')
+                                ? 'border-amber-400 bg-amber-50'
+                                : 'border-slate-300'
+                            }`}
+                          />
                           <select
-                            data-testid={`grn-line-unit-${String(idx)}`}
-                            value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
-                            onChange={(e) =>
-                              updateLine(idx, { matchedUnitLevel: e.target.value || null })
-                            }
-                            className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                            data-testid={`grn-line-product-${String(idx)}`}
+                            value={line.matchedProductId ?? ''}
+                            onChange={(e) => {
+                              if (e.target.value === NEW_PRODUCT_OPTION) {
+                                startNewProduct(line, idx);
+                                return;
+                              }
+                              const prodId = e.target.value || null;
+                              const prod = catalogue.find((p) => p.id === prodId);
+                              const unit =
+                                prod?.units.find((u) => u.baseQty === line.packBaseQty) ??
+                                prod?.units[0];
+                              updateLine(idx, {
+                                matchedProductId: prodId,
+                                matchedUnitLevel: unit?.level ?? null,
+                                matchSource: prodId ? 'manual' : null,
+                                // "No expiry" belongs to a non-medicine: re-matching to anything else drops it.
+                                noExpiry: noExpiryAfterRematch(
+                                  line.noExpiry,
+                                  prodId,
+                                  expiryOptionalIds,
+                                ),
+                              });
+                            }}
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                           >
-                            {matchedProd.units.map((u) => (
-                              <option key={u.level} value={u.level}>
-                                Unit: {u.name} ({String(u.baseQty)} base)
+                            {onNewProduct && (
+                              <option value={NEW_PRODUCT_OPTION}>+ New product…</option>
+                            )}
+                            <option value="">-- Match Catalogue Product --</option>
+                            {catalogue.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.brandName}
+                                {p.strength ? ` ${p.strength}` : ''}
+                                {p.genericName ? ` (${p.genericName})` : ''}
                               </option>
                             ))}
                           </select>
-                        )}
-                        {line.matchSource && (
-                          <div className="text-[10px] text-teal-700">
-                            Matched via {line.matchSource}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 w-20">
-                        <input
-                          type="text"
-                          value={line.packText}
-                          onChange={(e) => {
-                            const p = normalizePack(e.target.value);
-                            updateLine(idx, { packText: e.target.value, packBaseQty: p.baseQty });
-                          }}
-                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs"
-                        />
-                        <div className="text-[10px] text-slate-400 mt-0.5">
-                          {String(line.packBaseQty)} base
-                        </div>
-                      </td>
-                      <td className="py-2 px-1.5 w-24">
-                        <input
-                          type="text"
-                          data-testid={`grn-line-batch-${String(idx)}`}
-                          value={line.batchNo}
-                          placeholder={line.noBatchOnInvoice ? 'From the pack' : 'Batch No'}
-                          onChange={(e) => {
-                            clearPackFlag(idx, 'batch');
-                            updateLine(idx, { batchNo: e.target.value });
-                          }}
-                          className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
-                            isLowConf(idx, 'batchNo')
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        {line.rowId && packFilled[line.rowId]?.batch === true && (
-                          <div
-                            data-testid={`grn-line-batch-frompack-${String(idx)}`}
-                            className="mt-0.5 text-[11px] text-slate-500"
-                          >
-                            from the pack code
-                          </div>
-                        )}
-                        <label
-                          className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
-                          title="The invoice shows no batch number. Scan the pack or type the batch from it when you tick the line. If the pack has none either, an automatic batch id is made (when the owner allows it) and flagged. The expiry is still required."
-                        >
+                          {line.referenceSuggestions &&
+                            line.referenceSuggestions.length > 0 &&
+                            !matchedProd && (
+                              <div
+                                data-testid={`grn-line-suggestions-${String(idx)}`}
+                                className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
+                              >
+                                <span>Did you mean:</span>
+                                {line.referenceSuggestions.slice(0, 3).map((sg) => (
+                                  <button
+                                    key={`${sg.source}-${sg.refId}`}
+                                    type="button"
+                                    disabled={!onNewProduct}
+                                    title={`${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 100))}% \u2014 starts a new product from it; you check it first`}
+                                    onClick={() => startNewProductFromSuggestion(line, idx, sg)}
+                                    className="rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                  >
+                                    {sg.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          {readerFlags.reference &&
+                            ndaEntries.length > 0 &&
+                            !matchedProd &&
+                            line.referenceSuggestions === undefined &&
+                            line.description.trim() !== '' && (
+                              <button
+                                type="button"
+                                data-testid={`grn-line-suggest-${String(idx)}`}
+                                onClick={() => suggestForLine(idx)}
+                                className="text-[11px] text-slate-500 underline hover:text-slate-700"
+                              >
+                                Suggest names from the NDA register
+                              </button>
+                            )}
+                          {line.arithmetic === 'mismatch' && (
+                            <p
+                              data-testid={`grn-line-arith-${String(idx)}`}
+                              className="text-[11px] text-amber-700"
+                            >
+                              Quantity &times; rate does not equal the amount: check all three.
+                            </p>
+                          )}
+                          {line.batchStruck && (
+                            <p className="text-[11px] text-amber-700">
+                              The batch was crossed out on the invoice: check it against the pack.
+                            </p>
+                          )}
+                          {matchedProd && matchedProd.units.length > 0 && (
+                            <select
+                              data-testid={`grn-line-unit-${String(idx)}`}
+                              value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
+                              onChange={(e) =>
+                                updateLine(idx, { matchedUnitLevel: e.target.value || null })
+                              }
+                              className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                            >
+                              {matchedProd.units.map((u) => (
+                                <option key={u.level} value={u.level}>
+                                  Unit: {u.name} ({String(u.baseQty)} base)
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {line.matchSource && (
+                            <div className="text-[10px] text-teal-700">
+                              Matched via {line.matchSource}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 w-20">
                           <input
-                            type="checkbox"
-                            data-testid={`grn-line-nobatch-${String(idx)}`}
-                            checked={line.noBatchOnInvoice === true}
-                            onChange={(e) =>
-                              updateLine(idx, { noBatchOnInvoice: e.target.checked })
-                            }
+                            type="text"
+                            value={line.packText}
+                            onChange={(e) => {
+                              const p = normalizePack(e.target.value);
+                              updateLine(idx, { packText: e.target.value, packBaseQty: p.baseQty });
+                            }}
+                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs"
                           />
-                          No batch on invoice
-                        </label>
-                        {line.noBatchOnInvoice === true && !normalizeBatchNo(line.batchNo) && (
-                          <div
-                            data-testid={`grn-line-autobatch-${String(idx)}`}
-                            title="An automatic batch id is made when you post. A recall cannot find it by batch number."
-                            className="mt-0.5 text-[11px] text-amber-800"
-                          >
-                            {autoBatchAllowed
-                              ? 'auto id when posted'
-                              : 'needs a batch from the pack'}
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {String(line.packBaseQty)} base
                           </div>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 w-28">
-                        <input
-                          type="text"
-                          data-testid={`grn-line-expiry-${String(idx)}`}
-                          value={line.noExpiry ? '' : (line.expiryDate ?? '')}
-                          disabled={line.noExpiry === true}
-                          placeholder={line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            clearPackFlag(idx, 'expiry');
-                            const norm = normalizeExpiry(raw);
-                            updateLine(idx, { expiryDate: norm ?? (raw || null) });
-                          }}
-                          className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
-                            isLowConf(idx, 'expiryDate')
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        {line.rowId && packFilled[line.rowId]?.expiry === true && (
-                          <div
-                            data-testid={`grn-line-expiry-frompack-${String(idx)}`}
-                            className="mt-0.5 text-[11px] text-slate-500"
-                          >
-                            from the pack code
-                          </div>
-                        )}
-                        {showNoExpiryTick(line, expiryOptionalIds) && (
+                        </td>
+                        <td className="py-2 px-1.5 w-24">
+                          <input
+                            type="text"
+                            data-testid={`grn-line-batch-${String(idx)}`}
+                            value={line.batchNo}
+                            placeholder={line.noBatchOnInvoice ? 'From the pack' : 'Batch No'}
+                            onChange={(e) => {
+                              clearPackFlag(idx, 'batch');
+                              updateLine(idx, { batchNo: e.target.value });
+                            }}
+                            className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                              isLowConf(idx, 'batchNo')
+                                ? 'border-amber-400 bg-amber-50'
+                                : 'border-slate-300'
+                            }`}
+                          />
+                          {line.rowId && packFilled[line.rowId]?.batch === true && (
+                            <div
+                              data-testid={`grn-line-batch-frompack-${String(idx)}`}
+                              className="mt-0.5 text-[11px] text-slate-500"
+                            >
+                              from the pack code
+                            </div>
+                          )}
                           <label
                             className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
-                            title="Gloves, cannulas and similar items often carry no expiry date. This is only offered for items that are not medicines: a medicine always needs its expiry."
+                            title="The invoice shows no batch number. Scan the pack or type the batch from it when you tick the line. If the pack has none either, an automatic batch id is made (when the owner allows it) and flagged. The expiry is still required."
                           >
                             <input
                               type="checkbox"
-                              data-testid={`grn-line-noexpiry-${String(idx)}`}
-                              checked={line.noExpiry === true}
-                              onChange={(e) => updateLine(idx, { noExpiry: e.target.checked })}
+                              data-testid={`grn-line-nobatch-${String(idx)}`}
+                              checked={line.noBatchOnInvoice === true}
+                              onChange={(e) =>
+                                updateLine(idx, { noBatchOnInvoice: e.target.checked })
+                              }
                             />
-                            No expiry
+                            No batch on invoice
                           </label>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 space-y-1 w-32">
-                        <div className="flex gap-1">
+                          {line.noBatchOnInvoice === true && !normalizeBatchNo(line.batchNo) && (
+                            <div
+                              data-testid={`grn-line-autobatch-${String(idx)}`}
+                              title="An automatic batch id is made when you post. A recall cannot find it by batch number."
+                              className="mt-0.5 text-[11px] text-amber-800"
+                            >
+                              {autoBatchAllowed
+                                ? 'auto id when posted'
+                                : 'needs a batch from the pack'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 w-28">
+                          <input
+                            type="text"
+                            data-testid={`grn-line-expiry-${String(idx)}`}
+                            value={line.noExpiry ? '' : (line.expiryDate ?? '')}
+                            disabled={line.noExpiry === true}
+                            placeholder={line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              clearPackFlag(idx, 'expiry');
+                              const norm = normalizeExpiry(raw);
+                              updateLine(idx, { expiryDate: norm ?? (raw || null) });
+                            }}
+                            className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                              isLowConf(idx, 'expiryDate')
+                                ? 'border-amber-400 bg-amber-50'
+                                : 'border-slate-300'
+                            }`}
+                          />
+                          <div className="mt-1">
+                            <PackPhotoButton
+                              testId={`grn-photo-${String(idx)}`}
+                              busy={photo.busy}
+                              label="Photo"
+                              onFile={(f) => {
+                                const id = line.rowId ?? generateUlid();
+                                if (!line.rowId) updateLine(idx, { rowId: id });
+                                setPhotoRow(id);
+                                void photo.read(f);
+                              }}
+                            />
+                          </div>
+                          {line.rowId && packFilled[line.rowId]?.expiry === true && (
+                            <div
+                              data-testid={`grn-line-expiry-frompack-${String(idx)}`}
+                              className="mt-0.5 text-[11px] text-slate-500"
+                            >
+                              from the pack code
+                            </div>
+                          )}
+                          {showNoExpiryTick(line, expiryOptionalIds) && (
+                            <label
+                              className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
+                              title="Gloves, cannulas and similar items often carry no expiry date. This is only offered for items that are not medicines: a medicine always needs its expiry."
+                            >
+                              <input
+                                type="checkbox"
+                                data-testid={`grn-line-noexpiry-${String(idx)}`}
+                                checked={line.noExpiry === true}
+                                onChange={(e) => updateLine(idx, { noExpiry: e.target.checked })}
+                              />
+                              No expiry
+                            </label>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 space-y-1 w-32">
+                          <div className="flex gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              title="Invoiced qty"
+                              value={line.invoicedQty}
+                              onChange={(e) => {
+                                const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                                updateLine(idx, { invoicedQty: n, receivedQty: n });
+                              }}
+                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              title="Received qty"
+                              value={line.receivedQty}
+                              onChange={(e) => {
+                                const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                                updateLine(idx, { receivedQty: n });
+                              }}
+                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              title="Free qty"
+                              value={line.freeQty}
+                              onChange={(e) => {
+                                const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                                updateLine(idx, { freeQty: n });
+                              }}
+                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            />
+                          </div>
+                          {line.receivedQty !== line.invoicedQty && (
+                            <select
+                              value={line.discrepancyReason ?? ''}
+                              onChange={(e) =>
+                                updateLine(idx, {
+                                  discrepancyReason:
+                                    (e.target.value as DraftInvoiceLine['discrepancyReason']) ||
+                                    null,
+                                })
+                              }
+                              className="w-full rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[11px]"
+                            >
+                              <option value="">Discrepancy reason...</option>
+                              <option value="short">Short delivery</option>
+                              <option value="damaged">Damaged</option>
+                              <option value="wrong_item">Wrong item</option>
+                              <option value="over">Over delivery</option>
+                            </select>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 w-24">
                           <input
                             type="number"
                             min={0}
-                            title="Invoiced qty"
-                            value={line.invoicedQty}
-                            onChange={(e) => {
-                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                              updateLine(idx, { invoicedQty: n, receivedQty: n });
-                            }}
-                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            title="Received qty"
-                            value={line.receivedQty}
-                            onChange={(e) => {
-                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                              updateLine(idx, { receivedQty: n });
-                            }}
-                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            title="Free qty"
-                            value={line.freeQty}
-                            onChange={(e) => {
-                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                              updateLine(idx, { freeQty: n });
-                            }}
-                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
-                          />
-                        </div>
-                        {line.receivedQty !== line.invoicedQty && (
-                          <select
-                            value={line.discrepancyReason ?? ''}
+                            value={line.unitCostUgx}
                             onChange={(e) =>
                               updateLine(idx, {
-                                discrepancyReason:
-                                  (e.target.value as DraftInvoiceLine['discrepancyReason']) || null,
+                                unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
                               })
                             }
-                            className="w-full rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[11px]"
-                          >
-                            <option value="">Discrepancy reason...</option>
-                            <option value="short">Short delivery</option>
-                            <option value="damaged">Damaged</option>
-                            <option value="wrong_item">Wrong item</option>
-                            <option value="over">Over delivery</option>
-                          </select>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 w-24">
-                        <input
-                          type="number"
-                          min={0}
-                          value={line.unitCostUgx}
-                          onChange={(e) =>
-                            updateLine(idx, {
-                              unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                            })
-                          }
-                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
-                        />
-                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                          = {formatUgx(ugx(line.lineTotalUgx))}
-                        </div>
-                      </td>
-                      <td className="py-2 px-1.5 w-28">
-                        <div className="font-mono text-slate-700">
-                          {formatUgx(ugx(suggestedSell))}
-                        </div>
-                        <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
-                          <input
-                            type="checkbox"
-                            checked={acceptedSell !== null}
-                            onChange={(e) =>
-                              setAcceptedSellPrices((prev) => ({
-                                ...prev,
-                                [rowKey]: e.target.checked ? suggestedSell : null,
-                              }))
-                            }
+                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
                           />
-                          Update sell price
-                        </label>
-                      </td>
-                      <td className="py-2 px-1">
-                        <button
-                          type="button"
-                          onClick={() => removeLine(idx)}
-                          className="text-slate-400 hover:text-red-600"
-                          title="Remove line"
-                        >
-                          ✕
-                        </button>
-                      </td>
-                    </tr>
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                            = {formatUgx(ugx(line.lineTotalUgx))}
+                          </div>
+                        </td>
+                        <td className="py-2 px-1.5 w-28">
+                          <div className="font-mono text-slate-700">
+                            {formatUgx(ugx(suggestedSell))}
+                          </div>
+                          <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={acceptedSell !== null}
+                              onChange={(e) =>
+                                setAcceptedSellPrices((prev) => ({
+                                  ...prev,
+                                  [rowKey]: e.target.checked ? suggestedSell : null,
+                                }))
+                              }
+                            />
+                            Update sell price
+                          </label>
+                        </td>
+                        <td className="py-2 px-1">
+                          <button
+                            type="button"
+                            onClick={() => removeLine(idx)}
+                            className="text-slate-400 hover:text-red-600"
+                            title="Remove line"
+                          >
+                            ✕
+                          </button>
+                        </td>
+                      </tr>
+                      {photoRow === rowKey && (
+                        <tr>
+                          <td colSpan={9} className="px-2 pb-3">
+                            <PackPhotoPanel
+                              photo={photo}
+                              testId={`grn-photo-${String(idx)}`}
+                              onUseBatch={(v) => {
+                                clearPackFlag(idx, 'batch');
+                                updateLine(idx, { batchNo: v });
+                              }}
+                              onUseExpiry={(label) => {
+                                clearPackFlag(idx, 'expiry');
+                                updateLine(idx, {
+                                  expiryDate: normalizeExpiry(label) ?? label,
+                                  noExpiry: false,
+                                });
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })
               )}

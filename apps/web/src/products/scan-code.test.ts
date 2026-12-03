@@ -92,4 +92,14 @@ describe('packFieldsFromScan: lost separators and exact expiry days', () => {
     expect(packFieldsFromScan('(01)06161100123456(17)280630(10)L')?.expiryField).toBe('06/2028');
     expect(packFieldsFromScan('(01)06161100123456(17)280600(10)L')?.expiryField).toBe('06/2028');
   });
+
+  it('AI(10) before AI(17) with the separator lost: the batch swallowed the expiry, so no batch', () => {
+    const f = packFieldsFromScan('010616110012345610B2401717280615');
+    expect(f).toBeNull(); // neither a trustworthy batch nor a parsed expiry
+    // With the separator present the same order is read correctly.
+    expect(packFieldsFromScan('010616110012345610B24017\u001d17280615')).toMatchObject({
+      batchNo: 'B24017',
+      expiryIso: '2028-06-15',
+    });
+  });
 });
