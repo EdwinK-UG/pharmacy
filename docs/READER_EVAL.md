@@ -124,7 +124,7 @@ Each is switchable so the private set can be A/B-tested without a code change
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
 | `blue-ink`      | 2a. Before OCR, repaints blue/violet ballpoint to paper colour. Paper colour is estimated per block; a pixel is ink when blue is not absorbed while red/green are (`b' - min(r', g')` against that paper), so black print on a bluish photo is untouched. Where ink lies over print, the print under it is kept dark (unmixed from the stroke's brightness). Black ink cannot be told from print by colour and stays. | off         |
 | `deskew`        | 2b. Finds the sheet (biggest bright blob, Otsu), takes its four corners, warps it upright with a homography; falls back to text-line skew (projection profile) when the page is cut off by the frame or the outline is not a sane quadrilateral; returns the image **unchanged** when neither is trustworthy (`reason` in the report). Cannot fix a page rotated 90 degrees.                                           | off         |
-| `reference`     | 2c. `matchInvoiceLine` also returns NDA / non-drug **suggestions** for a line the catalogue could not settle, via `rankCandidates`. Order: learned alias, GTIN, catalogue fuzzy (these win and hide suggestions when confident, score >= 0.8), then NDA, then the non-drug list (a consumable-looking line gets only the latter). `bestMatch` is never a reference entry; the clerk picks a chip to start a new product, which opens Quick Add prefilled and checked. Nothing is created automatically. | on          |
+| `reference`     | 2c. `matchInvoiceLine` also returns NDA / non-drug **suggestions** for a line the catalogue could not settle, via `rankCandidates`. Order: learned alias, GTIN, catalogue fuzzy (these win and hide suggestions when confident, score >= 0.8), then NDA, then the non-drug list (a consumable-looking line gets only the latter). `bestMatch` is never a reference entry; the clerk picks a chip to start a new product, which opens Quick Add prefilled and checked. Nothing is created automatically. In the app only the first 10 unsettled lines of an import are ranked at once (about 8 ms a line); the others get a "Suggest names" link. | on          |
 | `layout-memory` | 2d. (1) Columns found on a page with a header are carried to the next pages of the same invoice (continuation pages rarely repeat the header). (2) The clerk can confirm or correct the columns of a photo (panel under the grid) and "remember for this supplier": saved with `supplier.template_saved`, `sourceKind: 'ocr'`, and used for that supplier's next photo when its header cannot be read. In the harness the first invoice of each supplier teaches the layout for the rest. | on          |
 | `row-check`     | 2d. Flags a row whose qty x rate differs from its amount (0.5 %) and ambers the three cells.                                                                                                                                                                                                                                                                                                                           | on          |
 | `cleanup`       | 2e. Batch cell: drops strike-through runs and tick marks, flags a struck cell (amber, "check it against the pack"); empties a cell that is only pen. (Expiry parsing of `dd-Mon-yy`, `MM/YY`, `MMM-YYYY`, glued and OCR-slipped forms such as `0ct`, is plain parsing and always on.)                                                                                                                                    | on          |
@@ -153,13 +153,14 @@ Regenerate with `pnpm fixtures:synthetic-invoices` (headless Chromium; the spec 
 `packages/ingest/src/synthetic/spec.ts`, seeded). Only do so when the spec changes: fonts differ
 between machines, so the pixels will too.
 
-CI runs the gate (`reader-eval.mjs --flags all --assert ...`) in the e2e job and uploads the report.
+CI runs the gate (`reader-eval.mjs --variants "default=default;all=all" --assert "all/...,default/..."`) in the e2e job, with one floor for every improvement on and one for the app's default flags and uploads the report.
 
 Measured on the synthetic set (this container, headless Chromium, wasm, one CPU thread; the numbers
 are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
+| default (what the app ships) | 58.0 | 52.3 | 58.0 | 58.0 | 58.0 | 44.7 | 46.1 | 50.0 | 3906 |
 | baseline (none) | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
 | blue-ink | 52.9 | 46.5 | 52.9 | 52.9 | 52.9 | 36.8 | 36.8 | 50.0 | 4265 |
 | deskew | 93.5 | 100.0 | 93.5 | 93.5 | 93.5 | 77.6 | 88.2 | 87.5 | 3646 |
@@ -192,4 +193,4 @@ set has no misread row to flag. Their unit tests cover them.
   the original document (carry-over: archive every page).
 - Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the
   columns confirmed again.
-- Row check flags, it never corrects: the clerk confirms every cell.
+- An expiry that was readable only after repairing an OCR slip is shown amber. Row check flags, it never corrects: the clerk confirms every cell.

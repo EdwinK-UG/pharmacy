@@ -48,6 +48,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { loadAllNdaEntries } from '../reference/nda-client.js';
+import { appendPhotoPageLines, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
   handleGs1Key,
@@ -97,6 +98,9 @@ export interface ReceivingViewProps {
 
 /** The product select's "create it" choice. Never a product id (those start with `prod-`). */
 const NEW_PRODUCT_OPTION = '__new_product__';
+
+/** Unsettled lines that get register suggestions straight away on import. */
+const EAGER_SUGGESTION_LINES = 10;
 
 const PHOTO_COLUMN_LABELS: Record<PhotoColumnKey, string> = {
   serial: 'Serial no.',
@@ -153,6 +157,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     sources: Array<string | null | undefined>;
   } | null>(null);
   const [photoLayoutDraft, setPhotoLayoutDraft] = useState<PhotoColumnLayout | null>(null);
+  // Columns the clerk applied by hand: every later page of this invoice is read with them too.
+  const [photoOverride, setPhotoOverride] = useState<PhotoColumnLayout | null>(null);
+  const draftRef = useRef<DraftInvoice | null>(null);
   // The NDA register for "did you mean" suggestions (loaded in the background, offline).
   const [ndaEntries, setNdaEntries] = useState<readonly NdaEntry[]>([]);
   const readerFlags = useMemo(() => resolveReaderFlags(), []);
@@ -163,6 +170,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [expiryOptionalIds, setExpiryOptionalIds] = useState<ReadonlySet<string>>(new Set());
 
   const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
+  draftRef.current = draft;
   const [confidences, setConfidences] = useState<CellConfidence[]>([]);
   const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<string, number | null>>({});
   const [markupPct, setMarkupPct] = useState(25);
@@ -359,6 +367,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   const applyAutoMatching = useCallback(
     (incoming: DraftInvoice, supplierId: string): DraftInvoice => {
+      // Ranking the whole NDA register costs ~8 ms a line (4x that on the pilot PC): only the first
+      // lines the catalogue does not settle get suggestions now; the rest on request ("Suggest").
+      let unsettled = 0;
       const matchedLines = incoming.lines.map((line) => {
         const withId = line.rowId ? line : { ...line, rowId: generateUlid() };
         if (withId.matchedProductId) return withId;
@@ -370,8 +381,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           packBaseQty: withId.packBaseQty,
           catalogue,
           aliases,
-          reference: readerFlags.reference && ndaEntries.length > 0 ? { ndaEntries } : undefined,
+          reference:
+            readerFlags.reference && ndaEntries.length > 0 && unsettled < EAGER_SUGGESTION_LINES
+              ? { ndaEntries }
+              : undefined,
         });
+        if (!m.bestMatch) unsettled++;
         if (m.bestMatch) {
           return {
             ...withId,
@@ -461,6 +476,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setStatusBanner(null);
     setPhotoSession(null);
     setPhotoLayoutDraft(null);
+    setPhotoOverride(null);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const isXlsx = /\.xlsx?$/i.test(file.name);
@@ -540,6 +556,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setStatusBanner(null);
     setPhotoSession(null);
     setPhotoLayoutDraft(null);
+    setPhotoOverride(null);
     setBusyMessage('Extracting digital PDF text layer (T0)...');
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -594,6 +611,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         flags: readerFlags,
         template,
         previousPages,
+        columnOverride: append ? photoOverride : null,
       });
       const matched = applyAutoMatching(extracted.draft, selectedSupplierId);
       setPhotoSession({
@@ -602,28 +620,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         layout: extracted.draft.layout,
         sources: extracted.draft.pageLayoutSources,
       });
-      setPhotoLayoutDraft(extracted.draft.layout);
+      if (!append) setPhotoOverride(null);
+      if (!(append && photoOverride)) setPhotoLayoutDraft(extracted.draft.layout);
       if (append) {
-        // Only the lines this page added: the earlier pages' lines may have been edited by now.
-        const before = rereadPhotoPages(previousPages, { flags: readerFlags, template }).lines
-          .length;
-        const added = matched.lines
-          .slice(before)
-          .map((l, i) => ({ ...l, lineIndex: draft.lines.length + i }));
-        const addedConf = extracted.draft.confidences
-          .filter((c) => c.lineIndex >= before)
-          .map((c) => ({ ...c, lineIndex: c.lineIndex - before + draft.lines.length }));
-        const lines = [...draft.lines, ...added];
-        const subtotalUgx = lines.reduce((sum, l) => sum + l.lineTotalUgx, 0);
-        const declared = extracted.draft.totalUgx !== extracted.draft.subtotalUgx;
-        setDraft({
-          ...draft,
-          lines,
-          subtotalUgx,
-          totalUgx: declared
+        // Only the lines this page added: the earlier pages' lines may have been edited by now, so
+        // the page is applied to the draft as it is NOW, never to the one captured at upload time.
+        const before = rereadPhotoPages(previousPages, {
+          flags: readerFlags,
+          template,
+          columnOverride: photoOverride,
+        }).lines.length;
+        const added = matched.lines.slice(before);
+        const base = draftRef.current?.lines.length ?? 0;
+        const addedConf = newPageConfidences(extracted.draft.confidences, before, base);
+        const declared =
+          extracted.draft.totalUgx !== extracted.draft.subtotalUgx
             ? extracted.draft.totalUgx
-            : subtotalUgx - draft.discountUgx + draft.taxUgx,
-        });
+            : null;
+        setDraft((prev) => appendPhotoPageLines(prev, added, declared));
         setConfidences((prev) => [...prev, ...addedConf]);
         setStatusBanner(
           `Page ${String(extracted.pages.length)}: ${String(added.length)} more line(s) read. Review amber cells and tick each line.`,
@@ -651,6 +665,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       columnOverride: photoLayoutDraft,
     });
     const matched = applyAutoMatching(reread, selectedSupplierId);
+    setPhotoOverride(photoLayoutDraft);
+    setPhotoSession((prev) =>
+      prev ? { ...prev, layout: photoLayoutDraft, sources: reread.pageLayoutSources } : prev,
+    );
     setDraft((prev) => ({
       ...matched,
       // keep the header fields as they are on screen (the clerk may have fixed them)
@@ -670,24 +688,28 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setErrorBanner('Choose the supplier first: the columns are remembered per supplier.');
       return;
     }
-    const supplierObj = suppliers.find((s) => s.id === selectedSupplierId);
-    const { bus, deviceId } = await getAppLedger();
-    await bus.dispatch(
-      {
-        type: 'supplier.template_saved',
-        payload: {
-          templateId: `tpl-${selectedSupplierId}-ocr`,
-          supplierId: selectedSupplierId,
-          name: `${supplierObj?.name ?? 'Supplier'} photo layout`,
-          sourceKind: 'ocr',
-          columnMapJson: serializePhotoLayout(photoLayoutDraft),
-          updatedAt: new Date().toISOString(),
+    try {
+      const supplierObj = suppliers.find((s) => s.id === selectedSupplierId);
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'supplier.template_saved',
+          payload: {
+            templateId: `tpl-${selectedSupplierId}-ocr`,
+            supplierId: selectedSupplierId,
+            name: `${supplierObj?.name ?? 'Supplier'} photo layout`,
+            sourceKind: 'ocr',
+            columnMapJson: serializePhotoLayout(photoLayoutDraft),
+            updatedAt: new Date().toISOString(),
+          },
         },
-      },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
-    );
-    await loadReferenceData();
-    setStatusBanner(`Photo columns remembered for ${supplierObj?.name ?? 'this supplier'}.`);
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+      await loadReferenceData();
+      setStatusBanner(`Photo columns remembered for ${supplierObj?.name ?? 'this supplier'}.`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function addManualLine() {
@@ -751,6 +773,21 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         ),
       }));
     });
+  }
+
+  /** Register suggestions for one line, on request (an empty list means "looked, found none"). */
+  function suggestForLine(index: number) {
+    const line = draft.lines[index];
+    if (!line) return;
+    const m = matchInvoiceLine({
+      supplierId: selectedSupplierId || null,
+      description: line.description,
+      packBaseQty: line.packBaseQty,
+      catalogue,
+      aliases,
+      reference: { ndaEntries },
+    });
+    updateLine(index, { referenceSuggestions: m.suggestions });
   }
 
   /** Start a new product from a register suggestion the clerk picked: the form opens prefilled and is checked. */
@@ -1054,6 +1091,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setAcceptedSellPrices({});
       setPhotoSession(null);
       setPhotoLayoutDraft(null);
+      setPhotoOverride(null);
       await loadReferenceData();
       onGrnPosted?.();
     } catch (err) {
@@ -1682,6 +1720,20 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                                 </button>
                               ))}
                             </div>
+                          )}
+                        {readerFlags.reference &&
+                          ndaEntries.length > 0 &&
+                          !matchedProd &&
+                          line.referenceSuggestions === undefined &&
+                          line.description.trim() !== '' && (
+                            <button
+                              type="button"
+                              data-testid={`grn-line-suggest-${String(idx)}`}
+                              onClick={() => suggestForLine(idx)}
+                              className="text-[11px] text-slate-500 underline hover:text-slate-700"
+                            >
+                              Suggest names from the NDA register
+                            </button>
                           )}
                         {line.arithmetic === 'mismatch' && (
                           <p

@@ -20,8 +20,9 @@
  *   --flags <spec>         reader flags for a single run: default | none | all | blue-ink,deskew,... | +x,-y
  *   --variants <list>      several runs to compare, "name=spec;name=spec". The first is the baseline.
  *                          Shortcut: --ab = baseline;blue-ink;deskew;reference;layout-memory;row-check;cleanup;all
- *   --assert <rules>       regression gate on the headline rates (percent) of one variant, e.g.
- *                          "lineRecall>=95,qty>=95,batch>=85"; exit code 1 when a rule fails
+ *   --assert <rules>       regression gate on the headline rates (percent), e.g.
+ *                          "lineRecall>=95,default/qty>=90" (a "variant/" prefix picks the variant);
+ *                          exit code 1 when a rule fails
  *   --assert-variant <n>   which variant the rules apply to (default: the last)
  *   --limit <n>            only the first n invoices
  *   --dump-pages <file>    DEBUG ONLY: write the OCR tokens per page (INVOICE CONTENT: never share)
@@ -310,28 +311,30 @@ async function main() {
     `Report: ${resolve(args.out)}${args.aggregateOnly ? ' (aggregate-only)' : ' (FULL: contains invoice content)'}`,
   );
   if (args.assert) {
-    const target = args.assertVariant
+    // Rules are "rate>=pct" (for --assert-variant, default the last variant) or
+    // "variant/rate>=pct" (for that variant), comma separated.
+    const fallback = args.assertVariant
       ? report.variants.find((v) => v.name === args.assertVariant)
       : report.variants[report.variants.length - 1];
-    if (!target) throw new Error(`--assert-variant ${args.assertVariant} not found`);
-    const rates = ev.headlineRates(target.metrics);
     const failed = [];
     for (const rule of args.assert
       .split(',')
       .map((r) => r.trim())
       .filter(Boolean)) {
-      const m = /^([A-Za-z0-9]+)\s*>=\s*([\d.]+)$/.exec(rule);
-      if (!m) throw new Error(`Bad --assert rule "${rule}" (use name>=percent)`);
-      const got = rates[m[1]];
-      if (got === undefined) throw new Error(`Unknown rate "${m[1]}" in --assert`);
-      if (got === null || got < Number(m[2]))
-        failed.push(`${m[1]} ${got === null ? 'n/a' : got.toFixed(1)} < ${m[2]}`);
+      const m = /^(?:([A-Za-z0-9_+-]+)\/)?([A-Za-z0-9]+)\s*>=\s*([\d.]+)$/.exec(rule);
+      if (!m) throw new Error(`Bad --assert rule "${rule}" (use [variant/]name>=percent)`);
+      const target = m[1] ? report.variants.find((v) => v.name === m[1]) : fallback;
+      if (!target) throw new Error(`--assert: variant "${m[1] ?? args.assertVariant}" not found`);
+      const got = ev.headlineRates(target.metrics)[m[2]];
+      if (got === undefined) throw new Error(`Unknown rate "${m[2]}" in --assert`);
+      if (got === null || got < Number(m[3]))
+        failed.push(`${target.name}/${m[2]} ${got === null ? 'n/a' : got.toFixed(1)} < ${m[3]}`);
     }
     if (failed.length > 0) {
-      console.error(`ASSERTION FAILED (${target.name}): ${failed.join('; ')}`);
+      console.error(`ASSERTION FAILED: ${failed.join('; ')}`);
       process.exit(1);
     }
-    console.log(`Assertions passed on "${target.name}".`);
+    console.log('Assertions passed.');
   }
   if (harness.blocked.length > 0) {
     console.error(

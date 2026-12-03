@@ -400,3 +400,37 @@ describe('rows of a skewed page', () => {
     });
   });
 });
+
+describe('repaired expiry cells', () => {
+  const rows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '2 Pkt',
+      batch: 'ZX4410',
+      exp: '04-0ct-27',
+      rate: '3,000.00',
+      amount: '6,000.00',
+    },
+  ];
+  it('shows an expiry read only after repairing an OCR slip as amber, and a clean one not', () => {
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(rows, true, false), 'T1_OCR', {
+      pageWidth: 1240,
+      flags: { cleanup: true },
+    });
+    expect(d.lines[1]?.expiryDate).toBe('2027-10-04');
+    const conf = (i: number) =>
+      d.confidences.find((c) => c.lineIndex === i && c.field === 'expiryDate')?.confidence ?? 0;
+    expect(conf(1)).toBeLessThan(0.85);
+    expect(conf(0)).toBeGreaterThanOrEqual(0.85);
+  });
+});

@@ -1,5 +1,6 @@
 import {
   cleanBatchCell,
+  expiryNeededRepair,
   normalizeBatchNo,
   normalizeExpiry,
   normalizeInvoiceDate,
@@ -574,6 +575,16 @@ function parsePage(
       for (const [field, rawText, ok, colKey] of fields) {
         let confidence = confOf(colKey, ok);
         if (field === 'batchNo' && batchClean?.struck) confidence = Math.min(confidence, 0.5);
+        // An expiry that was only readable after repairing an OCR slip is a guess: amber (FEFO and
+        // the expired-stock block depend on it).
+        if (
+          field === 'expiryDate' &&
+          flags.cleanup &&
+          expiryDate !== null &&
+          expiryNeededRepair(expRaw)
+        ) {
+          confidence = Math.min(confidence, 0.6);
+        }
         if (
           arithmetic === 'mismatch' &&
           (field === 'invoicedQty' || field === 'unitCostUgx' || field === 'lineTotalUgx')

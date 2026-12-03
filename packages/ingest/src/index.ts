@@ -26,6 +26,7 @@ export {
   batchNoKey,
   batchNosEqual,
   cleanBatchCell,
+  expiryNeededRepair,
   normalizeExpiryYearMonth,
   type CleanBatchCell,
   normalizeBatchNo,
