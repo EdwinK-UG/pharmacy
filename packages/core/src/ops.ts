@@ -928,6 +928,14 @@ export const OpeningStockCountedPayloadSchema = z.object({
   unitQty: safeInt.positive(),
   gtin: z.string().nullable().optional(),
   locationId: z.string().nullable().optional(),
+  /** P1d: who counted it on a phone (the importer is the ledger actor). Absent for a count made on this PC. */
+  counterName: z.string().trim().max(60).nullable().optional(),
+  /** P1d: the content hash of the phone count file this line came from. */
+  importFileHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
   /** ISO-8601 UTC, like every sale's `createdAt` (it is compared with them as text). */
   countedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
 });
