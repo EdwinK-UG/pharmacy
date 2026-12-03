@@ -272,3 +272,9 @@ Every report carries `diag`, numbers only (no text, names or values):
 - `diag.positional.*`, for invoices where the predicted and truth line counts are equal: `rows`, `sameQtyAmount` (row i read with the same qty and amount as truth row i) and `alignedSameIndex` (rows the alignment paired at the same index). The two should be close; a large gap means the pairing, not the reading, is losing rows.
 
 A qty box that runs into the batch ("20 PktA9AAA999", "3 Pkt 999999") is split into qty and batch with the `cleanup` flag; a leading "Pkt" is stripped from a batch.
+
+## Pairing tie-breakers and column snapping (P2a-4)
+
+- The alignment now lets a weak pair (similarity 0.25 to 0.4) hold its place, so neighbours cannot slide onto a row read with a noisy name and misread figures. Such a pair is not "found" (recall is unchanged); equal-count gaps are then paired by order for the field scores. Between rows that look alike (the same product in several batches) a matching batch, a matching expiry month, and being at the same place in the list break the tie; with equal counts, a row whose qty and amount agree at its own index keeps that index.
+- New counts in `diag`: `pairing.offset0/offset1/offset2plus` (content pairs by distance from the same index), `pairing.truthRowsWithRepeatedFigures`, and `positional.pairedSameIndex` (content or order pair at the same index).
+- Carried or saved columns are fitted to the page's own data (`cleanup` flag): the expiry-shaped and money-shaped boxes show where the expiry, rate and amount columns really are, and the boundaries between them move to the gaps between those clusters. Only when there are three expiry boxes and two money clusters, the data lies within 8 text heights of the old columns, expiry, rate and amount are side by side, and the carried columns do not already split the clusters cleanly.

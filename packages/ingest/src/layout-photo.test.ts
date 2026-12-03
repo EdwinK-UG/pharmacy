@@ -216,6 +216,84 @@ describe('qty and batch run into one OCR box (private-run finding)', () => {
   });
 });
 
+describe('carried columns fitted to the continuation page data', () => {
+  const rows: RowA[] = [1, 2, 3, 4, 5].map((n) => ({
+    n,
+    desc: `PRODUCT ${String(n)} TABS`,
+    qty: `${String(n + 1)} Pkt`,
+    batch: `BT${String(1000 + n)}A`,
+    exp: `28-Feb-2${String(n)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (n + 1)).toLocaleString('en-US')}.00`,
+  }));
+  const shifted = (dx: number): PositionedTextToken[] =>
+    layoutAPage(rows.slice(1), false, false, 150).map((t) =>
+      t.x >= 700 ? { ...t, x: t.x + dx } : t,
+    );
+  const run = (dx: number, cleanup: boolean) =>
+    reconstructInvoiceFromPages(
+      [
+        { tokens: layoutAPage(rows.slice(0, 1), true, false), width: 1240 },
+        { tokens: shifted(dx), width: 1240 },
+      ],
+      'T1_OCR',
+      { flags: { cleanup } },
+    );
+  it('reads the rate and amount of a page whose table sits to the right of page 1', () => {
+    const d = run(70, true);
+    expect(d.lines).toHaveLength(5);
+    expect(
+      d.lines.slice(1).every((l, i) => l.unitCostUgx === 2000 && l.invoicedQty === i + 3),
+    ).toBe(true);
+    expect(d.pageStats?.[1]?.agreeing).toBe(4);
+  });
+  it('does not swallow a column between expiry and rate, and leaves clean columns alone', () => {
+    const cols: PhotoColumnLayout['columns'] = [];
+    void cols;
+    const mk = (text: string, x: number, y: number): PositionedTextToken => ({
+      text,
+      x,
+      y,
+      width: Math.max(10, text.length * 10),
+      height: 24,
+      confidence: 0.9,
+    });
+    const header = [
+      mk('Description', 100, 100),
+      mk('Batch', 400, 100),
+      mk('Expiry', 520, 100),
+      mk('Qty', 650, 100),
+      mk('Rate', 760, 100),
+      mk('Amount', 900, 100),
+    ];
+    const row = (y: number, n: number): PositionedTextToken[] => [
+      mk(`ITEM ${String(n)} TABS`, 100, y),
+      mk(`BT${String(100 + n)}A`, 400, y),
+      mk(`28-Feb-2${String(n)}`, 520, y),
+      mk(String(n + 1), 660, y),
+      mk('2,000.00', 760, y),
+      mk(`${(2000 * (n + 1)).toLocaleString('en-US')}.00`, 900, y),
+    ];
+    const page1 = [...header, ...row(150, 1)];
+    const page2 = [2, 3, 4, 5].flatMap((n, i) => row(150 + i * 42, n));
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1, width: 1240 },
+        { tokens: page2, width: 1240 },
+      ],
+      'T1_OCR',
+      { flags: { cleanup: true } },
+    );
+    expect(d.lines).toHaveLength(5);
+    expect(d.lines.slice(1).map((l) => l.invoicedQty)).toEqual([3, 4, 5, 6]);
+  });
+
+  it('leaves the columns alone when the page has no clear data (little shift)', () => {
+    const d = run(0, true);
+    expect(d.lines).toHaveLength(5);
+  });
+});
+
 describe('multi-page invoices and supplier layout memory', () => {
   const page1 = layoutAPage(ROWS_A.slice(0, 1), true, false);
   const page2 = layoutAPage(ROWS_A.slice(1), false, true, 150); // continuation: no header

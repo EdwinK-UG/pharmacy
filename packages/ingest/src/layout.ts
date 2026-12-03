@@ -787,6 +787,132 @@ function valueBelow(
   return null;
 }
 
+const MONEY_SHAPE = /^\d[\d,.'\u2019]*[.,]\d{2}$/;
+
+/** x clusters of a sorted list: a gap wider than `gap` starts a new cluster. */
+function clusterX(values: number[], gap: number): number[][] {
+  const out: number[][] = [];
+  for (const v of [...values].sort((a, b) => a - b)) {
+    const last = out[out.length - 1];
+    if (last && v - (last[last.length - 1] ?? v) <= gap) last.push(v);
+    else out.push([v]);
+  }
+  return out;
+}
+
+/**
+ * Fits carried or saved columns to the page's own data. On a continuation page the table can sit a
+ * little left or right of where page 1 had it, and a rate column that lands between the real rate and
+ * amount figures reads as no rate at all. The expiry-shaped and money-shaped boxes show where those
+ * columns really are: their boundaries are moved to the gaps between those clusters, only when the move
+ * lies near the old columns (at most 8 text heights away) and the data clearly shows the columns (three expiry boxes, and
+ * two money clusters). Otherwise the columns are left as they were.
+ */
+export function snapColumnsToData(
+  columns: readonly PxColumn[],
+  tokens: readonly PositionedTextToken[],
+): PxColumn[] {
+  const idx = (k: PhotoColumnKey): number => columns.findIndex((c) => c.key === k);
+  const ie = idx('expiryDate');
+  const ir = idx('unitCostUgx');
+  const ia = idx('lineTotalUgx');
+  // only when expiry, rate and amount sit side by side: a column between them would be swallowed
+  if (ie < 0 || ir !== ie + 1 || ia !== ir + 1) return [...columns];
+  const h = median(tokens.map((t) => t.height ?? 0).filter((v) => v > 0)) || 20;
+  const maxMove = 8 * h;
+  const expiryAll = tokens.filter(
+    (t) =>
+      /\d/.test(t.text) &&
+      /[-/.]/.test(t.text) &&
+      t.text.length >= 5 &&
+      normalizeExpiry(t.text) !== null &&
+      !MONEY_SHAPE.test(t.text),
+  );
+  const moneyAll = tokens.filter((t) => MONEY_SHAPE.test(t.text.trim()));
+  // Table rows only: expiry boxes in the usual column (a date elsewhere on the page is not one) and the
+  // money boxes on the rows between the first and last of them (footer totals are not columns).
+  const expX = median(expiryAll.map((t) => t.x + (t.width ?? 0) / 2));
+  const expiryToks = expiryAll.filter((t) => Math.abs(t.x + (t.width ?? 0) / 2 - expX) <= 6 * h);
+  const yLo = Math.min(...expiryToks.map((t) => t.y)) - h;
+  const yHi = Math.max(...expiryToks.map((t) => t.y)) + h;
+  const moneyToks = moneyAll.filter((t) => t.y >= yLo && t.y <= yHi);
+  if (expiryAll.length < 3 || moneyAll.length < 6) return [...columns];
+  const clusters = clusterX(
+    moneyToks.map((t) => tokenRight(t)),
+    2.5 * h,
+  ).filter((c) => c.length >= 2);
+  // rate and amount are the two clusters nearest the carried boundaries, in order
+  if (expiryToks.length < 3 || moneyToks.length < 6) return [...columns];
+  // exactly rate and amount: a third money column (discount, tax) makes the clusters ambiguous
+  if (clusters.length !== 2) return [...columns];
+  const rc = columns[ir] as PxColumn;
+  const ac = columns[ia] as PxColumn;
+  const rateRight = Number.isFinite(rc.xMax) ? rc.xMax : (rc.xMin as number) + 4 * h;
+  const amountRight = Number.isFinite(ac.xMax) ? ac.xMax : rateRight + 6 * h;
+  // rate and amount are the two neighbouring clusters that sit closest to where the columns were
+  const mid = (c: number[]): number => c[Math.floor(c.length / 2)] ?? 0;
+  let rateCluster: number[] | undefined;
+  let amountCluster: number[] | undefined;
+  let bestScore = Infinity;
+  for (let i = 0; i + 1 < clusters.length; i++) {
+    const lo = clusters[i] as number[];
+    const hi = clusters[i + 1] as number[];
+    const score = Math.abs(mid(lo) - rateRight) + Math.abs(mid(hi) - amountRight);
+    if (score < bestScore) {
+      bestScore = score;
+      rateCluster = lo;
+      amountCluster = hi;
+    }
+  }
+  if (!rateCluster || !amountCluster) return [...columns];
+  // the data must lie near where the columns were (at most 8 text heights away)
+  if (
+    Math.abs(mid(rateCluster) - rateRight) > maxMove ||
+    Math.abs(mid(amountCluster) - amountRight) > maxMove
+  )
+    return [...columns];
+  // Already clean: every expiry, rate and amount box sits inside its own carried column. Nothing to fix.
+  const centre = (t: PositionedTextToken): number => t.x + (t.width ?? 0) / 2;
+  const inside = (t: PositionedTextToken, c: PxColumn): boolean =>
+    centre(t) >= c.xMin && centre(t) <= c.xMax;
+  const ec = columns[ie] as PxColumn;
+  const rateToks = moneyToks.filter((t) => rateCluster.includes(tokenRight(t)));
+  const amountToks = moneyToks.filter((t) => amountCluster.includes(tokenRight(t)));
+  if (
+    expiryToks.every((t) => inside(t, ec)) &&
+    rateToks.every((t) => inside(t, rc)) &&
+    amountToks.every((t) => inside(t, ac))
+  )
+    return [...columns];
+  const rateMax = Math.max(...rateCluster);
+  const amountMax = Math.max(...amountCluster);
+  if (rateMax >= amountMax) return [...columns];
+  const rateMin = Math.min(...rateToks.map((t) => t.x));
+  const amountMin = Math.min(...amountToks.map((t) => t.x));
+  const expiryMax = Math.max(...expiryToks.map((t) => tokenRight(t)));
+  const expiryMin = Math.min(...expiryToks.map((t) => t.x));
+  const next = columns.slice();
+  const move = (i: number, key: 'xMin' | 'xMax', value: number): boolean => {
+    const c = next[i] as PxColumn;
+    const old = c[key];
+    if (Number.isFinite(old) && Math.abs(old - value) > 2 * maxMove) return false;
+    next[i] = { ...c, [key]: value };
+    return true;
+  };
+  const b1 = (expiryMax + rateMin) / 2; // expiry | rate
+  const b2 = (rateMax + amountMin) / 2; // rate | amount
+  if (!(expiryMin < b1 && b1 < b2)) return [...columns];
+  const ok =
+    move(ie, 'xMax', b1) && move(ir, 'xMin', b1) && move(ir, 'xMax', b2) && move(ia, 'xMin', b2);
+  if (!ok) return [...columns];
+  // the column after amount (tax) starts where amount's figures end; the amount column reaches them
+  if (Number.isFinite(ac.xMax) && ac.xMax < amountMax) {
+    move(ia, 'xMax', amountMax + h);
+    if (ia + 1 < next.length) move(ia + 1, 'xMin', amountMax + h);
+  }
+  return next;
+}
+
 function parsePage(
   tokens: readonly PositionedTextToken[],
   sourceTier: 'T0_PDF' | 'T1_OCR',
@@ -840,6 +966,9 @@ function parsePage(
               Math.abs(pageWidth / layout.refWidth - 1) <= SAME_SCALE ? layout.refWidth : pageWidth,
             )
           : fromFractions(layout.columns, pageWidth);
+    if (flags.cleanup && (layout.source === 'carry' || layout.source === 'template')) {
+      columns = snapColumnsToData(columns, rowTokens);
+    }
   }
   // A header row exists only when the header was read on this page; with a template or carried
   // columns the table can start anywhere on the page.
