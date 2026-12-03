@@ -24,7 +24,7 @@ describe('synthetic invoice set', () => {
         .map((s) => s.layout)
         .sort()
         .join(''),
-    ).toBe('AAAAAAAABBBBBBBB');
+    ).toBe('AAAAAAAAABBBBBBBB');
     expect(specs.some((s) => s.pages.length > 1)).toBe(true);
     expect(specs.some((s) => s.pages.some((p) => !p.header))).toBe(true);
     expect(specs.some((s) => s.photo.rotationDeg !== 0 && s.photo.skew > 0)).toBe(true);
@@ -41,6 +41,12 @@ describe('synthetic invoice set', () => {
     expect([1, 2, 3].every((t) => turns.includes(t))).toBe(true);
     expect(specs.some((s) => s.photo.landscapeCanvas)).toBe(true);
     expect(specs.some((s) => s.wideDescription)).toBe(true);
+    // a 90-turned page whose skew drifts about one row pitch across the table
+    expect(
+      specs.some(
+        (s) => (s.photo.quarterTurns ?? 0) > 0 && s.photo.skew === 0 && s.photo.rotationDeg >= 2.8,
+      ),
+    ).toBe(true);
     // one photo larger than the OCR cap (1500 x 2000 x 1.7 = 2550 x 3400)
     expect(specs.some((s) => (s.photo.outputScale ?? 1) * 2000 > 2200)).toBe(true);
     // a small rotation without perspective, after a quarter turn

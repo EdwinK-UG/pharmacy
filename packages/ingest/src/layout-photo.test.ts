@@ -1012,3 +1012,142 @@ describe('a real row whose rate cell was missed stays on a header-less page (rev
     expect(d.lines).toHaveLength(1);
   });
 });
+
+describe('skew where the drift across the table is about one row pitch (private-run F1/F4)', () => {
+  // A 90-degree-turned page: header keywords at 7 x positions, descriptions far LEFT of their header,
+  // qty printed "N Pkt", rows 31 px apart, slope 0.0265 (1.5 degrees): 34 px of drift across the table,
+  // i.e. a full row. A slope that shifts the description cluster by one row sharpens the rows just as
+  // well as the true slope, so sharpness alone cannot tell them apart.
+  const slope = 0.0265;
+  const put = (
+    toks: PositionedTextToken[],
+    text: string,
+    x: number,
+    w: number,
+    y: number,
+  ): void => {
+    toks.push({ text, x, y: y + slope * (x + w / 2), width: w, height: 24, confidence: 0.95 });
+  };
+  const build = (rowsN: number, withHeader: boolean): PositionedTextToken[] => {
+    const toks: PositionedTextToken[] = [];
+    if (withHeader) {
+      put(toks, 'Sr.No', 95, 60, 100);
+      put(toks, 'Description of Goods', 324, 219, 100);
+      put(toks, 'Quantity', 1165, 120, 100);
+      put(toks, 'Batch', 1371, 90, 100);
+      put(toks, 'Expiry', 1535, 100, 100);
+      put(toks, 'Rate', 1712, 70, 100);
+      put(toks, 'Amount', 1916, 110, 100);
+    }
+    for (let r = 0; r < rowsN; r++) {
+      const y = 160 + r * 31;
+      put(toks, String(r + 1), 100, 28, y);
+      put(toks, `ITEM ${String(r + 1)} DESCRIPTION NAME`, 168, 300, y);
+      put(toks, `${String((r % 9) + 1)} Pkt`, 1170, 80, y);
+      put(toks, `B${String(1000 + r)}`, 1371, 90, y);
+      put(toks, '30-Sep-27', 1535, 130, y);
+      put(toks, '1,000.00', 1700, 120, y);
+      put(toks, `${String(((r % 9) + 1) * 1000)}.00`, 1900, 130, y);
+    }
+    return toks;
+  };
+  it('estimates the slope from the local row structure, not from aliased sharpness', () => {
+    const s = estimateRowSlope(build(40, true));
+    expect(s).not.toBeNull();
+    expect(Math.abs((s as number) - slope)).toBeLessThan(0.004);
+  });
+  it('reads every row with its description and qty (header found)', () => {
+    const d = reconstructInvoiceFromPositionedTokens(build(40, true), 'T1_OCR', {
+      pageWidth: 2100,
+    });
+    expect(d.lines).toHaveLength(40);
+    expect(d.lines.every((l) => l.description.startsWith('ITEM'))).toBe(true);
+    expect(d.lines.every((l) => l.invoicedQty * l.unitCostUgx === l.lineTotalUgx)).toBe(true);
+  });
+  it('reads a continuation page with no header the same way', () => {
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: build(30, true), width: 2100 },
+        { tokens: build(19, false), width: 2100 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(49);
+    expect(d.lines.every((l) => l.description.startsWith('ITEM'))).toBe(true);
+  });
+  it('gives the same lines at twice the scale (thresholds follow the text height)', () => {
+    const big = build(40, true).map((t) => ({
+      ...t,
+      x: t.x * 1.5,
+      y: t.y * 1.5,
+      width: (t.width ?? 0) * 1.5,
+      height: (t.height ?? 0) * 1.5,
+    }));
+    const d = reconstructInvoiceFromPositionedTokens(big, 'T1_OCR', { pageWidth: 3150 });
+    expect(d.lines).toHaveLength(40);
+    expect(d.lines.every((l) => l.description.startsWith('ITEM') && l.invoicedQty > 0)).toBe(true);
+  });
+});
+
+describe('one box over two cells (private-run F3 hedge)', () => {
+  it('splits "ITEM NAME 5 Pkt" at the quantity column', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description', 100, 100, 150),
+      t('Quantity', 520, 100, 100),
+      t('Rate', 700, 100, 60),
+      t('Amount', 850, 100, 90),
+    ];
+    for (let i = 0; i < 4; i++) {
+      const y = 150 + i * 40;
+      // description and qty cells read as ONE box reaching into the quantity column
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS 5 Pkt`, 100, y, 470),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines).toHaveLength(4);
+    expect(d.lines[0]).toMatchObject({
+      description: 'ZEDOCEF 250 TABS',
+      invoicedQty: 5,
+      unitCostUgx: 1000,
+    });
+  });
+  it('does not split a long description that merely runs close to the next column', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description', 100, 100, 150),
+      t('Quantity', 520, 100, 100),
+      t('Rate', 700, 100, 60),
+      t('Amount', 850, 100, 90),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS TWENTY FIVE MG`, 100, y, 400),
+        t('5 Pkt', 520, y, 60),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines[0]?.description).toBe('ZEDOCEF 250 TABS TWENTY FIVE MG');
+    expect(d.lines[0]?.invoicedQty).toBe(5);
+  });
+});

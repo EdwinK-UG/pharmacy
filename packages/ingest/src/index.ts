@@ -1,6 +1,7 @@
 export { buildConsentedCaptureBundle } from './capture-kit.js';
 export {
   clusterTokensIntoRows,
+  estimateHeaderSlope,
   estimateRowSlope,
   NO_RECONSTRUCT_FLAGS,
   PHOTO_COLUMN_KEYS,

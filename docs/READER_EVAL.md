@@ -153,9 +153,17 @@ Always on since the first private-set run (found there, reproduced on synthetic 
 - **Sr.No takes only short figures:** a token with a word in it is never assigned to the serial-number
   column, even when its header box is read wide and overlaps the description.
 - **Header cells read as one OCR box** ("Description of Goods Quantity") are split at the second keyword.
-- **Row slope from token centres:** a cheap fit (a few hundred tokens, no image work) of the slope at
-  which the token centres fall into sharp rows; applied only above ~0.3 degrees, only for row grouping.
-  A page that is a degree or two off after a 90-degree turn still reads row by row.
+- **Row slope, always on, no image work.** With a header found, the slope comes from the header keywords
+  (Description, Quantity, Batch, Rate, Amount ...: one row, 4 to 8 points across the page, topmost short
+  token per keyword, median over pairs). Without one, from NEIGHBOURING tokens of a row only (a little to
+  the right, less than 0.9 text heights apart in y). Sharpness over all tokens is used only to confirm:
+  it is ambiguous when the drift across the table is about one row pitch (a slope that shifts the far-left
+  descriptions by exactly one row sharpens the rows equally well, and every row then loses its
+  description). Applied above ~0.2 degrees, only for row grouping.
+- **Thresholds follow the text height**, not pixels (row tolerance, label offsets), so the same page at
+  2200 or 3000 px groups alike.
+- **A box over two cells** ("ITEM NAME 5 Pkt") is split at the column boundary when the right-hand part
+  reads as a figure and at least 30 % of the box lies in that column.
 - **Upright without confidence:** two invoice words read (Description, Quantity, Batch ...) mark a page
   upright whatever the mean confidence of a dot-matrix photo is, so such pages pay no orientation probe;
   the orientation score also uses the share of consistently cased tokens (upside-down text reads as
@@ -199,12 +207,12 @@ are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) | 99.6 | 100.0 | 99.6 | 97.4 | 98.7 | 90.9 | 96.7 | 100.0 | 4599 |
-| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.0 | 100.0 | 100.0 | 4448 |
+| default (what the app ships) | 99.6 | 100.0 | 99.6 | 97.5 | 98.8 | 91.9 | 97.0 | 100.0 | 4411 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.6 | 99.3 | 100.0 | 5105 |
 
 The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
 `layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated
-photos, and `default` is what the app runs. Percent of the 227 truth lines (end-to-end, a missed line counts as wrong). `reference`, `row-check`
+photos, and `default` is what the app runs. Percent of the 241 truth lines (end-to-end, a missed line counts as wrong). `reference`, `row-check`
 and `cleanup` show no change alone: matching and flags do not alter these cells, and the synthetic
 set has no misread row to flag. Their unit tests cover them.
 

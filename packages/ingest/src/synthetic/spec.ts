@@ -353,7 +353,7 @@ interface PlanItem {
   pen: boolean;
 }
 
-/** The fixed plan of the checked-in set: 8 invoices of layout A and 8 of layout B; five are stored sideways or upside down, one is an upright page on a landscape canvas. */
+/** The fixed plan of the checked-in set: 9 invoices of layout A and 8 of layout B; six are stored sideways or upside down, one is an upright page on a landscape canvas. */
 export const SYNTHETIC_PLAN: PlanItem[] = [
   {
     layout: 'A',
@@ -466,6 +466,15 @@ export const SYNTHETIC_PLAN: PlanItem[] = [
     rowsPerPage: [10],
     headerOnContinuation: true,
     photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 38, outputScale: 1.7 },
+    pen: false,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [14],
+    headerOnContinuation: true,
+    wideDescription: true,
+    // Drift across the table (descriptions far left, amounts at the right) is about one row pitch.
+    photo: { rotationDeg: 2.9, skew: 0, folder: true, seed: 39, quarterTurns: 1 },
     pen: false,
   },
 ];

@@ -166,20 +166,100 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
 /** Keys that make a header row usable as the table header. */
 const MIN_HEADER_KEYS = 3;
 
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)] ?? 0;
+}
+
+const MIN_SLOPE = Math.tan((0.2 * Math.PI) / 180);
+const MAX_SLOPE = Math.tan((6 * Math.PI) / 180);
+
 /**
- * Slope of the text lines (tan of the angle, y grows downward) from the token centres alone: the
- * slope at which the centres fall into the sharpest rows. Cheap (a few hundred tokens) and needs no
- * image work, so it is always on: a photo that is a degree or two off after a 90 degree turn still
- * groups into rows. Null when the page is level or the evidence is weak.
+ * Slope of the table's rows (tan of the angle, y grows downward) from the HEADER keywords: Description,
+ * Quantity, Batch, Rate, Amount ... are one row of text, 4 to 8 points spread across the page, so the
+ * slope between any two of them is unambiguous (nothing to mistake for a neighbouring row). The median
+ * over all pairs survives a stray keyword elsewhere (a "Gross Amount" in the totals). Null without at
+ * least four different header keys.
+ */
+export function estimateHeaderSlope(tokens: readonly PositionedTextToken[]): number | null {
+  // One candidate per key: the TOPMOST short token that reads as that header word (a description
+  // cell such as "ITEM 4 NAME" far below, or a "Gross Amount" in the totals, is not the header).
+  const topmost = new Map<PhotoColumnKey, { key: PhotoColumnKey; x: number; y: number }>();
+  for (const tok of splitMergedHeaderTokens(tokens)) {
+    if (tok.text.trim().split(/\s+/).length > 3 || tok.text.length > 24) continue;
+    const cy = tok.y + (tok.height ?? 0) / 2;
+    for (const kw of HEADER_KEYWORDS) {
+      if (kw.key === 'ignore' || kw.key === 'tax' || kw.key === 'serial') continue;
+      if (kw.pattern.test(tok.text)) {
+        const prev = topmost.get(kw.key);
+        // "topmost" after removing no slope yet: the header is the first row, so the smallest y
+        // within one row height of the smallest y of ALL candidates is kept; ties keep the first.
+        if (!prev || cy < prev.y) {
+          topmost.set(kw.key, { key: kw.key, x: tok.x + (tok.width ?? 0) / 2, y: cy });
+        }
+        break;
+      }
+    }
+  }
+  const hits = [...topmost.values()];
+  if (new Set(hits.map((h) => h.key)).size < 4) return null;
+  const width = Math.max(...hits.map((h) => h.x)) - Math.min(...hits.map((h) => h.x));
+  const h = median(tokens.map((t) => t.height ?? 14));
+  const slopes: number[] = [];
+  for (let i = 0; i < hits.length; i++) {
+    for (let j = i + 1; j < hits.length; j++) {
+      const a = hits[i];
+      const b = hits[j];
+      if (!a || !b || a.key === b.key) continue;
+      const dx = b.x - a.x;
+      if (Math.abs(dx) < 0.25 * width) continue;
+      // Same header row: keywords of a totals line far below do not count.
+      if (Math.abs(b.y - a.y) > Math.max(3 * h, Math.abs(dx) * MAX_SLOPE * 1.3)) continue;
+      slopes.push((b.y - a.y) / dx);
+    }
+  }
+  if (slopes.length < 3) return null;
+  const s = median(slopes);
+  return Math.abs(s) >= MIN_SLOPE && Math.abs(s) <= MAX_SLOPE ? s : null;
+}
+
+/**
+ * Slope of the text lines from the token centres alone, for a page with no readable header. It uses
+ * only NEIGHBOURING tokens of one row (a little to the right of each other and less than one text
+ * height apart in y): their slope is unambiguous, whereas the global "which slope makes the rows
+ * sharpest" is not when the drift across the table is about one row pitch (a slope that shifts the
+ * far-left descriptions by exactly one row sharpens the rows equally well, and leaves every row
+ * without its description). Everything is relative to the median text height.
  */
 export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number | null {
   const pts = tokens
     .filter((t) => (t.width ?? 0) >= (t.height ?? 0) && t.text.trim().length >= 2)
-    .map((t) => ({ x: t.x + (t.width ?? 0) / 2, y: t.y + (t.height ?? 0) / 2, h: t.height ?? 14 }));
-  if (pts.length < 20) return null;
-  const heights = pts.map((p) => p.h).sort((a, b) => a - b);
-  const bin = Math.max(2, (heights[Math.floor(heights.length / 2)] ?? 14) / 3);
-  const xc = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+    .map((t) => ({ x: t.x + (t.width ?? 0) / 2, y: t.y + (t.height ?? 0) / 2, h: t.height ?? 14 }))
+    .sort((a, b) => a.x - b.x);
+  if (pts.length < 12) return null;
+  const H = median(pts.map((p) => p.h));
+  const W = (pts[pts.length - 1]?.x ?? 0) - (pts[0]?.x ?? 0);
+  if (W <= 0) return null;
+  const slopes: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    if (!a) continue;
+    for (let j = i + 1; j < pts.length; j++) {
+      const b = pts[j];
+      if (!b) continue;
+      const dx = b.x - a.x;
+      if (dx > 0.25 * W) break;
+      if (dx < 0.04 * W) continue;
+      if (Math.abs(b.y - a.y) < 0.9 * H) slopes.push((b.y - a.y) / dx);
+    }
+  }
+  if (slopes.length < 20) return null;
+  const s = median(slopes);
+  if (Math.abs(s) < MIN_SLOPE || Math.abs(s) > MAX_SLOPE) return null;
+  // Does it really sharpen the rows? (Guards against a page whose rows are not rows at all.)
+  const bin = Math.max(2, H / 3);
+  const xc = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
   const score = (slope: number): number => {
     const hist = new Map<number, number>();
     for (const p of pts) {
@@ -190,27 +270,7 @@ export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number
     for (const n of hist.values()) sum += n * n;
     return sum;
   };
-  const base = score(0);
-  let best = 0;
-  let bestScore = base;
-  for (let deg = -5; deg <= 5 + 1e-9; deg += 0.25) {
-    const slope = Math.tan((deg * Math.PI) / 180);
-    const sc = score(slope);
-    if (sc > bestScore) {
-      bestScore = sc;
-      best = slope;
-    }
-  }
-  for (let d = -0.2; d <= 0.2 + 1e-9; d += 0.05) {
-    const slope = best + Math.tan((d * Math.PI) / 180);
-    const sc = score(slope);
-    if (sc > bestScore) {
-      bestScore = sc;
-      best = slope;
-    }
-  }
-  // Worth correcting only when it matters (more than ~0.3 degrees) and clearly sharpens the rows.
-  return Math.abs(best) >= Math.tan((0.3 * Math.PI) / 180) && bestScore > base * 1.15 ? best : null;
+  return score(s) > score(0) * 1.05 ? s : null;
 }
 
 /** Straightens token positions for row grouping: y is moved by the slope, x is not. */
@@ -244,7 +304,8 @@ export function clusterTokensIntoRows(
     heights.length > 0
       ? ([...heights].sort((a, b) => a - b)[Math.floor(heights.length / 2)] ?? 14)
       : 14;
-  const tol = yTolerance ?? Math.max(8, medianH * (options.center ? 0.5 : 0.65));
+  // Relative to the text height only (no pixel floor): the same page at 2200 or 3000 px groups alike.
+  const tol = yTolerance ?? Math.max(2, medianH * (options.center ? 0.5 : 0.65));
 
   const sorted = [...valid].sort((a, b) => yOf(a) - yOf(b) || a.x - b.x);
   const rows: TextRow[] = [];
@@ -443,6 +504,61 @@ function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): P
   return bestKey;
 }
 
+const FIGURE_KEYS: ReadonlySet<PhotoColumnKey> = new Set([
+  'invoicedQty',
+  'unitCostUgx',
+  'lineTotalUgx',
+  'expiryDate',
+]);
+/** A quantity ("5 Pkt", "10"), an amount ("12,500.00") or a date ("30-Sep-27"): what a figure cell holds. */
+const FIGURE_TEXT = /^\d[\d,./-]*(?:[A-Za-z]{3,4}[\d./-]*)?(?:\s+[A-Za-z]{1,5})?$/;
+
+/**
+ * Splits a text box that overlaps two columns when the words in the right-hand column read as a
+ * figure and the box is mostly (30 % or more) in that column. Everything is relative to the box.
+ */
+function splitAcrossColumns(
+  tok: PositionedTextToken,
+  columns: readonly PxColumn[],
+): PositionedTextToken[] {
+  const words = tok.text.trim().split(/\s+/);
+  const width = tok.width ?? 0;
+  if (words.length < 2 || width <= 0) return [tok];
+  const left = tok.x;
+  const right = tokenRight(tok);
+  const overlaps = columns
+    .map((col) => ({ col, o: Math.min(right, col.xMax) - Math.max(left, col.xMin) }))
+    .filter((c) => c.o > 0)
+    .sort((a, b) => b.o - a.o);
+  const main = overlaps[0];
+  const other = overlaps[1];
+  if (!main || !other || other.o < 0.3 * width) return [tok];
+  // Only a split to the right, into a figure column: the description keeps its own text.
+  if (other.col.xMin < main.col.xMin || !FIGURE_KEYS.has(other.col.key)) return [tok];
+  if (main.col.key !== 'description' && !FIGURE_KEYS.has(main.col.key)) return [tok];
+  const boundary = other.col.xMin;
+  const text = tok.text.trim();
+  const cut = Math.round(((boundary - left) / width) * text.length);
+  // The leftmost space, within a few characters of the cut, after which the rest reads as a figure.
+  let best = -1;
+  for (let i = 1; i < text.length - 1; i++) {
+    if (text[i] !== ' ' || Math.abs(i - cut) > 6) continue;
+    if (FIGURE_TEXT.test(text.slice(i + 1).trim())) {
+      best = i;
+      break;
+    }
+  }
+  if (best <= 0) return [tok];
+  const leftText = text.slice(0, best).trim();
+  const rightText = text.slice(best + 1).trim();
+  if (!leftText) return [tok];
+  const share = best / text.length;
+  return [
+    { ...tok, text: leftText, width: Math.max(10, width * share) },
+    { ...tok, text: rightText, x: left + width * share, width: Math.max(10, width * (1 - share)) },
+  ];
+}
+
 function parseQty(raw: string): { qty: number; free: number } {
   const fixed = raw.replace(/(?<=\d)[Oo](?=\d|\b)|(?<=\b)[Oo](?=\d)/g, '0');
   const plus = /(\d+)\s*\+\s*(\d+)/.exec(fixed);
@@ -495,8 +611,10 @@ function valueBelow(
   if (!row || !next) return null;
   for (const tok of row.tokens) {
     if (!label.test(tok.text)) continue;
-    const left = tok.x - 20;
-    const right = tokenRight(tok) + 60;
+    // Relative to the text height, so the same page at another resolution reads alike.
+    const th = tok.height ?? 14;
+    const left = tok.x - 0.8 * th;
+    const right = tokenRight(tok) + 2.5 * th;
     for (const cand of next.tokens) {
       if (tokenRight(cand) < left || cand.x > right) continue;
       const m = value.exec(cand.text);
@@ -516,7 +634,9 @@ function parsePage(
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
   let rowTokens = tokens;
   if (sourceTier === 'T1_OCR') {
-    const slope = estimateRowSlope(tokens);
+    // The header keywords (one row, spread across the page) give the slope when a header is there;
+    // otherwise the neighbouring-token estimate.
+    const slope = estimateHeaderSlope(tokens) ?? estimateRowSlope(tokens);
     if (slope !== null) rowTokens = unskewTokens(tokens, slope);
   }
   const rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
@@ -627,11 +747,15 @@ function parsePage(
       }
 
       const buckets = new Map<PhotoColumnKey, PositionedTextToken[]>();
-      for (const tok of row.tokens) {
-        const colKey = assignColumn(tok, cols);
-        const list = buckets.get(colKey);
-        if (list) list.push(tok);
-        else buckets.set(colKey, [tok]);
+      for (const rawTok of row.tokens) {
+        // A box that reaches over a column boundary ("ZEDOCEF 250 TABS 5 Pkt": two cells read as one)
+        // is split at the boundary when the part in the right-hand column is a figure.
+        for (const tok of splitAcrossColumns(rawTok, cols)) {
+          const colKey = assignColumn(tok, cols);
+          const list = buckets.get(colKey);
+          if (list) list.push(tok);
+          else buckets.set(colKey, [tok]);
+        }
       }
 
       const textOf = (k: PhotoColumnKey): string =>
