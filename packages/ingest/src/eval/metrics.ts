@@ -228,6 +228,85 @@ export function classifyTextError(pred: string, truth: string): string {
   return 'different';
 }
 
+/** Integers written in a pack text ("10x10 tabs" -> [10, 10]). */
+function packNumbers(pack: string | null | undefined): number[] {
+  return (pack ?? '').match(/\d+/g)?.map(Number) ?? [];
+}
+
+/**
+ * Why a field is wrong, from how the wrong value relates to the truth (no values in the result): it
+ * is another field of the same row (`took_rate`), the same field of a neighbouring row
+ * (`from_neighbour_row`: the row above or below, up to two rows away), part of the pack text, and so on.
+ * First match wins.
+ */
+function causeOf(
+  field: FieldName,
+  t: TruthLine,
+  neighbours: readonly TruthLine[],
+  read: {
+    qty?: number;
+    free?: number;
+    rate?: number;
+    amount?: number;
+    batch?: string;
+    ym?: string | null;
+  },
+): string {
+  const tq = num(t.qty);
+  const tu = num(t.unit_price);
+  const ta = num(t.amount);
+  const tf = num(t.free_qty);
+  const isNum = field === 'qty' || field === 'unitPrice' || field === 'amount';
+  if (isNum) {
+    const v = field === 'qty' ? read.qty : field === 'unitPrice' ? read.rate : read.amount;
+    if (v === undefined || v === 0) return 'read_as_zero_or_missing';
+    const own = field === 'qty' ? tq : field === 'unitPrice' ? tu : ta;
+    const mine = (l: TruthLine): number | null =>
+      field === 'qty' ? num(l.qty) : field === 'unitPrice' ? num(l.unit_price) : num(l.amount);
+    if (field === 'qty') {
+      if (tf !== null && tf > 0 && (v === tf || (tq !== null && v === tq + tf)))
+        return 'took_free_qty';
+      if (packNumbers(t.pack).includes(v)) return 'took_pack_size';
+      if (tu !== null && v === tu) return 'took_rate';
+      if (ta !== null && v === ta) return 'took_amount';
+    } else if (field === 'unitPrice') {
+      if (ta !== null && v === ta) return 'took_amount';
+      if (tq !== null && v === tq) return 'took_qty';
+    } else {
+      if (tu !== null && v === tu) return 'took_rate';
+      if (tq !== null && v === tq) return 'took_qty';
+    }
+    if (neighbours.some((l) => mine(l) === v && v !== own)) return 'from_neighbour_row';
+    return own === null ? 'other' : classifyNumberError(v, own);
+  }
+  if (field === 'batch') {
+    const pk = batchNoKey(read.batch);
+    const tk = batchNoKey(t.batch?.trim() ?? '');
+    if (!pk) return 'read_as_empty';
+    if (neighbours.some((l) => batchNoKey(l.batch?.trim() ?? '') === pk && pk !== tk))
+      return 'from_neighbour_row';
+    if (/^PKTS?[A-Z0-9]/.test(pk) && !/^PKT/.test(tk)) return 'unit_prefix';
+    if (tk.startsWith(pk) && pk.length < tk.length) return 'truncated';
+    if (pk.includes(tk) && pk.length > tk.length) return 'extra_characters';
+    return classifyTextError(pk, tk);
+  }
+  if (field === 'expiry') {
+    const ym = read.ym ?? null;
+    const te = t.expiry?.trim() ?? '';
+    if (!ym) return 'read_as_empty';
+    if (neighbours.some((l) => (l.expiry?.trim() ?? '') === ym && ym !== te))
+      return 'from_neighbour_row';
+    const [py, pm] = ym.split('-').map(Number);
+    const [ty, tm] = te.split('-').map(Number);
+    if (py === undefined || pm === undefined || ty === undefined || tm === undefined)
+      return 'other';
+    if (py === ty) return 'month_wrong_year_ok';
+    if (pm === tm) return Math.abs(py - ty) === 1 ? 'year_off_by_one' : 'year_wrong_month_ok';
+    return 'month_and_year_wrong';
+  }
+  return 'other';
+}
+
 const toAlignable = (
   description: string,
   qty: number | null,
@@ -468,6 +547,7 @@ export function evaluateInvoice(
       truthHas: boolean,
       ok: boolean,
       kindIfWrong: () => string,
+      cause?: () => string,
     ): void => {
       if (!truthHas || isUncertain(t, field)) return;
       add(c.fieldsOnTruth[field], p !== undefined && ok);
@@ -476,6 +556,7 @@ export function evaluateInvoice(
         if (!ok) {
           allOk = false;
           fail(`${field}:${kindIfWrong()}`);
+          if (cause) bump(`diag.cause.${field}.${cause()}`);
         }
       }
     };
@@ -489,27 +570,52 @@ export function evaluateInvoice(
       descriptionSimilarity(p?.description ?? '', t.description) >= 0.85,
       () => classifyTextError(p?.description ?? '', t.description),
     );
-    score('qty', tq !== null, numEq(p?.invoicedQty ?? null, tq), () =>
-      classifyNumberError(p?.invoicedQty ?? 0, tq ?? 0),
+    const near = [...tl.slice(Math.max(0, ti - 2), ti), ...tl.slice(ti + 1, ti + 3)];
+    score(
+      'qty',
+      tq !== null,
+      numEq(p?.invoicedQty ?? null, tq),
+      () => classifyNumberError(p?.invoicedQty ?? 0, tq ?? 0),
+      () => causeOf('qty', t, near, { qty: p?.invoicedQty }),
     );
     score('freeQty', tf !== null && tf > 0, numEq(p?.freeQty ?? null, tf), () =>
       classifyNumberError(p?.freeQty ?? 0, tf ?? 0),
     );
-    score('unitPrice', tu !== null, numEq(p?.unitCostUgx ?? null, tu), () =>
-      classifyNumberError(p?.unitCostUgx ?? 0, tu ?? 0),
+    score(
+      'unitPrice',
+      tu !== null,
+      numEq(p?.unitCostUgx ?? null, tu),
+      () => classifyNumberError(p?.unitCostUgx ?? 0, tu ?? 0),
+      () => causeOf('unitPrice', t, near, { rate: p?.unitCostUgx }),
     );
-    score('amount', ta !== null, numEq(p?.lineTotalUgx ?? null, ta), () =>
-      classifyNumberError(p?.lineTotalUgx ?? 0, ta ?? 0),
+    score(
+      'amount',
+      ta !== null,
+      numEq(p?.lineTotalUgx ?? null, ta),
+      () => classifyNumberError(p?.lineTotalUgx ?? 0, ta ?? 0),
+      () => causeOf('amount', t, near, { amount: p?.lineTotalUgx }),
     );
     const tb = t.batch?.trim() ?? '';
     const batchOk = batchNoKey(p?.batchNo) === batchNoKey(tb);
-    score('batch', tb !== '', batchOk, () => {
-      const pk = batchNoKey(p?.batchNo);
-      return classifyTextError(pk, batchNoKey(tb));
-    });
+    score(
+      'batch',
+      tb !== '',
+      batchOk,
+      () => {
+        const pk = batchNoKey(p?.batchNo);
+        return classifyTextError(pk, batchNoKey(tb));
+      },
+      () => causeOf('batch', t, near, { batch: p?.batchNo }),
+    );
     const te = t.expiry?.trim() ?? '';
     const predYm = p?.expiryDate ? normalizeExpiryYearMonth(p.expiryDate) : null;
-    score('expiry', te !== '', predYm === te, () => (predYm ? 'wrong_date' : 'read_as_empty'));
+    score(
+      'expiry',
+      te !== '',
+      predYm === te,
+      () => (predYm ? 'wrong_date' : 'read_as_empty'),
+      () => causeOf('expiry', t, near, { ym: predYm }),
+    );
     if (p) {
       if (tb === '' && !isUncertain(t, 'batch')) {
         add(c.invented.batch, batchNoKey(p.batchNo) !== '');

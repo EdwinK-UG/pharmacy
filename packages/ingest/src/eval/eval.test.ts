@@ -286,6 +286,55 @@ describe('identical rows (same product, price and quantity in several batches)',
   });
 });
 
+describe('causes of wrong fields', () => {
+  const trow = (i: number, extra: Record<string, unknown> = {}) => ({
+    description: `PRODUCT NUMBER ${String(i)} TABLETS`,
+    pack: '10x10',
+    qty: 5 + i,
+    free_qty: null,
+    batch: `BAT${String(1000 + i)}X`,
+    expiry: `2028-0${String(i + 1)}`,
+    unit_price: 1000 + i,
+    amount: (5 + i) * (1000 + i),
+    ...extra,
+  });
+  const prow = (t: ReturnType<typeof trow>, over: Record<string, unknown> = {}) => ({
+    description: t.description,
+    batchNo: t.batch,
+    expiryDate: `${t.expiry}-28`,
+    invoicedQty: t.qty,
+    freeQty: 0,
+    unitCostUgx: t.unit_price,
+    lineTotalUgx: t.amount,
+    ...over,
+  });
+  it('names where a wrong value came from, without values', () => {
+    const rows = [trow(1), trow(2, { free_qty: 3 }), trow(3), trow(4), trow(5)];
+    const t: TruthInvoice = {
+      ...truth,
+      line_items: rows as unknown as TruthInvoice['line_items'],
+      line_items_status: undefined,
+    };
+    const preds = rows.map((r) => prow(r));
+    preds[0] = prow(rows[0] as (typeof rows)[0], { invoicedQty: 8 }); // row 3's qty: neighbour
+    preds[1] = prow(rows[1] as (typeof rows)[0], { invoicedQty: 3 }); // its free qty
+    preds[2] = prow(rows[2] as (typeof rows)[0], { invoicedQty: 10 }); // pack size
+    preds[3] = prow(rows[3] as (typeof rows)[0], {
+      batchNo: 'PKTBAT1004X',
+      expiryDate: '2029-05-28',
+    });
+    preds[4] = prow(rows[4] as (typeof rows)[0], { batchNo: 'BAT100', expiryDate: '2028-04-28' });
+    const c = evaluateInvoice(t, { ...goodPred, lines: preds as unknown as PredInvoice['lines'] });
+    expect(c.diag['diag.cause.qty.from_neighbour_row']).toBe(1);
+    expect(c.diag['diag.cause.qty.took_free_qty']).toBe(1);
+    expect(c.diag['diag.cause.qty.took_pack_size']).toBe(1);
+    expect(c.diag['diag.cause.batch.unit_prefix']).toBe(1);
+    expect(c.diag['diag.cause.batch.truncated']).toBe(1);
+    expect(c.diag['diag.cause.expiry.year_off_by_one']).toBe(1);
+    expect(c.diag['diag.cause.expiry.from_neighbour_row']).toBe(1);
+  });
+});
+
 describe('precision counts only lines the truth covers', () => {
   const read = (n: number, page: number) =>
     Array.from({ length: n }, (_, i) => ({
