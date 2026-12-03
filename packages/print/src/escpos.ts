@@ -8,6 +8,23 @@ export const ESC_FONT_A = [0x1b, 0x4d, 0x00] as const; // ESC M 0 (12x24)
 export const ESC_FONT_B = [0x1b, 0x4d, 0x01] as const; // ESC M 1 (9x17)
 export const ESC_CODEPAGE_PC437 = [0x1b, 0x74, 0x00] as const; // ESC t 0
 export const GS_CUT_PARTIAL = [0x1d, 0x56, 0x42, 0x00] as const; // GS V B 0
+export const GS_CUT_FULL = [0x1d, 0x56, 0x00] as const; // GS V 0
+
+/** `ESC t n` code pages a receipt printer can be told to use (the text itself stays printer-safe ASCII). */
+export const CODE_PAGES = ['cp437', 'cp850', 'cp858', 'cp1252'] as const;
+export type CodePage = (typeof CODE_PAGES)[number];
+const CODE_PAGE_N: Record<CodePage, number> = { cp437: 0, cp850: 2, cp858: 19, cp1252: 16 };
+
+/** What the printer does at the end of a receipt: `none` for printers with no cutter (tear off by hand). */
+export type CutMode = 'partial' | 'full' | 'none';
+
+/**
+ * Cash-drawer kick (`ESC p m t1 t2`): a pulse on the printer's drawer pin 2 (the usual one, `pin2`)
+ * or pin 5, 50 ms on and 500 ms off. `off` sends nothing.
+ */
+export type DrawerPulse = 'off' | 'pin2' | 'pin5';
+export const ESC_DRAWER_PIN2 = [0x1b, 0x70, 0x00, 0x19, 0xfa] as const;
+export const ESC_DRAWER_PIN5 = [0x1b, 0x70, 0x01, 0x19, 0xfa] as const;
 export const FORM_FEED = [0x0c] as const; // advances a label printer to the next label gap
 export const LF = 0x0a;
 
@@ -23,8 +40,10 @@ export class EscPosBuilder {
     return this;
   }
 
-  init(): this {
-    return this.raw(ESC_INIT).raw(ESC_CODEPAGE_PC437);
+  init(codePage: CodePage = 'cp437'): this {
+    return this.raw(ESC_INIT).raw(
+      codePage === 'cp437' ? ESC_CODEPAGE_PC437 : [0x1b, 0x74, CODE_PAGE_N[codePage]],
+    );
   }
 
   font(f: 'A' | 'B'): this {
@@ -49,8 +68,16 @@ export class EscPosBuilder {
     return this;
   }
 
-  cut(): this {
-    return this.raw(GS_CUT_PARTIAL);
+  cut(mode: CutMode = 'partial'): this {
+    if (mode === 'none') return this;
+    return this.raw(mode === 'full' ? GS_CUT_FULL : GS_CUT_PARTIAL);
+  }
+
+  /** Opens the cash drawer wired to the printer (nothing when `off`). */
+  drawer(pulse: DrawerPulse): this {
+    if (pulse === 'pin2') return this.raw(ESC_DRAWER_PIN2);
+    if (pulse === 'pin5') return this.raw(ESC_DRAWER_PIN5);
+    return this;
   }
 
   formFeed(): this {
@@ -75,6 +102,12 @@ export function describeEscPos(bytes: Uint8Array): string {
     [ESC_FONT_A, '<FONT-A>'],
     [ESC_FONT_B, '<FONT-B>'],
     [GS_CUT_PARTIAL, '<CUT>'],
+    [GS_CUT_FULL, '<CUT-FULL>'],
+    [ESC_DRAWER_PIN2, '<DRAWER-2>'],
+    [ESC_DRAWER_PIN5, '<DRAWER-5>'],
+    [[0x1b, 0x74, 0x02], '<CP850>'],
+    [[0x1b, 0x74, 0x13], '<CP858>'],
+    [[0x1b, 0x74, 0x10], '<CP1252>'],
     [FORM_FEED, '<FF>'],
   ];
   let out = '';

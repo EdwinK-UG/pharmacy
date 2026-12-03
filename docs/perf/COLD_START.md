@@ -1,9 +1,9 @@
 # Cold start: measurement, baseline and PERF1 results
 
 The owner's goal: start in about 1 to 2 seconds, "without breaking the code". This page records how
-start-up is measured, what it was, what PERF1 changed and what it achieved. All numbers are from a
-headless Chromium on a development machine (4 cores); they are comparable with each other, not with
-the pilot PC. **The real PC is the go/no-go** (RUNBOOK §11). Backups, Speed check shows this PC's own
+start-up is measured, what it was, what PERF1 changed and what it achieved. Unless a figure is
+marked "CI runner", it comes from a headless Chromium on a development machine (4 cores); those are
+comparable with each other, not with the CI runner or the pilot PC. **The real PC is the go/no-go** (RUNBOOK §11). Backups, Speed check shows this PC's own
 start-up times after every start.
 
 ## How to measure

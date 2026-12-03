@@ -8,7 +8,7 @@ import type {
   WarningCode,
 } from '@dawa/print';
 import { testStamp } from '../test-build.js';
-import type { PrintSettings } from './print-settings.js';
+import { DEFAULT_PRINT_SETTINGS, type PrintSettings } from './print-settings.js';
 
 /** What a cart line needs to be printed. A subset of the POS cart line. */
 export interface PrintableCartLine {
@@ -136,8 +136,17 @@ export function buildReceiptDocument(input: BuildReceiptInput): ReceiptDocument 
  * without one the receipt carries tear-off slips (PLAN §9.6 "Budget" setup).
  */
 export function receiptOptionsFor(settings: PrintSettings, poweredBy = true): ReceiptOptions {
+  const d = DEFAULT_PRINT_SETTINGS;
   return {
     dose: settings.labelSize === 'off' ? 'tearOff' : 'list',
     ...(poweredBy ? {} : { poweredBy: false }),
+    // Printer-model settings (PRINT1), only when they differ from the old fixed behaviour.
+    ...(settings.receiptCols !== d.receiptCols ? { cols: settings.receiptCols } : {}),
+    ...(settings.receiptCodePage !== d.receiptCodePage
+      ? { codePage: settings.receiptCodePage }
+      : {}),
+    ...(settings.receiptCut !== d.receiptCut ? { cut: settings.receiptCut } : {}),
+    ...(settings.cashDrawer !== d.cashDrawer ? { drawer: settings.cashDrawer } : {}),
+    ...(settings.receiptFooter !== '' ? { footer: settings.receiptFooter } : {}),
   };
 }

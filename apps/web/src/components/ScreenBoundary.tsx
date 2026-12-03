@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react';
+import { Modal } from '../ui/components.js';
 
 /**
  * Catches a screen that could not load (PERF1). Screens other than Sell are fetched the first time
@@ -8,7 +9,14 @@ import { Component, type ReactNode } from 'react';
  * so one broken screen never blanks the till.
  */
 export class ScreenBoundary extends Component<
-  { children: ReactNode; onBack: () => void },
+  {
+    children: ReactNode;
+    onBack: () => void;
+    /** The button's words (default "Back to Sell"). */
+    backLabel?: string;
+    /** Show the failure in the dialog layer, on top of any screen (for a dialog that failed to open). */
+    asDialog?: boolean;
+  },
   { failed: boolean }
 > {
   override state = { failed: false };
@@ -19,7 +27,7 @@ export class ScreenBoundary extends Component<
 
   override render(): ReactNode {
     if (!this.state.failed) return this.props.children;
-    return (
+    const box = (
       <div
         role="alert"
         data-testid="screen-failed"
@@ -36,7 +44,7 @@ export class ScreenBoundary extends Component<
               this.props.onBack();
             }}
           >
-            Back to Sell
+            {this.props.backLabel ?? 'Back to Sell'}
           </button>
           <button
             type="button"
@@ -48,5 +56,6 @@ export class ScreenBoundary extends Component<
         </div>
       </div>
     );
+    return this.props.asDialog ? <Modal label="This dialog could not open">{box}</Modal> : box;
   }
 }

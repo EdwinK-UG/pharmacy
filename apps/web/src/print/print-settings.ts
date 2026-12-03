@@ -1,4 +1,19 @@
-import { LABEL_SIZES, type LabelSize } from '@dawa/print';
+import {
+  CODE_PAGES,
+  GENERIC_LABEL,
+  GENERIC_RECEIPT_80,
+  LABEL_SIZES,
+  clampCols,
+  labelPresetById,
+  receiptPresetById,
+  type CodePage,
+  type CutMode,
+  type DrawerPulse,
+  type LabelDpi,
+  type LabelPreset,
+  type LabelSize,
+  type ReceiptPreset,
+} from '@dawa/print';
 
 /** `off` = no label printer on this device: dose instructions print as tear-off slips instead. */
 export type LabelMode = 'off' | LabelSize;
@@ -21,6 +36,18 @@ export interface PrintSettings {
   labelPrinter: string;
   /** What the label printer speaks: `tspl` (Xprinter XP-365B, TSC and most label printers) or `escpos`. */
   labelLanguage: 'tspl' | 'escpos';
+  /** Printer model presets (PRINT1): the picked model ids, '' = none picked. Editing a field below keeps the id. */
+  receiptModel: string;
+  labelModel: string;
+  /** Receipt printer: characters per line (58 mm about 32, 80 mm 42 to 48), code page, end-of-receipt cut, cash drawer. */
+  receiptCols: number;
+  receiptCodePage: CodePage;
+  receiptCut: CutMode;
+  cashDrawer: DrawerPulse;
+  /** Label printer resolution: 203 (almost all) or 300 dpi. */
+  labelDpi: LabelDpi;
+  /** The pharmacy's own words printed above "Thank you" on the receipt (at most 120 characters). */
+  receiptFooter: string;
 }
 
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
@@ -29,7 +56,57 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   receiptPrinter: '',
   labelPrinter: '',
   labelLanguage: 'tspl',
+  receiptModel: '',
+  labelModel: '',
+  receiptCols: GENERIC_RECEIPT_80.cols,
+  receiptCodePage: GENERIC_RECEIPT_80.codePage,
+  receiptCut: GENERIC_RECEIPT_80.cut,
+  cashDrawer: GENERIC_RECEIPT_80.drawer,
+  labelDpi: GENERIC_LABEL.dpi,
+  receiptFooter: '',
 };
+
+/** A footer line: printable characters only, one line, at most 120. */
+function sanitizeFooter(v: unknown): string {
+  if (typeof v !== 'string') return '';
+  let out = '';
+  for (const ch of v) {
+    const code = ch.codePointAt(0) ?? 0;
+    out += code < 0x20 || code === 0x7f ? ' ' : ch;
+  }
+  return out.replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
+}
+
+/** Picking a receipt printer model fills in its defaults; every value can still be edited. */
+export function applyReceiptPreset(settings: PrintSettings, id: string): PrintSettings {
+  const p: ReceiptPreset | undefined = receiptPresetById(id);
+  if (!p) return { ...settings, receiptModel: '' };
+  return sanitizePrintSettings({
+    ...settings,
+    receiptModel: p.id,
+    receiptCols: p.cols,
+    receiptCodePage: p.codePage,
+    receiptCut: p.cut,
+    cashDrawer: p.drawer,
+  });
+}
+
+/** Picking a label printer model fills in its language, resolution and label size. */
+export function applyLabelPreset(settings: PrintSettings, id: string): PrintSettings {
+  const p: LabelPreset | undefined = labelPresetById(id);
+  if (!p) return { ...settings, labelModel: '' };
+  return sanitizePrintSettings({
+    ...settings,
+    labelModel: p.id,
+    labelLanguage: p.language,
+    labelDpi: p.dpi,
+    labelSize: p.size,
+  });
+}
 
 /** A Windows printer name: printable characters only, as Windows allows, at most 256. */
 function sanitizePrinterName(v: unknown): string {
@@ -64,6 +141,18 @@ export function sanitizePrintSettings(raw: unknown): PrintSettings {
     receiptPrinter: sanitizePrinterName(r['receiptPrinter']),
     labelPrinter: sanitizePrinterName(r['labelPrinter']),
     labelLanguage: r['labelLanguage'] === 'escpos' ? 'escpos' : 'tspl',
+    receiptModel: receiptPresetById(String(r['receiptModel'] ?? ''))?.id ?? '',
+    labelModel: labelPresetById(String(r['labelModel'] ?? ''))?.id ?? '',
+    receiptCols: clampCols(typeof r['receiptCols'] === 'number' ? r['receiptCols'] : undefined),
+    receiptCodePage: oneOf(
+      r['receiptCodePage'],
+      CODE_PAGES,
+      DEFAULT_PRINT_SETTINGS.receiptCodePage,
+    ),
+    receiptCut: oneOf(r['receiptCut'], ['partial', 'full', 'none'] as const, 'partial'),
+    cashDrawer: oneOf(r['cashDrawer'], ['off', 'pin2', 'pin5'] as const, 'off'),
+    labelDpi: r['labelDpi'] === 300 ? 300 : 203,
+    receiptFooter: sanitizeFooter(r['receiptFooter']),
   };
 }
 

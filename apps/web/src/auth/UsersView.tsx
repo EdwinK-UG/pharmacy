@@ -13,6 +13,7 @@ import {
   type SignInUser,
 } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
+import { SetupTemplatePanel } from '../setup/SetupTemplatePanel.js';
 import { getAppLedger } from '../db/client.js';
 import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
@@ -489,6 +490,8 @@ function Admin() {
           Basis: Cap. 206 s.13 (pharmacist supervision). Off unless you switch it on.
         </p>
       </section>
+
+      <SetupTemplatePanel onApplied={() => refresh()} />
     </div>
   );
 }
