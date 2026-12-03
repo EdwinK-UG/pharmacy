@@ -394,6 +394,22 @@ function finishLight(img: RasterImage, rnd: () => number): RasterImage {
   return img;
 }
 
+/** An upright photo centred on a wider dark background (a phone held sideways over a portrait page). */
+function onLandscapeCanvas(img: RasterImage): RasterImage {
+  const out = createImage(Math.round(img.height * 1.45), img.height, [30, 33, 44]);
+  const ox = Math.floor((out.width - img.width) / 2);
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const si = (y * img.width + x) * 4;
+      const di = (y * out.width + x + ox) * 4;
+      out.data[di] = img.data[si] ?? 0;
+      out.data[di + 1] = img.data[si + 1] ?? 0;
+      out.data[di + 2] = img.data[si + 2] ?? 0;
+    }
+  }
+  return out;
+}
+
 export async function renderInvoicePhotos(spec: SyntheticInvoiceSpec): Promise<string[]> {
   const rnd = mulberry32(spec.photo.seed * 7919);
   const out: string[] = [];
@@ -403,10 +419,8 @@ export async function renderInvoicePhotos(spec: SyntheticInvoiceSpec): Promise<s
     const flat =
       spec.layout === 'A' ? drawPageA(spec, page, p + 1, rnd) : drawPageB(spec, page, p + 1);
     if (spec.layout === 'A') dotMatrixTexture(flat, rnd);
-    const photo = rotateQuarterTurns(
-      photograph(flat, spec.photo, rnd),
-      spec.photo.quarterTurns ?? 0,
-    );
+    let photo = rotateQuarterTurns(photograph(flat, spec.photo, rnd), spec.photo.quarterTurns ?? 0);
+    if (spec.photo.landscapeCanvas) photo = onLandscapeCanvas(photo);
     const c = canvas(photo.width, photo.height);
     (c.getContext('2d') as CanvasRenderingContext2D).putImageData(
       new ImageData(new Uint8ClampedArray(photo.data), photo.width, photo.height),

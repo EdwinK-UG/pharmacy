@@ -485,3 +485,81 @@ describe('saved layout applied to a page it does not fit', () => {
     expect(d.lines).toHaveLength(0);
   });
 });
+
+describe('saved layout: a misread row stays (amber) while the layout fits the page', () => {
+  it('keeps every row of a fitting page and flags the one whose figures disagree', () => {
+    const rows: RowA[] = [
+      {
+        n: 1,
+        desc: 'LYNTAB PILLS',
+        qty: '5 Pkt',
+        batch: 'KL2305A',
+        exp: '30-Sep-27',
+        rate: '12,500.00',
+        amount: '62,500.00',
+      },
+      {
+        n: 2,
+        desc: 'ZEDOCEF 250 TABS',
+        qty: '2 Pkt',
+        batch: 'ZX4410',
+        exp: '15-Mar-28',
+        rate: '3,000.00',
+        amount: '6,000.00',
+      },
+      {
+        n: 3,
+        desc: 'COFLYN SYRUP',
+        qty: '3 Pkt',
+        batch: 'CF1100',
+        exp: '10-Jan-28',
+        rate: '4,000.00',
+        amount: '12,000.00',
+      },
+      {
+        n: 4,
+        desc: 'NOVAGYL 400 TABS',
+        qty: '4 Pkt',
+        batch: 'NV2200',
+        exp: '10-Feb-28',
+        rate: '1,000.00',
+        amount: '9,000.00',
+      }, // misread
+    ];
+    const first = reconstructInvoiceFromPositionedTokens(layoutAPage(rows, true, false), 'T1_OCR', {
+      pageWidth: 1240,
+      flags: { layoutMemory: true },
+    });
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(rows, false, false), 'T1_OCR', {
+      pageWidth: 1240,
+      template: first.layout,
+      flags: { layoutMemory: true, rowCheck: true },
+    });
+    expect(d.lines).toHaveLength(4);
+    expect(d.lines.map((l) => l.arithmetic)).toEqual(['ok', 'ok', 'ok', 'mismatch']);
+  });
+  it('carried columns accept a short name such as "5% DW"', () => {
+    const rows: RowA[] = [
+      {
+        n: 1,
+        desc: 'LYNTAB PILLS',
+        qty: '5 Pkt',
+        batch: 'KL2305A',
+        exp: '30-Sep-27',
+        rate: '12,500.00',
+        amount: '62,500.00',
+      },
+    ];
+    const p1 = layoutAPage(rows, true, false);
+    const p2 = layoutAPage([{ ...(rows[0] as RowA), n: 2, desc: '5% DW' }], false, true, 150);
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: p1, width: 1240 },
+        { tokens: p2, width: 1240 },
+      ],
+      'T1_OCR',
+      { flags: { layoutMemory: true } },
+    );
+    expect(d.lines.map((l) => l.description)).toEqual(['LYNTAB PILLS', '5% DW']);
+  });
+});

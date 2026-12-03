@@ -459,6 +459,7 @@ function parsePage(
 
   const lines: DraftInvoiceLine[] = [];
   const confidences: CellConfidence[] = [];
+  const fit: Array<boolean | null> = [];
 
   if (columns) {
     const cols = columns;
@@ -538,17 +539,18 @@ function parsePage(
         // stricter: a name with letters in it and, for a SAVED layout (not columns carried from page 1 of the same
         // invoice), figures that agree with each other. Junk read
         // through a layout that does not fit the page (sideways, wrong supplier) fails this.
-        if (description.replace(/[^A-Za-z]/g, '').length < 3) continue;
-        if (
-          layout?.source === 'template' &&
-          unitCostUgx > 0 &&
-          amountParsed !== null &&
-          amountParsed > 0
-        ) {
-          const expected = invoicedQty * unitCostUgx;
-          if (Math.abs(expected - amountParsed) > Math.max(1, expected * 0.005)) continue;
-        }
+        const letters = description.replace(/[^A-Za-z]/g, '').length;
+        // A saved layout is checked hardest (it may not fit the page at all); columns carried from
+        // page 1 of the same invoice only need a name.
+        if (layout?.source === 'template' ? letters < 3 : description.trim().length < 2) continue;
       }
+      // For a saved layout: does qty x rate = amount on this row? (used page-wide below, not per row)
+      fit.push(
+        invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
+          ? Math.abs(invoicedQty * unitCostUgx - amountParsed) <=
+              Math.max(1, invoicedQty * unitCostUgx * 0.005)
+          : null,
+      );
 
       let arithmetic: DraftInvoiceLine['arithmetic'];
       if (flags.rowCheck) {
@@ -612,17 +614,23 @@ function parsePage(
     }
   }
 
-  if (layout?.source === 'template' && lines.length < 2) {
-    // A saved layout that yields a single line is almost certainly a mismatch (another page type).
-    return {
-      supplierName,
-      invoiceNo,
-      invoiceDate,
-      declaredTotal,
-      lines: [],
-      confidences: [],
-      layout,
-    };
+  if (layout?.source === 'template') {
+    // Does the saved layout fit this page? Of the rows that have qty, rate and amount, at least
+    // 60 % must agree (qty x rate = amount). A genuinely misread row then stays, amber, instead of
+    // vanishing; a layout that fits nothing (sideways page, other supplier) yields no lines.
+    const full = fit.filter((f): f is boolean => f !== null);
+    const agreeing = full.filter(Boolean).length;
+    if (full.length > 0 && agreeing / full.length < 0.6) {
+      return {
+        supplierName,
+        invoiceNo,
+        invoiceDate,
+        declaredTotal,
+        lines: [],
+        confidences: [],
+        layout,
+      };
+    }
   }
   return { supplierName, invoiceNo, invoiceDate, declaredTotal, lines, confidences, layout };
 }

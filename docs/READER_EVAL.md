@@ -133,7 +133,7 @@ Each is switchable so the private set can be A/B-tested without a code change
 gallery and WhatsApp images often are) or upside down still gives OCR tokens, but as tall thin boxes of
 single characters (90 / 270 degrees) or low-confidence gibberish (180). No header is found, so no
 lines come out. `readPhotoPages` therefore checks every photo: a **landscape** photo skips the full
-pass and tries 90 then 270 degrees on a 768 px copy (the first that reads like text wins); a portrait
+pass and tries 90 then 270 degrees on a 768 px copy ; a portrait
 photo whose full pass does not look upright (median box aspect below 1, mean confidence below 0.85, or
 few word-like tokens) tries the candidate turns on the small copy, scored by mean confidence x
 share of word-like tokens x box aspect, and is read again if one clearly wins (1.25x). A page that
@@ -155,7 +155,7 @@ defaults in `packages/ingest/src/photo-reader.ts` (`DEFAULT_READER_FLAGS`) accor
 
 ## 5. The synthetic set and the regression gate
 
-`fixtures/synthetic-invoices/` is checked in: 11 invoices (6 of layout A, 5 of layout B), 14 photos, three of them stored sideways (90, 270 degrees) or upside down (180), with
+`fixtures/synthetic-invoices/` is checked in: 13 invoices (7 of layout A, 6 of layout B), 16 photos, four of them stored sideways (90, 270 degrees) or upside down (180) and one an upright page on a landscape canvas (a phone held sideways; it must NOT be turned), with
 `truth/*.json` in the format above and `catalogue.csv`. Everything is invented (suppliers, trade
 names, batch numbers); each page says `SYNTHETIC TEST DATA`. Layout A imitates the dot-matrix
 "Tax Invoice" (`Sr.No | Description of Goods | Quantity | Batch | Expiry (dd-Mon-yy) | Rate | Amount | Tax`,
@@ -174,12 +174,12 @@ are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) | 49.7 | 45.2 | 49.7 | 49.7 | 49.7 | 39.4 | 40.4 | 36.4 | 4173 |
-| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 94.9 | 100.0 | 100.0 | 4320 |
+| default (what the app ships) | 50.3 | 46.0 | 50.3 | 50.3 | 50.3 | 45.0 | 45.9 | 46.2 | 4785 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.4 | 100.0 | 100.0 | 4833 |
 
 The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
 `layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated
-photos, and `default` is what the app runs. Percent of the 171 truth lines(end-to-end, a missed line counts as wrong). `reference`, `row-check`
+photos, and `default` is what the app runs. Percent of the 193 truth lines(end-to-end, a missed line counts as wrong). `reference`, `row-check`
 and `cleanup` show no change alone: matching and flags do not alter these cells, and the synthetic
 set has no misread row to flag. Their unit tests cover them.
 

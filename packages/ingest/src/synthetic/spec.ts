@@ -307,6 +307,8 @@ export interface SyntheticInvoiceSpec {
     seed: number;
     /** The photo is stored turned this many quarter turns clockwise (0 = upright). */
     quarterTurns?: number;
+    /** The upright photo sits on a wider (landscape) background, as when a phone is held sideways. */
+    landscapeCanvas?: boolean;
   };
 }
 
@@ -343,7 +345,7 @@ interface PlanItem {
   pen: boolean;
 }
 
-/** The fixed plan of the checked-in set: 6 invoices of layout A and 5 of layout B; three are stored sideways or upside down. */
+/** The fixed plan of the checked-in set: 7 invoices of layout A and 6 of layout B; four are stored sideways or upside down, one is an upright page on a landscape canvas. */
 export const SYNTHETIC_PLAN: PlanItem[] = [
   {
     layout: 'A',
@@ -421,6 +423,20 @@ export const SYNTHETIC_PLAN: PlanItem[] = [
     headerOnContinuation: true,
     photo: { rotationDeg: 1.5, skew: 0.03, folder: true, seed: 33, quarterTurns: 2 },
     pen: true,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [10],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 0, skew: 0, folder: false, seed: 34, quarterTurns: 1 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [12],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 35, landscapeCanvas: true },
+    pen: false,
   },
 ];
 

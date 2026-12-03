@@ -153,3 +153,57 @@ describe('readPhotoPages orientation', () => {
     expect(p?.preprocess.rotationDeg).toBe(0);
   });
 });
+
+describe('upright page photographed in landscape (review of #50)', () => {
+  // The photo is stored as is (landscape pixels, red marker top-left) and its text is upright.
+  // Any rotation makes the text sideways: PaddleOCR still reads it with good confidence, but in tall
+  // thin boxes. The reader must NOT turn such a page.
+  const landscapeEngine: OcrEngine = {
+    async predict(blob) {
+      const o = JSON.parse(await blob.text()) as { w: number; h: number; rx: number; ry: number };
+      if (o.w > o.h && o.rx === 0 && o.ry === 0) return [{ items: items(upright) }];
+      return [{ items: items(Array.from({ length: 60 }, () => tk('word', 8, 30, 0.93))) }];
+    },
+  };
+  const landscapePhoto = (): Blob => {
+    const base = createImage(40, 20, [0, 0, 0]);
+    base.data[0] = 255;
+    return encodeFake(base);
+  };
+  it('keeps rotation 0 and reads the page as stored', async () => {
+    const [p] = await readPhotoPages([landscapePhoto()], landscapeEngine, {
+      flags: READER_FLAGS_NONE,
+      codec,
+    });
+    expect(p?.preprocess.rotationDeg).toBe(0);
+    expect(p?.tokens).toHaveLength(upright.length);
+  });
+});
+
+describe('orientation timing', () => {
+  it('counts the wasted first full pass in orientationMs, not in ocrMs', async () => {
+    const slow: OcrEngine = {
+      async predict(blob) {
+        await new Promise((r) => setTimeout(r, 25));
+        return engine.predict(blob);
+      },
+    };
+    const [p] = await readPhotoPages([photo(2)], slow, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(180);
+    // first full pass (25) + one probe (25) are the check's price; the final read is ocrMs
+    expect(p?.timings.orientationMs).toBeGreaterThanOrEqual(45);
+    expect(p?.timings.ocrMs).toBeLessThan(p?.timings.orientationMs ?? 0);
+  });
+  it('a failing probe never turns the page and never throws', async () => {
+    let n = 0;
+    const flaky: OcrEngine = {
+      predict(blob) {
+        n++;
+        if (n > 1) return Promise.reject(new Error('boom'));
+        return engine.predict(blob);
+      },
+    };
+    const [p] = await readPhotoPages([photo(2)], flaky, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(0);
+  });
+});

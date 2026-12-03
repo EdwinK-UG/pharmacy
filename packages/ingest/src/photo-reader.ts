@@ -324,9 +324,13 @@ export async function readPhotoPages(
     let firstTokens: PositionedTextToken[] | null = null;
     const codec = options.codec ?? browserRasterCodec();
     const probeScore = async (img: RasterImage, t: number) => {
-      const r = await ocr.predict(await codec.encode(rotateQuarterTurns(img, t)));
       probes++;
-      return orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
+      try {
+        const r = await ocr.predict(await codec.encode(rotateQuarterTurns(img, t)));
+        return orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
+      } catch {
+        return orientationStats([]); // a probe that fails never wins: the page stays as stored
+      }
     };
 
     if (canProbe) {
@@ -339,13 +343,19 @@ export async function readPhotoPages(
     // Landscape photo of a portrait document: try 90 / 270 before spending a full pass.
     if (small && small.width >= 1.15 * small.height) {
       const tO = nowMs();
-      let best = { turns: 0, score: 0.05 };
+      // Only a probe that READS LIKE UPRIGHT TEXT is accepted (wide boxes, good confidence). Upright
+      // text turned sideways is still recognised well by PaddleOCR (it turns tall crops itself) but in
+      // tall boxes, so a landscape photo of an upright page is never turned on a score alone. When no
+      // probe qualifies the page is read as stored and the portrait check below can still rescue it.
+      let best = 0;
       for (const t of [1, 3]) {
         const st = await probeScore(small, t);
-        if (st.score > best.score) best = { turns: t, score: st.score };
-        if (probeLooksGood(st)) break;
+        if (probeLooksGood(st)) {
+          best = t;
+          break;
+        }
       }
-      turns = best.turns;
+      turns = best;
       orientationMs = nowMs() - tO;
     }
 
@@ -371,6 +381,7 @@ export async function readPhotoPages(
       orientationMs += nowMs() - tO;
       if (best.turns !== 0) {
         turns = best.turns;
+        orientationMs += ocrMs; // the first full pass was read in the wrong orientation: part of the check's price
         const tRe = nowMs();
         pre = await preprocessPhoto(file, { ...options, quarterTurns: turns });
         tPre = nowMs();

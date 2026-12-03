@@ -121,7 +121,7 @@ jobs:
           --catalogue fixtures/synthetic-invoices/catalogue.csv
           --variants "default=default;all=all"
           --out reader-eval-synthetic.json
-          --assert "all/lineRecall>=95,all/linePrecision>=95,all/qty>=95,all/unitPrice>=95,all/amount>=95,all/expiry>=92,all/batch>=85,all/invoiceNo>=85,all/date>=85,all/grandTotal>=85,all/matchTop1>=90,default/lineRecall>=45,default/qty>=45,default/amount>=45,default/batch>=35,default/expiry>=36,default/invoiceNo>=65,default/date>=85,default/arithmeticConsistent>=95"
+          --assert "all/lineRecall>=95,all/linePrecision>=95,all/qty>=95,all/unitPrice>=95,all/amount>=95,all/expiry>=92,all/batch>=85,all/invoiceNo>=85,all/date>=85,all/grandTotal>=85,all/matchTop1>=90,default/lineRecall>=46,default/qty>=46,default/amount>=46,default/batch>=41,default/expiry>=42,default/invoiceNo>=70,default/date>=88,default/arithmeticConsistent>=95"
 
       - name: Upload the reader evaluation report
         if: always()
