@@ -214,7 +214,9 @@ export async function readPackPhoto(
   // Nothing at all in the photo, upright or turned: a third and fourth pass would only say so again.
   const nothingAnywhere = first.length === 0 && emptyTurns === 2;
   if (!turned && !nothingAnywhere && fields.expiry.length === 0 && !code?.expiryIso) {
-    const second = await recognize(await prepare(file, 'contrast')).catch(() => []);
+    const second = await prepare(file, 'contrast')
+      .then((img) => recognize(img))
+      .catch(() => [] as OcrLine[]);
     const f2 = extractPackFields(second);
     const score = (f: PackExtraction): number =>
       (f.expiry[0]?.confidence ?? 0) + (f.batch[0]?.confidence ?? 0);

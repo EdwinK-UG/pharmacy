@@ -89,7 +89,8 @@ function fullYear(y: string): number {
 
 const MIN_YEAR = 2015;
 /** A reading earlier than this is not a competing reading: no stock on a shelf expires in 2015. */
-const PLAUSIBLE_STOCK_YEAR = 2025;
+/** Stock that expired up to two years ago can still be on a shelf being counted. */
+const plausibleStockYear = (): number => new Date().getFullYear() - 2;
 const MAX_YEAR = 2045;
 
 function makeDate(
@@ -163,6 +164,8 @@ interface Found {
   date: { year: number; month: number; day: number | null };
   /** 2: explicit separators, 1: a month name, 0: digits separated by a space only. */
   priority?: number;
+  /** An ambiguous reading that is the LATER of two: offered, but only as a low-confidence pick. */
+  weak?: boolean;
 }
 
 /**
@@ -171,9 +174,8 @@ interface Found {
  * depends on which pattern happened to match:
  *  - the number cannot be a day (above 31) or A is not a date at all (year out of range): B;
  *  - A has an impossible day (FEB 29 27): neither (nothing is offered);
- *  - B is not a plausible stock year, or A is the earlier: A;
- *  - A's year is not a plausible stock year (an already long-expired date): B;
- *  - otherwise the earlier of the two (the other would be later than printed).
+ *  - otherwise the EARLIER of the two (the other would be later than printed), and only when that
+ *    year is one a shelf can still hold; a long-expired date is not suggested at all.
  */
 function preferReading(month: number, d1: string, d2: string): 'A' | 'B' | 'none' {
   const day = Number(d1);
@@ -183,14 +185,28 @@ function preferReading(month: number, d1: string, d2: string): 'A' | 'B' | 'none
   if (yA < MIN_YEAR || yA > MAX_YEAR) return 'B';
   if (day > lastDay(yA, month)) return 'none';
   const yB = fullYear(d1);
-  const bPlausible = yB >= PLAUSIBLE_STOCK_YEAR && yB <= MAX_YEAR;
-  const aPlausible = yA >= PLAUSIBLE_STOCK_YEAR;
-  if (!bPlausible) return 'A';
-  if (!aPlausible) return 'B';
+  // The number cannot be a year, or would be a long-expired one: it is the day (JUN 15 27).
+  if (yB < MIN_YEAR || yB > MAX_YEAR || yB < plausibleStockYear()) return 'A';
   const mm = String(month).padStart(2, '0');
   const isoA = `${String(yA)}-${mm}-${String(day).padStart(2, '0')}`;
   const isoB = `${String(yB)}-${mm}-${String(lastDay(yB, month)).padStart(2, '0')}`;
-  return isoA <= isoB ? 'A' : 'B';
+  // Never the later reading. The earlier one is offered only when it is a year a shelf can still
+  // hold (stock that expired long ago is not suggested at all).
+  const earlier = isoA <= isoB ? 'A' : 'B';
+  const yEarlier = earlier === 'A' ? yA : yB;
+  return yEarlier >= plausibleStockYear() ? earlier : 'none';
+}
+
+/** True when reading "MMM NN NN" as a day + year (A) is the LATER of the two readings. */
+function dayReadingIsLater(month: number, d1: string, d2: string): boolean {
+  if (d1.length !== 2) return false;
+  const yA = fullYear(d2);
+  const yB = fullYear(d1);
+  if (yB < MIN_YEAR || yB > MAX_YEAR) return false;
+  const mm = String(month).padStart(2, '0');
+  const isoA = `${String(yA)}-${mm}-${d1}`;
+  const isoB = `${String(yB)}-${mm}-${String(lastDay(yB, month)).padStart(2, '0')}`;
+  return isoA > isoB;
 }
 
 /**
@@ -252,6 +268,7 @@ function findDates(text: string): Found[] {
     month: number,
     day: number | null,
     priority = 2,
+    weak = false,
   ): void => {
     if (month < 1 || month > 12 || year < MIN_YEAR || year > MAX_YEAR) return;
     if (day !== null && (day < 1 || day > lastDay(year, month))) return;
@@ -260,6 +277,7 @@ function findDates(text: string): Found[] {
       end: m.index + m[0].length,
       date: { year, month, day },
       priority,
+      weak,
     });
   };
   /**
@@ -318,15 +336,15 @@ function findDates(text: string): Found[] {
     }
     // "15 AUC 2027": a day sits right before the month word, so a month-only reading would be a
     // later date than the one printed. The day-keeping patterns read it, or nothing is offered.
-    if (/(?<![A-Z0-9])\d{1,2}[\s\-./]?$/.test(t.slice(0, m.index))) return;
+    if (/(?<![A-Z0-9])\d{1,2}(?:ST|ND|RD|TH)?[\s\-./,']{0,3}$/.test(t.slice(0, m.index))) return;
     // ... and the same when the digits are glued to the month word after a label or anything else
     // (EXPDATE15MAR2027, EXF15MAR2027): never the month end.
-    if (/\d{1,2}[-./]?$/.test(t.slice(0, m.index))) return;
+    if (/\d{1,2}(?:ST|ND|RD|TH)?[-./,']{0,3}$/.test(t.slice(0, m.index))) return;
     add(m, fullYear(m[2] ?? ''), month, null, 1);
   });
   // 14-MAR-2027, 15JUN2027, 15/JUN/2027: the day is kept (a month-only reading would be later).
   scan(
-    /(?<![0-9A-Z])(\d{1,2})[\s\-./]?([A-Z01]{3,9})[\s\-./,']{0,3}(\d{4}|\d{2})(?![0-9])/,
+    /(?<![0-9A-Z])(\d{1,2})(?:ST|ND|RD|TH)?[\s\-./,']{0,3}([A-Z01]{3,9})[\s\-./,']{0,3}(\d{4}|\d{2})(?![0-9])/,
     (m) => {
       const month = monthFromWordStrict(m[2] ?? '');
       if (month !== null) add(m, fullYear(m[3] ?? ''), month, Number(m[1]));
@@ -343,7 +361,14 @@ function findDates(text: string): Found[] {
     if (month === null) return;
     // "JUN 27 30 TABLETS" reads two ways; the shared decision picks the one that is never later.
     if (preferReading(month, m[2] ?? '', m[3] ?? '') !== 'A') return;
-    add(m, fullYear(m[3] ?? ''), month, Number(m[2]));
+    add(
+      m,
+      fullYear(m[3] ?? ''),
+      month,
+      Number(m[2]),
+      2,
+      dayReadingIsLater(month, m[2] ?? '', m[3] ?? ''),
+    );
   });
   // 2027-JUN-15
   scan(/(?<![0-9])(20\d{2})[\s\-./]([A-Z01]{3,9})[\s\-./](\d{1,2})(?![0-9])/, (m) => {
@@ -610,7 +635,7 @@ function readText(rawText: string, conf: number, acc: Acc): void {
       f.date.day,
       source,
       text.slice(f.start, f.end).trim(),
-      conf * weight,
+      conf * weight * (f.weak ? 0.4 : 1),
     );
 
   // Values after labels. A label with nothing after it takes the next values on the line, in order
@@ -719,7 +744,49 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
   }
 }
 
-function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
+/**
+ * A date the camera split in two boxes ("EXP: JUN 30" + "27", or "2027") is put back together first,
+ * whatever the vertical tilt, so neither half is ever read on its own.
+ */
+function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
+  const out: OcrLine[] = [];
+  const used = new Set<OcrLine>();
+  for (const l of lines) {
+    if (used.has(l)) continue;
+    const text = l.text.trim().toUpperCase();
+    const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/.test(text);
+    const o = endsMonthDay
+      ? lines
+          .filter(
+            (c) =>
+              c !== l &&
+              !used.has(c) &&
+              Math.abs(c.y + c.height / 2 - (l.y + l.height / 2)) <=
+                Math.max(l.height, c.height) * 1.2 &&
+              c.x >= l.x + l.width * 0.5 &&
+              /^\s*[,.\-/']?\s*\d{2}(?:\d{2})?(?![0-9])/.test(c.text),
+          )
+          .sort((a, b) => a.x - b.x)[0]
+      : undefined;
+    if (!o) {
+      out.push(l);
+      continue;
+    }
+    used.add(o);
+    out.push({
+      text: `${l.text.trim()} ${o.text.trim()}`,
+      confidence: Math.min(l.confidence, o.confidence),
+      x: l.x,
+      y: Math.min(l.y, o.y),
+      width: o.x + o.width - l.x,
+      height: Math.max(l.height, o.height),
+    });
+  }
+  return out;
+}
+
+function extractWithContext(rawLines: readonly OcrLine[]): PackExtraction {
+  const lines = mergeSplitDates(rawLines);
   const acc: Acc = {
     batch: new Map(),
     expiry: new Map(),
@@ -817,16 +884,16 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
     if (text.length === 0) continue;
     // A box that ends "MMM NN" with another box to its right on the row starting with 2 digits is
     // half a date ("EXP: JUN 30" + "26"): the row reading covers it, the half alone would be wrong.
-    const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}\s*$/.test(text);
+    const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/.test(text);
     const continued =
       endsMonthDay &&
       lines.some(
         (o) =>
           o !== l &&
           Math.abs(o.y + o.height / 2 - (l.y + l.height / 2)) <=
-            Math.max(l.height, o.height) * 0.6 &&
+            Math.max(l.height, o.height) * 1.2 &&
           o.x >= l.x + l.width * 0.5 &&
-          /^\s*[,.\-/']?\s*\d{2}(?![0-9])/.test(o.text),
+          /^\s*[,.\-/']?\s*\d{2}(?:\d{2})?(?![0-9])/.test(o.text),
       );
     if (!continued) readText(text, l.confidence, acc);
   }
@@ -865,6 +932,20 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
     ...[...acc.suspect].map((iso) => iso.slice(0, 7)),
   ]);
   expiry = expiry.filter((d) => !mfgMonths.has(d.month));
+  // Backstop for a date read in halves: a month-only reading B (June 2030) beside a day reading A of
+  // the same month whose day equals B's 2-digit year (30 June 2027) is the same text read the wrong
+  // way. B is later than printed, so it is dropped.
+  expiry = expiry.filter(
+    (b) =>
+      b.hasDay ||
+      !expiry.some(
+        (a) =>
+          a.hasDay &&
+          a.iso < b.iso &&
+          a.iso.slice(5, 7) === b.iso.slice(5, 7) &&
+          a.iso.slice(8, 10) === String(Number(b.iso.slice(0, 4)) % 100).padStart(2, '0'),
+      ),
+  );
   // An MFG label that got no date, and a later date somewhere on the pack than the one an EXP label
   // took (from the next row): the expiry may really be that later date. Offer nothing.
   const top = expiry[0];

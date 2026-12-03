@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { confidenceBand, extractPackFields, withCode, type OcrLine } from './pack-extract.js';
+
+// "Plausible stock" depends on today: pin it so the tests mean the same thing every year.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-03T08:00:00Z'));
+});
+afterAll(() => vi.useRealTimers());
 
 /** Lines top to bottom, one per row (x = 10). */
 function rows(...texts: string[]): OcrLine[] {
@@ -719,12 +726,10 @@ describe('extractPackFields: review round 6', () => {
     },
   );
 
-  it.each([
-    ['EXP MAY 26 20 TABLETS', '2026-05'],
-    ['EXP JUN 27 24 TABS', '2027-06'],
-    ['EXP JUN 27 21 TABS', '2027-06'],
-  ])('an already long-expired day reading does not beat the month: %s', (text, month) => {
-    expect(exp(text)[0]?.month).toBe(month);
+  it('an already long-expired reading is never replaced by a later one', () => {
+    expect(exp('EXP MAY 26 20 TABLETS')).toEqual([]);
+    expect(exp('EXP JUN 27 21 TABS')).toEqual([]);
+    expect(exp('EXP JUN 27 24 TABS')[0]?.iso).toBe('2024-06-27');
   });
 
   it('MAY 10 30 TABS is not month-first evidence', () => {
@@ -743,5 +748,111 @@ describe('extractPackFields: review round 6', () => {
     const r = extractPackFields(rows('B.NO. K12 PKD: 03/2024'));
     expect(r.expiry).toEqual([]);
     expect(r.mfg[0]?.month).toBe('2024-03');
+  });
+});
+
+describe('extractPackFields: review round 7', () => {
+  const chips = (lines: OcrLine[]) =>
+    extractPackFields(lines).expiry.filter((d) => d.confidence >= 0.45);
+  const one = (text: string) => chips(rows(text));
+
+  it.each([
+    ['EXP: DEC 31 24', '2024-12-31'],
+    ['EXP: JUN 30 24', '2024-06-30'],
+    ['EXP: JUN. 30, 24', '2024-06-30'],
+    ['EXP: NOV 30 24', '2024-11-30'],
+    ['EXP: JUN 28 24', '2024-06-28'],
+  ])('a recent already-expired day reading is kept, not read as a later year: %s', (text, iso) => {
+    expect(one(text)[0]?.iso).toBe(iso);
+  });
+
+  it.each([
+    'EXP: MAR 31 23',
+    'EXP: MAR 22 30 TABS',
+    'EXP: DEC 23 28 CAPSULES',
+    'MFG: DEC 31 24 EXP: DEC 31 29',
+  ])('a long-expired reading is never replaced by a later one: %s', (text) => {
+    // nothing at sure/medium confidence later than what could be printed
+    for (const d of one(text)) expect(d.iso <= '2029-12-31').toBe(true);
+    expect(one(text).map((d) => d.iso)).not.toContain('2031-12-31');
+    expect(one(text).map((d) => d.iso)).not.toContain('2030-03-22');
+  });
+
+  it.each([
+    ['EXP: JUN 24 30 TABLETS', '2024-06'],
+    ['EXP MAY 24, 30 tablets', '2024-05'],
+  ])('the earlier month reading wins over a later day reading: %s', (text, month) => {
+    expect(one(text)[0]?.month).toBe(month);
+  });
+
+  it('the unlabelled pair JUN. 30, 24 / JUN. 30, 27 is not read as 2030', () => {
+    const r = extractPackFields(rows('JUN. 30, 24', 'JUN. 30, 27'));
+    expect(r.expiry.map((d) => d.iso)).not.toContain('2030-06-30');
+  });
+
+  it.each([
+    [['EXP: JUN 30', '2027'], '2027-06-30'],
+    [['EXP: JUN 30,', '27'], '2027-06-30'],
+    [['EXP: JUN 30', '27'], '2027-06-30'],
+  ])('a date split across two boxes is read once, with its day: %j', (boxes, iso) => {
+    const r = extractPackFields([...sameRow(10, ...(boxes as string[]))]);
+    expect(r.expiry.map((d) => d.iso)).toEqual([iso]);
+  });
+
+  it('a tilted split box (the year box sits lower) is still read as one date', () => {
+    const r = extractPackFields([
+      { text: 'EXP: JUN 30', confidence: 0.9, x: 10, y: 10, width: 140, height: 20 },
+      { text: '27', confidence: 0.9, x: 160, y: 23, width: 30, height: 20 },
+    ]);
+    for (const d of r.expiry) expect(d.iso <= '2027-06-30').toBe(true);
+  });
+
+  it.each([
+    'EXP 15 . JUN . 2027',
+    'EXP 15 .JUN. 2027',
+    'EXP: 15 - JUN - 2027',
+    'EXP: 15/ JUN/ 2027',
+    'EXP: 15- JUN -27',
+    'EXP: 15, JUN 2027',
+    'EXP 15TH JUN 2027',
+  ])('a day before the month word keeps its day: %s', (text) => {
+    for (const d of one(text)) expect(d.iso <= '2027-06-15').toBe(true);
+    expect(one(text)[0]?.iso).toBe('2027-06-15');
+  });
+});
+
+describe('extractPackFields: no sure or medium chip is ever later than the printed date', () => {
+  const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+  it('over every month, day and year (MMM DD YY forms, with and without a pack count)', () => {
+    const bad: string[] = [];
+    for (let m = 1; m <= 12; m++) {
+      for (let d = 1; d <= 31; d++) {
+        for (let y = 2015; y <= 2045; y++) {
+          if (d > lastDay(y, m)) continue;
+          const printed = `${String(y)}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          const yy = String(y).slice(2);
+          const dd = String(d).padStart(2, '0');
+          for (const text of [
+            `EXP ${MON[m - 1]} ${dd} ${yy}`,
+            `EXP ${MON[m - 1]} ${dd}, ${yy}`,
+            `EXP ${MON[m - 1]} ${dd} ${yy} 30 TABS`,
+            `EXP ${dd}-${MON[m - 1]}-${String(y)}`,
+            `EXP ${dd} . ${MON[m - 1]} . ${String(y)}`,
+            `EXP ${dd}TH ${MON[m - 1]} ${String(y)}`,
+            `EXP ${MON[m - 1]}. ${dd}, ${String(y)}`,
+            `EXP ${MON[m - 1]} ${dd} ${String(y)}`,
+            `EXP ${dd}/${String(m).padStart(2, '0')}/${String(y)}`,
+            `EXP ${dd}.${String(m).padStart(2, '0')}.${yy}`,
+          ]) {
+            for (const c of extractPackFields(rows(text)).expiry) {
+              if (c.confidence >= 0.45 && c.iso > printed) bad.push(`${text} -> ${c.iso}`);
+            }
+          }
+        }
+      }
+    }
+    expect(bad.slice(0, 10)).toEqual([]);
   });
 });
