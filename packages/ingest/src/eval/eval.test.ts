@@ -286,6 +286,39 @@ describe('identical rows (same product, price and quantity in several batches)',
   });
 });
 
+describe('batch with extra characters: what the extras are', () => {
+  it.each([
+    ['20BAT1005X', 'extra_leadingDigits'],
+    ['PKTBAT1005X', 'unit_prefix'],
+    ['ZZBAT1005X', 'extra_leadingOther'],
+    ['BAT1005X0328', 'extra_trailingDate'],
+    ['BAT1005XQQ', 'extra_trailingOther'],
+    ['QQBAT1005XQQ', 'extra_middle'],
+  ])('%s -> %s', (batchNo, cause) => {
+    const row = {
+      description: 'PRODUCT ONE TABLETS',
+      qty: 5,
+      unit_price: 1000,
+      amount: 5000,
+      batch: 'BAT1005X',
+    };
+    const t = { ...truth, line_items: [row] as unknown as TruthInvoice['line_items'] };
+    const pred = [
+      {
+        description: row.description,
+        batchNo,
+        expiryDate: null,
+        invoicedQty: 5,
+        freeQty: 0,
+        unitCostUgx: 1000,
+        lineTotalUgx: 5000,
+      },
+    ];
+    const c = evaluateInvoice(t, { ...goodPred, lines: pred as unknown as PredInvoice['lines'] });
+    expect(c.diag[`diag.cause.batch.${cause}`]).toBe(1);
+  });
+});
+
 describe('row shift: assembly or pairing', () => {
   const row = (i: number) => ({
     description: `PRODUCT NUMBER ${String(i)} TABLETS`,
@@ -388,6 +421,7 @@ describe('causes of wrong fields', () => {
     expect(c.diag['diag.cause.qty.took_pack_size']).toBe(1);
     expect(c.diag['diag.cause.batch.unit_prefix']).toBe(1);
     expect(c.diag['diag.cause.batch.truncated']).toBe(1);
+    expect(c.diag['diag.cause.batch.extra_characters']).toBeUndefined();
     expect(c.diag['diag.cause.expiry.year_off_by_one']).toBe(1);
     expect(c.diag['diag.cause.expiry.from_neighbour_row']).toBe(1);
   });

@@ -58,7 +58,12 @@ export interface PredInvoice {
     qtyEmptyNameEndsInNumber?: number;
     qtyEmptyBatchStartsWithNumber?: number;
     qtyFromBatchCell?: number;
+    qtyBatchNoSplit?: number;
+    qtyBatchNoRateAmount?: number;
+    qtyBatchNoArithmetic?: number;
+    qtyBatchNotBatchShaped?: number;
     orderRefused?: string;
+    fragmentsMerged?: number;
     fitRejected: boolean;
     lines: number;
   }>;
@@ -299,7 +304,23 @@ function causeOf(
       return 'from_neighbour_row';
     if (/^PKTS?[A-Z0-9]/.test(pk) && !/^PKT/.test(tk)) return 'unit_prefix';
     if (tk.startsWith(pk) && pk.length < tk.length) return 'truncated';
-    if (pk.includes(tk) && pk.length > tk.length) return 'extra_characters';
+    if (pk.includes(tk) && pk.length > tk.length) {
+      // what the extra characters are: a qty or unit in front, a date behind, or something else
+      if (pk.endsWith(tk)) {
+        const pre = pk.slice(0, pk.length - tk.length);
+        if (/^\d+$/.test(pre)) return 'extra_leadingDigits';
+        if (/^(?:PKTS?|PCS?|TABS?|BOX|BOXES|NOS|AMPS?|VIALS?|BTLS?)\d*$/.test(pre))
+          return 'extra_leadingUnitWord';
+        return 'extra_leadingOther';
+      }
+      if (pk.startsWith(tk)) {
+        const post = pk.slice(tk.length);
+        if (/^\d{1,2}[-/]?\d{2,4}$/.test(post) || /^[A-Z]{3}\d{2,4}$/.test(post))
+          return 'extra_trailingDate';
+        return 'extra_trailingOther';
+      }
+      return 'extra_middle';
+    }
     return classifyTextError(pk, tk);
   }
   if (field === 'expiry') {
@@ -443,6 +464,11 @@ export function evaluateInvoice(
     if (ps.pairedByOrder) bump('diag.rows.pairedByOrderPages');
     bump('diag.rows.qtyFromName', ps.qtyFromName ?? 0);
     bump('diag.rows.qtyFromBatchCell', ps.qtyFromBatchCell ?? 0);
+    bump('diag.rows.qtyBatchCellRefused.noSplit', ps.qtyBatchNoSplit ?? 0);
+    bump('diag.rows.qtyBatchCellRefused.noRateAmount', ps.qtyBatchNoRateAmount ?? 0);
+    bump('diag.rows.qtyBatchCellRefused.noArithmetic', ps.qtyBatchNoArithmetic ?? 0);
+    bump('diag.rows.qtyBatchCellRefused.notBatchShaped', ps.qtyBatchNotBatchShaped ?? 0);
+    bump('diag.rows.fragmentsMerged', ps.fragmentsMerged ?? 0);
     if (ps.orderRefused) bump(`diag.rows.orderRefused.${ps.orderRefused}`);
     bump('diag.rows.qtyEmptyNameEndsInNumber', ps.qtyEmptyNameEndsInNumber ?? 0);
     bump('diag.rows.qtyEmptyBatchStartsWithNumber', ps.qtyEmptyBatchStartsWithNumber ?? 0);

@@ -317,7 +317,7 @@ describe('why order pairing was refused', () => {
     return clusterTokensIntoRows(toks, undefined, { center: true });
   };
   it.each([
-    [3, 3, 'tooFew'],
+    [3, 3, 'tooFewLines'],
     [6, 5, 'countsDiffer_moreNames1'],
     [5, 7, 'countsDiffer_moreFigures2'],
     [9, 5, 'countsDiffer_moreNames3plus'],
@@ -326,6 +326,71 @@ describe('why order pairing was refused', () => {
     const info = { reason: '' };
     expect(pairRowsByOrder(rowsOf(names, figures), 0, columns, true, info)).toBeNull();
     expect(info.reason).toBe(reason);
+  });
+});
+
+describe('fragment lines are merged before the line counts are compared', () => {
+  const t = (text: string, x: number, y: number): PositionedTextToken => ({
+    text,
+    x,
+    y,
+    width: Math.max(10, text.length * 10),
+    height: 24,
+    confidence: 0.9,
+  });
+  const columns = [
+    { key: 'description' as const, xMin: -Infinity, xMax: 460 },
+    { key: 'invoicedQty' as const, xMin: 460, xMax: 700 },
+    { key: 'unitCostUgx' as const, xMin: 700, xMax: 900 },
+    { key: 'lineTotalUgx' as const, xMin: 900, xMax: Infinity },
+  ];
+  // 10 rows, the figures drift up (0.4 px per row squared), and the amount of row 4 sits 14 px lower
+  // than the rest of its figures: a separate line to the height clustering
+  const build = (splitRow: number | null) => {
+    const toks: PositionedTextToken[] = [];
+    for (let i = 0; i < 10; i++) {
+      const y = 42 * i;
+      const fy = y - 0.4 * i * i;
+      toks.push(t(`PRODUCT ${String(i)} TABS`, 140, y));
+      toks.push(t(String(i + 2), 470, fy), t('2,000.00', 760, fy));
+      toks.push(t(`${String(2000 * (i + 2))}.00`, 940, i === splitRow ? fy + 14 : fy));
+    }
+    return clusterTokensIntoRows(toks, undefined, { center: true });
+  };
+  it('refuses without the split (control) and pairs with it', () => {
+    const control = { reason: '' };
+    expect(pairRowsByOrder(build(null), 0, columns, true, control)).not.toBeNull();
+    const info: { reason: string; merged?: number } = { reason: '' };
+    const paired = pairRowsByOrder(build(4), 0, columns, true, info);
+    expect(info.merged).toBe(1);
+    expect(paired).not.toBeNull();
+    expect(paired?.length).toBe(10);
+    // every paired row holds its own name and its own three figures
+    paired?.forEach((r, i) => {
+      expect(r.tokens.some((tk) => tk.text === `PRODUCT ${String(i)} TABS`)).toBe(true);
+      expect(r.tokens.some((tk) => tk.text === `${String(2000 * (i + 2))}.00`)).toBe(true);
+    });
+  });
+  it('does not merge two lines that both hold a value in the same column', () => {
+    const rows = build(null);
+    // a second rate token 14 px below row 4's rate
+    const extra = clusterTokensIntoRows(
+      [...rows.flatMap((r) => r.tokens), t('1,999.00', 760, 42 * 4 - 0.4 * 16 + 14)],
+      undefined,
+      { center: true },
+    );
+    const info: { reason: string; merged?: number } = { reason: '' };
+    expect(pairRowsByOrder(extra, 0, columns, true, info)).toBeNull();
+    expect(info.reason.startsWith('countsDiffer_moreFigures')).toBe(true);
+  });
+  it('a heading line at the top of the page is not the end of the table', () => {
+    const rows = build(null);
+    const heading = clusterTokensIntoRows([t('TAX INVOICE', 500, -90)], undefined, {
+      center: true,
+    });
+    const info = { reason: '' };
+    // the heading is row 0: without the rule the table would end there (0 rows) and be refused as too short
+    expect(pairRowsByOrder([...heading, ...rows], 0, columns, true, info)).not.toBeNull();
   });
 });
 
