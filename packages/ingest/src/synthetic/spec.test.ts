@@ -24,7 +24,7 @@ describe('synthetic invoice set', () => {
         .map((s) => s.layout)
         .sort()
         .join(''),
-    ).toBe('AAAAAAABBBBBB');
+    ).toBe('AAAAAAAABBBBBBB');
     expect(specs.some((s) => s.pages.length > 1)).toBe(true);
     expect(specs.some((s) => s.pages.some((p) => !p.header))).toBe(true);
     expect(specs.some((s) => s.photo.rotationDeg !== 0 && s.photo.skew > 0)).toBe(true);
@@ -40,6 +40,19 @@ describe('synthetic invoice set', () => {
     const turns = specs.map((s) => s.photo.quarterTurns ?? 0);
     expect([1, 2, 3].every((t) => turns.includes(t))).toBe(true);
     expect(specs.some((s) => s.photo.landscapeCanvas)).toBe(true);
+    expect(specs.some((s) => s.wideDescription)).toBe(true);
+    // a small rotation without perspective, after a quarter turn
+    expect(
+      specs.some(
+        (s) =>
+          (s.photo.quarterTurns ?? 0) > 0 &&
+          s.photo.skew === 0 &&
+          s.photo.rotationDeg >= 2 &&
+          s.photo.folder,
+      ),
+    ).toBe(true);
+    // a continuation page with no header
+    expect(specs.some((s) => s.pages.some((p, i) => i > 0 && !p.header))).toBe(true);
   });
 
   it('keeps every truth file self-consistent (qty x rate = amount, totals, expiry)', () => {

@@ -161,7 +161,7 @@ function drawPageA(
   if (page.header) {
     ctx.fillRect(60, y - 28, PAGE_W - 120, 2);
     text('Sr.No', cols.serial, y, 18, true);
-    text('Description of Goods', cols.desc, y, 18, true);
+    text('Description of Goods', spec.wideDescription ? cols.desc + 100 : cols.desc, y, 18, true);
     text('Quantity', cols.qty, y, 18, true);
     text('Batch', cols.batch, y, 18, true);
     text('Expiry', cols.expiry, y, 18, true);
@@ -173,7 +173,7 @@ function drawPageA(
   }
   for (const row of page.rows) {
     text(String(row.serial), cols.serial, y, 19);
-    text(row.product.description, cols.desc, y, 19);
+    text(row.description, cols.desc, y, 19);
     text(row.qtyText, cols.qty, y, 19);
     text(row.batch, cols.batch, y, 19);
     text(row.expiryRaw, cols.expiry, y, 19);
@@ -267,7 +267,7 @@ function drawPageB(
   }
   for (const row of page.rows) {
     text(String(row.serial), cols.serial, y, 19);
-    text(row.product.description, cols.desc, y, 19, true);
+    text(row.description, cols.desc, y, 19, true);
     text(row.qtyText, cols.qtyRight, y, 19, true, 'right');
     text(formatMoney(row.rate), cols.rateRight, y, 19, false, 'right');
     text(row.unit, cols.per + 10, y, 19);

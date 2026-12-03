@@ -166,6 +166,63 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
 const MIN_HEADER_KEYS = 3;
 
 /**
+ * Slope of the text lines (tan of the angle, y grows downward) from the token centres alone: the
+ * slope at which the centres fall into the sharpest rows. Cheap (a few hundred tokens) and needs no
+ * image work, so it is always on: a photo that is a degree or two off after a 90 degree turn still
+ * groups into rows. Null when the page is level or the evidence is weak.
+ */
+export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number | null {
+  const pts = tokens
+    .filter((t) => (t.width ?? 0) >= (t.height ?? 0) && t.text.trim().length >= 2)
+    .map((t) => ({ x: t.x + (t.width ?? 0) / 2, y: t.y + (t.height ?? 0) / 2, h: t.height ?? 14 }));
+  if (pts.length < 20) return null;
+  const heights = pts.map((p) => p.h).sort((a, b) => a - b);
+  const bin = Math.max(2, (heights[Math.floor(heights.length / 2)] ?? 14) / 3);
+  const xc = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+  const score = (slope: number): number => {
+    const hist = new Map<number, number>();
+    for (const p of pts) {
+      const k = Math.round((p.y - slope * (p.x - xc)) / bin);
+      hist.set(k, (hist.get(k) ?? 0) + 1);
+    }
+    let sum = 0;
+    for (const n of hist.values()) sum += n * n;
+    return sum;
+  };
+  const base = score(0);
+  let best = 0;
+  let bestScore = base;
+  for (let deg = -5; deg <= 5 + 1e-9; deg += 0.25) {
+    const slope = Math.tan((deg * Math.PI) / 180);
+    const sc = score(slope);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = slope;
+    }
+  }
+  for (let d = -0.2; d <= 0.2 + 1e-9; d += 0.05) {
+    const slope = best + Math.tan((d * Math.PI) / 180);
+    const sc = score(slope);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = slope;
+    }
+  }
+  // Worth correcting only when it matters (more than ~0.3 degrees) and clearly sharpens the rows.
+  return Math.abs(best) >= Math.tan((0.3 * Math.PI) / 180) && bestScore > base * 1.15 ? best : null;
+}
+
+/** Straightens token positions for row grouping: y is moved by the slope, x is not. */
+function unskewTokens(
+  tokens: readonly PositionedTextToken[],
+  slope: number,
+): PositionedTextToken[] {
+  const pts = tokens.map((t) => t.x + (t.width ?? 0) / 2);
+  const xc = pts.reduce((s, x) => s + x, 0) / Math.max(1, pts.length);
+  return tokens.map((t, i) => ({ ...t, y: t.y - slope * ((pts[i] ?? xc) - xc) }));
+}
+
+/**
  * Clusters positioned text tokens (from pdf.js T0 text layer or PaddleOCR T1 bounding boxes)
  * into horizontal visual rows sorted top-to-bottom, with tokens in each row sorted left-to-right.
  * `center` clusters on the vertical centre of each box instead of its top, which is steadier for
@@ -212,6 +269,60 @@ function tokenRight(t: PositionedTextToken): number {
   return t.x + (t.width ?? 40);
 }
 
+/**
+ * OCR sometimes reads two neighbouring header cells as ONE box ("Description of Goods Quantity").
+ * Such a token is split at the second keyword, each part getting its share of the box by character
+ * count, so every column still gets a header position.
+ */
+function splitMergedHeaderTokens(tokens: readonly PositionedTextToken[]): PositionedTextToken[] {
+  const out: PositionedTextToken[] = [];
+  for (const tok of tokens) {
+    const words = tok.text.split(/\s+/).filter(Boolean);
+    if (words.length < 2) {
+      out.push(tok);
+      continue;
+    }
+    // Which header key (if any) starts at each word.
+    const keyOf = (w: string): PhotoColumnKey | null => {
+      for (const kw of HEADER_KEYWORDS)
+        if (kw.key !== 'ignore' && kw.pattern.test(w)) return kw.key;
+      return null;
+    };
+    const pieces: string[][] = [];
+    let current: string[] = [];
+    let currentKey: PhotoColumnKey | null = null;
+    for (const w of words) {
+      const k = keyOf(w);
+      if (k !== null && currentKey !== null && k !== currentKey) {
+        pieces.push(current);
+        current = [];
+        currentKey = null;
+      }
+      current.push(w);
+      if (k !== null) currentKey = k;
+    }
+    pieces.push(current);
+    if (pieces.length < 2) {
+      out.push(tok);
+      continue;
+    }
+    const total = tok.text.length;
+    let offset = 0;
+    for (const piece of pieces) {
+      const text = piece.join(' ');
+      const w = tok.width ?? 40;
+      out.push({
+        ...tok,
+        text,
+        x: tok.x + (offset / total) * w,
+        width: Math.max(10, (text.length / total) * w),
+      });
+      offset += text.length + 1;
+    }
+  }
+  return out;
+}
+
 function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
   headerRowIndex: number;
   columns: PxColumn[];
@@ -226,7 +337,7 @@ function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
     const hits: Array<{ key: PhotoColumnKey; token: PositionedTextToken }> = [];
     const seen = new Set<PhotoColumnKey>();
 
-    for (const tok of row.tokens) {
+    for (const tok of splitMergedHeaderTokens(row.tokens)) {
       for (const kw of HEADER_KEYWORDS) {
         if (kw.key === 'ignore') {
           if (kw.pattern.test(tok.text)) {
@@ -286,6 +397,9 @@ function fromFractions(columns: readonly PhotoColumn[], pageWidth: number): PxCo
   }));
 }
 
+/** Columns that hold only a short figure (Sr.No). Tax and `per` hold words too (GST, Nos): not here. */
+const SHORT_ONLY_KEYS: ReadonlySet<PhotoColumnKey> = new Set(['serial']);
+
 function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): PhotoColumnKey {
   const left = tok.x;
   const right = tokenRight(tok);
@@ -299,6 +413,14 @@ function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): P
       bestOverlap = o;
       best = col;
     }
+  }
+  if (best && SHORT_ONLY_KEYS.has(best.key) && tok.text.replace(/[^A-Za-z]/g, '').length >= 3) {
+    // The serial-number column holds short figures: a token with a word in it never belongs to it. It goes to the text column it overlaps most (a header box that runs wide into the
+    // description column must not swallow the descriptions).
+    const desc = columns.find((c) => c.key === 'description');
+    if (desc) return desc.key;
+    const text = columns.find((c) => !SHORT_ONLY_KEYS.has(c.key));
+    return text?.key ?? best.key;
   }
   if (best) return best.key;
   const centre = (left + right) / 2;
@@ -387,7 +509,12 @@ function parsePage(
   carry: PhotoColumnLayout | null,
 ): PageParse {
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
-  const rows = clusterTokensIntoRows(tokens, undefined, { center: sourceTier === 'T1_OCR' });
+  let rowTokens = tokens;
+  if (sourceTier === 'T1_OCR') {
+    const slope = estimateRowSlope(tokens);
+    if (slope !== null) rowTokens = unskewTokens(tokens, slope);
+  }
+  const rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
   const header = detectHeaderRowAndColumns(rows);
 
   // Which columns to use.
@@ -397,7 +524,8 @@ function parsePage(
     layout = { ...options.columnOverride, source: 'override' };
   } else if (header && header.distinctKeys >= 4) {
     layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
-  } else if (flags.layoutMemory && carry) {
+  } else if (carry) {
+    // Columns found on an earlier page of this invoice: later pages rarely repeat the header (always on).
     layout = { ...carry, source: 'carry' };
   } else if (flags.layoutMemory && options.template) {
     layout = { ...options.template, source: 'template' };

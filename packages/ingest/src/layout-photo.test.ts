@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  estimateRowSlope,
   parsePhotoLayout,
   reconstructInvoiceFromPages,
   reconstructInvoiceFromPositionedTokens,
@@ -184,7 +185,7 @@ describe('multi-page invoices and supplier layout memory', () => {
   const page1 = layoutAPage(ROWS_A.slice(0, 1), true, false);
   const page2 = layoutAPage(ROWS_A.slice(1), false, true, 150); // continuation: no header
 
-  it('without layout memory a page without a header yields no lines (baseline)', () => {
+  it('a page without a header reads with the columns of the previous page, with or without the layout-memory flag', () => {
     const d = reconstructInvoiceFromPages(
       [
         { tokens: page1, width: 1240 },
@@ -192,7 +193,8 @@ describe('multi-page invoices and supplier layout memory', () => {
       ],
       'T1_OCR',
     );
-    expect(d.lines).toHaveLength(1);
+    expect(d.lines).toHaveLength(2);
+    expect(d.pageLayoutSources).toEqual(['header', 'carry']);
   });
 
   it('with layout memory the columns of page 1 are carried to page 2', () => {
@@ -632,5 +634,154 @@ describe('saved layout page fit with few rows, and the "did not fit" signal', ()
       flags: { layoutMemory: true },
     });
     expect(d.templateRejected).toBe(false);
+  });
+});
+
+describe('a header box that runs wide must not swallow the descriptions (review of the private run)', () => {
+  const t = (text: string, x: number, y: number, w: number) => ({
+    text,
+    x,
+    y,
+    width: w,
+    height: 40,
+    confidence: 0.95,
+  });
+  const header = (srW: number) => [
+    t('Sr.No', 320, 100, srW),
+    t('Description of Goods', 629, 100, 294),
+    t('Quantity', 1165, 100, 150),
+    t('Batch', 1371, 100, 100),
+    t('Expiry', 1535, 100, 110),
+    t('Rate', 1712, 100, 80),
+    t('Amount', 1916, 100, 130),
+  ];
+  const rows = (): ReturnType<typeof t>[] =>
+    [0, 1, 2].flatMap((i) => {
+      const y = 200 + i * 60;
+      return [
+        t(String(i + 1), 330, y, 30),
+        t(`ZEDOCEF ${String(250 + i)} TABS LONG NAME HERE`, 400, y, 450),
+        t('5 Pkt', 1170, y, 90),
+        t('KL2305A', 1371, y, 140),
+        t('30-Sep-27', 1535, y, 150),
+        t('12,500.00', 1700, y, 150),
+        t('62,500.00', 1900, y, 150),
+      ];
+    });
+  it('reads descriptions that start left of their header', () => {
+    const d = reconstructInvoiceFromPositionedTokens([...header(110), ...rows()], 'T1_OCR', {
+      pageWidth: 2100,
+    });
+    expect(d.lines.map((l) => l.description)).toEqual([
+      'ZEDOCEF 250 TABS LONG NAME HERE',
+      'ZEDOCEF 251 TABS LONG NAME HERE',
+      'ZEDOCEF 252 TABS LONG NAME HERE',
+    ]);
+  });
+  it('even when the Sr.No header box is read very wide (it would own the description by overlap)', () => {
+    const d = reconstructInvoiceFromPositionedTokens([...header(420), ...rows()], 'T1_OCR', {
+      pageWidth: 2100,
+    });
+    expect(d.lines.every((l) => l.description.startsWith('ZEDOCEF'))).toBe(true);
+    expect(d.lines).toHaveLength(3);
+  });
+});
+
+describe('row slope from token centres (always on)', () => {
+  const tk = (text: string, x: number, y: number) => ({
+    text,
+    x,
+    y,
+    width: 90,
+    height: 26,
+    confidence: 0.9,
+  });
+  const tilted = (deg: number) => {
+    const slope = Math.tan((deg * Math.PI) / 180);
+    const out: PositionedTextToken[] = [];
+    for (let r = 0; r < 14; r++) {
+      for (let c = 0; c < 8; c++) {
+        const x = 100 + c * 200;
+        out.push(
+          tk(
+            c === 0 ? 'ITEM ' + String(r) : c === 1 ? String(r + 1) : 'CELL',
+            x,
+            150 + r * 70 + slope * x,
+          ),
+        );
+      }
+    }
+    return out;
+  };
+  it('finds about 2 degrees and none on a level page', () => {
+    const s = estimateRowSlope(tilted(2));
+    expect(s).not.toBeNull();
+    expect(Math.abs((Math.atan(s as number) * 180) / Math.PI - 2)).toBeLessThan(0.4);
+    expect(estimateRowSlope(tilted(0))).toBeNull();
+  });
+  it('lets a skewed table be read row by row', () => {
+    const toks: PositionedTextToken[] = [];
+    const slope = Math.tan((2.2 * Math.PI) / 180);
+    const put = (text: string, x: number, y: number) =>
+      toks.push({
+        text,
+        x,
+        y: y + slope * x,
+        width: Math.max(10, text.length * 10),
+        height: 24,
+        confidence: 0.95,
+      });
+    put('Description', 140, 100);
+    put('Quantity', 470, 100);
+    put('Rate', 850, 100);
+    put('Amount', 985, 100);
+    for (let r = 0; r < 12; r++) {
+      const y = 160 + r * 42;
+      put(`ITEM ${String(r)} NAME`, 140, y);
+      put('5', 470, y);
+      put('1,000', 850, y);
+      put('5,000', 985, y);
+    }
+    const d = reconstructInvoiceFromPositionedTokens(toks, 'T1_OCR', { pageWidth: 1240 });
+    expect(d.lines).toHaveLength(12);
+    expect(d.lines.every((l) => l.invoicedQty === 5 && l.lineTotalUgx === 5000)).toBe(true);
+  });
+});
+
+describe('header cells read as one OCR box', () => {
+  it('splits "Description of Goods Quantity" so every column has a header position', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description of Goods Quantity', 221, 100, 305),
+      t('Batch', 580, 100, 60),
+      t('Expiry', 735, 100, 70),
+      t('Rate', 850, 100, 50),
+      t('Amount', 985, 100, 80),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 42;
+      tokens.push(
+        t(`ITEM ${String(i)} NAME 10S`, 125, y, 200),
+        t(`${String(i + 2)} Pkt`, 440, y, 70),
+        t('AB1234', 580, y, 80),
+        t('30-Sep-27', 735, y, 100),
+        t('1,000.00', 850, y, 90),
+        t(`${String((i + 2) * 1000)}.00`, 985, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1171 });
+    expect(d.lines).toHaveLength(3);
+    expect(d.lines[0]).toMatchObject({
+      description: 'ITEM 0 NAME 10S',
+      invoicedQty: 2,
+      batchNo: 'AB1234',
+    });
   });
 });

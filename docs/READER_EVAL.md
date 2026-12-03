@@ -164,6 +164,25 @@ probes are in `perImage[].preprocess.rotationDeg` / `orientationProbes`, the tim
 probe, about 5 s when both 90 and 270 are tried; the pilot PC will be slower, so do not expect the
 1.5 s target on sideways pages.
 
+Always on since the first private-set run (found there, reproduced on synthetic fixtures):
+- **Columns carry across the pages of one invoice** whether or not `layout-memory` is on: a continuation
+  page rarely prints a header, so the previous page's column bands are used (fractions of the page width).
+- **Sr.No takes only short figures:** a token with a word in it is never assigned to the serial-number
+  column, even when its header box is read wide and overlaps the description.
+- **Header cells read as one OCR box** ("Description of Goods Quantity") are split at the second keyword.
+- **Row slope from token centres:** a cheap fit (a few hundred tokens, no image work) of the slope at
+  which the token centres fall into sharp rows; applied only above ~0.3 degrees, only for row grouping.
+  A page that is a degree or two off after a 90-degree turn still reads row by row.
+- **Upright without confidence:** two invoice words read (Description, Quantity, Batch ...) mark a page
+  upright whatever the mean confidence of a dot-matrix photo is, so such pages pay no orientation probe;
+  the orientation score also uses the share of consistently cased tokens (upside-down text reads as
+  `AeW`-style gibberish) and the invoice-word count.
+- **The OCR reads at most 2200 px on the long side** (`--ocr-max-side` to try another value). Measured
+  here on one photo scaled to different sizes (wasm, one thread): 4000 px 9.8 s, 3000 px 6.6 s, 2200 px
+  4.8 s, 1600 px 4.2 s, 1200 px 3.2 s, with the same number of text boxes found. A photo no larger than
+  the cap goes to the OCR untouched; a larger one is scaled once (one decode per page; the 768 px probe
+  copy is made from it).
+
 Always on (bug fixes the two supplier layouts needed, not flags): `Sr.No`, `Tax` and `per` columns
 are recognised and ignored; column bands come from the gaps between headers and a token goes to the
 column it overlaps most (right-aligned numbers, long descriptions); rows are clustered on box
@@ -176,7 +195,7 @@ defaults in `packages/ingest/src/photo-reader.ts` (`DEFAULT_READER_FLAGS`) accor
 
 ## 5. The synthetic set and the regression gate
 
-`fixtures/synthetic-invoices/` is checked in: 13 invoices (7 of layout A, 6 of layout B), 16 photos, four of them stored sideways (90, 270 degrees) or upside down (180) and one an upright page on a landscape canvas (a phone held sideways; it must NOT be turned), with
+`fixtures/synthetic-invoices/` is checked in: 15 invoices (8 of layout A, 7 of layout B), 18 photos, four of them stored sideways (90, 270 degrees) or upside down (180) and one an upright page on a landscape canvas (a phone held sideways; it must NOT be turned), with
 `truth/*.json` in the format above and `catalogue.csv`. Everything is invented (suppliers, trade
 names, batch numbers); each page says `SYNTHETIC TEST DATA`. Layout A imitates the dot-matrix
 "Tax Invoice" (`Sr.No | Description of Goods | Quantity | Batch | Expiry (dd-Mon-yy) | Rate | Amount | Tax`,
@@ -195,12 +214,12 @@ are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags)              | Line recall | Precision |   Qty |  Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | ---------------------------- | ----------: | --------: | ----: | ----: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) |        50.3 |      46.0 |  50.3 |  50.3 |   50.3 |  45.0 |   45.9 |        46.2 |             4785 |
-| all                          |       100.0 |     100.0 | 100.0 | 100.0 |  100.0 |  95.4 |  100.0 |       100.0 |             4833 |
+| default (what the app ships) | 99.5 | 100.0 | 99.5 | 97.2 | 98.6 | 90.9 | 96.7 | 100.0 | 4625 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.0 | 100.0 | 100.0 | 5047 |
 
 The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
 `layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated
-photos, and `default` is what the app runs. Percent of the 193 truth lines(end-to-end, a missed line counts as wrong). `reference`, `row-check`
+photos, and `default` is what the app runs. Percent of the 217 truth lines(end-to-end, a missed line counts as wrong). `reference`, `row-check`
 and `cleanup` show no change alone: matching and flags do not alter these cells, and the synthetic
 set has no misread row to flag. Their unit tests cover them.
 

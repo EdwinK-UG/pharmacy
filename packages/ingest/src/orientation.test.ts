@@ -225,3 +225,104 @@ describe('orientation probes are not repeated, and compare like with like (follo
     expect(p?.preprocess.orientationProbes).toBe(3);
   });
 });
+
+describe('upside-down text with wide boxes and middling confidence (private-run finding)', () => {
+  const tkn = (text: string, c: number): PositionedTextToken => ({
+    text,
+    x: 0,
+    y: 0,
+    width: 130,
+    height: 26,
+    confidence: c,
+  });
+  const real = [
+    ...['Description', 'Quantity', 'Batch', 'Expiry', 'Rate', 'Amount'].map((w) => tkn(w, 0.8)),
+    ...Array.from({ length: 30 }, (_, i) => tkn(`ZEDOCEF ${String(i)}`, 0.8)),
+  ];
+  const garbage = [
+    ...['87-AeW-TE', 'yJnaMhoa', 'ydAtW', 'eJaA', 'tnuomA', 'nOitpircseD'].map((w) => tkn(w, 0.76)),
+    ...Array.from({ length: 30 }, (_, i) => tkn(`oLeDcEf ${String(i)}`, 0.76)),
+  ];
+  it('reads the keywords as upright even at 0.8 mean confidence, and the garbage as not', () => {
+    expect(looksUpright(orientationStats(real))).toBe(true);
+    expect(looksUpright(orientationStats(garbage))).toBe(false);
+  });
+  it('scores real text well above mixed-case gibberish of almost the same confidence', () => {
+    expect(orientationStats(real).score).toBeGreaterThan(orientationStats(garbage).score * 1.5);
+  });
+  it('a portrait page that reads upside down is turned 180 (fake engine: wide boxes, mid confidence)', async () => {
+    const eng: OcrEngine = {
+      async predict(blob) {
+        const o = JSON.parse(await blob.text()) as { w: number; h: number; rx: number; ry: number };
+        const upsideDown = !(o.w < o.h && o.rx === 0 && o.ry === 0);
+        return [{ items: items(upsideDown ? garbage : real) }];
+      },
+    };
+    const [p] = await readPhotoPages([photo(2)], eng, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(180);
+  });
+  it('a page that already reads upright at mid confidence costs no probe', async () => {
+    const eng: OcrEngine = { predict: () => Promise.resolve([{ items: items(real) }]) };
+    const [p] = await readPhotoPages([photo(0)], eng, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.orientationProbes).toBe(0);
+  });
+});
+
+describe('one decode per page, and big photos are scaled down for the OCR', () => {
+  let decodes = 0;
+  let lastEncoded: { w: number; h: number } | null = null;
+  const bigCodec = (source: { w: number; h: number } | null): RasterCodec => ({
+    async decode(blob) {
+      decodes++;
+      const o = JSON.parse(await blob.text()) as { w: number; h: number; d: number[] };
+      return {
+        width: o.w,
+        height: o.h,
+        data: new Uint8ClampedArray(o.d),
+        ...(source ? { sourceWidth: source.w, sourceHeight: source.h } : {}),
+      };
+    },
+    encode(img) {
+      lastEncoded = { w: img.width, h: img.height };
+      return Promise.resolve(encodeFake(img));
+    },
+  });
+  const okEngine: OcrEngine = { predict: () => Promise.resolve([{ items: items(upright) }]) };
+
+  it('an upright photo no larger than the OCR needs goes to the OCR untouched, decoded once', async () => {
+    decodes = 0;
+    lastEncoded = null;
+    const file = photo(0);
+    let seen: Blob | null = null;
+    const spy: OcrEngine = {
+      predict(b) {
+        seen = b;
+        return okEngine.predict(b);
+      },
+    };
+    await readPhotoPages([file], spy, { flags: READER_FLAGS_NONE, codec: bigCodec(null) });
+    expect(decodes).toBe(1);
+    expect(seen).toBe(file);
+    expect(lastEncoded).toBeNull();
+  });
+
+  it('a photo larger than the cap is re-encoded at the cap for the OCR (decoded once)', async () => {
+    decodes = 0;
+    lastEncoded = null;
+    const file = photo(0);
+    let seen: Blob | null = null;
+    const spy: OcrEngine = {
+      predict(b) {
+        seen = b;
+        return okEngine.predict(b);
+      },
+    };
+    await readPhotoPages([file], spy, {
+      flags: READER_FLAGS_NONE,
+      codec: bigCodec({ w: 4000, h: 8000 }),
+    });
+    expect(decodes).toBe(1);
+    expect(seen).not.toBe(file);
+    expect(lastEncoded).not.toBeNull();
+  });
+});
