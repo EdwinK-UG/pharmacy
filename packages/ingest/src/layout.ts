@@ -997,7 +997,7 @@ function mergeFragmentLines(
 
 const DP_FIRST_WEIGHT = 3; // how much more an offset of the first pair costs
 const DP_FIRST_MAX = 0.75; // the first pair is at most this many lines off
-const DP_WINDOW = 12; // longest run of lines of one side that can be skipped between two pairs
+const DP_WINDOW = 12; // pairs are at most this many lines apart on a side (a run of up to 11 lines is skipped)
 const DP_MAX_JUMP = 0.6; // the offset changes by at most this many lines from one pair to the next
 const DP_GAP = 0.6; // skipping a line costs this many lines of offset change
 const DP_MAX_OFFSET = 2.5; // a name and its figures are never more than this many lines apart
@@ -1124,6 +1124,14 @@ export function alignRowsByDrift(
     matches.unshift(at);
     at = (prev[at[0]] as Array<[number, number] | null>)[at[1]] ?? null;
   }
+  // Never fewer name-with-figures rows than the height clustering already had: a run of orphan lines
+  // longer than the window cannot be crossed, and the shorter segment would be left unpaired.
+  const bothSides = slice.filter(
+    (r) =>
+      r.tokens.some((t) => LEFT.has(assignColumn(t, columns))) &&
+      r.tokens.some((t) => !LEFT.has(assignColumn(t, columns))),
+  ).length;
+  if (matches.length < bothSides) return refuse('fewerPairs');
   // The new rows, in reading order: unmatched lines stay rows of their own.
   const fresh: TextRow[] = [];
   let a = 0;
