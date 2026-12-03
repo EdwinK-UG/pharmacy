@@ -964,6 +964,7 @@ describe('extractPackFields: boxes that belong to another label are never merged
     ]);
     expect(r.expiry[0]?.month).toBe('2027-06');
     expect(r.expiry.map((d) => d.month)).not.toContain('2031-06');
+    expect(r.batch[0]?.value).toBe('2031');
   });
 
   it('MFG: OCT 24 over EXP: OCT 15, | 2027 keeps the expiry', () => {
@@ -994,6 +995,67 @@ describe('extractPackFields: boxes that belong to another label are never merged
   it('a tilted pair (about 8 degrees) with a wide gap is read as one date', () => {
     const r = extractPackFields([box('EXP: JUN 30', 10, 10, 110, 34), box('27', 200, 28, 40, 34)]);
     expect(r.expiry.map((d) => d.iso)).toEqual(['2027-06-30']);
+  });
+
+  it.each([
+    // [EXP box, year box, other-row box, dy of the other row]
+    ['EXP: AUG 7', '2027', '28', 40],
+    ['EXP: AUG 7', '2027', '30', -40],
+    ['EXP: DEC 3', '2029', '30 TABLETS', 40],
+    ['EXP: JUN 30', '2027', '28 TABLETS', 40],
+  ])(
+    'a box on another row does not beat the year box on the EXP row: %s | %s with %s',
+    (exp, year, other, dy) => {
+      const r = extractPackFields([
+        box(exp, 0, 100, 100),
+        box(year, 150, 100, 50),
+        box(other, 120, 100 + Number(dy), 60),
+      ]);
+      for (const d of r.expiry)
+        if (d.confidence >= 0.45)
+          expect(d.iso <= '2027-12-31' || d.iso.startsWith('2029')).toBe(true);
+      expect(r.expiry.map((d) => d.iso)).not.toContain('2028-08-07');
+      expect(r.expiry.map((d) => d.iso)).not.toContain('2030-12-03');
+      expect(r.expiry.map((d) => d.iso)).not.toContain('2028-06-30');
+    },
+  );
+
+  it('a batch label beside the EXP with its value underneath keeps the batch and the expiry', () => {
+    for (const [dy, v] of [
+      [24, '2028'],
+      [30, '2031'],
+    ] as const) {
+      const r = extractPackFields([
+        box('EXP: APR 26', 0, 100, 110),
+        box('B.No.', 180, 100, 50),
+        box(v, 175, 100 + dy, 50),
+      ]);
+      expect(r.expiry[0]?.month).toBe('2026-04');
+      expect(r.expiry.map((d) => d.month)).not.toContain(`${v}-04`);
+      expect(r.batch.map((b) => b.value)).toContain(v);
+    }
+  });
+
+  it('a lone number, year or pack count with no label beside it never lands in a complete MMM YY expiry', () => {
+    const bad: string[] = [];
+    for (const exp of ['EXP: JUN 26', 'USE BEFORE: APR 26', 'EXP: AUG 27']) {
+      const printedMonth = exp.endsWith('26') ? '26' : '27';
+      for (const lone of ['2028', '2031', '28', '30', '28 TABLETS', '30 TABLETS']) {
+        for (const dy of [-80, -45, -27, -20, 20, 27, 45, 80]) {
+          for (const gap of [20, 45, 70]) {
+            const r = extractPackFields([
+              box(exp, 0, 200, 110),
+              box(lone, 110 + gap, 200 + dy, 50),
+            ]);
+            for (const e of r.expiry) {
+              if (e.confidence >= 0.45 && e.iso.slice(2, 4) !== printedMonth)
+                bad.push(`${exp} + ${lone} dy${String(dy)} gap${String(gap)} -> ${e.iso}`);
+            }
+          }
+        }
+      }
+    }
+    expect(bad.slice(0, 10)).toEqual([]);
   });
 
   it('layout property (label width varies so the value box starts after the EXP box ends)', () => {

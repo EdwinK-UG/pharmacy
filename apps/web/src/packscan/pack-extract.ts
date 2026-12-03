@@ -776,8 +776,11 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
               Math.max(l.height, c.height) * 2.5,
         )
         .sort((a, b) => a.x - b.x);
-      const nearest = neighbours[0];
       const cy = (b: OcrLine): number => b.y + b.height / 2;
+      const onRowOfL = (c: OcrLine): boolean =>
+        Math.abs(cy(c) - cy(l)) <= Math.max(l.height, c.height) * 0.6;
+      // A neighbour on the SAME row always wins over a box on another row that starts further left.
+      const nearest = neighbours.find(onRowOfL) ?? neighbours[0];
       // A year box with another box to its left on ITS OWN row ("MFG. DATE:" | "2024") belongs to
       // that row, not to the box above it.
       const belongsToOtherRow =
@@ -790,13 +793,73 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
             Math.abs(cy(d) - cy(nearest)) <= Math.max(d.height, nearest.height) * 0.6 &&
             Math.abs(cy(d) - cy(nearest)) < Math.abs(cy(l) - cy(nearest)),
         );
+      // Never-later tiebreak: when the box is on another row, or far to the right, it may be a batch,
+      // a code or a fragment rather than the year. If the "NN" read alone is a plausible stock year
+      // and the merged year would be LATER, do not merge: the earlier reading is the safe one.
+      const yText = nearest?.text.trim().toUpperCase() ?? '';
+      const nn = Number(/(\d{1,2})[\s\-./,']*$/.exec(text)?.[1] ?? '0');
+      const yDigits = /\d+/.exec(yText)?.[0] ?? '';
+      const yMerged = yDigits.length === 2 ? 2000 + Number(yDigits) : Number(yDigits);
+      const gap = nearest ? nearest.x - lEnd : 0;
+      const doubtful =
+        nearest !== undefined &&
+        (!onRowOfL(nearest) || gap > Math.max(l.height, nearest.height) * 1.5);
+      const laterThanNN = 2000 + nn >= plausibleStockYear() && yMerged > 2000 + nn;
+      const offRowBad =
+        nearest !== undefined &&
+        doubtful &&
+        ((!onRowOfL(nearest) && !/^[,./'-]?\s*(?:\d{2}|\d{4})$/.test(yText)) || laterThanNN);
       if (
         nearest &&
         !belongsToOtherRow &&
+        !offRowBad &&
         nearest.x - lEnd <= Math.max(l.height, nearest.height) * 4 &&
         BARE_YEAR.test(nearest.text.trim().toUpperCase())
       )
         o = nearest;
+    }
+    if (!o && endsMonthDay) {
+      // The box ends "MMM NN" and was not merged with a year. Read alone it would be a month and a
+      // year, which is LATER than printed when NN is really the day: a trailing comma ("DEC 26,")
+      // says a year follows, and so does a nearby year box that would make the day reading earlier
+      // ("MAY 30" with "2026" close by). Drop the "MMM NN" tail and keep the label.
+      const lEnd = l.x + l.width;
+      const nn = Number(/(\d{1,2})[\s\-./,']*$/.exec(text)?.[1] ?? '0');
+      const commaTail = /,\s*$/.test(text);
+      const yearNearby = lines.some((c) => {
+        if (c === l || used.has(c)) return false;
+        const t = c.text.trim().toUpperCase();
+        if (!BARE_YEAR.test(t)) return false;
+        if (c.x < lEnd - l.width * 0.1) return false;
+        if (
+          Math.abs(c.y + c.height / 2 - (l.y + l.height / 2)) >
+          Math.max(l.height, c.height) * 2.5
+        )
+          return false;
+        // A year box that clearly sits on another row, level with a box of its own to its left
+        // ("MFG. DATE:" | "2024"), is that row's value, not this box's year.
+        const cyc = c.y + c.height / 2;
+        const clearlyOtherRow =
+          Math.abs(cyc - (l.y + l.height / 2)) > Math.max(l.height, c.height) * 0.6 &&
+          lines.some(
+            (d) =>
+              d !== l &&
+              d !== c &&
+              d.x + d.width <= c.x + c.height * 0.5 &&
+              Math.abs(d.y + d.height / 2 - cyc) <= Math.max(d.height, c.height) * 0.2,
+          );
+        if (clearlyOtherRow) return false;
+        const d = /\d+/.exec(t)?.[0] ?? '';
+        const y = d.length === 2 ? 2000 + Number(d) : Number(d);
+        return y >= plausibleStockYear() && y < 2000 + nn;
+      });
+      if (commaTail || yearNearby) {
+        out.push({
+          ...l,
+          text: l.text.replace(/[A-Za-z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/, '').trim(),
+        });
+        continue;
+      }
     }
     if (!o) {
       out.push(l);
