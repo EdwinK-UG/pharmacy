@@ -1,13 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App.js';
 import { applyBrandTokens } from './brand/apply.js';
 import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
+import { perfMark } from './perf-marks.js';
 import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
 import './index.css';
 
+perfMark('main');
 applyBrandTokens(__DAWA_BRAND__);
 // Theme and "Reduce effects" are set on <html> before the first render, so there is no flash.
 initAppearance();
@@ -39,16 +40,29 @@ if (blocked) {
     </main>,
   );
 } else {
-  const start = () =>
+  const start = async () => {
+    // Open the database (its worker loads the SQLite WASM and the file on its own thread) while this
+    // thread is still loading and compiling the app's code, instead of after it (PERF1). A demo
+    // build must not: it may have to erase its data first (`runPendingDemoReset`). `getAppLedger` is
+    // one shared promise, so the app's own first call simply joins this one; if it fails, the app's
+    // call tries again and shows the error.
+    // (Not on the E2E spike page, which opens its own database files and must not meet this one.)
+    const spikePage = __DAWA_ENABLE_SPIKES__ && window.location.search.includes('spike=1');
+    if (!__DAWA_DEMO__ && !spikePage) {
+      void import('./db/client.js').then((m) => m.getAppLedger()).catch(() => undefined);
+    }
+    const { App } = await import('./App.js');
+    perfMark('app-loaded');
     createRoot(rootEl).render(
       <StrictMode>
         <App />
       </StrictMode>,
     );
+  };
   if (__DAWA_DEMO__) {
     // A failed reset must not leave the demo blank: start anyway (the note stays for next time).
     runPendingDemoReset().then(start, start);
   } else {
-    start();
+    void start();
   }
 }
