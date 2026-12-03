@@ -3,6 +3,8 @@ import {
   estimateHeaderSlope,
   estimateRowSlope,
   parsePhotoLayout,
+  clusterTokensIntoRows,
+  pairRowsByOrder,
   reconstructInvoiceFromPages,
   reconstructInvoiceFromPositionedTokens,
   serializePhotoLayout,
@@ -213,6 +215,177 @@ describe('qty and batch run into one OCR box (private-run finding)', () => {
     expect(d.lines.map((l) => l.batchNo)).toEqual(['KL2305A', 'ZX4410']);
     expect(d.pageStats?.[1]?.source).toBe('carry');
     expect(d.pageStats?.[1]?.rows).toBeGreaterThan(0);
+  });
+});
+
+describe('pairing by order is not fooled by a heading and a sub-total', () => {
+  it('leaves a correct read alone when two extra lines (a heading, a charge line) make the counts equal', () => {
+    const rows: RowA[] = Array.from({ length: 6 }, (_, i) => ({
+      n: i + 1,
+      desc: `PRODUCT ${String(i + 1)} CAPS`,
+      qty: `${String(i + 2)} Pkt`,
+      batch: `BT${String(1000 + i)}A`,
+      exp: `28-Feb-2${String(i)}`,
+      rate: '2,000.00',
+      amount: `${(2000 * (i + 2)).toLocaleString('en-US')}.00`,
+    }));
+    const page = layoutAPage(rows, true, false);
+    const lastY = Math.max(...page.map((t) => t.y));
+    const topY = 284; // first table row
+    // a heading one line above the first row would collide: move the table down one line
+    const shifted = page.map((t) => (t.y >= topY ? { ...t, y: t.y + 42 } : t));
+    const heading = tok('TABLETS', 140, topY);
+    const subtotal = [
+      tok('Carriage charges', 700, lastY + 42 + 42),
+      rtok('54,000.00', 1120, lastY + 42 + 42),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [{ tokens: [...shifted, heading, ...subtotal], width: 1240 }],
+      'T1_OCR',
+      { flags: { cleanup: true } },
+    );
+    expect(d.pageStats[0]?.pairedByOrder).toBe(false);
+    const named = d.lines.filter((l) => l.description.startsWith('PRODUCT'));
+    expect(named.map((l) => l.invoicedQty)).toEqual([2, 3, 4, 5, 6, 7]);
+  });
+});
+
+describe('pairing by order: a heading, an unlabelled figures line and drift together', () => {
+  it('refuses when the first line is not in line (the offset shrinks to the last line only)', () => {
+    const t = (text: string, x: number, y: number): PositionedTextToken => ({
+      text,
+      x,
+      y,
+      width: Math.max(10, text.length * 10),
+      height: 24,
+      confidence: 0.9,
+    });
+    const tokens: PositionedTextToken[] = [t('TABLETS', 140, 0)];
+    for (let i = 0; i < 10; i++) tokens.push(t(`PRODUCT ${String(i)} CAPS`, 140, 42 * (i + 1)));
+    // the figures of row i sit on row i (one line below the heading), drifting up to 0.65 line by the
+    // last row; an extra figures line under the table lands within 0.4 line of the last name
+    for (let i = 0; i < 10; i++) {
+      const y = 42 * (i + 1) - 42 * 0.65 * (i / 9) - 42;
+      tokens.push(t(String(i + 2), 470, y + 42), t('2,000.00', 870, y + 42));
+    }
+    tokens.push(t('54,000.00', 870, 42 * 11 - 27));
+    const rows = clusterTokensIntoRows(tokens, undefined, { center: true });
+    const columns = [
+      { key: 'description' as const, xMin: -Infinity, xMax: 460 },
+      { key: 'invoicedQty' as const, xMin: 460, xMax: 800 },
+      { key: 'unitCostUgx' as const, xMin: 800, xMax: Infinity },
+    ];
+    expect(pairRowsByOrder(rows, 0, columns, true)).toBeNull();
+  });
+});
+
+describe('qty read as the end of the name', () => {
+  const rows: RowA[] = [1, 2, 3].map((n) => ({
+    n,
+    desc: `PRODUCT ${String(n)} TABS`,
+    qty: `${String(n + 1)} Pkt`,
+    batch: `BT${String(1000 + n)}A`,
+    exp: `28-Feb-2${String(n)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (n + 1)).toLocaleString('en-US')}.00`,
+  }));
+  const merged = (): PositionedTextToken[] => {
+    const toks = layoutAPage(rows, true, false);
+    return toks.flatMap((t) => {
+      const r = rows.find((x) => x.qty === t.text && t.x === 470);
+      if (r) return [];
+      const d = rows.find((x) => x.desc === t.text && t.x === 140);
+      if (d)
+        return [
+          { ...t, text: `${d.desc} ${d.qty}`, width: (d.desc.length + d.qty.length + 1) * 10 },
+        ];
+      return [t];
+    });
+  };
+  it('takes "N Pkt" off the end of the name when the qty cell is empty', () => {
+    const d = reconstructInvoiceFromPages([{ tokens: merged(), width: 1240 }], 'T1_OCR', {
+      flags: { cleanup: true },
+    });
+    expect(d.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
+    expect(d.lines.map((l) => l.description)).toEqual(rows.map((r) => r.desc));
+    expect(d.pageStats[0]?.qtyFromName).toBe(3);
+    const qtyConf = d.confidences.filter((c) => c.field === 'invoicedQty').map((c) => c.confidence);
+    expect(qtyConf.every((c) => c <= 0.6)).toBe(true);
+  });
+  it('does not cut a pack size from the name when qty x rate does not agree', () => {
+    const toks = layoutAPage(
+      [
+        {
+          n: 1,
+          desc: 'GENTAMICIN 80MG 1 AMP',
+          qty: '',
+          batch: 'GT1234A',
+          exp: '28-Feb-27',
+          rate: '500.00',
+          amount: '10,000.00',
+        },
+      ],
+      true,
+      false,
+    );
+    const d = reconstructInvoiceFromPages([{ tokens: toks, width: 1240 }], 'T1_OCR', {
+      flags: { cleanup: true },
+    });
+    expect(d.lines[0]?.description).toBe('GENTAMICIN 80MG 1 AMP');
+    expect(d.pageStats[0]?.qtyFromName).toBe(0);
+  });
+  it('does nothing without the cleanup flag', () => {
+    const d = reconstructInvoiceFromPages([{ tokens: merged(), width: 1240 }], 'T1_OCR');
+    expect(d.pageStats[0]?.qtyFromName).toBe(0);
+  });
+});
+
+describe('names and figures drifting apart down the page', () => {
+  const rows: RowA[] = Array.from({ length: 14 }, (_, i) => ({
+    n: i + 1,
+    desc: `PRODUCT ${String(i + 1)} TABS`,
+    qty: `${String(i + 2)} Pkt`,
+    batch: `BT${String(1000 + i)}A`,
+    exp: `28-Feb-2${String(i % 9)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (i + 2)).toLocaleString('en-US')}.00`,
+  }));
+  const drifted = (perRow: number): PositionedTextToken[] =>
+    layoutAPage(rows, true, false).map((t) => {
+      if (t.x < 460 || t.y < 280) return t; // names side, and everything above the table
+      const idx = Math.round((t.y - 284) / 42);
+      // a bowed page: the offset grows with the square of the row, so one global slope cannot undo it
+      return { ...t, y: t.y - perRow * idx * idx };
+    });
+  const read = (perRow: number, cleanup: boolean) =>
+    reconstructInvoiceFromPages([{ tokens: drifted(perRow), width: 1240 }], 'T1_OCR', {
+      flags: { cleanup },
+    });
+  it('puts each name with its own figures when the figures drift up by a whole row', () => {
+    const d = read(0.4, true); // about 1.6 rows at the bottom
+    expect(d.lines).toHaveLength(14);
+    expect(
+      d.lines.every(
+        (l, i) =>
+          l.description === `PRODUCT ${String(i + 1)} TABS` &&
+          l.invoicedQty === i + 2 &&
+          l.lineTotalUgx === 2000 * (i + 2),
+      ),
+    ).toBe(true);
+    expect(d.pageStats[0]?.pairedByOrder).toBe(true);
+  });
+  it('without the cleanup flag the rows are only grouped by height', () => {
+    const d = read(0.4, false);
+    expect(
+      d.lines.every(
+        (l, i) => l.description === `PRODUCT ${String(i + 1)} TABS` && l.invoicedQty === i + 2,
+      ),
+    ).toBe(false);
+  });
+  it('leaves a page alone when the rows already agree', () => {
+    const d = read(0, true);
+    expect(d.lines).toHaveLength(14);
+    expect(d.pageStats[0]?.pairedByOrder).toBe(false);
   });
 });
 

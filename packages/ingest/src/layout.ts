@@ -177,6 +177,13 @@ export interface PageStats {
   qtyCellNoDigits: number;
   /** Row slope the page was straightened by, in degrees, as a bucket: 'none', '<0.5', '0.5-1', '1-2', '2+'. */
   slope: string;
+  /** Qty cell empty, the quantity taken from the end of the name ("... 5 Pkt"). */
+  qtyFromName: number;
+  /** Qty cell empty and the name ends in a bare number / the batch cell starts with a number. */
+  qtyEmptyNameEndsInNumber: number;
+  qtyEmptyBatchStartsWithNumber: number;
+  /** The table rows were put together in reading order (names and figures had drifted apart). */
+  pairedByOrder: boolean;
   /** The layout-fit check emptied the page. */
   fitRejected: boolean;
   /** Lines the page gave. */
@@ -647,6 +654,7 @@ const QTY_THEN_BATCH = new RegExp(
 // as "10PC123" or "12PK1234" must never be read as a quantity.
 const PKT_THEN_BATCH = /^\s*(\d{1,4})\s+([Pp][kK][tT]s?)\.?\s*([A-Za-z0-9][A-Za-z0-9/-]*)\s*$/;
 // Only the mixed-case OCR form ("Pkt", "pkt"): an all-capitals "PKT2024" is a real batch.
+const NAME_ENDS_WITH_QTY = new RegExp(`^(.*\\S)\\s+(\\d{1,4})\\s*(${QTY_UNIT_WORD})\\.?\\s*$`);
 const LEADING_PKT = /^\s*(?:Pkt|pkt)s?\.?\s*(?=[A-Za-z0-9/-]{3,})/;
 const QTY_HAS_UNIT = new RegExp(`\\d\\s*${QTY_UNIT_WORD}\\b`, 'i');
 
@@ -932,6 +940,70 @@ export function snapColumnsToData(
   return done('applied', next);
 }
 
+/**
+ * Rows whose names and figures drift apart down the page (a bowed or curled photo, a skew one global
+ * slope cannot undo): near the bottom a figure line sits closer to the name line above or below its
+ * own, and clustering by height joins the wrong ones. When the left side (serial, name, pack) and the
+ * right side (everything else) each give the same number of lines, line i of the one belongs with line i
+ * of the other, in reading order. Used only when the offset between the two sides changes smoothly
+ * (cumulative drift, not an accident of counting) and the height clustering disagrees with the order.
+ * Returns the new rows, or null to leave the rows as they are.
+ */
+export function pairRowsByOrder(
+  rows: readonly TextRow[],
+  start: number,
+  columns: readonly PxColumn[],
+  center: boolean,
+): TextRow[] | null {
+  let end = rows.length;
+  for (let i = start; i < rows.length; i++) {
+    const text = rowText(rows[i] as TextRow);
+    if (TOTAL_ROW.test(text) || SUMMARY_ROW.test(text)) {
+      end = i;
+      break;
+    }
+  }
+  const slice = rows.slice(start, end);
+  if (slice.length < 4) return null;
+  const LEFT: ReadonlySet<PhotoColumnKey> = new Set(['serial', 'description', 'pack']);
+  const left: PositionedTextToken[] = [];
+  const right: PositionedTextToken[] = [];
+  for (const r of slice) {
+    for (const t of r.tokens) (LEFT.has(assignColumn(t, columns)) ? left : right).push(t);
+  }
+  if (left.length === 0 || right.length === 0) return null;
+  const L = clusterTokensIntoRows(left, undefined, { center });
+  const R = clusterTokensIntoRows(right, undefined, { center });
+  if (L.length !== R.length || L.length < 4) return null;
+  const gaps = L.slice(1).map((r, i) => r.y - (L[i] as TextRow).y);
+  const pitch = median(gaps);
+  if (!(pitch > 0)) return null;
+  const dy = L.map((r, i) => (R[i] as TextRow).y - r.y);
+  if (dy.some((d) => Math.abs(d) > 2.5 * pitch)) return null;
+  // Drift builds up from the top, where the header slope has lined the rows up: the FIRST line must sit in
+  // line already (a heading above the table puts it a whole line off). Two extra lines (a heading
+  // above the first row, a sub-total below the last) shift everything by about one line and would pass
+  // the smoothness test, and pairing them would give every name its neighbour's figures.
+  if (Math.abs(dy[0] as number) > 0.4 * pitch) return null;
+  for (let i = 1; i < dy.length; i++) {
+    if (Math.abs((dy[i] as number) - (dy[i - 1] as number)) > 0.35 * pitch) return null;
+  }
+  // Does the height clustering already agree? Then there is nothing to fix.
+  const rowOf = new Map<PositionedTextToken, number>();
+  slice.forEach((r, i) => r.tokens.forEach((t) => rowOf.set(t, i)));
+  const agrees = L.every((l, i) => {
+    const a = rowOf.get(l.tokens[0] as PositionedTextToken);
+    const b = rowOf.get((R[i] as TextRow).tokens[0] as PositionedTextToken);
+    return a !== undefined && a === b;
+  });
+  if (agrees) return null;
+  const paired: TextRow[] = L.map((l, i) => ({
+    y: l.y,
+    tokens: [...l.tokens, ...(R[i] as TextRow).tokens].sort((a, b) => a.x - b.x),
+  }));
+  return [...rows.slice(0, start), ...paired, ...rows.slice(end)];
+}
+
 function parsePage(
   tokens: readonly PositionedTextToken[],
   sourceTier: 'T0_PDF' | 'T1_OCR',
@@ -953,7 +1025,7 @@ function parsePage(
       slopeBucket = deg < 0.5 ? '<0.5' : deg < 1 ? '0.5-1' : deg < 2 ? '1-2' : '2+';
     }
   }
-  const rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
+  let rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
   const header = detectHeaderRowAndColumns(rows);
 
   // Which columns to use.
@@ -1002,6 +1074,16 @@ function parsePage(
   const headerRowIndex = header && layout?.source === 'header' ? header.headerRowIndex : -1;
   const hasHeaderRow = headerRowIndex >= 0 || (header !== null && layout?.source === 'override');
   const tableStart = hasHeaderRow && header ? header.headerRowIndex + 1 : 0;
+  let rowsPairedByOrder = false;
+  if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
+    // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
+    const pairFrom = header ? Math.max(tableStart, header.headerRowIndex + 1) : tableStart;
+    const paired = pairRowsByOrder(rows, pairFrom, columns, true);
+    if (paired) {
+      rows = paired;
+      rowsPairedByOrder = true;
+    }
+  }
 
   let supplierName = '';
   let invoiceNo = '';
@@ -1067,6 +1149,10 @@ function parsePage(
     qtyCellEmpty: 0,
     qtyCellNoDigits: 0,
     slope: slopeBucket,
+    pairedByOrder: rowsPairedByOrder,
+    qtyFromName: 0,
+    qtyEmptyNameEndsInNumber: 0,
+    qtyEmptyBatchStartsWithNumber: 0,
     fitRejected: false,
     lines: 0,
   };
@@ -1126,7 +1212,7 @@ function parsePage(
         return parsedOk ? minConf : Math.min(minConf, 0.55);
       };
 
-      const description = textOf('description');
+      let description = textOf('description');
       const packRaw = textOf('pack');
       let batchRaw = textOf('batchNo');
       const expRaw = textOf('expiryDate');
@@ -1138,6 +1224,32 @@ function parsePage(
       }
       const costRaw = textOf('unitCostUgx');
       const amountRaw = textOf('lineTotalUgx');
+      // The qty cell is empty but the name ends with "5 Pkt": the box was read as part of the name (or
+      // the name box ran over the qty column). Needs an explicit unit word, never a bare number
+      // ("... 250 TABS" is a strength). The quantity is shown amber.
+      let qtyFromName = false;
+      if (flags.cleanup && qtyRaw === '' && (costRaw || amountRaw)) {
+        const m = NAME_ENDS_WITH_QTY.exec(description);
+        const nq = m?.[2] ? Number(m[2]) : 0;
+        const nr = normalizeUgxCell(costRaw) ?? 0;
+        const na = normalizeUgxCell(amountRaw) ?? 0;
+        // only when qty x rate = amount: a pack size in the name ("6 Tabs", "100 NOS") does not agree
+        if (
+          m?.[1] &&
+          m[2] &&
+          m[3] &&
+          nq > 0 &&
+          nr > 0 &&
+          na > 0 &&
+          Math.abs(nq * nr - na) <= Math.max(1, na * 0.005)
+        ) {
+          description = m[1].trim();
+          qtyRaw = `${m[2]} ${m[3]}`;
+          qtyFromName = true;
+          stats.qtyFromName += 1;
+        } else if (/\s\d{1,4}$/.test(description)) stats.qtyEmptyNameEndsInNumber += 1;
+        else if (/^\d{1,4}\b/.test(batchRaw)) stats.qtyEmptyBatchStartsWithNumber += 1;
+      }
 
       // Skip non-line noise rows
       if (!description && !batchRaw && !qtyRaw) {
@@ -1270,6 +1382,7 @@ function parsePage(
           confidence = Math.min(confidence, 0.6);
         }
         if (field === 'batchNo' && batchClean?.repaired) confidence = Math.min(confidence, 0.6);
+        if (field === 'invoicedQty' && qtyFromName) confidence = Math.min(confidence, 0.6);
         // A field rebuilt from the other two (qty x rate = amount) is a guess: amber.
         if (repairedField === field) confidence = Math.min(confidence, 0.6);
         if (
