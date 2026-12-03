@@ -135,3 +135,40 @@ describe('readPackPhoto: a photo turned on its side', () => {
     expect(r.fields.expiry[0]?.month).toBe('2027-06');
   });
 });
+
+describe('readPackPhoto: cost and failures of the turned passes', () => {
+  const tagged = (_img: Blob, mode: string) => Promise.resolve(new Blob(['p'], { type: mode }));
+
+  it('a photo with no text at all stops after plain + two turns (no contrast pass)', async () => {
+    const seen: string[] = [];
+    const recognize = vi.fn((img: Blob) => {
+      seen.push(img.type);
+      return Promise.resolve([]);
+    });
+    await readPackPhoto(file, recognize, () => Promise.resolve(null), tagged);
+    expect(seen).toEqual(['plain', 'rotate90', 'rotate270']);
+  });
+
+  it('a failing rotation falls through to the contrast pass instead of failing the read', async () => {
+    const tall = ['B', '.', 'N', 'o'].map((t, i) => ({
+      text: t,
+      confidence: 0.9,
+      x: i * 30,
+      y: 0,
+      width: 14,
+      height: 40,
+    }));
+    const seen: string[] = [];
+    const prepare = (_img: Blob, mode: string) =>
+      mode.startsWith('rotate')
+        ? Promise.reject(new Error('no OffscreenCanvas'))
+        : Promise.resolve(new Blob(['p'], { type: mode }));
+    const recognize = vi.fn((img: Blob) => {
+      seen.push(img.type);
+      return Promise.resolve(tall);
+    });
+    const r = await readPackPhoto(file, recognize, () => Promise.resolve(null), prepare);
+    expect(r.fields.batch).toEqual([]);
+    expect(seen).toEqual(['plain', 'contrast']);
+  });
+});

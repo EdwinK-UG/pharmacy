@@ -38,3 +38,7 @@ regression. Synthetic scores flatter real ones: the extraction rules were tuned 
   (06/30/2027, JUN 30 2027); then every ambiguous date on that pack is read month first. A pack that
   writes month first with no such date is read day first.
 - The extraction rules were tuned against the synthetic packs. Always judge it on the real photos.
+- Time: a normal photo is one OCR pass (about 1.6 s median on a laptop for a 12 MP photo, longer on a
+  4 GB PC). More passes run only when nothing was found: the photo turned 90 and 270 degrees when the
+  text looks sideways or nothing was read, then a contrast-stretched pass. A photo with no text at all
+  stops after three passes (plain, turned twice).

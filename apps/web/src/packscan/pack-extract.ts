@@ -89,7 +89,7 @@ function fullYear(y: string): number {
 
 const MIN_YEAR = 2015;
 /** A reading earlier than this is not a competing reading: no stock on a shelf expires in 2015. */
-const PLAUSIBLE_STOCK_YEAR = 2023;
+const PLAUSIBLE_STOCK_YEAR = 2025;
 const MAX_YEAR = 2045;
 
 function makeDate(
@@ -166,6 +166,34 @@ interface Found {
 }
 
 /**
+ * "JUN 27 30" reads two ways: A = 27 June 2030 (a day, then a 2-digit year) or B = June 2027 plus a
+ * stray number (a pack count). Which one is offered is decided here, for BOTH date scans, so it never
+ * depends on which pattern happened to match:
+ *  - the number cannot be a day (above 31) or A is not a date at all (year out of range): B;
+ *  - A has an impossible day (FEB 29 27): neither (nothing is offered);
+ *  - B is not a plausible stock year, or A is the earlier: A;
+ *  - A's year is not a plausible stock year (an already long-expired date): B;
+ *  - otherwise the earlier of the two (the other would be later than printed).
+ */
+function preferReading(month: number, d1: string, d2: string): 'A' | 'B' | 'none' {
+  const day = Number(d1);
+  const yA = fullYear(d2);
+  if (d1.length === 1) return 'A';
+  if (day < 1 || day > 31) return 'B';
+  if (yA < MIN_YEAR || yA > MAX_YEAR) return 'B';
+  if (day > lastDay(yA, month)) return 'none';
+  const yB = fullYear(d1);
+  const bPlausible = yB >= PLAUSIBLE_STOCK_YEAR && yB <= MAX_YEAR;
+  const aPlausible = yA >= PLAUSIBLE_STOCK_YEAR;
+  if (!bPlausible) return 'A';
+  if (!aPlausible) return 'B';
+  const mm = String(month).padStart(2, '0');
+  const isoA = `${String(yA)}-${mm}-${String(day).padStart(2, '0')}`;
+  const isoB = `${String(yB)}-${mm}-${String(lastDay(yB, month)).padStart(2, '0')}`;
+  return isoA <= isoB ? 'A' : 'B';
+}
+
+/**
  * True on a pack where some date can only be month first (06/30/2027, JUN 30 2027): its other
  * ambiguous NN/NN/YYYY dates are then month first too, not day first.
  */
@@ -195,12 +223,20 @@ function hasMonthFirstEvidence(text: string): boolean {
     if (y >= MIN_YEAR && y <= MAX_YEAR) return true;
   }
   for (const m of t.matchAll(
-    /(?<![A-Z0-9])([A-Z]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{4}|\d{2})(?![0-9])/g,
+    /(?<![A-Z0-9])([A-Z]{3,9})[\s\-./,']{0,3}(\d{1,2})([,\s\-./']{1,3})(\d{4}|\d{2})(?![0-9])/g,
   )) {
-    const y = fullYear(m[3] ?? '');
+    const y = fullYear(m[4] ?? '');
     const month = monthFromWordStrict(m[1] ?? '');
     if (month !== null && MONTH_WORDS.has(m[1] ?? '') && y >= MIN_YEAR && y <= MAX_YEAR) {
-      if (Number(m[2]) >= 1 && Number(m[2]) <= lastDay(y, month)) return true;
+      if (Number(m[2]) >= 1 && Number(m[2]) <= lastDay(y, month)) {
+        // A 2-digit year is evidence only with punctuation after the day (MAR. 13, 24); "MAY 10 30
+        // TABS" is a pack count.
+        if ((m[4] ?? '').length === 2) {
+          if (!/[,.\-/']/.test(m[3] ?? '')) continue;
+          if (preferReading(month, m[2] ?? '', m[4] ?? '') !== 'A') continue;
+        }
+        return true;
+      }
     }
   }
   return false;
@@ -272,6 +308,14 @@ function findDates(text: string): Found[] {
     // "JUN 30 2027": the 2-digit number is the day of a longer date, not the year.
     const after = t.slice(m.index + m[0].length);
     if ((m[2] ?? '').length === 2 && /^[\s,.\-/]+\d{4}(?![0-9])/.test(after)) return;
+    // "JUN. 30 27", "DFC 31 26", "FEB 29 27": a day then a 2-digit year: B only if it wins.
+    if ((m[2] ?? '').length === 2) {
+      const trailing = /^[,\s\-./']{1,3}(\d{2})(?![0-9])/.exec(after);
+      if (trailing) {
+        const pref = preferReading(month, m[2] ?? '', trailing[1] ?? '');
+        if (pref !== 'B') return;
+      }
+    }
     // "15 AUC 2027": a day sits right before the month word, so a month-only reading would be a
     // later date than the one printed. The day-keeping patterns read it, or nothing is offered.
     if (/(?<![A-Z0-9])\d{1,2}[\s\-./]?$/.test(t.slice(0, m.index))) return;
@@ -289,23 +333,16 @@ function findDates(text: string): Found[] {
     },
   );
   // JUN 15, 2027 and JUN 15 2027
-  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{4})(?![0-9])/, (m) => {
+  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{1,2})[,\s\-./']{1,3}(\d{4})(?![0-9])/, (m) => {
     const month = monthFromWordStrict(m[1] ?? '');
     if (month !== null) add(m, Number(m[3]), month, Number(m[2]));
   });
   // JUN 30 27, JUN-30-27: the 2-digit number after the month is the day, then a 2-digit year
-  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{2})(?![0-9])/, (m) => {
+  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{1,2})[,\s\-./']{1,3}(\d{2})(?![0-9])/, (m) => {
     const month = monthFromWordStrict(m[1] ?? '');
     if (month === null) return;
-    // "JUN 27 30 TABLETS" reads two ways: 27 June 2030, or June 2027 plus a stray number. Only the
-    // earlier reading is offered (the other is never later than printed).
-    const mm = String(month).padStart(2, '0');
-    if ((m[2] ?? '').length === 2) {
-      const yB = fullYear(m[2] ?? '');
-      const isoB = `${String(yB)}-${mm}-${String(lastDay(yB, month)).padStart(2, '0')}`;
-      const isoA = `${String(fullYear(m[3] ?? ''))}-${mm}-${(m[2] ?? '').padStart(2, '0')}`;
-      if (yB >= PLAUSIBLE_STOCK_YEAR && yB <= MAX_YEAR && isoA > isoB) return;
-    }
+    // "JUN 27 30 TABLETS" reads two ways; the shared decision picks the one that is never later.
+    if (preferReading(month, m[2] ?? '', m[3] ?? '') !== 'A') return;
     add(m, fullYear(m[3] ?? ''), month, Number(m[2]));
   });
   // 2027-JUN-15
@@ -340,7 +377,7 @@ const LABEL_RE = new RegExp(
   [
     // expiry first: "EXP. DATE" must win over "EXP"
     String.raw`(?<k_exp>(?<![A-Z])(?:EXPIRY\s*DATE|EXPIRATION\s*DATE|EXP(?:IRY|IRES|IRATION|IRE)?\.?\s*(?:DATE|DT)?\.?|EXPI[A-Z]{0,4}\.?|EX[FRPODE]\.?|EXD|E\.\s?D\.|D\.\s?O\.\s?E\.?|DOE|USE\s*BEFORE|USE\s*BY|BEST\s*BEFORE)(?![A-Z]))`,
-    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|[A-Z]?[MNHI]F[GD40O]\.?\s*(?:[D0O]ATE|DT)?|[A-Z]?F[GD40]\.?\s*[D0O]ATE|MF\.?\s*[D0O]ATE|MF\.?|D\.\s?O\.\s?M\.?|DOM\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
+    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|PKD\.?\s*(?:DATE|DT)?|PACKED(?:\s*ON)?|[A-Z]?[MNHI]F[GD40O]\.?\s*(?:[D0O]ATE|DT)?|[A-Z]?F[GD40]\.?\s*[D0O]ATE|MF\.?\s*[D0O]ATE|MF\.?|D\.\s?O\.\s?M\.?|DOM\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
     String.raw`(?<k_batch>(?<![A-Z])(?:BATCH\s*(?:NO|NUMBER|NUM|NR)?\.?|B\s?[./]\s?NO\.?|B\.?\s?NO\.?|B\.\s?N\.?|BN|L[O0]T\s*(?:NO|NUMBER|NUM)?\.?|B\s?#|L[O0]T\s?#)(?![A-Z]))`,
   ].join('|'),
   'g',
@@ -777,7 +814,21 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
   // Single OCR boxes too: a box can hold a whole "B.NO. X EXP Y" that row-joining reorders.
   for (const l of lines) {
     const text = unglue(l.text.trim().toUpperCase().replace(/\s+/g, ' '));
-    if (text.length > 0) readText(text, l.confidence, acc);
+    if (text.length === 0) continue;
+    // A box that ends "MMM NN" with another box to its right on the row starting with 2 digits is
+    // half a date ("EXP: JUN 30" + "26"): the row reading covers it, the half alone would be wrong.
+    const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}\s*$/.test(text);
+    const continued =
+      endsMonthDay &&
+      lines.some(
+        (o) =>
+          o !== l &&
+          Math.abs(o.y + o.height / 2 - (l.y + l.height / 2)) <=
+            Math.max(l.height, o.height) * 0.6 &&
+          o.x >= l.x + l.width * 0.5 &&
+          /^\s*[,.\-/']?\s*\d{2}(?![0-9])/.test(o.text),
+      );
+    if (!continued) readText(text, l.confidence, acc);
   }
 
   // Loose (unlabelled) dates: only when nothing is labelled as expiry.

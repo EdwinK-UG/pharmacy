@@ -671,3 +671,77 @@ describe('extractPackFields: review round 5', () => {
     );
   });
 });
+
+describe('extractPackFields: review round 6', () => {
+  const exp = (text: string | string[]) =>
+    extractPackFields(rows(...(Array.isArray(text) ? text : [text]))).expiry;
+  /** Never a LATER date than the printed 30 June 2027 (nothing, or the printed date). */
+  const notLater = (text: string, printedIso: string) => {
+    for (const e of exp(text)) expect(e.iso <= printedIso).toBe(true);
+  };
+
+  it.each([
+    'EXP: JUN. 30 27',
+    'EXP: JUN, 30, 27',
+    'EXP JUN - 30 - 27',
+    'Exp. Jun. 30, 27',
+    "EXP JUN'30 27",
+    'EXP JUN/ 30/ 27',
+  ])('any separator between month, day and year is never later than printed: %s', (text) => {
+    notLater(text, '2027-06-30');
+  });
+
+  it.each([
+    ['EXP: DFC 31 26', '2026-12-31'],
+    ['EXP 0EC 31 26', '2026-12-31'],
+    ['EXP: AUC 30 27', '2027-08-30'],
+  ])('a month slip with a day is never later than printed: %s', (text, iso) => {
+    notLater(text, iso);
+  });
+
+  it.each(['EXP FEB 29 27', 'EXP JUN 31 27'])('an impossible day offers nothing: %s', (text) => {
+    expect(exp(text)).toEqual([]);
+  });
+
+  it('an expiry split in two boxes on one row does not add the half as a date', () => {
+    const a = extractPackFields([...sameRow(10, 'EXP: JUN 30', '27')]);
+    for (const e of a.expiry) expect(e.iso <= '2027-06-30').toBe(true);
+    expect(a.expiry[0]?.iso).toBe('2027-06-30');
+    const b = extractPackFields([...sameRow(10, 'EXP: DEC 31', '26')]);
+    for (const e of b.expiry) expect(e.iso <= '2026-12-31').toBe(true);
+  });
+
+  it.each(['MFG: MAR. 13, 2024', 'MFG: MAR. 13, 24', 'MFG: MAR 13, 2024', 'Mar. 13 2024'])(
+    'a month word with punctuation then the day is month-first evidence: %s',
+    (mfg) => {
+      const r = extractPackFields(rows(mfg, 'EXP: 03/12/2027'));
+      expect(r.expiry[0]?.iso).toBe('2027-03-12');
+    },
+  );
+
+  it.each([
+    ['EXP MAY 26 20 TABLETS', '2026-05'],
+    ['EXP JUN 27 24 TABS', '2027-06'],
+    ['EXP JUN 27 21 TABS', '2027-06'],
+  ])('an already long-expired day reading does not beat the month: %s', (text, month) => {
+    expect(exp(text)[0]?.month).toBe(month);
+  });
+
+  it('MAY 10 30 TABS is not month-first evidence', () => {
+    const r = extractPackFields(rows('MAY 10 30 TABS', 'EXP: 06/05/2027'));
+    expect(r.expiry[0]?.iso).toBe('2027-05-06');
+  });
+
+  it('a compound label glued to the day never gives a date without its day', () => {
+    for (const text of ['EXPDATE15MAR2027', 'EXPDT15-MAR-2027', 'USE BY15MAR2027']) {
+      const e = exp(text)[0];
+      expect(e === undefined || e.hasDay).toBe(true);
+    }
+  });
+
+  it('PKD / Packed is a manufacture label', () => {
+    const r = extractPackFields(rows('B.NO. K12 PKD: 03/2024'));
+    expect(r.expiry).toEqual([]);
+    expect(r.mfg[0]?.month).toBe('2024-03');
+  });
+});

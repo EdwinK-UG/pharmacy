@@ -188,6 +188,7 @@ export async function readPackPhoto(
   // only when no expiry was found; a missing batch alone does not trigger it.
   // Nothing found and the text looks sideways: try the photo turned 90 and 270 degrees, keep the best.
   let turned = false;
+  let emptyTurns = 0;
   if (
     fields.expiry.length === 0 &&
     fields.batch.length === 0 &&
@@ -195,7 +196,10 @@ export async function readPackPhoto(
     looksSideways(first)
   ) {
     for (const mode of ['rotate90', 'rotate270'] as const) {
-      const alt = await recognize(await prepare(file, mode)).catch(() => [] as OcrLine[]);
+      const alt = await prepare(file, mode)
+        .then((img) => recognize(img))
+        .catch(() => [] as OcrLine[]);
+      if (alt.length === 0) emptyTurns++;
       let fa = extractPackFields(alt);
       // A turned reading is trusted for a batch only when it also found an expiry: on real photos a
       // batch alone from a turned read was nearly always wrong.
@@ -207,7 +211,9 @@ export async function readPackPhoto(
       }
     }
   }
-  if (!turned && fields.expiry.length === 0 && !code?.expiryIso) {
+  // Nothing at all in the photo, upright or turned: a third and fourth pass would only say so again.
+  const nothingAnywhere = first.length === 0 && emptyTurns === 2;
+  if (!turned && !nothingAnywhere && fields.expiry.length === 0 && !code?.expiryIso) {
     const second = await recognize(await prepare(file, 'contrast')).catch(() => []);
     const f2 = extractPackFields(second);
     const score = (f: PackExtraction): number =>

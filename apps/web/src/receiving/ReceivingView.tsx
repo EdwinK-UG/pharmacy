@@ -1946,7 +1946,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                       </tr>
                       {photoRow === rowKey && (
                         <tr>
-                          <td colSpan={14} className="px-2 pb-3">
+                          <td colSpan={9} className="px-2 pb-3">
                             <PackPhotoPanel
                               photo={photo}
                               testId={`grn-photo-${String(idx)}`}
