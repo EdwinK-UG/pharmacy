@@ -35,6 +35,7 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
   await page.getByTestId('count-opening-stock-btn').click();
   await page.getByTestId('pc-open-export').click();
   await expect(page.getByTestId('pc-export-url')).toHaveText(/\/\?count=phone$/);
+  await expect(page.getByTestId('pc-export-once')).toContainText('Open it once with internet');
   await expect(page.getByTestId('pc-export-qr').locator('svg')).toBeVisible();
   const [packDownload] = await Promise.all([
     page.waitForEvent('download'),
@@ -72,6 +73,22 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
     id: string;
   };
   expect(manifest).toMatchObject({ start_url: '/?count=phone', id: '/?count=phone' });
+  // Both manifests carry real icons (192, 512 and maskable), so "Add to Home screen" installs an app.
+  const main = (await (await phone.request.get('/manifest.webmanifest')).json()) as {
+    icons: Array<{ src: string; sizes: string; purpose?: string }>;
+  };
+  for (const m of [main, manifest as unknown as typeof main]) {
+    expect(m.icons.map((i) => `${i.sizes}/${i.purpose}`)).toEqual([
+      '192x192/any',
+      '512x512/any',
+      '512x512/maskable',
+    ]);
+    for (const icon of m.icons) {
+      const res = await phone.request.get(icon.src);
+      expect(res.status()).toBe(200);
+      expect(res.headers()['content-type']).toContain('image/png');
+    }
+  }
   await phone.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
   });
@@ -140,13 +157,18 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
     asked.push(d.message());
     void d.dismiss();
   });
+  // Deleting a line that was already sent asks first and says how to correct the computer.
+  await phone.getByTestId('pc-delete').first().click();
+  expect(asked[0]).toContain('already sent');
+  expect(asked[0]).toContain('stock adjustment');
+  await expect(phone.getByTestId('pc-line')).toHaveCount(3);
   await phone.getByTestId('pc-new-section').click();
   await phone.getByTestId('pc-edit').first().click();
   await phone.getByTestId('oc-qty').fill('7');
   await phone.getByTestId('pc-save').click();
   await phone.getByTestId('pc-new-section').click();
-  expect(asked[0]).toContain('The lines already sent are removed');
-  expect(asked[1]).toContain('1 line has not been sent');
+  expect(asked[1]).toContain('The lines already sent are removed');
+  expect(asked[2]).toContain('1 line has not been sent');
   await expect(phone.getByTestId('pc-line')).toHaveCount(3);
   await phoneCtx.close();
 

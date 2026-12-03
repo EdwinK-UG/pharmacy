@@ -91,6 +91,13 @@ function ortCpuOnlyForPagesPlugin(): Plugin {
   };
 }
 
+/** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
+const MANIFEST_ICONS = [
+  { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+];
+
 /**
  * The home-screen icon of the phone counting mode (P1d). Chrome on Android installs from the page's
  * manifest, whose `start_url` is `/` (the whole app). The counting page swaps in this manifest, so the
@@ -114,6 +121,7 @@ function countManifestPlugin(): Plugin {
             display: 'standalone',
             background_color: brand.colors.background,
             theme_color: brand.colors.primary,
+            icons: MANIFEST_ICONS,
           },
           null,
           2,
@@ -229,6 +237,7 @@ export default defineConfig({
         display: 'standalone',
         background_color: brand.colors.background,
         theme_color: brand.colors.primary,
+        icons: MANIFEST_ICONS,
       },
       workbox: {
         clientsClaim: true,

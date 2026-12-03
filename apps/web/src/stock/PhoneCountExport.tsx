@@ -128,9 +128,10 @@ export function PhoneCountExport({ onClose }: { onClose: () => void }) {
           </p>
         </li>
         <li>
-          <strong>
-            On each phone, open Chrome and go to this address once, while it has internet.
-          </strong>
+          <strong>On each phone, open Chrome and go to this address.</strong>{' '}
+          <span data-testid="pc-export-once">
+            Open it once with internet; after that it works with none.
+          </span>
           <div className="mt-2 flex flex-wrap items-center gap-4">
             <div
               className="h-36 w-36 shrink-0 rounded bg-white p-1"
@@ -145,7 +146,7 @@ export function PhoneCountExport({ onClose }: { onClose: () => void }) {
               </code>
               <p className="mt-1 text-xs text-fg-3">
                 Scan the QR code with the phone camera, or type the address. Then “Add to Home
-                screen”, so it opens with no internet later.
+                screen”.
               </p>
             </div>
           </div>
