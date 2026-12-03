@@ -216,6 +216,94 @@ describe('qty and batch run into one OCR box (private-run finding)', () => {
   });
 });
 
+describe('qty read as the end of the name', () => {
+  const rows: RowA[] = [1, 2, 3].map((n) => ({
+    n,
+    desc: `PRODUCT ${String(n)} TABS`,
+    qty: `${String(n + 1)} Pkt`,
+    batch: `BT${String(1000 + n)}A`,
+    exp: `28-Feb-2${String(n)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (n + 1)).toLocaleString('en-US')}.00`,
+  }));
+  const merged = (): PositionedTextToken[] => {
+    const toks = layoutAPage(rows, true, false);
+    return toks.flatMap((t) => {
+      const r = rows.find((x) => x.qty === t.text && t.x === 470);
+      if (r) return [];
+      const d = rows.find((x) => x.desc === t.text && t.x === 140);
+      if (d)
+        return [
+          { ...t, text: `${d.desc} ${d.qty}`, width: (d.desc.length + d.qty.length + 1) * 10 },
+        ];
+      return [t];
+    });
+  };
+  it('takes "N Pkt" off the end of the name when the qty cell is empty', () => {
+    const d = reconstructInvoiceFromPages([{ tokens: merged(), width: 1240 }], 'T1_OCR', {
+      flags: { cleanup: true },
+    });
+    expect(d.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
+    expect(d.lines.map((l) => l.description)).toEqual(rows.map((r) => r.desc));
+    expect(d.pageStats[0]?.qtyFromName).toBe(3);
+    const qtyConf = d.confidences.filter((c) => c.field === 'invoicedQty').map((c) => c.confidence);
+    expect(qtyConf.every((c) => c <= 0.6)).toBe(true);
+  });
+  it('does nothing without the cleanup flag', () => {
+    const d = reconstructInvoiceFromPages([{ tokens: merged(), width: 1240 }], 'T1_OCR');
+    expect(d.pageStats[0]?.qtyFromName).toBe(0);
+  });
+});
+
+describe('names and figures drifting apart down the page', () => {
+  const rows: RowA[] = Array.from({ length: 14 }, (_, i) => ({
+    n: i + 1,
+    desc: `PRODUCT ${String(i + 1)} TABS`,
+    qty: `${String(i + 2)} Pkt`,
+    batch: `BT${String(1000 + i)}A`,
+    exp: `28-Feb-2${String(i % 9)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (i + 2)).toLocaleString('en-US')}.00`,
+  }));
+  const drifted = (perRow: number): PositionedTextToken[] =>
+    layoutAPage(rows, true, false).map((t) => {
+      if (t.x < 460 || t.y < 280) return t; // names side, and everything above the table
+      const idx = Math.round((t.y - 284) / 42);
+      // a bowed page: the offset grows with the square of the row, so one global slope cannot undo it
+      return { ...t, y: t.y - perRow * idx * idx };
+    });
+  const read = (perRow: number, cleanup: boolean) =>
+    reconstructInvoiceFromPages([{ tokens: drifted(perRow), width: 1240 }], 'T1_OCR', {
+      flags: { cleanup },
+    });
+  it('puts each name with its own figures when the figures drift up by a whole row', () => {
+    const d = read(0.4, true); // about 1.6 rows at the bottom
+    expect(d.lines).toHaveLength(14);
+    expect(
+      d.lines.every(
+        (l, i) =>
+          l.description === `PRODUCT ${String(i + 1)} TABS` &&
+          l.invoicedQty === i + 2 &&
+          l.lineTotalUgx === 2000 * (i + 2),
+      ),
+    ).toBe(true);
+    expect(d.pageStats[0]?.pairedByOrder).toBe(true);
+  });
+  it('without the cleanup flag the rows are only grouped by height', () => {
+    const d = read(0.4, false);
+    expect(
+      d.lines.every(
+        (l, i) => l.description === `PRODUCT ${String(i + 1)} TABS` && l.invoicedQty === i + 2,
+      ),
+    ).toBe(false);
+  });
+  it('leaves a page alone when the rows already agree', () => {
+    const d = read(0, true);
+    expect(d.lines).toHaveLength(14);
+    expect(d.pageStats[0]?.pairedByOrder).toBe(false);
+  });
+});
+
 describe('row shape counts (descriptions one line off their figures)', () => {
   it('counts name-only and figures-only rows when the descriptions sit a line low', () => {
     const rows: RowA[] = [1, 2, 3].map((n) => ({
