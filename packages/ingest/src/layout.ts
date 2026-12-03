@@ -193,8 +193,8 @@ export function estimateHeaderSlope(tokens: readonly PositionedTextToken[]): num
       if (kw.key === 'ignore' || kw.key === 'tax' || kw.key === 'serial') continue;
       if (kw.pattern.test(tok.text)) {
         const prev = topmost.get(kw.key);
-        // "topmost" after removing no slope yet: the header is the first row, so the smallest y
-        // within one row height of the smallest y of ALL candidates is kept; ties keep the first.
+        // The topmost match per key (the header is the first table row). A stray keyword above the
+        // table (a metadata "Rate" label) can win a key; the median over pairs absorbs one such outlier.
         if (!prev || cy < prev.y) {
           topmost.set(kw.key, { key: kw.key, x: tok.x + (tok.width ?? 0) / 2, y: cy });
         }
@@ -510,6 +510,8 @@ const FIGURE_KEYS: ReadonlySet<PhotoColumnKey> = new Set([
   'lineTotalUgx',
   'expiryDate',
 ]);
+/** Digits followed by a strength unit: "500 MG", "100 ML", "5 %". */
+const STRENGTH_TAIL = /^\d[\d.,]*\s*(?:mg|mcg|g|kg|ml|l|iu|%)$/i;
 /** A quantity ("5 Pkt", "10"), an amount ("12,500.00") or a date ("30-Sep-27"): what a figure cell holds. */
 const FIGURE_TEXT = /^\d[\d,./-]*(?:[A-Za-z]{3,4}[\d./-]*)?(?:\s+[A-Za-z]{1,5})?$/;
 
@@ -520,6 +522,7 @@ const FIGURE_TEXT = /^\d[\d,./-]*(?:[A-Za-z]{3,4}[\d./-]*)?(?:\s+[A-Za-z]{1,5})?
 function splitAcrossColumns(
   tok: PositionedTextToken,
   columns: readonly PxColumn[],
+  rowTokens: readonly PositionedTextToken[],
 ): PositionedTextToken[] {
   const words = tok.text.trim().split(/\s+/);
   const width = tok.width ?? 0;
@@ -535,6 +538,16 @@ function splitAcrossColumns(
   if (!main || !other || other.o < 0.3 * width) return [tok];
   // Only a split to the right, into a figure column: the description keeps its own text.
   if (other.col.xMin < main.col.xMin || !FIGURE_KEYS.has(other.col.key)) return [tok];
+  // A real merged box leaves the figure column EMPTY (its text is in the box). A column with a token
+  // of its own is a long description that merely reaches over the boundary: never split that.
+  if (
+    rowTokens.some(
+      (o) =>
+        o !== tok && Math.min(tokenRight(o), other.col.xMax) - Math.max(o.x, other.col.xMin) > 0,
+    )
+  ) {
+    return [tok];
+  }
   if (main.col.key !== 'description' && !FIGURE_KEYS.has(main.col.key)) return [tok];
   const boundary = other.col.xMin;
   const text = tok.text.trim();
@@ -543,7 +556,9 @@ function splitAcrossColumns(
   let best = -1;
   for (let i = 1; i < text.length - 1; i++) {
     if (text[i] !== ' ' || Math.abs(i - cut) > 6) continue;
-    if (FIGURE_TEXT.test(text.slice(i + 1).trim())) {
+    const rest = text.slice(i + 1).trim();
+    // A strength ("500 MG", "100 ML") is part of the name, not a quantity.
+    if (FIGURE_TEXT.test(rest) && !STRENGTH_TAIL.test(rest)) {
       best = i;
       break;
     }
@@ -750,7 +765,7 @@ function parsePage(
       for (const rawTok of row.tokens) {
         // A box that reaches over a column boundary ("ZEDOCEF 250 TABS 5 Pkt": two cells read as one)
         // is split at the boundary when the part in the right-hand column is a figure.
-        for (const tok of splitAcrossColumns(rawTok, cols)) {
+        for (const tok of splitAcrossColumns(rawTok, cols, row.tokens)) {
           const colKey = assignColumn(tok, cols);
           const list = buckets.get(colKey);
           if (list) list.push(tok);

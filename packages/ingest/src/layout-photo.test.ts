@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  estimateHeaderSlope,
   estimateRowSlope,
   parsePhotoLayout,
   reconstructInvoiceFromPages,
@@ -1149,5 +1150,68 @@ describe('one box over two cells (private-run F3 hedge)', () => {
     const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
     expect(d.lines[0]?.description).toBe('ZEDOCEF 250 TABS TWENTY FIVE MG');
     expect(d.lines[0]?.invoicedQty).toBe(5);
+  });
+});
+
+describe('review of the slope/merge commit', () => {
+  const t = (text: string, x: number, y: number, w: number) => ({
+    text,
+    x,
+    y,
+    width: w,
+    height: 26,
+    confidence: 0.95,
+  });
+  const head = [
+    t('Description', 100, 100, 150),
+    t('Quantity', 520, 100, 100),
+    t('Rate', 700, 100, 60),
+    t('Amount', 850, 100, 90),
+  ];
+  it('does not move a strength out of a long description that reaches over the quantity boundary', () => {
+    const tokens = [...head];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      // 460 px wide: more than 30 % of the box lies in the quantity column, which has its own "5 Pkt"
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS 500 MG`, 100, y, 460),
+        t('5 Pkt', 580, y, 60),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines[0]?.description).toBe('ZEDOCEF 250 TABS 500 MG');
+    expect(d.lines[0]?.invoicedQty).toBe(5);
+  });
+  it('still splits a merged box whose quantity cell is empty', () => {
+    const tokens = [...head];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS 5 Pkt`, 100, y, 470),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines[0]).toMatchObject({ description: 'ZEDOCEF 250 TABS', invoicedQty: 5 });
+  });
+  it('a stray keyword above the table does not spoil the header slope', () => {
+    const slope = 0.0265;
+    const toks: PositionedTextToken[] = [];
+    const put = (text: string, x: number, w: number, y: number) =>
+      toks.push({ text, x, y: y + slope * (x + w / 2), width: w, height: 24, confidence: 0.95 });
+    put('Rate card ref', 700, 150, 40); // metadata above the table
+    put('Sr.No', 95, 60, 100);
+    put('Description of Goods', 324, 219, 100);
+    put('Quantity', 1165, 120, 100);
+    put('Batch', 1371, 90, 100);
+    put('Expiry', 1535, 100, 100);
+    put('Rate', 1712, 70, 100);
+    put('Amount', 1916, 110, 100);
+    const s = estimateHeaderSlope(toks);
+    expect(s).not.toBeNull();
+    expect(Math.abs((s as number) - slope)).toBeLessThan(0.006);
   });
 });
