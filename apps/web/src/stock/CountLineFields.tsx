@@ -14,6 +14,9 @@ export interface CountLineValues {
   noExpiry: boolean;
   batch: string;
   cost: string;
+  /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
+  batchFromPack?: boolean;
+  expiryFromPack?: boolean;
 }
 
 export function CountLineFields({
@@ -81,8 +84,17 @@ export function CountLineFields({
             placeholder={values.noExpiry ? 'No expiry' : '06/2028'}
             disabled={values.noExpiry}
             value={values.noExpiry ? '' : values.expiry}
-            onChange={(e) => onChange({ expiry: e.target.value })}
+            onChange={(e) => onChange({ expiry: e.target.value, expiryFromPack: false })}
           />
+          {values.expiryFromPack && (
+            <div
+              data-testid="oc-expiry-from-pack"
+              className="mt-1 text-[11px] text-fg-3"
+              title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+            >
+              from the pack code
+            </div>
+          )}
           {nonMedicine && (
             <label className="mt-1 flex items-center gap-1 text-xs text-fg-3">
               <input
@@ -104,8 +116,17 @@ export function CountLineFields({
             data-testid="oc-batch"
             placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
             value={values.batch}
-            onChange={(e) => onChange({ batch: e.target.value })}
+            onChange={(e) => onChange({ batch: e.target.value, batchFromPack: false })}
           />
+          {values.batchFromPack && (
+            <div
+              data-testid="oc-batch-from-pack"
+              className="mt-1 text-[11px] text-fg-3"
+              title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+            >
+              from the pack code
+            </div>
+          )}
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
