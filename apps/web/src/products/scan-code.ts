@@ -69,6 +69,9 @@ export function packFieldsFromScan(raw: string): PackFields | null {
     batchNo = null;
   }
   const expiryIso = parsed.expiryDateIso;
+  // No FNC1, no brackets, a batch, but no expiry: AI(17) after AI(10) was swallowed into the batch
+  // ("...10B2401717280615"). Pharma packs with a batch carry an expiry, so blank the batch.
+  if (batchNo && !expiryIso && !text.includes('\u001d') && !text.includes('(')) batchNo = null;
   if (!batchNo && !expiryIso) return null;
   const m = expiryIso ? /^(\d{4})-(\d{2})-\d{2}$/.exec(expiryIso) : null;
   const d = expiryIso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiryIso) : null;
