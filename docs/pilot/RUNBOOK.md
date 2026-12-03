@@ -742,6 +742,11 @@ by itself.
    first, then register entries that are not yet in your catalogue (marked **New · from NDA
    register**). A product that is not in the catalogue is created right there, prefilled from the
    register (§14.1) and with its price set by you.
+   **A pack with a 2D code (GS1 DataMatrix)**: scan the 2D code instead of typing. It finds the
+   product by its barcode and fills the **batch** and **expiry** from the pack; both are marked
+   *from the pack code* and stay editable (editing one removes its mark). The serial number in the
+   code is never used as a batch. The same happens on **Receive**: scan the box in *Scan-to-tick* and
+   a blank batch or expiry on the matching line is filled and marked.
 3. Enter the **quantity** in any unit (boxes, strips, pieces), the **expiry** (required: type
    `06/2028`), the **batch** if the pack shows one, and the **cost** if you know it (both optional).
    **Enter** adds the line. A pack with no batch number gets an **automatic batch id** (§14.5).

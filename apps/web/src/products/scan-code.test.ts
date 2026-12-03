@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barcodeFromScan } from './scan-code.js';
+import { barcodeFromScan, packFieldsFromScan } from './scan-code.js';
 
 describe('barcodeFromScan', () => {
   it('keeps a plain barcode as it is', () => {
@@ -17,5 +17,60 @@ describe('barcodeFromScan', () => {
     expect(barcodeFromScan('amox')).toBe('amox');
     expect(barcodeFromScan('3*amox')).toBe('3*amox');
     expect(barcodeFromScan('')).toBe('');
+  });
+});
+
+const GS = '\u001d';
+
+describe('packFieldsFromScan', () => {
+  it('reads batch and expiry from a camera string with the ]d2 prefix and FNC1', () => {
+    const f = packFieldsFromScan(`]d201061611001234561728063010B24017${GS}21SN0099887`);
+    expect(f).toEqual({
+      batchNo: 'B24017',
+      expiryIso: '2028-06-30',
+      expiryMmYyyy: '06/2028',
+      hadSerial: true,
+    });
+  });
+
+  it('never takes the serial for the batch, in either order', () => {
+    const a = packFieldsFromScan(`0106161100123456172806302155512${GS}10LOT9`);
+    expect(a?.batchNo).toBe('LOT9');
+    const onlySerial = packFieldsFromScan('01061611001234561728063021SERIAL1');
+    expect(onlySerial?.batchNo).toBeNull();
+    expect(onlySerial?.expiryMmYyyy).toBe('06/2028');
+  });
+
+  it('reads a USB-wedge string with no prefix, and the printed (AI) form', () => {
+    expect(packFieldsFromScan(`010616110012345617270200${'10'}AB-12${GS}`)?.expiryIso).toBe(
+      '2027-02-28',
+    );
+    expect(packFieldsFromScan('(01)06161100123456(17)281200(10)ZX9')).toMatchObject({
+      batchNo: 'ZX9',
+      expiryMmYyyy: '12/2028',
+    });
+  });
+
+  it('resolves day 00 to the last day of the month, leap years included', () => {
+    expect(packFieldsFromScan('(01)06161100123456(17)280200(10)L')?.expiryIso).toBe('2028-02-29');
+  });
+
+  it('is null for a plain barcode, a typed name, and an impossible date', () => {
+    expect(packFieldsFromScan('6161100123456')).toBeNull();
+    expect(packFieldsFromScan('amox')).toBeNull();
+    expect(packFieldsFromScan('')).toBeNull();
+    expect(packFieldsFromScan('(01)06161100123456(17)281399(10)L')).toBeNull();
+  });
+
+  it('does not trust a batch longer than GS1 allows (a lost separator ate the serial)', () => {
+    const f = packFieldsFromScan('0106161100123456172806301012345678901234567890123');
+    expect(f?.batchNo).toBeNull();
+    expect(f?.expiryMmYyyy).toBe('06/2028');
+  });
+
+  it('barcodeFromScan survives an impossible date', () => {
+    expect(barcodeFromScan('(01)06161100123456(17)281399(10)L')).toBe(
+      '(01)06161100123456(17)281399(10)L',
+    );
   });
 });

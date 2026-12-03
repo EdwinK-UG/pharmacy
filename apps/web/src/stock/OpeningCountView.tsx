@@ -31,7 +31,7 @@ import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
-import { barcodeFromScan } from '../products/scan-code.js';
+import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../products/scan-code.js';
 import { searchNda } from '../reference/nda-client.js';
 import type { QuickAddSaved } from '../receiving/quick-add-prefill.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -94,6 +94,9 @@ interface FormState {
   noExpiry: boolean;
   batch: string;
   cost: string;
+  /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
+  batchFromPack?: boolean;
+  expiryFromPack?: boolean;
 }
 
 export function OpeningCountView({
@@ -134,6 +137,10 @@ export function OpeningCountView({
   const [state, setState] = useState<ProductCountState | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
+  /** Batch / expiry read from the last GS1 scan, waiting for the product to be opened. */
+  const packRef = useRef<PackFields | null>(null);
+  /** A camera scan arrives as the product code only: keep its batch / expiry by that code. */
+  const cameraPackRef = useRef<{ code: string; fields: PackFields } | null>(null);
   const today = toKampalaIsoDate(Date.now());
 
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
@@ -267,14 +274,18 @@ export function OpeningCountView({
       const p = catalogue.snapshot().productsById.get(productId);
       if (!p) return;
       const top = [...p.units].sort((a, b) => b.baseQty - a.baseQty)[0];
+      const pack = packRef.current;
+      packRef.current = null;
       setForm({
         productId,
         unitLevel: top?.level ?? p.units[0]?.level ?? '',
         qty: '',
-        expiry: '',
+        expiry: pack?.expiryMmYyyy ?? '',
         noExpiry: false,
-        batch: '',
+        batch: pack?.batchNo ?? '',
         cost: '',
+        ...(pack?.expiryMmYyyy ? { expiryFromPack: true } : {}),
+        ...(pack?.batchNo ? { batchFromPack: true } : {}),
       });
       setEditingId(null);
       setCountedAt(new Date().toISOString());
@@ -304,8 +315,17 @@ export function OpeningCountView({
     [onNewProduct, catalogue, catalogVersion, startForProduct],
   );
 
+  /** Remember the batch / expiry a GS1 scan in the box carries, for the product about to open. */
+  function capturePack() {
+    const q = query.trim();
+    const fields = packFieldsFromScan(q);
+    const cam = cameraPackRef.current;
+    packRef.current = fields ?? (cam && cam.code === q ? cam.fields : null);
+  }
+
   function pick(s: Suggestion | undefined) {
     if (!s) return;
+    capturePack();
     if (s.kind === 'product') void startForProduct(s.productId);
     else if (s.kind === 'nda') createFromNda(s.entry);
     else createFromNda(null, '', '', s.item);
@@ -315,6 +335,7 @@ export function OpeningCountView({
   function onSearchEnter() {
     const q = query.trim();
     if (!q) return;
+    capturePack();
     const code = barcodeFromScan(q);
     const byCode = barcodeToProductId.get(code);
     if (byCode) {
@@ -634,7 +655,12 @@ export function OpeningCountView({
                   </div>
                   <CameraScanButton
                     size="lg"
-                    onDetected={(text) => setQuery(barcodeFromScan(text))}
+                    onDetected={(text) => {
+                      const code = barcodeFromScan(text);
+                      const fields = packFieldsFromScan(text);
+                      cameraPackRef.current = fields ? { code, fields } : null;
+                      setQuery(code);
+                    }}
                   />
                 </div>
                 {suggestions.length > 0 && (
@@ -811,8 +837,19 @@ export function OpeningCountView({
                       placeholder={form.noExpiry ? 'No expiry' : '06/2028'}
                       disabled={form.noExpiry}
                       value={form.noExpiry ? '' : form.expiry}
-                      onChange={(e) => setForm({ ...form, expiry: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, expiry: e.target.value, expiryFromPack: false })
+                      }
                     />
+                    {form.expiryFromPack && (
+                      <div
+                        data-testid="oc-expiry-from-pack"
+                        className="mt-1 text-[11px] text-fg-3"
+                        title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+                      >
+                        from the pack code
+                      </div>
+                    )}
                     {nonMedicine && (
                       <label className="mt-1 flex items-center gap-1 text-xs text-fg-3">
                         <input
@@ -834,8 +871,19 @@ export function OpeningCountView({
                       data-testid="oc-batch"
                       placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
                       value={form.batch}
-                      onChange={(e) => setForm({ ...form, batch: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, batch: e.target.value, batchFromPack: false })
+                      }
                     />
+                    {form.batchFromPack && (
+                      <div
+                        data-testid="oc-batch-from-pack"
+                        className="mt-1 text-[11px] text-fg-3"
+                        title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+                      >
+                        from the pack code
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
