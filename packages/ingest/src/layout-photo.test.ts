@@ -198,6 +198,19 @@ describe('multi-page invoices and supplier layout memory', () => {
     expect(d.pageLayoutSources).toEqual(['header', 'carry']);
   });
 
+  it('a continuation page whose width is 12% larger (totals text reaches further right than the table) keeps the same columns', () => {
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1, width: 1240 },
+        { tokens: page2, width: Math.round(1240 * 1.12) },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(2);
+    expect(d.lines[1]).toMatchObject({ invoicedQty: 10, unitCostUgx: 3000 });
+    expect(d.lines[1]?.lineTotalUgx).toBe(30000);
+  });
+
   it('with layout memory the columns of page 1 are carried to page 2', () => {
     const d = reconstructInvoiceFromPages(
       [

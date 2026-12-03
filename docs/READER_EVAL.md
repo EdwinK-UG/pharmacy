@@ -255,3 +255,5 @@ With the `cleanup` flag the reader also:
 - reads `DD-Mon-YY` and the month slips `0ct`, `Mav`, `Jui`; a day past the month's end clamps to the month's last day.
 
 Speed: a photo taken the same way up as the previous photo in the same read tries that turn first on the small probe copy, so a rotated invoice pays one small probe on its later pages instead of a wasted full pass. Upright pages never probe.
+
+Carried columns (a continuation page without a header) keep the pixel positions measured on the page that had the header, unless that page's size differs by more than 15%: a continuation page's width can be the reach of its totals or amount-in-words text, and scaling by it would move the rate and amount columns.

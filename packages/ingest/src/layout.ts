@@ -64,7 +64,12 @@ export interface PhotoColumnLayout {
   columns: PhotoColumn[];
   /** Where this layout came from in the current read (not stored). */
   source?: 'header' | 'template' | 'carry' | 'override';
+  /** Width in pixels of the page the columns were measured on (carried columns only, not stored). */
+  refWidth?: number;
 }
+
+/** Photos of one invoice within this much of each other's width are the same scale: no stretching. */
+const SAME_SCALE = 0.15;
 
 export function serializePhotoLayout(layout: PhotoColumnLayout): string {
   return JSON.stringify({
@@ -723,7 +728,12 @@ function parsePage(
   if (options.columnOverride) {
     layout = { ...options.columnOverride, source: 'override' };
   } else if (header && header.distinctKeys >= 4) {
-    layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
+    layout = {
+      version: 1,
+      columns: toFractions(header.columns, pageWidth),
+      source: 'header',
+      refWidth: pageWidth,
+    };
   } else if (carry) {
     // Columns found on an earlier page of this invoice: later pages rarely repeat the header (always on).
     layout = { ...carry, source: 'carry' };
@@ -736,7 +746,15 @@ function parsePage(
     columns =
       layout.source === 'header'
         ? (header?.columns ?? fromFractions(layout.columns, pageWidth))
-        : fromFractions(layout.columns, pageWidth);
+        : layout.source === 'carry' && layout.refWidth
+          ? // Same pixel positions as on the page the header was read on. A continuation page's
+            // "width" can be the reach of its totals text, not the table: scaling by it moves the
+            // rate and amount columns. Only a clearly different photo size is scaled.
+            fromFractions(
+              layout.columns,
+              Math.abs(pageWidth / layout.refWidth - 1) <= SAME_SCALE ? layout.refWidth : pageWidth,
+            )
+          : fromFractions(layout.columns, pageWidth);
   }
   // A header row exists only when the header was read on this page; with a template or carried
   // columns the table can start anywhere on the page.
