@@ -120,7 +120,7 @@ async function main() {
   let external = 0;
   await page.route('**/*', (route) => {
     const u = route.request().url();
-    if (/^(http:\/\/127\.0\.0\.1|data:|blob:)/.test(u)) return route.continue();
+    if (/^(http:\/\/127\.0\.0\.1(:\d+)?\/|data:|blob:)/.test(u)) return route.continue();
     external++;
     return route.abort();
   });

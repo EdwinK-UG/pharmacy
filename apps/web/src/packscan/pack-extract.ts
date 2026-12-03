@@ -4,7 +4,7 @@
  * The rules, in the order they matter:
  *  - A date next to an MFG / MFD / Manufactured label is NEVER offered as the expiry.
  *  - A date next to an EXP / Expiry / Use before label is the expiry.
- *  - With no labels at all, two dates: the later one is the expiry, the earlier the manufacture date.
+ *  - With no EXP label, two unlabelled dates: the later one is the expiry, the earlier the manufacture date.
  *    One lone unlabelled date is offered as the expiry with low confidence.
  *  - Batch: the value after B.No. / Batch / Lot / BN. When that field is blank and the number is on
  *    the date row, the unlabelled code on that row is offered, with lower confidence.
@@ -163,30 +163,39 @@ function findDates(text: string): Found[] {
     if (day !== null && (day < 1 || day > lastDay(year, month))) return;
     found.push({ start: m.index, end: m.index + m[0].length, date: { year, month, day } });
   };
+  /**
+   * Every match of `re`, including ones that overlap a rejected earlier match: a rejected candidate
+   * ("07 06" in "K07 06/27") must not hide the real date that starts inside it.
+   */
+  const scan = (re: RegExp, handle: (m: RegExpExecArray) => void): void => {
+    const r = new RegExp(re.source, 'g');
+    for (let m = r.exec(t); m !== null; m = r.exec(t)) {
+      handle(m);
+      r.lastIndex = m.index + 1;
+    }
+  };
   // DD/MM/YYYY, DD-MM-YY (Uganda writes day first)
-  for (const m of t.matchAll(
-    /(?<![0-9])(\d{1,2})\s?[/\-.]\s?(\d{1,2})\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/g,
-  )) {
-    add(m, fullYear(m[3] ?? ''), Number(m[2]), Number(m[1]));
-  }
+  scan(/(?<![0-9])(\d{1,2})\s?[/\-.]\s?(\d{1,2})\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/, (m) =>
+    add(m, fullYear(m[3] ?? ''), Number(m[2]), Number(m[1])),
+  );
   // YYYY-MM(-DD)
-  for (const m of t.matchAll(
-    /(?<![0-9])(20\d{2})\s?[/\-.]\s?(\d{1,2})(?:\s?[/\-.]\s?(\d{1,2}))?(?![0-9])/g,
-  )) {
-    add(m, Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : null);
-  }
-  // MM/YYYY, MM/YY, MM-YYYY, MM.YY, "MM YYYY"
-  for (const m of t.matchAll(
-    /(?<![0-9/\-.])(0?[1-9]|1[0-2])\s?[/\-.\s]\s?(\d{4}|\d{2})(?![0-9])/g,
-  )) {
-    add(m, fullYear(m[2] ?? ''), Number(m[1]), null);
-  }
+  scan(/(?<![0-9])(20\d{2})\s?[/\-.]\s?(\d{1,2})(?:\s?[/\-.]\s?(\d{1,2}))?(?![0-9])/, (m) =>
+    add(m, Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : null),
+  );
+  // MM/YYYY, MM/YY, MM-YYYY, MM.YY
+  scan(/(?<![0-9/\-.])(0?[1-9]|1[0-2])\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/, (m) =>
+    add(m, fullYear(m[2] ?? ''), Number(m[1]), null),
+  );
+  // "MM YYYY" with only a space: the year must be four digits (a 2-digit year would swallow the
+  // end of a batch number such as "K07 06")
+  scan(/(?<![0-9/\-.])(0?[1-9]|1[0-2])\s(\d{4})(?![0-9])/, (m) =>
+    add(m, Number(m[2]), Number(m[1]), null),
+  );
   // MMM YYYY, MMM-YY, MMMM.YYYY, "JUN'27"
-  for (const m of t.matchAll(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{4}|\d{2})(?![0-9])/g)) {
+  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{4}|\d{2})(?![0-9])/, (m) => {
     const month = monthFromWord(m[1] ?? '');
     if (month !== null) add(m, fullYear(m[2] ?? ''), month, null);
-  }
-  // Compact MMYYYY (only meaningful next to a label; the caller decides)
+  });
   found.sort((a, b) => a.start - b.start || b.end - a.end);
   const out: Found[] = [];
   let edge = -1;
@@ -210,7 +219,7 @@ const LABEL_RE = new RegExp(
   [
     // expiry first: "EXP. DATE" must win over "EXP"
     String.raw`(?<k_exp>(?<![A-Z])(?:EXPIRY\s*DATE|EXPIRATION\s*DATE|EXP(?:IRY|IRES|IRATION|IRE)?\.?\s*(?:DATE|DT)?\.?|EXD|E\.\s?D\.|USE\s*BEFORE|USE\s*BY|BEST\s*BEFORE)(?![A-Z]))`,
-    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|[MHI]F[GD4]\.?\s*(?:DATE|DT)?\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
+    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|[MNHI]F[GD4]\.?\s*(?:[D0O]ATE|DT)?|F[GD4]\.?\s*[D0O]ATE\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
     String.raw`(?<k_batch>(?<![A-Z])(?:BATCH\s*(?:NO|NUMBER|NUM|NR)?\.?|B\s?[./]\s?NO\.?|B\.?\s?NO\.?|B\.\s?N\.?|BN|L[O0]T\s*(?:NO|NUMBER|NUM)?\.?|B\s?#|L[O0]T\s?#)(?![A-Z]))`,
   ].join('|'),
   'g',
@@ -316,8 +325,8 @@ interface Row {
   confidence: number;
 }
 
-const LABEL_END = String.raw`(?:L[O0]T|BATCH|B\.?\s?NO\.?|BN|M[FE][GD4]\.?|DATE|DT\.?|EXP\.?|EXPIRY)`;
-const LABEL_START = String.raw`(?:M[FE][GD4]|MFD|EXP|L[O0]T|BATCH|B\.?\s?NO\b|BN\b|MANUF)`;
+const LABEL_END = String.raw`(?:L[O0]T|BATCH|B\.?\s?NO\.?|BN|[MN][FE][GD4]\.?|DATE|DT\.?|EXP\.?|EXPIRY)`;
+const LABEL_START = String.raw`(?:[MN][FE][GD4]|MFD|EXP|L[O0]T|BATCH|B\.?\s?NO\b|BN\b|MANUF)`;
 const GLUED_RE = new RegExp(`(${LABEL_END})(?=${LABEL_START})`, 'g');
 
 /** OCR often runs two labels together ("LotMFG EXP:"): put the space back. */
@@ -362,6 +371,8 @@ interface Acc {
   /** Unlabelled dates and codes, used only when nothing is labelled. */
   looseDates: DateSuggestion[];
   looseBatch: BatchSuggestion[];
+  /** Dates that may be a manufacture date (an ambiguous label layout): never offered as expiry. */
+  suspect: Set<string>;
 }
 
 function keep<T extends { confidence: number }>(map: Map<string, T>, key: string, v: T): void {
@@ -395,6 +406,14 @@ function readCodeText(text: string, conf: number, acc: Acc): void {
   }
 }
 
+/** "Mfg. Lic. No. 123/45/2019" is a licence number, not a batch: blank it out (same length). */
+function noLicence(text: string): string {
+  return text.replace(
+    /\b(?:MFG\.?\s*)?(?:LIC(?:ENCE|ENSE)?|M\.\s?L\.)\.?\s*(?:NO\.?|NUMBER)?\s*[:.]?\s*[A-Z0-9][A-Z0-9/.-]*/g,
+    (m) => ' '.repeat(m.length),
+  );
+}
+
 function readText(text: string, conf: number, acc: Acc): void {
   readCodeText(text, conf, acc);
   const dates = findDates(text);
@@ -418,36 +437,56 @@ function readText(text: string, conf: number, acc: Acc): void {
   const pending: LabelKind[] = [];
   const usedDates = new Set<Found>();
   const usedWords = new Set<string>();
+  const putBatch = (w: string): void => {
+    usedWords.add(w);
+    keep(acc.batch, w, { value: w, confidence: conf * W_LABELLED, source: 'labelled', raw: w });
+  };
+  const putDate = (kind: 'expiry' | 'mfg', f: Found): void => {
+    usedDates.add(f);
+    const d = asSuggestion(f, 'labelled', W_LABELLED);
+    if (d) keep(kind === 'expiry' ? acc.expiry : acc.mfg, d.iso, d);
+  };
   for (const seg of segments) {
     pending.push(seg.kind);
     const segDates = dates.filter(
       (d) => d.start >= seg.offset && d.end <= seg.offset + seg.value.length,
     );
-    const words = batchWords(seg.value, segDates, seg.offset);
+    const words = batchWords(noLicence(seg.value), segDates, seg.offset);
     if (segDates.length === 0 && words.length === 0) continue; // still waiting for its value
-    let di = 0;
-    let wi = 0;
-    for (const kind of pending.splice(0)) {
-      if (kind === 'batch') {
-        const w = words[wi++];
-        if (w) {
-          usedWords.add(w);
-          keep(acc.batch, w, {
-            value: w,
-            confidence: conf * W_LABELLED,
-            source: 'labelled',
-            raw: w,
-          });
+    const labels = pending.splice(0);
+    const needDates = labels.filter((k) => k !== 'batch').length;
+    const needWords = labels.filter((k) => k === 'batch').length;
+    if (segDates.length >= needDates && words.length >= needWords) {
+      // A header row of labels over a row of values: the values follow the labels in order.
+      let di = 0;
+      let wi = 0;
+      for (const kind of labels) {
+        if (kind === 'batch') {
+          const w = words[wi++];
+          if (w) putBatch(w);
+        } else {
+          const f = segDates[di++];
+          if (f) putDate(kind, f);
         }
-      } else {
-        const f = segDates[di++];
-        if (!f) continue;
-        usedDates.add(f);
-        const s = asSuggestion(f, 'labelled', W_LABELLED);
-        if (s) keep(kind === 'expiry' ? acc.expiry : acc.mfg, s.iso, s);
+      }
+    } else {
+      // Fewer values than labels (a box the camera missed). The label right before the values keeps
+      // its own; the earlier, empty labels get nothing. If an expiry label shares the row with a
+      // manufacture label the date could be either: it is neither.
+      const own = labels[labels.length - 1] ?? seg.kind;
+      const f = segDates[0];
+      if (own === 'batch') {
+        const w = words[0];
+        if (w) putBatch(w);
+      } else if (f) {
+        const mfgAmongLabels = labels.includes('mfg');
+        if (own === 'expiry' && mfgAmongLabels) {
+          usedDates.add(f);
+          const d = asSuggestion(f, 'labelled', W_LABELLED);
+          if (d) acc.suspect.add(d.iso);
+        } else putDate(own, f);
       }
     }
-    // Extra dates in an expiry segment ("EXP 06/2027 12/2029"): not trusted, left loose.
   }
 
   // Unlabelled dates and codes on this line.
@@ -457,7 +496,7 @@ function readText(text: string, conf: number, acc: Acc): void {
     if (s) acc.looseDates.push(s);
   }
   if (dates.length > 0 || segments.length > 0) {
-    const looseWordsFrom = segments.length > 0 ? text : lead;
+    const looseWordsFrom = noLicence(segments.length > 0 ? text : lead);
     for (const w of batchWords(looseWordsFrom, dates, 0)) {
       if (usedWords.has(w)) continue;
       if (segments.some((s) => s.kind === 'batch') && !usedWords.size) {
@@ -492,6 +531,7 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
     mfg: new Map(),
     looseDates: [],
     looseBatch: [],
+    suspect: new Set(),
   };
   const rows = rowsFromLines(lines);
   rows.forEach((row, i) => {
@@ -522,7 +562,9 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
   if (expiry.length === 0) {
     const loose = ranked(
       new Map(
-        acc.looseDates.filter((d) => !mfgIso.has(d.iso)).map((d) => [d.iso, d] as const),
+        acc.looseDates
+          .filter((d) => !mfgIso.has(d.iso) && !acc.suspect.has(d.iso))
+          .map((d) => [d.iso, d] as const),
       ).values(),
     );
     if (loose.length >= 2) {
@@ -530,14 +572,16 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
       const byDate = [...loose].sort((a, b) => (a.iso < b.iso ? 1 : -1));
       const latest = byDate[0];
       const earliest = byDate[byDate.length - 1];
-      if (latest) expiry = [latest, ...byDate.slice(1, 3)];
+      if (latest) expiry = [latest];
       if (earliest && acc.mfg.size === 0) acc.mfg.set(earliest.iso, earliest);
     } else {
       expiry = loose;
     }
   }
-  // A date labelled as a manufacture date is never an expiry, whatever else happens.
-  expiry = expiry.filter((d) => !mfgIso.has(d.iso) || acc.expiry.has(d.iso));
+  // A date that ANY pass read as a manufacture date (or that sat ambiguously beside an MFG label)
+  // is never an expiry. If two passes disagree, it is offered as neither.
+  const mfgNow = new Set([...[...acc.mfg.values()].map((d) => d.iso), ...acc.suspect]);
+  expiry = expiry.filter((d) => !mfgNow.has(d.iso));
 
   const batch = ranked(acc.batch.values());
   const looseBatch = ranked(

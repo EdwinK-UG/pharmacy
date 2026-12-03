@@ -5,7 +5,7 @@ import { readPackPhoto } from './pack-ocr.js';
 import { suggestProducts, type ProductCandidate, type ProductSuggestion } from './pack-product.js';
 
 /**
- * Test and evaluation hook (only installed in a build with spikes on, never in a shipped build):
+ * Evaluation hook (installed only by the separate evaluation page apps/web/pack-eval.html, never by the app):
  * lets `pnpm pack:eval` run the same on-device reader on a photo file inside a headless browser.
  * Nothing here talks to a network.
  */

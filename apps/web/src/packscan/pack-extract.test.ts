@@ -199,3 +199,63 @@ describe('extractPackFields: labels OCR runs together or misreads', () => {
     );
   });
 });
+
+describe('extractPackFields: the manufacture date is never the expiry (review cases)', () => {
+  const noMfgAsExpiry = (r: ReturnType<typeof extractPackFields>) => {
+    const mfg = new Set(r.mfg.map((d) => d.month));
+    for (const e of r.expiry) expect(mfg.has(e.month)).toBe(false);
+  };
+
+  it('EXP: MFG: 03/2024 (the expiry box was missed): no expiry', () => {
+    const r = extractPackFields(rows('EXP: MFG: 03/2024'));
+    expect(r.expiry).toEqual([]);
+    noMfgAsExpiry(r);
+  });
+
+  it('two rows where glare lost the expiry value: the MFG value stays the MFG', () => {
+    const r = extractPackFields(rows('EXP. DATE:', 'MFG. DATE: 03/2024'));
+    expect(r.expiry).toEqual([]);
+    expect(r.mfg[0]?.month).toBe('2024-03');
+  });
+
+  it.each([
+    ['B.NO. EXP. MFG. K07 06/27 03/24', 'K07', '2027-06', '2024-03'],
+    ['BATCH EXP MFG AB12 12/26 01/24', 'AB12', '2026-12', '2024-01'],
+    ['LOT MFG EXP: X12 01/24 12/26', 'X12', '2026-12', '2024-01'],
+  ])('a short batch ending in digits does not swallow the date: %s', (text, batch, exp, mfg) => {
+    const r = extractPackFields(rows(text));
+    expect(top(r)).toEqual({ batch, expiry: exp });
+    expect(r.mfg[0]?.month).toBe(mfg);
+  });
+
+  it('the same layouts as a header row over a value row, and as separate boxes', () => {
+    const a = extractPackFields(rows('B.NO.  EXP.  MFG.', 'K07  06/27  03/24'));
+    expect(top(a)).toEqual({ batch: 'K07', expiry: '2027-06' });
+    const b = extractPackFields([
+      ...sameRow(10, 'B.NO.', 'EXP.', 'MFG.'),
+      ...sameRow(50, 'K07', '06/27', '03/24'),
+    ]);
+    expect(top(b)).toEqual({ batch: 'K07', expiry: '2027-06' });
+  });
+
+  it('no labels, two dates: only the later one is an expiry chip', () => {
+    const r = extractPackFields(rows('AB123 03/2024 02/2027'));
+    expect(r.expiry.map((d) => d.month)).toEqual(['2027-02']);
+    expect(r.mfg[0]?.month).toBe('2024-03');
+  });
+
+  it('a licence number is not a batch', () => {
+    const r = extractPackFields(rows('Mfg. Lic. No. 123/45/2019', 'EXP 06/2027'));
+    expect(r.batch).toEqual([]);
+    expect(r.expiry[0]?.month).toBe('2027-06');
+  });
+});
+
+describe('extractPackFields: garbled MFG labels', () => {
+  it('Nfg and FG.0ATE are manufacture labels', () => {
+    expect(extractPackFields(rows('Lot Nfg Exp.', 'PG31', '05/26 04/28')).expiry[0]?.month).toBe(
+      '2028-04',
+    );
+    expect(extractPackFields(rows('FG.0ATE 04/2027')).expiry).toEqual([]);
+  });
+});

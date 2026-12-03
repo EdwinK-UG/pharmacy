@@ -1481,7 +1481,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           <div className="mt-1">
                             <PackPhotoButton
                               testId={`grn-photo-${String(idx)}`}
-                              busy={photo.busy && photoRow === rowKey}
+                              busy={photo.busy}
                               label="Photo"
                               onFile={(f) => {
                                 const id = line.rowId ?? generateUlid();

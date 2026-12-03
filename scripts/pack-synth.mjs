@@ -79,8 +79,19 @@ export function buildSpecs(count, seed) {
       () => String(200000 + Math.floor(r() * 99999)),
       () =>
         `${pick(letters.split(''))}${String(100 + Math.floor(r() * 899))}-${pick(letters.split(''))}`,
+      // short codes ending in digits: they sit right before a date on the same row
+      () => `${pick(letters.split(''))}${String(1 + Math.floor(r() * 98)).padStart(2, '0')}`,
+      () =>
+        `${pick(letters.split(''))}${pick(letters.split(''))}${String(1 + Math.floor(r() * 98)).padStart(2, '0')}`,
     ])();
-    const layout = pick(['row', 'stack', 'blank_batch', 'header']);
+    const layout = pick([
+      'row',
+      'stack',
+      'blank_batch',
+      'header',
+      'header_exp_first',
+      'exp_missing',
+    ]);
     const bl = pick(BATCH_LABELS);
     const el = pick(EXP_LABELS);
     const ml = pick(MFG_LABELS);
@@ -90,7 +101,10 @@ export function buildSpecs(count, seed) {
     if (layout === 'row') lines = [`${ml} ${md}`, `${bl} ${batch}   ${el} ${ed}`];
     else if (layout === 'stack') lines = [`${bl} ${batch}`, `${ml} ${md}`, `${el} ${ed}`];
     else if (layout === 'blank_batch') lines = [bl, `${ml} ${md}  ${el} ${ed}  ${batch}`];
-    else lines = [`${bl}   ${ml}   ${el}`, `${batch}   ${md}   ${ed}`];
+    else if (layout === 'header') lines = [`${bl}   ${ml}   ${el}`, `${batch}   ${md}   ${ed}`];
+    else if (layout === 'header_exp_first')
+      lines = [`${bl}   ${el}   ${ml}`, `${batch}   ${ed}   ${md}`];
+    else lines = [`${bl} ${batch}`, `${el}`, `${ml} ${md}`]; // the expiry value is not printed or lost
     out.push({
       id: `syn${String(i).padStart(3, '0')}`,
       brand,
@@ -345,8 +359,10 @@ export async function generate({ out, count = 40, seed = 1, chromiumPath }) {
         { file: `images/${s.id}-batch.png`, side: 'batch_expiry' },
       ],
       batch: s.batch,
-      expiry: s.expiry,
-      expiry_raw: s.expiryRaw,
+      // exp_missing prints no expiry value at all: the truth is "none", and the reader must not
+      // offer the manufacture date in its place.
+      expiry: s.layout === 'exp_missing' ? null : s.expiry,
+      expiry_raw: s.layout === 'exp_missing' ? null : s.expiryRaw,
       mfg_raw: s.mfgRaw,
       has_2d_code: false,
       print_method: s.tier.method,

@@ -31,7 +31,8 @@ async function photo(page: Page, lines: string[], size = 54): Promise<Buffer> {
 async function seed(page: Page, external: string[]): Promise<void> {
   await page.route('**/*', (route) => {
     const u = route.request().url();
-    if (/^(http:\/\/(127\.0\.0\.1|localhost)|data:|blob:)/.test(u)) return route.continue();
+    if (/^(http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/|data:|blob:)/.test(u))
+      return route.continue();
     external.push(u);
     return route.abort();
   });

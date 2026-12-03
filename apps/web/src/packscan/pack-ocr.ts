@@ -62,7 +62,13 @@ const MAX_SIDE = 1800;
  * stretches the contrast, which brings out grey inkjet dots on varnish.
  */
 export async function prepareImage(blob: Blob, mode: 'plain' | 'contrast'): Promise<Blob> {
-  const bitmap = await createImageBitmap(blob);
+  // A 50 MP phone photo decoded in full is ~200 MB: let the decoder scale big files while it reads.
+  const bitmap =
+    blob.size > 1_500_000
+      ? await createImageBitmap(blob, { resizeWidth: MAX_SIDE, resizeQuality: 'medium' }).catch(
+          () => createImageBitmap(blob),
+        )
+      : await createImageBitmap(blob);
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
   const w = Math.max(1, Math.round(bitmap.width * scale));
   const h = Math.max(1, Math.round(bitmap.height * scale));
