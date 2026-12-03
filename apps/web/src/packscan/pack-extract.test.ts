@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { confidenceBand, extractPackFields, type OcrLine } from './pack-extract.js';
+import { confidenceBand, extractPackFields, withCode, type OcrLine } from './pack-extract.js';
 
 /** Lines top to bottom, one per row (x = 10). */
 function rows(...texts: string[]): OcrLine[] {
@@ -533,4 +533,45 @@ describe('extractPackFields: more garbled labels (round 4)', () => {
 it('EXF (EXP misread) is still an expiry label, so a header row is paired correctly', () => {
   const r = extractPackFields(rows('Batch No. EXF MFG.DATE', 'NC87', '06/2029 07/2027'));
   expect(r.expiry[0]?.month).toBe('2029-06');
+});
+
+describe('extractPackFields: real-photo review asks', () => {
+  it('both an MFG and an EXP label, the EXP value unread: no expiry', () => {
+    const r = extractPackFields(rows('Batch No. K12', 'MFG. DATE 03/2024', 'EXP. DATE', '5'));
+    expect(r.expiry).toEqual([]);
+    const two = extractPackFields(rows('MFG 03/2024', 'EXP', '#', '01/2024'));
+    expect(two.expiry).toEqual([]);
+  });
+
+  it('a lone unlabelled date is offered with LOW confidence (the clerk picks what it is)', () => {
+    const r = extractPackFields(rows('Batch K12 11/2027'));
+    expect(r.expiry[0]?.source).toBe('unlabelled');
+    expect(confidenceBand(r.expiry[0]?.confidence ?? 1)).toBe('low');
+  });
+
+  it('a 2D code leads the suggestions and wins over a differing OCR reading', () => {
+    const ocr = extractPackFields(rows('B.No. A1234  EXP 06/2027'));
+    const merged = withCode(ocr, {
+      batchNo: 'B24017',
+      expiryIso: '2028-06-15',
+      expiryField: '15/06/2028',
+    });
+    expect(merged.batch[0]).toMatchObject({ value: 'B24017', source: 'code_text' });
+    expect(merged.expiry[0]).toMatchObject({
+      iso: '2028-06-15',
+      hasDay: true,
+      source: 'code_text',
+    });
+    expect(merged.batch.map((b) => b.value)).toContain('A1234'); // the OCR reading stays as an alternative
+    expect(merged.expiry.map((d) => d.month)).toContain('2027-06');
+  });
+
+  it('a code with only a batch, or only an expiry, leaves the other field to the OCR', () => {
+    const ocr = extractPackFields(rows('B.No. A1234  EXP 06/2027'));
+    const a = withCode(ocr, { batchNo: 'B1', expiryIso: null, expiryField: null });
+    expect(a.expiry[0]?.month).toBe('2027-06');
+    const b = withCode(ocr, { batchNo: null, expiryIso: '2028-06-30', expiryField: '06/2028' });
+    expect(b.batch[0]?.value).toBe('A1234');
+    expect(b.expiry[0]).toMatchObject({ iso: '2028-06-30', hasDay: false, label: '06/2028' });
+  });
 });

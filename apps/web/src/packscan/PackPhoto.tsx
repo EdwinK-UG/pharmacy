@@ -11,7 +11,7 @@ import type { PackPhotoState } from './use-pack-photo.js';
  * NOTHING is filled in or saved until the clerk taps one. The photo is never stored or sent.
  */
 
-const BAND_TEXT = { high: 'sure', medium: 'check it', low: 'not sure' } as const;
+const BAND_TEXT = { high: 'sure', medium: 'check it', low: 'check this' } as const;
 
 export function PackPhotoButton({
   onFile,
@@ -77,20 +77,27 @@ function Chip({
   band,
   note,
   onUse,
+  useLabel = 'Use',
 }: {
   testId: string;
   text: string;
   band: 'high' | 'medium' | 'low';
   note?: string;
   onUse?: (() => void) | undefined;
+  useLabel?: string;
 }) {
   return (
-    <span className="inline-flex items-center gap-2 rounded-md border border-hairline px-2 py-1 text-sm">
+    <span
+      data-band={band}
+      className={`inline-flex items-center gap-2 rounded-md border px-2 py-1 text-sm ${
+        band === 'low' ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-hairline'
+      }`}
+    >
       <span className="font-mono font-semibold" data-testid={`${testId}-value`}>
         {text}
       </span>
       <span
-        className="text-[11px] text-fg-3"
+        className={`text-[11px] ${band === 'low' ? 'font-semibold text-amber-800' : 'text-fg-3'}`}
         data-band={band}
         data-testid={`${testId}-conf`}
         title="How sure the reader is. It can misread dots and curved print: check it against the pack."
@@ -100,7 +107,7 @@ function Chip({
       </span>
       {onUse && (
         <Button size="sm" variant="primary" data-testid={`${testId}-use`} onClick={onUse}>
-          Use
+          {useLabel}
         </Button>
       )}
     </span>
@@ -132,7 +139,11 @@ export function PackPhotoPanel({
   const { batch, expiry, mfg } = r.fields;
   const nothing = batch.length === 0 && expiry.length === 0 && photo.products.length === 0;
   const dateNote = (d: DateSuggestion): string | undefined =>
-    d.source === 'unlabelled' ? 'no label on the pack text' : undefined;
+    d.source === 'code_text'
+      ? 'from the 2D code'
+      : d.source === 'unlabelled'
+        ? 'date found, label unclear'
+        : undefined;
   return (
     <div
       className="mt-2 rounded-lg border border-hairline p-3 text-sm"
@@ -156,7 +167,13 @@ export function PackPhotoPanel({
               testId={`${testId}-batch-${String(i)}`}
               text={b.value}
               band={confidenceBand(b.confidence)}
-              note={b.source === 'unlabelled' ? 'no label found' : undefined}
+              note={
+                b.source === 'code_text'
+                  ? 'from the 2D code'
+                  : b.source === 'unlabelled'
+                    ? 'no label found'
+                    : undefined
+              }
               onUse={onUseBatch ? () => onUseBatch(b.value) : undefined}
             />
           ))}
@@ -173,6 +190,7 @@ export function PackPhotoPanel({
               band={confidenceBand(d.confidence)}
               note={dateNote(d)}
               onUse={onUseExpiry ? () => onUseExpiry(d.label) : undefined}
+              useLabel={d.source === 'unlabelled' ? "It's the expiry" : 'Use'}
             />
           ))}
         </div>

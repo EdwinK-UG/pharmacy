@@ -1,4 +1,5 @@
-import { extractPackFields, type OcrLine, type PackExtraction } from './pack-extract.js';
+import { packFieldsFromScan, type PackFields } from '../products/scan-code.js';
+import { extractPackFields, withCode, type OcrLine, type PackExtraction } from './pack-extract.js';
 
 /**
  * Reads the text on a photo of a pack with the offline PaddleOCR models the invoice photo reader
@@ -55,7 +56,7 @@ function toLines(items: readonly PaddleItem[]): OcrLine[] {
   return out;
 }
 
-const MAX_SIDE = 1800;
+const MAX_SIDE = 1400;
 
 /**
  * Phone photos are large; the models are small. Scales to a working size, and (for the second pass)
@@ -124,13 +125,10 @@ export async function prepareImage(blob: Blob, mode: 'plain' | 'contrast'): Prom
 export interface PackReading {
   lines: OcrLine[];
   fields: PackExtraction;
+  /** Batch and expiry of a GS1 DataMatrix found in the photo (exact, preferred over the OCR). */
+  code: PackFields | null;
   /** Milliseconds for the whole read. */
   ms: number;
-}
-
-/** True when the extraction has what a clerk needs (an expiry and a batch). */
-function complete(f: PackExtraction): boolean {
-  return f.expiry.length > 0 && f.batch.length > 0;
 }
 
 /**
@@ -144,12 +142,25 @@ export async function readPackPhoto(
     const res = await e.predict(img);
     return toLines(res[0]?.items ?? []);
   },
+  decodeCode: (img: Blob) => Promise<string | null> = async (img) => {
+    const { decodeDataMatrixFromBlob } = await import('../pos/zxing-scanner.js');
+    return decodeDataMatrixFromBlob(img);
+  },
 ): Promise<PackReading> {
   const t0 = performance.now();
-  const first = await recognize(await prepareImage(file, 'plain'));
+  const plain = await prepareImage(file, 'plain');
+  // The 2D code (if the photo has one) is decoded alongside the OCR: it is exact, so it wins.
+  const codePromise = decodeCode(plain)
+    .then((text) => (text ? packFieldsFromScan(text) : null))
+    .catch(() => null);
+  const first = await recognize(plain);
+  const code = await codePromise;
   let lines = first;
   let fields = extractPackFields(first);
-  if (!complete(fields)) {
+  // With both batch and expiry from the code there is nothing more to read: skip the second pass.
+  // A second pass (contrast stretched, for faint grey print) costs as much as the first, so it runs
+  // only when no expiry was found; a missing batch alone does not trigger it.
+  if (fields.expiry.length === 0 && !code?.expiryIso) {
     const second = await recognize(await prepareImage(file, 'contrast')).catch(() => []);
     const f2 = extractPackFields(second);
     const score = (f: PackExtraction): number =>
@@ -168,5 +179,6 @@ export async function readPackPhoto(
       return true;
     });
   }
-  return { lines, fields, ms: Math.round(performance.now() - t0) };
+  if (code) fields = withCode(fields, code);
+  return { lines, fields, code, ms: Math.round(performance.now() - t0) };
 }

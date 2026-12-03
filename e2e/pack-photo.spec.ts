@@ -165,3 +165,26 @@ test('count screen: tapping Edit on another line lets go of the photo reading', 
   await page.getByTestId('oc-edit').first().click();
   await expect(page.getByTestId('oc-photo-panel')).toHaveCount(0);
 });
+
+test('receive: a date with no label is shown as "check this", and the clerk must say it is the expiry', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await seed(page, []);
+  await page.getByTestId('nav-receiving').click();
+  await page.getByTestId('grn-add-line-btn').click();
+  await page.getByTestId('grn-line-product-0').selectOption('prod-e2e-pcm');
+  await page.getByTestId('grn-photo-0-file').setInputFiles({
+    name: 'side.png',
+    mimeType: 'image/png',
+    buffer: await photo(page, ['Batch No. ZT5012', '11/2027']),
+  });
+  const chip = page.getByTestId('grn-photo-0-expiry-0-conf');
+  await expect(chip).toContainText('date found, label unclear', { timeout: 120_000 });
+  await expect(chip).toHaveAttribute('data-band', 'low');
+  await expect(chip).toContainText('check this');
+  await expect(page.getByTestId('grn-photo-0-expiry-0-use')).toHaveText("It's the expiry");
+  await expect(page.getByTestId('grn-line-expiry-0')).toHaveValue('');
+  await page.getByTestId('grn-photo-0-expiry-0-use').click();
+  await expect(page.getByTestId('grn-line-expiry-0')).toHaveValue('2027-11-30');
+});

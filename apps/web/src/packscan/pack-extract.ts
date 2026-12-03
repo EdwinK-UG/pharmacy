@@ -469,6 +469,8 @@ interface Acc {
   mfgOpen: boolean;
   /** An EXP label was seen (with or without a value). */
   expSeen: boolean;
+  /** A MFG label was seen on the pack (with or without a value). */
+  mfgSeen: boolean;
   /** Every month a date was read in, labelled or not. */
   allMonths: Set<string>;
 }
@@ -479,7 +481,7 @@ function keep<T extends { confidence: number }>(map: Map<string, T>, key: string
 }
 
 const W_LABELLED = 1;
-const W_UNLABELLED_DATE = 0.55;
+const W_UNLABELLED_DATE = 0.4;
 const W_UNLABELLED_BATCH = 0.4;
 const W_CODE_TEXT = 1;
 
@@ -548,6 +550,7 @@ function readText(text: string, conf: number, acc: Acc): void {
   };
   for (const seg of segments) {
     if (seg.kind === 'expiry') acc.expSeen = true;
+    if (seg.kind === 'mfg') acc.mfgSeen = true;
     pending.push(seg.kind);
     const segDates = dates.filter(
       (d) => d.start >= seg.offset && d.end <= seg.offset + seg.value.length,
@@ -647,6 +650,7 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
     suspect: new Set(),
     mfgOpen: false,
     expSeen: false,
+    mfgSeen: false,
     allMonths: new Set(),
   };
   const rows = rowsFromLines(lines);
@@ -773,4 +777,45 @@ export function confidenceBand(c: number): 'high' | 'medium' | 'low' {
   if (c >= 0.75) return 'high';
   if (c >= 0.45) return 'medium';
   return 'low';
+}
+
+/**
+ * Batch and expiry read from a GS1 DataMatrix in the same photo. They are exact (no OCR), so they
+ * lead the suggestions and are marked as coming from the pack's 2D code.
+ */
+export function codeSuggestions(code: {
+  batchNo: string | null;
+  expiryIso: string | null;
+  expiryField: string | null;
+}): { batch: BatchSuggestion | null; expiry: DateSuggestion | null } {
+  const batch: BatchSuggestion | null = code.batchNo
+    ? { value: code.batchNo, confidence: 0.99, source: 'code_text', raw: code.batchNo }
+    : null;
+  let expiry: DateSuggestion | null = null;
+  const m = code.expiryIso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(code.expiryIso) : null;
+  if (m && code.expiryField) {
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const monthEnd = day === lastDay(year, month);
+    expiry = makeDate(year, month, monthEnd ? null : day, 'code_text', code.expiryField, 0.99);
+  }
+  return { batch, expiry };
+}
+
+/** Puts the 2D code's batch and expiry first, ahead of what the OCR read. */
+export function withCode(
+  fields: PackExtraction,
+  code: Parameters<typeof codeSuggestions>[0],
+): PackExtraction {
+  const c = codeSuggestions(code);
+  return {
+    batch: c.batch
+      ? [c.batch, ...fields.batch.filter((b) => b.value !== c.batch?.value)].slice(0, 3)
+      : fields.batch,
+    expiry: c.expiry
+      ? [c.expiry, ...fields.expiry.filter((d) => d.month !== c.expiry?.month)].slice(0, 3)
+      : fields.expiry,
+    mfg: fields.mfg,
+  };
 }
