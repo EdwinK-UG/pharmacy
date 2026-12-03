@@ -164,6 +164,8 @@ export interface PageStats {
   withRate: number;
   /** Rows whose qty x rate = amount as read. */
   agreeing: number;
+  /** What the column snapping did on this page ('applied', 'clean', 'clusters_3', ...); null when not tried. */
+  snap: string | null;
   /** The layout-fit check emptied the page. */
   fitRejected: boolean;
   /** Lines the page gave. */
@@ -811,13 +813,18 @@ function clusterX(values: number[], gap: number): number[][] {
 export function snapColumnsToData(
   columns: readonly PxColumn[],
   tokens: readonly PositionedTextToken[],
+  info?: { status: string },
 ): PxColumn[] {
+  const done = (status: string, cols: PxColumn[] = [...columns]): PxColumn[] => {
+    if (info) info.status = status;
+    return cols;
+  };
   const idx = (k: PhotoColumnKey): number => columns.findIndex((c) => c.key === k);
   const ie = idx('expiryDate');
   const ir = idx('unitCostUgx');
   const ia = idx('lineTotalUgx');
   // only when expiry, rate and amount sit side by side: a column between them would be swallowed
-  if (ie < 0 || ir !== ie + 1 || ia !== ir + 1) return [...columns];
+  if (ie < 0 || ir !== ie + 1 || ia !== ir + 1) return done('not_adjacent');
   const h = median(tokens.map((t) => t.height ?? 0).filter((v) => v > 0)) || 20;
   const maxMove = 8 * h;
   const expiryAll = tokens.filter(
@@ -836,15 +843,16 @@ export function snapColumnsToData(
   const yLo = Math.min(...expiryToks.map((t) => t.y)) - h;
   const yHi = Math.max(...expiryToks.map((t) => t.y)) + h;
   const moneyToks = moneyAll.filter((t) => t.y >= yLo && t.y <= yHi);
-  if (expiryAll.length < 3 || moneyAll.length < 6) return [...columns];
+  if (expiryAll.length < 3 || moneyAll.length < 6) return done('few_boxes');
   const clusters = clusterX(
     moneyToks.map((t) => tokenRight(t)),
     2.5 * h,
   ).filter((c) => c.length >= 2);
   // rate and amount are the two clusters nearest the carried boundaries, in order
-  if (expiryToks.length < 3 || moneyToks.length < 6) return [...columns];
+  if (expiryToks.length < 3 || moneyToks.length < 6) return done('few_boxes');
   // exactly rate and amount: a third money column (discount, tax) makes the clusters ambiguous
-  if (clusters.length !== 2) return [...columns];
+  if (clusters.length !== 2)
+    return done(`clusters_${clusters.length >= 4 ? '4plus' : String(clusters.length)}`);
   const rc = columns[ir] as PxColumn;
   const ac = columns[ia] as PxColumn;
   const rateRight = Number.isFinite(rc.xMax) ? rc.xMax : (rc.xMin as number) + 4 * h;
@@ -864,13 +872,13 @@ export function snapColumnsToData(
       amountCluster = hi;
     }
   }
-  if (!rateCluster || !amountCluster) return [...columns];
+  if (!rateCluster || !amountCluster) return done('no_pair');
   // the data must lie near where the columns were (at most 8 text heights away)
   if (
     Math.abs(mid(rateCluster) - rateRight) > maxMove ||
     Math.abs(mid(amountCluster) - amountRight) > maxMove
   )
-    return [...columns];
+    return done('far');
   // Already clean: every expiry, rate and amount box sits inside its own carried column. Nothing to fix.
   const centre = (t: PositionedTextToken): number => t.x + (t.width ?? 0) / 2;
   const inside = (t: PositionedTextToken, c: PxColumn): boolean =>
@@ -883,10 +891,10 @@ export function snapColumnsToData(
     rateToks.every((t) => inside(t, rc)) &&
     amountToks.every((t) => inside(t, ac))
   )
-    return [...columns];
+    return done('clean');
   const rateMax = Math.max(...rateCluster);
   const amountMax = Math.max(...amountCluster);
-  if (rateMax >= amountMax) return [...columns];
+  if (rateMax >= amountMax) return done('unordered');
   const rateMin = Math.min(...rateToks.map((t) => t.x));
   const amountMin = Math.min(...amountToks.map((t) => t.x));
   const expiryMax = Math.max(...expiryToks.map((t) => tokenRight(t)));
@@ -901,16 +909,16 @@ export function snapColumnsToData(
   };
   const b1 = (expiryMax + rateMin) / 2; // expiry | rate
   const b2 = (rateMax + amountMin) / 2; // rate | amount
-  if (!(expiryMin < b1 && b1 < b2)) return [...columns];
+  if (!(expiryMin < b1 && b1 < b2)) return done('unordered');
   const ok =
     move(ie, 'xMax', b1) && move(ir, 'xMin', b1) && move(ir, 'xMax', b2) && move(ia, 'xMin', b2);
-  if (!ok) return [...columns];
+  if (!ok) return done('refused');
   // the column after amount (tax) starts where amount's figures end; the amount column reaches them
   if (Number.isFinite(ac.xMax) && ac.xMax < amountMax) {
     move(ia, 'xMax', amountMax + h);
     if (ia + 1 < next.length) move(ia + 1, 'xMin', amountMax + h);
   }
-  return next;
+  return done('applied', next);
 }
 
 function parsePage(
@@ -935,6 +943,7 @@ function parsePage(
   // Which columns to use.
   let layout: PhotoColumnLayout | null = null;
   let columns: PxColumn[] | null = null;
+  let snapStatus: string | null = null;
   if (options.columnOverride) {
     layout = { ...options.columnOverride, source: 'override' };
   } else if (header && header.distinctKeys >= 4) {
@@ -967,7 +976,9 @@ function parsePage(
             )
           : fromFractions(layout.columns, pageWidth);
     if (flags.cleanup && (layout.source === 'carry' || layout.source === 'template')) {
-      columns = snapColumnsToData(columns, rowTokens);
+      const info = { status: 'none' };
+      columns = snapColumnsToData(columns, rowTokens, info);
+      snapStatus = info.status;
     }
   }
   // A header row exists only when the header was read on this page; with a template or carried
@@ -1033,6 +1044,7 @@ function parsePage(
     droppedNoName: 0,
     withRate: 0,
     agreeing: 0,
+    snap: snapStatus,
     fitRejected: false,
     lines: 0,
   };
