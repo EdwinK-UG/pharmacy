@@ -1,6 +1,6 @@
 import { DEFAULT_READER_FLAGS } from '@dawa/ingest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { READER_FLAGS_STORAGE_KEY, resolveReaderFlags } from './reader-flags.js';
+import { READER_FLAGS_STORAGE_KEY, resolveOcrMaxSide, resolveReaderFlags } from './reader-flags.js';
 
 function stubStorage(value: string | null | Error): void {
   vi.stubGlobal('localStorage', {
@@ -36,5 +36,17 @@ describe('resolveReaderFlags', () => {
     expect(resolveReaderFlags()).toEqual(DEFAULT_READER_FLAGS);
     stubStorage(new Error('denied'));
     expect(resolveReaderFlags()).toEqual(DEFAULT_READER_FLAGS);
+  });
+});
+
+describe('resolveOcrMaxSide', () => {
+  it('reads ocr-max-side from the same setting, undefined otherwise', () => {
+    stubStorage('+blue-ink,ocr-max-side=3000');
+    expect(resolveOcrMaxSide()).toBe(3000);
+    expect(resolveReaderFlags().blueInk).toBe(true);
+    stubStorage(null);
+    expect(resolveOcrMaxSide()).toBeUndefined();
+    stubStorage(new Error('denied'));
+    expect(resolveOcrMaxSide()).toBeUndefined();
   });
 });

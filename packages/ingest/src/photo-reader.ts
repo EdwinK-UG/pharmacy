@@ -73,10 +73,15 @@ export const READER_FLAG_NAMES = {
  */
 export function parseReaderFlags(spec: string | null | undefined): ReaderFlags {
   const text = (spec ?? '').trim().toLowerCase();
-  if (text === '' || text === 'default') return { ...DEFAULT_READER_FLAGS };
-  if (text === 'none' || text === 'baseline') return { ...READER_FLAGS_NONE };
-  if (text === 'all') return { ...READER_FLAGS_ALL };
-  const parts = text.split(/[\s,]+/).filter(Boolean);
+  // `ocr-max-side=N` is a setting, not a flag (see `parseOcrMaxSide`): ignore it here.
+  const flagText = text
+    .split(/[\s,]+/)
+    .filter((p) => p && !p.replace(/^[+-]/, '').startsWith('ocr-max-side='))
+    .join(',');
+  if (flagText === '' || flagText === 'default') return { ...DEFAULT_READER_FLAGS };
+  if (flagText === 'none' || flagText === 'baseline') return { ...READER_FLAGS_NONE };
+  if (flagText === 'all') return { ...READER_FLAGS_ALL };
+  const parts = flagText.split(',').filter(Boolean);
   const relative = parts.some((p) => p.startsWith('+') || p.startsWith('-'));
   const flags: ReaderFlags = relative ? { ...DEFAULT_READER_FLAGS } : { ...READER_FLAGS_NONE };
   for (const part of parts) {
@@ -87,6 +92,17 @@ export function parseReaderFlags(spec: string | null | undefined): ReaderFlags {
     flags[key] = on;
   }
   return flags;
+}
+
+/**
+ * The OCR picture size from the same setting string as the flags: `ocr-max-side=3000` (800..6000),
+ * for example `all,ocr-max-side=3000`. Undefined when absent or out of range (the default applies).
+ * Lets a pilot PC go back to a larger (or smaller) picture without a new release.
+ */
+export function parseOcrMaxSide(spec: string | null | undefined): number | undefined {
+  const m = /(?:^|[\s,])ocr-max-side=(\d{3,5})(?=$|[\s,])/i.exec(spec ?? '');
+  const n = m?.[1] ? Number(m[1]) : NaN;
+  return Number.isFinite(n) && n >= 800 && n <= 6000 ? n : undefined;
 }
 
 export function describeReaderFlags(flags: ReaderFlags): string {

@@ -8,7 +8,6 @@
 ## Context
 
 M06 implements the Tier 0 (T0) exact extraction pipeline for structured supplier invoices:
-
 1. Spreadsheets (`.xlsx` / `.xls`) uploaded via the Receiving column-mapping wizard.
 2. Digital PDFs (`.pdf`) with an embedded text layer, reconstructed into rows/columns via `(x, y)` coordinates without invoking OCR.
 
@@ -18,10 +17,10 @@ Both parsers must run 100% offline inside both the PWA browser and the Tauri 2 W
 
 We adopt two pinned open-source libraries:
 
-| Package                       | Pinned Version | Licence    | Scope                                                             |
-| ----------------------------- | -------------- | ---------- | ----------------------------------------------------------------- |
-| `xlsx` (SheetJS CE)           | `0.18.5`       | Apache-2.0 | `@dawa/ingest` — `.xlsx` / `.xls` worksheet extraction            |
-| `pdfjs-dist` (Mozilla PDF.js) | `6.5.438`      | Apache-2.0 | `@dawa/web` — lazy-loaded T0 PDF text-layer coordinate extraction |
+| Package | Pinned Version | Licence | Scope |
+| --- | --- | --- | --- |
+| `xlsx` (SheetJS CE) | `0.18.5` | Apache-2.0 | `@dawa/ingest` — `.xlsx` / `.xls` worksheet extraction |
+| `pdfjs-dist` (Mozilla PDF.js) | `6.5.438` | Apache-2.0 | `@dawa/web` — lazy-loaded T0 PDF text-layer coordinate extraction |
 
 ### Bundle, Offline & Security Considerations
 

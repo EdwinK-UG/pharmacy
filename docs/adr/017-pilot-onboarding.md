@@ -44,7 +44,7 @@ complete catalogue and stock list in a few days without closing the shop.
 ### 2. Opening stock is ops, never a quantity write
 
 - New ops `opening_stock.counted` (a batch + an opening `receive` movement with `ref_type
-'opening_count'`), `opening_stock.voided` (a reversing `adjust` movement) and `opening_section.finished`.
+  'opening_count'`), `opening_stock.voided` (a reversing `adjust` movement) and `opening_section.finished`.
   Permission: `stock.adjust` (owner, pharmacist, stock clerk). Projections `opening_count_sections` and
   `opening_count_entries` are rebuilt from the ops; rebuild parity is tested.
 - **Each line is written the moment it is added**, so a power cut loses nothing and a restart resumes from
@@ -108,12 +108,13 @@ every remaining `up` from the first rebuilding step, performs **one** rebuild, t
 - **Non-drug dictionary** (`non-drug-dictionary.ts`): about 50 generic items (names, kind, unit names; no
   brands, no pack quantities, nothing clinical). Searched next to the NDA register with a source tag.
 - **Matcher** (`reference-match.ts`, exported from `@dawa/core/reference`): `rankCandidates(description, entries,
-{strength, form, packBaseQty})` returns ranked, scored candidates, tolerating a misspelt or cut-short name. A
+  {strength, form, packBaseQty})` returns ranked, scored candidates, tolerating a misspelt or cut-short name. A
   line that looks like a consumable gets non-drug candidates and **never** an NDA drug. It reads names only
   (quantities, batches and prices in the text do not move the result). **It is not wired into `matchInvoiceLine`:**
   when it is (P2, reader improvements) the catalogue and supplier aliases must win first and candidates are only
   suggestions the person confirms.
 - Reports group by kind where there is no therapeutic class; low-stock counts no-expiry stock as sellable.
+
 
 ## Addendum (P1b): the dictionary is a union of four NDA files
 

@@ -6,15 +6,15 @@ started**.
 
 ## Features and dependencies
 
-| Feature                                                                                       | Depends on                                               | Notes for the pilot                                                                                                      |
-| --------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **Stock taking**: daily cycle counts, several phones counting at once, blind counts (PLAN §7) | Products and batches (M04)                               | Multi-phone counting needs the LAN hub, so build that first                                                              |
-| **Multi-till / LAN hub** (PLAN §3.4 `lan-hub`)                                                | Core ledger (M03)                                        | The main PC acts as hub for phones and a second till, with no internet                                                   |
-| **Prescription Book, Classified Drugs Book, controlled-drug register** (PLAN §4.4, §4.6)      | POS (M05)                                                | Off by default, per standing decisions. Switch them on to try them                                                       |
-| **Assisted dispensing** (PLAN §9)                                                             | POS (M05), plus **product-owner documents and sign-off** | Build the engine first with a clearly marked _TEST ONLY_ sample pack. Real rules come only from reviewed guideline packs |
-| **Adverse-reaction reporting and recalls** (pharmacovigilance)                                | Sales with batches (M05)                                 | The export needs the NDA reporting format                                                                                |
-| **Forecasting and reorder suggestions** (PLAN §8.3)                                           | Sales history                                            | Poor on day one unless past sales are imported (Excel, an old system, stock cards)                                       |
-| **SMS alerts**                                                                                | An SMS provider account                                  | Interface exists (M08). Needs a provider choice and sender-name registration                                             |
+| Feature | Depends on | Notes for the pilot |
+|---|---|---|
+| **Stock taking**: daily cycle counts, several phones counting at once, blind counts (PLAN §7) | Products and batches (M04) | Multi-phone counting needs the LAN hub, so build that first |
+| **Multi-till / LAN hub** (PLAN §3.4 `lan-hub`) | Core ledger (M03) | The main PC acts as hub for phones and a second till, with no internet |
+| **Prescription Book, Classified Drugs Book, controlled-drug register** (PLAN §4.4, §4.6) | POS (M05) | Off by default, per standing decisions. Switch them on to try them |
+| **Assisted dispensing** (PLAN §9) | POS (M05), plus **product-owner documents and sign-off** | Build the engine first with a clearly marked *TEST ONLY* sample pack. Real rules come only from reviewed guideline packs |
+| **Adverse-reaction reporting and recalls** (pharmacovigilance) | Sales with batches (M05) | The export needs the NDA reporting format |
+| **Forecasting and reorder suggestions** (PLAN §8.3) | Sales history | Poor on day one unless past sales are imported (Excel, an old system, stock cards) |
+| **SMS alerts** | An SMS provider account | Interface exists (M08). Needs a provider choice and sender-name registration |
 
 Estimated **5–7 extra milestones**.
 
@@ -32,8 +32,8 @@ GitHub repo:
   only one production branch, and the default branch `claude/nice-rubin-dz8yqk` is production,
   below). It is built with a **test** licence key and has a "Load sample data" button. Prints
   are stamped `TEST — NOT FOR SALE`, so the owner can test selling without issuing real
-  licences. _(Deviation from the first draft of this note, which put staging on the default
-  branch; see ADR-016. The branch names are configurable.)_
+  licences. *(Deviation from the first draft of this note, which put staging on the default
+  branch; see ADR-016. The branch names are configurable.)*
 - **Production:** the **default branch**, built with the **real** vendor public key. This is
   what subscription customers will open later. Their data stays in their browser or desktop. Cloud sync
   and backup (Cloudflare Workers + Durable Objects, PLAN §3.4) is Phase 3.
@@ -125,7 +125,6 @@ GitHub repo:
   codes are to be agreed with the product owner. When assisted dispensing is on, the
   accepted guideline dose fills these fields. Translations and pictogram meanings must be
   reviewed by the product owner, and no clinical text is invented.
-
 - **Direct TSPL output for label printers** (e.g. Xprinter XP-365B). Today labels print via
   the Windows driver (HTML fallback). Raw ESC/POS suits receipts only.
 
@@ -159,7 +158,6 @@ Superseded: the original note proposed the Antigravity agent. From M07 the proje
 
 These are self-contained packages with little overlap with M13/M14, so they can be built in
 parallel:
-
 - `@dawa/forecast`: pure TypeScript engine (method selection, stock-out correction,
   expiry-capped reorder quantities) with tests on the demo dataset
 - `@dawa/cds`: assisted-dispensing engine, guideline-pack schema, the TEST-ONLY sample pack

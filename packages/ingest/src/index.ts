@@ -79,6 +79,7 @@ export {
   describeReaderFlags,
   LOCAL_PADDLE_ASSETS,
   ocrItemsToTokens,
+  parseOcrMaxSide,
   parseReaderFlags,
   preprocessPhoto,
   READER_FLAG_NAMES,

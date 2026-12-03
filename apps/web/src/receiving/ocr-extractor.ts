@@ -9,7 +9,7 @@ import {
   type ReconstructResult,
 } from '@dawa/ingest';
 
-import { resolveReaderFlags } from './reader-flags.js';
+import { resolveOcrMaxSide, resolveReaderFlags } from './reader-flags.js';
 
 let cachedOcr: Promise<OcrEngine> | null = null;
 
@@ -50,7 +50,11 @@ export async function extractInvoiceFromImageFile(
 ): Promise<PhotoExtraction> {
   const flags = options.flags ?? resolveReaderFlags();
   const engine = await ocrEngine();
-  const newPages = await readPhotoPages([file], engine, { flags });
+  const maxSide = resolveOcrMaxSide();
+  const newPages = await readPhotoPages([file], engine, {
+    flags,
+    ...(maxSide ? { maxDecodeSide: maxSide } : {}),
+  });
   const pages = [...(options.previousPages ?? []), ...newPages];
   return {
     draft: rereadFromTokens(pages, {

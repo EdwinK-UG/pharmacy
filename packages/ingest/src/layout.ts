@@ -152,7 +152,8 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
     pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i,
   },
   { key: 'description', pattern: /\b(item|description|product|particulars|drug|medicine)\b/i },
-  { key: 'pack', pattern: /\b(pack|uom|unit|size)\b/i },
+  // "Unit Price" / "Unit Cost" is the rate column, not the pack
+  { key: 'pack', pattern: /\b(pack|uom|size)\b|\bunit\b(?!\s*(?:price|cost|rate))/i },
   { key: 'batchNo', pattern: /\b(batch|lot|b\.?\s*no)\b/i },
   { key: 'expiryDate', pattern: /\b(exp|expiry|exp\.?\s*date)\b/i },
   { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty)\b/i },
@@ -291,8 +292,12 @@ function splitMergedHeaderTokens(tokens: readonly PositionedTextToken[]): Positi
     const pieces: string[][] = [];
     let current: string[] = [];
     let currentKey: PhotoColumnKey | null = null;
-    for (const w of words) {
-      const k = keyOf(w);
+    for (const [wi, w] of words.entries()) {
+      // "Unit Price" / "Unit Cost" is one rate header, not a pack cell followed by a price cell.
+      const k =
+        /^unit$/i.test(w) && /^(?:price|cost|rate)$/i.test(words[wi + 1] ?? '')
+          ? 'unitCostUgx'
+          : keyOf(w);
       if (k !== null && currentKey !== null && k !== currentKey) {
         pieces.push(current);
         current = [];
@@ -415,7 +420,7 @@ function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): P
     }
   }
   if (best && SHORT_ONLY_KEYS.has(best.key) && tok.text.replace(/[^A-Za-z]/g, '').length >= 3) {
-    // The serial-number column holds short figures: a token with a word in it never belongs to it. It goes to the text column it overlaps most (a header box that runs wide into the
+    // The serial-number column holds short figures: a token with a word in it never belongs to it. It goes to the description column (a header box that runs wide into the
     // description column must not swallow the descriptions).
     const desc = columns.find((c) => c.key === 'description');
     if (desc) return desc.key;
@@ -668,6 +673,10 @@ function parsePage(
       // number, a date): a table line has a quantity and a price.
       if (!hasHeaderRow) {
         if (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed)) continue;
+        // The columns include a rate: a table line has one. (A totals or notes page read through the
+        // carried columns -- "Payment terms | 30 days | 1,250,000" -- has a quantity and an amount
+        // but no rate, and must not become a line.)
+        if (unitCostUgx === 0 && layout?.columns.some((c) => c.key === 'unitCostUgx')) continue;
         // With no header to confirm the columns (a saved layout, carried columns) a table line is
         // stricter: a name with letters in it and, for a SAVED layout (not columns carried from page 1 of the same
         // invoice), figures that agree with each other. Junk read
@@ -747,8 +756,8 @@ function parsePage(
     }
   }
 
-  if (layout?.source === 'template') {
-    // Does the saved layout fit this page? Of the rows that have qty, rate and amount, at least
+  if (layout?.source === 'template' || layout?.source === 'carry') {
+    // Does the saved (or carried) layout fit this page? Of the rows that have qty, rate and amount, at least
     // 60 % must agree (qty x rate = amount). A genuinely misread row then stays, amber, instead of
     // vanishing; a layout that fits nothing (sideways page, other supplier) yields no lines.
     const full = fit.filter((f): f is boolean => f !== null);
@@ -757,7 +766,9 @@ function parsePage(
     // rows must not empty the page).
     const fits = full.length < 3 ? agreeing >= 1 : agreeing / full.length >= 0.6;
     if (full.length > 0 && !fits) {
-      templateRejected = true;
+      // Only a saved layout is reported as "did not fit": a carried page that fits nothing is simply
+      // a page with no table (totals, notes).
+      templateRejected = layout.source === 'template';
       return {
         supplierName,
         invoiceNo,
@@ -769,7 +780,7 @@ function parsePage(
         templateRejected,
       };
     }
-    if (lines.length === 0) templateRejected = true;
+    if (lines.length === 0 && layout.source === 'template') templateRejected = true;
   }
   return {
     supplierName,
@@ -858,6 +869,8 @@ export function reconstructInvoiceFromPages(
     confidences,
     layout: firstLayout,
     pageLayoutSources: sources,
-    templateRejected: anyRejected,
+    // The hint is for an invoice the saved layout gave nothing for; a totals-only last page among
+    // pages that read fine must not replace "extracted N lines".
+    templateRejected: anyRejected && lines.length === 0,
   };
 }

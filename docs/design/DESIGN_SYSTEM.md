@@ -18,30 +18,30 @@ Appearance menu can force Light or Dark (`<html data-theme="light|dark">`). Tail
 same variables (`index.css`, `@theme inline`): `bg-glass-1`, `text-fg-2`, `rounded-ds-lg`, `bg-area-stock-soft`,
 `text-st-expired-ink`, `shadow-ds-2` and so on, so they follow theme, brand pack and reduced-effects mode.
 
-| Group                 | Tokens                                                                                                                                                                                              |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Brand (from the pack) | `--brand-primary-*` (shades), `--brand-primary-rgb`, `--brand-secondary` (primary drifting towards blue, derived), `--brand-accent-rgb`; `--accent`, `--accent-ink`, `--grad-brand`, `--grad-warm`  |
-| Text                  | `--fg-1` (main), `--fg-2` (secondary), `--fg-3` (tertiary, still AA), `--fg-on-brand`                                                                                                               |
-| Surfaces              | `--canvas`, glass levels `--glass-0` (inset) `-1` (panel) `-2` (raised, toolbars) `-3` (overlay, modals), `--glass-edge`, `--hairline`, `--field-bg`, `--scrim`, `--hover`, `--press`, `--selected` |
-| Blur                  | `--bf` (panels), `--bf-strong` (overlays); both `none` in reduced mode                                                                                                                              |
-| Depth                 | `--shadow-1..3`, `--inner-light`                                                                                                                                                                    |
-| Radius                | `--r-xs` 6, `--r-sm` 10, `--r-md` 14, `--r-lg` 20, `--r-xl` 28, `--r-pill`                                                                                                                          |
-| Spacing               | `--sp-1..6` (4 px base)                                                                                                                                                                             |
-| Type                  | `--font-ui` (system stack: shows SF on Mac, Segoe UI Variable on Windows), `--font-mono`, `--fs-xs..2xl`, `--fs-display`; `.ds-num` for tabular figures (money, counts)                             |
-| Motion                | `--ease-spring` (gentle overshoot), `--ease-out`, `--dur-fast/med/slow` (all `0` in reduced mode)                                                                                                   |
-| Areas                 | `--area-{sales,stock,wholesale,reports,alerts,admin}` plus `-soft` (tint) and `-ink` (text)                                                                                                         |
-| Status                | `--st-{expired,low,ok}` plus `-soft` and `-ink`                                                                                                                                                     |
+| Group | Tokens |
+|---|---|
+| Brand (from the pack) | `--brand-primary-*` (shades), `--brand-primary-rgb`, `--brand-secondary` (primary drifting towards blue, derived), `--brand-accent-rgb`; `--accent`, `--accent-ink`, `--grad-brand`, `--grad-warm` |
+| Text | `--fg-1` (main), `--fg-2` (secondary), `--fg-3` (tertiary, still AA), `--fg-on-brand` |
+| Surfaces | `--canvas`, glass levels `--glass-0` (inset) `-1` (panel) `-2` (raised, toolbars) `-3` (overlay, modals), `--glass-edge`, `--hairline`, `--field-bg`, `--scrim`, `--hover`, `--press`, `--selected` |
+| Blur | `--bf` (panels), `--bf-strong` (overlays); both `none` in reduced mode |
+| Depth | `--shadow-1..3`, `--inner-light` |
+| Radius | `--r-xs` 6, `--r-sm` 10, `--r-md` 14, `--r-lg` 20, `--r-xl` 28, `--r-pill` |
+| Spacing | `--sp-1..6` (4 px base) |
+| Type | `--font-ui` (system stack: shows SF on Mac, Segoe UI Variable on Windows), `--font-mono`, `--fs-xs..2xl`, `--fs-display`; `.ds-num` for tabular figures (money, counts) |
+| Motion | `--ease-spring` (gentle overshoot), `--ease-out`, `--dur-fast/med/slow` (all `0` in reduced mode) |
+| Areas | `--area-{sales,stock,wholesale,reports,alerts,admin}` plus `-soft` (tint) and `-ink` (text) |
+| Status | `--st-{expired,low,ok}` plus `-soft` and `-ink` |
 
 ### Colour-coded areas
 
-| Area              | Colour       | Used for                       |
-| ----------------- | ------------ | ------------------------------ |
-| Sales             | brand teal   | Retail POS, tender             |
-| Stock / receiving | blue         | Receiving (GRN), stock         |
-| Wholesale         | burnt orange | Wholesale desk, discounts      |
-| Reports           | violet       | Reports                        |
-| Alerts            | rose         | Alerts centre, unread count    |
-| Admin             | slate        | Users, licence, backups, audit |
+| Area | Colour | Used for |
+|---|---|---|
+| Sales | brand teal | Retail POS, tender |
+| Stock / receiving | blue | Receiving (GRN), stock |
+| Wholesale | burnt orange | Wholesale desk, discounts |
+| Reports | violet | Reports |
+| Alerts | rose | Alerts centre, unread count |
+| Admin | slate | Users, licence, backups, audit |
 
 Set `data-area="stock"` on any element (or pass `area` to `GlassPanel`, `Button` tonal, `StatCard`,
 `SegmentedNav` items) and the `--area*` variables follow.
@@ -65,51 +65,42 @@ All in `apps/web/src/ui/components.tsx`. They forward `data-testid`, `aria-*` an
 and roles are unchanged.
 
 ### GlassPanel (`level` 0 to 3, optional `area`)
-
 ![GlassPanel, light](../../e2e/visual.spec.ts-snapshots/ds-glass-light-chromium-linux.png)
 ![GlassPanel, dark](../../e2e/visual.spec.ts-snapshots/ds-glass-dark-chromium-linux.png)
 
 ### Toolbar
-
 ![Toolbar, light](../../e2e/visual.spec.ts-snapshots/ds-toolbar-light-chromium-linux.png)
 ![Toolbar, dark](../../e2e/visual.spec.ts-snapshots/ds-toolbar-dark-chromium-linux.png)
 
 ### SegmentedNav / sidebar navigation
-
 Pill-shaped, area-coloured, `aria-current="page"` on the active item. It scrolls sideways inside its own track on
 a phone; the page never scrolls sideways.
 ![SegmentedNav, light](../../e2e/visual.spec.ts-snapshots/ds-nav-light-chromium-linux.png)
 ![SegmentedNav, dark](../../e2e/visual.spec.ts-snapshots/ds-nav-dark-chromium-linux.png)
 
 ### Button variants
-
 `primary` (brand gradient), `secondary` (glass), `success` (tender), `danger`, `warm`, `ghost`, `tonal` (area tint);
 sizes `sm`, `md`, `lg`, `xl`. Press = a small spring squeeze. Touch targets are 44 px on tablet and phone.
 ![Buttons, light](../../e2e/visual.spec.ts-snapshots/ds-buttons-light-chromium-linux.png)
 ![Buttons, dark](../../e2e/visual.spec.ts-snapshots/ds-buttons-dark-chromium-linux.png)
 
 ### Pill / Badge, StatusPill, Banner
-
 ![Pills, light](../../e2e/visual.spec.ts-snapshots/ds-pills-light-chromium-linux.png)
 ![Pills, dark](../../e2e/visual.spec.ts-snapshots/ds-pills-dark-chromium-linux.png)
 
 ### StatCard
-
 ![StatCard, light](../../e2e/visual.spec.ts-snapshots/ds-stats-light-chromium-linux.png)
 ![StatCard, dark](../../e2e/visual.spec.ts-snapshots/ds-stats-dark-chromium-linux.png)
 
 ### Input, search field, field label, keyboard hint
-
 ![Inputs, light](../../e2e/visual.spec.ts-snapshots/ds-inputs-light-chromium-linux.png)
 ![Inputs, dark](../../e2e/visual.spec.ts-snapshots/ds-inputs-dark-chromium-linux.png)
 
 ### Table
-
 ![Table, light](../../e2e/visual.spec.ts-snapshots/ds-table-light-chromium-linux.png)
 ![Table, dark](../../e2e/visual.spec.ts-snapshots/ds-table-dark-chromium-linux.png)
 
 ### Modal / Sheet and Toast
-
 `Modal` is a level-3 glass dialog (`role="dialog"`, `aria-modal`, `aria-label`) portalled to `<body>`; on a phone it
 slides up as a bottom sheet. It only presents: closing and keyboard handling stay with the caller.
 Dialogs are drawn into a layer host inside the app shell (`ui/layer-context.ts`, `<div data-testid="ds-layer">`), not
@@ -144,7 +135,6 @@ PLAN §4.1 budgets are measured with `e2e/performance.spec.ts` (numbers are in t
 ![POS, reduced effects](../../e2e/visual.spec.ts-snapshots/pos-cart-1280-reduced-chromium-linux.png)
 
 ### Printing
-
 Dark tokens are screen-only (`@media screen`). Printed pages (wholesale invoice and delivery note, recovery-key sheet,
 reports) always use the light tokens on a flat white page, whatever the system theme.
 
@@ -164,7 +154,6 @@ Goal: someone at the till is never stressed; each screen has one clear job and t
   Receipts, labels, invoices, reports and exports keep their own TEST stamps (unchanged).
 
 ### Sell
-
 One big **Scan or search** field with a scanner icon and the hint "Scan a barcode or type a name"; USB scanners type
 into it. Beside it **Scan with camera** (getUserMedia + zxing-wasm, local and offline; a photo of the barcode if there is
 no camera or permission is refused). Keyboard shortcuts live behind a **?** popover, Print setup / Customer / scan a
@@ -172,12 +161,10 @@ photo behind a **...** menu, and "No match? Add product" appears when a search f
 longer under the till.
 
 ### Products
-
 The catalogue and what is on hand: find by name, generic or **barcode** (type, USB scan or camera), with stock and
 price, and **Add product** (also Alt+N and from Sell).
 
 ### Receive
-
 Scan-to-tick takes a box barcode or GS1 DataMatrix by USB scanner or **Scan with camera**. The data-capture-kit
 consent is tucked under "Advanced".
 
@@ -231,21 +218,21 @@ consent is tucked under "Advanced".
 
 ![Sell, dark](../../e2e/visual.spec.ts-snapshots/pos-cart-1280-dark-chromium-linux.png)
 
-### Camera scanning
 
+### Camera scanning
 `ui/CameraScanner.tsx`. About five frames a second are read, the scan stops the camera, and nothing is uploaded.
 `e2e/ui-layers.spec.ts` checks the button is on Sell, Products and Receive and that a camera-less browser gets the
 photo fallback.
 
 ## 5. Responsive
 
-| Width        | Layout                                                                                                                                    |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 1440 and up  | Rail with labels; Sell is search (5 columns) beside cart (7 columns)                                                                      |
-| 1280         | Icon rail; same Sell grid                                                                                                                 |
-| 1024         | Icon rail; same 5/7 grid                                                                                                                  |
-| 768 (tablet) | Icon rail; search above cart; total and tender bar sticks to the bottom; 44 px touch targets                                              |
-| 390 (phone)  | Bottom bar (Sell, Receive, Products, Wholesale, More), compact top bar, modals are bottom sheets, wide tables scroll inside their own box |
+| Width | Layout |
+|---|---|
+| 1440 and up | Rail with labels; Sell is search (5 columns) beside cart (7 columns) |
+| 1280 | Icon rail; same Sell grid |
+| 1024 | Icon rail; same 5/7 grid |
+| 768 (tablet) | Icon rail; search above cart; total and tender bar sticks to the bottom; 44 px touch targets |
+| 390 (phone) | Bottom bar (Sell, Receive, Products, Wholesale, More), compact top bar, modals are bottom sheets, wide tables scroll inside their own box |
 
 No horizontal page scroll at any width (asserted by `e2e/visual.spec.ts`).
 

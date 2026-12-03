@@ -72,11 +72,11 @@ integers with a number format (`#,##0`), so a spreadsheet `SUM` equals the repor
 
 ### 6. Export libraries (offline, pinned, MIT, lazy)
 
-| Purpose  | Library            | Version | Licence | Notes                                                                     |
-| -------- | ------------------ | ------- | ------- | ------------------------------------------------------------------------- |
-| `.xlsx`  | `write-excel-file` | 4.1.1   | MIT     | `universal` entry, no Web Worker, depends only on `fflate`                |
-| zip edit | `fflate`           | 0.8.3   | MIT     | adds `docProps/core.xml` and `custom.xml` (the watermark) to the workbook |
-| PDF      | `pdf-lib`          | 1.17.1  | MIT     | built-in Helvetica (no font files); simple table renderer                 |
+| Purpose | Library | Version | Licence | Notes |
+|---|---|---|---|---|
+| `.xlsx` | `write-excel-file` | 4.1.1 | MIT | `universal` entry, no Web Worker, depends only on `fflate` |
+| zip edit | `fflate` | 0.8.3 | MIT | adds `docProps/core.xml` and `custom.xml` (the watermark) to the workbook |
+| PDF | `pdf-lib` | 1.17.1 | MIT | built-in Helvetica (no font files); simple table renderer |
 
 Licences checked with `pnpm licenses list`: the transitive dependencies are `@pdf-lib/standard-fonts`
 (MIT), `@pdf-lib/upng` (MIT), `pako` (MIT AND Zlib) and `tslib` (0BSD); `write-excel-file` brings only
@@ -113,21 +113,21 @@ Q21 hand-off) and cash handed back for wholesale returns (Q30). The POS shift pa
 Demo database: 20,000 products, 43,975 sales (about 60 a day for 730 days), 138,313 ops, hash chain
 verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 years).
 
-| Report                          |   Rows | Native SQLite | Browser (SQLite-WASM) | Browser, Chromium 4x CPU throttle |
-| ------------------------------- | -----: | ------------: | --------------------: | --------------------------------: |
-| Day close (a busy day)          |     17 |          1 ms |                 12 ms |                             13 ms |
-| Sales by day (2 years)          |    730 |        289 ms |              1,940 ms |                          1,816 ms |
-| Sales by product (2 years)      | 19,717 |        537 ms |              2,500 ms |                          2,385 ms |
-| Sales by category (2 years)     |     27 |        442 ms |              2,202 ms |                          2,577 ms |
-| Sales by staff (2 years)        |      1 |        339 ms |              1,643 ms |                          1,836 ms |
-| Sales by channel (2 years)      |      1 |        290 ms |              1,838 ms |                          1,822 ms |
-| Stock valuation by category     |     29 |         97 ms |                141 ms |                            204 ms |
-| Stock valuation by product      | 20,002 |        217 ms |                361 ms |                            416 ms |
-| Expiry value at risk            |     14 |         49 ms |                 73 ms |                             88 ms |
-| Receivables ageing              |      0 |          0 ms |                  2 ms |                              5 ms |
-| Movers and dead stock (90 days) |    150 |        524 ms |              1,850 ms |                          1,888 ms |
-| Supplier prices (12 months)     |      0 |         27 ms |                 27 ms |                             39 ms |
-| Expiry losses (2 years)         |     25 |         96 ms |                799 ms |                            836 ms |
+| Report | Rows | Native SQLite | Browser (SQLite-WASM) | Browser, Chromium 4x CPU throttle |
+|---|---:|---:|---:|---:|
+| Day close (a busy day) | 17 | 1 ms | 12 ms | 13 ms |
+| Sales by day (2 years) | 730 | 289 ms | 1,940 ms | 1,816 ms |
+| Sales by product (2 years) | 19,717 | 537 ms | 2,500 ms | 2,385 ms |
+| Sales by category (2 years) | 27 | 442 ms | 2,202 ms | 2,577 ms |
+| Sales by staff (2 years) | 1 | 339 ms | 1,643 ms | 1,836 ms |
+| Sales by channel (2 years) | 1 | 290 ms | 1,838 ms | 1,822 ms |
+| Stock valuation by category | 29 | 97 ms | 141 ms | 204 ms |
+| Stock valuation by product | 20,002 | 217 ms | 361 ms | 416 ms |
+| Expiry value at risk | 14 | 49 ms | 73 ms | 88 ms |
+| Receivables ageing | 0 | 0 ms | 2 ms | 5 ms |
+| Movers and dead stock (90 days) | 150 | 524 ms | 1,850 ms | 1,888 ms |
+| Supplier prices (12 months) | 0 | 27 ms | 27 ms | 39 ms |
+| Expiry losses (2 years) | 25 | 96 ms | 799 ms | 836 ms |
 
 - Upgrading an existing 20k/2-year ledger (add `sale_lines.movement_id`, backfill, create the eleven
   indexes): 0.23 s native, one-off at upgrade; re-running on an upgraded database is a few ms. The
@@ -148,7 +148,7 @@ verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 year
   the POS search is an in-memory index in its own worker, so typing in the POS is never delayed.
   If a second till shares the database (Phase 2 LAN hub), long ranges should run on a replica.
 - Reproduce: `node scripts/generate-demo-db.mjs tmp/dawa-demo-20k.sqlite3 --products 20000 --days 730
---sales-per-day 60 && node scripts/bench-reports.mjs tmp/dawa-demo-20k.sqlite3` (native), and
+  --sales-per-day 60 && node scripts/bench-reports.mjs tmp/dawa-demo-20k.sqlite3` (native), and
   `DAWA_REPORTS_PERF=1 pnpm test:e2e e2e/reports-perf.spec.ts` (browser, about 11 minutes, mostly
   building the data).
 
@@ -175,13 +175,11 @@ supplier. Alerts and the owner's phone digest are not part of M13.
 ## Consequences
 
 ### Positive
-
 - Reports are one query each, read-only and rebuild-proof; nothing to migrate.
 - Excel sums match the screen exactly; PDF and Excel carry the licence watermark.
 - Hidden costs are never confused with zero.
 
 ### Negative / Trade-offs
-
 - The write-off month comes from the op's clock (the movement has no date of its own); a PC clock
   that was wrong when the write-off was made puts it in the wrong month.
 - Cost of goods sold in the expiry-losses report is before returns, unlike the profit report.
@@ -190,7 +188,6 @@ supplier. Alerts and the owner's phone digest are not part of M13.
   it appears under voids/refunds on the day it was reversed.
 
 ### Follow-up / Validation
-
 - M14: put `e2e/reports-perf.spec.ts` in the performance CI; measure PDF/Excel generation of the
   largest report on the pilot PC.
 - Phase 2: charts, owner's daily summary to phone, scheduled report e-mail (attachments pair with

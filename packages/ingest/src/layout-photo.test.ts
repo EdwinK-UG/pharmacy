@@ -785,3 +785,135 @@ describe('header cells read as one OCR box', () => {
     });
   });
 });
+
+describe('a totals / notes page after a table page gives no lines (review of #52)', () => {
+  const tableRows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '2 Pkt',
+      batch: 'ZX4410',
+      exp: '15-Mar-28',
+      rate: '3,000.00',
+      amount: '6,000.00',
+    },
+  ];
+  const page1 = () => layoutAPage(tableRows, true, false);
+  // Page 2: no header; a payment-terms row (qty-like and amount, no rate) and a gross-amount block.
+  const notes = (): PositionedTextToken[] => [
+    tok('Payment terms', 140, 150),
+    tok('30 days', 470, 150),
+    rtok('1,250,000', 1120, 150),
+    tok('Gross Amount', 140, 200),
+    rtok('68,500.00', 1120, 200),
+    tok('Seven hundred thousand shillings only', 140, 250),
+  ];
+  it('reads no line from the notes page and keeps page 1', () => {
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1(), width: 1240 },
+        { tokens: notes(), width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(2);
+    expect(d.pageLayoutSources).toEqual(['header', 'carry']);
+    expect(d.subtotalUgx).toBe(68500);
+  });
+  it('a notes row that does have a rate but figures that do not agree is dropped too', () => {
+    const junk = [
+      tok('Delivery charge', 140, 150),
+      tok('3', 470, 150),
+      rtok('500.00', 960, 150),
+      rtok('9,999.00', 1120, 150),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1(), width: 1240 },
+        { tokens: junk, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(2);
+  });
+  it('a real continuation page is still read', () => {
+    const more: RowA[] = [
+      {
+        n: 3,
+        desc: 'COFLYN SYRUP',
+        qty: '3 Pkt',
+        batch: 'CF1100',
+        exp: '10-Jan-28',
+        rate: '4,000.00',
+        amount: '12,000.00',
+      },
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1(), width: 1240 },
+        { tokens: layoutAPage(more, false, true, 150), width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(3);
+  });
+  it('"saved layout did not fit" is not shown when the invoice read fine', () => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: layoutAPage(ROWS_A, false, false), width: 1240 },
+        { tokens: notes(), width: 1240 },
+      ],
+      'T1_OCR',
+      { template: first.layout, flags: { layoutMemory: true } },
+    );
+    expect(d.lines.length).toBeGreaterThan(0);
+    expect(d.templateRejected).toBe(false);
+  });
+});
+
+describe('"Unit Price" header', () => {
+  it('is the rate column, not the pack', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description', 100, 100, 160),
+      t('Quantity', 400, 100, 90),
+      t('Unit Price', 560, 100, 110),
+      t('Amount', 760, 100, 90),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      tokens.push(
+        t(`ITEM ${String(i)} NAME`, 100, y, 150),
+        t('5', 400, y, 20),
+        t('1,000', 560, y, 70),
+        t('5,000', 760, y, 70),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 900 });
+    expect(d.lines[0]).toMatchObject({ unitCostUgx: 1000, lineTotalUgx: 5000 });
+  });
+});

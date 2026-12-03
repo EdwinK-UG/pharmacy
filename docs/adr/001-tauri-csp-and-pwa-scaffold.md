@@ -8,12 +8,10 @@
 ## Context
 
 The application ships from a single React/TypeScript codebase in two shells:
-
 1. An installable offline-first **PWA** (Chrome/Edge on Windows and Android).
 2. A **Tauri 2** native desktop shell (Windows first).
 
 Two M01 security and offline-readiness decisions need explicit documentation:
-
 - Tauri 2 must enforce a strict Content Security Policy (CSP) rather than `null`, while allowing
   upcoming Phase 0/1 capabilities: WebAssembly (`@sqlite.org/sqlite-wasm`, `zxing-wasm`,
   `onnxruntime-web`), Web Workers (`blob:`), data/blob images (invoice/pack captures), and Tauri
@@ -25,11 +23,9 @@ Two M01 security and offline-readiness decisions need explicit documentation:
 ## Decision
 
 1. **Tauri 2 CSP (`apps/desktop/src-tauri/tauri.conf.json`):**
-
    ```text
    default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:
    ```
-
    This baseline will be refined in M02 if SQLite-WASM, `onnxruntime-web`, or local font/asset
    loading requires adjustments (recorded in the corresponding M02 ADR).
 
@@ -68,20 +64,17 @@ None. This implements PLAN §3.2, §13, and §14.2.
 ## Consequences
 
 ### Positive
-
 - Real offline reload verified in Playwright E2E on every PR.
 - No mid-sale reloads on PWA updates.
 - Strong default CSP in Tauri from M01 onward.
 - Clean separation between source code and pilot branding/identity.
 
 ### Negative / Trade-offs
-
 - Minor Vite build-time plugin dependency (`vite-plugin-pwa@2.0.0`, MIT).
 - CSP may need targeted updates in M02 (e.g., if `onnxruntime-web` or Google Drive OAuth needs
   explicit `connect-src` allowances).
 
 ### Follow-up / Validation
-
 - Verify CSP compatibility during M02 spikes (SQLite-WASM OPFS worker, Search worker, PaddleOCR
   ONNX) and M12 (Google Drive OAuth).
 - Wire live `isSaleInProgress` cart state into `useServiceWorker(isIdle)` in M05.

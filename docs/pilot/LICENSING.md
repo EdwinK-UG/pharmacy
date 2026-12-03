@@ -63,7 +63,6 @@ takes a seat until `remove-device` frees it.
    ```
 
    It prints the updated licence as a `DAWA-LIC-…` code as well as writing the file.
-
 3. The pharmacy pastes the file text or code into the same screen and accepts the agreement
    (the draft text is `[DRAFT — LEGAL REVIEW REQUIRED]` until counsel replaces it).
 
@@ -82,19 +81,19 @@ node packages/licensing/dist/cli.js verify --pub <public key or file> titanium.l
 
 ## What the rules mean in practice
 
-| Licence                              | State                    | Sales                       | Updates / content packs | Export |
-| ------------------------------------ | ------------------------ | --------------------------- | ----------------------- | ------ |
-| Perpetual, maintenance current       | active                   | yes                         | yes                     | yes    |
-| Perpetual, maintenance ended         | maintenance_lapsed       | **yes, forever**            | no                      | yes    |
-| Subscription, paid                   | active                   | yes                         | yes                     | yes    |
-| Subscription, ≤ 30 days late         | grace                    | yes                         | no                      | yes    |
-| Subscription, > 30 days late         | read_only                | no (nothing can be written) | no                      | yes    |
-| Edited, damaged or untrusted licence | invalid                  | no                          | no                      | yes    |
-| No licence / device not activated    | unlicensed / unactivated | no                          | no                      | yes    |
+| Licence | State | Sales | Updates / content packs | Export |
+|---|---|---|---|---|
+| Perpetual, maintenance current | active | yes | yes | yes |
+| Perpetual, maintenance ended | maintenance_lapsed | **yes, forever** | no | yes |
+| Subscription, paid | active | yes | yes | yes |
+| Subscription, ≤ 30 days late | grace | yes | no | yes |
+| Subscription, > 30 days late | read_only | no (nothing can be written) | no | yes |
+| Edited, damaged or untrusted licence | invalid | no | no | yes |
+| No licence / device not activated | unlicensed / unactivated | no | no | yes |
 
 ## Branded Windows installer
 
-GitHub Actions → **Windows Desktop Build** → _Run workflow_:
+GitHub Actions → **Windows Desktop Build** → *Run workflow*:
 
 - `brand`: a pack under `brand/<name>.json` (leave blank to build every pack). Optional assets:
   `brand/<name>/icon.ico` and `icon.png` replace the installer/app icons.

@@ -86,7 +86,6 @@ description's claims on trust; check them against the code and the CI results.
    - licence rules
 
    Then the milestone's own deliverables (HANDOFF §3) and tests that would catch regressions.
-
 3. Verify suspicious behaviour by reading the code paths end to end. Run tests locally if it
    helps (`pnpm install --frozen-lockfile && pnpm test`). Don't report style preferences or
    guesses.
@@ -104,7 +103,6 @@ The first line must be exactly one of:
   settle. State the question plainly with options and a recommendation.
 
 Body format:
-
 - `### MUST`, `### SHOULD`, `### NIT` and `### Carry-over notes` sections. Leave out empty
   ones.
 - Each item says what is wrong, where (`path:line`), the concrete failure scenario and the

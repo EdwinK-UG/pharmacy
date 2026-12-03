@@ -313,6 +313,8 @@ export interface SyntheticInvoiceSpec {
     quarterTurns?: number;
     /** The upright photo sits on a wider (landscape) background, as when a phone is held sideways. */
     landscapeCanvas?: boolean;
+    /** The photo is stored this many times larger (a 12 MP phone photo): exercises the OCR size cap. */
+    outputScale?: number;
   };
 }
 
@@ -351,7 +353,7 @@ interface PlanItem {
   pen: boolean;
 }
 
-/** The fixed plan of the checked-in set: 8 invoices of layout A and 7 of layout B; five are stored sideways or upside down, one is an upright page on a landscape canvas. */
+/** The fixed plan of the checked-in set: 8 invoices of layout A and 8 of layout B; five are stored sideways or upside down, one is an upright page on a landscape canvas. */
 export const SYNTHETIC_PLAN: PlanItem[] = [
   {
     layout: 'A',
@@ -457,6 +459,13 @@ export const SYNTHETIC_PLAN: PlanItem[] = [
     rowsPerPage: [12],
     headerOnContinuation: true,
     photo: { rotationDeg: 2.2, skew: 0, folder: true, seed: 37, quarterTurns: 1 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [10],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 38, outputScale: 1.7 },
     pen: false,
   },
 ];

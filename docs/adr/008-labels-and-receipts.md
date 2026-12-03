@@ -27,7 +27,7 @@ set, identity from the single tenant source, offline, and printing must never bl
      here" rule, each repeating pharmacy name and address, patient (if known), drug, quantity,
      date, dispenser initials, dose and warnings;
    - `none`.
-     The device setting `labelSize: off | 50x30 | 60x40` chooses between them (`apps/web/src/print`).
+   The device setting `labelSize: off | 50x30 | 60x40` chooses between them (`apps/web/src/print`).
 3. **Identity.** Trading name and address are always printed (wrapped, never truncated, on every
    label page and every slip); legal name when it differs; phone and TIN only when non-blank. The
    package takes identity as input; the POS passes `getActiveTenantIdentity()` (the single tenant

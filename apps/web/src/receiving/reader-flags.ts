@@ -1,4 +1,9 @@
-import { DEFAULT_READER_FLAGS, parseReaderFlags, type ReaderFlags } from '@dawa/ingest';
+import {
+  DEFAULT_READER_FLAGS,
+  parseOcrMaxSide,
+  parseReaderFlags,
+  type ReaderFlags,
+} from '@dawa/ingest';
 
 export const READER_FLAGS_STORAGE_KEY = 'dawa.reader.flags';
 
@@ -13,5 +18,18 @@ export function resolveReaderFlags(): ReaderFlags {
     return raw ? parseReaderFlags(raw) : { ...DEFAULT_READER_FLAGS };
   } catch {
     return { ...DEFAULT_READER_FLAGS };
+  }
+}
+
+/**
+ * The OCR picture size override from the same setting (`ocr-max-side=3000`), or undefined for the
+ * built-in default (2200 px). A pilot PC whose dense invoices read better larger can set it
+ * without a release.
+ */
+export function resolveOcrMaxSide(): number | undefined {
+  try {
+    return parseOcrMaxSide(globalThis.localStorage?.getItem(READER_FLAGS_STORAGE_KEY));
+  } catch {
+    return undefined;
   }
 }
