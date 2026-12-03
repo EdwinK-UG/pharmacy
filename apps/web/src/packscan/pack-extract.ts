@@ -756,6 +756,9 @@ const BARE_YEAR = /^\s*[,./'-]?\s*(?:\d{2}|\d{4})(?![0-9A-Z]|\s?[/.-]\s?\d)/;
  * starts after the left box ends, close to it, and be nothing but a year. A full date, a code, or a
  * box beyond another label is never merged (that would let a MFG date slide into an EXP reading).
  */
+/** Marks a box whose "MMM NN" tail was dropped: it is not a label-only row waiting for a value. */
+const STRIPPED = '\u0001';
+
 function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
   const out: OcrLine[] = [];
   const used = new Set<OcrLine>();
@@ -764,6 +767,7 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
     const text = l.text.trim().toUpperCase();
     const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/.test(text);
     let o: OcrLine | undefined;
+    let forceStrip = false;
     if (endsMonthDay) {
       const lEnd = l.x + l.width;
       const neighbours = lines
@@ -809,10 +813,32 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
         nearest !== undefined &&
         doubtful &&
         ((!onRowOfL(nearest) && !/^[,./'-]?\s*(?:\d{2}|\d{4})$/.test(yText)) || laterThanNN);
+      // Two different bare years in reach (one on this row, one just below): which one belongs here
+      // is a guess, so read neither. The earlier reading is the safe one.
+      const rivalYear =
+        nearest !== undefined &&
+        BARE_YEAR.test(yText) &&
+        neighbours.some(
+          (c) =>
+            c !== nearest &&
+            BARE_YEAR.test(c.text.trim().toUpperCase()) &&
+            !lines.some(
+              (d) =>
+                d !== c &&
+                d !== l &&
+                d.x + d.width <= c.x + c.height * 0.5 &&
+                Math.abs(cy(d) - cy(c)) <= Math.max(d.height, c.height) * 0.6,
+            ) &&
+            c.text.trim().toUpperCase().replace(/\D/g, '').slice(-2) !==
+              yText.replace(/\D/g, '').slice(-2),
+        );
+      const doubtfulLater = nearest !== undefined && !belongsToOtherRow && doubtful && laterThanNN;
+      if (rivalYear || doubtfulLater) forceStrip = true;
       if (
         nearest &&
         !belongsToOtherRow &&
         !offRowBad &&
+        !rivalYear &&
         nearest.x - lEnd <= Math.max(l.height, nearest.height) * 4 &&
         BARE_YEAR.test(nearest.text.trim().toUpperCase())
       )
@@ -853,10 +879,12 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
         const y = d.length === 2 ? 2000 + Number(d) : Number(d);
         return y >= plausibleStockYear() && y < 2000 + nn;
       });
-      if (commaTail || yearNearby) {
+      if (commaTail || yearNearby || forceStrip) {
         out.push({
           ...l,
-          text: l.text.replace(/[A-Za-z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/, '').trim(),
+          // A placeholder keeps the stripped box from reading as a label-only row, whose value
+          // would otherwise be taken from the row below.
+          text: `${l.text.replace(/[A-Za-z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/, '').trim()} ${STRIPPED}`,
         });
         continue;
       }
@@ -896,6 +924,7 @@ function extractWithContext(rawLines: readonly OcrLine[]): PackExtraction {
   const rows = rowsFromLines(lines);
   /** A row of labels only ("MFG. DATE:", "B.NO.  EXP."): their values come on later rows. */
   const labelOnly = (text: string): boolean => {
+    if (text.includes(STRIPPED)) return false;
     const sg = splitSegments(text);
     return (
       sg.segments.length > 0 &&
@@ -948,6 +977,7 @@ function extractWithContext(rawLines: readonly OcrLine[]): PackExtraction {
       const { segments } = splitSegments(row.text);
       const last = segments[segments.length - 1];
       const endsOpen =
+        !row.text.includes(STRIPPED) &&
         last !== undefined &&
         findDates(last.value).length === 0 &&
         batchWords(last.value, [], 0).length === 0;

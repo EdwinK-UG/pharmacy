@@ -956,6 +956,46 @@ describe('extractPackFields: boxes that belong to another label are never merged
     }
   });
 
+  it.each(['12/2028', '06/2031', '2028-03', 'JUN 2029'])(
+    'EXP: MAY 30, with a far "26" never takes a later date from the row below (%s)',
+    (below) => {
+      for (const gap of [85, 120, 200]) {
+        const r = extractPackFields([
+          box('EXP: MAY 30,', 0, 100, 105),
+          box('26', 105 + gap, 100, 25),
+          box(below, 0, 124, 100),
+        ]);
+        for (const d of r.expiry)
+          if (d.confidence >= 0.45) expect(d.iso <= '2026-05-30').toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    ['DEC 26', '2031'],
+    ['MAY 26', '2029'],
+  ])(
+    'EXP: %s with a year %s a little too far right is never ranked later than printed',
+    (md, year) => {
+      for (const gap of [31, 50, 85]) {
+        const r = extractPackFields([
+          box(`EXP: ${md}`, 0, 100, 100),
+          box(year, 100 + gap, 100, 40),
+        ]);
+        for (const d of r.expiry) if (d.confidence >= 0.45) expect(d.month <= `2026-12`).toBe(true);
+      }
+    },
+  );
+
+  it('EXP: AUG 7 with a year on its row and a different year just below reads neither as sure', () => {
+    const r = extractPackFields([
+      box('EXP: AUG 7', 0, 100, 100),
+      box('2031', 150, 100, 40),
+      box('2027', 110, 124, 40),
+    ]);
+    for (const d of r.expiry) if (d.confidence >= 0.45) expect(d.iso <= '2027-08-07').toBe(true);
+  });
+
   it('EXP: JUN 27 over BATCH NO.: | 2031 keeps the expiry and the batch', () => {
     const r = extractPackFields([
       box('EXP: JUN 27', 10, 10, 110),
