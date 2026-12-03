@@ -312,6 +312,38 @@ describe('row shift: assembly or pairing', () => {
   });
 });
 
+describe('row shift on an order-paired line', () => {
+  it('counts a line paired by order only', () => {
+    const names = ['ALPHA TABS', 'BRAVO SYRUP', 'CHARLIE CAPS', 'DELTA INJECTION'];
+    const rows = names.map((description, i) => ({
+      description,
+      qty: 5 + i,
+      unit_price: 1000 + 10 * i,
+      amount: (5 + i) * (1000 + 10 * i),
+    }));
+    const line = (name: string, i: number) => ({
+      description: name,
+      batchNo: '',
+      expiryDate: null,
+      invoicedQty: 5 + i,
+      freeQty: 0,
+      unitCostUgx: 1000 + 10 * i,
+      lineTotalUgx: (5 + i) * (1000 + 10 * i),
+    });
+    // line 2 carries CHARLIE's name and figures, and so does line 3
+    const lines = [
+      line('ALPHA TABS', 0),
+      line('CHARLIE CAPS', 2),
+      line('CHARLIE CAPS', 2),
+      line('DELTA INJECTION', 3),
+    ];
+    const t = { ...truth, line_items: rows as unknown as TruthInvoice['line_items'] };
+    const c = evaluateInvoice(t, { ...goodPred, lines: lines as unknown as PredInvoice['lines'] });
+    expect(c.lines.orderPaired).toBe(1);
+    expect(c.diag['diag.shift.pairing.figuresFromBelow.top']).toBe(1);
+  });
+});
+
 describe('causes of wrong fields', () => {
   const trow = (i: number, extra: Record<string, unknown> = {}) => ({
     description: `PRODUCT NUMBER ${String(i)} TABLETS`,

@@ -509,7 +509,8 @@ export function evaluateInvoice(
   // figures match the neighbour) or the scorer paired two lines that were the neighbour's all along
   // (`pairing`: name and figures both match the neighbour). Split by direction and by third of the invoice.
   tl.forEach((t, ti) => {
-    const pi = alignment.truthToPred[ti] ?? alignment.truthToPredByOrder[ti] ?? -1;
+    const byContentShift = alignment.truthToPred[ti] ?? -1;
+    const pi = byContentShift >= 0 ? byContentShift : (alignment.truthToPredByOrder[ti] ?? -1);
     const p = pi >= 0 ? pred.lines[pi] : undefined;
     if (!p) return;
     const figScore = (l: TruthLine): number =>
