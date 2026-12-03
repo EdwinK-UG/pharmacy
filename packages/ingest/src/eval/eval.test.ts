@@ -309,6 +309,7 @@ describe('unmatched predicted lines are classified', () => {
       lines: [
         ...goodPred.lines,
         junk('SUB TOTAL AMOUNT', 1, 100, 100),
+        junk('CEFOTAXIME 1G INJ', 2, 100, 200, 'ok'),
         junk('12', 3, 100, 300),
         junk('LYNTAB PILLS', 5, 12500, 62500, 'ok'),
         junk('QQQ WWW EEE', 0, 100, 100),
@@ -323,7 +324,7 @@ describe('unmatched predicted lines are classified', () => {
     expect(c.diag['diag.unmatchedPred.duplicateOfMatched']).toBe(1);
     expect(c.diag['diag.unmatchedPred.noQty']).toBe(1);
     expect(c.diag['diag.unmatchedPred.noPriceNoAmount']).toBe(1);
-    expect(c.diag['diag.unmatchedPred.plausibleNoTruthNameAgreeing']).toBe(1);
+    expect(c.diag['diag.unmatchedPred.plausibleNoTruthNameAgreeing']).toBe(2); // incl. CEFOTAXIME: not footer text
     expect(c.diag['diag.unmatchedPred.plausibleNearTruthNameDisagreeing']).toBe(1);
   });
 });

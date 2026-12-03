@@ -315,7 +315,7 @@ export function evaluateInvoice(
 
   // Predicted lines that match no truth line, by kind (numbers only): where the junk rows come from.
   const FOOTER_WORDS =
-    /total|vat\b|tax|invoice|page\b|bank|account|a\/c|signature|received|terms|payment|discount|amount\s+in\s+words|rupees|shillings|only\b|thank|goods\s+once|subject\s+to|e\.?\s?&?\s?o\.?e/i;
+    /\b(?:(?:sub|grand|net)?\s?total|vat|tax|invoice|page|bank|account|a\/c|signature|received|terms|payment|discount|amount\s+in\s+words|rupees|shillings|only|thank|goods\s+once|subject\s+to)\b|\be\.?\s?&?\s?o\.?e/i;
   const pairedPreds = new Set<number>();
   alignment.truthToPred.forEach((pi) => pi >= 0 && pairedPreds.add(pi));
   alignment.truthToPredByOrder.forEach((pi) => pi >= 0 && pairedPreds.add(pi));
