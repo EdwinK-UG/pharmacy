@@ -216,6 +216,43 @@ describe('qty and batch run into one OCR box (private-run finding)', () => {
   });
 });
 
+describe('carried columns fitted to the continuation page data', () => {
+  const rows: RowA[] = [1, 2, 3, 4, 5].map((n) => ({
+    n,
+    desc: `PRODUCT ${String(n)} TABS`,
+    qty: `${String(n + 1)} Pkt`,
+    batch: `BT${String(1000 + n)}A`,
+    exp: `28-Feb-2${String(n)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (n + 1)).toLocaleString('en-US')}.00`,
+  }));
+  const shifted = (dx: number): PositionedTextToken[] =>
+    layoutAPage(rows.slice(1), false, false, 150).map((t) =>
+      t.x >= 700 ? { ...t, x: t.x + dx } : t,
+    );
+  const run = (dx: number, cleanup: boolean) =>
+    reconstructInvoiceFromPages(
+      [
+        { tokens: layoutAPage(rows.slice(0, 1), true, false), width: 1240 },
+        { tokens: shifted(dx), width: 1240 },
+      ],
+      'T1_OCR',
+      { flags: { cleanup } },
+    );
+  it('reads the rate and amount of a page whose table sits to the right of page 1', () => {
+    const d = run(70, true);
+    expect(d.lines).toHaveLength(5);
+    expect(
+      d.lines.slice(1).every((l, i) => l.unitCostUgx === 2000 && l.invoicedQty === i + 3),
+    ).toBe(true);
+    expect(d.pageStats?.[1]?.agreeing).toBe(4);
+  });
+  it('leaves the columns alone when the page has no clear data (little shift)', () => {
+    const d = run(0, true);
+    expect(d.lines).toHaveLength(5);
+  });
+});
+
 describe('multi-page invoices and supplier layout memory', () => {
   const page1 = layoutAPage(ROWS_A.slice(0, 1), true, false);
   const page2 = layoutAPage(ROWS_A.slice(1), false, true, 150); // continuation: no header

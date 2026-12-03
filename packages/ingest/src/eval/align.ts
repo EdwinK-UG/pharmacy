@@ -36,6 +36,9 @@ export interface AlignableLine {
   qty: number | null;
   unitPrice: number | null;
   amount: number | null;
+  /** Batch and expiry (year-month), when known: tie-breakers between otherwise identical rows. */
+  batch?: string | null;
+  expiry?: string | null;
 }
 
 const near = (a: number | null, b: number | null): boolean =>
@@ -69,6 +72,13 @@ export interface Alignment {
  * Order-preserving alignment (Needleman-Wunsch with free gaps): invoice lines keep their order, so a
  * missed or invented line cannot pair two others. A pair needs `minSimilarity`.
  */
+/**
+ * A pair below this similarity is not allowed in the skeleton: it would be two unrelated lines.
+ * Between this and `minSimilarity` a pair holds its place (the row was read with a noisy name AND
+ * misread figures) without being counted as found, so its neighbours cannot slide onto it.
+ */
+const SKELETON_FLOOR = 0.1;
+
 export function alignLines(
   pred: readonly AlignableLine[],
   truth: readonly AlignableLine[],
@@ -77,11 +87,25 @@ export function alignLines(
   const n = pred.length;
   const m = truth.length;
   const sim: number[][] = pred.map((p) => truth.map((t) => lineSimilarity(p, t)));
+  // Tie-breakers for rows that look alike (the same product in several batches): a matching batch or
+  // expiry, and being at about the same place in the list. Small, and used for the pairing only; the
+  // threshold still tests the plain similarity.
+  const bonus = (i: number, j: number): number => {
+    const p = pred[i];
+    const t = truth[j];
+    let b = 0.02 * (1 - Math.min(1, Math.abs(i / Math.max(1, n) - j / Math.max(1, m)) * 4));
+    // Equal counts and the same index with agreeing qty and amount: the position is the better witness.
+    if (n === m && i === j && p && t && near(p.qty, t.qty) && near(p.amount, t.amount)) b += 0.15;
+    if (p?.batch && t?.batch && p.batch === t.batch) b += 0.03;
+    if (p?.expiry && t?.expiry && p.expiry === t.expiry) b += 0.01;
+    return b;
+  };
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
   for (let i = 1; i <= n; i++) {
     for (let j = 1; j <= m; j++) {
       const s = sim[i - 1]?.[j - 1] ?? 0;
-      const diag = (dp[i - 1]?.[j - 1] ?? 0) + (s >= minSimilarity ? s : -Infinity);
+      const diag =
+        (dp[i - 1]?.[j - 1] ?? 0) + (s >= SKELETON_FLOOR ? s + bonus(i - 1, j - 1) : -Infinity);
       const up = dp[i - 1]?.[j] ?? 0;
       const left = dp[i]?.[j - 1] ?? 0;
       (dp[i] as number[])[j] = Math.max(diag, up, left);
@@ -94,9 +118,15 @@ export function alignLines(
   while (i > 0 && j > 0) {
     const s = sim[i - 1]?.[j - 1] ?? 0;
     const cur = dp[i]?.[j] ?? 0;
-    if (s >= minSimilarity && Math.abs(cur - ((dp[i - 1]?.[j - 1] ?? 0) + s)) < 1e-9) {
-      truthToPred[j - 1] = i - 1;
-      predToTruth[i - 1] = j - 1;
+    if (
+      s >= SKELETON_FLOOR &&
+      Math.abs(cur - ((dp[i - 1]?.[j - 1] ?? 0) + s + bonus(i - 1, j - 1))) < 1e-9
+    ) {
+      // Only a pair that is alike enough counts as found; a weaker skeleton pair just holds its place.
+      if (s >= minSimilarity) {
+        truthToPred[j - 1] = i - 1;
+        predToTruth[i - 1] = j - 1;
+      }
       i--;
       j--;
     } else if (Math.abs(cur - (dp[i - 1]?.[j] ?? 0)) < 1e-9) {

@@ -189,6 +189,103 @@ describe('39 rows with noisy descriptions and identical figures', () => {
   });
 });
 
+describe('rows read with a noisy name and misread figures keep their place', () => {
+  it('does not slide neighbours onto a row with repeated figures', () => {
+    let seed = 11;
+    const rnd = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const words = ['PARACETAMOL', 'AMOXICILLIN', 'CIPROFLOXACIN', 'IBUPROFEN', 'ZINC', 'ORS'];
+    // many rows share qty 20 and the same price: their figures alone cannot tell them apart
+    const truthLines = Array.from({ length: 39 }, (_, i) => {
+      const qty = i % 3 === 0 ? 20 : (i % 5) + 1;
+      return {
+        description: `${words[i % 6] ?? ''} ${String(100 + ((i * 37) % 400))}MG TABLETS 10X10`,
+        qty,
+        unitPrice: 1000,
+        amount: qty * 1000,
+      };
+    });
+    const pred = truthLines.map((t, i) => ({
+      qty: i % 4 === 1 ? t.qty + 1 : t.qty,
+      unitPrice: t.unitPrice,
+      amount: i % 4 === 1 ? t.amount + 7 : t.amount, // every 4th row: misread figures
+      description: [...t.description]
+        .map((ch) =>
+          rnd() < (i % 4 === 1 ? 0.6 : 0.25)
+            ? String.fromCharCode(65 + Math.floor(rnd() * 26))
+            : ch,
+        )
+        .join(''),
+    }));
+    const al = alignLines(pred, truthLines);
+    truthLines.forEach((_, i) => {
+      expect(al.truthToPred[i] === i || al.truthToPredByOrder[i] === i).toBe(true);
+    });
+  });
+});
+
+describe('identical rows (same product, price and quantity in several batches)', () => {
+  it('pairs the repeated rows by position, not by chance', () => {
+    const base = (name: string, qty: number) => ({
+      description: name,
+      qty,
+      unitPrice: 1000,
+      amount: qty * 1000,
+    });
+    // three batches of one product, two of another, one of a third, and a short run of one more
+    const names = [
+      'ALPHA',
+      'ALPHA',
+      'ALPHA',
+      'BRAVO',
+      'BRAVO',
+      'CHARLIE',
+      'DELTA',
+      'DELTA',
+      'DELTA',
+      'DELTA',
+    ];
+    const truthLines = names.map((n) => base(`${n} TABS 500MG`, 20));
+    // the prediction misses the first copy of ALPHA and invents nothing: positions 1.. are shifted by one
+    const pred = truthLines.slice(1);
+    const al = alignLines(pred, truthLines);
+    // 9 predicted rows pair with 9 of the 10 truth rows; the missing row must be one of the ALPHA rows
+    expect(al.truthToPred.filter((p) => p >= 0)).toHaveLength(9);
+    expect(al.truthToPred.slice(3)).toEqual([2, 3, 4, 5, 6, 7, 8]);
+  });
+  it('equal counts: a row whose qty and amount agree at its own index keeps it over a lookalike elsewhere', () => {
+    const t = (d: string, q: number, a: number) => ({
+      description: d,
+      qty: q,
+      unitPrice: a / q,
+      amount: a,
+    });
+    const truthLines = [
+      t('PARACETAMOL 500MG', 20, 20000),
+      t('PARACETAMOL 500MG', 20, 20000),
+      t('PARACETAMOL 500MG', 20, 20000),
+    ];
+    const pred = [
+      t('PARACETAMOL 500MG', 20, 20000),
+      t('PARAC?TAMOL 5OOMG', 20, 20000),
+      t('PARACETAMOL 500MG', 20, 20000),
+    ];
+    expect(alignLines(pred, truthLines).truthToPred).toEqual([0, 1, 2]);
+  });
+  it('with equal counts, copies pair at the same index', () => {
+    const rows = Array.from({ length: 12 }, () => ({
+      description: 'ZINC TABS 20MG',
+      qty: 10,
+      unitPrice: 500,
+      amount: 5000,
+    }));
+    const al = alignLines(rows, rows);
+    expect(al.truthToPred).toEqual(rows.map((_, i) => i));
+  });
+});
+
 describe('metrics', () => {
   it('scores a perfect read at 100% and ignores uncertain truth fields', () => {
     const c = evaluateInvoice(truth, goodPred);

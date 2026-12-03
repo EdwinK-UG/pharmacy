@@ -219,7 +219,9 @@ const toAlignable = (
   qty: number | null,
   unitPrice: number | null,
   amount: number | null,
-): AlignableLine => ({ description, qty, unitPrice, amount });
+  batch?: string | null,
+  expiry?: string | null,
+): AlignableLine => ({ description, qty, unitPrice, amount, batch, expiry });
 
 export function evaluateInvoice(
   truth: TruthInvoice,
@@ -283,16 +285,59 @@ export function evaluateInvoice(
   c.lines.truth = tl.length;
   c.lines.predicted = pred.lines.length;
   const alignment = alignLines(
-    pred.lines.map((l) => toAlignable(l.description, l.invoicedQty, l.unitCostUgx, l.lineTotalUgx)),
-    tl.map((l) => toAlignable(l.description, num(l.qty), num(l.unit_price), num(l.amount))),
+    pred.lines.map((l) =>
+      toAlignable(
+        l.description,
+        l.invoicedQty,
+        l.unitCostUgx,
+        l.lineTotalUgx,
+        batchNoKey(l.batchNo) || null,
+        l.expiryDate ? l.expiryDate.slice(0, 7) : null,
+      ),
+    ),
+    tl.map((l) =>
+      toAlignable(
+        l.description,
+        num(l.qty),
+        num(l.unit_price),
+        num(l.amount),
+        batchNoKey(l.batch?.trim() ?? '') || null,
+        normalizeExpiryYearMonth(l.expiry ?? '') ?? null,
+      ),
+    ),
   );
   c.lines.matched = alignment.truthToPred.filter((i) => i >= 0).length;
   if (c.lines.matched < tl.length) c.failures['line.missed'] = tl.length - c.lines.matched;
   const extra = pred.lines.length - c.lines.matched;
   if (extra > 0) c.failures['line.extra'] = extra;
 
+  // Pairing diagnostics (numbers only). Offsets: how far a content pair sits from the same index.
+  tl.forEach((_, ti) => {
+    const pi = alignment.truthToPred[ti] ?? -1;
+    if (pi < 0) return;
+    const off = Math.abs(pi - ti);
+    const k =
+      off === 0
+        ? 'diag.pairing.offset0'
+        : off === 1
+          ? 'diag.pairing.offset1'
+          : 'diag.pairing.offset2plus';
+    c.diag[k] = (c.diag[k] ?? 0) + 1;
+  });
+  // Rows whose (qty, amount) also occur in another truth row: figures alone cannot tell them apart.
+  const seenFig = new Map<string, number>();
+  for (const t of tl) {
+    const key = `${String(num(t.qty))}|${String(num(t.amount))}`;
+    seenFig.set(key, (seenFig.get(key) ?? 0) + 1);
+  }
+  const dupRows = tl.filter(
+    (t) => (seenFig.get(`${String(num(t.qty))}|${String(num(t.amount))}`) ?? 0) > 1,
+  ).length;
+  if (dupRows > 0)
+    c.diag['diag.pairing.truthRowsWithRepeatedFigures'] =
+      (c.diag['diag.pairing.truthRowsWithRepeatedFigures'] ?? 0) + dupRows;
   // Positional check (equal counts only): row i read with the same qty and amount as truth row i,
-  // against how many of those rows the alignment paired at the same index.
+  // against how many of those rows the alignment paired at the same index (content or order).
   if (pred.lines.length === tl.length && tl.length > 0) {
     tl.forEach((t, ti) => {
       const p = pred.lines[ti];
@@ -304,6 +349,9 @@ export function evaluateInvoice(
       if (alignment.truthToPred[ti] === ti)
         c.diag['diag.positional.alignedSameIndex'] =
           (c.diag['diag.positional.alignedSameIndex'] ?? 0) + 1;
+      if (alignment.truthToPred[ti] === ti || alignment.truthToPredByOrder[ti] === ti)
+        c.diag['diag.positional.pairedSameIndex'] =
+          (c.diag['diag.positional.pairedSameIndex'] ?? 0) + 1;
     });
     c.diag['diag.positional.rows'] = (c.diag['diag.positional.rows'] ?? 0) + tl.length;
   }
