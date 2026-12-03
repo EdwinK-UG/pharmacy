@@ -382,23 +382,22 @@ describe('header detection on unseen layouts', () => {
     expect(d.pageStats[0]?.header.status).toBe('used');
     expect(d.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
   });
-  it('a header split over two lines ("Unit" above "Price"-style): read from both lines', () => {
-    const header = [
+  it('a header split over two lines is only reported, not used', () => {
+    const split = [t('Item', 140, 100), t('Batch', 420, 100), t('Qty', 680, 130)];
+    const d = read([...split, ...dataRows(190)]);
+    expect(d.pageStats[0]?.header.twoLineCandidate).toBe(true);
+    expect(d.pageStats[0]?.header.status).toBe('none');
+  });
+  it('a four-column two-line header (a tilt to the slope estimate) is not mangled: no header, no junk lines', () => {
+    const split = [
       t('Item', 140, 100),
       t('Batch', 420, 100),
-      t('Exp', 540, 100),
-      t('Qty', 680, 100),
-      t('Rate', 760, 100),
-      t('Total', 900, 100),
+      t('Qty', 680, 130),
+      t('Amount', 900, 130),
     ];
-    // the same words, but spread over two lines: no single line names three columns
-    const split = [t('Item', 140, 100), t('Batch', 420, 100), t('Qty', 680, 130)];
-    void header;
     const d = read([...split, ...dataRows(190)]);
-    expect(d.pageStats[0]?.header.merged).toBe(true);
-    expect(d.pageStats[0]?.header.status).toBe('fewKeys');
-    // the header row is the second line: the table starts after it, the first data row is a line
-    expect(d.lines.map((l) => l.description)).toEqual(['PRODUCT 0', 'PRODUCT 1', 'PRODUCT 2']);
+    expect(d.pageStats[0]?.header.twoLineCandidate).toBe(true);
+    expect(d.lines).toHaveLength(0);
   });
   it('a footer read as a two-line header does not override the carried columns', () => {
     const header = [

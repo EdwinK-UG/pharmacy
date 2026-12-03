@@ -66,7 +66,7 @@ export interface PredInvoice {
     orderRefused?: string;
     fragmentsMerged?: number;
     rowsMoved?: number;
-    header?: { status: string; bestKeys: number; merged: boolean; missing: string[] };
+    header?: { status: string; bestKeys: number; twoLineCandidate: boolean; missing: string[] };
     fitRejected: boolean;
     lines: number;
   }>;
@@ -483,7 +483,7 @@ export function evaluateInvoice(
       bump(`diag.header.status.${ps.header.status}`);
       if (ps.header.status === 'none')
         bump(`diag.header.none.bestKeys${Math.min(ps.header.bestKeys, 2)}`);
-      if (ps.header.merged) bump('diag.header.mergedTwoLines');
+      if (ps.header.twoLineCandidate) bump('diag.header.twoLineCandidate');
       for (const k of ps.header.missing) bump(`diag.header.missing.${k}`);
     }
     if (ps.orderRefused) bump(`diag.rows.orderRefused.${ps.orderRefused}`);

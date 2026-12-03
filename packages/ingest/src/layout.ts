@@ -470,8 +470,12 @@ export interface HeaderInfo {
   status: 'used' | 'fewKeys' | 'none';
   /** The most distinct column words found in any single line (0 when none). */
   bestKeys: number;
-  /** The header was read from two neighbouring lines (a header split over two lines). */
-  merged: boolean;
+  /**
+   * No single line named enough columns, but two neighbouring lines together would have (a header split
+   * over two lines). Only reported: such a pair is not used as the header, because a footer can look
+   * the same, and the header slope estimate cannot tell a two-line header from a tilted one.
+   */
+  twoLineCandidate: boolean;
   /** Columns the header did not name, among description, qty, rate, amount, batch, expiry. */
   missing: string[];
 }
@@ -510,13 +514,10 @@ function detectHeaderRowAndColumns(
   headerRowIndex: number;
   columns: PxColumn[];
   distinctKeys: number;
-  /** Read from two neighbouring lines. */
-  merged: boolean;
 } | null {
   let bestIdx = -1;
   let bestHits: HeaderHit[] = [];
   let bestKeys = 0;
-  let merged = false;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -530,26 +531,20 @@ function detectHeaderRowAndColumns(
     }
   }
 
-  // No single line names enough columns: a header split over two lines ("Unit" above "Price", "Batch"
-  // above "No.") is read from two neighbouring lines together. The table starts after the second one.
+  // No single line names enough columns: would two neighbouring lines together? Only noted for the
+  // diagnostics (see `HeaderInfo.twoLineCandidate`); the page is read as if it had no header.
+  let twoLineCandidate = false;
   if (bestIdx < 0) {
     const heights = rows.flatMap((r) => r.tokens.map((t) => t.height ?? 0)).filter((h) => h > 0);
     const gapMax = 2.4 * (median(heights) || 20);
-    for (let i = 0; i + 1 < rows.length; i++) {
+    for (let i = 0; i + 1 < rows.length && !twoLineCandidate; i++) {
       const a = rows[i] as TextRow;
       const b = rows[i + 1] as TextRow;
       if (b.y - a.y > gapMax) continue;
-      const hits = headerHits([...a.tokens, ...b.tokens]);
-      const real = realHits(hits);
-      const keys = new Set(real.map((h) => h.key));
-      // the two lines together must name the name column or both a quantity and an amount
+      const keys = new Set(realHits(headerHits([...a.tokens, ...b.tokens])).map((h) => h.key));
       const plausible =
         keys.has('description') || (keys.has('invoicedQty') && keys.has('lineTotalUgx'));
-      if (real.length >= MIN_HEADER_KEYS && plausible && hits.length > bestHits.length) {
-        bestHits = hits;
-        bestIdx = i + 1;
-        merged = true;
-      }
+      if (keys.size >= MIN_HEADER_KEYS && plausible) twoLineCandidate = true;
     }
   }
 
@@ -557,7 +552,7 @@ function detectHeaderRowAndColumns(
     if (!info) return;
     const keys = new Set(bestHits.map((h) => h.key));
     info.bestKeys = bestKeys;
-    info.merged = merged;
+    info.twoLineCandidate = twoLineCandidate;
     info.missing =
       bestIdx < 0
         ? []
@@ -595,7 +590,6 @@ function detectHeaderRowAndColumns(
     headerRowIndex: bestIdx,
     columns,
     distinctKeys: new Set(bestHits.map((h) => h.key)).size,
-    merged,
   };
 }
 
@@ -1286,7 +1280,12 @@ function parsePage(
     }
   }
   let rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
-  const headerInfo: HeaderInfo = { status: 'none', bestKeys: 0, merged: false, missing: [] };
+  const headerInfo: HeaderInfo = {
+    status: 'none',
+    bestKeys: 0,
+    twoLineCandidate: false,
+    missing: [],
+  };
   const header = detectHeaderRowAndColumns(rows, headerInfo);
 
   // Which columns to use.
@@ -1295,9 +1294,7 @@ function parsePage(
   let snapStatus: string | null = null;
   if (options.columnOverride) {
     layout = { ...options.columnOverride, source: 'override' };
-  } else if (header && header.distinctKeys >= 4 && !header.merged) {
-    // (a header read from two lines never beats carried or saved columns: it is a fallback for pages
-    // that have no header line, and a footer can look like one)
+  } else if (header && header.distinctKeys >= 4) {
     layout = {
       version: 1,
       columns: toFractions(header.columns, pageWidth),
@@ -1334,8 +1331,7 @@ function parsePage(
   }
   // A header row exists only when the header was read on this page; with a template or carried
   // columns the table can start anywhere on the page.
-  // A header read from two lines counts only when it IS the layout: otherwise it may be a footer.
-  const pageHeader = header && (!header.merged || layout?.source === 'header') ? header : null;
+  const pageHeader = header;
   const headerRowIndex = pageHeader && layout?.source === 'header' ? pageHeader.headerRowIndex : -1;
   const hasHeaderRow =
     headerRowIndex >= 0 || (pageHeader !== null && layout?.source === 'override');
