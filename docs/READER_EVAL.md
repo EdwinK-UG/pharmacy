@@ -345,3 +345,9 @@ The alignment is used only where it changes at least two rows of the height clus
 
 - With the arithmetic (number × rate = amount) satisfied, a quantity above 1 now also takes a plain token after it (not a date, not a unit word: a quantity of 1 matches by accident too easily); what is not a batch is dropped from the batch cell by the usual cleaning. A date-like token is never accepted. `diag.rows.qtyBatchCellRest.<singleLetter|digits1to4|lettersOnly|dateLike|other>` gives the shape of the rest of the cell where the rule was still refused.
 - `diag.cause.batch.extra_leadingOther` is split by the shape of the leading extra: `_singleLetter`, `_oneTwoChars`, `_word`, `_mixed`. No class is cut yet.
+
+## Header detection on unseen layouts (P2a-13)
+
+- **Why a header was missed or incomplete** (`diag.header.*`, one count per page, any layout source): `status.<used|fewKeys|none>` (`used`: 4 or more distinct columns named; `fewKeys`: exactly 3, the minimum; `none`: no header read), `none.bestKeys<0|1|2>` (for `none`: the most distinct column words any single line named, 2 meaning "one short"), `mergedTwoLines` (the header was read from two neighbouring lines) and `missing.<description|invoicedQty|unitCostUgx|lineTotalUgx|batchNo|expiryDate>` (which of those columns a found header did not name; a missing rate column here is what makes `cause.unitPrice.read_as_zero_or_missing` high).
+- **A header split over two lines** is read from the two lines together when no single line names three columns: the lines must be within 2.4 text heights of each other, together name the name column or both a quantity and an amount, and the table starts after the second line.
+- **More column words:** description (goods, details, article), expiry (expiration, exp. dt), quantity (quan), rate (PTR, P.T.R.). "MRP" stays a rate word as before; if a layout has both MRP and a rate column the left-most wins, so check `missing.*` and the field counts for such layouts.

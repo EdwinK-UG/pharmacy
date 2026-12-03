@@ -346,6 +346,78 @@ describe('qty at the front of the batch cell', () => {
   });
 });
 
+describe('header detection on unseen layouts', () => {
+  const t = (text: string, x: number, y: number): PositionedTextToken => ({
+    text,
+    x,
+    y,
+    width: Math.max(10, text.length * 10),
+    height: 24,
+    confidence: 0.9,
+  });
+  const dataRows = (y0: number): PositionedTextToken[] =>
+    [0, 1, 2].flatMap((i) => {
+      const y = y0 + 42 * i;
+      return [
+        t(`PRODUCT ${String(i)}`, 140, y),
+        t(`BT${String(i)}A`, 420, y),
+        t('28-Feb-27', 540, y),
+        t(String(i + 2), 680, y),
+        t('1,000.00', 760, y),
+        t(`${String(1000 * (i + 2))}.00`, 900, y),
+      ];
+    });
+  const read = (tokens: PositionedTextToken[]) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR');
+  it('other column words: Particulars / Batch / Expiration / Quan / PTR / Net Amount', () => {
+    const header = [
+      t('Particulars', 140, 100),
+      t('Batch', 420, 100),
+      t('Expiration', 540, 100),
+      t('Quan', 680, 100),
+      t('PTR', 760, 100),
+      t('Amount', 900, 100),
+    ];
+    const d = read([...header, ...dataRows(150)]);
+    expect(d.pageStats[0]?.header.status).toBe('used');
+    expect(d.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
+  });
+  it('a header split over two lines ("Unit" above "Price"-style): read from both lines', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Exp', 540, 100),
+      t('Qty', 680, 100),
+      t('Rate', 760, 100),
+      t('Total', 900, 100),
+    ];
+    // the same words, but spread over two lines: no single line names three columns
+    const split = [t('Item', 140, 100), t('Batch', 420, 100), t('Qty', 680, 130)];
+    void header;
+    const d = read([...split, ...dataRows(190)]);
+    expect(d.pageStats[0]?.header.merged).toBe(true);
+    expect(d.pageStats[0]?.header.status).toBe('fewKeys');
+    // the header row is the second line: the table starts after it, the first data row is a line
+    expect(d.lines.map((l) => l.description)).toEqual(['PRODUCT 0', 'PRODUCT 1', 'PRODUCT 2']);
+  });
+  it('counts what is missing: a header naming no rate column', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Exp', 540, 100),
+      t('Qty', 680, 100),
+      t('Value', 900, 100),
+    ];
+    const d = read([...header, ...dataRows(150)]);
+    expect(d.pageStats[0]?.header.missing).toEqual(['unitCostUgx']);
+  });
+  it('no header at all: status none and the best line named at most two columns', () => {
+    const d = read([t('INVOICE 1234', 140, 100), t('Qty', 680, 100), ...dataRows(150)]);
+    expect(d.pageStats[0]?.header.status).toBe('none');
+    expect(d.pageStats[0]?.header.bestKeys).toBeLessThan(3);
+  });
+});
+
 describe('the drift alignment never shifts a flat table by one line', () => {
   const header = (): PositionedTextToken[] => [
     tok('Description', 140, 100),

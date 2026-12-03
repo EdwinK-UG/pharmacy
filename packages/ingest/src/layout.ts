@@ -201,6 +201,8 @@ export interface PageStats {
   rowsMoved: number;
   /** The table rows were re-aligned by the drift alignment (names and figures had drifted apart). */
   pairedByOrder: boolean;
+  /** What the header search saw on this page. */
+  header: HeaderInfo;
   /** The layout-fit check emptied the page. */
   fitRejected: boolean;
   /** Lines the page gave. */
@@ -218,13 +220,19 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
     key: 'serial',
     pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i,
   },
-  { key: 'description', pattern: /\b(item|description|product|particulars|drug|medicine)\b/i },
+  {
+    key: 'description',
+    pattern: /\b(item|description|product|particulars|drug|medicine|goods|details|article)\b/i,
+  },
   // "Unit Price" / "Unit Cost" is the rate column, not the pack
   { key: 'pack', pattern: /\b(pack|uom|size)\b|\bunit\b(?!\s*(?:price|cost|rate))/i },
   { key: 'batchNo', pattern: /\b(batch|lot|b\.?\s*no)\b/i },
-  { key: 'expiryDate', pattern: /\b(exp|expiry|exp\.?\s*date)\b/i },
-  { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty)\b/i },
-  { key: 'unitCostUgx', pattern: /\b(cost|price|rate|mrp|unit\s*cost|unit\s*price)\b/i },
+  { key: 'expiryDate', pattern: /\b(exp|expiry|expiration|exp\.?\s*date|exp\.?\s*dt)\b/i },
+  { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty|quan)\b/i },
+  {
+    key: 'unitCostUgx',
+    pattern: /\b(cost|price|rate|mrp|ptr|p\.t\.r\.?|unit\s*cost|unit\s*price)\b/i,
+  },
   { key: 'lineTotalUgx', pattern: /\b(amount|amt|total|ext|value)\b/i },
   { key: 'tax', pattern: /^\s*(?:tax|vat|gst)\s*$/i },
   { key: 'ignore', pattern: /^\s*per\s*$/i },
@@ -456,44 +464,118 @@ function splitMergedHeaderTokens(tokens: readonly PositionedTextToken[]): Positi
   return out;
 }
 
-function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
+/** What the header search saw on a page (counts and fixed labels only; for the evaluation's diagnostics). */
+export interface HeaderInfo {
+  /** 'used' (4+ distinct columns), 'fewKeys' (3), 'none'. */
+  status: 'used' | 'fewKeys' | 'none';
+  /** The most distinct column words found in any single line (0 when none). */
+  bestKeys: number;
+  /** The header was read from two neighbouring lines (a header split over two lines). */
+  merged: boolean;
+  /** Columns the header did not name, among description, qty, rate, amount, batch, expiry. */
+  missing: string[];
+}
+
+type HeaderHit = { key: PhotoColumnKey; token: PositionedTextToken };
+
+function headerHits(tokens: readonly PositionedTextToken[]): HeaderHit[] {
+  const hits: HeaderHit[] = [];
+  const seen = new Set<PhotoColumnKey>();
+  for (const tok of splitMergedHeaderTokens(tokens)) {
+    for (const kw of HEADER_KEYWORDS) {
+      if (kw.key === 'ignore') {
+        if (kw.pattern.test(tok.text)) {
+          hits.push({ key: 'ignore', token: tok });
+          break;
+        }
+        continue;
+      }
+      if (!seen.has(kw.key) && kw.pattern.test(tok.text)) {
+        seen.add(kw.key);
+        hits.push({ key: kw.key, token: tok });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+const realHits = (hits: readonly HeaderHit[]): HeaderHit[] =>
+  hits.filter((h) => h.key !== 'ignore' && h.key !== 'serial' && h.key !== 'tax');
+
+function detectHeaderRowAndColumns(
+  rows: readonly TextRow[],
+  info?: HeaderInfo,
+): {
   headerRowIndex: number;
   columns: PxColumn[];
   distinctKeys: number;
 } | null {
   let bestIdx = -1;
-  let bestHits: Array<{ key: PhotoColumnKey; token: PositionedTextToken }> = [];
+  let bestHits: HeaderHit[] = [];
+  let bestKeys = 0;
+  let merged = false;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) continue;
-    const hits: Array<{ key: PhotoColumnKey; token: PositionedTextToken }> = [];
-    const seen = new Set<PhotoColumnKey>();
-
-    for (const tok of splitMergedHeaderTokens(row.tokens)) {
-      for (const kw of HEADER_KEYWORDS) {
-        if (kw.key === 'ignore') {
-          if (kw.pattern.test(tok.text)) {
-            hits.push({ key: 'ignore', token: tok });
-            break;
-          }
-          continue;
-        }
-        if (!seen.has(kw.key) && kw.pattern.test(tok.text)) {
-          seen.add(kw.key);
-          hits.push({ key: kw.key, token: tok });
-          break;
-        }
-      }
-    }
-    const real = hits.filter((h) => h.key !== 'ignore' && h.key !== 'serial' && h.key !== 'tax');
+    const hits = headerHits(row.tokens);
+    const real = realHits(hits);
+    bestKeys = Math.max(bestKeys, real.length);
     if (real.length >= MIN_HEADER_KEYS && hits.length > bestHits.length) {
       bestHits = hits;
       bestIdx = i;
     }
   }
 
-  if (bestIdx < 0) return null;
+  // No single line names enough columns: a header split over two lines ("Unit" above "Price", "Batch"
+  // above "No.") is read from two neighbouring lines together. The table starts after the second one.
+  if (bestIdx < 0) {
+    const heights = rows.flatMap((r) => r.tokens.map((t) => t.height ?? 0)).filter((h) => h > 0);
+    const gapMax = 2.4 * (median(heights) || 20);
+    for (let i = 0; i + 1 < rows.length; i++) {
+      const a = rows[i] as TextRow;
+      const b = rows[i + 1] as TextRow;
+      if (b.y - a.y > gapMax) continue;
+      const hits = headerHits([...a.tokens, ...b.tokens]);
+      const real = realHits(hits);
+      const keys = new Set(real.map((h) => h.key));
+      // the two lines together must name the name column or both a quantity and an amount
+      const plausible =
+        keys.has('description') || (keys.has('invoicedQty') && keys.has('lineTotalUgx'));
+      if (real.length >= MIN_HEADER_KEYS && plausible && hits.length > bestHits.length) {
+        bestHits = hits;
+        bestIdx = i + 1;
+        merged = true;
+      }
+    }
+  }
+
+  const finish = (): void => {
+    if (!info) return;
+    const keys = new Set(bestHits.map((h) => h.key));
+    info.bestKeys = bestKeys;
+    info.merged = merged;
+    info.missing =
+      bestIdx < 0
+        ? []
+        : (
+            [
+              'description',
+              'invoicedQty',
+              'unitCostUgx',
+              'lineTotalUgx',
+              'batchNo',
+              'expiryDate',
+            ] as const
+          ).filter((k) => !keys.has(k));
+    info.status = bestIdx < 0 ? 'none' : keys.size >= 4 ? 'used' : 'fewKeys';
+  };
+
+  if (bestIdx < 0) {
+    finish();
+    return null;
+  }
 
   bestHits.sort((a, b) => a.token.x - b.token.x);
   const columns: PxColumn[] = bestHits.map((h, idx) => {
@@ -506,6 +588,7 @@ function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
     return { key: h.key, xMin, xMax };
   });
 
+  finish();
   return {
     headerRowIndex: bestIdx,
     columns,
@@ -1200,7 +1283,8 @@ function parsePage(
     }
   }
   let rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
-  const header = detectHeaderRowAndColumns(rows);
+  const headerInfo: HeaderInfo = { status: 'none', bestKeys: 0, merged: false, missing: [] };
+  const header = detectHeaderRowAndColumns(rows, headerInfo);
 
   // Which columns to use.
   let layout: PhotoColumnLayout | null = null;
@@ -1330,6 +1414,7 @@ function parsePage(
     qtyCellEmpty: 0,
     qtyCellNoDigits: 0,
     slope: slopeBucket,
+    header: headerInfo,
     pairedByOrder: rowsPairedByOrder,
     qtyFromName: 0,
     qtyEmptyNameEndsInNumber: 0,
