@@ -2,6 +2,7 @@ export * from './barcode.js';
 export * from './escpos.js';
 export * from './i18n.js';
 export * from './label.js';
+export * from './printer-presets.js';
 export * from './queue.js';
 export * from './receipt.js';
 export * from './text.js';

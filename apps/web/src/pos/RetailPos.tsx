@@ -52,6 +52,7 @@ import {
 import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
 import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
+import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Icon } from '../ui/Icon.js';
@@ -1648,6 +1649,13 @@ export function RetailPos({
               className="ds-input !min-h-9 !w-40 !text-xs font-normal normal-case tracking-normal"
             />
           </label>
+          <PrinterModelSetup
+            settings={printSettings}
+            onChange={(next) => {
+              setPrintSettings(next);
+              savePrintSettings(next);
+            }}
+          />
           <DirectPrintSetup
             settings={printSettings}
             onChange={(next) => {

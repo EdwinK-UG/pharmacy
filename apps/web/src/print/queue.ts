@@ -82,7 +82,7 @@ export class SettingsRoutedTransport implements PrinterTransport {
     if (!s.labelPrinter || !this.canPrintDirect()) return this.dialog.printLabels(docs, size);
     const direct = new RawBytesTransport(
       (bytes) => this.write(s.labelPrinter, 'Dispensing labels', bytes),
-      { labelLanguage: s.labelLanguage },
+      { labelLanguage: s.labelLanguage, tspl: { dpi: s.labelDpi } },
     );
     return this.viaFallback(direct).printLabels(docs, size);
   }
@@ -96,7 +96,7 @@ export class SettingsRoutedTransport implements PrinterTransport {
     }
     const direct = new RawBytesTransport(
       (bytes) => this.write(s.labelPrinter, 'Barcode stickers', bytes),
-      { labelLanguage: s.labelLanguage },
+      { labelLanguage: s.labelLanguage, tspl: { dpi: s.labelDpi } },
     );
     return this.viaFallback(direct).printBarcodeStickers?.(docs, size) ?? Promise.resolve();
   }
