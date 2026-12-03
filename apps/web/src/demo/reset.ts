@@ -1,0 +1,109 @@
+/**
+ * "Reset demo" (S2). Everything the demo keeps lives in THIS browser (the database in the origin's
+ * private file system, the device key and settings in local storage). A reset erases all of it and
+ * starts again: first run, then the sample data loads once more.
+ *
+ * The database is held open by a worker, so it cannot be deleted from the running page. The button
+ * only leaves a note (`dawa-demo-reset`) and reloads; the next start sees the note BEFORE anything
+ * opens the database, erases everything, and carries on. The service worker and its cached app
+ * files are left alone, so the demo still opens offline.
+ */
+
+const FLAG = 'dawa-demo-reset';
+
+export interface ResetEnv {
+  localStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'clear'>;
+  sessionStorage: Pick<Storage, 'clear'>;
+  /** The origin's private file system root, if the browser has one. */
+  opfsRoot: () => Promise<{
+    entries: () => AsyncIterable<[string, unknown]>;
+    removeEntry: (name: string, opts?: { recursive?: boolean }) => Promise<void>;
+  } | null>;
+  /** Names of the IndexedDB databases, and a way to delete one. */
+  idbNames: () => Promise<string[]>;
+  idbDelete: (name: string) => Promise<void>;
+  sleep: (ms: number) => Promise<void>;
+}
+
+function browserEnv(): ResetEnv {
+  return {
+    localStorage: window.localStorage,
+    sessionStorage: window.sessionStorage,
+    opfsRoot: async () => {
+      try {
+        const root = (await navigator.storage.getDirectory()) as unknown as {
+          entries: () => AsyncIterable<[string, unknown]>;
+          removeEntry: (name: string, opts?: { recursive?: boolean }) => Promise<void>;
+        };
+        return root;
+      } catch {
+        return null;
+      }
+    },
+    idbNames: async () => {
+      const dbs = (await indexedDB.databases?.()) ?? [];
+      return dbs.map((d) => d.name).filter((n): n is string => typeof n === 'string');
+    },
+    idbDelete: (name) =>
+      new Promise((resolve) => {
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = req.onerror = req.onblocked = () => resolve();
+      }),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
+/** Called by the button: note the wish and reload. */
+export function requestDemoReset(env: Pick<ResetEnv, 'localStorage'> = browserEnv()): void {
+  env.localStorage.setItem(FLAG, '1');
+  window.location.reload();
+}
+
+export function resetIsPending(env: Pick<ResetEnv, 'localStorage'> = browserEnv()): boolean {
+  return env.localStorage.getItem(FLAG) === '1';
+}
+
+/**
+ * Erases the demo's data in this browser. A file may be briefly locked while the old page's worker
+ * shuts down, so each entry is retried a few times. Returns the names it could not remove; when
+ * there are any, NOTHING else is cleared (all or nothing).
+ */
+export async function wipeBrowserData(env: ResetEnv = browserEnv()): Promise<string[]> {
+  const stuck: string[] = [];
+  const root = await env.opfsRoot();
+  if (root) {
+    const names: string[] = [];
+    for await (const [name] of root.entries()) names.push(name);
+    for (const name of names) {
+      let removed = false;
+      for (let attempt = 0; attempt < 12 && !removed; attempt++) {
+        try {
+          await root.removeEntry(name, { recursive: true });
+          removed = true;
+        } catch {
+          await env.sleep(250);
+        }
+      }
+      if (!removed) stuck.push(name);
+    }
+  }
+  // All or nothing: if a file is still held (for example by a second tab that has the database open),
+  // leave local storage and IndexedDB alone too. Clearing them under a running tab would half-reset
+  // the demo; the note stays, so the next clean start finishes the job.
+  if (stuck.length > 0) return stuck;
+  for (const name of await env.idbNames()) await env.idbDelete(name);
+  env.sessionStorage.clear();
+  env.localStorage.clear();
+  return stuck;
+}
+
+/** First thing at start-up (before the database opens): carry out a reset that was asked for. */
+export async function runPendingDemoReset(env: ResetEnv = browserEnv()): Promise<void> {
+  if (!resetIsPending(env)) return;
+  const stuck = await wipeBrowserData(env);
+  if (stuck.length > 0) {
+    // Keep the note so the next start tries again, rather than half-reset the demo.
+    env.localStorage.setItem(FLAG, '1');
+    console.warn('[dawa] demo reset could not remove:', stuck.join(', '));
+  }
+}

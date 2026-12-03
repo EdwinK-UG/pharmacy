@@ -39,8 +39,10 @@ node packages/licensing/dist/cli.js issue \
   --brand brand/titanium.json --out titanium.licence.json
 ```
 
-Omit `--tin` (the TIN is optional and prints only if given). `--no-attribution` removes the
-"Powered by" footer (a licence term). A subscription uses `--type subscription --valid-until D`.
+Omit `--tin` (the TIN is optional and prints only if given). `--no-attribution` hides the
+"Powered by DawaTill · dawatill.app" credit (sign-in and lock screens, footer, last line of receipts)
+for that pharmacy only. Every client build shows it by default and the CLI warns if you pass the flag;
+issue it only deliberately (QUESTIONS Q14). A subscription uses `--type subscription --valid-until D`.
 Three seats cover the pilot PC, a spare and the restore-test PC; every activated PC (even a test PC)
 takes a seat until `remove-device` frees it.
 

@@ -52,6 +52,11 @@ export interface ProductsTable {
   efris_commodity_code: string | null;
   /** `medicine` (default) or a non-medicine kind (P1b). */
   kind: string;
+  /**
+   * `active` (default), `discontinued` (hidden, history kept, can be reactivated) or `removed`
+   * (never had any history; gone for good). `active` = 0 for both of the last two (P1c).
+   */
+  lifecycle: string;
 }
 
 export interface ProductUnitsTable {
@@ -1510,6 +1515,19 @@ async function addProductKind(trx: Trx): Promise<void> {
   }
 }
 
+async function addProductLifecycle(trx: Trx): Promise<void> {
+  const cols = await sql<{ name: string }>`PRAGMA table_info(products)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'lifecycle')) {
+    await sql`ALTER TABLE products ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'active'`.execute(
+      trx,
+    );
+  }
+  // A product that was already switched off (active = 0) is a discontinued one. Repeating is harmless.
+  await sql`UPDATE products SET lifecycle = 'discontinued' WHERE active = 0 AND lifecycle = 'active'`.execute(
+    trx,
+  );
+}
+
 async function addShiftCashEvents(trx: Trx): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS shift_cash_events (
@@ -1569,6 +1587,13 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     name: 'products.kind: medicine or a non-medicine kind (pilot onboarding P1b)',
     up: addProductKind,
     // Every product that exists is a medicine (the column default); no old op carries a kind.
+  },
+  {
+    id: 7,
+    name: 'products.lifecycle: active, discontinued or removed (P1c)',
+    up: addProductLifecycle,
+    // No old op removes or discontinues a product; an old switched-off product becomes discontinued
+    // here, and a rebuild reaches the same state (product.upserted with active:false does it too).
   },
 ];
 

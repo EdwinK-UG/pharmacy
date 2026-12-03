@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPrintQueue, printScanBook } from '../print/queue.js';
 import { loadPrintSettings } from '../print/print-settings.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
+import { EditProductModal } from '../components/EditProductModal.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
@@ -40,6 +41,8 @@ export function ProductsView({
   onAdd,
   onCountOpeningStock,
   onCatalogChanged,
+  canEdit = false,
+  canRemove = false,
   footer,
 }: {
   catalogVersion: number;
@@ -48,6 +51,10 @@ export function ProductsView({
   onCountOpeningStock?: () => void;
   /** A barcode was added: the till's catalogue must read it. */
   onCatalogChanged?: () => void;
+  /** May edit a product (its kind). */
+  canEdit?: boolean;
+  /** May remove, discontinue and reactivate a product (owner, pharmacist). */
+  canRemove?: boolean;
   /** Test builds: the sample-data panel. */
   footer?: ReactNode;
 }) {
@@ -62,6 +69,8 @@ export function ProductsView({
   const [summary, setSummary] = useState<BarcodeSummary | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [showDiscontinued, setShowDiscontinued] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [justMade, setJustMade] = useState<string[]>([]);
   const [job, setJob] = useState<PrintJobStatus | null>(null);
   const queueRef = useRef<ReturnType<typeof createPrintQueue> | null>(null);
@@ -71,7 +80,7 @@ export function ProductsView({
     let alive = true;
     const id = window.setTimeout(
       () => {
-        searchProducts(query)
+        searchProducts(query, 50, { includeDiscontinued: showDiscontinued })
           .then((rows) => {
             if (!alive) return;
             setItems(rows);
@@ -88,7 +97,7 @@ export function ProductsView({
       alive = false;
       window.clearTimeout(id);
     };
-  }, [query, catalogVersion, version]);
+  }, [query, catalogVersion, version, showDiscontinued]);
 
   useEffect(() => {
     let alive = true;
@@ -349,6 +358,16 @@ export function ProductsView({
           <CameraScanButton size="lg" onDetected={(text) => setQuery(barcodeFromScan(text))} />
         </div>
 
+        <label className="flex items-center gap-2 text-sm text-fg-2">
+          <input
+            type="checkbox"
+            data-testid="show-discontinued"
+            checked={showDiscontinued}
+            onChange={(e) => setShowDiscontinued(e.target.checked)}
+          />
+          Show discontinued products
+        </label>
+
         {error && (
           <div role="alert" className="ds-banner" data-tone="expired">
             {error}
@@ -376,6 +395,14 @@ export function ProductsView({
               >
                 <div className="min-w-0">
                   <span className="font-semibold text-fg-1">{item.brandName}</span>
+                  {item.lifecycle === 'discontinued' && (
+                    <span
+                      className="ml-2 rounded bg-glass-1 px-1 text-xs text-fg-3"
+                      data-testid="item-discontinued"
+                    >
+                      Discontinued
+                    </span>
+                  )}
                   {item.strengthLabel && (
                     <span className="ml-2 text-fg-2">{item.strengthLabel}</span>
                   )}
@@ -414,6 +441,10 @@ export function ProductsView({
                     item={item}
                     onMake={() => void giveOne(item)}
                     onPrint={() => void printOne(item)}
+                    onEdit={() => setEditing(item.id)}
+                    onRemove={() => setEditing(item.id)}
+                    canEdit={canEdit}
+                    canRemove={canRemove}
                   />
                 </div>
               </li>
@@ -421,6 +452,18 @@ export function ProductsView({
           </ul>
         )}
       </GlassPanel>
+      {editing && (
+        <EditProductModal
+          productId={editing}
+          canEdit={canEdit}
+          canRemove={canRemove}
+          onClose={() => setEditing(null)}
+          onChanged={() => {
+            setVersion((v) => v + 1);
+            onCatalogChanged?.();
+          }}
+        />
+      )}
       {footer}
     </div>
   );
@@ -431,13 +474,33 @@ function ItemMenu({
   item,
   onMake,
   onPrint,
+  onEdit,
+  onRemove,
+  canEdit,
+  canRemove,
 }: {
   item: ProductListItem;
   onMake: () => void;
   onPrint: () => void;
+  onEdit: () => void;
+  onRemove: () => void;
+  canEdit: boolean;
+  canRemove: boolean;
 }) {
   const entries: MenuEntry[] = [];
-  if (item.barcode === null) {
+  if (canEdit) {
+    entries.push({ label: 'Edit product…', testId: 'item-edit', onSelect: onEdit });
+  }
+  if (canRemove) {
+    entries.push({
+      label: item.lifecycle === 'discontinued' ? 'Reactivate product…' : 'Remove or discontinue…',
+      testId: 'item-remove',
+      onSelect: onRemove,
+    });
+  }
+  if (item.lifecycle === 'discontinued') {
+    // Nothing else to offer for a product that is off the shelf list.
+  } else if (item.barcode === null) {
     entries.push({
       label: 'Make an in-store barcode',
       testId: 'item-make-barcode',

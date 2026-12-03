@@ -41,6 +41,7 @@ import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js
 import { actorId, requireUser } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
+import { showPoweredBy } from '../licence/store.js';
 import {
   loadPrintSettings,
   sanitizePrintSettings,
@@ -48,6 +49,8 @@ import {
   type LabelMode,
   type PrintSettings,
 } from '../print/print-settings.js';
+import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
+import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -146,8 +149,10 @@ export interface RetailPosProps {
   catalogVersion: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
-  /** Opens the add-product dialog ("No match? Add product"). */
-  onAddProduct?: () => void;
+  /** Opens the add-product dialog ("No match? Add product"), optionally filled from the NDA register. */
+  onAddProduct?: (prefill?: QuickAddPrefill) => void;
+  /** May this user add products (`catalogue.edit`)? Others are told to ask the owner. */
+  canAddProduct?: boolean;
 }
 
 export function RetailPos({
@@ -155,6 +160,7 @@ export function RetailPos({
   onCartActiveChange,
   onCatalogMutated,
   onAddProduct,
+  canAddProduct = false,
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -181,7 +187,7 @@ export function RetailPos({
   // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
   // is typed, kept across desk switches, and refreshed only for what a sale touched.
   const catalogue = getPosCatalogue();
-  const { productsById, barcodeToProductId } = useSyncExternalStore(
+  const { productsById, barcodeToProductId, discontinuedBarcodes } = useSyncExternalStore(
     catalogue.subscribe,
     catalogue.snapshot,
   );
@@ -586,7 +592,14 @@ export function RetailPos({
             (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
 
           if (!prodId) {
-            setSafetyAlert(`Unknown GS1 GTIN: ${parsed.gtin14 ?? raw}`);
+            const off =
+              (parsed.gtin14 ? discontinuedBarcodes.get(parsed.gtin14) : undefined) ??
+              (parsed.ean13 ? discontinuedBarcodes.get(parsed.ean13) : undefined);
+            setSafetyAlert(
+              off !== undefined
+                ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
+                : `Unknown GS1 GTIN: ${parsed.gtin14 ?? raw}`,
+            );
             return;
           }
 
@@ -632,7 +645,12 @@ export function RetailPos({
 
         const prodId = barcodeToProductId.get(parsed.code);
         if (!prodId) {
-          setSafetyAlert(`Barcode not found in catalogue: ${parsed.code}`);
+          const off = discontinuedBarcodes.get(parsed.code);
+          setSafetyAlert(
+            off !== undefined
+              ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
+              : `Barcode not found in catalogue: ${parsed.code}`,
+          );
           return;
         }
         addProductToCart(prodId, 1);
@@ -640,7 +658,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [barcodeToProductId, productsById, addProductToCart],
+    [barcodeToProductId, discontinuedBarcodes, productsById, addProductToCart],
   );
 
   // Attach global HID barcode scanner listener
@@ -651,6 +669,15 @@ export function RetailPos({
       },
     });
   }, [handleBarcodeOrGs1Scan]);
+
+  // "No good match": no hit covers every word that was typed (a stocked "Panadol" is not "panadol
+  // extra"), so the register is looked at too (P1c). The search engine's own answer is used, so a
+  // typed strength or form ("amoxil 500", "pcm 500") and a close spelling count like in the ranking.
+  const hasGoodMatch = useMemo(() => {
+    const typed = parseQtyPrefixedSearch(query).query.trim();
+    if (typed.length < 2) return true;
+    return hits.some((h) => h.coversAllTokens === true);
+  }, [query, hits]);
 
   const subtotalUgx = useMemo(
     () => ugx(cart.reduce((sum, l) => sum + l.qty * l.unitPriceUgx, 0)),
@@ -847,7 +874,7 @@ export function RetailPos({
             changeUgx: summary.changeDueUgx as number,
           });
           const queue = getPrintQueue();
-          const receipt = queue.enqueue(receiptDoc, receiptOptionsFor(settings));
+          const receipt = queue.enqueue(receiptDoc, receiptOptionsFor(settings, showPoweredBy()));
           const labelDocs = labelDocumentsFromReceipt(receiptDoc);
           const labels =
             settings.labelSize !== 'off' && labelDocs.length > 0
@@ -1188,7 +1215,7 @@ export function RetailPos({
         /^\(\d{2,4}\)/.test(trimmed) ||
         /^01\d{14}/.test(trimmed);
 
-      if (barcodeToProductId.has(trimmed) || looksLikeGs1) {
+      if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
         handleBarcodeOrGs1Scan(trimmed);
         setQuery('');
         return;
@@ -1831,10 +1858,20 @@ export function RetailPos({
               <p className="text-sm text-fg-2">
                 Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
               </p>
-              <Button variant="tonal" className="mt-2" onClick={onAddProduct}>
-                No match? Add product
-              </Button>
+              {canAddProduct && (
+                <Button variant="tonal" className="mt-2" onClick={() => onAddProduct()}>
+                  No match? Add product
+                </Button>
+              )}
             </div>
+          )}
+          {query.trim().length >= 2 && !hasGoodMatch && onAddProduct && (
+            <NotInYourProducts
+              query={query.trim()}
+              canAdd={canAddProduct}
+              noHits={hits.length === 0}
+              onAdd={(prefill) => onAddProduct(prefill)}
+            />
           )}
         </GlassPanel>
 

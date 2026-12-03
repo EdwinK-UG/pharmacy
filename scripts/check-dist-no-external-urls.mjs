@@ -45,6 +45,10 @@ const RUNTIME_HOSTS = new Map([
   ['accounts.google.com', 'Google Drive backup: OAuth sign-in page (owner turned Drive backup on)'],
   ['oauth2.googleapis.com', 'Google Drive backup: OAuth token exchange'],
   ['www.googleapis.com', 'Google Drive backup: Drive API (drive.file scope only)'],
+  [
+    'dawatill.app',
+    'the "Send activation request" button opens the marketing site activation page in the user\'s own browser; the app sends nothing',
+  ],
   ['wa.me', 'the "send by WhatsApp" link opened by the user; no request from the app'],
   ['127.0.0.1', 'the loopback address used as the OAuth redirect (nothing leaves the PC)'],
   ['localhost', 'loopback'],
@@ -83,6 +87,12 @@ export const PRODUCTION_FORBIDDEN = [
   ['dev-sample-data', 'the sample-data loader'],
   ['test-build-banner', 'the TEST BUILD banner'],
   ['sample-data-panel', 'the "Load sample data" button'],
+  ['erase-practice-data', 'the "Erase practice data and start again" button'],
+  ['dawa.test.erase.pending', 'the erase-practice-data loader'],
+  ['demo-banner', 'the DEMO banner'],
+  ['DEMO, NOT A REAL RECEIPT', 'the DEMO stamp'],
+  ['Demo Pharmacy, Kampala', 'the demo licence identity'],
+  ['dawa-demo-reset', 'the "Reset demo" machinery'],
 ];
 
 /** The forbidden markers found in one text asset of a production build. */

@@ -86,7 +86,7 @@ async function ledger() {
       },
       ctx(),
     );
-  return { db, addProduct, receive, sell };
+  return { db, bus, ctx, addProduct, receive, sell };
 }
 
 /** An in-memory stand-in for the search worker that records what it was asked. */
@@ -272,5 +272,53 @@ describe('stock that moves outside the POS (wholesale desk, returns)', () => {
     store.markStale(); // the queued read has not started yet, so it will see the new stock
     await running;
     expect(store.isStale).toBe(false);
+  });
+});
+
+describe('discontinued products at the till (P1c)', () => {
+  it('a discontinued product leaves the catalogue and search; its barcode is answered as discontinued', async () => {
+    const { l, store, search } = await setup();
+    await store.ensureLoaded(0);
+    expect(store.snapshot().barcodeToProductId.get('6161100123456')).toBe('p-pcm');
+
+    await l.bus.dispatch(
+      { type: 'product.discontinued', payload: { productId: 'p-pcm', reason: 'Supplier stopped' } },
+      l.ctx(),
+    );
+    await store.reloadAll(1);
+    const cat = store.snapshot();
+    expect(cat.productsById.has('p-pcm')).toBe(false);
+    expect(cat.barcodeToProductId.has('6161100123456')).toBe(false);
+    expect(cat.discontinuedBarcodes.get('6161100123456')).toBe('Panadol');
+    // other products are untouched
+    expect(cat.barcodeToProductId.get('6161100777777')).toBe('p-amx');
+    expect(cat.discontinuedBarcodes.has('6161100777777')).toBe(false);
+    expect((await search.search('Panadol', 5)).map((h) => h.productId)).not.toContain('p-pcm');
+
+    await l.bus.dispatch(
+      { type: 'product.reactivated', payload: { productId: 'p-pcm', reason: 'Back' } },
+      l.ctx(),
+    );
+    await store.reloadAll(2);
+    expect(store.snapshot().barcodeToProductId.get('6161100123456')).toBe('p-pcm');
+    expect(store.snapshot().discontinuedBarcodes.size).toBe(0);
+  });
+});
+
+describe('a removed product gives its barcode to the product added again (review of #36)', () => {
+  it('scanning the released code finds the new product, not a "discontinued" one', async () => {
+    const { l, store } = await setup();
+    await l.addProduct('p-typo', 'Amoxill', '6161100555555'); // no stock, so it has no history
+    await l.bus.dispatch(
+      { type: 'product.removed', payload: { productId: 'p-typo', reason: 'Typo in the name' } },
+      l.ctx(),
+    );
+    // Added again, with the same pack barcode.
+    await l.addProduct('p-amx2', 'Amoxil Right', '6161100555555');
+    await store.reloadAll(1);
+    const cat = store.snapshot();
+    expect(cat.barcodeToProductId.get('6161100555555')).toBe('p-amx2');
+    expect(cat.discontinuedBarcodes.has('6161100555555')).toBe(false);
+    expect(cat.productsById.has('p-typo')).toBe(false);
   });
 });

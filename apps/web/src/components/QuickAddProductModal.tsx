@@ -90,6 +90,8 @@ export function QuickAddProductModal({
   const [dosageForm, setDosageForm] = useState(initial?.dosageForm ?? 'tablet');
   const [regClass, setRegClass] = useState<RegulatoryClass>(initial?.regClass ?? 'OTC');
   const [sellPriceStr, setSellPriceStr] = useState('');
+  /** The person said, on purpose, that this product has no price yet (it is saved at 0 to set later). */
+  const [noPriceYet, setNoPriceYet] = useState(false);
   const [pack, setPack] = useState<PackFields>(() => ({
     baseUnitName: '',
     content: '',
@@ -188,11 +190,11 @@ export function QuickAddProductModal({
       return;
     }
 
-    if (sellPriceStr.trim() === '') {
-      setError('Enter the selling price in UGX (type 0 only if the item really is free).');
+    if (!noPriceYet && sellPriceStr.trim() === '') {
+      setError('Enter the selling price in UGX, or tick "No price yet" to set it later.');
       return;
     }
-    const parsedPrice = Number(sellPriceStr);
+    const parsedPrice = noPriceYet ? 0 : Number(sellPriceStr);
     if (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0) {
       setError('Sell price must be a whole-number UGX amount (no decimals).');
       return;
@@ -269,6 +271,7 @@ export function QuickAddProductModal({
       setKind('medicine');
       setStrengthValue('');
       setSellPriceStr('');
+      setNoPriceYet(false);
       setBarcode('');
       onClose();
     } catch (err) {
@@ -577,11 +580,21 @@ export function QuickAddProductModal({
                 type="number"
                 step="1"
                 min="0"
-                value={sellPriceStr}
+                value={noPriceYet ? '' : sellPriceStr}
+                disabled={noPriceYet}
                 onChange={(e) => setSellPriceStr(e.target.value)}
                 placeholder="2500"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
               />
+              <label className="mt-1 flex items-center gap-2 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  data-testid="qa-no-price"
+                  checked={noPriceYet}
+                  onChange={(e) => setNoPriceYet(e.target.checked)}
+                />
+                No price yet (I will set it later)
+              </label>
             </div>
 
             {splittable || nonMed ? (

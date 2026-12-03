@@ -76,11 +76,26 @@ export type DoseSection = 'list' | 'tearOff' | 'none';
 
 export interface ReceiptOptions {
   dose?: DoseSection;
+  /**
+   * Print the "Powered by DawaTill" credit (default true). Only a deliberately issued licence
+   * (`showAttribution: false`, Q14) turns it off; unlicensed, test and demo builds always print it.
+   */
+  poweredBy?: boolean;
   messages?: PrintMessages;
 }
 
 /** 80 mm paper, 72 mm printable, 42 columns of font A (conservative for cheap printers). */
 export const COLS_80MM = 42;
+
+/**
+ * The "powered by" credit, the last line of the customer's receipt. Every client build carries it
+ * by default (owner decision 2026-12-02, Q14); only a licence issued with `--no-attribution` omits it. Printers are ASCII-only here, so the separator is a plain hyphen. On a
+ * narrow roll (58 mm is about 32 columns) it drops the address and keeps the name.
+ */
+export function poweredByLine(cols: number): string {
+  const full = 'Powered by DawaTill - dawatill.app';
+  return full.length <= cols ? full : 'Powered by DawaTill'.slice(0, cols);
+}
 
 /** The receipt as styled lines: the customer's receipt, then zero or more tear-off slips. */
 export interface ReceiptLayout {
@@ -245,6 +260,7 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
 
   body.push(sep);
   body.push({ text: centerLine(m.receipt.thanks, cols) });
+  if (opts.poweredBy !== false) body.push({ text: centerLine(poweredByLine(cols), cols) });
   if (stamp) {
     body.push(sep);
     for (const text of centerWrapped(stamp, cols)) body.push({ text, bold: true });

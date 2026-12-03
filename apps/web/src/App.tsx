@@ -1,7 +1,9 @@
+import { PoweredBy } from './components/PoweredBy.js';
 import {
   addMonthsIso,
   buildUserCreatedPayload,
   generateDemoCatalogueAndSales,
+  NO_EXPIRY_DATE,
   quickAddProduct,
   ROLE_LABELS,
   toKampalaIsoDate,
@@ -14,6 +16,7 @@ import { QuickAddProductModal, type QuickAddPrefill } from './components/QuickAd
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
 import { TestBuildBanner } from './components/TestBuildBanner.js';
 import { SampleDataPanel } from './components/SampleDataPanel.js';
+import { DemoBootstrap } from './demo/DemoBootstrap.js';
 import { AlertsView } from './alerts/AlertsView.js';
 import { getPosCatalogue } from './pos/catalogue-app.js';
 import { BackgroundServices } from './background/BackgroundServices.js';
@@ -167,6 +170,10 @@ function AppShell() {
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const quickAddOpenRef = useRef(false);
+  useEffect(() => {
+    quickAddOpenRef.current = quickAddOpen;
+  }, [quickAddOpen]);
   // Quick Add can be opened from a place that knows more than the form (Receive: an invoice line).
   // That place passes starting values and a callback for the saved product; both last for one opening.
   const [quickAddPrefill, setQuickAddPrefill] = useState<QuickAddPrefill | undefined>(undefined);
@@ -197,6 +204,7 @@ function AppShell() {
       __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
+      __DAWA_TEST_SEED_NOEXPIRY__?: () => Promise<void>;
       __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
       __DAWA_TEST_LEDGER_STATS__?: () => Promise<{
         sales: number;
@@ -545,7 +553,49 @@ function AppShell() {
       }
       setCatalogVersion((v) => v + 1);
     };
+    // P1c: a non-medicine (gloves) holding stock with no expiry, to try changing its kind.
+    win.__DAWA_TEST_SEED_NOEXPIRY__ = async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const baseNow = Date.now();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorIdOr('usr-e2e-seed'),
+      };
+      await quickAddProduct(
+        bus,
+        {
+          productId: 'prod-e2e-gloves',
+          brandName: 'E2E Gloves',
+          kind: 'medical_device_consumable',
+          regClass: 'Unclassified',
+          units: [
+            { level: 'piece', name: 'Piece', baseQty: 1, sellPriceUgx: 500, splittable: true },
+          ],
+        },
+        { ...ctx, nowMs: baseNow },
+      );
+      await bus.dispatch(
+        {
+          type: 'batch.received',
+          payload: {
+            batchId: 'batch-e2e-gloves',
+            productId: 'prod-e2e-gloves',
+            batchNo: 'GLV-1',
+            expiryDate: NO_EXPIRY_DATE,
+            costPerBaseUnit: 200,
+            receivedAt: new Date(baseNow).toISOString(),
+            qtyBase: 40,
+            movementId: 'mov-rcv-e2e-gloves',
+          },
+        },
+        { ...ctx, nowMs: baseNow + 20 },
+      );
+      setCatalogVersion((v) => v + 1);
+    };
     return () => {
+      delete win.__DAWA_TEST_SEED_NOEXPIRY__;
       delete win.__DAWA_TEST_SEED_POS__;
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
@@ -560,7 +610,9 @@ function AppShell() {
     function onKeyDown(e: KeyboardEvent) {
       if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        openQuickAdd();
+        // Already open: leave the form alone. Opening it again would start a fresh form and wipe
+        // what was typed, and drop the Receive line it was opened from (R1 carry-over).
+        if (!quickAddOpenRef.current) openQuickAdd();
       } else if (e.altKey && e.key.toLowerCase() === 'w' && wholesaleEnabled) {
         // The wholesale desk is one key away from the retail POS home screen.
         e.preventDefault();
@@ -580,6 +632,7 @@ function AppShell() {
   }, [wholesaleEnabled, retailEnabled]);
 
   function openQuickAdd(prefill?: QuickAddPrefill, onSaved?: (saved: QuickAddSaved) => void) {
+    quickAddOpenRef.current = true;
     quickAddOnSavedRef.current = onSaved ?? null;
     setQuickAddPrefill(prefill);
     setQuickAddSeq((n) => n + 1); // a fresh form every time it opens
@@ -587,6 +640,7 @@ function AppShell() {
   }
 
   function closeQuickAdd() {
+    quickAddOpenRef.current = false;
     quickAddOnSavedRef.current = null;
     setQuickAddPrefill(undefined);
     setQuickAddOpen(false);
@@ -687,6 +741,15 @@ function AppShell() {
 
   return (
     <LayerContext.Provider value={layer}>
+      {__DAWA_DEMO__ && (
+        <DemoBootstrap
+          onLoaded={() => {
+            setCatalogVersion((v) => v + 1);
+            getPosCatalogue().markStale();
+            onStockChanged();
+          }}
+        />
+      )}
       <div className="ds-app text-fg-1">
         {wide && (
           <Sidebar
@@ -813,7 +876,8 @@ function AppShell() {
                 <RetailPos
                   catalogVersion={catalogVersion}
                   onCartActiveChange={setPosActive}
-                  onAddProduct={() => openQuickAdd()}
+                  onAddProduct={(prefill) => openQuickAdd(prefill)}
+                  canAddProduct={auth.can('catalogue.edit')}
                   onCatalogMutated={() => {
                     onStockChanged();
                   }}
@@ -822,6 +886,8 @@ function AppShell() {
                 <ProductsView
                   catalogVersion={catalogVersion}
                   onAdd={() => openQuickAdd()}
+                  canEdit={auth.can('catalogue.edit')}
+                  canRemove={auth.can('catalogue.remove')}
                   {...(auth.can('stock.adjust')
                     ? { onCountOpeningStock: () => setDesk('opening_count') }
                     : {})}
@@ -830,7 +896,8 @@ function AppShell() {
                     setCatalogVersion((v) => v + 1);
                   }}
                   footer={
-                    __DAWA_TEST_MODE__ ? (
+                    // The demo loads its sample data by itself (DemoBootstrap): no button.
+                    __DAWA_TEST_MODE__ && !__DAWA_DEMO__ ? (
                       <SampleDataPanel
                         onLoaded={async () => {
                           setCatalogVersion((v) => v + 1);
@@ -894,11 +961,9 @@ function AppShell() {
               ))}
           </main>
 
-          {licence.status?.showAttribution !== false && (
-            <footer data-testid="attribution" className="px-6 py-3 text-center text-xs text-fg-3">
-              Powered by Dawa
-            </footer>
-          )}
+          <footer className="px-6 py-3">
+            <PoweredBy testId="attribution" />
+          </footer>
         </div>
         {!wide && (
           <BottomBar

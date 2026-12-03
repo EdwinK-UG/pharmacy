@@ -262,7 +262,7 @@ export class PharmacySearchIndex implements ProductSearchEngine {
     if (exactBarcodeIdx !== undefined) {
       const prod = this.products[exactBarcodeIdx];
       if (prod) {
-        return [{ productId: prod.id, score: 1000, inStock: prod.inStock }];
+        return [{ productId: prod.id, score: 1000, inStock: prod.inStock, coversAllTokens: true }];
       }
     }
 
@@ -314,6 +314,7 @@ export class PharmacySearchIndex implements ProductSearchEngine {
         productId: prod.id,
         score: textScore + coverageBonus + freqBonus + stockBonus,
         inStock: prod.inStock,
+        coversAllTokens: matchedCount === totalTokens,
       });
     }
 

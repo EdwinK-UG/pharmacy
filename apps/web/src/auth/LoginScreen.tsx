@@ -1,3 +1,4 @@
+import { PoweredBy } from '../components/PoweredBy.js';
 import { Button, GlassPanel } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { ROLE_LABELS, type AuthService, type SignInUser, type VerifyResult } from '@dawa/core';
@@ -168,6 +169,7 @@ export function LoginScreen({
             {message}
           </div>
         )}
+        <PoweredBy />
       </GlassPanel>
     </div>
   );

@@ -520,6 +520,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             therapeutic_class: payload.fields.therapeuticClass ?? null,
             lasa_flag: payload.fields.lasaFlag ? 1 : 0,
             active: payload.fields.active === false ? 0 : 1,
+            lifecycle: payload.fields.active === false ? 'discontinued' : 'active',
             vat_code: payload.fields.vatCode ?? null,
             efris_commodity_code: payload.fields.efrisCommodityCode ?? null,
           })
@@ -565,11 +566,6 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           'lasa_flag',
           payload.fields.lasaFlag === undefined ? undefined : payload.fields.lasaFlag ? 1 : 0,
         ],
-        [
-          'active',
-          'active',
-          payload.fields.active === undefined ? undefined : payload.fields.active ? 1 : 0,
-        ],
         ['vatCode', 'vat_code', payload.fields.vatCode],
         ['efrisCommodityCode', 'efris_commodity_code', payload.fields.efrisCommodityCode],
       ];
@@ -590,11 +586,60 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         }
       }
 
+      // Switching a product off or on by hand IS discontinuing or reactivating it, so it shares the
+      // one `lifecycle` register with those ops (devices converge), and a removed product stays removed.
+      if (payload.fields.active !== undefined) {
+        const cur = await trx
+          .selectFrom('products')
+          .select('lifecycle')
+          .where('id', '=', payload.productId)
+          .executeTakeFirst();
+        if (
+          cur?.lifecycle !== 'removed' &&
+          (await shouldApplyField(trx, 'product', payload.productId, 'lifecycle', op.hlc, op.id))
+        ) {
+          updates.active = payload.fields.active ? 1 : 0;
+          updates.lifecycle = payload.fields.active ? 'active' : 'discontinued';
+        }
+      }
+
       if (Object.keys(updates).length > 0) {
         await trx
           .updateTable('products')
           .set(updates)
           .where('id', '=', payload.productId)
+          .execute();
+      }
+      return;
+    }
+
+    case 'product.removed':
+    case 'product.discontinued':
+    case 'product.reactivated': {
+      // One last-writer-wins field per product, so ops from several devices converge identically.
+      const p = validateOpPayload(op.type, op.payload);
+      if (!(await shouldApplyField(trx, 'product', p.productId, 'lifecycle', op.hlc, op.id)))
+        return;
+      const lifecycle =
+        op.type === 'product.removed'
+          ? 'removed'
+          : op.type === 'product.discontinued'
+            ? 'discontinued'
+            : 'active';
+      await trx
+        .updateTable('products')
+        .set({ lifecycle, active: lifecycle === 'active' ? 1 : 0 })
+        .where('id', '=', p.productId)
+        .execute();
+      if (lifecycle === 'removed') {
+        // A removed product gives its barcodes and supplier aliases back, so the real pack barcode
+        // can be put on the product added again (barcodes are unique across the catalogue).
+        await trx.deleteFrom('product_barcodes').where('product_id', '=', p.productId).execute();
+        await trx.deleteFrom('supplier_aliases').where('product_id', '=', p.productId).execute();
+        await trx
+          .updateTable('product_units')
+          .set({ barcode: null })
+          .where('product_id', '=', p.productId)
           .execute();
       }
       return;

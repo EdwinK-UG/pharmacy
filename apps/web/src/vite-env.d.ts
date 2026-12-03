@@ -11,7 +11,9 @@ declare global {
   const __DAWA_ENABLE_SPIKES__: boolean;
   /** True only in staging and preview builds (the test licence and stamps, ADR-016). */
   const __DAWA_TEST_MODE__: boolean;
-  const __DAWA_BUILD_ENV__: 'production' | 'staging' | 'preview';
+  /** True only in the public DEMO build (S2): a test-licence build marked DEMO, not TEST. */
+  const __DAWA_DEMO__: boolean;
+  const __DAWA_BUILD_ENV__: 'production' | 'staging' | 'preview' | 'demo';
   /** Test builds: "staging · dev/phase-1 · abc1234". Null in production. */
   const __DAWA_BUILD_LABEL__: string | null;
 }
