@@ -37,6 +37,12 @@ export interface TruthInvoice {
   currency?: string | null;
   images: TruthImage[];
   line_items: TruthLine[];
+  /**
+   * How much of the invoice the truth covers: "not transcribed ..." (no lines; the batch and expiry
+   * columns may still be known) or "partly transcribed ..." (only some pages). Precision is not
+   * counted on lines the truth does not cover.
+   */
+  line_items_status?: string | null;
   totals?: { grand_total?: number | null } | null;
   has_batch_numbers?: boolean;
   pen_marks?: unknown;

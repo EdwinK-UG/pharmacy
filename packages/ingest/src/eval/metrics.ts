@@ -75,6 +75,9 @@ export interface InvoiceCounts {
     matched: number;
     /** Truth lines paired to a predicted line by order only (not counted as found). */
     orderPaired: number;
+    /** Lines on invoices and pages the truth covers: the denominator and numerator of precision. */
+    precisionPredicted: number;
+    precisionMatched: number;
     exact: Counter;
   };
   /** Per field, over matched lines the truth states (and is sure of). */
@@ -120,7 +123,15 @@ export function emptyCounts(): InvoiceCounts {
       date: newCounter(),
       grandTotal: newCounter(),
     },
-    lines: { truth: 0, predicted: 0, matched: 0, orderPaired: 0, exact: newCounter() },
+    lines: {
+      truth: 0,
+      predicted: 0,
+      matched: 0,
+      precisionPredicted: 0,
+      precisionMatched: 0,
+      orderPaired: 0,
+      exact: newCounter(),
+    },
     fieldsOnMatched: fields(),
     fieldsOnTruth: fields(),
     invented: { batch: newCounter(), expiry: newCounter() },
@@ -153,6 +164,8 @@ export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
   into.lines.predicted += from.lines.predicted;
   into.lines.matched += from.lines.matched;
   into.lines.orderPaired += from.lines.orderPaired;
+  into.lines.precisionPredicted += from.lines.precisionPredicted;
+  into.lines.precisionMatched += from.lines.precisionMatched;
   mergeCounter(into.lines.exact, from.lines.exact);
   for (const f of FIELD_NAMES) {
     mergeCounter(into.fieldsOnMatched[f], from.fieldsOnMatched[f]);
@@ -226,10 +239,59 @@ const toAlignable = (
 
 export function evaluateInvoice(
   truth: TruthInvoice,
-  pred: PredInvoice,
+  predAll: PredInvoice,
   matcher?: DescriptionMatcher,
 ): InvoiceCounts {
   const c = emptyCounts();
+  const bump = (key: string, n = 1): void => {
+    if (n > 0) c.diag[key] = (c.diag[key] ?? 0) + n;
+  };
+  // Which lines the truth covers. A line read where the truth has none cannot be called wrong:
+  // precision (and the junk-line kinds) count only lines on invoices or pages the truth transcribes.
+  const status = truth.line_items_status ?? '';
+  const untranscribed = truth.line_items.length === 0 || /^\s*not\s+transcribed/i.test(status);
+  const partly = !untranscribed && /^\s*partly\s+transcribed/i.test(status);
+  let pred: PredInvoice = predAll;
+  let countPrecision = true;
+  if (untranscribed) {
+    bump('diag.excluded.untranscribed.invoices');
+    bump('diag.excluded.untranscribed.linesRead', predAll.lines.length);
+    // keep every read line for scoring: with an empty truth list nothing can be missed, and a file
+    // that says "not transcribed" but lists some rows still gets its recall and fields scored
+    countPrecision = false;
+  } else if (partly) {
+    const truthPages = new Set(
+      truth.line_items.map((l) => l.page).filter((p): p is number => typeof p === 'number'),
+    );
+    const stats = predAll.pageStats;
+    if (
+      truthPages.size > 0 &&
+      stats &&
+      stats.length === truth.images.length &&
+      stats.reduce((n, ps) => n + ps.lines, 0) === predAll.lines.length
+    ) {
+      // Predicted lines come page by page: keep those on pages that have truth rows.
+      const keep: PredLine[] = [];
+      let at = 0;
+      stats.forEach((ps, k) => {
+        const page = truth.images[k]?.page ?? k + 1;
+        const slice = predAll.lines.slice(at, at + ps.lines);
+        at += ps.lines;
+        if (truthPages.has(page)) keep.push(...slice);
+        else {
+          bump('diag.excluded.partly.pagesLeftOut');
+          bump('diag.excluded.partly.linesRead', slice.length);
+        }
+      });
+      pred = { ...predAll, lines: keep };
+      bump('diag.excluded.partly.invoices');
+    } else {
+      // No page information to tell which lines the truth covers: recall is scored, precision is not.
+      countPrecision = false;
+      bump('diag.excluded.partlyNoPageInfo.invoices');
+      bump('diag.excluded.partlyNoPageInfo.linesRead', predAll.lines.length);
+    }
+  }
   const fail = (key: string): void => {
     c.failures[key] = (c.failures[key] ?? 0) + 1;
   };
@@ -285,7 +347,7 @@ export function evaluateInvoice(
   // Lines -----------------------------------------------------------------------------------
   const tl = truth.line_items;
   c.lines.truth = tl.length;
-  c.lines.predicted = pred.lines.length;
+  c.lines.predicted = predAll.lines.length; // lines read; precision uses precisionPredicted
   const alignment = alignLines(
     pred.lines.map((l) =>
       toAlignable(
@@ -310,7 +372,11 @@ export function evaluateInvoice(
   );
   c.lines.matched = alignment.truthToPred.filter((i) => i >= 0).length;
   if (c.lines.matched < tl.length) c.failures['line.missed'] = tl.length - c.lines.matched;
-  const extra = pred.lines.length - c.lines.matched;
+  if (countPrecision) {
+    c.lines.precisionPredicted = pred.lines.length;
+    c.lines.precisionMatched = c.lines.matched;
+  }
+  const extra = countPrecision ? pred.lines.length - c.lines.matched : 0;
   if (extra > 0) c.failures['line.extra'] = extra;
 
   // Predicted lines that match no truth line, by kind (numbers only): where the junk rows come from.
@@ -323,7 +389,7 @@ export function evaluateInvoice(
     c.diag[`diag.unmatchedPred.${kind}`] = (c.diag[`diag.unmatchedPred.${kind}`] ?? 0) + 1;
   };
   pred.lines.forEach((l, pi) => {
-    if (pairedPreds.has(pi)) return;
+    if (!countPrecision || pairedPreds.has(pi)) return;
     const letters = l.description.replace(/[^A-Za-z]/g, '').length;
     const dupOfMatched = pred.lines.some(
       (o, oi) =>
@@ -497,11 +563,11 @@ export function evaluateInvoice(
   });
 
   // Sum of the predicted lines against the predicted/declared total.
-  if (pred.lines.length > 0 && pred.totalUgx > 0) {
-    const sum = pred.lines.reduce((s, l) => s + l.lineTotalUgx, 0);
+  if (predAll.lines.length > 0 && predAll.totalUgx > 0) {
+    const sum = predAll.lines.reduce((s, l) => s + l.lineTotalUgx, 0);
     add(
       c.arithmetic.sumMatchesTotal,
-      Math.abs(sum - pred.totalUgx) <= Math.max(1, pred.totalUgx * 0.005),
+      Math.abs(sum - predAll.totalUgx) <= Math.max(1, predAll.totalUgx * 0.005),
     );
   }
   return c;
@@ -575,7 +641,9 @@ export function summarize(c: InvoiceCounts, invoices: number): Metrics {
       orderPaired: c.lines.orderPaired,
       pairing: 'order+content',
       recall: c.lines.truth ? c.lines.matched / c.lines.truth : null,
-      precision: c.lines.predicted ? c.lines.matched / c.lines.predicted : null,
+      precision: c.lines.precisionPredicted
+        ? c.lines.precisionMatched / c.lines.precisionPredicted
+        : null,
       exactLine: R(c.lines.exact),
     },
     fieldsOnMatched: fieldMap(c.fieldsOnMatched),
