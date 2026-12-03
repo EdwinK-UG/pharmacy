@@ -286,6 +286,80 @@ describe('identical rows (same product, price and quantity in several batches)',
   });
 });
 
+describe('precision counts only lines the truth covers', () => {
+  const read = (n: number, page: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      description: `LINE ${String(page)}${String(i)} TABS`,
+      batchNo: '',
+      expiryDate: null,
+      invoicedQty: 2,
+      freeQty: 0,
+      unitCostUgx: 1000,
+      lineTotalUgx: 2000,
+      arithmetic: 'ok' as const,
+    }));
+  const stat = (lines: number) => ({
+    source: 'header',
+    rows: lines,
+    droppedNoFigures: 0,
+    droppedNoName: 0,
+    withRate: lines,
+    agreeing: lines,
+    fitRejected: false,
+    lines,
+  });
+  it('leaves an untranscribed invoice out of precision and the junk kinds, and says so', () => {
+    const t = {
+      ...truth,
+      line_items: [],
+      line_items_status: 'not transcribed (batch/expiry columns present on every row)',
+    };
+    const c = evaluateInvoice(t, { ...goodPred, lines: read(12, 1) });
+    expect(c.lines.precisionPredicted).toBe(0);
+    expect(c.diag['diag.excluded.untranscribed.invoices']).toBe(1);
+    expect(c.diag['diag.excluded.untranscribed.linesRead']).toBe(12);
+    expect(Object.keys(c.diag).some((k) => k.startsWith('diag.unmatchedPred.'))).toBe(false);
+    expect(summarize(c, 1).lines.precision).toBeNull();
+  });
+  it('an empty line_items list counts as untranscribed even without a status', () => {
+    const c = evaluateInvoice({ ...truth, line_items: [] }, { ...goodPred, lines: read(3, 1) });
+    expect(c.diag['diag.excluded.untranscribed.invoices']).toBe(1);
+  });
+  it('partly transcribed: only pages with truth rows count', () => {
+    const t = {
+      ...truth,
+      images: [
+        { file: 'a.jpg', page: 1 },
+        { file: 'b.jpg', page: 2 },
+      ],
+      line_items_status: 'partly transcribed (photographed pages only)',
+      line_items: truth.line_items.map((l) => ({ ...l, page: 1 })),
+    };
+    const pred = {
+      ...goodPred,
+      lines: [...goodPred.lines, ...read(30, 2)],
+      pageStats: [stat(goodPred.lines.length), stat(30)],
+    };
+    const c = evaluateInvoice(t, pred);
+    expect(c.lines.precisionPredicted).toBe(goodPred.lines.length);
+    expect(summarize(c, 1).lines.precision).toBe(1);
+    expect(c.diag['diag.excluded.partly.pagesLeftOut']).toBe(1);
+    expect(c.diag['diag.excluded.partly.linesRead']).toBe(30);
+  });
+  it('partly transcribed without page information: recall scored, precision not', () => {
+    const t = { ...truth, line_items_status: 'partly transcribed' };
+    const c = evaluateInvoice(t, { ...goodPred, lines: [...goodPred.lines, ...read(10, 3)] });
+    expect(c.lines.matched).toBe(goodPred.lines.length);
+    expect(c.lines.precisionPredicted).toBe(0);
+    expect(c.diag['diag.excluded.partlyNoPageInfo.invoices']).toBe(1);
+  });
+  it('a fully transcribed invoice is unchanged', () => {
+    const c = evaluateInvoice(truth, { ...goodPred, lines: [...goodPred.lines, ...read(2, 9)] });
+    expect(c.lines.precisionPredicted).toBe(goodPred.lines.length + 2);
+    expect(c.lines.precisionMatched).toBe(goodPred.lines.length);
+  });
+});
+
 describe('unmatched predicted lines are classified', () => {
   it('counts junk rows by kind, with numbers only', () => {
     const junk = (

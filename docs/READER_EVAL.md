@@ -286,3 +286,13 @@ Predicted lines that pair with no truth line (not even by order) are counted by 
 `diag.<source>.snap.<status>` counts what the column snapping did per page: `applied`, `clean` (columns already fit), `clusters_0`, `clusters_1`, `clusters_3`, `clusters_4plus` (money clusters other than two: snapping skipped), `not_adjacent`, `few_boxes`, `far`, `no_pair`, `unordered`, `refused`. To tell whether a change comes from the `cleanup` flag, run a variant without it: `--variants "default=default;nocleanup=-cleanup"`.
 
 `pairing.offset1` is high when rows are inserted or missed: with a few times as many predicted lines as truth lines, every inserted junk row moves the index of the rows after it. It is the index within the whole invoice, not within a page.
+
+## Truth coverage (`line_items_status`)
+
+A truth file may say how much of the invoice it covers in `line_items_status`: text starting "not transcribed" (no lines, or the batch and expiry columns are known but the lines were not written down) or "partly transcribed" (only some pages). An invoice with an empty `line_items` list counts as not transcribed. A line the reader finds where the truth has none cannot be called wrong, so:
+
+- **Not transcribed:** left out of precision and of `diag.unmatchedPred.*`. Counted in `diag.excluded.untranscribed.invoices` and `.linesRead`. Header fields, timing and the sum-versus-total check still count.
+- **Partly transcribed, with `page` on the truth lines and on the images:** precision counts only the predicted lines on pages that have truth rows (`diag.excluded.partly.invoices`, `.pagesLeftOut`, `.linesRead` count the rest).
+- **Partly transcribed, without that page information:** recall is scored, precision is not (`diag.excluded.partlyNoPageInfo.invoices`, `.linesRead`).
+
+`lines.predicted` and `lines.matched` keep their meaning; precision is `precisionMatched / precisionPredicted` over the covered lines only.
