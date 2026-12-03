@@ -88,9 +88,9 @@ function fullYear(y: string): number {
 }
 
 const MIN_YEAR = 2015;
-/** A reading earlier than this is not a competing reading: no stock on a shelf expires in 2015. */
 /** Stock that expired up to two years ago can still be on a shelf being counted. */
-const plausibleStockYear = (): number => new Date().getFullYear() - 2;
+// Kampala is UTC+3 all year: the year turns there, not on the device's clock.
+const plausibleStockYear = (): number => new Date(Date.now() + 3 * 3_600_000).getUTCFullYear() - 2;
 const MAX_YEAR = 2045;
 
 function makeDate(
@@ -239,7 +239,7 @@ function hasMonthFirstEvidence(text: string): boolean {
     if (y >= MIN_YEAR && y <= MAX_YEAR) return true;
   }
   for (const m of t.matchAll(
-    /(?<![A-Z0-9])([A-Z]{3,9})[\s\-./,']{0,3}(\d{1,2})([,\s\-./']{1,3})(\d{4}|\d{2})(?![0-9])/g,
+    /(?<![A-Z0-9])([A-Z]{3,9})[\s\-./,']{0,3}(\d{1,2})([,\s\-./']{1,4})(\d{4}|\d{2})(?![0-9])/g,
   )) {
     const y = fullYear(m[4] ?? '');
     const month = monthFromWordStrict(m[1] ?? '');
@@ -328,7 +328,7 @@ function findDates(text: string): Found[] {
     if ((m[2] ?? '').length === 2 && /^[\s,.\-/]+\d{4}(?![0-9])/.test(after)) return;
     // "JUN. 30 27", "DFC 31 26", "FEB 29 27": a day then a 2-digit year: B only if it wins.
     if ((m[2] ?? '').length === 2) {
-      const trailing = /^[,\s\-./']{1,3}(\d{2})(?![0-9])/.exec(after);
+      const trailing = /^[,\s\-./']{1,4}(\d{2})(?![0-9A-Z])/.exec(after);
       if (trailing) {
         const pref = preferReading(month, m[2] ?? '', trailing[1] ?? '');
         if (pref !== 'B') return;
@@ -351,25 +351,28 @@ function findDates(text: string): Found[] {
     },
   );
   // JUN 15, 2027 and JUN 15 2027
-  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{1,2})[,\s\-./']{1,3}(\d{4})(?![0-9])/, (m) => {
+  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{1,2})[,\s\-./']{1,4}(\d{4})(?![0-9])/, (m) => {
     const month = monthFromWordStrict(m[1] ?? '');
     if (month !== null) add(m, Number(m[3]), month, Number(m[2]));
   });
   // JUN 30 27, JUN-30-27: the 2-digit number after the month is the day, then a 2-digit year
-  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{1,2})[,\s\-./']{1,3}(\d{2})(?![0-9])/, (m) => {
-    const month = monthFromWordStrict(m[1] ?? '');
-    if (month === null) return;
-    // "JUN 27 30 TABLETS" reads two ways; the shared decision picks the one that is never later.
-    if (preferReading(month, m[2] ?? '', m[3] ?? '') !== 'A') return;
-    add(
-      m,
-      fullYear(m[3] ?? ''),
-      month,
-      Number(m[2]),
-      2,
-      dayReadingIsLater(month, m[2] ?? '', m[3] ?? ''),
-    );
-  });
+  scan(
+    /(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{1,2})[,\s\-./']{1,4}(\d{2})(?![0-9A-Z])/,
+    (m) => {
+      const month = monthFromWordStrict(m[1] ?? '');
+      if (month === null) return;
+      // "JUN 27 30 TABLETS" reads two ways; the shared decision picks the one that is never later.
+      if (preferReading(month, m[2] ?? '', m[3] ?? '') !== 'A') return;
+      add(
+        m,
+        fullYear(m[3] ?? ''),
+        month,
+        Number(m[2]),
+        2,
+        dayReadingIsLater(month, m[2] ?? '', m[3] ?? ''),
+      );
+    },
+  );
   // 2027-JUN-15
   scan(/(?<![0-9])(20\d{2})[\s\-./]([A-Z01]{3,9})[\s\-./](\d{1,2})(?![0-9])/, (m) => {
     const month = monthFromWordStrict(m[2] ?? '');
@@ -744,9 +747,14 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
   }
 }
 
+/** A box that is only a year (27, 2027, ", 27"), nothing glued to it and no date continuing it. */
+const BARE_YEAR = /^\s*[,./'-]?\s*(?:\d{2}|\d{4})(?![0-9A-Z]|\s?[/.-]\s?\d)/;
+
 /**
  * A date the camera split in two boxes ("EXP: JUN 30" + "27", or "2027") is put back together first,
- * whatever the vertical tilt, so neither half is ever read on its own.
+ * so neither half is ever read on its own. Deliberately narrow: the box must be the NEAREST one that
+ * starts after the left box ends, close to it, and be nothing but a year. A full date, a code, or a
+ * box beyond another label is never merged (that would let a MFG date slide into an EXP reading).
  */
 function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
   const out: OcrLine[] = [];
@@ -755,19 +763,27 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
     if (used.has(l)) continue;
     const text = l.text.trim().toUpperCase();
     const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/.test(text);
-    const o = endsMonthDay
-      ? lines
-          .filter(
-            (c) =>
-              c !== l &&
-              !used.has(c) &&
-              Math.abs(c.y + c.height / 2 - (l.y + l.height / 2)) <=
-                Math.max(l.height, c.height) * 1.2 &&
-              c.x >= l.x + l.width * 0.5 &&
-              /^\s*[,.\-/']?\s*\d{2}(?:\d{2})?(?![0-9])/.test(c.text),
-          )
-          .sort((a, b) => a.x - b.x)[0]
-      : undefined;
+    let o: OcrLine | undefined;
+    if (endsMonthDay) {
+      const lEnd = l.x + l.width;
+      const neighbours = lines
+        .filter(
+          (c) =>
+            c !== l &&
+            !used.has(c) &&
+            c.x >= lEnd - l.width * 0.1 &&
+            Math.abs(c.y + c.height / 2 - (l.y + l.height / 2)) <=
+              Math.max(l.height, c.height) * 1.6,
+        )
+        .sort((a, b) => a.x - b.x);
+      const nearest = neighbours[0];
+      if (
+        nearest &&
+        nearest.x - lEnd <= Math.max(l.height, nearest.height) * 1.5 &&
+        BARE_YEAR.test(nearest.text.trim().toUpperCase())
+      )
+        o = nearest;
+    }
     if (!o) {
       out.push(l);
       continue;
@@ -882,20 +898,7 @@ function extractWithContext(rawLines: readonly OcrLine[]): PackExtraction {
   for (const l of lines) {
     const text = unglue(l.text.trim().toUpperCase().replace(/\s+/g, ' '));
     if (text.length === 0) continue;
-    // A box that ends "MMM NN" with another box to its right on the row starting with 2 digits is
-    // half a date ("EXP: JUN 30" + "26"): the row reading covers it, the half alone would be wrong.
-    const endsMonthDay = /[A-Z]{3,9}[\s\-./,']{0,3}\d{1,2}[\s\-./,']*$/.test(text);
-    const continued =
-      endsMonthDay &&
-      lines.some(
-        (o) =>
-          o !== l &&
-          Math.abs(o.y + o.height / 2 - (l.y + l.height / 2)) <=
-            Math.max(l.height, o.height) * 1.2 &&
-          o.x >= l.x + l.width * 0.5 &&
-          /^\s*[,.\-/']?\s*\d{2}(?:\d{2})?(?![0-9])/.test(o.text),
-      );
-    if (!continued) readText(text, l.confidence, acc);
+    readText(text, l.confidence, acc);
   }
 
   // Loose (unlabelled) dates: only when nothing is labelled as expiry.

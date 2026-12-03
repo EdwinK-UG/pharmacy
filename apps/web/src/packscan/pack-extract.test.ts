@@ -856,3 +856,122 @@ describe('extractPackFields: no sure or medium chip is ever later than the print
     expect(bad.slice(0, 10)).toEqual([]);
   }, 120_000);
 });
+
+describe('extractPackFields: boxes that belong to another label are never merged (round 8)', () => {
+  const box = (text: string, x: number, y: number, w = 100, h = 20): OcrLine => ({
+    text,
+    confidence: 0.9,
+    x,
+    y,
+    width: w,
+    height: h,
+  });
+  const noMfgAsExpiry = (r: ReturnType<typeof extractPackFields>, mfgMonth: string) => {
+    for (const d of r.expiry) if (d.confidence >= 0.45) expect(d.month).not.toBe(mfgMonth);
+  };
+
+  it('EXP: MMM YY | MFG: | full date, on one row', () => {
+    const r = extractPackFields([
+      box('EXP: JUN 27', 10, 10, 120),
+      box('MFG:', 140, 10, 40),
+      box('15/06/2024', 190, 10),
+    ]);
+    expect(r.expiry[0]?.month).toBe('2027-06');
+    expect(r.mfg[0]?.month).toBe('2024-06');
+  });
+
+  it('EXP: MAY 27 | MFG. DATE | 15 MAY 2023', () => {
+    const r = extractPackFields([
+      box('EXP: MAY 27', 10, 10, 120),
+      box('MFG. DATE', 140, 10, 80),
+      box('15 MAY 2023', 230, 10),
+    ]);
+    expect(r.expiry[0]?.month).toBe('2027-05');
+    noMfgAsExpiry(r, '2023-05');
+  });
+
+  it.each([1.0, 1.2, 1.5])('two rows at pitch %s x height: EXP over MFG | date', (pitch) => {
+    const y2 = 10 + 20 * pitch;
+    for (const mfgDate of ['15/01/2023', '2024', '01/2023']) {
+      const r = extractPackFields([
+        box('EXP: JAN 26', 10, 10, 120),
+        box('MFG:', 10, y2, 40),
+        box(mfgDate, 60, y2),
+      ]);
+      expect(r.expiry[0]?.month).toBe('2026-01');
+      noMfgAsExpiry(r, mfgDate.endsWith('2023') ? '2023-01' : '2024-01');
+    }
+  });
+
+  it.each([1.0, 1.2, 1.5])(
+    'two rows at pitch %s x height: MFG: MMM YY over EXP: | date',
+    (pitch) => {
+      const r = extractPackFields([
+        box('MFG: MAY 24', 10, 10, 120),
+        box('EXP:', 10, 10 + 20 * pitch, 40),
+        box('31/05/2027', 60, 10 + 20 * pitch),
+      ]);
+      expect(r.expiry[0]?.iso).toBe('2027-05-31');
+      expect(r.mfg[0]?.month).toBe('2024-05');
+    },
+  );
+
+  it('a batch box is not swallowed as a year: EXP: MAY 27 over B.NO: | 24K118', () => {
+    const r = extractPackFields([
+      box('EXP: MAY 27', 10, 10, 120),
+      box('B.NO:', 10, 34, 40),
+      box('24K118', 60, 34),
+    ]);
+    expect(r.expiry[0]?.month).toBe('2027-05');
+    expect(r.batch[0]?.value).toBe('24K118');
+  });
+
+  it('a 2-digit "year" glued to letters is not a year: EXP: MAY 27 24K118', () => {
+    const r = extractPackFields(rows('EXP: MAY 27 24K118'));
+    expect(r.expiry[0]?.month).toBe('2027-05');
+    expect(r.batch.map((b) => b.value)).toContain('24K118');
+  });
+
+  it('a wide separator and a year box well below are still not read as 2030', () => {
+    for (const d of extractPackFields(rows('EXP: JUN 30 ., 27')).expiry)
+      expect(d.iso <= '2027-06-30').toBe(true);
+    const r = extractPackFields([box('EXP: JUN 30', 10, 10, 110), box('27', 130, 36, 30)]);
+    for (const d of r.expiry) if (d.confidence >= 0.45) expect(d.iso <= '2027-06-30').toBe(true);
+  });
+
+  it('layout property: an MFG label + date beside or under an EXP box never lands in expiry', () => {
+    const bad: string[] = [];
+    const mfgDates = ['15/06/2024', '2024', '06/2024', '15 JUN 2024', 'JUN 24'];
+    for (const pitch of [0, 1.0, 1.2, 1.5]) {
+      for (const order of ['exp-first', 'mfg-first'] as const) {
+        for (const d of mfgDates) {
+          const expText = 'EXP: JUN 27';
+          const mfgText = 'MFG:';
+          const row2 = 10 + 20 * pitch;
+          const x2 = pitch === 0 ? 140 : 10;
+          const first = order === 'exp-first' ? expText : mfgText;
+          const dateLabel = order === 'exp-first' ? mfgText : expText;
+          const r = extractPackFields([
+            box(first, 10, 10, 120),
+            box(dateLabel, x2, row2, 40),
+            box(d, x2 + 50, row2),
+          ]);
+          const mfgMonth = '2024-06';
+          for (const e of r.expiry) {
+            if (e.confidence >= 0.45 && order === 'exp-first' && e.month === mfgMonth)
+              bad.push(`${order} p${String(pitch)} ${d} -> ${e.iso}`);
+          }
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+});
+
+it('Receive line: the suggestion and warning blocks appear once (a merge must not duplicate them)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../receiving/ReceivingView.tsx', import.meta.url), 'utf8');
+  for (const id of ['grn-line-suggestions-', 'grn-line-arith-', 'The batch was crossed out']) {
+    expect(src.split(id).length - 1).toBe(1);
+  }
+});

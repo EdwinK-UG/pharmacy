@@ -1754,41 +1754,6 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               The batch was crossed out on the invoice: check it against the pack.
                             </p>
                           )}
-                          {line.referenceSuggestions &&
-                            line.referenceSuggestions.length > 0 &&
-                            !matchedProd && (
-                              <div
-                                data-testid={`grn-line-suggestions-${String(idx)}`}
-                                className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
-                              >
-                                <span>Did you mean:</span>
-                                {line.referenceSuggestions.slice(0, 3).map((sg) => (
-                                  <button
-                                    key={`${sg.source}-${sg.refId}`}
-                                    type="button"
-                                    disabled={!onNewProduct}
-                                    title={`${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 100))}% \u2014 starts a new product from it; you check it first`}
-                                    onClick={() => startNewProductFromSuggestion(line, idx, sg)}
-                                    className="rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                                  >
-                                    {sg.label}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          {line.arithmetic === 'mismatch' && (
-                            <p
-                              data-testid={`grn-line-arith-${String(idx)}`}
-                              className="text-[11px] text-amber-700"
-                            >
-                              Quantity &times; rate does not equal the amount: check all three.
-                            </p>
-                          )}
-                          {line.batchStruck && (
-                            <p className="text-[11px] text-amber-700">
-                              The batch was crossed out on the invoice: check it against the pack.
-                            </p>
-                          )}
                           {matchedProd && matchedProd.units.length > 0 && (
                             <select
                               data-testid={`grn-line-unit-${String(idx)}`}
