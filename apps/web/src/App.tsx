@@ -1020,7 +1020,7 @@ function AppShell() {
         )}
 
         {quickAddOpen && (
-          <ScreenBoundary onBack={closeQuickAdd}>
+          <ScreenBoundary onBack={closeQuickAdd} backLabel="Close" asDialog>
             <Suspense fallback={null}>
               <QuickAddProductModal
                 key={quickAddSeq}

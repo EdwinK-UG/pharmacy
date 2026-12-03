@@ -51,7 +51,7 @@ export function DirectPrintSetup({
       await printRawBytes(
         printer,
         `DawaTill test ${which}`,
-        which === 'receipt' ? testReceiptBytes() : testLabelBytes(settings),
+        which === 'receipt' ? testReceiptBytes(settings) : testLabelBytes(settings),
       );
       setMessage({ ok: true, text: `Sent a test ${which} to ${printer}.` });
     } catch (err) {

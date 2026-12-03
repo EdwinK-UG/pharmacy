@@ -372,6 +372,33 @@ DawaTill prints through the **Windows print dialog** at the exact paper size, or
 background, so printing never holds up the next sale; if a print fails, the POS shows it and
 **Reprint**.
 
+### 7.0 Choose the printer model first
+
+In the POS open **… (More) → Print setup**. At the top, pick the **Receipt printer model** and the
+**Label printer model** from the list. Choosing a model fills in sensible settings for it, and you can
+change any of them afterwards:
+
+| What it sets | For |
+|---|---|
+| Characters per line (58 mm is about 32, 80 mm is 42 to 48), code page | the receipt |
+| At the end of a receipt: cut (partial or full), or **No cutter** (tear off by hand) | the receipt |
+| Cash drawer: opens only on a sale that includes cash (pin 2 is the usual; pin 5 for a few drawers) | the receipt |
+| Receipt footer: a line of your own words above "Thank you" (optional, up to 120 characters) | the receipt |
+| Language (TSPL), resolution (203 dpi, or 300) and label size | the label printer |
+
+- **Receipt (ESC/POS):** Xprinter XP-58, XP-80 / XP-80C, XP-Q80; Epson TM-T20, TM-T82; Rongta RP80,
+  RP58; Gprinter GP-58, GP-80; HPRT TP805; or **Generic 58 mm / Generic 80 mm** for any other. **Generic
+  80 mm** is exactly what the app did before models existed (42 characters, partial cut, no drawer).
+- **Label (TSPL):** Xprinter XP-365B, XP-420B; TSC TE200; Gprinter GP-1324D; or **Generic label printer
+  (TSPL)**. Only 50 x 30 and 60 x 40 mm labels are offered. **Zebra (ZPL) is listed as "not supported
+  yet"** and cannot be chosen.
+- The values are the models' usual ones, not a promise: always press **Test receipt** / **Test label**
+  (§7.3) and fix what is off. The test receipt prints a line of the chosen width, so you can see if the
+  right edge is cut, and it opens the cash drawer if one is set up. A test shows the same thing on every
+  printer: if a model's cut or width is wrong, correct it in the boxes below the picker.
+- This is a setting of **this computer** (kept in the browser or the desktop app); it is not shared
+  with another till.
+
 ### 7.1 Receipt printer (80 mm)
 
 1. Install the printer's Windows driver and make a test page from Windows.
@@ -452,6 +479,22 @@ If a long dose does not fit one label it **continues on a second label** that sa
 cut off.
 
 ---
+
+### 7.5 Setup template: configure a new client in one step
+
+**Users → (your password) → Setup template** (owner):
+
+- **Save setup template** writes one small file (`dawatill-setup.json`) with: the printer models and their
+  settings, the receipt footer, the alert levels (global and per-category rules) and the roles you changed.
+  It holds **no people, sales, products, stock, customers, licence, printer names or dispenser initials**,
+  so it can be e-mailed. Check the receipt footer first: it is your own wording (a phone number, for example).
+- **Load a setup template…** on the new install: pick the file, read the summary (printers, number of alert
+  rules, roles) and press **Load it**. Alert rules and roles go through the normal steps (they appear in the
+  audit trail, and need the signed-in person's permission); the printer part is stored on that computer, which
+  keeps its own Windows printer names. A file from another version of DawaTill, or anything that is not a
+  setup template, is refused with a plain message and changes nothing.
+- Typical order for a new client: install, activate (§1), create the owner, **load the setup template**,
+  choose the Windows printers in Print setup (§7.3), press the two test buttons.
 
 ## 8. Barcode scanners
 

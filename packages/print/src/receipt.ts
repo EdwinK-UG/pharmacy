@@ -1,4 +1,4 @@
-import { EscPosBuilder } from './escpos.js';
+import { EscPosBuilder, type CodePage, type CutMode, type DrawerPulse } from './escpos.js';
 import { EN_MESSAGES, type PrintMessages, type WarningCode } from './i18n.js';
 import {
   labelLines,
@@ -82,10 +82,29 @@ export interface ReceiptOptions {
    */
   poweredBy?: boolean;
   messages?: PrintMessages;
+  /**
+   * Characters per line (default 42, the conservative 80 mm figure). A 58 mm printer is about 32 and
+   * a full-width 80 mm one 48 (printer presets set it). Kept between 24 and 64.
+   */
+  cols?: number;
+  /** A line or two printed above "Thank you" (the pharmacy's own words); empty prints nothing. */
+  footer?: string;
+  /** The printer's code page, sent once at the start of the job (default cp437). */
+  codePage?: CodePage;
+  /** How the receipt ends (default a partial cut; `none` for printers with no cutter). */
+  cut?: CutMode;
+  /** Open the cash drawer when the sale includes a cash payment (default off). */
+  drawer?: DrawerPulse;
 }
 
 /** 80 mm paper, 72 mm printable, 42 columns of font A (conservative for cheap printers). */
 export const COLS_80MM = 42;
+
+/** Characters per line: a whole number between 24 and 64 (anything else falls back to 42). */
+export function clampCols(cols: number | undefined): number {
+  if (cols === undefined || !Number.isFinite(cols)) return COLS_80MM;
+  return Math.min(64, Math.max(24, Math.trunc(cols)));
+}
 
 /**
  * The "powered by" credit, the last line of the customer's receipt. Every client build carries it
@@ -172,7 +191,7 @@ export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[]
 export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): ReceiptLayout {
   const m = opts.messages ?? EN_MESSAGES;
   const dose = opts.dose ?? 'list';
-  const cols = COLS_80MM;
+  const cols = clampCols(opts.cols);
   const sep: PrintLine = { text: '-'.repeat(cols) };
   const body: PrintLine[] = [];
 
@@ -259,6 +278,10 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   }
 
   body.push(sep);
+  const footer = (opts.footer ?? '').trim();
+  if (footer !== '') {
+    for (const text of centerWrapped(footer, cols).slice(0, 3)) body.push({ text });
+  }
   body.push({ text: centerLine(m.receipt.thanks, cols) });
   if (opts.poweredBy !== false) body.push({ text: centerLine(poweredByLine(cols), cols) });
   if (stamp) {
@@ -285,12 +308,15 @@ export function formatReceiptText(doc: ReceiptDocument, opts: ReceiptOptions = {
 /** ESC/POS bytes for the 80 mm receipt: init, bold headings, feed and a partial cut. */
 export function formatEscPosReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): Uint8Array {
   const { body, slips } = layoutReceipt(doc, opts);
-  const b = new EscPosBuilder().init().font('A');
+  const b = new EscPosBuilder().init(opts.codePage).font('A');
   for (const l of body) b.line(l.text, { bold: l.bold === true });
   for (const slip of slips) {
     for (const l of slip) b.line(l.text, { bold: l.bold === true });
   }
-  return b.feed(3).cut().build();
+  b.feed(3).cut(opts.cut);
+  // The drawer opens only for a sale with cash in it (a card or mobile-money sale leaves it shut).
+  if (opts.drawer && doc.payments.some((p) => p.method === 'cash')) b.drawer(opts.drawer);
+  return b.build();
 }
 
 function linesToHtml(lines: readonly PrintLine[]): string {
