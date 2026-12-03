@@ -47,6 +47,12 @@ export interface PredInvoice {
     withRate: number;
     agreeing: number;
     snap?: string | null;
+    descOnly?: number;
+    figuresOnly?: number;
+    nameAndFigures?: number;
+    qtyCellEmpty?: number;
+    qtyCellNoDigits?: number;
+    slope?: string;
     fitRejected: boolean;
     lines: number;
   }>;
@@ -421,6 +427,13 @@ export function evaluateInvoice(
     inc('fitRejected', ps.fitRejected ? 1 : 0);
     if (ps.snap) inc(`snap.${ps.snap}`, 1);
     inc('emptyPages', ps.lines === 0 ? 1 : 0);
+    // all pages together, whatever the source: the shape of the rows read
+    bump('diag.rows.descOnly', ps.descOnly ?? 0);
+    bump('diag.rows.figuresOnly', ps.figuresOnly ?? 0);
+    bump('diag.rows.nameAndFigures', ps.nameAndFigures ?? 0);
+    bump('diag.rows.qtyCellEmpty', ps.qtyCellEmpty ?? 0);
+    bump('diag.rows.qtyCellNoDigits', ps.qtyCellNoDigits ?? 0);
+    if (ps.slope) bump(`diag.slope.${ps.slope}`);
   });
 
   // Lines -----------------------------------------------------------------------------------
@@ -491,6 +504,39 @@ export function evaluateInvoice(
       );
     }
   });
+  // Row shift: do the figures of a paired row belong to a neighbouring truth row? Then say whether the
+  // reader attached the right name to the wrong figures (`assembly`: the name matches this row, the
+  // figures match the neighbour) or the scorer paired two lines that were the neighbour's all along
+  // (`pairing`: name and figures both match the neighbour). Split by direction and by third of the invoice.
+  tl.forEach((t, ti) => {
+    const pi = alignment.truthToPred[ti] ?? alignment.truthToPredByOrder[ti] ?? -1;
+    const p = pi >= 0 ? pred.lines[pi] : undefined;
+    if (!p) return;
+    const figScore = (l: TruthLine): number =>
+      (numEq(p.invoicedQty, num(l.qty)) ? 1 : 0) +
+      (numEq(p.unitCostUgx, num(l.unit_price)) ? 1 : 0) +
+      (numEq(p.lineTotalUgx, num(l.amount)) ? 1 : 0);
+    if (figScore(t) >= 2) return; // the figures are this row's own
+    let bestK = 0;
+    let bestScore = 1;
+    for (const k of [-1, 1, -2, 2]) {
+      const n = tl[ti + k];
+      if (!n) continue;
+      const sc = figScore(n);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestK = k;
+      }
+    }
+    if (bestK === 0) return;
+    const own = descriptionSimilarity(p.description, t.description);
+    const other = descriptionSimilarity(p.description, tl[ti + bestK]?.description ?? '');
+    const kind =
+      own >= 0.5 && own > other ? 'assembly' : other >= 0.5 && other > own ? 'pairing' : 'unclear';
+    const third = ti < tl.length / 3 ? 'top' : ti < (2 * tl.length) / 3 ? 'middle' : 'bottom';
+    bump(`diag.shift.${kind}.${bestK < 0 ? 'figuresFromAbove' : 'figuresFromBelow'}.${third}`);
+  });
+
   // Pairing diagnostics (numbers only). Offsets: how far a content pair sits from the same index.
   tl.forEach((_, ti) => {
     const pi = alignment.truthToPred[ti] ?? -1;

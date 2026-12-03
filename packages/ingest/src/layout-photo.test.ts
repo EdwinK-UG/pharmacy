@@ -216,6 +216,43 @@ describe('qty and batch run into one OCR box (private-run finding)', () => {
   });
 });
 
+describe('row shape counts (descriptions one line off their figures)', () => {
+  it('counts name-only and figures-only rows when the descriptions sit a line low', () => {
+    const rows: RowA[] = [1, 2, 3].map((n) => ({
+      n,
+      desc: `PRODUCT ${String(n)} TABS`,
+      qty: `${String(n + 1)} Pkt`,
+      batch: `BT${String(1000 + n)}A`,
+      exp: `28-Feb-2${String(n)}`,
+      rate: '2,000.00',
+      amount: `${(2000 * (n + 1)).toLocaleString('en-US')}.00`,
+    }));
+    const page = layoutAPage(rows, true, false).map((t) =>
+      t.x === 140 && t.text.startsWith('PRODUCT') ? { ...t, y: t.y + 42 } : t,
+    );
+    const d = reconstructInvoiceFromPages([{ tokens: page, width: 1240 }], 'T1_OCR', {
+      flags: { cleanup: true },
+    });
+    const st = d.pageStats[0];
+    expect(st?.descOnly).toBeGreaterThan(0);
+    expect(st?.nameAndFigures).toBeLessThan(3);
+  });
+  it('counts rows whose qty cell is empty', () => {
+    const rows: RowA[] = [1, 2, 3].map((n) => ({
+      n,
+      desc: `PRODUCT ${String(n)} TABS`,
+      qty: n === 2 ? '' : `${String(n + 1)} Pkt`,
+      batch: `BT${String(1000 + n)}A`,
+      exp: `28-Feb-2${String(n)}`,
+      rate: '2,000.00',
+      amount: `${(2000 * (n + 1)).toLocaleString('en-US')}.00`,
+    }));
+    const page = layoutAPage(rows, true, false).filter((t) => t.text !== '');
+    const d = reconstructInvoiceFromPages([{ tokens: page, width: 1240 }], 'T1_OCR');
+    expect(d.pageStats[0]?.qtyCellEmpty).toBe(1);
+  });
+});
+
 describe('carried columns fitted to the continuation page data', () => {
   const rows: RowA[] = [1, 2, 3, 4, 5].map((n) => ({
     n,

@@ -286,6 +286,32 @@ describe('identical rows (same product, price and quantity in several batches)',
   });
 });
 
+describe('row shift: assembly or pairing', () => {
+  const row = (i: number) => ({
+    description: `PRODUCT NUMBER ${String(i)} TABLETS`,
+    qty: 5 + i,
+    unit_price: 1000 + 10 * i,
+    amount: (5 + i) * (1000 + 10 * i),
+  });
+  const pred = (name: number, figs: number) => ({
+    description: `PRODUCT NUMBER ${String(name)} TABLETS`,
+    batchNo: '',
+    expiryDate: null,
+    invoicedQty: row(figs).qty,
+    freeQty: 0,
+    unitCostUgx: row(figs).unit_price,
+    lineTotalUgx: row(figs).amount,
+  });
+  it('a name with the figures of the row below is an assembly shift', () => {
+    const rows = [1, 2, 3, 4, 5, 6].map(row);
+    const t = { ...truth, line_items: rows as unknown as TruthInvoice['line_items'] };
+    const lines = [1, 2, 3, 4, 5, 6].map((i) => pred(i, i === 2 ? 3 : i));
+    const c = evaluateInvoice(t, { ...goodPred, lines: lines as unknown as PredInvoice['lines'] });
+    expect(c.diag['diag.shift.assembly.figuresFromBelow.top']).toBe(1);
+    expect(c.diag['diag.shift.pairing.figuresFromBelow.top']).toBeUndefined();
+  });
+});
+
 describe('causes of wrong fields', () => {
   const trow = (i: number, extra: Record<string, unknown> = {}) => ({
     description: `PRODUCT NUMBER ${String(i)} TABLETS`,
