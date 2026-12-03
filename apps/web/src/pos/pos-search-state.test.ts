@@ -136,3 +136,26 @@ describe('PosSearchState with a saved index', () => {
     expect(st.lastBuild).toBe('restored');
   });
 });
+
+describe('a saved index never replaces a live one', () => {
+  it('restore() after a build changes nothing: same hits, same stock flags', async () => {
+    const store = new MemStore();
+    // an old copy with every product out of stock, from an earlier catalogue
+    store.saved = {
+      fp: fingerprint(catalogue()),
+      products: catalogue().map((p) => ({ ...p, inStock: false })),
+    };
+    const st = new PosSearchState(store);
+    const live = [
+      doc('a', 'Panadol'),
+      doc('b', 'Panadol Extra', { inStock: false }),
+      doc('n', 'Brand New'),
+    ];
+    await st.build(live);
+    const before = st.search('panadol', 5).map((h) => [h.productId, h.inStock]);
+    expect(before[0]).toEqual(['a', true]);
+    await st.restore();
+    expect(st.search('panadol', 5).map((h) => [h.productId, h.inStock])).toEqual(before);
+    expect(st.search('brand new', 5)[0]?.productId).toBe('n');
+  });
+});

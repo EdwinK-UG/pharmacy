@@ -59,6 +59,8 @@ export class PosSearchState {
   private index = new PharmacySearchIndex([]);
   private restoredFp: string | null = null;
   private restoring: Promise<void> = Promise.resolve();
+  /** A build has happened: from then on the live index is never replaced by a saved one. */
+  private built = false;
   /** What the last `build` did, for tests and the start-up timing. */
   lastBuild: 'restored' | 'rebuilt' | 'none' = 'none';
 
@@ -66,7 +68,9 @@ export class PosSearchState {
 
   /** Starts restoring the snapshot. Never throws; a bad snapshot is just not used. */
   restore(): Promise<void> {
-    if (!this.store || this.restoredFp !== null) return this.restoring;
+    // Only before the first build: later reloads must never swap an older copy (every product out of
+    // stock, old names) over the index that was built from the database.
+    if (!this.store || this.restoredFp !== null || this.built) return this.restoring;
     const store = this.store;
     this.restoring = (async () => {
       try {
@@ -87,6 +91,7 @@ export class PosSearchState {
   /** Makes the index equal to `fresh` (the documents just read from the database). */
   async build(fresh: IndexedProduct[]): Promise<number> {
     await this.restoring;
+    this.built = true;
     const fp = fingerprint(fresh);
     if (this.restoredFp === fp && this.products.length === fresh.length) {
       const stock = new Map(fresh.map((p) => [p.id, p.inStock]));

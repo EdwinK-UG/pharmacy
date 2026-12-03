@@ -12,6 +12,7 @@ import {
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { ScreenBoundary } from './components/ScreenBoundary.js';
 import type { QuickAddPrefill } from './components/QuickAddProductModal.js';
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
 import { TestBuildBanner } from './components/TestBuildBanner.js';
@@ -29,7 +30,7 @@ import { hashCosts } from './auth/storage.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { useServiceWorker } from './pwa.js';
-import { prefetchScreensLater } from './screens-prefetch.js';
+import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
 import { AppearanceMenu } from './ui/AppearanceMenu.js';
 import { Button, GlassPanel, ToastProvider, type NavItem } from './ui/components.js';
@@ -198,7 +199,14 @@ function AppShell() {
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
   // Warm the other screens a few seconds after start, when the till is idle (PERF1).
-  useEffect(() => prefetchScreensLater(), []);
+  useEffect(() => {
+    const stopQuickAdd = prefetchQuickAddSoon();
+    const stopRest = prefetchScreensLater();
+    return () => {
+      stopQuickAdd();
+      stopRest();
+    };
+  }, []);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const quickAddOpenRef = useRef(false);
   useEffect(() => {
@@ -901,96 +909,101 @@ function AppShell() {
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
 
           <main className="ds-main flex-1">
-            <Suspense fallback={null}>
-              {!showSpikeHarness &&
-                (desk === 'retail_pos' ? (
-                  <RetailPos
-                    catalogVersion={catalogVersion}
-                    onCartActiveChange={setPosActive}
-                    onAddProduct={(prefill) => openQuickAdd(prefill)}
-                    canAddProduct={auth.can('catalogue.edit')}
-                    onCatalogMutated={() => {
-                      onStockChanged();
-                    }}
-                  />
-                ) : desk === 'products' ? (
-                  <ProductsView
-                    catalogVersion={catalogVersion}
-                    onAdd={() => openQuickAdd()}
-                    canEdit={auth.can('catalogue.edit')}
-                    canRemove={auth.can('catalogue.remove')}
-                    {...(auth.can('stock.adjust')
-                      ? { onCountOpeningStock: () => setDesk('opening_count') }
-                      : {})}
-                    onCatalogChanged={() => {
-                      getPosCatalogue().markStale();
-                      setCatalogVersion((v) => v + 1);
-                    }}
-                    footer={
-                      // The demo loads its sample data by itself (DemoBootstrap): no button.
-                      __DAWA_TEST_MODE__ && !__DAWA_DEMO__ && SampleDataPanel ? (
-                        <SampleDataPanel
-                          onLoaded={async () => {
-                            setCatalogVersion((v) => v + 1);
+            <ScreenBoundary
+              key={desk}
+              onBack={() => setDesk(retailEnabled ? 'retail_pos' : 'wholesale_desk')}
+            >
+              <Suspense fallback={null}>
+                {!showSpikeHarness &&
+                  (desk === 'retail_pos' ? (
+                    <RetailPos
+                      catalogVersion={catalogVersion}
+                      onCartActiveChange={setPosActive}
+                      onAddProduct={(prefill) => openQuickAdd(prefill)}
+                      canAddProduct={auth.can('catalogue.edit')}
+                      onCatalogMutated={() => {
+                        onStockChanged();
+                      }}
+                    />
+                  ) : desk === 'products' ? (
+                    <ProductsView
+                      catalogVersion={catalogVersion}
+                      onAdd={() => openQuickAdd()}
+                      canEdit={auth.can('catalogue.edit')}
+                      canRemove={auth.can('catalogue.remove')}
+                      {...(auth.can('stock.adjust')
+                        ? { onCountOpeningStock: () => setDesk('opening_count') }
+                        : {})}
+                      onCatalogChanged={() => {
+                        getPosCatalogue().markStale();
+                        setCatalogVersion((v) => v + 1);
+                      }}
+                      footer={
+                        // The demo loads its sample data by itself (DemoBootstrap): no button.
+                        __DAWA_TEST_MODE__ && !__DAWA_DEMO__ && SampleDataPanel ? (
+                          <SampleDataPanel
+                            onLoaded={async () => {
+                              setCatalogVersion((v) => v + 1);
+                              getPosCatalogue().markStale();
+                              onStockChanged();
+                            }}
+                          />
+                        ) : null
+                      }
+                    />
+                  ) : desk === 'opening_count' ? (
+                    auth.can('stock.adjust') ? (
+                      <Suspense fallback={null}>
+                        <OpeningCountView
+                          catalogVersion={catalogVersion}
+                          onNewProduct={openQuickAdd}
+                          onCatalogMutated={() => {
                             getPosCatalogue().markStale();
                             onStockChanged();
                           }}
+                          onClose={() => setDesk('products')}
                         />
-                      ) : null
-                    }
-                  />
-                ) : desk === 'opening_count' ? (
-                  auth.can('stock.adjust') ? (
-                    <Suspense fallback={null}>
-                      <OpeningCountView
-                        catalogVersion={catalogVersion}
-                        onNewProduct={openQuickAdd}
-                        onCatalogMutated={() => {
-                          getPosCatalogue().markStale();
-                          onStockChanged();
-                        }}
-                        onClose={() => setDesk('products')}
-                      />
-                    </Suspense>
+                      </Suspense>
+                    ) : (
+                      <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
+                    )
+                  ) : desk === 'alerts' ? (
+                    <AlertsView engine={alerts} />
+                  ) : desk === 'users' ? (
+                    <UsersView />
+                  ) : desk === 'audit' ? (
+                    <AuditView />
+                  ) : desk === 'reports' ? (
+                    auth.can('reports.view') ? (
+                      <ReportsView />
+                    ) : (
+                      <p className="text-sm text-fg-2">You are not allowed to open the reports.</p>
+                    )
+                  ) : desk === 'licence' ? (
+                    <LicencePanel />
+                  ) : desk === 'backup' ? (
+                    <BackupView onChanged={onStockChanged} />
+                  ) : desk === 'receiving' ? (
+                    <ReceivingView
+                      catalogVersion={catalogVersion}
+                      onNewProduct={openQuickAdd}
+                      onGrnPosted={() => {
+                        setCatalogVersion((v) => v + 1);
+                      }}
+                    />
                   ) : (
-                    <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
-                  )
-                ) : desk === 'alerts' ? (
-                  <AlertsView engine={alerts} />
-                ) : desk === 'users' ? (
-                  <UsersView />
-                ) : desk === 'audit' ? (
-                  <AuditView />
-                ) : desk === 'reports' ? (
-                  auth.can('reports.view') ? (
-                    <ReportsView />
-                  ) : (
-                    <p className="text-sm text-fg-2">You are not allowed to open the reports.</p>
-                  )
-                ) : desk === 'licence' ? (
-                  <LicencePanel />
-                ) : desk === 'backup' ? (
-                  <BackupView onChanged={onStockChanged} />
-                ) : desk === 'receiving' ? (
-                  <ReceivingView
-                    catalogVersion={catalogVersion}
-                    onNewProduct={openQuickAdd}
-                    onGrnPosted={() => {
-                      setCatalogVersion((v) => v + 1);
-                    }}
-                  />
-                ) : (
-                  <WholesaleDesk
-                    catalogVersion={catalogVersion}
-                    onActiveChange={setPosActive}
-                    onCatalogMutated={() => {
-                      // wholesale and retail share one stock pool: the POS must read it again
-                      getPosCatalogue().markStale();
-                      onStockChanged();
-                    }}
-                  />
-                ))}
-            </Suspense>
+                    <WholesaleDesk
+                      catalogVersion={catalogVersion}
+                      onActiveChange={setPosActive}
+                      onCatalogMutated={() => {
+                        // wholesale and retail share one stock pool: the POS must read it again
+                        getPosCatalogue().markStale();
+                        onStockChanged();
+                      }}
+                    />
+                  ))}
+              </Suspense>
+            </ScreenBoundary>
           </main>
 
           <footer className="px-6 py-3">
@@ -1007,15 +1020,17 @@ function AppShell() {
         )}
 
         {quickAddOpen && (
-          <Suspense fallback={null}>
-            <QuickAddProductModal
-              key={quickAddSeq}
-              open={quickAddOpen}
-              prefill={quickAddPrefill}
-              onClose={closeQuickAdd}
-              onSave={handleQuickAddSave}
-            />
-          </Suspense>
+          <ScreenBoundary onBack={closeQuickAdd}>
+            <Suspense fallback={null}>
+              <QuickAddProductModal
+                key={quickAddSeq}
+                open={quickAddOpen}
+                prefill={quickAddPrefill}
+                onClose={closeQuickAdd}
+                onSave={handleQuickAddSave}
+              />
+            </Suspense>
+          </ScreenBoundary>
         )}
 
         {showSpikeHarness && SpikeHarness && (

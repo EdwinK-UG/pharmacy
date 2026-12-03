@@ -3,7 +3,12 @@
  * measurement (`e2e-testbuild/cold-start.spec.ts`) and a developer's DevTools show where the time
  * between "page requested" and "ready to sell" goes. Never throws; a browser without the API skips.
  */
+const marked = new Set<string>();
+
 export function perfMark(name: string): void {
+  // Only the first time (start-up): reloads of the catalogue later in the session add nothing.
+  if (marked.has(name)) return;
+  marked.add(name);
   try {
     performance.mark(`dawa:${name}`);
   } catch {

@@ -3,7 +3,7 @@
 The owner's goal: start in about 1 to 2 seconds, "without breaking the code". This page records how
 start-up is measured, what it was, what PERF1 changed and what it achieved. All numbers are from a
 headless Chromium on a development machine (4 cores); they are comparable with each other, not with
-the pilot PC. **The real PC is the go/no-go** (RUNBOOK §11). Settings, Speed check shows this PC's own
+the pilot PC. **The real PC is the go/no-go** (RUNBOOK §11). Backups, Speed check shows this PC's own
 start-up times after every start.
 
 ## How to measure
@@ -50,24 +50,30 @@ In-page marks (ms from page start; lower is better), medians of 5 runs:
 | one core shared, about 4x everywhere | sign-in screen showing | 974 | 1,102 (within noise; earlier runs 850 to 1,000) |
 | one core shared, about 4x everywhere | Sell search ready | 2,421 | 2,641 (earlier runs 2,000 to 2,200) |
 
-20,000 products (the PLAN §4.1 reference pharmacy), main thread throttled 4x, from
-`e2e/performance.spec.ts`: sign-in screen **0.36 s**; ready-to-sell including PIN and first search
-**2.5 s** (before PERF1: 3.7 s on the CI runner and the same on the development machine).
+20,000 products (the PLAN §4.1 reference pharmacy), main thread throttled 4x, `e2e/performance.spec.ts`:
+
+- **CI runner, before PERF1** (the last 8 runs of the "PLAN §4.1 budgets" job on `dev/phase-1`):
+  ready-to-sell 2.7 to 3.9 s (median about 3.0 s; 2.73 s on the PR's base commit); sign-in screen
+  0.5 to 1.2 s.
+- **Development machine, after PERF1** (one run): sign-in screen 0.36 s, ready-to-sell 2.5 s. This
+  is NOT an A/B against the CI figures above (different hardware and day), so it is not a measured
+  improvement. The CI effect of PERF1 is still to be measured: dispatch the perf workflow on this
+  branch a few times and compare with the figures above.
 
 **Honest reading.** The start-up was already well tuned (the catalogue load waits behind the
 sign-in screen, the NDA dictionary and OCR never load at start). PERF1 gains are real but modest on a
 machine with several cores (about 5 to 15 percent), and neutral on one busy core, where there is
 nothing to run beside the main thread. A start of "several seconds" on the pilot laptop was **not
 reproducible here**: it points to things a test cannot see (antivirus scanning the app's files on
-first open, a slow disk, many browser tabs competing for memory, WebView2's own start-up). Settings,
+first open, a slow disk, many browser tabs competing for memory, WebView2's own start-up). Backups,
 Speed check, now shows this PC's own times so the cause can be found on that PC.
 
 ## What PERF1 changed
 
 1. **Only Sell is in the first download.** Receive, Products, Reports, Wholesale, Alerts, Users,
    Audit, Backups, Licence and the Add product form load on first use (a few milliseconds from the
-   local cache) and are warmed a few seconds after start when the browser is idle. The first
-   JavaScript file shrank from 1.69 MB to 1.03 MB.
+   local cache) and are warmed a few seconds after start when the browser is idle. The JavaScript loaded at start
+   (entry, app and database client files together) shrank from 1.69 MB to 1.03 MB.
 2. **The database opens while the app's code loads** (it used to wait for it). Not in the demo (it
    may have to erase its data first) and not on the E2E spike page.
 3. **Saved search index.** The search worker keeps a copy of its documents in the browser's storage
@@ -77,9 +83,9 @@ Speed check, now shows this PC's own times so the cause can be found on that PC.
    Used only on PCs with 4 or more logical processors (measured: it saves 50 to 100 ms there, and
    costs about as much on one busy core). Nothing else new is written to disk.
 4. **Measurement and budgets.** User Timing marks, `pnpm test:coldstart`, this page, the Speed check
-   line, and tighter CI budgets (PLAN §4.1): sign-in screen under 1.5 s and ready-to-sell under
-   3.2 s at 20,000 products with the main thread throttled 4x (was 4 s for ready-to-sell, and none
-   for the sign-in screen).
+   line, and a new CI budget (PLAN §4.1): the sign-in screen under 1.8 s at 20,000 products with
+   the main thread throttled 4x. The ready-to-sell budget stays at 4 s: CI runs before PERF1 already
+   gave 2.7 to 3.9 s, so a tighter figure would fail on noise.
 
 ## Not done
 

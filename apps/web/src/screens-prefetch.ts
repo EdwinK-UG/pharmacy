@@ -18,6 +18,14 @@ const SCREENS: ReadonlyArray<() => Promise<unknown>> = [
   () => import('./licence/LicencePanel.js'),
 ];
 
+/** The Add product form is the one most likely to be opened early (Alt+N): warm it first, soon. */
+export function prefetchQuickAddSoon(delayMs = 1_500): () => void {
+  const t = window.setTimeout(() => {
+    void import('./components/QuickAddProductModal.js').catch(() => undefined);
+  }, delayMs);
+  return () => window.clearTimeout(t);
+}
+
 /** Starts the warm-up after `delayMs`; returns a cancel function. */
 export function prefetchScreensLater(delayMs = 6_000): () => void {
   let cancelled = false;

@@ -595,7 +595,7 @@ Do these once, with nothing else running, and write the numbers in. Send the pag
 | 2 | Scan to line | Scan 10 packs, one after another | < 100 ms each (line appears as the beep ends) | |
 | 3 | 3-item cash sale | Stopwatch: scan 3 packs, press **F9** (exact cash), receipt starts printing | < 10 s, at most 12 keystrokes/scans | |
 | 4 | Cold start | Close the app. Stopwatch: open it, sign in, search works | < 3 s desktop | |
-|  | (cold start, in the app) | After that start, open **Backups, Speed check**: the line **This start-up** shows the seconds to the sign-in screen and to a ready Sell search on this PC. Send it with the stopwatch time. | sign-in screen < 1.5 s | |
+|  | (cold start, in the app) | After that start, open **Backups, Speed check**: the line **This start-up** shows the seconds to the sign-in screen and to a ready Sell search on this PC. Send it with the stopwatch time. | sign-in screen < 1.8 s | |
 | 4b | Receipt to next scan | After a sale's receipt starts printing, scan the next pack at once | the line appears at once (< 1 s) | |
 | 5 | **Speed check** | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id); the report rows are "on your current data" (a small ledger now: note them, do not treat green as proof) | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN ___ ms · search ___ ms · Argon2id ___ s · sales by day ___ s · by product ___ s · by category ___ s · by staff ___ s · valuation ___ s |
 | 6 | Snapshot time | **Back up now to a file** and read the time and size in the note | note the number | ___ s, ___ MB |
