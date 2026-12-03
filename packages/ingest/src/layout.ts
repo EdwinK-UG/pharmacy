@@ -146,6 +146,27 @@ export interface ReconstructResult extends DraftInvoice {
   pageLayoutSources: Array<PhotoColumnLayout['source'] | null>;
   /** The supplier's saved layout was tried on a page and did not fit it: the clerk should set the columns. */
   templateRejected: boolean;
+  /** Per page: how many rows were considered and how many survived each rule (numbers only). */
+  pageStats: PageStats[];
+}
+
+/** Counts for one page, for the evaluation's debugging view (no text). */
+export interface PageStats {
+  source: PhotoColumnLayout['source'] | null;
+  /** Table rows that reached the figure parse. */
+  rows: number;
+  /** Dropped because the qty or the rate and amount could not be read (header-less pages). */
+  droppedNoFigures: number;
+  /** Dropped because the name was too short (header-less pages). */
+  droppedNoName: number;
+  /** Rows with a rate. */
+  withRate: number;
+  /** Rows whose qty x rate = amount as read. */
+  agreeing: number;
+  /** The layout-fit check emptied the page. */
+  fitRejected: boolean;
+  /** Lines the page gave. */
+  lines: number;
 }
 
 interface PxColumn {
@@ -601,6 +622,44 @@ export function parseQty(raw: string): { qty: number; free: number } {
   return { qty: m ? Math.max(0, Number.parseInt(m[0], 10) || 0) : 0, free: 0 };
 }
 
+const QTY_UNIT_WORD = '(?:P[kK][tTlI1]s?|Pcs?|Tabs?|Btls?|Box(?:es)?|Nos|Vials?|Amps?)';
+const QTY_THEN_BATCH = new RegExp(
+  `^\\s*(\\d{1,4})\\s*(${QTY_UNIT_WORD})\\.?\\s*([A-Za-z0-9][A-Za-z0-9/-]*)\\s*$`,
+  'i',
+);
+const LEADING_PKT = /^\s*P[kK][tTlI1]s?\.?\s*(?=[A-Za-z0-9/-]{3,})/;
+
+/**
+ * One OCR box can run the quantity into the batch ("20 PktA9AAA999", "3 Pkt 999999"): it lands in
+ * the qty cell (or the batch cell) and the row would read qty 0 and a batch with the unit letters
+ * in front. Splits it: qty = the number and unit, batch = the rest. A batch cell that already holds
+ * a value is kept; a leading "Pkt" is stripped from a batch.
+ */
+export function splitQtyBatch(qty: string, batch: string): { qty: string; batch: string } {
+  let q = qty;
+  let b = batch;
+  const inQty = QTY_THEN_BATCH.exec(q);
+  if (inQty?.[1] && inQty[2] && inQty[3] && /\d/.test(inQty[3]) && inQty[3].length >= 3) {
+    q = `${inQty[1]} ${inQty[2]}`;
+    if (!b.trim()) b = inQty[3];
+  } else if (!/\d/.test(q)) {
+    const inBatch = QTY_THEN_BATCH.exec(b);
+    if (
+      inBatch?.[1] &&
+      inBatch[2] &&
+      inBatch[3] &&
+      /\d/.test(inBatch[3]) &&
+      inBatch[3].length >= 3
+    ) {
+      q = `${inBatch[1]} ${inBatch[2]}`;
+      b = inBatch[3];
+    }
+  }
+  const stripped = b.replace(LEADING_PKT, '');
+  if (stripped !== b && /\d/.test(stripped)) b = stripped;
+  return { qty: q.trim(), batch: b.trim() };
+}
+
 function editDistance(a: string, b: string): number {
   const dp: number[] = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -679,6 +738,7 @@ interface PageParse {
   layout: PhotoColumnLayout | null;
   /** A saved layout was used and did not fit this page (it yielded nothing usable). */
   templateRejected: boolean;
+  stats: PageStats;
 }
 
 function rowText(row: TextRow): string {
@@ -823,6 +883,16 @@ function parsePage(
   const fit: Array<boolean | null> = [];
   // Rows of a header-less page that have no rate although the columns include one: kept aside, see below.
   const rateless: boolean[] = [];
+  const stats: PageStats = {
+    source: layout?.source ?? null,
+    rows: 0,
+    droppedNoFigures: 0,
+    droppedNoName: 0,
+    withRate: 0,
+    agreeing: 0,
+    fitRejected: false,
+    lines: 0,
+  };
   let templateRejected = false;
 
   if (columns) {
@@ -881,9 +951,14 @@ function parsePage(
 
       const description = textOf('description');
       const packRaw = textOf('pack');
-      const batchRaw = textOf('batchNo');
+      let batchRaw = textOf('batchNo');
       const expRaw = textOf('expiryDate');
-      const qtyRaw = textOf('invoicedQty');
+      let qtyRaw = textOf('invoicedQty');
+      if (flags.cleanup) {
+        const sp = splitQtyBatch(qtyRaw, batchRaw);
+        qtyRaw = sp.qty;
+        batchRaw = sp.batch;
+      }
       const costRaw = textOf('unitCostUgx');
       const amountRaw = textOf('lineTotalUgx');
 
@@ -921,7 +996,11 @@ function parsePage(
       // Without a header row the page may contain header text with numbers in it (a phone
       // number, a date): a table line has a quantity and a price.
       if (!hasHeaderRow) {
-        if (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed)) continue;
+        if (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed)) {
+          stats.rows += 1;
+          stats.droppedNoFigures += 1;
+          continue;
+        }
         // With no header to confirm the columns (a saved layout, carried columns) a table line is
         // stricter: a name with letters in it and, for a SAVED layout (not columns carried from page 1 of the same
         // invoice), figures that agree with each other. Junk read
@@ -929,7 +1008,11 @@ function parsePage(
         const letters = description.replace(/[^A-Za-z]/g, '').length;
         // A saved layout is checked hardest (it may not fit the page at all); columns carried from
         // page 1 of the same invoice only need a name.
-        if (layout?.source === 'template' ? letters < 3 : description.trim().length < 2) continue;
+        if (layout?.source === 'template' ? letters < 3 : description.trim().length < 2) {
+          stats.rows += 1;
+          stats.droppedNoName += 1;
+          continue;
+        }
       }
       // For a saved layout: does qty x rate = amount on this row? (used page-wide below, not per row)
       rateless.push(
@@ -938,6 +1021,9 @@ function parsePage(
           (layout?.columns.some((c) => c.key === 'unitCostUgx') ?? false),
       );
       fit.push(readFit);
+      stats.rows += 1;
+      if (unitCostUgx > 0) stats.withRate += 1;
+      if (readFit === true) stats.agreeing += 1;
       let arithmetic: DraftInvoiceLine['arithmetic'];
       if (flags.rowCheck) {
         if (invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0) {
@@ -1038,6 +1124,7 @@ function parsePage(
       // Only a saved layout is reported as "did not fit": a carried page that fits nothing is simply
       // a page with no table (totals, notes).
       templateRejected = layout.source === 'template';
+      stats.fitRejected = true;
       return {
         supplierName,
         invoiceNo,
@@ -1047,6 +1134,7 @@ function parsePage(
         confidences: [],
         layout,
         templateRejected,
+        stats,
       };
     }
     if (lines.length === 0 && layout.source === 'template') templateRejected = true;
@@ -1060,6 +1148,7 @@ function parsePage(
     confidences,
     layout,
     templateRejected,
+    stats: { ...stats, lines: lines.length },
   };
 }
 
@@ -1100,6 +1189,7 @@ export function reconstructInvoiceFromPages(
   let firstLayout: PhotoColumnLayout | null = null;
   let carry: PhotoColumnLayout | null = null;
   const sources: ReconstructResult['pageLayoutSources'] = [];
+  const pageStats: PageStats[] = [];
   let anyRejected = false;
 
   for (const page of pages) {
@@ -1114,6 +1204,7 @@ export function reconstructInvoiceFromPages(
       page.widthEstimated === true,
     );
     sources.push(parsed.layout?.source ?? null);
+    pageStats.push(parsed.stats);
     if (parsed.templateRejected) anyRejected = true;
     if (!firstLayout && parsed.layout) firstLayout = parsed.layout;
     if (
@@ -1150,6 +1241,7 @@ export function reconstructInvoiceFromPages(
     confidences,
     layout: firstLayout,
     pageLayoutSources: sources,
+    pageStats,
     // The hint is for an invoice the saved layout gave nothing for; a totals-only last page among
     // pages that read fine must not replace "extracted N lines".
     templateRejected: anyRejected && lines.length === 0,

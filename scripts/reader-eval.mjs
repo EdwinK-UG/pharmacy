@@ -252,6 +252,7 @@ async function main() {
             invoiceDate: draft.invoiceDate,
             totalUgx: draft.totalUgx,
             lines: draft.lines,
+            pageStats: draft.pageStats,
           },
           pages: inv.images.map((im, p) => ({
             file: im.file,

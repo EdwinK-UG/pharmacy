@@ -38,6 +38,17 @@ export interface PredInvoice {
   invoiceDate: string | null;
   totalUgx: number;
   lines: PredLine[];
+  /** Per page counts from the reader (numbers only), for the debugging view. */
+  pageStats?: Array<{
+    source: string | null;
+    rows: number;
+    droppedNoFigures: number;
+    droppedNoName: number;
+    withRate: number;
+    agreeing: number;
+    fitRejected: boolean;
+    lines: number;
+  }>;
 }
 
 /** Ordered ids the description matches (catalogue ids, then reference ids). */
@@ -94,6 +105,8 @@ export interface InvoiceCounts {
     truthTop3: Counter;
   };
   failures: Record<string, number>;
+  /** Debugging counts (numbers only): reader page stats and the positional check. */
+  diag: Record<string, number>;
 }
 
 export function emptyCounts(): InvoiceCounts {
@@ -127,6 +140,7 @@ export function emptyCounts(): InvoiceCounts {
       truthTop3: newCounter(),
     },
     failures: {},
+    diag: {},
   };
 }
 
@@ -155,6 +169,7 @@ export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
   }
   for (const [k, v] of Object.entries(from.failures))
     into.failures[k] = (into.failures[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(from.diag)) into.diag[k] = (into.diag[k] ?? 0) + v;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -247,6 +262,22 @@ export function evaluateInvoice(
       );
   }
 
+  // Page diagnostics: counts per layout source, in the failure counters (numbers only).
+  pred.pageStats?.forEach((ps, pi) => {
+    const k = `diag.${ps.source ?? 'none'}${pi > 0 ? '' : '.first'}`;
+    const inc = (name: string, n: number): void => {
+      if (n > 0) c.diag[`${k}.${name}`] = (c.diag[`${k}.${name}`] ?? 0) + n;
+    };
+    inc('pages', 1);
+    inc('rows', ps.rows);
+    inc('droppedNoFigures', ps.droppedNoFigures);
+    inc('droppedNoName', ps.droppedNoName);
+    inc('withRate', ps.withRate);
+    inc('agreeing', ps.agreeing);
+    inc('fitRejected', ps.fitRejected ? 1 : 0);
+    inc('emptyPages', ps.lines === 0 ? 1 : 0);
+  });
+
   // Lines -----------------------------------------------------------------------------------
   const tl = truth.line_items;
   c.lines.truth = tl.length;
@@ -259,6 +290,23 @@ export function evaluateInvoice(
   if (c.lines.matched < tl.length) c.failures['line.missed'] = tl.length - c.lines.matched;
   const extra = pred.lines.length - c.lines.matched;
   if (extra > 0) c.failures['line.extra'] = extra;
+
+  // Positional check (equal counts only): row i read with the same qty and amount as truth row i,
+  // against how many of those rows the alignment paired at the same index.
+  if (pred.lines.length === tl.length && tl.length > 0) {
+    tl.forEach((t, ti) => {
+      const p = pred.lines[ti];
+      const same =
+        p !== undefined && numEq(p.invoicedQty, num(t.qty)) && numEq(p.lineTotalUgx, num(t.amount));
+      if (same)
+        c.diag['diag.positional.sameQtyAmount'] =
+          (c.diag['diag.positional.sameQtyAmount'] ?? 0) + 1;
+      if (alignment.truthToPred[ti] === ti)
+        c.diag['diag.positional.alignedSameIndex'] =
+          (c.diag['diag.positional.alignedSameIndex'] ?? 0) + 1;
+    });
+    c.diag['diag.positional.rows'] = (c.diag['diag.positional.rows'] ?? 0) + tl.length;
+  }
 
   tl.forEach((t, ti) => {
     const byContent = alignment.truthToPred[ti] ?? -1;
@@ -423,6 +471,7 @@ export interface Metrics {
   };
   /** Failure kinds and counts: no invoice text or values. */
   failures: Record<string, number>;
+  diag: Record<string, number>;
 }
 
 export function summarize(c: InvoiceCounts, invoices: number): Metrics {
@@ -466,5 +515,6 @@ export function summarize(c: InvoiceCounts, invoices: number): Metrics {
       agreeIn3: R(c.matching.agreeIn3),
     },
     failures: Object.fromEntries(Object.entries(c.failures).sort(([a], [b]) => a.localeCompare(b))),
+    diag: Object.fromEntries(Object.entries(c.diag).sort(([a], [b]) => a.localeCompare(b))),
   };
 }

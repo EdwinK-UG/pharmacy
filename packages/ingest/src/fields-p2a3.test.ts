@@ -6,7 +6,7 @@ import {
   normalizeUgxCell,
   repairBatchToken,
 } from './normalizers.js';
-import { parseQty, repairRow } from './layout.js';
+import { parseQty, repairRow, splitQtyBatch } from './layout.js';
 
 describe('amount cells', () => {
   it.each([
@@ -120,5 +120,20 @@ describe('review of #53', () => {
   });
   it('a batch digit next to the end is not repaired', () => {
     expect(repairBatchToken('1S23').repaired).toBe(false);
+  });
+});
+
+describe('splitQtyBatch', () => {
+  it.each([
+    ['20 PktA9AAA999', '', '20 Pkt', 'A9AAA999'],
+    ['3 Pkt 999999', '', '3 Pkt', '999999'],
+    ['20 Pk1AB12345', '', '20 Pk1', 'AB12345'],
+    ['5 Pkt', 'KL2305A', '5 Pkt', 'KL2305A'],
+    ['5 Pkt', '', '5 Pkt', ''],
+    ['', '20 PktA9AAA999', '20 Pkt', 'A9AAA999'],
+    ['20 Pkt', 'PktA9AAA999', '20 Pkt', 'A9AAA999'],
+    ['10x10', 'KL2305A', '10x10', 'KL2305A'],
+  ])('%s | %s', (q, b, wantQ, wantB) => {
+    expect(splitQtyBatch(q, b)).toEqual({ qty: wantQ, batch: wantB });
   });
 });

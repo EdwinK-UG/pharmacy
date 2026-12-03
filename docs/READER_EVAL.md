@@ -263,3 +263,12 @@ Carried columns (a continuation page without a header) keep the pixel positions 
 Lines are paired by an order-preserving alignment on description plus figures (`pairing: order+content`). Rows left unpaired between two pairs, with the same number unpaired on each side, are then paired by ORDER ONLY. These count in the field scores (`fieldsOnTruth` and `fieldsOnMatched`) but not in `matched`, recall or precision, and their number is reported as `lines.orderPaired`. A row read with a noisy description and misread figures is therefore scored against the row it sits in, instead of dropping out of the field scores.
 
 Order-paired rows feed the per-field counters (`fieldsOnTruth`, `fieldsOnMatched`, the failure kinds) but never `matched`, recall, precision or `exactLine`. Such a row also appears in `line.missed` and `line.extra`, so its field failures are a second view of the same row. `fieldsOnMatched` is therefore "given the row is in the right place", not "given the line was found". Field rates from reports with a different `pairing` tag are not comparable.
+
+## Debugging counts (`diag`)
+
+Every report carries `diag`, numbers only (no text, names or values):
+
+- `diag.<source>.<name>`: per page, by how its columns were found (`header`, `carry`, `template`, `none`; the first page of an invoice is `<source>.first`): `pages`, `rows` (rows that reached the figure parse), `droppedNoFigures`, `droppedNoName`, `withRate`, `agreeing` (qty × rate = amount as read), `fitRejected` (the layout-fit check emptied the page) and `emptyPages`.
+- `diag.positional.*`, for invoices where the predicted and truth line counts are equal: `rows`, `sameQtyAmount` (row i read with the same qty and amount as truth row i) and `alignedSameIndex` (rows the alignment paired at the same index). The two should be close; a large gap means the pairing, not the reading, is losing rows.
+
+A qty box that runs into the batch ("20 PktA9AAA999", "3 Pkt 999999") is split into qty and batch with the `cleanup` flag; a leading "Pkt" is stripped from a batch.
