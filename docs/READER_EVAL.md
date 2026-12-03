@@ -257,3 +257,7 @@ With the `cleanup` flag the reader also:
 Speed: a photo taken the same way up as the previous photo in the same read tries that turn first on the small probe copy, so a rotated invoice pays one small probe on its later pages instead of a wasted full pass. Upright pages never probe.
 
 Carried columns (a continuation page without a header) keep the pixel positions measured on the page that had the header, unless that page's size differs by more than 15%: a continuation page's width can be the reach of its totals or amount-in-words text, and scaling by it would move the rate and amount columns.
+
+## Pairing of predicted and truth lines
+
+Lines are paired by an order-preserving alignment on description plus figures (`pairing: order+content`). Rows left unpaired between two pairs, with the same number unpaired on each side, are then paired by ORDER ONLY. These count in the field scores (`fieldsOnTruth` and `fieldsOnMatched`) but not in `matched`, recall or precision, and their number is reported as `lines.orderPaired`. A row read with a noisy description and misread figures is therefore scored against the row it sits in, instead of dropping out of the field scores.

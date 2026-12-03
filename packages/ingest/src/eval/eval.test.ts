@@ -133,6 +133,34 @@ describe('alignment', () => {
   });
 });
 
+describe('order pairing for noisy descriptions', () => {
+  const t = (description: string, qty: number, amount: number) => ({
+    description,
+    qty,
+    unitPrice: amount / qty,
+    amount,
+  });
+  it('pairs by order a row whose description is noise and whose figures are misread', () => {
+    const truthLines = [
+      t('ALPHA TABS', 2, 200),
+      t('BRAVO SYRUP', 3, 900),
+      t('CHARLIE CAPS', 1, 500),
+    ];
+    const pred = [
+      t('ALPHA TABS', 2, 200),
+      { description: '#%^ ?? 9', qty: 3, unitPrice: 111, amount: 777 },
+      t('CHARLIE CAPS', 1, 500),
+    ];
+    const al = alignLines(pred, truthLines);
+    expect(al.truthToPred).toEqual([0, -1, 2]); // not counted as found
+    expect(al.truthToPredByOrder).toEqual([-1, 1, -1]); // but its fields are scored against it
+  });
+  it('does not pair by order when the gap sizes differ', () => {
+    const al = alignLines([t('ALPHA', 1, 100)], [t('ALPHA', 1, 100), t('ZZZ', 1, 999)]);
+    expect(al.truthToPredByOrder).toEqual([-1, -1]);
+  });
+});
+
 describe('metrics', () => {
   it('scores a perfect read at 100% and ignores uncertain truth fields', () => {
     const c = evaluateInvoice(truth, goodPred);

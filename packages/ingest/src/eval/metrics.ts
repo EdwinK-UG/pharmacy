@@ -57,7 +57,14 @@ export type FieldName = (typeof FIELD_NAMES)[number];
 /** Raw counts for one invoice; summed into group and overall metrics. */
 export interface InvoiceCounts {
   header: { supplier: Counter; invoiceNo: Counter; date: Counter; grandTotal: Counter };
-  lines: { truth: number; predicted: number; matched: number; exact: Counter };
+  lines: {
+    truth: number;
+    predicted: number;
+    matched: number;
+    /** Truth lines paired to a predicted line by order only (not counted as found). */
+    orderPaired: number;
+    exact: Counter;
+  };
   /** Per field, over matched lines the truth states (and is sure of). */
   fieldsOnMatched: Record<FieldName, Counter>;
   /** Per field, over ALL truth lines the truth states: a missed line counts as wrong. */
@@ -99,7 +106,7 @@ export function emptyCounts(): InvoiceCounts {
       date: newCounter(),
       grandTotal: newCounter(),
     },
-    lines: { truth: 0, predicted: 0, matched: 0, exact: newCounter() },
+    lines: { truth: 0, predicted: 0, matched: 0, orderPaired: 0, exact: newCounter() },
     fieldsOnMatched: fields(),
     fieldsOnTruth: fields(),
     invented: { batch: newCounter(), expiry: newCounter() },
@@ -130,6 +137,7 @@ export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
   into.lines.truth += from.lines.truth;
   into.lines.predicted += from.lines.predicted;
   into.lines.matched += from.lines.matched;
+  into.lines.orderPaired += from.lines.orderPaired;
   mergeCounter(into.lines.exact, from.lines.exact);
   for (const f of FIELD_NAMES) {
     mergeCounter(into.fieldsOnMatched[f], from.fieldsOnMatched[f]);
@@ -253,7 +261,9 @@ export function evaluateInvoice(
   if (extra > 0) c.failures['line.extra'] = extra;
 
   tl.forEach((t, ti) => {
-    const pi = alignment.truthToPred[ti] ?? -1;
+    const byContent = alignment.truthToPred[ti] ?? -1;
+    const pi = byContent >= 0 ? byContent : (alignment.truthToPredByOrder[ti] ?? -1);
+    if (byContent < 0 && pi >= 0) c.lines.orderPaired += 1;
     const p = pi >= 0 ? pred.lines[pi] : undefined;
     let allOk = p !== undefined;
     const score = (
@@ -384,6 +394,10 @@ export interface Metrics {
     truth: number;
     predicted: number;
     matched: number;
+    /** Truth lines scored for fields through order pairing only (not counted in matched/recall). */
+    orderPaired: number;
+    /** Pairing method: order-preserving on description and figures, plus order-only in equal gaps. */
+    pairing: string;
     recall: number | null;
     precision: number | null;
     exactLine: Rate;
@@ -426,6 +440,8 @@ export function summarize(c: InvoiceCounts, invoices: number): Metrics {
       truth: c.lines.truth,
       predicted: c.lines.predicted,
       matched: c.lines.matched,
+      orderPaired: c.lines.orderPaired,
+      pairing: 'order+content',
       recall: c.lines.truth ? c.lines.matched / c.lines.truth : null,
       precision: c.lines.predicted ? c.lines.matched / c.lines.predicted : null,
       exactLine: R(c.lines.exact),
