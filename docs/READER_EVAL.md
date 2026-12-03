@@ -261,3 +261,5 @@ Carried columns (a continuation page without a header) keep the pixel positions 
 ## Pairing of predicted and truth lines
 
 Lines are paired by an order-preserving alignment on description plus figures (`pairing: order+content`). Rows left unpaired between two pairs, with the same number unpaired on each side, are then paired by ORDER ONLY. These count in the field scores (`fieldsOnTruth` and `fieldsOnMatched`) but not in `matched`, recall or precision, and their number is reported as `lines.orderPaired`. A row read with a noisy description and misread figures is therefore scored against the row it sits in, instead of dropping out of the field scores.
+
+Order-paired rows feed the per-field counters (`fieldsOnTruth`, `fieldsOnMatched`, the failure kinds) but never `matched`, recall, precision or `exactLine`. Such a row also appears in `line.missed` and `line.extra`, so its field failures are a second view of the same row. `fieldsOnMatched` is therefore "given the row is in the right place", not "given the line was found". Field rates from reports with a different `pairing` tag are not comparable.

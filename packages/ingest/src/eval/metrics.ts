@@ -318,7 +318,7 @@ export function evaluateInvoice(
         add(c.invented.batch, batchNoKey(p.batchNo) !== '');
       }
       if (te === '' && !isUncertain(t, 'expiry')) add(c.invented.expiry, predYm !== null);
-      add(c.lines.exact, allOk);
+      add(c.lines.exact, allOk && byContent >= 0);
     } else {
       add(c.lines.exact, false);
     }
