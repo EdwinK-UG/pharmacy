@@ -25,6 +25,13 @@ export interface DemoGeneratorOptions {
   catalogue?: readonly DemoProductSpec[];
   /** Number of products to generate (default: 2000 per HANDOFF §3 M04). */
   productCount?: number;
+  /**
+   * Only the first N catalogue products are sold in the generated history (the rest still get
+   * stock): a realistic subset, so a large catalogue does not make the history longer.
+   */
+  salesPoolSize?: number;
+  /** Called after each product is set up, so a screen can show progress. */
+  onProgress?: (done: number, total: number) => void;
   /** Number of calendar days of sales history to generate (default: 730 = 2 years). */
   daysOfSales?: number;
   /** Average sales per day (default: 5 -> ~3,650 sales over 2 years). */
@@ -523,6 +530,7 @@ export async function generateDemoCatalogueAndSales(
       setupNow++,
     );
     batchesCount += 1;
+    options.onProgress?.(i + 1, productCount);
 
     activeBatches.push({
       batchId,
@@ -536,7 +544,10 @@ export async function generateDemoCatalogueAndSales(
     });
   }
 
-  // 5. Generate 2 years of realistic daily sales
+  // 5. Generate 2 years of realistic daily sales (from the sold subset only, when one is given)
+  const sellable = options.salesPoolSize
+    ? activeBatches.slice(0, options.salesPoolSize)
+    : activeBatches;
   let salesCount = 0;
   for (let day = 0; day < daysOfSales; day++) {
     const dayBaseMs = startTimestampMs + day * 86_400_000;
@@ -551,7 +562,7 @@ export async function generateDemoCatalogueAndSales(
       let subtotalUgx = 0;
 
       for (let l = 0; l < lineCount; l++) {
-        const candidate = activeBatches[Math.floor(rand() * activeBatches.length)];
+        const candidate = sellable[Math.floor(rand() * sellable.length)];
         if (!candidate || candidate.remainingBase < candidate.unitBaseQty) continue;
 
         const qty = 1 + Math.floor(rand() * 2);

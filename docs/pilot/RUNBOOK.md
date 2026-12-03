@@ -215,12 +215,22 @@ Cloudflare builds it from GitHub, so it uses none of your GitHub build minutes:
 
 - **Staging** and **every pull request** open as a **TEST BUILD**: a red banner, a built-in test
   licence (so you can sell at once, no activation) and `TEST — NOT FOR SALE` on every receipt,
-  label, report and export. A **Load sample data** button fills it with 500 real products from the NDA
-  register (made-up prices, stock and sales) and 60 days of sales, or the 2,000-product / 2-year
-  set, which is the sales demo. Its batches are numbered `DEMO-…` and its barcodes are in-store ones.
+  label, report and export. A **Load sample data** button fills it with **every product in the NDA register** (about 5,100:
+  human, herbal and local traditional, registrations that are no longer current too, and the built-in
+  non-drug items), each with made-up price, stock and batch, and 60 days of made-up sales on about 600
+  of them (the well-known best-sellers such as Panadol Extra, Coartem, Augmentin, Septrin and ORS
+  first). It takes about a minute and shows its progress (measured on the PR: 5,098 products in 59 s, 42 MB
+  of browser storage, Sell search p95 26 ms with the processor slowed 4 times; `pnpm test:testbuild`
+  prints these and fails if search p95 passes 50 ms). Batches are numbered `DEMO-…` and barcodes
+  are in-store ones.
   To start again, press **Erase practice data and start again** under it, type `ERASE` and confirm:
   everything this browser holds for the site is deleted and you land on the first screen. (Only test
   builds have it; the real app never does.)
+- On **Sell**, typing something that is not in your products but is in the NDA register shows a quiet
+  line **Not in your products: Panadol Extra With Optizorb (NDA) · Add product**; it opens Add
+  product filled from the register. Nothing is created and no stock is added: receive or count the
+  stock afterwards. A cashier sees **Not found. Ask the owner to add it.** instead. (Real app too, not
+  only test builds.)
 - **Production** accepts only real licences (your `LICENCE_PUBLIC_KEYS`), exactly like the installer.
 
 Steps to click through (about 30 minutes, once): [docs/hosting/CLOUDFLARE.md](../hosting/CLOUDFLARE.md).

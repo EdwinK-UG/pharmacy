@@ -421,3 +421,78 @@ describe('review fixes (PR #36)', () => {
     }
   });
 });
+
+describe('a removed product takes nothing new (review NIT of #36)', () => {
+  it('barcode, unit and alias ops on a removed product are refused, and removal releases its alias', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p-x');
+      await h.bus.dispatch(
+        {
+          type: 'supplier.alias_learned',
+          payload: {
+            aliasId: 'al-1',
+            supplierId: 'sup-1',
+            normalizedDescription: 'panadol x',
+            productId: 'p-x',
+            unitLevel: 'tablet',
+            createdAt: new Date().toISOString(),
+          },
+        },
+        h.ctx(),
+      );
+      expect(await h.db.selectFrom('supplier_aliases').select('id').execute()).toHaveLength(1);
+      await remove(h, 'p-x');
+      expect(await h.db.selectFrom('supplier_aliases').select('id').execute()).toHaveLength(0);
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'product_barcode.upserted',
+            payload: {
+              barcodeId: 'bc-x',
+              productId: 'p-x',
+              code: '6161100999999',
+              symbology: 'EAN13',
+              unitLevel: 'tablet',
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed from the catalogue/);
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'product_unit.upserted',
+            payload: {
+              productId: 'p-x',
+              level: 'box',
+              name: 'Box',
+              baseQty: 10,
+              sellPriceUgx: 100,
+              splittable: false,
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed from the catalogue/);
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'supplier.alias_learned',
+            payload: {
+              aliasId: 'al-2',
+              supplierId: 'sup-1',
+              normalizedDescription: 'panadol x',
+              productId: 'p-x',
+              unitLevel: 'tablet',
+              createdAt: new Date().toISOString(),
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/was removed from the catalogue/);
+    } finally {
+      h.close();
+    }
+  });
+});

@@ -20,7 +20,8 @@ export function DemoBootstrap({ onLoaded }: { onLoaded: () => Promise<void> | vo
     loading ??= (async () => {
       if (await hasSampleData()) return;
       if (!cancelled) setState('loading');
-      await loadSampleData('standard');
+      // The public demo keeps the quick 500-product set (best-sellers first); test builds load it all.
+      await loadSampleData({ limit: 500 });
       await onLoaded();
     })();
     loading

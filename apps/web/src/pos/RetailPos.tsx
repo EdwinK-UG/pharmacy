@@ -49,6 +49,8 @@ import {
   type LabelMode,
   type PrintSettings,
 } from '../print/print-settings.js';
+import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
+import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -147,8 +149,10 @@ export interface RetailPosProps {
   catalogVersion: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
-  /** Opens the add-product dialog ("No match? Add product"). */
-  onAddProduct?: () => void;
+  /** Opens the add-product dialog ("No match? Add product"), optionally filled from the NDA register. */
+  onAddProduct?: (prefill?: QuickAddPrefill) => void;
+  /** May this user add products (`catalogue.edit`)? Others are told to ask the owner. */
+  canAddProduct?: boolean;
 }
 
 export function RetailPos({
@@ -156,6 +160,7 @@ export function RetailPos({
   onCartActiveChange,
   onCatalogMutated,
   onAddProduct,
+  canAddProduct = false,
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -664,6 +669,15 @@ export function RetailPos({
       },
     });
   }, [handleBarcodeOrGs1Scan]);
+
+  // "No good match": no hit covers every word that was typed (a stocked "Panadol" is not "panadol
+  // extra"), so the register is looked at too (P1c). The search engine's own answer is used, so a
+  // typed strength or form ("amoxil 500", "pcm 500") and a close spelling count like in the ranking.
+  const hasGoodMatch = useMemo(() => {
+    const typed = parseQtyPrefixedSearch(query).query.trim();
+    if (typed.length < 2) return true;
+    return hits.some((h) => h.coversAllTokens === true);
+  }, [query, hits]);
 
   const subtotalUgx = useMemo(
     () => ugx(cart.reduce((sum, l) => sum + l.qty * l.unitPriceUgx, 0)),
@@ -1844,10 +1858,20 @@ export function RetailPos({
               <p className="text-sm text-fg-2">
                 Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
               </p>
-              <Button variant="tonal" className="mt-2" onClick={onAddProduct}>
-                No match? Add product
-              </Button>
+              {canAddProduct && (
+                <Button variant="tonal" className="mt-2" onClick={() => onAddProduct()}>
+                  No match? Add product
+                </Button>
+              )}
             </div>
+          )}
+          {query.trim().length >= 2 && !hasGoodMatch && onAddProduct && (
+            <NotInYourProducts
+              query={query.trim()}
+              canAdd={canAddProduct}
+              noHits={hits.length === 0}
+              onAdd={(prefill) => onAddProduct(prefill)}
+            />
           )}
         </GlassPanel>
 

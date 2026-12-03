@@ -67,3 +67,28 @@ button or the pending-note key.
   register with the three ops (so devices converge), cannot touch a removed product, and any
   `product.upserted` on a removed product is refused. New-product ops no longer carry `active: true`
   (the default).
+
+## Addendum (P1c-2): whole-register sample data and the Sell "Not in your products" row
+
+- **Sample data** is now the whole dictionary: `selectAllDemoProducts` returns every entry with a
+  brand and a pack (human, herbal, local traditional; 2024-only registrations included) plus every
+  built-in non-drug item, the curated best-sellers (`DEMO_BEST_SELLERS`: Panadol Extra/Advance/Night/
+  Baby, Hedon, Mara Moja, Action, Cetamol and paracetamols, Coartem and artemether-lumefantrine,
+  Amoxil, Augmentin, Flagyl, ORS, zinc, Septrin/cotrimoxazole, Zentel/albendazole, ibuprofen, cough
+  syrups, Vitamin C, Lydia/Postinor, Eno, Strepsils, diclofenac; matched by brand text, current
+  register first) at the head. Sales history uses only the first `salesPoolSize` (600) products, so
+  its volume is unchanged. The "large set" button is gone (the 20,000-product performance generator
+  is untouched).
+- **Sell** looks the typed text up in the NDA dictionary (the existing worker, debounced) only when no
+  catalogue hit holds every typed word. It creates nothing; "Add product" opens Quick Add filled from
+  the entry. Without `catalogue.edit` the person sees "Not found. Ask the owner to add it."
+
+## Addendum (P1c-2 follow-ups)
+
+- The core also refuses `product_barcode.upserted`, `product_unit.upserted` and `supplier.alias_learned`
+  for a removed product (`guardProductNotRemoved`).
+- The test-build erase uses the demo's all-or-nothing `wipeBrowserData` (S2). If a file is still
+  held (a second tab), nothing is cleared, the pending note stays, and the page shows "Close the
+  other windows, then reload" instead of reloading in a loop.
+- The public demo keeps a quick 500-product set (`loadSampleData({ limit: 500 })`, best-sellers
+  first); test builds load the whole register.

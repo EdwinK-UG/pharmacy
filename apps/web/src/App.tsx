@@ -876,7 +876,8 @@ function AppShell() {
                 <RetailPos
                   catalogVersion={catalogVersion}
                   onCartActiveChange={setPosActive}
-                  onAddProduct={() => openQuickAdd()}
+                  onAddProduct={(prefill) => openQuickAdd(prefill)}
+                  canAddProduct={auth.can('catalogue.edit')}
                   onCatalogMutated={() => {
                     onStockChanged();
                   }}

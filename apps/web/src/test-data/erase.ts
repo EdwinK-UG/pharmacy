@@ -55,20 +55,24 @@ export function erasePending(): boolean {
 export async function applyPendingErase(): Promise<boolean> {
   if (!erasePending()) return false;
   assertAllowed();
-  // Service workers and caches first, so nothing serves the old app shell or re-fills a cache.
+  // The one wipe shared with the demo's "Reset demo" (S2): OPFS (retrying while the old page lets
+  // go), IndexedDB, then session and local storage last, so the pending note goes with everything.
+  const stuck = await wipeBrowserData();
+  if (stuck.length > 0) {
+    // All or nothing (S2): a file is still held, for example by a second tab. Nothing else was
+    // cleared and the pending note is still there, so the next clean start finishes the job. Do NOT
+    // reload (it would loop): say what to do.
+    throw new Error(
+      'Could not erase: another window or tab of this app still has the data open. Close the other windows, then reload this page and the erase will finish.',
+    );
+  }
+  // Only after the data is gone: service workers and caches, so nothing serves the old app shell
+  // or re-fills a cache (and a stuck wipe above leaves the shell cache alone, so the page still loads).
   if ('serviceWorker' in navigator) {
     for (const reg of await navigator.serviceWorker.getRegistrations()) await reg.unregister();
   }
   if ('caches' in window) {
     for (const key of await caches.keys()) await caches.delete(key);
-  }
-  // The one wipe shared with the demo's "Reset demo" (S2): OPFS (retrying while the old page lets
-  // go), IndexedDB, then session and local storage last, so the pending note goes with everything.
-  const stuck = await wipeBrowserData();
-  if (stuck.length > 0) {
-    // Keep the note: the next start tries again rather than leave a half-erased browser.
-    window.localStorage.setItem(PENDING_KEY, '1');
-    console.warn('[dawa] erase could not remove:', stuck.join(', '));
   }
   // The cache and service worker are gone: reload once more so the first-run screen is a clean page.
   window.location.reload();
