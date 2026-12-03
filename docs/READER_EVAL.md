@@ -199,8 +199,8 @@ are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) | 99.1 | 100.0 | 99.1 | 97.4 | 98.2 | 90.1 | 96.7 | 100.0 | 4835 |
-| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.0 | 100.0 | 100.0 | 4583 |
+| default (what the app ships) | 99.6 | 100.0 | 99.6 | 97.4 | 98.7 | 90.9 | 96.7 | 100.0 | 4599 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.0 | 100.0 | 100.0 | 4448 |
 
 The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
 `layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated

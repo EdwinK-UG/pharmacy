@@ -91,6 +91,7 @@ describe('ocr-max-side setting', () => {
     expect(parseOcrMaxSide('ocr-max-side=99999')).toBeUndefined();
     expect(parseOcrMaxSide('ocr-max-side=abc')).toBeUndefined();
     expect(parseOcrMaxSide('xocr-max-side=3000')).toBeUndefined();
+    expect(parseOcrMaxSide('+blue-ink,+ocr-max-side=3000')).toBe(3000);
     expect(parseOcrMaxSide(null)).toBeUndefined();
   });
 });

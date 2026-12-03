@@ -100,7 +100,7 @@ export function parseReaderFlags(spec: string | null | undefined): ReaderFlags {
  * Lets a pilot PC go back to a larger (or smaller) picture without a new release.
  */
 export function parseOcrMaxSide(spec: string | null | undefined): number | undefined {
-  const m = /(?:^|[\s,])ocr-max-side=(\d{3,5})(?=$|[\s,])/i.exec(spec ?? '');
+  const m = /(?:^|[\s,])[+-]?ocr-max-side=(\d{3,5})(?=$|[\s,])/i.exec(spec ?? '');
   const n = m?.[1] ? Number(m[1]) : NaN;
   return Number.isFinite(n) && n >= 800 && n <= 6000 ? n : undefined;
 }

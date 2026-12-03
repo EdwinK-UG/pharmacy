@@ -917,3 +917,98 @@ describe('"Unit Price" header', () => {
     expect(d.lines[0]).toMatchObject({ unitCostUgx: 1000, lineTotalUgx: 5000 });
   });
 });
+
+describe('a real row whose rate cell was missed stays on a header-less page (review of #52)', () => {
+  const rows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '4 Pkt',
+      batch: 'ZX4410',
+      exp: '15-Mar-28',
+      rate: '',
+      amount: '8,000.00',
+    }, // rate missed
+    {
+      n: 3,
+      desc: 'COFLYN SYRUP',
+      qty: '3 Pkt',
+      batch: 'CF1100',
+      exp: '10-Jan-28',
+      rate: '4,000.00',
+      amount: '12,000.00',
+    },
+  ];
+  const noRate = (tokens: PositionedTextToken[]) => tokens.filter((t) => t.text !== '');
+  it('carried page: kept, with the rate cell amber', () => {
+    const p1 = layoutAPage(rows.slice(0, 1), true, false);
+    const p2 = noRate(
+      layoutAPage(
+        rows.slice(1).map((r, i) => ({ ...r, n: i + 2 })),
+        false,
+        true,
+        150,
+      ),
+    );
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: p1, width: 1240 },
+        { tokens: p2, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(3);
+    expect(d.lines[1]).toMatchObject({
+      description: 'ZEDOCEF 250 TABS',
+      invoicedQty: 4,
+      lineTotalUgx: 8000,
+    });
+    const rateConf = d.confidences.find((c) => c.lineIndex === 1 && c.field === 'unitCostUgx');
+    expect(rateConf?.confidence).toBeLessThan(0.85);
+  });
+  it('saved layout page: kept too', () => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    const d = reconstructInvoiceFromPositionedTokens(
+      noRate(layoutAPage(rows, false, false)),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        template: first.layout,
+        flags: { layoutMemory: true },
+      },
+    );
+    expect(d.lines).toHaveLength(3);
+  });
+  it('a page with only rate-less rows (notes) still gives nothing', () => {
+    const p1 = layoutAPage(rows.slice(0, 1), true, false);
+    const notes = [
+      tok('Payment terms', 140, 150),
+      tok('30 days', 470, 150),
+      rtok('1,250,000', 1120, 150),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: p1, width: 1240 },
+        { tokens: notes, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(1);
+  });
+});

@@ -597,6 +597,8 @@ function parsePage(
   const lines: DraftInvoiceLine[] = [];
   const confidences: CellConfidence[] = [];
   const fit: Array<boolean | null> = [];
+  // Rows of a header-less page that have no rate although the columns include one: kept aside, see below.
+  const rateless: boolean[] = [];
   let templateRejected = false;
 
   if (columns) {
@@ -673,10 +675,6 @@ function parsePage(
       // number, a date): a table line has a quantity and a price.
       if (!hasHeaderRow) {
         if (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed)) continue;
-        // The columns include a rate: a table line has one. (A totals or notes page read through the
-        // carried columns -- "Payment terms | 30 days | 1,250,000" -- has a quantity and an amount
-        // but no rate, and must not become a line.)
-        if (unitCostUgx === 0 && layout?.columns.some((c) => c.key === 'unitCostUgx')) continue;
         // With no header to confirm the columns (a saved layout, carried columns) a table line is
         // stricter: a name with letters in it and, for a SAVED layout (not columns carried from page 1 of the same
         // invoice), figures that agree with each other. Junk read
@@ -687,6 +685,11 @@ function parsePage(
         if (layout?.source === 'template' ? letters < 3 : description.trim().length < 2) continue;
       }
       // For a saved layout: does qty x rate = amount on this row? (used page-wide below, not per row)
+      rateless.push(
+        !hasHeaderRow &&
+          unitCostUgx === 0 &&
+          (layout?.columns.some((c) => c.key === 'unitCostUgx') ?? false),
+      );
       fit.push(
         invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
           ? Math.abs(invoicedQty * unitCostUgx - amountParsed) <=
@@ -756,6 +759,28 @@ function parsePage(
     }
   }
 
+  if (rateless.some(Boolean) && !fit.some((f) => f === true)) {
+    // A row with no rate is kept (amber) only on a page where at least one row agrees (qty x rate =
+    // amount): there a faint rate cell is the likely reason. With no agreeing row the page is notes or
+    // totals ("Payment terms | 30 days | 1,250,000") and such rows are dropped.
+    const keep = rateless.map((r) => !r);
+    const kept: DraftInvoiceLine[] = [];
+    const keptConf: CellConfidence[] = [];
+    const keptFit: Array<boolean | null> = [];
+    lines.forEach((l, i) => {
+      if (!keep[i]) return;
+      const ni = kept.length;
+      kept.push({ ...l, lineIndex: ni });
+      keptFit.push(fit[i] ?? null);
+      for (const c of confidences) if (c.lineIndex === i) keptConf.push({ ...c, lineIndex: ni });
+    });
+    lines.length = 0;
+    lines.push(...kept);
+    confidences.length = 0;
+    confidences.push(...keptConf);
+    fit.length = 0;
+    fit.push(...keptFit);
+  }
   if (layout?.source === 'template' || layout?.source === 'carry') {
     // Does the saved (or carried) layout fit this page? Of the rows that have qty, rate and amount, at least
     // 60 % must agree (qty x rate = amount). A genuinely misread row then stays, amber, instead of
