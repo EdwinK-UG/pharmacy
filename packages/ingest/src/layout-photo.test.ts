@@ -346,6 +346,59 @@ describe('qty at the front of the batch cell', () => {
   });
 });
 
+describe('the drift alignment never shifts a flat table by one line', () => {
+  const header = (): PositionedTextToken[] => [
+    tok('Description', 140, 100),
+    tok('Quantity', 470, 100),
+    tok('Batch', 580, 100),
+    tok('Expiry', 735, 100),
+    tok('Rate', 850, 100),
+    tok('Amount', 985, 100),
+  ];
+  const product = (i: number, slot: number, withName = true): PositionedTextToken[] => {
+    const y = 150 + 42 * slot;
+    return [
+      ...(withName ? [tok(`PRODUCT ${String(i)}`, 140, y)] : []),
+      tok(`${String(i + 2)} Pkt`, 470, y),
+      tok(`BT${String(i)}A`, 580, y),
+      tok('28-Feb-27', 735, y),
+      rtok('1,000.00', 940, y),
+      rtok(`${String(1000 * (i + 2))}.00`, 1120, y),
+    ];
+  };
+  const run = (tokens: PositionedTextToken[]) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR', { flags: { cleanup: true } });
+  const ownFigures = (d: ReturnType<typeof run>) =>
+    d.lines
+      .filter((l) => l.description.startsWith('PRODUCT'))
+      .every((l) => l.invoicedQty === Number(l.description.slice(8)) + 2);
+  it('a description wrapped onto its own line plus an unlabelled subtotal figure', () => {
+    // slot 3 holds the wrapped line of PRODUCT 2's name: a name-only line at a full pitch
+    const slots = [0, 1, 2, 4, 5, 6, 7, 8];
+    const toks = [
+      ...header(),
+      ...slots.flatMap((slot, i) => product(i, slot)),
+      tok('EXTENDED RELEASE 30S', 140, 150 + 42 * 3),
+      rtok('56,000.00', 1120, 150 + 42 * 9),
+    ];
+    const d = run(toks);
+    expect(ownFigures(d)).toBe(true);
+    expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+  });
+  it('a row whose name was missed and a footer note in the description column', () => {
+    const toks = [
+      ...header(),
+      ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => product(i, i, i !== 3)),
+      tok('Goods once sold will not be taken back', 140, 150 + 42 * 8),
+    ];
+    const d = run(toks);
+    expect(ownFigures(d)).toBe(true);
+    expect(d.lines.some((l) => l.description.startsWith('Goods once') && l.lineTotalUgx > 0)).toBe(
+      false,
+    );
+  });
+});
+
 describe('why the drift alignment was refused, and what it does with unequal counts', () => {
   const t = (text: string, x: number, y: number): PositionedTextToken => ({
     text,

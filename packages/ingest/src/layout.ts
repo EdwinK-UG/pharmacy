@@ -195,11 +195,11 @@ export interface PageStats {
   qtyBatchRestShapes: Record<string, number>;
   /** Why rows were not put together in reading order: '' when they were (or nothing to check). */
   orderRefused: string;
-  /** Fragment lines merged into a neighbour before pairing by order (whether or not it then paired). */
+  /** Fragment lines merged into a neighbour before the drift alignment (whether or not it then paired). */
   fragmentsMerged: number;
   /** Rows the drift alignment put together differently from the height clustering. */
   rowsMoved: number;
-  /** The table rows were put together in reading order (names and figures had drifted apart). */
+  /** The table rows were re-aligned by the drift alignment (names and figures had drifted apart). */
   pairedByOrder: boolean;
   /** The layout-fit check emptied the page. */
   fitRejected: boolean;
@@ -996,6 +996,8 @@ function mergeFragmentLines(
 }
 
 const DP_FIRST_WEIGHT = 3; // how much more an offset of the first pair costs
+const DP_FIRST_MAX = 0.75; // the first pair is at most this many lines off
+const DP_MAX_JUMP = 0.5; // the offset changes by at most this many lines from one pair to the next
 const DP_GAP = 0.6; // skipping a line costs this many lines of offset change
 const DP_MAX_OFFSET = 2.5; // a name and its figures are never more than this many lines apart
 const DP_MAX_MOVE = 2; // no token moves by more than this many lines from the row it was in
@@ -1077,12 +1079,18 @@ export function alignRowsByDrift(
       if (Math.abs(dy) > DP_MAX_OFFSET * pitch) continue;
       // The first pair is weighted 3x: drift builds up from the top, where the header slope has lined
       // the rows up, so a first pair a line off is far more likely a heading than the start of a drift.
-      let best = (DP_FIRST_WEIGHT * Math.abs(dy)) / pitch + DP_GAP * (i + j);
+      let best =
+        Math.abs(dy) > DP_FIRST_MAX * pitch
+          ? Infinity
+          : (DP_FIRST_WEIGHT * Math.abs(dy)) / pitch + DP_GAP * (i + j);
       let from: [number, number] | null = null;
       for (let i2 = Math.max(0, i - 3); i2 < i; i2++) {
         for (let j2 = Math.max(0, j - 4); j2 < j; j2++) {
           const c0 = (cost[i2] as number[])[j2] as number;
           if (!Number.isFinite(c0)) continue;
+          // drift is gradual: the offset of consecutive pairs never jumps. A jump of about a line is a
+          // shift by one (a name-only line against a figures-only line), not drift.
+          if (Math.abs(dy - dyOf(i2, j2)) > DP_MAX_JUMP * pitch) continue;
           const cand =
             c0 + Math.abs(dy - dyOf(i2, j2)) / pitch + DP_GAP * (i - i2 - 1 + (j - j2 - 1));
           if (cand < best) {
@@ -1091,6 +1099,7 @@ export function alignRowsByDrift(
           }
         }
       }
+      if (!Number.isFinite(best)) continue;
       (cost[i] as number[])[j] = best;
       (prev[i] as Array<[number, number] | null>)[j] = from;
     }
