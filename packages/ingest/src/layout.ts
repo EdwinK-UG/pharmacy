@@ -20,6 +20,8 @@ import type {
 interface TextRow {
   y: number;
   tokens: PositionedTextToken[];
+  /** Put together by the drift alignment (not by height): shown amber. */
+  moved?: boolean;
 }
 
 /** What a column holds. `serial`, `tax` and `ignore` columns are read but never used. */
@@ -189,10 +191,14 @@ export interface PageStats {
   qtyBatchNoRateAmount: number;
   qtyBatchNoArithmetic: number;
   qtyBatchNotBatchShaped: number;
+  /** The rest of the cell after the number, when it was not accepted: its shape (counts). */
+  qtyBatchRestShapes: Record<string, number>;
   /** Why rows were not put together in reading order: '' when they were (or nothing to check). */
   orderRefused: string;
   /** Fragment lines merged into a neighbour before pairing by order (whether or not it then paired). */
   fragmentsMerged: number;
+  /** Rows the drift alignment put together differently from the height clustering. */
+  rowsMoved: number;
   /** The table rows were put together in reading order (names and figures had drifted apart). */
   pairedByOrder: boolean;
   /** The layout-fit check emptied the page. */
@@ -989,21 +995,32 @@ function mergeFragmentLines(
   return out;
 }
 
+const DP_FIRST_WEIGHT = 3; // how much more an offset of the first pair costs
+const DP_GAP = 0.6; // skipping a line costs this many lines of offset change
+const DP_MAX_OFFSET = 2.5; // a name and its figures are never more than this many lines apart
+const DP_MAX_MOVE = 2; // no token moves by more than this many lines from the row it was in
+
 /**
  * Rows whose names and figures drift apart down the page (a bowed or curled photo, a skew one global
  * slope cannot undo): near the bottom a figure line sits closer to the name line above or below its
- * own, and clustering by height joins the wrong ones. When the left side (serial, name, pack) and the
- * right side (everything else) each give the same number of lines, line i of the one belongs with line i
- * of the other, in reading order. Used only when the offset between the two sides changes smoothly
- * (cumulative drift, not an accident of counting) and the height clustering disagrees with the order.
+ * own, and clustering by height joins the wrong ones.
+ *
+ * Aligns the name lines (left side: serial, name, pack) with the figure lines (everything else) as two
+ * sequences, in order, like a sequence alignment with gaps. A pair (name line i, figure line j) has an
+ * offset dy = y(j) - y(i); drift makes that offset change slowly from pair to pair, so the cost of a pair
+ * is how much its offset differs from the previous pair's (the first pair: from zero, because the header
+ * slope has lined the top up), and a line left unmatched costs `DP_GAP` lines. Unequal counts are handled:
+ * unmatched lines stay rows of their own, as with height clustering. Used only when the alignment
+ * changes at least two rows of the height clustering, and never moves a token by more than
+ * `DP_MAX_MOVE` lines; the rows it changed are flagged `moved` (shown amber).
  * Returns the new rows, or null to leave the rows as they are.
  */
-export function pairRowsByOrder(
+export function alignRowsByDrift(
   rows: readonly TextRow[],
   start: number,
   columns: readonly PxColumn[],
   center: boolean,
-  info?: { reason: string; merged?: number },
+  info?: { reason: string; merged?: number; moved?: number },
 ): TextRow[] | null {
   const refuse = (reason: string): null => {
     if (info) info.reason = reason;
@@ -1044,40 +1061,103 @@ export function pairRowsByOrder(
     else R = mergeFragmentLines(R, L.length, pitch0, keyOf);
     if (info) info.merged = before - (L.length + R.length);
   }
-  if (L.length !== R.length) {
-    const d = L.length - R.length;
-    const n = Math.abs(d) >= 3 ? '3plus' : String(Math.abs(d));
-    return refuse(`countsDiffer_${d > 0 ? 'moreNames' : 'moreFigures'}${n}`);
-  }
-  if (L.length < 4) return refuse('tooFewLines');
-  const gaps = L.slice(1).map((r, i) => r.y - (L[i] as TextRow).y);
-  const pitch = median(gaps);
+  if (L.length < 4 || R.length < 4) return refuse('tooFewLines');
+  const pitch = median(L.slice(1).map((r, i) => r.y - (L[i] as TextRow).y));
   if (!(pitch > 0)) return refuse('noPitch');
-  const dy = L.map((r, i) => (R[i] as TextRow).y - r.y);
-  if (dy.some((d) => Math.abs(d) > 2.5 * pitch)) return refuse('tooFar');
-  // Drift builds up from the top, where the header slope has lined the rows up: the FIRST line must sit in
-  // line already (a heading above the table puts it a whole line off). Two extra lines (a heading
-  // above the first row, a sub-total below the last) shift everything by about one line and would pass
-  // the smoothness test, and pairing them would give every name its neighbour's figures.
-  if (Math.abs(dy[0] as number) > 0.4 * pitch) return refuse('firstPairOff');
-  for (let i = 1; i < dy.length; i++) {
-    if (Math.abs((dy[i] as number) - (dy[i - 1] as number)) > 0.35 * pitch)
-      return refuse('notSmooth');
+  const n = L.length;
+  const m = R.length;
+  const dyOf = (i: number, j: number): number => (R[j] as TextRow).y - (L[i] as TextRow).y;
+  const cost: number[][] = Array.from({ length: n }, () => new Array<number>(m).fill(Infinity));
+  const prev: Array<Array<[number, number] | null>> = Array.from({ length: n }, () =>
+    new Array<[number, number] | null>(m).fill(null),
+  );
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < m; j++) {
+      const dy = dyOf(i, j);
+      if (Math.abs(dy) > DP_MAX_OFFSET * pitch) continue;
+      // The first pair is weighted 3x: drift builds up from the top, where the header slope has lined
+      // the rows up, so a first pair a line off is far more likely a heading than the start of a drift.
+      let best = (DP_FIRST_WEIGHT * Math.abs(dy)) / pitch + DP_GAP * (i + j);
+      let from: [number, number] | null = null;
+      for (let i2 = Math.max(0, i - 3); i2 < i; i2++) {
+        for (let j2 = Math.max(0, j - 4); j2 < j; j2++) {
+          const c0 = (cost[i2] as number[])[j2] as number;
+          if (!Number.isFinite(c0)) continue;
+          const cand =
+            c0 + Math.abs(dy - dyOf(i2, j2)) / pitch + DP_GAP * (i - i2 - 1 + (j - j2 - 1));
+          if (cand < best) {
+            best = cand;
+            from = [i2, j2];
+          }
+        }
+      }
+      (cost[i] as number[])[j] = best;
+      (prev[i] as Array<[number, number] | null>)[j] = from;
+    }
   }
-  // Does the height clustering already agree? Then there is nothing to fix.
-  const rowOf = new Map<PositionedTextToken, number>();
-  slice.forEach((r, i) => r.tokens.forEach((t) => rowOf.set(t, i)));
-  const agrees = L.every((l, i) => {
-    const a = rowOf.get(l.tokens[0] as PositionedTextToken);
-    const b = rowOf.get((R[i] as TextRow).tokens[0] as PositionedTextToken);
-    return a !== undefined && a === b;
-  });
-  if (agrees) return refuse('agrees');
-  const paired: TextRow[] = L.map((l, i) => ({
-    y: l.y,
-    tokens: [...l.tokens, ...(R[i] as TextRow).tokens].sort((a, b) => a.x - b.x),
-  }));
-  return [...rows.slice(0, start), ...paired, ...rows.slice(end)];
+  let bestEnd: [number, number] | null = null;
+  let bestTotal = Infinity;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < m; j++) {
+      const c0 = (cost[i] as number[])[j] as number;
+      if (!Number.isFinite(c0)) continue;
+      const total = c0 + DP_GAP * (n - 1 - i + (m - 1 - j));
+      if (total < bestTotal) {
+        bestTotal = total;
+        bestEnd = [i, j];
+      }
+    }
+  }
+  if (!bestEnd) return refuse('noMatches');
+  const matches: Array<[number, number]> = [];
+  for (let at: [number, number] | null = bestEnd; at; ) {
+    matches.unshift(at);
+    at = (prev[at[0]] as Array<[number, number] | null>)[at[1]] ?? null;
+  }
+  // The new rows, in reading order: unmatched lines stay rows of their own.
+  const fresh: TextRow[] = [];
+  let a = 0;
+  let b = 0;
+  const flush = (toL: number, toR: number): void => {
+    const loose: TextRow[] = [
+      ...L.slice(a, toL).map((r) => ({ y: r.y, tokens: [...r.tokens] })),
+      ...R.slice(b, toR).map((r) => ({ y: r.y, tokens: [...r.tokens] })),
+    ].sort((x, y) => x.y - y.y);
+    fresh.push(...loose);
+  };
+  for (const [i, j] of matches) {
+    flush(i, j);
+    fresh.push({
+      y: (L[i] as TextRow).y,
+      tokens: [...(L[i] as TextRow).tokens, ...(R[j] as TextRow).tokens].sort((p, q) => p.x - q.x),
+    });
+    a = i + 1;
+    b = j + 1;
+  }
+  flush(n, m);
+  // Compare with the height clustering: how many rows are new, and how far does any token move?
+  const oldOf = new Map<PositionedTextToken, number>();
+  slice.forEach((r, i) => r.tokens.forEach((t) => oldOf.set(t, i)));
+  let changed = 0;
+  for (const r of fresh) {
+    const from = new Set(r.tokens.map((t) => oldOf.get(t)));
+    const same =
+      from.size === 1 &&
+      (slice[[...from][0] as number] as TextRow).tokens.length === r.tokens.length;
+    if (!same) {
+      changed += 1;
+      r.moved = true;
+    }
+    for (const t of r.tokens) {
+      const o = oldOf.get(t);
+      if (o !== undefined && Math.abs(r.y - (slice[o] as TextRow).y) > DP_MAX_MOVE * pitch) {
+        return refuse('movedTooFar');
+      }
+    }
+  }
+  if (changed < 2) return refuse('agrees');
+  if (info) info.moved = changed;
+  return [...rows.slice(0, start), ...fresh, ...rows.slice(end)];
 }
 
 function parsePage(
@@ -1153,16 +1233,18 @@ function parsePage(
   let rowsPairedByOrder = false;
   let orderRefusedReason = '';
   let fragmentsMerged = 0;
+  let rowsMoved = 0;
   if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
     // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
     const pairFrom = header ? Math.max(tableStart, header.headerRowIndex + 1) : tableStart;
-    const pairInfo: { reason: string; merged?: number } = { reason: '' };
-    const paired = pairRowsByOrder(rows, pairFrom, columns, true, pairInfo);
+    const pairInfo: { reason: string; merged?: number; moved?: number } = { reason: '' };
+    const paired = alignRowsByDrift(rows, pairFrom, columns, true, pairInfo);
     orderRefusedReason = pairInfo.reason;
     fragmentsMerged = pairInfo.merged ?? 0;
     if (paired) {
       rows = paired;
       rowsPairedByOrder = true;
+      rowsMoved = pairInfo.moved ?? 0;
     }
   }
 
@@ -1239,8 +1321,10 @@ function parsePage(
     qtyBatchNoRateAmount: 0,
     qtyBatchNoArithmetic: 0,
     qtyBatchNotBatchShaped: 0,
+    qtyBatchRestShapes: {},
     orderRefused: orderRefusedReason,
     fragmentsMerged,
+    rowsMoved,
     fitRejected: false,
     lines: 0,
   };
@@ -1343,18 +1427,35 @@ function parsePage(
           const bm = /^(\d{1,4})\s+(\S.*)$/.exec(batchRaw);
           const bq = bm?.[1] ? Number(bm[1]) : 0;
           const rest = bm?.[2]?.trim() ?? '';
+          const first = rest.split(/\s+/)[0] ?? '';
+          const arithmeticOk =
+            bq > 0 && nr > 0 && na > 0 && Math.abs(bq * nr - na) <= Math.max(1, na * 0.005);
+          // The arithmetic is already a strong check. Beyond a batch-shaped token, a quantity above 1
+          // (a 1 matches by accident too easily) also takes a plain token that is not a date and not a
+          // unit word: whatever is not a batch is then dropped from the batch cell by cleanBatchCell.
+          const dateLike = /[-/.]/.test(first) && normalizeExpiry(first) !== null;
+          const plainToken =
+            bq >= 2 &&
+            /^[A-Za-z0-9][A-Za-z0-9/-]*$/.test(first) &&
+            normalizeExpiry(first) === null &&
+            !/^(?:PKTS?|PCS?|TABS?|BOX(?:ES)?|NOS|AMPS?|VIALS?|BTLS?)$/i.test(first);
           if (!bm) stats.qtyBatchNoSplit += 1;
           else if (!(nr > 0 && na > 0)) stats.qtyBatchNoRateAmount += 1;
-          else if (Math.abs(bq * nr - na) > Math.max(1, na * 0.005))
-            stats.qtyBatchNoArithmetic += 1;
-          else if (!looksLikeBatch(rest.split(/\s+/)[0] ?? '')) stats.qtyBatchNotBatchShaped += 1;
-          if (
-            bq > 0 &&
-            nr > 0 &&
-            na > 0 &&
-            Math.abs(bq * nr - na) <= Math.max(1, na * 0.005) &&
-            looksLikeBatch(rest.split(/\s+/)[0] ?? '')
-          ) {
+          else if (!arithmeticOk) stats.qtyBatchNoArithmetic += 1;
+          else if (dateLike || (!looksLikeBatch(first) && !plainToken)) {
+            stats.qtyBatchNotBatchShaped += 1;
+            const shape = /^[A-Za-z]$/.test(first)
+              ? 'singleLetter'
+              : /^\d{1,4}$/.test(first)
+                ? 'digits1to4'
+                : /^[A-Za-z]{2,}$/.test(first)
+                  ? 'lettersOnly'
+                  : normalizeExpiry(first) !== null
+                    ? 'dateLike'
+                    : 'other';
+            stats.qtyBatchRestShapes[shape] = (stats.qtyBatchRestShapes[shape] ?? 0) + 1;
+          }
+          if (arithmeticOk && !dateLike && (looksLikeBatch(first) || plainToken)) {
             qtyRaw = String(bq);
             batchRaw = rest;
             qtyFromName = true;
@@ -1495,6 +1596,8 @@ function parsePage(
         }
         if (field === 'batchNo' && batchClean?.repaired) confidence = Math.min(confidence, 0.6);
         if (field === 'invoicedQty' && qtyFromName) confidence = Math.min(confidence, 0.6);
+        // a row the drift alignment put together (not by height) is a guess: amber
+        if (row.moved) confidence = Math.min(confidence, 0.6);
         // A field rebuilt from the other two (qty x rate = amount) is a guess: amber.
         if (repairedField === field) confidence = Math.min(confidence, 0.6);
         if (
