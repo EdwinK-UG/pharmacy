@@ -1334,16 +1334,19 @@ function parsePage(
   }
   // A header row exists only when the header was read on this page; with a template or carried
   // columns the table can start anywhere on the page.
-  const headerRowIndex = header && layout?.source === 'header' ? header.headerRowIndex : -1;
-  const hasHeaderRow = headerRowIndex >= 0 || (header !== null && layout?.source === 'override');
-  const tableStart = hasHeaderRow && header ? header.headerRowIndex + 1 : 0;
+  // A header read from two lines counts only when it IS the layout: otherwise it may be a footer.
+  const pageHeader = header && (!header.merged || layout?.source === 'header') ? header : null;
+  const headerRowIndex = pageHeader && layout?.source === 'header' ? pageHeader.headerRowIndex : -1;
+  const hasHeaderRow =
+    headerRowIndex >= 0 || (pageHeader !== null && layout?.source === 'override');
+  const tableStart = hasHeaderRow && pageHeader ? pageHeader.headerRowIndex + 1 : 0;
   let rowsPairedByOrder = false;
   let orderRefusedReason = '';
   let fragmentsMerged = 0;
   let rowsMoved = 0;
   if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
     // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
-    const pairFrom = header ? Math.max(tableStart, header.headerRowIndex + 1) : tableStart;
+    const pairFrom = pageHeader ? Math.max(tableStart, pageHeader.headerRowIndex + 1) : tableStart;
     const pairInfo: { reason: string; merged?: number; moved?: number } = { reason: '' };
     const paired = alignRowsByDrift(rows, pairFrom, columns, true, pairInfo);
     orderRefusedReason = pairInfo.reason;
@@ -1360,7 +1363,7 @@ function parsePage(
   let invoiceDate: string | null = null;
   let declaredTotal: PageParse['declaredTotal'] = null;
 
-  const headerEnd = header ? header.headerRowIndex : Math.min(rows.length, 8);
+  const headerEnd = pageHeader ? pageHeader.headerRowIndex : Math.min(rows.length, 8);
   for (let i = 0; i < headerEnd; i++) {
     const row = rows[i];
     if (!row) continue;
