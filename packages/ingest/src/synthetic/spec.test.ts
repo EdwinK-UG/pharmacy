@@ -24,7 +24,7 @@ describe('synthetic invoice set', () => {
         .map((s) => s.layout)
         .sort()
         .join(''),
-    ).toBe('AAAABBBB');
+    ).toBe('AAAAAABBBBB');
     expect(specs.some((s) => s.pages.length > 1)).toBe(true);
     expect(specs.some((s) => s.pages.some((p) => !p.header))).toBe(true);
     expect(specs.some((s) => s.photo.rotationDeg !== 0 && s.photo.skew > 0)).toBe(true);
@@ -34,6 +34,11 @@ describe('synthetic invoice set', () => {
     expect(
       new Set(specs.flatMap((s) => s.pages.flatMap((p) => p.rows.map((r) => r.penColour)))),
     ).toContain('blue');
+  });
+
+  it('includes photos stored sideways and upside down', () => {
+    const turns = specs.map((s) => s.photo.quarterTurns ?? 0);
+    expect([1, 2, 3].every((t) => turns.includes(t))).toBe(true);
   });
 
   it('keeps every truth file self-consistent (qty x rate = amount, totals, expiry)', () => {

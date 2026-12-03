@@ -300,7 +300,14 @@ export interface SyntheticInvoiceSpec {
   pages: SyntheticPage[];
   grandTotal: number;
   /** How the page is photographed. */
-  photo: { rotationDeg: number; skew: number; folder: boolean; seed: number };
+  photo: {
+    rotationDeg: number;
+    skew: number;
+    folder: boolean;
+    seed: number;
+    /** The photo is stored turned this many quarter turns clockwise (0 = upright). */
+    quarterTurns?: number;
+  };
 }
 
 export function mulberry32(seed: number): () => number {
@@ -336,7 +343,7 @@ interface PlanItem {
   pen: boolean;
 }
 
-/** The fixed plan of the checked-in set: 4 invoices of layout A, 4 of layout B, 12 pages. */
+/** The fixed plan of the checked-in set: 6 invoices of layout A and 5 of layout B; three are stored sideways or upside down. */
 export const SYNTHETIC_PLAN: PlanItem[] = [
   {
     layout: 'A',
@@ -393,6 +400,27 @@ export const SYNTHETIC_PLAN: PlanItem[] = [
     headerOnContinuation: true,
     photo: { rotationDeg: 0, skew: 0, folder: false, seed: 24 },
     pen: false,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [12],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 2, skew: 0.04, folder: true, seed: 31, quarterTurns: 1 },
+    pen: true,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [10],
+    headerOnContinuation: true,
+    photo: { rotationDeg: -2, skew: 0.04, folder: true, seed: 32, quarterTurns: 3 },
+    pen: false,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [11],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 1.5, skew: 0.03, folder: true, seed: 33, quarterTurns: 2 },
+    pen: true,
   },
 ];
 

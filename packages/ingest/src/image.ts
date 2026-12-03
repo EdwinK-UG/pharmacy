@@ -180,3 +180,27 @@ export function sampleChannel(img: RasterImage, x: number, y: number, ch: number
   const d = img.data[(y1 * w + x1) * 4 + ch] ?? 0;
   return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
 }
+
+/** Rotates by whole quarter turns clockwise (0..3). Pure pixel moves, no resampling. */
+export function rotateQuarterTurns(img: RasterImage, turns: number): RasterImage {
+  const t = ((Math.round(turns) % 4) + 4) % 4;
+  if (t === 0) return img;
+  const { width: w, height: h } = img;
+  const ow = t === 2 ? w : h;
+  const oh = t === 2 ? h : w;
+  const out = new Uint8ClampedArray(ow * oh * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      // destination of source pixel (x, y) after t clockwise quarter turns
+      const dx = t === 1 ? h - 1 - y : t === 2 ? w - 1 - x : y;
+      const dy = t === 1 ? x : t === 2 ? h - 1 - y : w - 1 - x;
+      const si = (y * w + x) * 4;
+      const di = (dy * ow + dx) * 4;
+      out[di] = img.data[si] ?? 0;
+      out[di + 1] = img.data[si + 1] ?? 0;
+      out[di + 2] = img.data[si + 2] ?? 0;
+      out[di + 3] = img.data[si + 3] ?? 255;
+    }
+  }
+  return { width: ow, height: oh, data: out };
+}

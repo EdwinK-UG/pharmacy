@@ -434,3 +434,54 @@ describe('repaired expiry cells', () => {
     expect(conf(0)).toBeGreaterThanOrEqual(0.85);
   });
 });
+
+describe('saved layout applied to a page it does not fit', () => {
+  const saved = (): PhotoColumnLayout => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    return first.layout as PhotoColumnLayout;
+  };
+  it('reads no invented lines from junk: letters needed, figures must agree, one line is not enough', () => {
+    const junk: PositionedTextToken[] = [
+      tok('5', 470, 200),
+      tok('x', 140, 200),
+      tok('12', 850, 200),
+      tok('99', 985, 200),
+      tok('7', 470, 250),
+      tok('ab', 140, 250),
+      tok('30', 850, 250),
+      tok('100', 985, 250),
+    ];
+    const d = reconstructInvoiceFromPositionedTokens(junk, 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true },
+    });
+    expect(d.lines).toHaveLength(0);
+  });
+  it('drops a line whose figures disagree under a saved layout, and a lone surviving line', () => {
+    const bad: RowA[] = [
+      {
+        n: 1,
+        desc: 'LYNTAB PILLS',
+        qty: '5 Pkt',
+        batch: 'KL2305A',
+        exp: '30-Sep-27',
+        rate: '12,500.00',
+        amount: '1,000.00',
+      },
+    ];
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(bad, false, false), 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true },
+    });
+    expect(d.lines).toHaveLength(0);
+  });
+});

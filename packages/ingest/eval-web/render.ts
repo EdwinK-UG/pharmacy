@@ -1,4 +1,4 @@
-import { createImage, type RasterImage } from '../src/image.js';
+import { createImage, rotateQuarterTurns, type RasterImage } from '../src/image.js';
 import { homographyFrom4, warpPerspective, type Quad } from '../src/deskew.js';
 import {
   formatInvoiceDate,
@@ -403,7 +403,10 @@ export async function renderInvoicePhotos(spec: SyntheticInvoiceSpec): Promise<s
     const flat =
       spec.layout === 'A' ? drawPageA(spec, page, p + 1, rnd) : drawPageB(spec, page, p + 1);
     if (spec.layout === 'A') dotMatrixTexture(flat, rnd);
-    const photo = photograph(flat, spec.photo, rnd);
+    const photo = rotateQuarterTurns(
+      photograph(flat, spec.photo, rnd),
+      spec.photo.quarterTurns ?? 0,
+    );
     const c = canvas(photo.width, photo.height);
     (c.getContext('2d') as CanvasRenderingContext2D).putImageData(
       new ImageData(new Uint8ClampedArray(photo.data), photo.width, photo.height),

@@ -129,6 +129,20 @@ Each is switchable so the private set can be A/B-tested without a code change
 | `row-check`     | 2d. Flags a row whose qty x rate differs from its amount (0.5 %) and ambers the three cells.                                                                                                                                                                                                                                                                                                                           | on          |
 | `cleanup`       | 2e. Batch cell: drops strike-through runs and tick marks, flags a struck cell (amber, "check it against the pack"); empties a cell that is only pen. (Expiry parsing of `dd-Mon-yy`, `MM/YY`, `MMM-YYYY`, glued and OCR-slipped forms such as `0ct`, is plain parsing and always on.)                                                                                                                                    | on          |
 
+**Orientation (always on, not a flag).** A photo stored sideways (landscape pixels and no EXIF tag;
+gallery and WhatsApp images often are) or upside down still gives OCR tokens, but as tall thin boxes of
+single characters (90 / 270 degrees) or low-confidence gibberish (180). No header is found, so no
+lines come out. `readPhotoPages` therefore checks every photo: a **landscape** photo skips the full
+pass and tries 90 then 270 degrees on a 768 px copy (the first that reads like text wins); a portrait
+photo whose full pass does not look upright (median box aspect below 1, mean confidence below 0.85, or
+few word-like tokens) tries the candidate turns on the small copy, scored by mean confidence x
+share of word-like tokens x box aspect, and is read again if one clearly wins (1.25x). A page that
+already reads upright costs nothing but a 768 px decode. The chosen rotation and the number of
+probes are in `perImage[].preprocess.rotationDeg` / `orientationProbes`, the time in
+`timings.orientationMs`. Measured here (synthetic, wasm): about 2 s extra for a page that needs one
+probe, about 5 s when both 90 and 270 are tried; the pilot PC will be slower, so do not expect the
+1.5 s target on sideways pages.
+
 Always on (bug fixes the two supplier layouts needed, not flags): `Sr.No`, `Tax` and `per` columns
 are recognised and ignored; column bands come from the gaps between headers and a token goes to the
 column it overlaps most (right-aligned numbers, long descriptions); rows are clustered on box
@@ -141,7 +155,7 @@ defaults in `packages/ingest/src/photo-reader.ts` (`DEFAULT_READER_FLAGS`) accor
 
 ## 5. The synthetic set and the regression gate
 
-`fixtures/synthetic-invoices/` is checked in: 8 invoices (4 per layout), 11 photos, with
+`fixtures/synthetic-invoices/` is checked in: 11 invoices (6 of layout A, 5 of layout B), 14 photos, three of them stored sideways (90, 270 degrees) or upside down (180), with
 `truth/*.json` in the format above and `catalogue.csv`. Everything is invented (suppliers, trade
 names, batch numbers); each page says `SYNTHETIC TEST DATA`. Layout A imitates the dot-matrix
 "Tax Invoice" (`Sr.No | Description of Goods | Quantity | Batch | Expiry (dd-Mon-yy) | Rate | Amount | Tax`,
@@ -160,17 +174,12 @@ are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) | 58.0 | 52.3 | 58.0 | 58.0 | 58.0 | 44.7 | 46.1 | 50.0 | 3906 |
-| baseline (none) | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
-| blue-ink | 52.9 | 46.5 | 52.9 | 52.9 | 52.9 | 36.8 | 36.8 | 50.0 | 4265 |
-| deskew | 93.5 | 100.0 | 93.5 | 93.5 | 93.5 | 77.6 | 88.2 | 87.5 | 3646 |
-| reference | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
-| layout-memory | 58.0 | 52.3 | 58.0 | 58.0 | 58.0 | 44.7 | 46.1 | 50.0 | 4022 |
-| row-check | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
-| cleanup | 52.9 | 46.8 | 52.9 | 52.9 | 52.9 | 35.5 | 36.8 | 50.0 | 4022 |
-| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 94.7 | 100.0 | 100.0 | 4046 |
+| default (what the app ships) | 49.7 | 45.2 | 49.7 | 49.7 | 49.7 | 39.4 | 40.4 | 36.4 | 4173 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 94.9 | 100.0 | 100.0 | 4320 |
 
-Percent of the 138 truth lines (end-to-end, a missed line counts as wrong). `reference`, `row-check`
+The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
+`layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated
+photos, and `default` is what the app runs. Percent of the 171 truth lines(end-to-end, a missed line counts as wrong). `reference`, `row-check`
 and `cleanup` show no change alone: matching and flags do not alter these cells, and the synthetic
 set has no misread row to flag. Their unit tests cover them.
 
@@ -188,7 +197,7 @@ set has no misread row to flag. Their unit tests cover them.
 ## 7. Limits
 
 - The OCR models are unchanged (`scripts/ocr-model-pins.mjs`). No training or fine-tuning here.
-- A page photographed sideways or upside down is not rotated upright.
+- Orientation is detected from OCR output only; a page with almost no text (a photo of a pack, a blank sheet) is left as stored.
 - A multi-page invoice is read as pages of one invoice; the GRN archive keeps the **first** photo as
   the original document (carry-over: archive every page).
 - Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the

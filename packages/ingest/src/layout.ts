@@ -532,7 +532,23 @@ function parsePage(
       if (invoicedQty === 0 && unitCostUgx === 0 && lineTotalUgx === 0) continue;
       // Without a header row the page may contain header text with numbers in it (a phone
       // number, a date): a table line has a quantity and a price.
-      if (!hasHeaderRow && (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed))) continue;
+      if (!hasHeaderRow) {
+        if (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed)) continue;
+        // With no header to confirm the columns (a saved layout, carried columns) a table line is
+        // stricter: a name with letters in it and, for a SAVED layout (not columns carried from page 1 of the same
+        // invoice), figures that agree with each other. Junk read
+        // through a layout that does not fit the page (sideways, wrong supplier) fails this.
+        if (description.replace(/[^A-Za-z]/g, '').length < 3) continue;
+        if (
+          layout?.source === 'template' &&
+          unitCostUgx > 0 &&
+          amountParsed !== null &&
+          amountParsed > 0
+        ) {
+          const expected = invoicedQty * unitCostUgx;
+          if (Math.abs(expected - amountParsed) > Math.max(1, expected * 0.005)) continue;
+        }
+      }
 
       let arithmetic: DraftInvoiceLine['arithmetic'];
       if (flags.rowCheck) {
@@ -596,6 +612,18 @@ function parsePage(
     }
   }
 
+  if (layout?.source === 'template' && lines.length < 2) {
+    // A saved layout that yields a single line is almost certainly a mismatch (another page type).
+    return {
+      supplierName,
+      invoiceNo,
+      invoiceDate,
+      declaredTotal,
+      lines: [],
+      confidences: [],
+      layout,
+    };
+  }
   return { supplierName, invoiceNo, invoiceDate, declaredTotal, lines, confidences, layout };
 }
 

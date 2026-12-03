@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest';
+import { createImage, rotateQuarterTurns, type RasterImage } from './image.js';
+import { candidateTurns, looksUpright, orientationStats } from './orientation.js';
+import {
+  READER_FLAGS_NONE,
+  readPhotoPages,
+  type OcrBoxItem,
+  type OcrEngine,
+  type RasterCodec,
+} from './photo-reader.js';
+import type { PositionedTextToken } from './types.js';
+
+const tk = (text: string, w: number, h: number, c = 0.95): PositionedTextToken => ({
+  text,
+  x: 0,
+  y: 0,
+  width: w,
+  height: h,
+  confidence: c,
+});
+const upright = Array.from({ length: 40 }, (_, i) => tk(`ITEM${String(i)}`, 120, 24));
+const sideways = Array.from({ length: 290 }, () => tk('a', 7, 24, 0.55));
+
+describe('orientationStats', () => {
+  it('reads upright text as upright, sideways and empty pages as not', () => {
+    expect(looksUpright(orientationStats(upright))).toBe(true);
+    const s = orientationStats(sideways);
+    expect(s.medianAspect).toBeLessThan(0.5);
+    expect(looksUpright(s)).toBe(false);
+    expect(orientationStats([]).score).toBe(0);
+    expect(orientationStats(upright).score).toBeGreaterThan(orientationStats(sideways).score * 3);
+  });
+  it('tries 90 and 270 for tall thin boxes, 180 for wide boxes that read badly', () => {
+    expect(candidateTurns(orientationStats(sideways))).toEqual([1, 3]);
+    expect(
+      candidateTurns(orientationStats(upright.map((t) => ({ ...t, confidence: 0.5 })))),
+    ).toEqual([2]);
+    expect(candidateTurns(orientationStats([]))).toEqual([1, 2, 3]);
+  });
+});
+
+describe('rotateQuarterTurns', () => {
+  const base = (): RasterImage => {
+    const img = createImage(3, 2, [0, 0, 0]);
+    img.data[0] = 255; // top-left pixel red
+    return img;
+  };
+  const redAt = (img: RasterImage): [number, number] => {
+    for (let i = 0; i < img.width * img.height; i++)
+      if (img.data[i * 4] === 255) return [i % img.width, Math.floor(i / img.width)];
+    return [-1, -1];
+  };
+  it('moves the top-left corner clockwise', () => {
+    expect(redAt(rotateQuarterTurns(base(), 1))).toEqual([1, 0]); // 2x3: top-right
+    expect(redAt(rotateQuarterTurns(base(), 2))).toEqual([2, 1]); // bottom-right
+    expect(redAt(rotateQuarterTurns(base(), 3))).toEqual([0, 2]); // bottom-left
+    const r = rotateQuarterTurns(base(), 1);
+    expect([r.width, r.height]).toEqual([2, 3]);
+  });
+  it('four turns are the identity, and zero returns the same object', () => {
+    const b = base();
+    expect(rotateQuarterTurns(b, 0)).toBe(b);
+    expect(Array.from(rotateQuarterTurns(rotateQuarterTurns(b, 2), 2).data)).toEqual(
+      Array.from(b.data),
+    );
+  });
+});
+
+// A fake codec/engine pair: the "photo" is a portrait image whose red top-left pixel marks upright.
+function encodeFake(img: RasterImage): Blob {
+  let rx = -1;
+  let ry = -1;
+  for (let i = 0; i < img.width * img.height; i++) {
+    if (img.data[i * 4] === 255) {
+      rx = i % img.width;
+      ry = Math.floor(i / img.width);
+    }
+  }
+  return new Blob([
+    JSON.stringify({ w: img.width, h: img.height, rx, ry, d: Array.from(img.data) }),
+  ]);
+}
+const codec: RasterCodec = {
+  async decode(blob) {
+    const o = JSON.parse(await blob.text()) as { w: number; h: number; d: number[] };
+    return { width: o.w, height: o.h, data: new Uint8ClampedArray(o.d) };
+  },
+  encode: (img) => Promise.resolve(encodeFake(img)),
+};
+const items = (toks: PositionedTextToken[]): OcrBoxItem[] =>
+  toks.map((t) => ({
+    text: t.text,
+    confidence: t.confidence ?? 0.9,
+    box: [
+      [0, 0],
+      [t.width ?? 10, t.height ?? 10],
+    ],
+  }));
+let ocrCalls = 0;
+const engine: OcrEngine = {
+  async predict(blob) {
+    ocrCalls++;
+    const o = JSON.parse(await blob.text()) as { w: number; h: number; rx: number; ry: number };
+    if (o.w > o.h) return [{ items: items(sideways) }];
+    if (o.rx === 0 && o.ry === 0) return [{ items: items(upright) }];
+    return [{ items: items(upright.map((t) => ({ ...t, text: 'xq', confidence: 0.5 }))) }];
+  },
+};
+function photo(turnsStored: number): Blob {
+  const base = createImage(20, 40, [0, 0, 0]);
+  base.data[0] = 255;
+  return encodeFake(rotateQuarterTurns(base, turnsStored));
+}
+
+describe('readPhotoPages orientation', () => {
+  it('leaves an upright photo alone: one OCR pass, no probes', async () => {
+    ocrCalls = 0;
+    const [p] = await readPhotoPages([photo(0)], engine, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(0);
+    expect(p?.preprocess.orientationProbes).toBe(0);
+    expect(ocrCalls).toBe(1);
+  });
+  it.each([
+    [1, 270],
+    [2, 180],
+    [3, 90],
+  ])(
+    'turns a photo stored %i quarter-turns clockwise back upright (%i degrees)',
+    async (stored, fix) => {
+      const [p] = await readPhotoPages([photo(stored)], engine, {
+        flags: READER_FLAGS_NONE,
+        codec,
+      });
+      expect(p?.preprocess.rotationDeg).toBe(fix);
+      expect(p?.preprocess.orientationProbes).toBeGreaterThan(0);
+      expect(p?.tokens).toHaveLength(upright.length); // read again, upright
+      expect(p?.timings.orientationMs).toBeGreaterThanOrEqual(0);
+    },
+  );
+  it('a landscape photo skips the wasted full pass: at most 2 probes, then one upright pass', async () => {
+    ocrCalls = 0;
+    const [p] = await readPhotoPages([photo(1)], engine, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(270);
+    expect(ocrCalls).toBe(3); // 90 (wrong) + 270 (reads well) + the full pass
+    ocrCalls = 0;
+    await readPhotoPages([photo(3)], engine, { flags: READER_FLAGS_NONE, codec });
+    expect(ocrCalls).toBe(2); // 90 reads well at once + the full pass
+  });
+
+  it('keeps the page as stored when no orientation reads better', async () => {
+    const blank: OcrEngine = { predict: () => Promise.resolve([{ items: [] }]) };
+    const [p] = await readPhotoPages([photo(1)], blank, { flags: READER_FLAGS_NONE, codec });
+    expect(p?.preprocess.rotationDeg).toBe(0);
+  });
+});

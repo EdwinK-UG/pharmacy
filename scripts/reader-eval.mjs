@@ -111,6 +111,24 @@ function expandVariants(args, parseFlags) {
   });
 }
 
+/**
+ * The clerk only confirms a layout after a read that worked: at least 3 lines, and the figures of
+ * the lines that have qty, rate and amount agree (qty x rate = amount) for 80 % of them.
+ */
+function goodRead(draft) {
+  if (draft.lines.length < 3) return false;
+  const full = draft.lines.filter(
+    (l) => l.invoicedQty > 0 && l.unitCostUgx > 0 && l.lineTotalUgx > 0,
+  );
+  if (full.length < 3) return false;
+  const ok = full.filter(
+    (l) =>
+      Math.abs(l.invoicedQty * l.unitCostUgx - l.lineTotalUgx) <=
+      Math.max(1, l.lineTotalUgx * 0.005),
+  );
+  return ok.length / full.length >= 0.8;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help || !args.truth || !args.imagesRoot || !args.out) {
@@ -217,7 +235,8 @@ async function main() {
         if (
           variant.flags.layoutMemory &&
           !learned.has(supplier) &&
-          draft.layout?.source === 'header'
+          draft.layout?.source === 'header' &&
+          goodRead(draft)
         ) {
           learned.set(supplier, { version: 1, columns: draft.layout.columns });
         }
@@ -236,7 +255,12 @@ async function main() {
             page: im.page,
             timings: pages[p]?.timings ?? { preprocessMs: 0, ocrMs: 0 },
             tokenCount: pages[p]?.tokens.length ?? 0,
-            preprocess: pages[p]?.preprocess ?? { blueInk: null, deskew: null },
+            preprocess: pages[p]?.preprocess ?? {
+              rotationDeg: 0,
+              orientationProbes: 0,
+              blueInk: null,
+              deskew: null,
+            },
             ...(error ? { error } : {}),
           })),
         });
