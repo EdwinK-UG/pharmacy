@@ -201,7 +201,7 @@ describe('multi-page invoices and supplier layout memory', () => {
   it('a continuation page whose width is 12% larger (totals text reaches further right than the table) keeps the same columns', () => {
     const d = reconstructInvoiceFromPages(
       [
-        { tokens: page1, width: 1240 },
+        { tokens: page1, width: 1240, widthEstimated: true },
         { tokens: page2, width: Math.round(1240 * 1.12), widthEstimated: true },
       ],
       'T1_OCR',

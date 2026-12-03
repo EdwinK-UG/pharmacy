@@ -565,7 +565,7 @@ export function normalizeUgxCell(raw: string): number | null {
     .replace(/\s+/g, '');
   if (!t) return null;
   // Table borders and tick marks at the ends of the cell are not digits.
-  t = t.replace(/^[|IL.,'’`:;-]+(?=\d)/, '').replace(/(?<=\d)[|IL.,'’`:;-]+$/, '');
+  t = t.replace(/^[|'’`:;]+(?=[\dIL])/, '').replace(/(?<=\d)[|IL.,'’`:;-]+$/, '');
   // Letters that stand for digits, only in a cell that is otherwise numeric.
   if (/^[0-9OQDIL|SB.,'’`:;-]+$/.test(t) && /\d/.test(t)) {
     t = t.replace(/[OQD]/g, '0').replace(/[IL|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');

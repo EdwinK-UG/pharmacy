@@ -66,6 +66,8 @@ export interface PhotoColumnLayout {
   source?: 'header' | 'template' | 'carry' | 'override';
   /** Width in pixels of the page the columns were measured on (carried columns only, not stored). */
   refWidth?: number;
+  /** `refWidth` was itself only the reach of the tokens. */
+  refEstimated?: boolean;
 }
 
 /** Photos of one invoice within this much of each other's width are the same scale: no stretching. */
@@ -628,6 +630,8 @@ export function repairRow(
   amount: number,
 ): { field: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx'; value: number } | null {
   if (qty <= 0 || rate <= 0 || amount <= 0) return null;
+  // An amount below qty x rate is the pattern of a printed discount: nothing is repaired.
+  if (amount < qty * rate * 0.995) return null;
   if (Math.abs(qty * rate - amount) <= Math.max(1, qty * rate * 0.005)) return null;
   const options: Array<{
     field: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx';
@@ -647,8 +651,7 @@ export function repairRow(
   if (Number.isInteger(rateFromAmount) && rateFromAmount >= 1) {
     options.push({ field: 'unitCostUgx', value: rateFromAmount, read: rate });
   }
-  // An amount BELOW qty x rate is the pattern of a printed discount: never overwritten.
-  if (amount > qty * rate) options.push({ field: 'lineTotalUgx', value: qty * rate, read: amount });
+  options.push({ field: 'lineTotalUgx', value: qty * rate, read: amount });
   const near = options.filter((o) => editDistance(String(o.read), String(o.value)) <= 1);
   return near.length === 1 && near[0] ? { field: near[0].field, value: near[0].value } : null;
 }
@@ -740,6 +743,7 @@ function parsePage(
       columns: toFractions(header.columns, pageWidth),
       source: 'header',
       refWidth: pageWidth,
+      refEstimated: widthEstimated,
     };
   } else if (carry) {
     // Columns found on an earlier page of this invoice: later pages rarely repeat the header (always on).
@@ -753,7 +757,7 @@ function parsePage(
     columns =
       layout.source === 'header'
         ? (header?.columns ?? fromFractions(layout.columns, pageWidth))
-        : layout.source === 'carry' && layout.refWidth && widthEstimated
+        : layout.source === 'carry' && layout.refWidth && widthEstimated && layout.refEstimated
           ? // Same pixel positions as on the page the header was read on. When the page width is only
             // the reach of the tokens, a continuation page's "width" can be the reach of its totals text, not the table: scaling by it moves the
             // rate and amount columns. Only a clearly different photo size is scaled.

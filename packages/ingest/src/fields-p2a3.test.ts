@@ -79,6 +79,18 @@ describe('qty cell', () => {
     expect(parseQty('10+2')).toEqual({ qty: 10, free: 2 }));
 });
 
+describe('review of #53 (round 2)', () => {
+  it('a leading I or l is a one, a leading minus is not an amount', () => {
+    expect(normalizeUgxCell('I,500')).toBe(1500);
+    expect(normalizeUgxCell('l,500')).toBe(1500);
+    expect(normalizeUgxCell('-5,000')).toBeNull();
+  });
+  it('no repair of a discounted row', () => {
+    expect(repairRow(11, 2000, 20000)).toBeNull();
+    expect(repairRow(10, 1500, 14000)).toBeNull();
+  });
+});
+
 describe('review of #53', () => {
   it('border marks are not digits', () => {
     for (const raw of ['92,000.00|', '92,000.00 I', '|92,000', '5,000 l'])
