@@ -259,3 +259,75 @@ describe('extractPackFields: garbled MFG labels', () => {
     expect(extractPackFields(rows('FG.0ATE 04/2027')).expiry).toEqual([]);
   });
 });
+
+describe('extractPackFields: year-first dates after a short batch (review round 2)', () => {
+  const mfgs = (r: ReturnType<typeof extractPackFields>) => r.mfg.map((d) => d.month);
+
+  it('K12 2027-06: not December 2027', () => {
+    const a = extractPackFields(rows('BATCH NO.  EXP.', 'K12  2027-06'));
+    expect(top(a)).toEqual({ batch: 'K12', expiry: '2027-06' });
+    const b = extractPackFields([
+      ...sameRow(10, 'BATCH NO.', 'EXP.'),
+      ...sameRow(50, 'K12', '2027-06'),
+    ]);
+    expect(top(b)).toEqual({ batch: 'K12', expiry: '2027-06' });
+  });
+
+  it('with full dates and MFG under a header row', () => {
+    const r = extractPackFields(rows('B.NO.  EXP.  MFG.', 'K12  2027-06-30  2024-03-01'));
+    expect(top(r)).toEqual({ batch: 'K12', expiry: '2027-06' });
+    expect(mfgs(r)).toEqual(['2024-03']);
+  });
+
+  it.each([
+    ['K1 2027-06 2024-03'],
+    ['AB12 2027-06 2024-03'],
+    ['X07 2027.06 2024.03'],
+    ['L2 2027/06 2024/03'],
+  ])('the MFG value is never the expiry: %s', (values) => {
+    const r = extractPackFields(rows('B.NO. EXP. MFG.', values));
+    expect(r.expiry[0]?.month).toBe('2027-06');
+    expect(r.expiry.map((d) => d.month)).not.toContain('2024-03');
+  });
+});
+
+describe('extractPackFields: missed MFG box, more MFG labels, dates after a full stop', () => {
+  it("a lost MFG value does not hide the next row's own labelled expiry", () => {
+    const r = extractPackFields(rows('MFG. DATE:', 'EXP. DATE: 06/2027'));
+    expect(r.expiry[0]?.month).toBe('2027-06');
+  });
+
+  it('but a header row over a single value is still neither', () => {
+    const r = extractPackFields(rows('MFG.  EXP.', '03/24'));
+    expect(r.expiry).toEqual([]);
+  });
+
+  it.each([['B.NO. K0712 D.O.M. 03/2024'], ['MF. DATE 03/2024'], ['DOM 03/2024']])(
+    '%s is a manufacture date',
+    (text) => {
+      const r = extractPackFields(rows(text));
+      expect(r.expiry).toEqual([]);
+      expect(r.mfg[0]?.month).toBe('2024-03');
+    },
+  );
+
+  it('a date right after a full stop is found', () => {
+    expect(extractPackFields(rows('EXP.06/2027')).expiry[0]?.month).toBe('2027-06');
+    const r = extractPackFields(rows('MFG.03/24EXP.06/27'));
+    expect(top(r).expiry).toBe('2027-06');
+  });
+});
+
+describe('extractPackFields: H for M, and an MFG label with no value', () => {
+  it('Hfd / Hfg are manufacture labels, glued or not', () => {
+    const a = extractPackFields(rows('EXP', 'LotHfd.', 'AUG-27', 'JAN-29', 'EN8285'));
+    expect(a.expiry.map((d) => d.month)).not.toContain('2027-08');
+    const b = extractPackFields(rows('B.No.', 'HfgEXP:', 'M416', 'MAR-27', 'SEP-2'));
+    expect(b.expiry).toEqual([]);
+  });
+
+  it('a lone date next to an MFG label that has no value is not offered as the expiry', () => {
+    expect(extractPackFields(rows('MFG. EXP.', '03/24')).expiry).toEqual([]);
+    expect(extractPackFields(rows('Batch B1', 'MFG.', '03/24')).expiry).toEqual([]);
+  });
+});

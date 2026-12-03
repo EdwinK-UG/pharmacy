@@ -46,7 +46,9 @@ const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', '
 export function monthOfRaw(raw) {
   if (!raw) return null;
   const s = String(raw).toUpperCase();
-  let m = /(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})/.exec(s);
+  let m = /(20\d{2})\s*[/.-]\s*(\d{1,2})(?!\d)/.exec(s);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}`;
+  m = /(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})/.exec(s);
   if (m) return `${m[3]}-${m[2].padStart(2, '0')}`;
   m = /(\d{1,2})\s*[/.-]\s*(\d{4}|\d{2})(?!\d)/.exec(s);
   if (m) return `${m[2].length === 2 ? `20${m[2]}` : m[2]}-${m[1].padStart(2, '0')}`;

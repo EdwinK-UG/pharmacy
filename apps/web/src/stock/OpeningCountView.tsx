@@ -409,13 +409,15 @@ export function OpeningCountView({
     if (entry) createFromNda(entry);
   }
 
-  // The photo belongs to one item: it is let go when that item's form closes.
-  const formOpen = form !== null;
-  const wasFormOpen = useRef(false);
+  // The photo belongs to one item: it is let go when that item's form closes or another item's form
+  // takes its place (Edit on a counted line). Opening the first form from the search box keeps it:
+  // a photo taken before the item was picked is meant for that item.
+  const formKey = form ? `${form.productId}|${editingId ?? ''}` : null;
+  const prevFormKey = useRef<string | null>(null);
   useEffect(() => {
-    if (wasFormOpen.current && !formOpen) photo.clear();
-    wasFormOpen.current = formOpen;
-  }, [formOpen, photo]);
+    if (prevFormKey.current !== null && formKey !== prevFormKey.current) photo.clear();
+    prevFormKey.current = formKey;
+  }, [formKey, photo]);
 
   // ---- sections ----------------------------------------------------------------------------
   function startSection() {

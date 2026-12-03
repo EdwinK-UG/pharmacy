@@ -131,3 +131,37 @@ test('receive: a photo on a line suggests batch and expiry; Use fills the line',
   await expect(page.getByTestId('grn-line-batch-0')).toHaveValue('ZT5012');
   await expect(page.getByTestId('grn-line-expiry-0')).toHaveValue('2027-11-30');
 });
+
+test('count screen: tapping Edit on another line lets go of the photo reading', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await seed(page, []);
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await page.getByTestId('oc-start').click();
+
+  // Count one line.
+  await page.getByTestId('oc-search').fill('panadol');
+  await page.getByTestId('oc-suggestion-product').first().click();
+  await page.getByTestId('oc-qty').fill('1');
+  await page.getByTestId('oc-expiry').fill('06/2028');
+  await page.getByTestId('oc-save').click();
+  await expect(page.getByTestId('oc-line')).toHaveCount(1);
+
+  // Open another item and read a photo for it.
+  await page.getByTestId('oc-search').fill('coartem');
+  await page.getByTestId('oc-suggestion-product').first().click();
+  await page.getByTestId('oc-photo-file').setInputFiles({
+    name: 'side.png',
+    mimeType: 'image/png',
+    buffer: await photo(page, ['Batch No. QW4411', 'EXP: 03/2029']),
+  });
+  await expect(page.getByTestId('oc-photo-batch-0-value')).toHaveText('QW4411', {
+    timeout: 120_000,
+  });
+
+  // Edit the earlier line: the other item's reading must not follow to this form.
+  await page.getByTestId('oc-edit').first().click();
+  await expect(page.getByTestId('oc-photo-panel')).toHaveCount(0);
+});
