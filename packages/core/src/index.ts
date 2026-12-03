@@ -77,6 +77,14 @@ export {
   type BarcodelessProduct,
   type DigitSource,
 } from './internal-barcode.js';
+export * from './count-transfer.js';
+export {
+  importPhoneCount,
+  isPhoneCountImported,
+  listExistingCountLines,
+  type PhoneImportDecision,
+  type PhoneImportResult,
+} from './phone-count-import.js';
 export {
   finishOpeningSection,
   listOpeningEntries,

@@ -699,7 +699,7 @@ and some supplier invoices with **no batch numbers**. Everything below works wit
 1. Day 1, morning: set up as in §2 to §9. Sign in as the **owner**.
 2. Create products by **typing a name** and picking from the drug dictionary (§14.1). Never type a
    whole product by hand if the dictionary has it.
-3. **Count the stock section by section** while you sell (§14.2). **Fast movers first**: the shelf
+3. **Count the stock section by section** while you sell (§14.2; with staff phones and no scanner, §14.2a). **Fast movers first**: the shelf
    behind the counter and the fridge, the 50 or so items sold every day. Those are the ones the
    till needs most.
 4. **The rest over the next two or three days**: one shelf at a time, five to ten minutes at a time
@@ -774,6 +774,76 @@ then subtracts it a second time. Counting every place of the same product togeth
 
 **Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
 cannot be sold; write it off from the stock adjustment.
+
+### 14.2a Count with staff phones (no scanners needed)
+
+Use this when several people count at once and you have no barcode scanner. Each person uses their
+**own Android phone** (Chrome) to scan packs with the camera. The phones **do not need the licence,
+the internet (after the first time) or a cable**, and they **cannot sell, print receipts or change a
+price**: they only count. The count travels as a small file that you send to the computer and
+review there. Several phones can count different shelves at the same time.
+
+**On the computer** (owner or pharmacist), **Products → Count opening stock → Count with phones**:
+
+1. **Save count pack.** This makes one small file with your product names, barcodes and pack sizes.
+   It has **no prices, no sales, no customers and no stock numbers**. Send it to each phone by
+   WhatsApp, Bluetooth or a USB cable. (On some Windows PCs a **Share to a nearby phone** button also
+   appears.)
+2. The same screen shows a **QR code** and a web address. On each phone, open Chrome and scan the
+   code with the camera (or type the address), **while the phone has internet, once**. Then use
+   Chrome's menu **Add to Home screen**. After that the page opens with no internet at all.
+
+**On each phone** (the person counting):
+
+1. Open the page, press **Open the count pack file** and pick the file you were sent.
+2. Type **your name** and the **shelf or section** you are counting. **Start counting**.
+3. **Scan** each pack with the camera (**Scan**), or type the name or barcode. Enter the **quantity**,
+   the **expiry** (`06/2028`) and the **batch** if the pack shows one, exactly as on the computer
+   (§14.2). A pack that has a 2D code fills the batch and expiry for you, marked "from the pack code":
+   check them against the printing. A pack already counted on this phone warns you.
+4. A barcode that is **not in your list** is kept as a **new item**: type its name (suggestions from
+   the drug register appear) and the details; the computer will create it later.
+5. Everything is saved on the phone as you go. If the phone restarts or has no signal, nothing is lost.
+6. When the shelf is done press **Send count**. Choose WhatsApp (or Bluetooth, Drive) and send the file
+   to the computer's owner. If no share list appears, the file is saved in the phone's **Downloads**
+   (open the **Files** app, then Downloads): send it from there. A new shelf: **Start a new section**.
+
+**Back on the computer: Products → Count opening stock → Import a phone count**:
+
+1. Open the file. You see **every line**: the product it matched, quantity, expiry and batch. Nothing
+   has changed yet.
+2. Read the notes in red or amber:
+   - **New item: create the product first.** Press **Create this product…**: the name and barcode
+     are filled in; you **set the price** as for any new product. The line then joins the product.
+   - **Same product, expiry, batch and quantity already counted**, or **This product is already
+     counted elsewhere**: another phone, or the computer, counted it. Exact repeats start unticked.
+   - **Expired**: counted, but blocked from sale (write it off from stock adjustment).
+   - **This product has no such unit**: pick the right unit from the list on that line.
+   - **Counted before the count pack was made**: the phone's clock is probably set wrong (for
+     example a day behind). Each line shows its **counted time**. Sales rung up before that time
+     are treated as already gone from the shelf, so a wrong clock can take them off twice. Fix the
+     phone's date and time, or count again.
+   - **Changed on the phone after it was imported**: someone corrected a line after sending it. The
+     computer keeps what it imported; fix the difference with a stock adjustment.
+3. Untick any line you do not want. Press **Import**. The lines become normal opening stock, the same as
+   if you had counted them on the computer, with the **phone's counting time** and the **counter's
+   name** in the audit (Users → Audit). Anything sold between the time the phone counted and now is
+   taken off automatically, exactly as in §14.2.
+
+Good to know:
+
+- **A file can be imported only once.** If you open it again you are told it was already imported. Lines
+  you left unticked are not imported; ask the phone to send its count again if you want them (lines
+  that were already imported are recognised and skipped, not counted twice).
+- If the computer loses power during an import, open the **same file** again: it carries on where it
+  stopped and does not double anything.
+- An imported line cannot be edited, like any finished section: correct it with a stock adjustment.
+- The count file is checked when you open it. A file that was cut short, changed or damaged on the
+  way is refused with a clear message: ask the phone to send it again.
+- Count a product kept in two places (shelf and back store) in the same sitting, whichever phones are
+  used (§14.2).
+- The phone does not know your sales or prices, and the count pack stays on the phone until you
+  clear Chrome's data for the site.
 
 ### 14.3 Products with no barcode: in-store barcodes
 
