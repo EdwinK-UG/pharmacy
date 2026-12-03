@@ -282,7 +282,8 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   body.push(sep);
   const footer = (opts.footer ?? '').trim();
   if (footer !== '') {
-    for (const text of centerWrapped(footer, cols).slice(0, 3)) body.push({ text });
+    // The footer is at most 120 characters (the settings keep it so), so every line is printed.
+    for (const text of centerWrapped(footer, cols)) body.push({ text });
   }
   body.push({ text: centerLine(m.receipt.thanks, cols) });
   if (opts.poweredBy !== false) body.push({ text: centerLine(poweredByLine(cols), cols) });

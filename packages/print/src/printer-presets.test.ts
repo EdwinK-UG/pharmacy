@@ -192,6 +192,18 @@ describe('a 58 mm (32 column) receipt never loses text', () => {
   });
 });
 
+describe('the receipt footer is never cut short', () => {
+  it('a 120-character footer prints in full at 32 columns', () => {
+    const footer =
+      'Open Monday to Saturday from 8 am to 8 pm, Sunday 10 am to 4 pm. Call 0700 123 456 for delivery in town.';
+    for (const cols of [32, 42, 48]) {
+      const text = formatReceiptText(pilotReceipt, { dose: 'none', cols, footer });
+      expect(text.replace(/\s+/g, ' ')).toContain('delivery in town.');
+      expect(text.replace(/\s+/g, ' ')).toContain('0700 123 456');
+    }
+  });
+});
+
 describe('label resolution', () => {
   const doc = labelDocumentsFromReceipt(pilotReceipt)[0] as LabelDocument;
   const text = (b: Uint8Array) => new TextDecoder().decode(b);

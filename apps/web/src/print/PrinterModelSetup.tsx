@@ -1,5 +1,6 @@
 import {
   CODE_PAGES,
+  clampCols,
   LABEL_PRESETS,
   RECEIPT_PRESETS,
   UNSUPPORTED_LABEL_LANGUAGES,
@@ -40,7 +41,11 @@ export function PrinterModelSetup({
   const commitCols = () => {
     const n = Number(colsText);
     if (colsText.trim() === '' || !Number.isFinite(n)) setColsText(String(settings.receiptCols));
-    else set({ receiptCols: n });
+    else {
+      set({ receiptCols: n });
+      // Show what was kept: a value outside 24 to 64 is clamped, and the box must say so.
+      setColsText(String(clampCols(n)));
+    }
   };
   const receipt = receiptPresetById(settings.receiptModel);
   const labelP = labelPresetById(settings.labelModel);

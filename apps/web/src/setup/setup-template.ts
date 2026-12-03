@@ -280,10 +280,14 @@ export function describeRoleChanges(t: SetupTemplate, current: RolePermissionTab
     const newReq = new Set<string>(r.request);
     const gainAllow = [...newAllow].filter((p) => !nowAllow.has(p));
     const gainReq = [...newReq].filter((p) => !nowReq.has(p) && !nowAllow.has(p));
+    const downgraded = [...newReq].filter((p) => nowAllow.has(p));
     const lost = [...nowAllow, ...nowReq].filter((p) => !newAllow.has(p) && !newReq.has(p));
     const parts: string[] = [];
     if (gainAllow.length > 0) parts.push(`may now: ${gainAllow.map(label).join('; ')}`);
     if (gainReq.length > 0) parts.push(`may ask for approval to: ${gainReq.map(label).join('; ')}`);
+    if (downgraded.length > 0) {
+      parts.push(`now needs approval for: ${downgraded.map(label).join('; ')}`);
+    }
     if (lost.length > 0) parts.push(`loses: ${lost.map(label).join('; ')}`);
     out.push(`${r.role}: ${parts.length > 0 ? parts.join(' | ') : 'no change from now'}`);
   }

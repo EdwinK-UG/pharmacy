@@ -157,5 +157,9 @@ describe('what a template would change for the roles', () => {
     expect(lines[0]).toContain('Manage users and PINs (SENSITIVE)');
     expect(lines[0]).toContain('loses:'); // the default cashier had alerts.use, sale.void by request ...
     expect(lines[1]).toBe('stock_clerk: no change from now');
+    // moving something from "allowed" to "needs approval" is a change too
+    const down = good();
+    down.roles = [{ role: 'dispenser', allow: ['sale.create'], request: ['stock.receive'] }];
+    expect(describeRoleChanges(down, table)[0]).toContain('now needs approval for: Receive stock');
   });
 });
