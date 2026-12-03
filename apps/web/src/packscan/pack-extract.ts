@@ -773,13 +773,27 @@ function mergeSplitDates(lines: readonly OcrLine[]): OcrLine[] {
             !used.has(c) &&
             c.x >= lEnd - l.width * 0.1 &&
             Math.abs(c.y + c.height / 2 - (l.y + l.height / 2)) <=
-              Math.max(l.height, c.height) * 1.6,
+              Math.max(l.height, c.height) * 2.5,
         )
         .sort((a, b) => a.x - b.x);
       const nearest = neighbours[0];
+      const cy = (b: OcrLine): number => b.y + b.height / 2;
+      // A year box with another box to its left on ITS OWN row ("MFG. DATE:" | "2024") belongs to
+      // that row, not to the box above it.
+      const belongsToOtherRow =
+        nearest !== undefined &&
+        lines.some(
+          (d) =>
+            d !== l &&
+            d !== nearest &&
+            d.x + d.width <= nearest.x + nearest.height * 0.5 &&
+            Math.abs(cy(d) - cy(nearest)) <= Math.max(d.height, nearest.height) * 0.6 &&
+            Math.abs(cy(d) - cy(nearest)) < Math.abs(cy(l) - cy(nearest)),
+        );
       if (
         nearest &&
-        nearest.x - lEnd <= Math.max(l.height, nearest.height) * 1.5 &&
+        !belongsToOtherRow &&
+        nearest.x - lEnd <= Math.max(l.height, nearest.height) * 4 &&
         BARE_YEAR.test(nearest.text.trim().toUpperCase())
       )
         o = nearest;
