@@ -163,6 +163,14 @@ describe('readPhotoPages orientation', () => {
     expect(after[1]?.preprocess.rotationDeg).toBe(0);
   });
 
+  it('an upright photo after an upside-down one is not turned', async () => {
+    const pages = await readPhotoPages([photo(2), photo(0)], engine, {
+      flags: READER_FLAGS_NONE,
+      codec,
+    });
+    expect(pages.map((p) => p.preprocess.rotationDeg)).toEqual([180, 0]);
+  });
+
   it('keeps the page as stored when no orientation reads better', async () => {
     const blank: OcrEngine = { predict: () => Promise.resolve([{ items: [] }]) };
     const [p] = await readPhotoPages([photo(1)], blank, { flags: READER_FLAGS_NONE, codec });

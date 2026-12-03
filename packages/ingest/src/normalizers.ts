@@ -87,7 +87,17 @@ export function expiryNeededRepair(raw: string): boolean {
     .replace(/^\s*(EXP(?:IRY)?|BEST\s+BEFORE|BB|USE\s+BY)[:.\s-]*/i, '')
     .split(/[-/.\s]+/)
     .filter((t) => /[A-Z]/.test(t) && t.length >= 3 && t.length <= 4);
-  return tokens.some((t) => MONTH_ABBR[t] === undefined);
+  if (tokens.some((t) => MONTH_ABBR[t] === undefined)) return true;
+  // A printed day past the month's end was clamped to the month's last day: a guess.
+  const dm = /^\s*(\d{1,2})[-/.\s]+([A-Z]{3,4})[-/.\s]+(\d{2,4})\s*$/.exec(
+    raw.toUpperCase().replace(/^\s*(EXP(?:IRY)?|BEST\s+BEFORE|BB|USE\s+BY)[:.\s-]*/i, ''),
+  );
+  const mon = dm?.[2] ? lookupMonth(dm[2]) : null;
+  if (dm?.[1] && dm[3] && mon) {
+    const yy = dm[3].length === 2 ? expandTwoDigitYear(Number(dm[3])) : Number(dm[3]);
+    if (Number(dm[1]) > daysInMonth(yy, mon)) return true;
+  }
+  return false;
 }
 
 const MONTH_NAMES: Record<string, string> = {
@@ -503,8 +513,8 @@ export function repairBatchToken(token: string): { value: string; repaired: bool
     const c = chars[i] as string;
     // two digits on each side (a run of digits): a look-alike letter in the middle is a digit
     if (toDigit[c] && isDigit(chars[i - 1]) && isDigit(chars[i + 1])) {
-      const left = isDigit(chars[i - 2]) || i - 1 === 0;
-      const right = isDigit(chars[i + 2]) || i + 1 === chars.length - 1;
+      const left = isDigit(chars[i - 2]);
+      const right = isDigit(chars[i + 2]);
       if (left && right) {
         chars[i] = toDigit[c] as string;
         repaired = true;
@@ -554,6 +564,8 @@ export function normalizeUgxCell(raw: string): number | null {
     .replace(/\/=-?$/, '')
     .replace(/\s+/g, '');
   if (!t) return null;
+  // Table borders and tick marks at the ends of the cell are not digits.
+  t = t.replace(/^[|IL.,'’`:;-]+(?=\d)/, '').replace(/(?<=\d)[|IL.,'’`:;-]+$/, '');
   // Letters that stand for digits, only in a cell that is otherwise numeric.
   if (/^[0-9OQDIL|SB.,'’`:;-]+$/.test(t) && /\d/.test(t)) {
     t = t.replace(/[OQD]/g, '0').replace(/[IL|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
@@ -565,8 +577,6 @@ export function normalizeUgxCell(raw: string): number | null {
   if (!intText) return null;
   const n = Number.parseInt(intText, 10);
   if (!Number.isSafeInteger(n)) return null;
-  if (dec?.[2] && dec[2].length === 2 && Number(dec[2]) >= 50 && !/[.,]/.test(dec[1] ?? '')) {
-    return n + 1;
-  }
+  if (dec?.[2]) return n + Math.round(Number(`0.${dec[2]}`));
   return n;
 }

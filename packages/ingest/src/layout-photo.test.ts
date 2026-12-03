@@ -202,7 +202,7 @@ describe('multi-page invoices and supplier layout memory', () => {
     const d = reconstructInvoiceFromPages(
       [
         { tokens: page1, width: 1240 },
-        { tokens: page2, width: Math.round(1240 * 1.12) },
+        { tokens: page2, width: Math.round(1240 * 1.12), widthEstimated: true },
       ],
       'T1_OCR',
     );

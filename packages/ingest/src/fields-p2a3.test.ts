@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanBatchCell,
+  expiryNeededRepair,
   normalizeExpiry,
   normalizeUgxCell,
   repairBatchToken,
@@ -76,4 +77,36 @@ describe('qty cell', () => {
   ])('%s', (raw, want) => expect(parseQty(raw).qty).toBe(want));
   it('keeps 10+2 as invoiced and free', () =>
     expect(parseQty('10+2')).toEqual({ qty: 10, free: 2 }));
+});
+
+describe('review of #53', () => {
+  it('border marks are not digits', () => {
+    for (const raw of ['92,000.00|', '92,000.00 I', '|92,000', '5,000 l'])
+      expect(normalizeUgxCell(raw)).toBe(
+        Number.parseInt(
+          raw
+            .replace(/[^0-9.,]/g, '')
+            .replace(/\.00$/, '')
+            .replace(/[,.]/g, ''),
+          10,
+        ),
+      );
+  });
+  it('rounds the fraction the same way everywhere', () => {
+    expect(normalizeUgxCell('92.5')).toBe(93);
+    expect(normalizeUgxCell('1,500.50')).toBe(1501);
+    expect(normalizeUgxCell('1500.50')).toBe(1501);
+  });
+  it('never overwrites a discounted amount or a single-digit qty', () => {
+    expect(repairRow(7, 9200, 64000)).toBeNull();
+    expect(repairRow(3, 2000, 5000)).toBeNull();
+    expect(repairRow(2, 9200, 9200)).toBeNull();
+  });
+  it('a clamped expiry day is flagged', () => {
+    expect(expiryNeededRepair('31-Sep-28')).toBe(true);
+    expect(expiryNeededRepair('30-Sep-28')).toBe(false);
+  });
+  it('a batch digit next to the end is not repaired', () => {
+    expect(repairBatchToken('1S23').repaired).toBe(false);
+  });
 });

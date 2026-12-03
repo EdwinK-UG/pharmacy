@@ -635,14 +635,20 @@ export function repairRow(
     read: number;
   }> = [];
   const qtyFromAmount = amount / rate;
-  if (Number.isInteger(qtyFromAmount) && qtyFromAmount >= 1 && qtyFromAmount <= 100000) {
+  if (
+    String(qty).length >= 2 &&
+    Number.isInteger(qtyFromAmount) &&
+    qtyFromAmount >= 1 &&
+    qtyFromAmount <= 100000
+  ) {
     options.push({ field: 'invoicedQty', value: qtyFromAmount, read: qty });
   }
   const rateFromAmount = amount / qty;
   if (Number.isInteger(rateFromAmount) && rateFromAmount >= 1) {
     options.push({ field: 'unitCostUgx', value: rateFromAmount, read: rate });
   }
-  options.push({ field: 'lineTotalUgx', value: qty * rate, read: amount });
+  // An amount BELOW qty x rate is the pattern of a printed discount: never overwritten.
+  if (amount > qty * rate) options.push({ field: 'lineTotalUgx', value: qty * rate, read: amount });
   const near = options.filter((o) => editDistance(String(o.read), String(o.value)) <= 1);
   return near.length === 1 && near[0] ? { field: near[0].field, value: near[0].value } : null;
 }
@@ -710,6 +716,7 @@ function parsePage(
   pageWidth: number,
   options: ReconstructOptions,
   carry: PhotoColumnLayout | null,
+  widthEstimated = false,
 ): PageParse {
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
   let rowTokens = tokens;
@@ -746,9 +753,9 @@ function parsePage(
     columns =
       layout.source === 'header'
         ? (header?.columns ?? fromFractions(layout.columns, pageWidth))
-        : layout.source === 'carry' && layout.refWidth
-          ? // Same pixel positions as on the page the header was read on. A continuation page's
-            // "width" can be the reach of its totals text, not the table: scaling by it moves the
+        : layout.source === 'carry' && layout.refWidth && widthEstimated
+          ? // Same pixel positions as on the page the header was read on. When the page width is only
+            // the reach of the tokens, a continuation page's "width" can be the reach of its totals text, not the table: scaling by it moves the
             // rate and amount columns. Only a clearly different photo size is scaled.
             fromFractions(
               layout.columns,
@@ -888,6 +895,12 @@ function parsePage(
       let unitCostUgx = normalizeUgxCell(costRaw) ?? 0;
       let amountParsed = amountRaw.length > 0 ? normalizeUgxCell(amountRaw) : null;
       let invoicedQty = qtyParsed.qty;
+      // Does the row agree as READ (before any repair)? Used for the page-fit checks below.
+      const readFit =
+        invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
+          ? Math.abs(invoicedQty * unitCostUgx - amountParsed) <=
+            Math.max(1, invoicedQty * unitCostUgx * 0.005)
+          : null;
       let repairedField: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx' | null = null;
       if (flags.cleanup && amountParsed !== null) {
         const fix = repairRow(invoicedQty, unitCostUgx, amountParsed);
@@ -920,13 +933,7 @@ function parsePage(
           unitCostUgx === 0 &&
           (layout?.columns.some((c) => c.key === 'unitCostUgx') ?? false),
       );
-      fit.push(
-        invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
-          ? Math.abs(invoicedQty * unitCostUgx - amountParsed) <=
-              Math.max(1, invoicedQty * unitCostUgx * 0.005)
-          : null,
-      );
-
+      fit.push(readFit);
       let arithmetic: DraftInvoiceLine['arithmetic'];
       if (flags.rowCheck) {
         if (invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0) {
@@ -1070,7 +1077,12 @@ export function reconstructInvoiceFromPositionedTokens(
  * no header), and a supplier's saved layout fills in when no header is readable.
  */
 export function reconstructInvoiceFromPages(
-  pages: ReadonlyArray<{ tokens: readonly PositionedTextToken[]; width?: number | undefined }>,
+  pages: ReadonlyArray<{
+    tokens: readonly PositionedTextToken[];
+    width?: number | undefined;
+    /** `width` is the reach of the tokens, not the size of the photo. */
+    widthEstimated?: boolean | undefined;
+  }>,
   sourceTier: 'T0_PDF' | 'T1_OCR',
   options: ReconstructOptions = {},
 ): ReconstructResult {
@@ -1089,7 +1101,14 @@ export function reconstructInvoiceFromPages(
   for (const page of pages) {
     const pageWidth =
       page.width ?? options.pageWidth ?? Math.max(1, ...page.tokens.map((t) => tokenRight(t)));
-    const parsed = parsePage(page.tokens, sourceTier, pageWidth, options, carry);
+    const parsed = parsePage(
+      page.tokens,
+      sourceTier,
+      pageWidth,
+      options,
+      carry,
+      page.widthEstimated === true,
+    );
     sources.push(parsed.layout?.source ?? null);
     if (parsed.templateRejected) anyRejected = true;
     if (!firstLayout && parsed.layout) firstLayout = parsed.layout;
