@@ -626,7 +626,7 @@ export function parseQty(raw: string): { qty: number; free: number } {
 // Letters match in either case, but a plural "s" only in lowercase: "20 PktSB2301" is Pkt + SB2301.
 const ci = (w: string): string =>
   [...w].map((c) => `[${c.toUpperCase()}${c.toLowerCase()}]`).join('');
-const QTY_UNIT_WORD = `(?:${ci('pkt')}s?|${ci('pk')}[lI1](?=[\\sA-Za-z])s?|${ci('pc')}s?|${ci('tab')}s?|${ci('btl')}s?|${ci('box')}(?:es)?|${ci('nos')}|${ci('vial')}s?|${ci('amp')}s?)`;
+const QTY_UNIT_WORD = `(?:${ci('pkt')}(?:S(?=[\\s.])|s)?|${ci('pk')}[lI1](?=[\\sA-Za-z])s?|${ci('pc')}s?|${ci('tab')}s?|${ci('btl')}(?:S(?=[\\s.])|s)?|${ci('box')}(?:es)?|${ci('nos')}|${ci('vial')}s?|${ci('amp')}s?)`;
 const QTY_THEN_BATCH = new RegExp(
   `^\\s*(\\d{1,4})\\s*(${QTY_UNIT_WORD})\\.?\\s*([A-Za-z0-9][A-Za-z0-9/-]*)\\s*$`,
 );

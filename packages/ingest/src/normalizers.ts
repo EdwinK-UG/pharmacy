@@ -486,13 +486,18 @@ export interface CleanBatchCell {
  * the real batch (`--B1234--`). Drops those artefacts, keeps a real alphanumeric batch (letters and
  * digits, at least 3 characters with a digit), and reports `struck` so the clerk is asked to check it.
  */
-/** Pack text ("10x10", "100ml", "15gm", "1000s", "10TAB", "30CAP", "1x10x10", "60mlx1") is not a batch. */
+/**
+ * Pack text ("10x10", "100ml", "15gm", "1000s", "10TAB", "30CAP", "1x10x10", "60mlx1") is not a batch.
+ * Only numbers of up to 4 digits: "230045T" is a batch, no pack holds that many units.
+ */
 export function looksLikePackText(t: string): boolean {
   return (
-    /^\d+(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
-    /^\d+(?:\.\d+)?\s*(?:ml|mls|mg|mcg|gm|gms|g|kg|l|lt|ltr|ltrs|iu|s|'s|%|t|tab|tabs|cap|caps|amp|amps|vial|vials)(?:\s*[xX×*]\s*\d+)?$/i.test(
+    /^\d{1,3}(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
+    /^\d{1,4}(?:\.\d+)?\s*(?:ml|mls|mg|mcg|gm|gms|kg|lt|ltr|ltrs|iu|s|'s|%|tab|tabs|cap|caps|amp|amps|vial|vials)(?:\s*[xX×*]\s*\d+)?$/i.test(
       t,
-    )
+    ) ||
+    // A single-letter unit (g, l, t) only after up to three digits: "1234T" is more likely a batch.
+    /^\d{1,3}(?:\.\d+)?\s*[glt]$/i.test(t)
   );
 }
 

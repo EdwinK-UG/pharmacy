@@ -138,6 +138,9 @@ describe('splitQtyBatch', () => {
     ['', 'PK12345', '', 'PK12345'],
     ['', 'PKI2301', '', 'PKI2301'],
     ['5 Pkt', 'PKT2024', '5 Pkt', 'PKT2024'],
+    ['20 PKTS B2301', '', '20 PKTS', 'B2301'],
+    ['2 BTLS 12345', '', '2 BTLS', '12345'],
+    ['3 Pkt 230045T', '', '3 Pkt', '230045T'],
     ['20 PktSB2301', '', '20 Pkt', 'SB2301'],
     ['20 PKTSA123', '', '20 PKT', 'SA123'],
     ['5 Pkt 10TAB', '', '5 Pkt 10TAB', ''],
@@ -173,4 +176,21 @@ describe('qty with trailing pack text', () => {
     ['10 Tabs 100', 10],
     ['1 Btl 100ml', 1],
   ])('%s', (raw, want) => expect(parseQty(raw).qty).toBe(want));
+});
+
+describe('real batches are kept by cleanBatchCell', () => {
+  it.each([
+    '1234T',
+    '12345G',
+    '230045T',
+    '23045S',
+    '24001G',
+    '230512L',
+    '2305A',
+    '10T1234',
+    '5L2024',
+  ])('%s', (b) => expect(cleanBatchCell(b).value).toBe(b));
+  it.each(['100ml', '1000s', '10TAB', '30CAP'])('%s is pack text', (b) =>
+    expect(cleanBatchCell(b).value).toBe(''),
+  );
 });
