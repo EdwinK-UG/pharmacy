@@ -218,14 +218,21 @@ function main(argv) {
     const version = arg(args, '--version');
     if (!version)
       throw new Error('usage: decide --published FILE|none --version V [--republish true]');
+    // A feed that exists but cannot be read is NOT "nothing published": stop instead of overwriting it.
     let published = null;
-    try {
-      published =
-        publishedFile && publishedFile !== 'none'
-          ? JSON.parse(readFileSync(publishedFile, 'utf8'))
-          : null;
-    } catch {
-      published = null;
+    if (publishedFile && publishedFile !== 'none') {
+      try {
+        published = JSON.parse(readFileSync(publishedFile, 'utf8'));
+      } catch {
+        throw new Error(
+          'The feed that is already published could not be read; refusing to replace it.',
+        );
+      }
+      if (!published || typeof published.version !== 'string') {
+        throw new Error(
+          'The feed that is already published has no version; refusing to replace it.',
+        );
+      }
     }
     const d = shouldPublishUpdate(published, version, arg(args, '--republish') === 'true');
     console.log(`publish=${String(d.publish)}`);

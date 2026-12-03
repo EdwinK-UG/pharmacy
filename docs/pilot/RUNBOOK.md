@@ -924,7 +924,7 @@ stick any more: you press a button.
 
 1. Open **More → Licence**. At the bottom, under **Updates**, you see the version you are using.
 2. Press **Check for updates**. If a newer version exists you see its number and **What is new**.
-3. Choose a quiet moment (no customer waiting: it takes about a minute and the app restarts).
+3. Choose a quiet moment with no customer waiting. The update is about 35 MB, so it can take a few minutes on a slow internet line, and when it is ready the app **closes and opens again by itself**. Finish any sale first and do not sell until it is back.
 4. Press **Update now**, then **Yes, back up and update**.
    - The app first makes an **encrypted backup file** (the same as **Back up now**). If the backup does
      not work, **nothing is updated** and the screen tells you why. You must have set your backup
@@ -937,8 +937,9 @@ stick any more: you press a button.
 
 Good to know:
 
-- **Nothing updates by itself.** It only happens when you press **Update now**. An update is never
-  started in the middle of a sale or a shift.
+- **Nothing updates by itself.** It only happens when you press **Update now**. The app does not check
+  for an open shift or a sale in progress: that is why the screen asks you to pick a quiet moment. (A
+  half-built cart is restored after the restart, as after a power cut.)
 - **A small button "New version … is ready"** appears at the top when an update exists. The app looks
   quietly a short while after you sign in, only when the computer is online, and says nothing if it
   cannot reach the internet. It never slows down selling. Untick **Tell me when an update is available**

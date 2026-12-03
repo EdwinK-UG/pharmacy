@@ -3,7 +3,12 @@ import { backupToFile, hasBackupKeys } from '../backup/actions.js';
 import { Button } from '../ui/components.js';
 import { desktopUpdateApi, updateErrorText, type UpdateCheck, type UpdateProgress } from './api.js';
 import { progressText, tidyNotes, updateNow } from './flow.js';
-import { notifyEnabled, setAvailableVersion, setNotifyEnabled } from './notice.js';
+import {
+  notifyEnabled,
+  setAvailableVersion,
+  setNotifyEnabled,
+  useAvailableVersion,
+} from './notice.js';
 
 type Stage =
   | { kind: 'idle' }
@@ -18,7 +23,7 @@ type Stage =
  * "Updates" on the Licence page (whoever may run backups: the owner by default; desktop app only). It shows the
  * version in use, looks for a newer one on request, shows what changed, and installs it only when
  * the owner presses "Update now": a backup is made first, and if that fails nothing is changed.
- * Never automatic, never during a sale.
+ * Never automatic. The screen tells the owner not to sell while it installs.
  */
 export function UpdatePanel() {
   const api = useRef(desktopUpdateApi()).current;
@@ -81,6 +86,16 @@ export function UpdatePanel() {
       result.ok ? { kind: 'updating', progress: null } : { kind: 'error', message: result.message },
     );
   }, [api]);
+
+  // Coming from the header button ("New version ... is ready"): show the details at once.
+  const known = useAvailableVersion();
+  const autoChecked = useRef(false);
+  useEffect(() => {
+    if (configured && known && !autoChecked.current) {
+      autoChecked.current = true;
+      void check();
+    }
+  }, [configured, known, check]);
 
   if (!api || configured === null) return null;
 
@@ -148,8 +163,10 @@ export function UpdatePanel() {
                 </div>
               )}
               <p>
-                Updating takes about a minute and restarts the app. Please do it when no customer is
-                waiting. Your sales, stock, licence and settings are kept. A backup is made first.
+                The update is about 35 MB, so it can take a few minutes on a slow internet line.
+                When it is ready the app closes and opens again by itself, so please finish any sale
+                first and do not sell until it has restarted. Your sales, stock, licence and
+                settings are kept. A backup is made first.
               </p>
               {!confirming ? (
                 <Button
@@ -191,8 +208,8 @@ export function UpdatePanel() {
           {stage.kind === 'updating' && (
             <p data-testid="update-progress" className="text-sm text-slate-700">
               {stage.progress?.phase === 'installing'
-                ? 'Installing. The app will close and open again by itself...'
-                : progressText(stage.progress?.downloaded ?? 0, stage.progress?.total ?? null)}
+                ? 'Installing. The app will close and open again by itself. Please do not sell until it is back.'
+                : `${progressText(stage.progress?.downloaded ?? 0, stage.progress?.total ?? null)}. The app will close by itself when it is ready: please do not start a sale.`}
             </p>
           )}
           {stage.kind === 'error' && (

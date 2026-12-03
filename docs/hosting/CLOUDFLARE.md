@@ -690,7 +690,7 @@ The workflow **Publish public installer** (the same one as above) now also build
 
 | File | Cache | What it is |
 |---|---|---|
-| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | 1 hour | the signed installer the feed points to |
+| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to |
 | `updates/<brand>/latest.json` | never cached | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
 
 - **Per brand.** An installed Titanium app only asks `updates/titanium/latest.json`, so it only ever receives Titanium-branded

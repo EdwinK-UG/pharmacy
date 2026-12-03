@@ -192,7 +192,7 @@ function AppShell() {
   const retailEnabled = hasRetailPos(profile);
   const wholesaleEnabled = hasWholesaleDesk(profile);
   const showSpikeHarness = false;
-  // In-app updates (desktop app, owner and pharmacist): one quiet check a little while after
+  // In-app updates (desktop app, whoever may run backups: the owner by default): one quiet check a little while after
   // sign-in, behind the first screen. It never blocks selling and stays silent when offline.
   const appUpdateVersion = useAvailableVersion();
   const canCheckUpdates = isTauriRuntime() && auth.can('backup.manage');

@@ -139,3 +139,20 @@ test('check-key exits non-zero for a key mix-up', () => {
   assert.doesNotThrow(() => run('good.sig'));
   assert.throws(() => run('bad.sig'), /Command failed/);
 });
+
+test('decide refuses to overwrite a published feed it cannot read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dec-'));
+  const run = (file) =>
+    execFileSync(
+      process.execPath,
+      ['scripts/publish-updates.mjs', 'decide', '--published', file, '--version', '0.3.0'],
+      { stdio: 'pipe' },
+    );
+  writeFileSync(join(dir, 'html.json'), '<html>oops</html>');
+  writeFileSync(join(dir, 'empty.json'), '{}');
+  writeFileSync(join(dir, 'ok.json'), JSON.stringify({ version: '0.2.0' }));
+  assert.throws(() => run(join(dir, 'html.json')), /Command failed/);
+  assert.throws(() => run(join(dir, 'empty.json')), /Command failed/);
+  assert.equal(run(join(dir, 'ok.json')).toString().trim(), 'publish=true');
+  assert.equal(run('none').toString().trim(), 'publish=true');
+});

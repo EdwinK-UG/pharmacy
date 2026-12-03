@@ -67,6 +67,7 @@ for dir in "${dirs[@]}"; do
     echo "::error::Could not check the '$brand' feed (HTTP '$code'). Run the workflow again; nothing was uploaded for it."
     exit 1
   fi
+  # (an unreadable published feed stops the run here; set -e)
   result="$(node scripts/publish-updates.mjs decide --published "$published" --version "$version" --republish "${REPUBLISH:-false}" 2>"reason-$brand.txt")"
   if [ "$result" != "publish=true" ]; then
     echo "::notice::$brand $version not uploaded. $(cat "reason-$brand.txt")"
@@ -80,7 +81,7 @@ for dir in "${dirs[@]}"; do
   node scripts/publish-updates.mjs feed --meta "$meta" --sig "$dir/$file.sig" --base-url "$BASE_URL" --out "$dir/latest.json"
 
   # The installer first, the feed LAST, so the feed never points at a file that is not there yet.
-  put "updates/$brand/$version/$file" "$dir/$file" application/octet-stream "public, max-age=3600"
+  put "updates/$brand/$version/$file" "$dir/$file" application/octet-stream "no-cache"
   put "updates/$brand/latest.json" "$dir/latest.json" application/json "no-cache"
   echo "Published the $brand $version update."
   summary "- **$brand $version**: published to $feed_url"

@@ -13,8 +13,8 @@
 //!   older build can never be pushed onto a till (a downgrade is refused). `version_is_newer`
 //!   repeats that check here so the screen can never offer one either.
 //! - The backup before an update is made by the web app (it owns the encryption keys) and is
-//!   confirmed to this module by `update_install(backup_confirmed: true)`; nothing is installed
-//!   without it.
+//!   confirmed to this module by `update_install(backup_confirmed: true)`. The web flow is the real
+//!   check; the flag only guards against a caller that skips that flow.
 //! - Installing keeps the SQLite file, the licence and the settings (they live in the user's
 //!   data folder, not in the install folder); database migrations run on the next start as always.
 //!
@@ -39,6 +39,9 @@ pub struct UpdateState {
 struct Inner {
     /// True once the build carried an `updater` section and the plugin was registered.
     configured: bool,
+    /// This build's update channel (the brand), read from its feed address. An update file must
+    /// carry this channel's name in its signature (see `signed_file_matches`).
+    channel: String,
     /// The update found by the last check, waiting for "Update now".
     pending: Option<Update>,
     progress: Progress,
@@ -87,14 +90,85 @@ pub struct CheckResult {
 /// Registers the updater plugin when (and only when) the build config has an `updater` section.
 /// Called from `setup`, where the merged build config is available.
 pub fn register(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let configured = app.config().plugins.0.contains_key("updater");
-    if configured {
-        app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
-    }
-    if let Ok(mut inner) = app.state::<UpdateState>().inner.lock() {
-        inner.configured = configured;
+    // Updates are optional; starting the till is not. Any problem here means "not set up", never a
+    // till that will not open.
+    let section = app.config().plugins.0.get("updater").cloned();
+    let Some(section) = section else {
+        return Ok(());
+    };
+    let channel = channel_from_config(&section);
+    match (channel, app.handle().plugin(tauri_plugin_updater::Builder::new().build())) {
+        (Some(channel), Ok(())) => {
+            if let Ok(mut inner) = app.state::<UpdateState>().inner.lock() {
+                inner.configured = true;
+                inner.channel = channel;
+            }
+        }
+        (None, _) => eprintln!("updates: the feed address has no brand channel; updates are off"),
+        (_, Err(e)) => eprintln!("updates: could not start the updater ({e}); updates are off"),
     }
     Ok(())
+}
+
+/// The brand channel from the feed address `.../updates/<brand>/latest.json`.
+fn channel_from_config(section: &serde_json::Value) -> Option<String> {
+    let url = section.get("endpoints")?.get(0)?.as_str()?;
+    channel_from_endpoint(url)
+}
+
+fn channel_from_endpoint(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let mut parts = path.rsplit('/');
+    let _file = parts.next()?;
+    let channel = parts.next()?;
+    let ok = !channel.is_empty()
+        && channel.len() <= 41
+        && channel.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    ok.then(|| channel.to_string())
+}
+
+/// Minimal standard base64 decoder (the signature field is base64 of the minisign text).
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for c in input.trim().bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// The file name the signing step recorded in the SIGNED trusted comment
+/// (`trusted comment: timestamp:...\tfile:<name>`), from the feed's `signature` field.
+fn signed_file_name(signature_b64: &str) -> Option<String> {
+    let text = String::from_utf8(base64_decode(signature_b64)?).ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix("trusted comment:"))?;
+    line.split('\t')
+        .find_map(|part| part.trim().strip_prefix("file:"))
+        .map(str::to_string)
+}
+
+/// The version and the brand are not signed fields of the feed, but the file NAME is signed, and
+/// the publish step names every file `<brand>-<version>-x64-setup.exe`. So a feed that points a
+/// brand at another brand's file, or at an older file labelled with a newer version, is refused
+/// even though the signature itself is genuine. (A tampered comment fails the plugin's own check.)
+pub fn signed_file_matches(channel: &str, version: &str, signature_b64: &str) -> bool {
+    signed_file_name(signature_b64)
+        .is_some_and(|name| name == format!("{channel}-{version}-x64-setup.exe"))
 }
 
 /// Dotted numeric version compare ("0.2.10" > "0.2.9"); a pre-release tag after `-` or build
@@ -177,9 +251,13 @@ pub async fn update_check(
     state: State<'_, UpdateState>,
 ) -> Result<CheckResult, String> {
     let current = app.package_info().version.to_string();
-    if !lock(&state)?.configured {
-        return Err("Updates are not set up in this copy of the app.".to_string());
-    }
+    let channel = {
+        let inner = lock(&state)?;
+        if !inner.configured {
+            return Err("Updates are not set up in this copy of the app.".to_string());
+        }
+        inner.channel.clone()
+    };
     let updater = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
@@ -188,7 +266,10 @@ pub async fn update_check(
     let found = updater.check().await.map_err(|e| friendly(&e))?;
     let mut inner = lock(&state)?;
     match found {
-        Some(update) if version_is_newer(&current, &update.version) => {
+        Some(update)
+            if version_is_newer(&current, &update.version)
+                && signed_file_matches(&channel, &update.version, &update.signature) =>
+        {
             let result = CheckResult {
                 available: true,
                 current_version: current,
@@ -199,7 +280,8 @@ pub async fn update_check(
             inner.pending = Some(update);
             Ok(result)
         }
-        // Nothing newer (or the feed offered the same or an older build, which is never installed).
+        // Nothing newer, or the feed offered the same or an older build, or a file that is not
+        // this brand's file for that version: none of these is ever installed.
         _ => {
             inner.pending = None;
             Ok(CheckResult {
@@ -289,7 +371,39 @@ pub fn update_progress(state: State<'_, UpdateState>) -> Progress {
 
 #[cfg(test)]
 mod tests {
-    use super::version_is_newer;
+    use super::{channel_from_endpoint, signed_file_matches, signed_file_name, version_is_newer};
+
+    /// A real signature (made with a throw-away key) of a file named `default-0.3.1-x64-setup.exe`.
+    const SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSL3JCZlZlWHc4dlZEellvaGpOZ0I5SUp0SWtSMStHQnc4ZWFmaGV6RlpLRjV5NlROeG9uUDFZbnIrellUb3NhaEx4bDYyY2NiYkJhcTRKQ1VMLzFKVEk3L2ZLUVlpUWcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjY1MjQxCWZpbGU6ZGVmYXVsdC0wLjMuMS14NjQtc2V0dXAuZXhlClpSSnNUVWh6RGpGZWIxSGJOUFE3VDZPOVRNcksza1JJQ0ZYaEdBTmFZV3Irb2JKUzdaOVNpdHdiYTB3eUhvZlZnTmpPM24xQlBhV1N0WDNTRmhPdENBPT0K";
+
+    #[test]
+    fn the_signed_file_name_binds_brand_and_version() {
+        assert_eq!(
+            signed_file_name(SIG).as_deref(),
+            Some("default-0.3.1-x64-setup.exe")
+        );
+        assert!(signed_file_matches("default", "0.3.1", SIG));
+        // another brand's file, an older file labelled newer, or garbage: all refused
+        assert!(!signed_file_matches("titanium", "0.3.1", SIG));
+        assert!(!signed_file_matches("default", "9.9.9", SIG));
+        assert!(!signed_file_matches("default", "0.3.1", "not base64 !!"));
+        assert!(!signed_file_matches("default", "0.3.1", ""));
+    }
+
+    #[test]
+    fn the_channel_comes_from_the_feed_address() {
+        assert_eq!(
+            channel_from_endpoint("https://downloads.dawatill.app/updates/titanium/latest.json")
+                .as_deref(),
+            Some("titanium")
+        );
+        assert_eq!(
+            channel_from_endpoint("http://127.0.0.1:8099/updates/default/latest.json").as_deref(),
+            Some("default")
+        );
+        assert_eq!(channel_from_endpoint("latest.json"), None);
+        assert_eq!(channel_from_endpoint("https://x/Updates/Bad Name/latest.json"), None);
+    }
 
     #[test]
     fn newer_versions_are_offered() {
