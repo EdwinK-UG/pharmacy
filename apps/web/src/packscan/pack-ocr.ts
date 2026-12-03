@@ -62,7 +62,9 @@ const MAX_SIDE = 1400;
  * Phone photos are large; the models are small. Scales to a working size, and (for the second pass)
  * stretches the contrast, which brings out grey inkjet dots on varnish.
  */
-export async function prepareImage(blob: Blob, mode: 'plain' | 'contrast'): Promise<Blob> {
+export type PrepareMode = 'plain' | 'contrast' | 'rotate90' | 'rotate270';
+
+export async function prepareImage(blob: Blob, mode: PrepareMode): Promise<Blob> {
   // A 50 MP phone photo decoded in full is ~200 MB: let the decoder scale big files while it reads.
   const bitmap =
     blob.size > 1_500_000
@@ -77,11 +79,20 @@ export async function prepareImage(blob: Blob, mode: 'plain' | 'contrast'): Prom
     bitmap.close();
     return blob;
   }
-  const canvas = new OffscreenCanvas(w, h);
+  const sideways = mode === 'rotate90' || mode === 'rotate270';
+  const canvas = new OffscreenCanvas(sideways ? h : w, sideways ? w : h);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     bitmap.close();
     return blob;
+  }
+  // Phone photos often arrive turned 90 degrees with no orientation tag: the reader can turn them.
+  if (mode === 'rotate90') {
+    ctx.translate(h, 0);
+    ctx.rotate(Math.PI / 2);
+  } else if (mode === 'rotate270') {
+    ctx.translate(0, w);
+    ctx.rotate(-Math.PI / 2);
   }
   ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close();
@@ -122,6 +133,20 @@ export async function prepareImage(blob: Blob, mode: 'plain' | 'contrast'): Prom
   return canvas.convertToBlob({ type: 'image/png' });
 }
 
+/**
+ * True when the text the OCR returned looks turned on its side: many tall, narrow boxes (a rotated
+ * line comes back as single-character tokens). The median width / height of the boxes is below 1.
+ */
+export function looksSideways(lines: readonly OcrLine[]): boolean {
+  if (lines.length === 0) return true; // nothing read at all: a sideways photo is a likely reason
+  const ratios = lines.map((l) => l.width / Math.max(1, l.height)).sort((a, b) => a - b);
+  const median = ratios[Math.floor(ratios.length / 2)] ?? 1;
+  return median < 1;
+}
+
+const scoreOf = (f: PackExtraction): number =>
+  (f.expiry[0]?.confidence ?? 0) + (f.batch[0]?.confidence ?? 0);
+
 export interface PackReading {
   lines: OcrLine[];
   fields: PackExtraction;
@@ -146,7 +171,7 @@ export async function readPackPhoto(
     const { decodeDataMatrixFromBlob } = await import('../pos/zxing-scanner.js');
     return decodeDataMatrixFromBlob(img);
   },
-  prepare: (img: Blob, mode: 'plain' | 'contrast') => Promise<Blob> = prepareImage,
+  prepare: (img: Blob, mode: PrepareMode) => Promise<Blob> = prepareImage,
 ): Promise<PackReading> {
   const t0 = performance.now();
   const plain = await prepare(file, 'plain');
@@ -161,7 +186,25 @@ export async function readPackPhoto(
   // With both batch and expiry from the code there is nothing more to read: skip the second pass.
   // A second pass (contrast stretched, for faint grey print) costs as much as the first, so it runs
   // only when no expiry was found; a missing batch alone does not trigger it.
-  if (fields.expiry.length === 0 && !code?.expiryIso) {
+  // Nothing found and the text looks sideways: try the photo turned 90 and 270 degrees, keep the best.
+  let turned = false;
+  if (
+    fields.expiry.length === 0 &&
+    fields.batch.length === 0 &&
+    !code?.expiryIso &&
+    looksSideways(first)
+  ) {
+    for (const mode of ['rotate90', 'rotate270'] as const) {
+      const alt = await recognize(await prepare(file, mode)).catch(() => [] as OcrLine[]);
+      const fa = extractPackFields(alt);
+      if (scoreOf(fa) > scoreOf(fields)) {
+        lines = alt;
+        fields = fa;
+        turned = true;
+      }
+    }
+  }
+  if (!turned && fields.expiry.length === 0 && !code?.expiryIso) {
     const second = await recognize(await prepare(file, 'contrast')).catch(() => []);
     const f2 = extractPackFields(second);
     const score = (f: PackExtraction): number =>

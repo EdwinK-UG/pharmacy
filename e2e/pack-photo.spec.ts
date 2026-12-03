@@ -188,3 +188,45 @@ test('receive: a date with no label is shown as "check this", and the clerk must
   await page.getByTestId('grn-photo-0-expiry-0-use').click();
   await expect(page.getByTestId('grn-line-expiry-0')).toHaveValue('2027-11-30');
 });
+
+test('receive: a photo that arrives turned 90 degrees is still read', async ({ page }) => {
+  test.setTimeout(240_000);
+  await seed(page, []);
+  const turned = async (deg: number): Promise<Buffer> => {
+    const flat = await photo(page, ['Batch No. ZT5012', 'EXP: 11/2027']);
+    const b64 = await page.evaluate(
+      async ([data, d]) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${data as string}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.height;
+        c.height = img.width;
+        const g = c.getContext('2d') as CanvasRenderingContext2D;
+        g.translate(c.width / 2, c.height / 2);
+        g.rotate(((d as number) * Math.PI) / 180);
+        g.drawImage(img, -img.width / 2, -img.height / 2);
+        return c.toDataURL('image/png').split(',')[1] as string;
+      },
+      [flat.toString('base64'), deg] as const,
+    );
+    return Buffer.from(b64, 'base64');
+  };
+  await page.getByTestId('nav-receiving').click();
+  for (const deg of [90, 270]) {
+    await page.getByTestId('grn-add-line-btn').click();
+    const idx = deg === 90 ? 0 : 1;
+    await page.getByTestId(`grn-line-product-${String(idx)}`).selectOption('prod-e2e-pcm');
+    await page.getByTestId(`grn-photo-${String(idx)}-file`).setInputFiles({
+      name: `turned-${String(deg)}.png`,
+      mimeType: 'image/png',
+      buffer: await turned(deg),
+    });
+    await expect(page.getByTestId(`grn-photo-${String(idx)}-batch-0-value`)).toHaveText('ZT5012', {
+      timeout: 150_000,
+    });
+    await expect(page.getByTestId(`grn-photo-${String(idx)}-expiry-0-value`)).toContainText(
+      '11/2027',
+    );
+  }
+});

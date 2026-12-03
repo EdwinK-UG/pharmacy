@@ -61,3 +61,60 @@ describe('readPackPhoto: the 2D code path', () => {
     expect(r.fields.expiry[0]?.month).toBe('2027-06');
   });
 });
+
+describe('readPackPhoto: a photo turned on its side', () => {
+  const tall = (t: string, i: number): OcrLine => ({
+    text: t,
+    confidence: 0.9,
+    x: 10 + i * 30,
+    y: 10,
+    width: 14,
+    height: 40,
+  });
+  const sideways = ['B', '.', 'N', 'o', 'E', 'X'].map(tall);
+  // The blob type says how the image was prepared.
+  const prepareTagged = (_img: Blob, mode: string) =>
+    Promise.resolve(new Blob(['p'], { type: mode }));
+
+  it('single-character tall tokens are recognised as sideways text', async () => {
+    const { looksSideways } = await import('./pack-ocr.js');
+    expect(looksSideways(sideways)).toBe(true);
+    expect(looksSideways([line('B.No. A1234  EXP 06/2027')])).toBe(false);
+    expect(looksSideways([])).toBe(true); // nothing read at all is also worth a turn
+  });
+
+  it('retries at 90 and 270 degrees when nothing parsed, and keeps the reading that parses', async () => {
+    const seen: string[] = [];
+    const recognize = vi.fn((img: Blob) => {
+      seen.push(img.type);
+      return Promise.resolve(
+        img.type === 'rotate270' ? [line('B.No. A1234  EXP 06/2027')] : sideways,
+      );
+    });
+    const r = await readPackPhoto(file, recognize, () => Promise.resolve(null), prepareTagged);
+    expect(seen).toEqual(['plain', 'rotate90', 'rotate270']);
+    expect(r.fields.batch[0]?.value).toBe('A1234');
+    expect(r.fields.expiry[0]?.month).toBe('2027-06');
+  });
+
+  it('upright text that simply has no expiry is not turned', async () => {
+    const seen: string[] = [];
+    const recognize = vi.fn((img: Blob) => {
+      seen.push(img.type);
+      return Promise.resolve([line('PANADOL'), line('Paracetamol Tablets'), line('500 mg')]);
+    });
+    await readPackPhoto(file, recognize, () => Promise.resolve(null), prepareTagged);
+    expect(seen).not.toContain('rotate90');
+    expect(seen).toEqual(['plain', 'contrast']);
+  });
+
+  it('when neither turn parses, the contrast pass still runs', async () => {
+    const seen: string[] = [];
+    const recognize = vi.fn((img: Blob) => {
+      seen.push(img.type);
+      return Promise.resolve(sideways);
+    });
+    await readPackPhoto(file, recognize, () => Promise.resolve(null), prepareTagged);
+    expect(seen).toEqual(['plain', 'rotate90', 'rotate270', 'contrast']);
+  });
+});
