@@ -108,3 +108,33 @@ test('receive: a scanned GS1 pack fills the blank batch and expiry of its line, 
   await expect(page.getByTestId('grn-line-batch-frompack-0')).toHaveCount(0);
   await expect(page.getByTestId('grn-line-expiry-frompack-0')).toBeVisible();
 });
+
+test('count screen: a real wedge sends FNC1 as Ctrl+], so the serial never becomes the batch; the exact expiry day is kept', async ({
+  page,
+}) => {
+  await seed(page);
+  await openCount(page);
+  const search = page.getByTestId('oc-search');
+  await search.click();
+  // The way a USB scanner types: characters, then Ctrl+] for FNC1, then the serial, then Enter.
+  await page.keyboard.type('01061611001234561728061510B24017');
+  await page.keyboard.press('Control+BracketRight');
+  await page.keyboard.type('21SN0099887');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('oc-batch')).toHaveValue('B24017');
+  await expect(page.getByTestId('oc-expiry')).toHaveValue('15/06/2028');
+  await page.getByTestId('oc-qty').fill('1');
+  await page.getByTestId('oc-save').click();
+  await expect(page.getByTestId('oc-line').first()).toContainText('batch B24017');
+  expect(
+    await page.evaluate(() =>
+      (
+        window as unknown as { __DAWA_TEST_BATCHES__: () => Promise<{ expiryDate: string }[]> }
+      ).__DAWA_TEST_BATCHES__(),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ batchNo: 'B24017', expiryDate: '2028-06-15' }),
+    ]),
+  );
+});

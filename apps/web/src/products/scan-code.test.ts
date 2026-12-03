@@ -29,6 +29,7 @@ describe('packFieldsFromScan', () => {
       batchNo: 'B24017',
       expiryIso: '2028-06-30',
       expiryMmYyyy: '06/2028',
+      expiryField: '06/2028',
       hadSerial: true,
     });
   });
@@ -72,5 +73,23 @@ describe('packFieldsFromScan', () => {
     expect(barcodeFromScan('(01)06161100123456(17)281399(10)L')).toBe(
       '(01)06161100123456(17)281399(10)L',
     );
+  });
+});
+
+describe('packFieldsFromScan: lost separators and exact expiry days', () => {
+  it('a separator-less 10...21 string gives no batch (the serial may be glued on), keeps the expiry', () => {
+    const f = packFieldsFromScan('0106161100123456172806151 0B2401721SN0099887'.replace(' ', ''));
+    expect(f?.batchNo).toBeNull();
+    expect(f?.expiryIso).toBe('2028-06-15');
+  });
+
+  it('a batch last in the string with no 21 inside is kept', () => {
+    expect(packFieldsFromScan('01061611001234561728061510B24017')?.batchNo).toBe('B24017');
+  });
+
+  it('the expiry field keeps the exact day unless the date is a month end', () => {
+    expect(packFieldsFromScan('(01)06161100123456(17)280615(10)L')?.expiryField).toBe('15/06/2028');
+    expect(packFieldsFromScan('(01)06161100123456(17)280630(10)L')?.expiryField).toBe('06/2028');
+    expect(packFieldsFromScan('(01)06161100123456(17)280600(10)L')?.expiryField).toBe('06/2028');
   });
 });
