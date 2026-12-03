@@ -331,3 +331,103 @@ describe('extractPackFields: H for M, and an MFG label with no value', () => {
     expect(extractPackFields(rows('Batch B1', 'MFG.', '03/24')).expiry).toEqual([]);
   });
 });
+
+describe('extractPackFields: stacked label column with the values stamped below (round 3)', () => {
+  const none = (r: ReturnType<typeof extractPackFields>) =>
+    expect(r.expiry.map((d) => d.month)).not.toContain('2024-03');
+
+  it('MFG first, then EXP, then the values in the same order', () => {
+    const r = extractPackFields(rows('MFG. DATE:', 'EXP. DATE:', '03/2024', '06/2027'));
+    expect(r.expiry[0]?.month).toBe('2027-06');
+    expect(r.mfg[0]?.month).toBe('2024-03');
+    none(r);
+  });
+
+  it('EXP first, then MFG, values in the same order; and with a batch row above or below', () => {
+    const a = extractPackFields(rows('EXP. DATE:', 'MFG. DATE:', '06/2027', '03/2024'));
+    expect(a.expiry[0]?.month).toBe('2027-06');
+    expect(a.mfg[0]?.month).toBe('2024-03');
+    const b = extractPackFields(
+      rows('B.NO. K12', 'MFG. DATE:', 'EXP. DATE:', '03/2024', '06/2027'),
+    );
+    expect(top(b)).toEqual({ batch: 'K12', expiry: '2027-06' });
+    const c = extractPackFields(rows('MFG. DATE:', 'EXP. DATE:', '03/2024', '06/2027', 'K12'));
+    expect(c.expiry[0]?.month).toBe('2027-06');
+    none(c);
+  });
+
+  it('only one value stamped: neither is offered as the expiry', () => {
+    const r = extractPackFields(rows('MFG. DATE:', 'EXP. DATE:', '03/2024'));
+    expect(r.expiry).toEqual([]);
+  });
+});
+
+describe('extractPackFields: US and day-month-name dates keep their day (round 3)', () => {
+  it.each([
+    ['EXP 06/30/2027', '2027-06-30'],
+    ['EXP: 12/31/2026', '2026-12-31'],
+    ['EXP JUN 30 2027', '2027-06-30'],
+    ['EXP: JUN 15, 2027', '2027-06-15'],
+    ['EXP 2027-JUN-15', '2027-06-15'],
+    ['EXP: 14-MAR-2027', '2027-03-14'],
+    ['EXP 15JUN2027', '2027-06-15'],
+    ['EXP 15/JUN/2027', '2027-06-15'],
+    ['EXP 15 06 2027', '2027-06-15'],
+  ])('%s -> %s', (text, iso) => {
+    const r = extractPackFields(rows(text));
+    expect(r.expiry[0]?.iso).toBe(iso);
+    expect(r.expiry[0]?.hasDay).toBe(true);
+  });
+
+  it('MFG and EXP both as DD-MMM-YYYY', () => {
+    const r = extractPackFields(rows('MFG: 15-MAR-2024 EXP: 14-MAR-2027'));
+    expect(r.expiry[0]?.iso).toBe('2027-03-14');
+    expect(r.mfg[0]?.iso).toBe('2024-03-15');
+  });
+
+  it('a month-first US MFG date is not read as month/year', () => {
+    const r = extractPackFields(rows('EXP: 12/31/2026', 'MFG: 01/15/2024'));
+    expect(r.mfg[0]?.iso).toBe('2024-01-15');
+  });
+
+  it('ordinary forms still read as before', () => {
+    expect(extractPackFields(rows('EXP 06/27')).expiry[0]?.month).toBe('2027-06');
+    expect(extractPackFields(rows('EXP AUG-27 JAN-29')).expiry.length).toBeGreaterThan(0);
+    expect(extractPackFields(rows('K07 06/27 03/24')).expiry[0]?.month).toBe('2027-06');
+  });
+
+  it('D.O.E. / DOE is an expiry label', () => {
+    const r = extractPackFields(rows('DOM: 03/2024', 'DOE: 06/2027'));
+    expect(r.expiry[0]?.source).toBe('labelled');
+    expect(r.expiry[0]?.month).toBe('2027-06');
+  });
+});
+
+describe('extractPackFields: more garbled MFG labels (round 3)', () => {
+  it('MF0.DATE, a bare Mf and AFG.DATE are manufacture labels', () => {
+    expect(extractPackFields(rows('Exp.Date', 'MF0.DATE 2026-11')).expiry).toEqual([]);
+    expect(extractPackFields(rows('Batch H49', 'EXP', 'Mf', '2026.12')).expiry).toEqual([]);
+    const r = extractPackFields(rows('L0t P42', 'EXP', 'AFG.DATE', '00/28', '10/26'));
+    expect(r.expiry.map((d) => d.month)).not.toContain('2026-10');
+  });
+});
+
+it('a stray letter in front of MFG (PMFG) still makes it a manufacture label', () => {
+  expect(extractPackFields(rows('BN FG9895', 'EXP', 'PMFG NOV 2026')).expiry).toEqual([]);
+});
+
+describe('extractPackFields: garbled EXP labels and same-month guard (round 3)', () => {
+  it('Expir / Expirj are expiry labels, so a stacked block is paired correctly', () => {
+    const a = extractPackFields(
+      rows('Batch No. DF5525', 'Expir', 'MFG.0ATE', '05/2029', '04/2027'),
+    );
+    expect(a.expiry[0]?.month).toBe('2029-05');
+    const b = extractPackFields(rows('L0t KG4563', 'Expirj', 'Mfd.', '15/02/2028', '15/07/2026'));
+    expect(b.expiry[0]?.month).toBe('2028-02');
+  });
+
+  it('an unreadable value beside the MFG date never turns the MFG date into the expiry', () => {
+    const r = extractPackFields(rows('B.NO: F601-M', 'EXP', 'Mfg', 'V-27', '0CT-25'));
+    expect(r.expiry.map((d) => d.month)).not.toContain('2025-10');
+  });
+});

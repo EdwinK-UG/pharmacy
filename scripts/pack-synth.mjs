@@ -56,6 +56,8 @@ function fmt(y, m, kind) {
   if (kind === 'MM/YY') return `${mm}/${String(y).slice(2)}`;
   if (kind === 'MMM YYYY') return `${MON[m - 1]} ${y}`;
   if (kind === 'MMM-YY') return `${MON[m - 1]}-${String(y).slice(2)}`;
+  if (kind === 'DD-MMM-YYYY') return `15-${MON[m - 1]}-${y}`;
+  if (kind === 'MM/DD/YYYY') return `${mm}/15/${y}`; // US style
   if (kind === 'YYYY-MM') return `${y}-${mm}`;
   if (kind === 'YYYY.MM') return `${y}.${mm}`;
   return `${String(15).padStart(2, '0')}/${mm}/${y}`; // DD/MM/YYYY
@@ -80,6 +82,8 @@ export function buildSpecs(count, seed) {
       'DD/MM/YYYY',
       'YYYY-MM',
       'YYYY.MM',
+      'DD-MMM-YYYY',
+      'MM/DD/YYYY',
     ]);
     const letters = 'ABCDEFGHKLMNPRTXZ';
     const batch = pick([
@@ -102,6 +106,8 @@ export function buildSpecs(count, seed) {
       'header_exp_first',
       'exp_missing',
       'mfg_missing',
+      'stacked_mfg_first',
+      'stacked_exp_first',
     ]);
     const bl = pick(BATCH_LABELS);
     const el = pick(EXP_LABELS);
@@ -115,6 +121,9 @@ export function buildSpecs(count, seed) {
     else if (layout === 'header') lines = [`${bl}   ${ml}   ${el}`, `${batch}   ${md}   ${ed}`];
     else if (layout === 'header_exp_first')
       lines = [`${bl}   ${el}   ${ml}`, `${batch}   ${ed}   ${md}`];
+    else if (layout === 'stacked_mfg_first') lines = [`${ml}`, `${el}`, `${md}`, `${ed}`, batch];
+    else if (layout === 'stacked_exp_first')
+      lines = [`${bl} ${batch}`, `${el}`, `${ml}`, `${ed}`, `${md}`];
     else if (layout === 'mfg_missing')
       lines = [`${bl} ${batch}`, `${ml}`, `${el} ${ed}`]; // MFG value lost
     else lines = [`${bl} ${batch}`, `${el}`, `${ml} ${md}`]; // the expiry value is not printed or lost

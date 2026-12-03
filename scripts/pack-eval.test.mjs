@@ -48,6 +48,8 @@ test('batch, expiry and product matching', () => {
   assert.equal(monthOfRaw('03/25'), '2025-03');
   assert.equal(monthOfRaw('2027-06'), '2027-06');
   assert.equal(monthOfRaw('2027.06'), '2027-06');
+  assert.equal(monthOfRaw('01/15/2024'), '2024-01'); // month first when the middle part is above 12
+  assert.equal(monthOfRaw('15-MAR-2027'), '2027-03');
   assert.ok(productMatches('Panadol Extra 500mg tablets', 'Panadol Extra', '500MG'));
   assert.ok(productMatches('Coartem 20/120', 'Coartem Dispersible Tablets', '20MG + 120MG'));
   assert.ok(!productMatches('Panadol 500mg', 'Panadol', '1000MG'));
@@ -120,7 +122,7 @@ test('synthetic specs are reproducible and cover every print condition and layou
   assert.deepEqual(a, buildSpecs(48, 7));
   assert.notDeepEqual(a, buildSpecs(48, 8));
   assert.equal(new Set(a.map((s) => s.tier.name)).size, 4);
-  assert.equal(new Set(a.map((s) => s.layout)).size, 7);
+  assert.equal(new Set(a.map((s) => s.layout)).size, 9);
   assert.ok(
     a.some((s) => /^20\d\d[-.]\d\d$/.test(s.expiryRaw)) ||
       buildSpecs(200, 7).some((s) => /^20\d\d[-.]\d\d$/.test(s.expiryRaw)),

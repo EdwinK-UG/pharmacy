@@ -49,7 +49,14 @@ export function monthOfRaw(raw) {
   let m = /(20\d{2})\s*[/.-]\s*(\d{1,2})(?!\d)/.exec(s);
   if (m) return `${m[1]}-${m[2].padStart(2, '0')}`;
   m = /(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})/.exec(s);
-  if (m) return `${m[3]}-${m[2].padStart(2, '0')}`;
+  if (m) {
+    // day first (Uganda); month first only when the middle part cannot be a month (06/30/2027)
+    const monthFirst = Number(m[2]) > 12 && Number(m[1]) <= 12;
+    return `${m[3]}-${(monthFirst ? m[1] : m[2]).padStart(2, '0')}`;
+  }
+  m = /(\d{1,2})[\s\-./]*([A-Z]{3})[A-Z]*[\s\-./']*(\d{4})/.exec(s);
+  if (m && MONTHS.includes(m[2]))
+    return `${m[3]}-${String(MONTHS.indexOf(m[2]) + 1).padStart(2, '0')}`;
   m = /(\d{1,2})\s*[/.-]\s*(\d{4}|\d{2})(?!\d)/.exec(s);
   if (m) return `${m[2].length === 2 ? `20${m[2]}` : m[2]}-${m[1].padStart(2, '0')}`;
   m = /([A-Z]{3})[A-Z]*[\s\-./']*(\d{4}|\d{2})(?!\d)/.exec(s);
