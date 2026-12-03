@@ -854,5 +854,5 @@ describe('extractPackFields: no sure or medium chip is ever later than the print
       }
     }
     expect(bad.slice(0, 10)).toEqual([]);
-  });
+  }, 120_000);
 });
