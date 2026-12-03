@@ -256,14 +256,20 @@ export function evaluateInvoice(
   if (untranscribed) {
     bump('diag.excluded.untranscribed.invoices');
     bump('diag.excluded.untranscribed.linesRead', predAll.lines.length);
-    pred = { ...predAll, lines: [] };
+    // keep every read line for scoring: with an empty truth list nothing can be missed, and a file
+    // that says "not transcribed" but lists some rows still gets its recall and fields scored
     countPrecision = false;
   } else if (partly) {
     const truthPages = new Set(
       truth.line_items.map((l) => l.page).filter((p): p is number => typeof p === 'number'),
     );
     const stats = predAll.pageStats;
-    if (truthPages.size > 0 && stats && stats.length === truth.images.length) {
+    if (
+      truthPages.size > 0 &&
+      stats &&
+      stats.length === truth.images.length &&
+      stats.reduce((n, ps) => n + ps.lines, 0) === predAll.lines.length
+    ) {
       // Predicted lines come page by page: keep those on pages that have truth rows.
       const keep: PredLine[] = [];
       let at = 0;
@@ -341,7 +347,7 @@ export function evaluateInvoice(
   // Lines -----------------------------------------------------------------------------------
   const tl = truth.line_items;
   c.lines.truth = tl.length;
-  c.lines.predicted = pred.lines.length;
+  c.lines.predicted = predAll.lines.length; // lines read; precision uses precisionPredicted
   const alignment = alignLines(
     pred.lines.map((l) =>
       toAlignable(

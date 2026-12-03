@@ -318,8 +318,15 @@ describe('precision counts only lines the truth covers', () => {
     expect(c.lines.precisionPredicted).toBe(0);
     expect(c.diag['diag.excluded.untranscribed.invoices']).toBe(1);
     expect(c.diag['diag.excluded.untranscribed.linesRead']).toBe(12);
+    expect(c.lines.predicted).toBe(12);
     expect(Object.keys(c.diag).some((k) => k.startsWith('diag.unmatchedPred.'))).toBe(false);
     expect(summarize(c, 1).lines.precision).toBeNull();
+  });
+  it('a not-transcribed file that still lists rows keeps recall and fields scored', () => {
+    const t = { ...truth, line_items_status: 'not transcribed' };
+    const c = evaluateInvoice(t, goodPred);
+    expect(c.lines.matched).toBe(goodPred.lines.length);
+    expect(c.lines.precisionPredicted).toBe(0);
   });
   it('an empty line_items list counts as untranscribed even without a status', () => {
     const c = evaluateInvoice({ ...truth, line_items: [] }, { ...goodPred, lines: read(3, 1) });
