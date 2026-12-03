@@ -133,15 +133,48 @@ Each is switchable so the private set can be A/B-tested without a code change
 gallery and WhatsApp images often are) or upside down still gives OCR tokens, but as tall thin boxes of
 single characters (90 / 270 degrees) or low-confidence gibberish (180). No header is found, so no
 lines come out. `readPhotoPages` therefore checks every photo: a **landscape** photo skips the full
-pass and tries 90 then 270 degrees on a 768 px copy ; a portrait
-photo whose full pass does not look upright (median box aspect below 1, mean confidence below 0.85, or
-few word-like tokens) tries the candidate turns on the small copy, scored by mean confidence x
-share of word-like tokens x box aspect, and is read again if one clearly wins (1.25x). A page that
+pass and tries 90 then 270 degrees on a 768 px copy. A turn is accepted only if the probe reads like
+upright text (8+ tokens, wide boxes, confidence 0.75 or more): PaddleOCR reads upright text turned
+sideways well, but in tall boxes, so a score alone must never turn a page; otherwise the page is read as
+stored. A portrait photo (or a landscape one no probe accepted) whose full pass does not look upright
+(median box aspect below 1, mean confidence below 0.85, or few word-like tokens) tries the candidate
+turns on the small copy, scored by mean confidence x share of word-like tokens x box aspect, and is
+read again if one clearly wins (1.25x). The page as stored is scored on the same small copy (like with
+like), and no turn is OCRed twice for a page. A page that
 already reads upright costs nothing but a 768 px decode. The chosen rotation and the number of
 probes are in `perImage[].preprocess.rotationDeg` / `orientationProbes`, the time in
 `timings.orientationMs`. Measured here (synthetic, wasm): about 2 s extra for a page that needs one
 probe, about 5 s when both 90 and 270 are tried; the pilot PC will be slower, so do not expect the
 1.5 s target on sideways pages.
+
+Always on since the first private-set run (found there, reproduced on synthetic fixtures):
+- **Columns carry across the pages of one invoice** whether or not `layout-memory` is on: a continuation
+  page rarely prints a header, so the previous page's column bands are used (fractions of the page width).
+- **Sr.No takes only short figures:** a token with a word in it is never assigned to the serial-number
+  column, even when its header box is read wide and overlaps the description.
+- **Header cells read as one OCR box** ("Description of Goods Quantity") are split at the second keyword.
+- **Row slope, always on, no image work.** With a header found, the slope comes from the header keywords
+  (Description, Quantity, Batch, Rate, Amount ...: one row, 4 to 8 points across the page, topmost short
+  token per keyword, median over pairs). Without one, from NEIGHBOURING tokens of a row only (a little to
+  the right, less than 0.9 text heights apart in y). Sharpness over all tokens is used only to confirm:
+  it is ambiguous when the drift across the table is about one row pitch (a slope that shifts the far-left
+  descriptions by exactly one row sharpens the rows equally well, and every row then loses its
+  description). Applied above ~0.2 degrees, only for row grouping.
+- **Thresholds follow the text height**, not pixels (row tolerance, label offsets), so the same page at
+  2200 or 3000 px groups alike.
+- **A box over two cells** ("ITEM NAME 5 Pkt") is split at the column boundary when the right-hand part
+  reads as a figure and at least 30 % of the box lies in that column.
+- **Upright without confidence:** two invoice words read (Description, Quantity, Batch ...) mark a page
+  upright whatever the mean confidence of a dot-matrix photo is, so such pages pay no orientation probe;
+  the orientation score also uses the share of consistently cased tokens (upside-down text reads as
+  `AeW`-style gibberish) and the invoice-word count.
+- **The OCR reads at most 2200 px on the long side** (`--ocr-max-side` in the harness, or
+  `ocr-max-side=3000` in the app's `localStorage['dawa.reader.flags']`, e.g. `all,ocr-max-side=3000`, to try
+  another value without a release; 800 to 6000 px). Measured
+  here on one photo scaled to different sizes (wasm, one thread): 4000 px 9.8 s, 3000 px 6.6 s, 2200 px
+  4.8 s, 1600 px 4.2 s, 1200 px 3.2 s, with the same number of text boxes found. A photo no larger than
+  the cap goes to the OCR untouched; a larger one is scaled once (one decode per page; the 768 px probe
+  copy is made from it).
 
 Always on (bug fixes the two supplier layouts needed, not flags): `Sr.No`, `Tax` and `per` columns
 are recognised and ignored; column bands come from the gaps between headers and a token goes to the
@@ -155,7 +188,7 @@ defaults in `packages/ingest/src/photo-reader.ts` (`DEFAULT_READER_FLAGS`) accor
 
 ## 5. The synthetic set and the regression gate
 
-`fixtures/synthetic-invoices/` is checked in: 13 invoices (7 of layout A, 6 of layout B), 16 photos, four of them stored sideways (90, 270 degrees) or upside down (180) and one an upright page on a landscape canvas (a phone held sideways; it must NOT be turned), with
+`fixtures/synthetic-invoices/` is checked in: 16 invoices (8 of layout A, 8 of layout B), 19 photos, one of them stored 1.7 times larger (2550 x 3400 px, so the 2200 px cap and its real-codec downscale run in the gate), four of them stored sideways (90, 270 degrees) or upside down (180) and one an upright page on a landscape canvas (a phone held sideways; it must NOT be turned), with
 `truth/*.json` in the format above and `catalogue.csv`. Everything is invented (suppliers, trade
 names, batch numbers); each page says `SYNTHETIC TEST DATA`. Layout A imitates the dot-matrix
 "Tax Invoice" (`Sr.No | Description of Goods | Quantity | Batch | Expiry (dd-Mon-yy) | Rate | Amount | Tax`,
@@ -174,14 +207,20 @@ are about the synthetic renderer, **not** a forecast for real photos):
 
 | Variant (flags) | Line recall | Precision | Qty | Rate | Amount | Batch | Expiry | Grand total | ms/page (median) |
 | --------------- | ----------: | --------: | --: | ---: | -----: | ----: | -----: | ----------: | ---------------: |
-| default (what the app ships) | 50.3 | 46.0 | 50.3 | 50.3 | 50.3 | 45.0 | 45.9 | 46.2 | 4785 |
-| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.4 | 100.0 | 100.0 | 4833 |
+| default (what the app ships) | 99.6 | 100.0 | 99.6 | 97.5 | 98.8 | 91.9 | 97.0 | 100.0 | 4411 |
+| all | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 95.6 | 99.3 | 100.0 | 5105 |
 
 The single-flag rows of the earlier 8-invoice run (baseline 52.9 % recall, `deskew` alone 93.5 %,
 `layout-memory` alone 58.0 %, the others unchanged) are not repeated: the set grew with the rotated
-photos, and `default` is what the app runs. Percent of the 193 truth lines(end-to-end, a missed line counts as wrong). `reference`, `row-check`
+photos, and `default` is what the app runs. Percent of the 241 truth lines (end-to-end, a missed line counts as wrong). `reference`, `row-check`
 and `cleanup` show no change alone: matching and flags do not alter these cells, and the synthetic
 set has no misread row to flag. Their unit tests cover them.
+
+To see where the seconds per page go, the harness page has a timing aid
+(`window.__dawaReader.timeSizes(imageUrl, [4000, 3000, 2200, 1600])`: it re-scales one photo to each
+longest side and returns encode time, OCR time and number of boxes found); it is driven from a small
+Playwright script against `startReaderBrowser` in `scripts/lib/reader-browser.mjs` (not part of
+`reader:eval`). Run it on a private photo, never share the photo or the boxes.
 
 ## 6. Private-set workflow (for the machine that holds the real invoices)
 
@@ -200,6 +239,36 @@ set has no misread row to flag. Their unit tests cover them.
 - Orientation is detected from OCR output only; a page with almost no text (a photo of a pack, a blank sheet) is left as stored.
 - A multi-page invoice is read as pages of one invoice; the GRN archive keeps the **first** photo as
   the original document (carry-over: archive every page).
+- A saved layout that fits a page badly (fewer than 60 % of the rows with qty, rate and amount agree; with fewer than three such rows, none agrees) yields no lines and the app says so ("the saved photo layout did not fit this page").
 - Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the
   columns confirmed again.
 - An expiry that was readable only after repairing an OCR slip is shown amber. Row check flags, it never corrects: the clerk confirms every cell.
+
+## Field accuracy (P2a-3)
+
+With the `cleanup` flag the reader also:
+
+- reads amount cells through OCR slips: the last separator followed by one or two digits is the decimal point, any other separator (`,` `.` `'`) is a thousands separator, and `O`/`I`/`S`/`B` inside an otherwise numeric cell are digits (`92.000.00`, `92'000.00` and `92,000.00` all read 92000);
+- takes the quantity from an `N Pkt` box as the number before the unit, and never from pack text such as `10x10`;
+- repairs ONE misread field of a row from the other two (qty × rate = amount) only when exactly one field has a whole-number replacement within one digit of what was read; the repaired cell is amber;
+- repairs a letter inside a run of digits in a batch (`99O99` → `99099`, amber), never the ends of the token;
+- reads `DD-Mon-YY` and the month slips `0ct`, `Mav`, `Jui`; a day past the month's end clamps to the month's last day.
+
+Speed: a photo taken the same way up as the previous photo in the same read tries that turn first on the small probe copy, so a rotated invoice pays one small probe on its later pages instead of a wasted full pass. Upright pages never probe.
+
+Carried columns (a continuation page without a header) keep the pixel positions measured on the page that had the header, unless that page's size differs by more than 15%: a continuation page's width can be the reach of its totals or amount-in-words text, and scaling by it would move the rate and amount columns.
+
+## Pairing of predicted and truth lines
+
+Lines are paired by an order-preserving alignment on description plus figures (`pairing: order+content`). Rows left unpaired between two pairs, with the same number unpaired on each side, are then paired by ORDER ONLY. These count in the field scores (`fieldsOnTruth` and `fieldsOnMatched`) but not in `matched`, recall or precision, and their number is reported as `lines.orderPaired`. A row read with a noisy description and misread figures is therefore scored against the row it sits in, instead of dropping out of the field scores.
+
+Order-paired rows feed the per-field counters (`fieldsOnTruth`, `fieldsOnMatched`, the failure kinds) but never `matched`, recall, precision or `exactLine`. Such a row also appears in `line.missed` and `line.extra`, so its field failures are a second view of the same row. `fieldsOnMatched` is therefore "given the row is in the right place", not "given the line was found". Field rates from reports with a different `pairing` tag are not comparable.
+
+## Debugging counts (`diag`)
+
+Every report carries `diag`, numbers only (no text, names or values):
+
+- `diag.<source>.<name>`: per page, by how its columns were found (`header`, `carry`, `template`, `none`; the first page of an invoice is `<source>.first`): `pages`, `rows` (rows that reached the figure parse), `droppedNoFigures`, `droppedNoName`, `withRate`, `agreeing` (qty × rate = amount as read), `fitRejected` (the layout-fit check emptied the page) and `emptyPages`.
+- `diag.positional.*`, for invoices where the predicted and truth line counts are equal: `rows`, `sameQtyAmount` (row i read with the same qty and amount as truth row i) and `alignedSameIndex` (rows the alignment paired at the same index). The two should be close; a large gap means the pairing, not the reading, is losing rows.
+
+A qty box that runs into the batch ("20 PktA9AAA999", "3 Pkt 999999") is split into qty and batch with the `cleanup` flag; a leading "Pkt" is stripped from a batch.

@@ -268,6 +268,8 @@ export const SYNTHETIC_DISTRACTORS: Array<
 export interface SyntheticRow {
   serial: number;
   product: SyntheticProduct;
+  /** As printed (the product description, longer when the invoice has wide descriptions). */
+  description: string;
   qty: number;
   /** "5 Pkt" (layout A) or "10 Nos" (layout B). */
   qtyText: string;
@@ -298,6 +300,8 @@ export interface SyntheticInvoiceSpec {
   /** ISO date of the invoice. */
   invoiceDate: string;
   pages: SyntheticPage[];
+  /** The description column header sits to the right of where the descriptions start. */
+  wideDescription?: boolean;
   grandTotal: number;
   /** How the page is photographed. */
   photo: {
@@ -309,6 +313,8 @@ export interface SyntheticInvoiceSpec {
     quarterTurns?: number;
     /** The upright photo sits on a wider (landscape) background, as when a phone is held sideways. */
     landscapeCanvas?: boolean;
+    /** The photo is stored this many times larger (a 12 MP phone photo): exercises the OCR size cap. */
+    outputScale?: number;
   };
 }
 
@@ -338,6 +344,8 @@ export const SYNTHETIC_SUPPLIERS: Record<SyntheticLayout, { name: string; addres
 };
 
 interface PlanItem {
+  /** Descriptions run longer than their header and start left of it (layout A). */
+  wideDescription?: boolean;
   layout: SyntheticLayout;
   rowsPerPage: number[];
   headerOnContinuation: boolean;
@@ -345,7 +353,7 @@ interface PlanItem {
   pen: boolean;
 }
 
-/** The fixed plan of the checked-in set: 7 invoices of layout A and 6 of layout B; four are stored sideways or upside down, one is an upright page on a landscape canvas. */
+/** The fixed plan of the checked-in set: 9 invoices of layout A and 8 of layout B; six are stored sideways or upside down, one is an upright page on a landscape canvas. */
 export const SYNTHETIC_PLAN: PlanItem[] = [
   {
     layout: 'A',
@@ -438,6 +446,37 @@ export const SYNTHETIC_PLAN: PlanItem[] = [
     photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 35, landscapeCanvas: true },
     pen: false,
   },
+  {
+    layout: 'A',
+    rowsPerPage: [12],
+    headerOnContinuation: true,
+    wideDescription: true,
+    photo: { rotationDeg: 1, skew: 0.02, folder: true, seed: 36 },
+    pen: true,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [12],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 2.2, skew: 0, folder: true, seed: 37, quarterTurns: 1 },
+    pen: false,
+  },
+  {
+    layout: 'B',
+    rowsPerPage: [10],
+    headerOnContinuation: true,
+    photo: { rotationDeg: 1, skew: 0.03, folder: true, seed: 38, outputScale: 1.7 },
+    pen: false,
+  },
+  {
+    layout: 'A',
+    rowsPerPage: [14],
+    headerOnContinuation: true,
+    wideDescription: true,
+    // Drift across the table (descriptions far left, amounts at the right) is about one row pitch.
+    photo: { rotationDeg: 2.9, skew: 0, folder: true, seed: 39, quarterTurns: 1 },
+    pen: false,
+  },
 ];
 
 function pad(n: number, w = 2): string {
@@ -496,6 +535,7 @@ export function buildSyntheticInvoices(seed = 2026): SyntheticInvoiceSpec[] {
         rows.push({
           serial,
           product,
+          description: plan.wideDescription ? `${product.description} 10S` : product.description,
           qty,
           qtyText: `${String(qty)} ${unit}`,
           unit,
@@ -522,6 +562,7 @@ export function buildSyntheticInvoices(seed = 2026): SyntheticInvoiceSpec[] {
           : `LMS-${String(20260 + idx * 13)}`,
       invoiceDate,
       pages,
+      ...(plan.wideDescription ? { wideDescription: true } : {}),
       grandTotal,
       photo: plan.photo,
     });
@@ -535,7 +576,7 @@ export function truthFromSpec(spec: SyntheticInvoiceSpec): TruthInvoice {
   spec.pages.forEach((page, pi) => {
     page.rows.forEach((row) => {
       const line: TruthLine = {
-        description: row.product.description,
+        description: row.description,
         pack: null,
         qty: row.qty,
         free_qty: 0,

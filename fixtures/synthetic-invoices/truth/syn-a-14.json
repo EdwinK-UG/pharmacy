@@ -1,0 +1,244 @@
+{
+  "supplier": "NILE VALLEY PHARMA DISTRIBUTORS LTD",
+  "invoice_number": "TI/26/4581",
+  "invoice_date": "2026-02-19",
+  "currency": "UGX",
+  "images": [
+    {
+      "file": "syn-a-14-p1.jpg",
+      "page": 1,
+      "role": "page"
+    }
+  ],
+  "line_items": [
+    {
+      "description": "COFLYN SYRUP 10S",
+      "pack": null,
+      "qty": 21,
+      "free_qty": 0,
+      "batch": "SL20042",
+      "expiry": "2029-10",
+      "expiry_raw": "29-Oct-29",
+      "unit_price": 5300,
+      "amount": 111300,
+      "row_no": 1,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-004"
+    },
+    {
+      "description": "GASTROCALM SUSP 10S",
+      "pack": null,
+      "qty": 9,
+      "free_qty": 0,
+      "batch": "TP4309N",
+      "expiry": "2027-11",
+      "expiry_raw": "15-Nov-27",
+      "unit_price": 5100,
+      "amount": 45900,
+      "row_no": 2,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-014"
+    },
+    {
+      "description": "OMEZOL 20 CAPS 10S",
+      "pack": null,
+      "qty": 6,
+      "free_qty": 0,
+      "batch": "VE21074",
+      "expiry": "2027-04",
+      "expiry_raw": "10-Apr-27",
+      "unit_price": 7500,
+      "amount": 45000,
+      "row_no": 3,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-020"
+    },
+    {
+      "description": "PARAFAST TABS 10S",
+      "pack": null,
+      "qty": 5,
+      "free_qty": 0,
+      "batch": "F270049",
+      "expiry": "2029-01",
+      "expiry_raw": "22-Jan-29",
+      "unit_price": 3950,
+      "amount": 19750,
+      "row_no": 4,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-003"
+    },
+    {
+      "description": "MALARIX DS TABS 10S",
+      "pack": null,
+      "qty": 22,
+      "free_qty": 0,
+      "batch": "FM21059",
+      "expiry": "2029-02",
+      "expiry_raw": "10-Feb-29",
+      "unit_price": 8900,
+      "amount": 195800,
+      "row_no": 5,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-006"
+    },
+    {
+      "description": "AMOXIMAX 500 CAPS 10S",
+      "pack": null,
+      "qty": 24,
+      "free_qty": 0,
+      "batch": "MC3710C",
+      "expiry": "2029-05",
+      "expiry_raw": "14-May-29",
+      "unit_price": 14950,
+      "amount": 358800,
+      "row_no": 6,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-002"
+    },
+    {
+      "description": "BETAFLAM GEL 10S",
+      "pack": null,
+      "qty": 12,
+      "free_qty": 0,
+      "batch": "VL3098P",
+      "expiry": "2028-08",
+      "expiry_raw": "20-Aug-28",
+      "unit_price": 2900,
+      "amount": 34800,
+      "row_no": 7,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-009"
+    },
+    {
+      "description": "ZEDOCEF 250 TABS 10S",
+      "pack": null,
+      "qty": 4,
+      "free_qty": 0,
+      "batch": "FY20055",
+      "expiry": "2029-12",
+      "expiry_raw": "28-Dec-29",
+      "unit_price": 25250,
+      "amount": 101000,
+      "row_no": 8,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-001"
+    },
+    {
+      "description": "ZINCOVIT DROPS 10S",
+      "pack": null,
+      "qty": 21,
+      "free_qty": 0,
+      "batch": "LB9432B",
+      "expiry": "2027-05",
+      "expiry_raw": "15-May-27",
+      "unit_price": 3500,
+      "amount": 73500,
+      "row_no": 9,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-017"
+    },
+    {
+      "description": "NOVAGYL 400 TABS 10S",
+      "pack": null,
+      "qty": 19,
+      "free_qty": 0,
+      "batch": "DG5467P",
+      "expiry": "2027-10",
+      "expiry_raw": "05-Oct-27",
+      "unit_price": 3950,
+      "amount": 75050,
+      "row_no": 10,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-005"
+    },
+    {
+      "description": "ORALYTE SACHETS 10S",
+      "pack": null,
+      "qty": 1,
+      "free_qty": 0,
+      "batch": "DY5909X",
+      "expiry": "2028-02",
+      "expiry_raw": "06-Feb-28",
+      "unit_price": 13800,
+      "amount": 13800,
+      "row_no": 11,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-008"
+    },
+    {
+      "description": "AZIROX 250 CAPS 10S",
+      "pack": null,
+      "qty": 7,
+      "free_qty": 0,
+      "batch": "N299520",
+      "expiry": "2027-03",
+      "expiry_raw": "13-Mar-27",
+      "unit_price": 20250,
+      "amount": 141750,
+      "row_no": 12,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-012"
+    }
+  ],
+  "totals": {
+    "grand_total": 1216450
+  },
+  "has_batch_numbers": true,
+  "pen_marks": [
+    {
+      "page": 1,
+      "row_no": 3,
+      "kind": "strike_batch",
+      "colour": "violet"
+    },
+    {
+      "page": 1,
+      "row_no": 5,
+      "kind": "tick_and_strike",
+      "colour": "violet"
+    },
+    {
+      "page": 1,
+      "row_no": 6,
+      "kind": "tick_and_strike",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 7,
+      "kind": "tick_and_strike",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 10,
+      "kind": "tick_and_strike",
+      "colour": "black"
+    },
+    {
+      "page": 1,
+      "row_no": 11,
+      "kind": "tick_and_strike",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 12,
+      "kind": "tick_and_strike",
+      "colour": "blue"
+    }
+  ],
+  "layout_notes": "Synthetic. Layout A: dot-matrix Tax Invoice, Sr.No | Description of Goods | Quantity | Batch | Expiry | Rate | Amount | Tax."
+}

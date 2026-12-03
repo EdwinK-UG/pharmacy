@@ -9,6 +9,9 @@ export interface RasterImage {
   width: number;
   height: number;
   data: Uint8ClampedArray;
+  /** Size of the photo this was decoded from, when it was scaled down on decoding. */
+  sourceWidth?: number;
+  sourceHeight?: number;
 }
 
 export function createImage(
@@ -203,4 +206,42 @@ export function rotateQuarterTurns(img: RasterImage, turns: number): RasterImage
     }
   }
   return { width: ow, height: oh, data: out };
+}
+
+/** Box-average downscale of an RGBA image so its longest side is at most `maxSide` (never upscales). */
+export function downscaleRaster(img: RasterImage, maxSide: number): RasterImage {
+  const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+  if (k >= 1) return img;
+  const w = Math.max(1, Math.round(img.width * k));
+  const h = Math.max(1, Math.round(img.height * k));
+  const out = new Uint8ClampedArray(w * h * 4);
+  const sx = img.width / w;
+  const sy = img.height / h;
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.floor(y * sy);
+    const y1 = Math.max(y0 + 1, Math.min(img.height, Math.floor((y + 1) * sy)));
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.floor(x * sx);
+      const x1 = Math.max(x0 + 1, Math.min(img.width, Math.floor((x + 1) * sx)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let yy = y0; yy < y1; yy++) {
+        for (let xx = x0; xx < x1; xx++) {
+          const i = (yy * img.width + xx) * 4;
+          r += img.data[i] ?? 0;
+          g += img.data[i + 1] ?? 0;
+          b += img.data[i + 2] ?? 0;
+          n++;
+        }
+      }
+      const o = (y * w + x) * 4;
+      out[o] = Math.round(r / n);
+      out[o + 1] = Math.round(g / n);
+      out[o + 2] = Math.round(b / n);
+      out[o + 3] = 255;
+    }
+  }
+  return { width: w, height: h, data: out };
 }

@@ -24,6 +24,7 @@
  *                          "lineRecall>=95,default/qty>=90" (a "variant/" prefix picks the variant);
  *                          exit code 1 when a rule fails
  *   --assert-variant <n>   which variant the rules apply to (default: the last)
+ *   --ocr-max-side <px>    longest side of the picture the OCR reads (default 2200; try 1600 / 3000)
  *   --limit <n>            only the first n invoices
  *   --dump-pages <file>    DEBUG ONLY: write the OCR tokens per page (INVOICE CONTENT: never share)
  *   --chromium <path>      Chromium executable (default: Playwright's, else /opt/pw-browsers/chromium)
@@ -63,6 +64,7 @@ function parseArgs(argv) {
         'baseline=none;blue-ink=blue-ink;deskew=deskew;reference=reference;layout-memory=layout-memory;row-check=row-check;cleanup=cleanup;all=all';
     else if (k === '--assert') a.assert = v();
     else if (k === '--assert-variant') a.assertVariant = v();
+    else if (k === '--ocr-max-side') a.ocrMaxSide = Number(v());
     else if (k === '--limit') a.limit = Number(v());
     else if (k === '--chromium') a.chromium = v();
     else if (k === '--dump-pages') a.dumpPages = v();
@@ -215,11 +217,12 @@ async function main() {
           try {
             const urls = inv.images.map((im) => `${harness.baseUrl}${urlOf.get(im.path)}`);
             const res = await harness.page.evaluate(
-              ([u, f]) => globalThis.__dawaReader.ocrPages(u, f),
+              ([u, f, m]) => globalThis.__dawaReader.ocrPages(u, f, m),
               [
                 urls,
                 `${blueInk ? 'blue-ink' : ''},${deskew ? 'deskew' : ''}`.replace(/^,|,$/g, '') ||
                   'none',
+                args.ocrMaxSide ?? 0,
               ],
             );
             pages = res.pages;
@@ -249,6 +252,7 @@ async function main() {
             invoiceDate: draft.invoiceDate,
             totalUgx: draft.totalUgx,
             lines: draft.lines,
+            pageStats: draft.pageStats,
           },
           pages: inv.images.map((im, p) => ({
             file: im.file,

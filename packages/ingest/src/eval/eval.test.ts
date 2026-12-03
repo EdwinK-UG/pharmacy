@@ -133,6 +133,62 @@ describe('alignment', () => {
   });
 });
 
+describe('order pairing for noisy descriptions', () => {
+  const t = (description: string, qty: number, amount: number) => ({
+    description,
+    qty,
+    unitPrice: amount / qty,
+    amount,
+  });
+  it('pairs by order a row whose description is noise and whose figures are misread', () => {
+    const truthLines = [
+      t('ALPHA TABS', 2, 200),
+      t('BRAVO SYRUP', 3, 900),
+      t('CHARLIE CAPS', 1, 500),
+    ];
+    const pred = [
+      t('ALPHA TABS', 2, 200),
+      { description: '#%^ ?? 9', qty: 3, unitPrice: 111, amount: 777 },
+      t('CHARLIE CAPS', 1, 500),
+    ];
+    const al = alignLines(pred, truthLines);
+    expect(al.truthToPred).toEqual([0, -1, 2]); // not counted as found
+    expect(al.truthToPredByOrder).toEqual([-1, 1, -1]); // but its fields are scored against it
+  });
+  it('does not pair by order when the gap sizes differ', () => {
+    const al = alignLines([t('ALPHA', 1, 100)], [t('ALPHA', 1, 100), t('ZZZ', 1, 999)]);
+    expect(al.truthToPredByOrder).toEqual([-1, -1]);
+  });
+});
+
+describe('39 rows with noisy descriptions and identical figures', () => {
+  it.each([0.1, 0.2, 0.3])('pairs all rows in order at %f noise', (noise) => {
+    let seed = 7;
+    const rnd = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const words = ['PARACETAMOL', 'AMOXICILLIN', 'CIPROFLOXACIN', 'IBUPROFEN', 'ZINC', 'ORS'];
+    const truthLines = Array.from({ length: 39 }, (_, i) => {
+      const qty = i % 4 === 0 ? 20 : (i % 7) + 1;
+      return {
+        description: `${words[i % 6] ?? ''} ${String(100 + ((i * 37) % 400))}MG TABLETS 10X10`,
+        qty,
+        unitPrice: 1000,
+        amount: qty * 1000,
+      };
+    });
+    const pred = truthLines.map((t) => ({
+      ...t,
+      description: [...t.description]
+        .map((ch) => (rnd() < noise ? String.fromCharCode(65 + Math.floor(rnd() * 26)) : ch))
+        .join(''),
+    }));
+    const al = alignLines(pred, truthLines);
+    expect(al.truthToPred).toEqual(truthLines.map((_, i) => i));
+  });
+});
+
 describe('metrics', () => {
   it('scores a perfect read at 100% and ignores uncertain truth fields', () => {
     const c = evaluateInvoice(truth, goodPred);

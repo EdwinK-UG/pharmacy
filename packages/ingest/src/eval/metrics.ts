@@ -38,6 +38,17 @@ export interface PredInvoice {
   invoiceDate: string | null;
   totalUgx: number;
   lines: PredLine[];
+  /** Per page counts from the reader (numbers only), for the debugging view. */
+  pageStats?: Array<{
+    source: string | null;
+    rows: number;
+    droppedNoFigures: number;
+    droppedNoName: number;
+    withRate: number;
+    agreeing: number;
+    fitRejected: boolean;
+    lines: number;
+  }>;
 }
 
 /** Ordered ids the description matches (catalogue ids, then reference ids). */
@@ -57,7 +68,14 @@ export type FieldName = (typeof FIELD_NAMES)[number];
 /** Raw counts for one invoice; summed into group and overall metrics. */
 export interface InvoiceCounts {
   header: { supplier: Counter; invoiceNo: Counter; date: Counter; grandTotal: Counter };
-  lines: { truth: number; predicted: number; matched: number; exact: Counter };
+  lines: {
+    truth: number;
+    predicted: number;
+    matched: number;
+    /** Truth lines paired to a predicted line by order only (not counted as found). */
+    orderPaired: number;
+    exact: Counter;
+  };
   /** Per field, over matched lines the truth states (and is sure of). */
   fieldsOnMatched: Record<FieldName, Counter>;
   /** Per field, over ALL truth lines the truth states: a missed line counts as wrong. */
@@ -87,6 +105,8 @@ export interface InvoiceCounts {
     truthTop3: Counter;
   };
   failures: Record<string, number>;
+  /** Debugging counts (numbers only): reader page stats and the positional check. */
+  diag: Record<string, number>;
 }
 
 export function emptyCounts(): InvoiceCounts {
@@ -99,7 +119,7 @@ export function emptyCounts(): InvoiceCounts {
       date: newCounter(),
       grandTotal: newCounter(),
     },
-    lines: { truth: 0, predicted: 0, matched: 0, exact: newCounter() },
+    lines: { truth: 0, predicted: 0, matched: 0, orderPaired: 0, exact: newCounter() },
     fieldsOnMatched: fields(),
     fieldsOnTruth: fields(),
     invented: { batch: newCounter(), expiry: newCounter() },
@@ -120,6 +140,7 @@ export function emptyCounts(): InvoiceCounts {
       truthTop3: newCounter(),
     },
     failures: {},
+    diag: {},
   };
 }
 
@@ -130,6 +151,7 @@ export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
   into.lines.truth += from.lines.truth;
   into.lines.predicted += from.lines.predicted;
   into.lines.matched += from.lines.matched;
+  into.lines.orderPaired += from.lines.orderPaired;
   mergeCounter(into.lines.exact, from.lines.exact);
   for (const f of FIELD_NAMES) {
     mergeCounter(into.fieldsOnMatched[f], from.fieldsOnMatched[f]);
@@ -147,6 +169,7 @@ export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
   }
   for (const [k, v] of Object.entries(from.failures))
     into.failures[k] = (into.failures[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(from.diag)) into.diag[k] = (into.diag[k] ?? 0) + v;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -239,6 +262,22 @@ export function evaluateInvoice(
       );
   }
 
+  // Page diagnostics: counts per layout source, in the failure counters (numbers only).
+  pred.pageStats?.forEach((ps, pi) => {
+    const k = `diag.${ps.source ?? 'none'}${pi > 0 ? '' : '.first'}`;
+    const inc = (name: string, n: number): void => {
+      if (n > 0) c.diag[`${k}.${name}`] = (c.diag[`${k}.${name}`] ?? 0) + n;
+    };
+    inc('pages', 1);
+    inc('rows', ps.rows);
+    inc('droppedNoFigures', ps.droppedNoFigures);
+    inc('droppedNoName', ps.droppedNoName);
+    inc('withRate', ps.withRate);
+    inc('agreeing', ps.agreeing);
+    inc('fitRejected', ps.fitRejected ? 1 : 0);
+    inc('emptyPages', ps.lines === 0 ? 1 : 0);
+  });
+
   // Lines -----------------------------------------------------------------------------------
   const tl = truth.line_items;
   c.lines.truth = tl.length;
@@ -252,8 +291,27 @@ export function evaluateInvoice(
   const extra = pred.lines.length - c.lines.matched;
   if (extra > 0) c.failures['line.extra'] = extra;
 
+  // Positional check (equal counts only): row i read with the same qty and amount as truth row i,
+  // against how many of those rows the alignment paired at the same index.
+  if (pred.lines.length === tl.length && tl.length > 0) {
+    tl.forEach((t, ti) => {
+      const p = pred.lines[ti];
+      const same =
+        p !== undefined && numEq(p.invoicedQty, num(t.qty)) && numEq(p.lineTotalUgx, num(t.amount));
+      if (same)
+        c.diag['diag.positional.sameQtyAmount'] =
+          (c.diag['diag.positional.sameQtyAmount'] ?? 0) + 1;
+      if (alignment.truthToPred[ti] === ti)
+        c.diag['diag.positional.alignedSameIndex'] =
+          (c.diag['diag.positional.alignedSameIndex'] ?? 0) + 1;
+    });
+    c.diag['diag.positional.rows'] = (c.diag['diag.positional.rows'] ?? 0) + tl.length;
+  }
+
   tl.forEach((t, ti) => {
-    const pi = alignment.truthToPred[ti] ?? -1;
+    const byContent = alignment.truthToPred[ti] ?? -1;
+    const pi = byContent >= 0 ? byContent : (alignment.truthToPredByOrder[ti] ?? -1);
+    if (byContent < 0 && pi >= 0) c.lines.orderPaired += 1;
     const p = pi >= 0 ? pred.lines[pi] : undefined;
     let allOk = p !== undefined;
     const score = (
@@ -308,7 +366,7 @@ export function evaluateInvoice(
         add(c.invented.batch, batchNoKey(p.batchNo) !== '');
       }
       if (te === '' && !isUncertain(t, 'expiry')) add(c.invented.expiry, predYm !== null);
-      add(c.lines.exact, allOk);
+      add(c.lines.exact, allOk && byContent >= 0);
     } else {
       add(c.lines.exact, false);
     }
@@ -384,6 +442,10 @@ export interface Metrics {
     truth: number;
     predicted: number;
     matched: number;
+    /** Truth lines scored for fields through order pairing only (not counted in matched/recall). */
+    orderPaired: number;
+    /** Pairing method: order-preserving on description and figures, plus order-only in equal gaps. */
+    pairing: string;
     recall: number | null;
     precision: number | null;
     exactLine: Rate;
@@ -409,6 +471,7 @@ export interface Metrics {
   };
   /** Failure kinds and counts: no invoice text or values. */
   failures: Record<string, number>;
+  diag: Record<string, number>;
 }
 
 export function summarize(c: InvoiceCounts, invoices: number): Metrics {
@@ -426,6 +489,8 @@ export function summarize(c: InvoiceCounts, invoices: number): Metrics {
       truth: c.lines.truth,
       predicted: c.lines.predicted,
       matched: c.lines.matched,
+      orderPaired: c.lines.orderPaired,
+      pairing: 'order+content',
       recall: c.lines.truth ? c.lines.matched / c.lines.truth : null,
       precision: c.lines.predicted ? c.lines.matched / c.lines.predicted : null,
       exactLine: R(c.lines.exact),
@@ -450,5 +515,6 @@ export function summarize(c: InvoiceCounts, invoices: number): Metrics {
       agreeIn3: R(c.matching.agreeIn3),
     },
     failures: Object.fromEntries(Object.entries(c.failures).sort(([a], [b]) => a.localeCompare(b))),
+    diag: Object.fromEntries(Object.entries(c.diag).sort(([a], [b]) => a.localeCompare(b))),
   };
 }

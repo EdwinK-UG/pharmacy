@@ -1,6 +1,8 @@
 export { buildConsentedCaptureBundle } from './capture-kit.js';
 export {
   clusterTokensIntoRows,
+  estimateHeaderSlope,
+  estimateRowSlope,
   NO_RECONSTRUCT_FLAGS,
   PHOTO_COLUMN_KEYS,
   parsePhotoLayout,
@@ -78,6 +80,7 @@ export {
   describeReaderFlags,
   LOCAL_PADDLE_ASSETS,
   ocrItemsToTokens,
+  parseOcrMaxSide,
   parseReaderFlags,
   preprocessPhoto,
   READER_FLAG_NAMES,
