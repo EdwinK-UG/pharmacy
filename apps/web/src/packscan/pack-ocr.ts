@@ -196,7 +196,10 @@ export async function readPackPhoto(
   ) {
     for (const mode of ['rotate90', 'rotate270'] as const) {
       const alt = await recognize(await prepare(file, mode)).catch(() => [] as OcrLine[]);
-      const fa = extractPackFields(alt);
+      let fa = extractPackFields(alt);
+      // A turned reading is trusted for a batch only when it also found an expiry: on real photos a
+      // batch alone from a turned read was nearly always wrong.
+      if (fa.expiry.length === 0) fa = { ...fa, batch: [] };
       if (scoreOf(fa) > scoreOf(fields)) {
         lines = alt;
         fields = fa;

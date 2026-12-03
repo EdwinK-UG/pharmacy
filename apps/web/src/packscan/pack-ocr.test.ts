@@ -117,4 +117,21 @@ describe('readPackPhoto: a photo turned on its side', () => {
     await readPackPhoto(file, recognize, () => Promise.resolve(null), prepareTagged);
     expect(seen).toEqual(['plain', 'rotate90', 'rotate270', 'contrast']);
   });
+
+  it('a batch that only appears in a turned reading (no expiry beside it) is dropped', async () => {
+    const recognize = vi.fn((img: Blob) =>
+      Promise.resolve(img.type === 'rotate90' ? [line('B.No. A1234')] : sideways),
+    );
+    const r = await readPackPhoto(file, recognize, () => Promise.resolve(null), prepareTagged);
+    expect(r.fields.batch).toEqual([]);
+  });
+
+  it('a turned reading with a batch AND an expiry keeps both', async () => {
+    const recognize = vi.fn((img: Blob) =>
+      Promise.resolve(img.type === 'rotate90' ? [line('B.No. A1234  EXP 06/2027')] : sideways),
+    );
+    const r = await readPackPhoto(file, recognize, () => Promise.resolve(null), prepareTagged);
+    expect(r.fields.batch[0]?.value).toBe('A1234');
+    expect(r.fields.expiry[0]?.month).toBe('2027-06');
+  });
 });
