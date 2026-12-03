@@ -243,3 +243,15 @@ Playwright script against `startReaderBrowser` in `scripts/lib/reader-browser.mj
 - Layout memory stores columns as bands of the page width; a supplier whose layout changes needs the
   columns confirmed again.
 - An expiry that was readable only after repairing an OCR slip is shown amber. Row check flags, it never corrects: the clerk confirms every cell.
+
+## Field accuracy (P2a-3)
+
+With the `cleanup` flag the reader also:
+
+- reads amount cells through OCR slips: the last separator followed by one or two digits is the decimal point, any other separator (`,` `.` `'`) is a thousands separator, and `O`/`I`/`S`/`B` inside an otherwise numeric cell are digits (`92.000.00`, `92'000.00` and `92,000.00` all read 92000);
+- takes the quantity from an `N Pkt` box as the number before the unit, and never from pack text such as `10x10`;
+- repairs ONE misread field of a row from the other two (qty × rate = amount) only when exactly one field has a whole-number replacement within one digit of what was read; the repaired cell is amber;
+- repairs a letter inside a run of digits in a batch (`99O99` → `99099`, amber), never the ends of the token;
+- reads `DD-Mon-YY` and the month slips `0ct`, `Mav`, `Jui`; a day past the month's end clamps to the month's last day.
+
+Speed: a photo taken the same way up as the previous photo in the same read tries that turn first on the small probe copy, so a rotated invoice pays one small probe on its later pages instead of a wasted full pass. Upright pages never probe.

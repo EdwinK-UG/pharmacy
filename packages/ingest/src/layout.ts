@@ -6,6 +6,7 @@ import {
   normalizeInvoiceDate,
   normalizePack,
   normalizeUgx,
+  normalizeUgxCell,
 } from './normalizers.js';
 import type {
   CellConfidence,
@@ -574,12 +575,71 @@ function splitAcrossColumns(
   ];
 }
 
-function parseQty(raw: string): { qty: number; free: number } {
-  const fixed = raw.replace(/(?<=\d)[Oo](?=\d|\b)|(?<=\b)[Oo](?=\d)/g, '0');
+const QTY_UNIT =
+  /(\d+)\s*(?:PKTS?|PKS?|PCS?|BOX(?:ES)?|BTLS?|TABS?|STRIPS?|NOS?|CTNS?|PACKS?|UNITS?)\b/i;
+
+/**
+ * Quantity of a qty cell. "5 Pkt" is 5; a pack text that leaked into the cell ("10x10", "10 x 10")
+ * is never a quantity. "10+2" is 10 invoiced and 2 free.
+ */
+export function parseQty(raw: string): { qty: number; free: number } {
+  const fixed = raw
+    .replace(/(?<=\d)[Oo](?=\d|\b)|(?<=\b)[Oo](?=\d)/g, '0')
+    .replace(/\d+\s*[xX×*]\s*\d+(?:\s*[xX×*]\s*\d+)*/g, ' ');
   const plus = /(\d+)\s*\+\s*(\d+)/.exec(fixed);
   if (plus?.[1] && plus[2]) return { qty: Number(plus[1]), free: Number(plus[2]) };
+  const unit = QTY_UNIT.exec(fixed);
+  if (unit?.[1]) return { qty: Math.max(0, Number.parseInt(unit[1], 10) || 0), free: 0 };
   const m = /\d+/.exec(fixed);
   return { qty: m ? Math.max(0, Number.parseInt(m[0], 10) || 0) : 0, free: 0 };
+}
+
+function editDistance(a: string, b: string): number {
+  const dp: number[] = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0] as number;
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j] as number;
+      dp[j] = Math.min(
+        (dp[j] as number) + 1,
+        (dp[j - 1] as number) + 1,
+        prev + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      prev = tmp;
+    }
+  }
+  return dp[b.length] as number;
+}
+
+/**
+ * When qty x rate does not equal the amount, ONE of the three was misread. Repairs it only when
+ * exactly one field has a consistent replacement that is a whole number and within one digit edit
+ * of what was read (never invents a value). Returns the field repaired, or null.
+ */
+export function repairRow(
+  qty: number,
+  rate: number,
+  amount: number,
+): { field: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx'; value: number } | null {
+  if (qty <= 0 || rate <= 0 || amount <= 0) return null;
+  if (Math.abs(qty * rate - amount) <= Math.max(1, qty * rate * 0.005)) return null;
+  const options: Array<{
+    field: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx';
+    value: number;
+    read: number;
+  }> = [];
+  const qtyFromAmount = amount / rate;
+  if (Number.isInteger(qtyFromAmount) && qtyFromAmount >= 1 && qtyFromAmount <= 100000) {
+    options.push({ field: 'invoicedQty', value: qtyFromAmount, read: qty });
+  }
+  const rateFromAmount = amount / qty;
+  if (Number.isInteger(rateFromAmount) && rateFromAmount >= 1) {
+    options.push({ field: 'unitCostUgx', value: rateFromAmount, read: rate });
+  }
+  options.push({ field: 'lineTotalUgx', value: qty * rate, read: amount });
+  const near = options.filter((o) => editDistance(String(o.read), String(o.value)) <= 1);
+  return near.length === 1 && near[0] ? { field: near[0].field, value: near[0].value } : null;
 }
 
 const DATE_VALUE =
@@ -748,7 +808,9 @@ function parsePage(
         const totalMatch = /(?:UGX|USH|SHS?)?\s*[:：]?\s*([\d,]+(?:\.\d+)?)/i.exec(
           fullLine.replace(/^.*?(?:TOTAL|PAYABLE)\b/i, ''),
         );
-        const value = totalMatch?.[1] ? normalizeUgx(totalMatch[1]) : null;
+        const value = totalMatch?.[1]
+          ? (normalizeUgxCell(totalMatch[1]) ?? normalizeUgx(totalMatch[1]))
+          : null;
         if (value !== null && value > 0) {
           declaredTotal = { value, final: FINAL_TOTAL_ROW.test(fullLine) };
         }
@@ -803,10 +865,21 @@ function parsePage(
       const batchClean = flags.cleanup ? cleanBatchCell(batchRaw) : null;
       const batchNo = batchClean ? batchClean.value : normalizeBatchNo(batchRaw);
       const expiryDate = expRaw ? normalizeExpiry(expRaw) : null;
-      const { qty: invoicedQty, free: freeQty } = parseQty(qtyRaw);
-      const unitCostUgx = normalizeUgx(costRaw.replace(/\s+/g, '')) ?? 0;
-      const amountParsed =
-        amountRaw.length > 0 ? normalizeUgx(amountRaw.replace(/\s+/g, '')) : null;
+      const qtyParsed = parseQty(qtyRaw);
+      const freeQty = qtyParsed.free;
+      let unitCostUgx = normalizeUgxCell(costRaw) ?? 0;
+      let amountParsed = amountRaw.length > 0 ? normalizeUgxCell(amountRaw) : null;
+      let invoicedQty = qtyParsed.qty;
+      let repairedField: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx' | null = null;
+      if (flags.cleanup && amountParsed !== null) {
+        const fix = repairRow(invoicedQty, unitCostUgx, amountParsed);
+        if (fix) {
+          repairedField = fix.field;
+          if (fix.field === 'invoicedQty') invoicedQty = fix.value;
+          else if (fix.field === 'unitCostUgx') unitCostUgx = fix.value;
+          else amountParsed = fix.value;
+        }
+      }
       const lineTotalUgx = amountParsed ?? invoicedQty * unitCostUgx;
 
       if (invoicedQty === 0 && unitCostUgx === 0 && lineTotalUgx === 0) continue;
@@ -887,6 +960,9 @@ function parsePage(
         ) {
           confidence = Math.min(confidence, 0.6);
         }
+        if (field === 'batchNo' && batchClean?.repaired) confidence = Math.min(confidence, 0.6);
+        // A field rebuilt from the other two (qty x rate = amount) is a guess: amber.
+        if (repairedField === field) confidence = Math.min(confidence, 0.6);
         if (
           arithmetic === 'mismatch' &&
           (field === 'invoicedQty' || field === 'unitCostUgx' || field === 'lineTotalUgx')

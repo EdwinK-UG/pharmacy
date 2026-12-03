@@ -147,6 +147,22 @@ describe('readPhotoPages orientation', () => {
     expect(ocrCalls).toBe(2); // 90 reads well at once + the full pass
   });
 
+  it('a second photo turned the same way costs one probe, not a wasted full pass', async () => {
+    ocrCalls = 0;
+    const pages = await readPhotoPages([photo(1), photo(1)], engine, {
+      flags: READER_FLAGS_NONE,
+      codec,
+    });
+    expect(pages.map((p) => p.preprocess.rotationDeg)).toEqual([270, 270]);
+    expect(ocrCalls).toBe(3 + 2); // first: 2 probes + pass; second: hinted probe + pass
+    // an upright photo after a rotated one is still left alone
+    const after = await readPhotoPages([photo(1), photo(0)], engine, {
+      flags: READER_FLAGS_NONE,
+      codec,
+    });
+    expect(after[1]?.preprocess.rotationDeg).toBe(0);
+  });
+
   it('keeps the page as stored when no orientation reads better', async () => {
     const blank: OcrEngine = { predict: () => Promise.resolve([{ items: [] }]) };
     const [p] = await readPhotoPages([photo(1)], blank, { flags: READER_FLAGS_NONE, codec });

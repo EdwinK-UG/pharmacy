@@ -356,6 +356,9 @@ export async function readPhotoPages(
 ): Promise<PhotoPageResult[]> {
   const pages: PhotoPageResult[] = [];
   const canProbe = options.codec !== undefined || createImageBitmapAvailable();
+  // The turn the previous photo needed (photos of one invoice are usually taken the same way up): tried
+  // first on the next photo, so a rotated invoice pays for one small probe instead of a wasted full pass.
+  let hintTurns = 0;
   for (const file of files) {
     const t0 = nowMs();
     let probes = 0;
@@ -392,8 +395,14 @@ export async function readPhotoPages(
         small = null; // no decoder here: read as stored
       }
     }
+    // Same turn as the previous photo: one small probe; accepted only if it reads like upright text.
+    if (small && hintTurns !== 0) {
+      const tO = nowMs();
+      if (probeLooksGood(await probeScore(small, hintTurns))) turns = hintTurns;
+      orientationMs = nowMs() - tO;
+    }
     // Landscape photo of a portrait document: try 90 / 270 before spending a full pass.
-    if (small && small.width >= 1.15 * small.height) {
+    if (small && turns === 0 && small.width >= 1.15 * small.height) {
       const tO = nowMs();
       // Only a probe that READS LIKE UPRIGHT TEXT is accepted (wide boxes, good confidence). Upright
       // text turned sideways is still recognised well by PaddleOCR (it turns tall crops itself) but in
@@ -408,7 +417,7 @@ export async function readPhotoPages(
         }
       }
       turns = best;
-      orientationMs = nowMs() - tO;
+      orientationMs += nowMs() - tO;
     }
 
     let pre = await preprocessPhoto(file, { ...options, quarterTurns: turns, decoded });
@@ -446,6 +455,7 @@ export async function readPhotoPages(
       }
     }
     pre.info.orientationProbes = probes;
+    hintTurns = turns;
     let width = pre.size?.width ?? 0;
     let height = pre.size?.height ?? 0;
     if (!width) {
