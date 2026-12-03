@@ -7,8 +7,8 @@ import {
 import { mapDosageForm, type NdaEntry } from './nda-dictionary.js';
 
 /**
- * Candidate matching for a line read from an invoice or a pack (P1b, for the reader in
- * `packages/ingest` to use later). Given the description as read (possibly misspelled or cut short)
+ * Candidate matching for a line read from an invoice or a pack (P1b, used by the reader in
+ * `packages/ingest`). Given the description as read (possibly misspelled or cut short)
  * plus strength, form and pack hints, it returns RANKED candidates with a score.
  *
  * Rules the caller must keep (REVIEW_GUIDE, product owner):
@@ -19,7 +19,8 @@ import { mapDosageForm, type NdaEntry } from './nda-dictionary.js';
  *  - a line that looks like a consumable (cannula, syringe, gloves ...) gets consumable candidates,
  *    never an NDA drug.
  *
- * Not wired into `matchInvoiceLine` yet: that is a carry-over for P2 (reader improvements).
+ * Wired into `matchInvoiceLine` (`packages/ingest`, P2a): catalogue products and learned supplier
+ * aliases are tried first; only a line they leave unsettled gets these as suggestions.
  */
 
 export interface LineHints {

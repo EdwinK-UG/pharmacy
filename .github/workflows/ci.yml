@@ -108,3 +108,24 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm test:e2e
+
+      # PLAN §5.6: the invoice reader is measured on every change. The synthetic set is the only one
+      # in git (the real invoices are private); the gate keeps a parser or preprocessing change from
+      # silently dropping accuracy. Offline: the harness aborts any non-local request.
+      - name: Invoice reader regression gate (synthetic invoices)
+        run: >
+          node scripts/reader-eval.mjs
+          --truth fixtures/synthetic-invoices/truth
+          --images-root fixtures/synthetic-invoices/images
+          --catalogue fixtures/synthetic-invoices/catalogue.csv
+          --flags all
+          --out reader-eval-synthetic.json
+          --assert "lineRecall>=95,linePrecision>=95,qty>=95,unitPrice>=95,amount>=95,expiry>=92,batch>=85,invoiceNo>=85,date>=85,grandTotal>=85,matchTop1>=90"
+
+      - name: Upload the reader evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reader-eval-synthetic
+          path: reader-eval-synthetic.json
+          if-no-files-found: ignore
