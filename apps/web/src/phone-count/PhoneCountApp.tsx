@@ -271,6 +271,13 @@ export function PhoneCountApp() {
 
   function deleteLine(lineId: string) {
     if (!state) return;
+    // A line already sent is in the computer's file: deleting it here does not take it back there.
+    if (state.sent?.[lineId] !== undefined) {
+      const ok = window.confirm(
+        'This line was already sent. Deleting it here does not remove it on the computer: tell the owner to remove it with a stock adjustment. Delete it from this phone anyway?',
+      );
+      if (!ok) return;
+    }
     update({ ...state, lines: state.lines.filter((l) => l.lineId !== lineId) });
   }
 
