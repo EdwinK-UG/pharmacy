@@ -40,8 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import {
-  GS1_FNC1,
-  isGroupSeparatorKey,
+  handleGs1Key,
   mapGroupSeparatorSubstitute,
   readGroupSeparatorSubstitute,
 } from '../pos/hid-scanner.js';
@@ -51,6 +50,7 @@ import {
   matchPatchForNewProduct,
   type QuickAddSaved,
 } from './quick-add-prefill.js';
+import { packFieldsFromScan } from '../products/scan-code.js';
 import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
   buildNewBatchLine,
@@ -147,6 +147,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   } | null>(null);
   const [captureConsent, setCaptureConsent] = useState(false);
 
+  // Lines whose batch / expiry came from a GS1 pack code (by row id), until the person edits them.
+  const [packFilled, setPackFilled] = useState<
+    Record<string, { batch?: boolean; expiry?: boolean } | undefined>
+  >({});
   // Scan-to-tick input
   const [scanTickInput, setScanTickInput] = useState('');
   // A scan whose batch/expiry disagrees with the line: the user must choose before anything changes.
@@ -595,11 +599,45 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
+  /**
+   * Apply a scan's patch to a line and remember which of batch / expiry it changed, so the line
+   * says "from the pack code" until the person edits that field.
+   */
+  function applyPackPatch(index: number, patch: Partial<DraftInvoiceLine>) {
+    const line = draft.lines[index];
+    if (!line) return;
+    const rowId = line.rowId ?? generateUlid();
+    const batch = patch.batchNo !== undefined && patch.batchNo !== line.batchNo;
+    const expiry = patch.expiryDate !== undefined && patch.expiryDate !== line.expiryDate;
+    updateLine(index, { ...patch, rowId });
+    if (batch || expiry) {
+      setPackFilled((prev) => ({
+        ...prev,
+        [rowId]: {
+          batch: batch || prev[rowId]?.batch === true,
+          expiry: expiry || prev[rowId]?.expiry === true,
+        },
+      }));
+    }
+  }
+
+  function clearPackFlag(index: number, field: 'batch' | 'expiry') {
+    const rowId = draft.lines[index]?.rowId;
+    if (!rowId || !packFilled[rowId]?.[field]) return;
+    setPackFilled((prev) => ({ ...prev, [rowId]: { ...prev[rowId], [field]: false } }));
+  }
+
   function handleScanToTick(raw: string) {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    const parsed = parseScanInput(trimmed);
     setScanTickInput('');
+    let parsed;
+    try {
+      parsed = parseScanInput(trimmed);
+    } catch {
+      setErrorBanner(`Scan-to-tick: "${trimmed}" is not a GS1 DataMatrix or barcode.`);
+      return;
+    }
 
     const code =
       parsed.kind === 'gs1'
@@ -616,7 +654,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const scan: ScanTickScan = {
       productId: matchedProd?.id ?? null,
       gtin: parsed.kind === 'gs1' ? parsed.gtin14 : null,
-      batchNo: parsed.kind === 'gs1' ? parsed.batchNo : null,
+      // A serial (AI 21) is never a batch; a batch too long for GS1 means a lost separator.
+      batchNo: packFieldsFromScan(trimmed)?.batchNo ?? null,
       expiryDateIso: parsed.kind === 'gs1' ? parsed.expiryDateIso : null,
     };
     setScanConflict(null);
@@ -632,7 +671,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setScanConflict({ outcome, scan });
       return;
     }
-    updateLine(outcome.lineIndex, outcome.patch);
+    applyPackPatch(outcome.lineIndex, outcome.patch);
     setErrorBanner(null);
     setStatusBanner(
       outcome.alreadyVerified
@@ -651,7 +690,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     }
     const { outcome, scan } = pending;
     if (choice === 'use-scanned' && outcome.lineIndex !== null) {
-      updateLine(outcome.lineIndex, buildUseScannedPatch(scan));
+      applyPackPatch(outcome.lineIndex, buildUseScannedPatch(scan));
       setStatusBanner(
         `Scan-to-tick: line ${String(outcome.lineIndex + 1)} now uses the scanned batch and expiry.`,
       );
@@ -662,9 +701,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         draft.lines[outcome.lineIndex ?? -1] ??
         draft.lines.find((l) => l.matchedProductId === scan.productId);
       if (!ref) return;
+      const newRowId = generateUlid();
       setDraft((prev) => ({
         ...prev,
-        lines: [...prev.lines, buildNewBatchLine(ref, scan, generateUlid(), prev.lines.length)],
+        lines: [...prev.lines, buildNewBatchLine(ref, scan, newRowId, prev.lines.length)],
+      }));
+      setPackFilled((prev) => ({
+        ...prev,
+        [newRowId]: { batch: !!scan.batchNo, expiry: !!scan.expiryDateIso },
       }));
       setStatusBanner(
         'Scan-to-tick: added a new line for the scanned batch. Enter the received quantity.',
@@ -1107,11 +1151,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               }
               onKeyDown={(e) => {
                 // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
-                if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
-                  e.preventDefault();
-                  setScanTickInput((v) => v + GS1_FNC1);
-                  return;
-                }
+                if (handleGs1Key(e, (c) => setScanTickInput((v) => v + c))) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   handleScanToTick(scanTickInput);
@@ -1369,13 +1409,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           data-testid={`grn-line-batch-${String(idx)}`}
                           value={line.batchNo}
                           placeholder={line.noBatchOnInvoice ? 'From the pack' : 'Batch No'}
-                          onChange={(e) => updateLine(idx, { batchNo: e.target.value })}
+                          onChange={(e) => {
+                            clearPackFlag(idx, 'batch');
+                            updateLine(idx, { batchNo: e.target.value });
+                          }}
                           className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
                             isLowConf(idx, 'batchNo')
                               ? 'border-amber-400 bg-amber-50'
                               : 'border-slate-300'
                           }`}
                         />
+                        {line.rowId && packFilled[line.rowId]?.batch === true && (
+                          <div
+                            data-testid={`grn-line-batch-frompack-${String(idx)}`}
+                            className="mt-0.5 text-[11px] text-slate-500"
+                          >
+                            from the pack code
+                          </div>
+                        )}
                         <label
                           className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
                           title="The invoice shows no batch number. Scan the pack or type the batch from it when you tick the line. If the pack has none either, an automatic batch id is made (when the owner allows it) and flagged. The expiry is still required."
@@ -1411,6 +1462,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           placeholder={line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'}
                           onChange={(e) => {
                             const raw = e.target.value;
+                            clearPackFlag(idx, 'expiry');
                             const norm = normalizeExpiry(raw);
                             updateLine(idx, { expiryDate: norm ?? (raw || null) });
                           }}
@@ -1420,6 +1472,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               : 'border-slate-300'
                           }`}
                         />
+                        {line.rowId && packFilled[line.rowId]?.expiry === true && (
+                          <div
+                            data-testid={`grn-line-expiry-frompack-${String(idx)}`}
+                            className="mt-0.5 text-[11px] text-slate-500"
+                          >
+                            from the pack code
+                          </div>
+                        )}
                         {showNoExpiryTick(line, expiryOptionalIds) && (
                           <label
                             className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"

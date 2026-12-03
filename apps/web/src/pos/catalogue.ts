@@ -8,6 +8,7 @@ import {
   type BatchStatus,
 } from '@dawa/core';
 import type { IndexedProduct, SearchHit } from '@dawa/search';
+import { perfMark } from '../perf-marks.js';
 import type { DawaLedgerDb } from '../db/client.js';
 import type { PosProductRecord, PosUnitOption } from './RetailPos.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
@@ -40,6 +41,8 @@ export interface PosCatalogue {
 
 /** Where the search index lives (a Web Worker in the app, in memory in tests). */
 export interface SearchPort {
+  /** Start restoring a saved index in the background (optional; the build below falls back safely). */
+  restore?(): void;
   build(products: IndexedProduct[]): Promise<void>;
   updateStock(updates: Array<{ id: string; inStock: boolean }>): Promise<void>;
   search(query: string, limit: number): Promise<SearchHit[]>;
@@ -294,8 +297,16 @@ export class PosCatalogueStore {
     // Cleared BEFORE reading: a change that lands while this load runs marks it stale again.
     this.stale = false;
     const db = await this.deps.getDb();
+    perfMark('catalogue-load-start');
+    // The saved search index (if any) is restored and built in the search worker WHILE the database
+    // is read below; `build` then keeps it only if the documents read are identical (PERF1). Worth
+    // it only when the worker can really run beside the main thread (measured: it saves 50 to
+    // 100 ms on 4+ threads and costs about as much on one busy core).
+    if ((navigator.hardwareConcurrency ?? 1) >= 4) this.port().restore?.();
     const { catalogue, searchable } = await loadWholeCatalogue(db, this.today());
+    perfMark('catalogue-read');
     await this.port().build(searchable);
+    perfMark('index-built');
     this.fullFor = version;
     this.set(catalogue);
     return catalogue;
@@ -441,6 +452,7 @@ export function createWorkerSearchPort(): SearchPort {
     });
   };
   return {
+    restore: () => void call({ kind: 'restore' }).catch(() => undefined),
     build: async (products) => void (await call({ kind: 'build', products })),
     updateStock: async (updates) => void (await call({ kind: 'updateStock', updates })),
     search: (query, limit) => call<SearchHit[]>({ kind: 'search', query, limit }),

@@ -597,6 +597,7 @@ Do these once, with nothing else running, and write the numbers in. Send the pag
 | 2 | Scan to line | Scan 10 packs, one after another | < 100 ms each (line appears as the beep ends) | |
 | 3 | 3-item cash sale | Stopwatch: scan 3 packs, press **F9** (exact cash), receipt starts printing | < 10 s, at most 12 keystrokes/scans | |
 | 4 | Cold start | Close the app. Stopwatch: open it, sign in, search works | < 3 s desktop | |
+|  | (cold start, in the app) | After that start, open **Backups, Speed check**: the line **This start-up** shows the seconds to the sign-in screen and to a ready Sell search on this PC. Send it with the stopwatch time. | sign-in screen < 1.8 s | |
 | 4b | Receipt to next scan | After a sale's receipt starts printing, scan the next pack at once | the line appears at once (< 1 s) | |
 | 5 | **Speed check** | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id); the report rows are "on your current data" (a small ledger now: note them, do not treat green as proof) | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN ___ ms · search ___ ms · Argon2id ___ s · sales by day ___ s · by product ___ s · by category ___ s · by staff ___ s · valuation ___ s |
 | 6 | Snapshot time | **Back up now to a file** and read the time and size in the note | note the number | ___ s, ___ MB |
@@ -748,6 +749,11 @@ by itself.
    first, then register entries that are not yet in your catalogue (marked **New · from NDA
    register**). A product that is not in the catalogue is created right there, prefilled from the
    register (§14.1) and with its price set by you.
+   **A pack with a 2D code (GS1 DataMatrix)**: scan the 2D code instead of typing. It finds the
+   product by its barcode and fills the **batch** and **expiry** from the pack; both are marked
+   *from the pack code* and stay editable (editing one removes its mark). The serial number in the
+   code is never used as a batch. The same happens on **Receive**: scan the box in *Scan-to-tick* and
+   a blank batch or expiry on the matching line is filled and marked.
 3. Enter the **quantity** in any unit (boxes, strips, pieces), the **expiry** (required: type
    `06/2028`), the **batch** if the pack shows one, and the **cost** if you know it (both optional).
    **Enter** adds the line. A pack with no batch number gets an **automatic batch id** (§14.5).
