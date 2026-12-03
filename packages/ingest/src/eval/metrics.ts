@@ -57,6 +57,8 @@ export interface PredInvoice {
     qtyFromName?: number;
     qtyEmptyNameEndsInNumber?: number;
     qtyEmptyBatchStartsWithNumber?: number;
+    qtyFromBatchCell?: number;
+    orderRefused?: string;
     fitRejected: boolean;
     lines: number;
   }>;
@@ -440,6 +442,8 @@ export function evaluateInvoice(
     if (ps.slope) bump(`diag.slope.${ps.slope}`);
     if (ps.pairedByOrder) bump('diag.rows.pairedByOrderPages');
     bump('diag.rows.qtyFromName', ps.qtyFromName ?? 0);
+    bump('diag.rows.qtyFromBatchCell', ps.qtyFromBatchCell ?? 0);
+    if (ps.orderRefused) bump(`diag.rows.orderRefused.${ps.orderRefused}`);
     bump('diag.rows.qtyEmptyNameEndsInNumber', ps.qtyEmptyNameEndsInNumber ?? 0);
     bump('diag.rows.qtyEmptyBatchStartsWithNumber', ps.qtyEmptyBatchStartsWithNumber ?? 0);
   });

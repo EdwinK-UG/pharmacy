@@ -182,6 +182,10 @@ export interface PageStats {
   /** Qty cell empty and the name ends in a bare number / the batch cell starts with a number. */
   qtyEmptyNameEndsInNumber: number;
   qtyEmptyBatchStartsWithNumber: number;
+  /** Qty cell empty, the quantity taken from the front of the batch cell (number x rate = amount). */
+  qtyFromBatchCell: number;
+  /** Why rows were not put together in reading order: '' when they were (or nothing to check). */
+  orderRefused: string;
   /** The table rows were put together in reading order (names and figures had drifted apart). */
   pairedByOrder: boolean;
   /** The layout-fit check emptied the page. */
@@ -954,7 +958,12 @@ export function pairRowsByOrder(
   start: number,
   columns: readonly PxColumn[],
   center: boolean,
+  info?: { reason: string },
 ): TextRow[] | null {
+  const refuse = (reason: string): null => {
+    if (info) info.reason = reason;
+    return null;
+  };
   let end = rows.length;
   for (let i = start; i < rows.length; i++) {
     const text = rowText(rows[i] as TextRow);
@@ -964,29 +973,35 @@ export function pairRowsByOrder(
     }
   }
   const slice = rows.slice(start, end);
-  if (slice.length < 4) return null;
+  if (slice.length < 4) return refuse('tooFew');
   const LEFT: ReadonlySet<PhotoColumnKey> = new Set(['serial', 'description', 'pack']);
   const left: PositionedTextToken[] = [];
   const right: PositionedTextToken[] = [];
   for (const r of slice) {
     for (const t of r.tokens) (LEFT.has(assignColumn(t, columns)) ? left : right).push(t);
   }
-  if (left.length === 0 || right.length === 0) return null;
+  if (left.length === 0 || right.length === 0) return refuse('noSides');
   const L = clusterTokensIntoRows(left, undefined, { center });
   const R = clusterTokensIntoRows(right, undefined, { center });
-  if (L.length !== R.length || L.length < 4) return null;
+  if (L.length !== R.length) {
+    const d = L.length - R.length;
+    const n = Math.abs(d) >= 3 ? '3plus' : String(Math.abs(d));
+    return refuse(`countsDiffer_${d > 0 ? 'moreNames' : 'moreFigures'}${n}`);
+  }
+  if (L.length < 4) return refuse('tooFew');
   const gaps = L.slice(1).map((r, i) => r.y - (L[i] as TextRow).y);
   const pitch = median(gaps);
-  if (!(pitch > 0)) return null;
+  if (!(pitch > 0)) return refuse('noPitch');
   const dy = L.map((r, i) => (R[i] as TextRow).y - r.y);
-  if (dy.some((d) => Math.abs(d) > 2.5 * pitch)) return null;
+  if (dy.some((d) => Math.abs(d) > 2.5 * pitch)) return refuse('tooFar');
   // Drift builds up from the top, where the header slope has lined the rows up: the FIRST line must sit in
   // line already (a heading above the table puts it a whole line off). Two extra lines (a heading
   // above the first row, a sub-total below the last) shift everything by about one line and would pass
   // the smoothness test, and pairing them would give every name its neighbour's figures.
-  if (Math.abs(dy[0] as number) > 0.4 * pitch) return null;
+  if (Math.abs(dy[0] as number) > 0.4 * pitch) return refuse('firstPairOff');
   for (let i = 1; i < dy.length; i++) {
-    if (Math.abs((dy[i] as number) - (dy[i - 1] as number)) > 0.35 * pitch) return null;
+    if (Math.abs((dy[i] as number) - (dy[i - 1] as number)) > 0.35 * pitch)
+      return refuse('notSmooth');
   }
   // Does the height clustering already agree? Then there is nothing to fix.
   const rowOf = new Map<PositionedTextToken, number>();
@@ -996,7 +1011,7 @@ export function pairRowsByOrder(
     const b = rowOf.get((R[i] as TextRow).tokens[0] as PositionedTextToken);
     return a !== undefined && a === b;
   });
-  if (agrees) return null;
+  if (agrees) return refuse('agrees');
   const paired: TextRow[] = L.map((l, i) => ({
     y: l.y,
     tokens: [...l.tokens, ...(R[i] as TextRow).tokens].sort((a, b) => a.x - b.x),
@@ -1075,10 +1090,13 @@ function parsePage(
   const hasHeaderRow = headerRowIndex >= 0 || (header !== null && layout?.source === 'override');
   const tableStart = hasHeaderRow && header ? header.headerRowIndex + 1 : 0;
   let rowsPairedByOrder = false;
+  let orderRefusedReason = '';
   if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
     // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
     const pairFrom = header ? Math.max(tableStart, header.headerRowIndex + 1) : tableStart;
-    const paired = pairRowsByOrder(rows, pairFrom, columns, true);
+    const pairInfo = { reason: '' };
+    const paired = pairRowsByOrder(rows, pairFrom, columns, true, pairInfo);
+    orderRefusedReason = pairInfo.reason;
     if (paired) {
       rows = paired;
       rowsPairedByOrder = true;
@@ -1153,6 +1171,8 @@ function parsePage(
     qtyFromName: 0,
     qtyEmptyNameEndsInNumber: 0,
     qtyEmptyBatchStartsWithNumber: 0,
+    qtyFromBatchCell: 0,
+    orderRefused: orderRefusedReason,
     fitRejected: false,
     lines: 0,
   };
@@ -1229,10 +1249,10 @@ function parsePage(
       // ("... 250 TABS" is a strength). The quantity is shown amber.
       let qtyFromName = false;
       if (flags.cleanup && qtyRaw === '' && (costRaw || amountRaw)) {
-        const m = NAME_ENDS_WITH_QTY.exec(description);
-        const nq = m?.[2] ? Number(m[2]) : 0;
         const nr = normalizeUgxCell(costRaw) ?? 0;
         const na = normalizeUgxCell(amountRaw) ?? 0;
+        const m = NAME_ENDS_WITH_QTY.exec(description);
+        const nq = m?.[2] ? Number(m[2]) : 0;
         // only when qty x rate = amount: a pack size in the name ("6 Tabs", "100 NOS") does not agree
         if (
           m?.[1] &&
@@ -1248,7 +1268,26 @@ function parsePage(
           qtyFromName = true;
           stats.qtyFromName += 1;
         } else if (/\s\d{1,4}$/.test(description)) stats.qtyEmptyNameEndsInNumber += 1;
-        else if (/^\d{1,4}\b/.test(batchRaw)) stats.qtyEmptyBatchStartsWithNumber += 1;
+        else if (/^\d{1,4}\b/.test(batchRaw)) {
+          stats.qtyEmptyBatchStartsWithNumber += 1;
+          // "<number> <batch>" in the batch cell, no unit word between: the number is the quantity
+          // only when number x rate = amount (never without that check). Shown amber.
+          const bm = /^(\d{1,4})\s+(\S.*)$/.exec(batchRaw);
+          const bq = bm?.[1] ? Number(bm[1]) : 0;
+          const rest = bm?.[2]?.trim() ?? '';
+          if (
+            bq > 0 &&
+            nr > 0 &&
+            na > 0 &&
+            Math.abs(bq * nr - na) <= Math.max(1, na * 0.005) &&
+            looksLikeBatch(rest.split(/\s+/)[0] ?? '')
+          ) {
+            qtyRaw = String(bq);
+            batchRaw = rest;
+            qtyFromName = true;
+            stats.qtyFromBatchCell += 1;
+          }
+        }
       }
 
       // Skip non-line noise rows
