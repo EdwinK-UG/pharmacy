@@ -29,6 +29,7 @@ designed to work with none.
 | 12 | Troubleshooting | | |
 | 13 | Windows code signing (to remove the warning later) | You | when you buy a certificate |
 | 14 | Onboarding a pharmacy with no records (count the shelves, in-store barcodes, no-batch invoices) | You and staff | 2 to 3 days |
+| 15 | Updating the app (one click, from inside DawaTill) | You | 5 min |
 | A | Demo script (10 minutes) | | |
 
 **Golden rules for the pilot**
@@ -113,12 +114,13 @@ GitHub → **Actions → Windows Desktop Build (Tauri 2) → Run workflow**:
 
 **Version number.** Each build you will install on a PC that already holds data must carry a
 **higher version** than the one installed, or Windows treats it as the same program. The version is
-`0.2.0` today, kept in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`
+`0.3.0` today, kept in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`
 (and its lock file) and `apps/desktop/package.json`. Ask your computer helper to raise all four
 together before a release build; a check (`pnpm test:scripts`) fails when they disagree.
 
 After about 15 minutes, open the finished run and download the artifact
-**`dawa-pos-windows-installer-titanium`**. Inside is one `.exe` file named after the brand: this is
+**`dawa-pos-windows-installer-titanium`**. (This is the **first** install. Once a pharmacy runs a build
+that contains the updater, later versions arrive from inside the app: §15.) Inside is one `.exe` file named after the brand: this is
 the installer. Copy it to a USB stick.
 
 (The logo is still pending: the installer shows the pharmacy name as a text logo. When you have the
@@ -657,6 +659,10 @@ Notes:
 | Reports page missing for a user | Their role lacks **"Open business reports"** (§5) |
 | PC very slow | Close other programs. Check free disk space (needs at least 2 GB). Run the **Speed check** (§11) and send the numbers |
 | Power cut during a sale | Restart. A sale that was completed is there; a half-built cart is restored |
+| Updates: "Updates from inside the app are not set up in this copy" | This copy was built without the update key (older or test build). Install the newest installer once (§15.2); after that **Update now** works |
+| Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
+| Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
+| Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
 | Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
 
 ---
@@ -902,6 +908,77 @@ discontinue or reactivate a product** for it there).
   is open leaves what you typed alone.
 
 ---
+
+## 15. Updating the app (one click, from inside DawaTill)
+
+From version 0.3.0 the app can update itself. You do **not** build an installer and carry it on a USB
+stick any more: you press a button.
+
+### 15.1 For the owner: updating a till
+
+1. Open **More → Licence**. At the bottom, under **Updates**, you see the version you are using.
+2. Press **Check for updates**. If a newer version exists you see its number and **What is new**.
+3. Choose a quiet moment (no customer waiting: it takes about a minute and the app restarts).
+4. Press **Update now**, then **Yes, back up and update**.
+   - The app first makes an **encrypted backup file** (the same as **Back up now**). If the backup does
+     not work, **nothing is updated** and the screen tells you why. You must have set your backup
+     passphrase first (§9.1).
+   - It then downloads the update, checks that it is genuine (it must be signed with DawaTill's own key,
+     otherwise it is refused), installs it, closes and opens again by itself.
+5. Sign in as usual. Your products, stock, sales, users, settings and licence are all still there:
+   an update never touches your data file. If the new version changes how data is stored, the app
+   upgrades it the first time it starts, as it always does.
+
+Good to know:
+
+- **Nothing updates by itself.** It only happens when you press **Update now**. An update is never
+  started in the middle of a sale or a shift.
+- **A small button "New version … is ready"** appears at the top when an update exists. The app looks
+  quietly a short while after you sign in, only when the computer is online, and says nothing if it
+  cannot reach the internet. It never slows down selling. Untick **Tell me when an update is available**
+  on the same screen if you prefer not to be told.
+- **No going backwards.** The app refuses an older version than the one it has.
+- Only the **owner** sees the Updates section by default, because an update makes a backup first and backups are an owner permission (§5). If you want a pharmacist to update too, give that role the permission "Set up, run and restore encrypted backups".
+- If the screen says *Updates from inside the app are not set up in this copy*, this copy was built
+  before the update key existed (or is a test copy). Install the newest installer once; after that
+  updates work from inside the app.
+
+### 15.2 For you (the vendor): releasing an update
+
+Each brand has its **own** feed, so Titanium only ever receives Titanium builds (with the real
+licence keys), and the generic installer only generic ones:
+
+| Brand | Feed the app checks |
+|---|---|
+| default (public installer) | `https://downloads.dawatill.app/updates/default/latest.json` |
+| titanium | `https://downloads.dawatill.app/updates/titanium/latest.json` |
+| a future brand `<name>` | `https://downloads.dawatill.app/updates/<name>/latest.json` (add `brand/<name>.json`) |
+
+To release:
+
+1. Raise the version in all four places (§1.3; `pnpm test:scripts` checks they agree).
+2. Optional but kind: write what changed, in plain words, in `apps/desktop/updater/notes/<version>.txt`
+   (for example `0.3.1.txt`). The owner sees it under **What is new**. Without a file the screen says
+   "This version has improvements and fixes."
+3. Merge to the default branch. The workflow **Publish public installer** builds **every** brand pack
+   in `brand/`, signs each update with the update key and publishes it to that brand's feed. A version
+   that is already published is never replaced unless you start the run with **republish** ticked, and a
+   feed never moves back to an older version. (To publish only some brands, set the repository variable
+   `UPDATE_BRANDS`, for example `default,titanium`.)
+4. The next time a pharmacy opens **Licence → Updates** (or after its quiet check), it finds the new version.
+
+**One-time setup:** the update signing key (docs/hosting/CLOUDFLARE.md, "In-app updates", U1 to U6).
+Until it is done the workflow builds the update files and **skips publishing them with a warning**; nothing breaks.
+
+**The first time, Titanium still needs one manual install.** A pharmacy can only update itself from a
+build that already contains the updater. So Titanium's till gets one more installer carried on a USB
+stick (run it over the old one; the data is kept, §12 "newer than this app" explains the rule). After
+that, every later version arrives with **Update now**. The same is true for any other pharmacy that
+installed before 0.3.0.
+
+**Never lose the update key.** Apps trust only the matching public key. If the private key (and its
+password) are lost, installed apps can no longer be updated from inside; you would make a new key and
+carry one more installer to each till. Keep it with the licence key on the USB stick (CLOUDFLARE.md U2).
 
 ## A. Demo script (10 minutes)
 

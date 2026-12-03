@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 
 /**
@@ -29,6 +29,11 @@ export interface Smoke {
   expectFile: (trigger: () => Promise<unknown>, namePattern: RegExp) => Promise<SavedDownload>;
   /** Closes the app, wipes ALL its data (a new PC) and starts it again; returns the new page. */
   restartFresh: () => Promise<Page>;
+  /**
+   * Desktop only, for the in-app update test: waits for the app to close ON ITS OWN (the installer
+   * ends it), then for the new version to open its window, and returns that page.
+   */
+  reattach: () => Promise<Page>;
   close: () => Promise<void>;
 }
 
@@ -148,6 +153,10 @@ async function startDesktop(exe: string): Promise<Smoke> {
       gone = `exit code ${String(code)}, signal ${String(signal)}`;
     });
     await waitForCdp(90_000, () => gone);
+    return connectPage();
+  };
+
+  const connectPage = async (): Promise<Page> => {
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${String(CDP_PORT)}`);
     const until = Date.now() + 60_000;
     for (;;) {
@@ -173,8 +182,13 @@ async function startDesktop(exe: string): Promise<Smoke> {
     browser = null;
     if (child) killTree(child);
     child = null;
+    // After an in-app update the running app is the one the installer started, not our child.
+    if (adopted && process.platform === 'win32') {
+      spawnSync('taskkill', ['/IM', basename(exe), '/T', '/F'], { stdio: 'ignore' });
+    }
     await sleep(2_000);
   };
+  let adopted = false;
 
   let page: Page;
   try {
@@ -199,6 +213,29 @@ async function startDesktop(exe: string): Promise<Smoke> {
       rmSync(appData, { recursive: true, force: true });
       rmSync(webview, { recursive: true, force: true });
       page = await launch();
+      return page;
+    },
+    reattach: async () => {
+      // The app closes by itself (the installer ends it) and the new version opens by itself.
+      try {
+        await browser?.close();
+      } catch {
+        // already gone
+      }
+      browser = null;
+      const goneBy = Date.now() + 5 * 60_000;
+      while (Date.now() < goneBy) {
+        try {
+          const res = await fetch(`http://127.0.0.1:${String(CDP_PORT)}/json/version`);
+          if (!res.ok) break;
+        } catch {
+          break; // the old window is gone
+        }
+        await sleep(500);
+      }
+      adopted = true;
+      await waitForCdp(5 * 60_000, () => null);
+      page = await connectPage();
       return page;
     },
     close: async () => {
@@ -240,6 +277,7 @@ async function startBrowser(url: string | undefined): Promise<Smoke> {
       await page.goto('/');
       return page;
     },
+    reattach: () => Promise.reject(new Error('In-app updates need the installed desktop app')),
     close: async () => {
       await context.close();
       await browser.close();

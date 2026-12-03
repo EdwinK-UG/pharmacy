@@ -78,3 +78,19 @@ test('a bad debug port is refused', () => {
   }
   assert.equal(smokeBrowserArgs('9333').endsWith('--remote-debugging-port=9333'), true);
 });
+
+test('the overlay carries the brand update feed only when an updater section is given', () => {
+  const none = buildBrandOverlay({ brand: { appName: 'X' }, baseConfig: base });
+  assert.equal('plugins' in none, false);
+  const updater = {
+    pubkey: 'K',
+    endpoints: ['https://downloads.dawatill.app/updates/titanium/latest.json'],
+    windows: { installMode: 'passive' },
+  };
+  const merged = mergePatch(
+    base,
+    buildBrandOverlay({ brand: { appName: 'X' }, baseConfig: base, updater }),
+  );
+  assert.deepEqual(merged.plugins.updater, updater);
+  assert.equal(base.plugins, undefined, 'the base config has no updater (plugin stays off)');
+});
