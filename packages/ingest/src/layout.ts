@@ -136,6 +136,8 @@ export interface ReconstructResult extends DraftInvoice {
   layout: PhotoColumnLayout | null;
   /** Per page, how its columns were found. */
   pageLayoutSources: Array<PhotoColumnLayout['source'] | null>;
+  /** The supplier's saved layout was tried on a page and did not fit it: the clerk should set the columns. */
+  templateRejected: boolean;
 }
 
 interface PxColumn {
@@ -150,7 +152,8 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
     pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i,
   },
   { key: 'description', pattern: /\b(item|description|product|particulars|drug|medicine)\b/i },
-  { key: 'pack', pattern: /\b(pack|uom|unit|size)\b/i },
+  // "Unit Price" / "Unit Cost" is the rate column, not the pack
+  { key: 'pack', pattern: /\b(pack|uom|size)\b|\bunit\b(?!\s*(?:price|cost|rate))/i },
   { key: 'batchNo', pattern: /\b(batch|lot|b\.?\s*no)\b/i },
   { key: 'expiryDate', pattern: /\b(exp|expiry|exp\.?\s*date)\b/i },
   { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty)\b/i },
@@ -162,6 +165,123 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
 
 /** Keys that make a header row usable as the table header. */
 const MIN_HEADER_KEYS = 3;
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)] ?? 0;
+}
+
+const MIN_SLOPE = Math.tan((0.2 * Math.PI) / 180);
+const MAX_SLOPE = Math.tan((6 * Math.PI) / 180);
+
+/**
+ * Slope of the table's rows (tan of the angle, y grows downward) from the HEADER keywords: Description,
+ * Quantity, Batch, Rate, Amount ... are one row of text, 4 to 8 points spread across the page, so the
+ * slope between any two of them is unambiguous (nothing to mistake for a neighbouring row). The median
+ * over all pairs survives a stray keyword elsewhere (a "Gross Amount" in the totals). Null without at
+ * least four different header keys.
+ */
+export function estimateHeaderSlope(tokens: readonly PositionedTextToken[]): number | null {
+  // One candidate per key: the TOPMOST short token that reads as that header word (a description
+  // cell such as "ITEM 4 NAME" far below, or a "Gross Amount" in the totals, is not the header).
+  const topmost = new Map<PhotoColumnKey, { key: PhotoColumnKey; x: number; y: number }>();
+  for (const tok of splitMergedHeaderTokens(tokens)) {
+    if (tok.text.trim().split(/\s+/).length > 3 || tok.text.length > 24) continue;
+    const cy = tok.y + (tok.height ?? 0) / 2;
+    for (const kw of HEADER_KEYWORDS) {
+      if (kw.key === 'ignore' || kw.key === 'tax' || kw.key === 'serial') continue;
+      if (kw.pattern.test(tok.text)) {
+        const prev = topmost.get(kw.key);
+        // The topmost match per key (the header is the first table row). A stray keyword above the
+        // table (a metadata "Rate" label) can win a key; the median over pairs absorbs one such outlier.
+        if (!prev || cy < prev.y) {
+          topmost.set(kw.key, { key: kw.key, x: tok.x + (tok.width ?? 0) / 2, y: cy });
+        }
+        break;
+      }
+    }
+  }
+  const hits = [...topmost.values()];
+  if (new Set(hits.map((h) => h.key)).size < 4) return null;
+  const width = Math.max(...hits.map((h) => h.x)) - Math.min(...hits.map((h) => h.x));
+  const h = median(tokens.map((t) => t.height ?? 14));
+  const slopes: number[] = [];
+  for (let i = 0; i < hits.length; i++) {
+    for (let j = i + 1; j < hits.length; j++) {
+      const a = hits[i];
+      const b = hits[j];
+      if (!a || !b || a.key === b.key) continue;
+      const dx = b.x - a.x;
+      if (Math.abs(dx) < 0.25 * width) continue;
+      // Same header row: keywords of a totals line far below do not count.
+      if (Math.abs(b.y - a.y) > Math.max(3 * h, Math.abs(dx) * MAX_SLOPE * 1.3)) continue;
+      slopes.push((b.y - a.y) / dx);
+    }
+  }
+  if (slopes.length < 3) return null;
+  const s = median(slopes);
+  return Math.abs(s) >= MIN_SLOPE && Math.abs(s) <= MAX_SLOPE ? s : null;
+}
+
+/**
+ * Slope of the text lines from the token centres alone, for a page with no readable header. It uses
+ * only NEIGHBOURING tokens of one row (a little to the right of each other and less than one text
+ * height apart in y): their slope is unambiguous, whereas the global "which slope makes the rows
+ * sharpest" is not when the drift across the table is about one row pitch (a slope that shifts the
+ * far-left descriptions by exactly one row sharpens the rows equally well, and leaves every row
+ * without its description). Everything is relative to the median text height.
+ */
+export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number | null {
+  const pts = tokens
+    .filter((t) => (t.width ?? 0) >= (t.height ?? 0) && t.text.trim().length >= 2)
+    .map((t) => ({ x: t.x + (t.width ?? 0) / 2, y: t.y + (t.height ?? 0) / 2, h: t.height ?? 14 }))
+    .sort((a, b) => a.x - b.x);
+  if (pts.length < 12) return null;
+  const H = median(pts.map((p) => p.h));
+  const W = (pts[pts.length - 1]?.x ?? 0) - (pts[0]?.x ?? 0);
+  if (W <= 0) return null;
+  const slopes: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    if (!a) continue;
+    for (let j = i + 1; j < pts.length; j++) {
+      const b = pts[j];
+      if (!b) continue;
+      const dx = b.x - a.x;
+      if (dx > 0.25 * W) break;
+      if (dx < 0.04 * W) continue;
+      if (Math.abs(b.y - a.y) < 0.9 * H) slopes.push((b.y - a.y) / dx);
+    }
+  }
+  if (slopes.length < 20) return null;
+  const s = median(slopes);
+  if (Math.abs(s) < MIN_SLOPE || Math.abs(s) > MAX_SLOPE) return null;
+  // Does it really sharpen the rows? (Guards against a page whose rows are not rows at all.)
+  const bin = Math.max(2, H / 3);
+  const xc = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
+  const score = (slope: number): number => {
+    const hist = new Map<number, number>();
+    for (const p of pts) {
+      const k = Math.round((p.y - slope * (p.x - xc)) / bin);
+      hist.set(k, (hist.get(k) ?? 0) + 1);
+    }
+    let sum = 0;
+    for (const n of hist.values()) sum += n * n;
+    return sum;
+  };
+  return score(s) > score(0) * 1.05 ? s : null;
+}
+
+/** Straightens token positions for row grouping: y is moved by the slope, x is not. */
+function unskewTokens(
+  tokens: readonly PositionedTextToken[],
+  slope: number,
+): PositionedTextToken[] {
+  const pts = tokens.map((t) => t.x + (t.width ?? 0) / 2);
+  const xc = pts.reduce((s, x) => s + x, 0) / Math.max(1, pts.length);
+  return tokens.map((t, i) => ({ ...t, y: t.y - slope * ((pts[i] ?? xc) - xc) }));
+}
 
 /**
  * Clusters positioned text tokens (from pdf.js T0 text layer or PaddleOCR T1 bounding boxes)
@@ -184,7 +304,8 @@ export function clusterTokensIntoRows(
     heights.length > 0
       ? ([...heights].sort((a, b) => a - b)[Math.floor(heights.length / 2)] ?? 14)
       : 14;
-  const tol = yTolerance ?? Math.max(8, medianH * (options.center ? 0.5 : 0.65));
+  // Relative to the text height only (no pixel floor): the same page at 2200 or 3000 px groups alike.
+  const tol = yTolerance ?? Math.max(2, medianH * (options.center ? 0.5 : 0.65));
 
   const sorted = [...valid].sort((a, b) => yOf(a) - yOf(b) || a.x - b.x);
   const rows: TextRow[] = [];
@@ -210,6 +331,64 @@ function tokenRight(t: PositionedTextToken): number {
   return t.x + (t.width ?? 40);
 }
 
+/**
+ * OCR sometimes reads two neighbouring header cells as ONE box ("Description of Goods Quantity").
+ * Such a token is split at the second keyword, each part getting its share of the box by character
+ * count, so every column still gets a header position.
+ */
+function splitMergedHeaderTokens(tokens: readonly PositionedTextToken[]): PositionedTextToken[] {
+  const out: PositionedTextToken[] = [];
+  for (const tok of tokens) {
+    const words = tok.text.split(/\s+/).filter(Boolean);
+    if (words.length < 2) {
+      out.push(tok);
+      continue;
+    }
+    // Which header key (if any) starts at each word.
+    const keyOf = (w: string): PhotoColumnKey | null => {
+      for (const kw of HEADER_KEYWORDS)
+        if (kw.key !== 'ignore' && kw.pattern.test(w)) return kw.key;
+      return null;
+    };
+    const pieces: string[][] = [];
+    let current: string[] = [];
+    let currentKey: PhotoColumnKey | null = null;
+    for (const [wi, w] of words.entries()) {
+      // "Unit Price" / "Unit Cost" is one rate header, not a pack cell followed by a price cell.
+      const k =
+        /^unit$/i.test(w) && /^(?:price|cost|rate)$/i.test(words[wi + 1] ?? '')
+          ? 'unitCostUgx'
+          : keyOf(w);
+      if (k !== null && currentKey !== null && k !== currentKey) {
+        pieces.push(current);
+        current = [];
+        currentKey = null;
+      }
+      current.push(w);
+      if (k !== null) currentKey = k;
+    }
+    pieces.push(current);
+    if (pieces.length < 2) {
+      out.push(tok);
+      continue;
+    }
+    const total = tok.text.length;
+    let offset = 0;
+    for (const piece of pieces) {
+      const text = piece.join(' ');
+      const w = tok.width ?? 40;
+      out.push({
+        ...tok,
+        text,
+        x: tok.x + (offset / total) * w,
+        width: Math.max(10, (text.length / total) * w),
+      });
+      offset += text.length + 1;
+    }
+  }
+  return out;
+}
+
 function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
   headerRowIndex: number;
   columns: PxColumn[];
@@ -224,7 +403,7 @@ function detectHeaderRowAndColumns(rows: readonly TextRow[]): {
     const hits: Array<{ key: PhotoColumnKey; token: PositionedTextToken }> = [];
     const seen = new Set<PhotoColumnKey>();
 
-    for (const tok of row.tokens) {
+    for (const tok of splitMergedHeaderTokens(row.tokens)) {
       for (const kw of HEADER_KEYWORDS) {
         if (kw.key === 'ignore') {
           if (kw.pattern.test(tok.text)) {
@@ -284,6 +463,9 @@ function fromFractions(columns: readonly PhotoColumn[], pageWidth: number): PxCo
   }));
 }
 
+/** Columns that hold only a short figure (Sr.No). Tax and `per` hold words too (GST, Nos): not here. */
+const SHORT_ONLY_KEYS: ReadonlySet<PhotoColumnKey> = new Set(['serial']);
+
 function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): PhotoColumnKey {
   const left = tok.x;
   const right = tokenRight(tok);
@@ -297,6 +479,14 @@ function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): P
       bestOverlap = o;
       best = col;
     }
+  }
+  if (best && SHORT_ONLY_KEYS.has(best.key) && tok.text.replace(/[^A-Za-z]/g, '').length >= 3) {
+    // The serial-number column holds short figures: a token with a word in it never belongs to it. It goes to the description column (a header box that runs wide into the
+    // description column must not swallow the descriptions).
+    const desc = columns.find((c) => c.key === 'description');
+    if (desc) return desc.key;
+    const text = columns.find((c) => !SHORT_ONLY_KEYS.has(c.key));
+    return text?.key ?? best.key;
   }
   if (best) return best.key;
   const centre = (left + right) / 2;
@@ -312,6 +502,76 @@ function assignColumn(tok: PositionedTextToken, columns: readonly PxColumn[]): P
     }
   }
   return bestKey;
+}
+
+const FIGURE_KEYS: ReadonlySet<PhotoColumnKey> = new Set([
+  'invoicedQty',
+  'unitCostUgx',
+  'lineTotalUgx',
+  'expiryDate',
+]);
+/** Digits followed by a strength unit: "500 MG", "100 ML", "5 %". */
+const STRENGTH_TAIL = /^\d[\d.,]*\s*(?:mg|mcg|g|kg|ml|l|iu|%)$/i;
+/** A quantity ("5 Pkt", "10"), an amount ("12,500.00") or a date ("30-Sep-27"): what a figure cell holds. */
+const FIGURE_TEXT = /^\d[\d,./-]*(?:[A-Za-z]{3,4}[\d./-]*)?(?:\s+[A-Za-z]{1,5})?$/;
+
+/**
+ * Splits a text box that overlaps two columns when the words in the right-hand column read as a
+ * figure and the box is mostly (30 % or more) in that column. Everything is relative to the box.
+ */
+function splitAcrossColumns(
+  tok: PositionedTextToken,
+  columns: readonly PxColumn[],
+  rowTokens: readonly PositionedTextToken[],
+): PositionedTextToken[] {
+  const words = tok.text.trim().split(/\s+/);
+  const width = tok.width ?? 0;
+  if (words.length < 2 || width <= 0) return [tok];
+  const left = tok.x;
+  const right = tokenRight(tok);
+  const overlaps = columns
+    .map((col) => ({ col, o: Math.min(right, col.xMax) - Math.max(left, col.xMin) }))
+    .filter((c) => c.o > 0)
+    .sort((a, b) => b.o - a.o);
+  const main = overlaps[0];
+  const other = overlaps[1];
+  if (!main || !other || other.o < 0.3 * width) return [tok];
+  // Only a split to the right, into a figure column: the description keeps its own text.
+  if (other.col.xMin < main.col.xMin || !FIGURE_KEYS.has(other.col.key)) return [tok];
+  // A real merged box leaves the figure column EMPTY (its text is in the box). A column with a token
+  // of its own is a long description that merely reaches over the boundary: never split that.
+  if (
+    rowTokens.some(
+      (o) =>
+        o !== tok && Math.min(tokenRight(o), other.col.xMax) - Math.max(o.x, other.col.xMin) > 0,
+    )
+  ) {
+    return [tok];
+  }
+  if (main.col.key !== 'description' && !FIGURE_KEYS.has(main.col.key)) return [tok];
+  const boundary = other.col.xMin;
+  const text = tok.text.trim();
+  const cut = Math.round(((boundary - left) / width) * text.length);
+  // The leftmost space, within a few characters of the cut, after which the rest reads as a figure.
+  let best = -1;
+  for (let i = 1; i < text.length - 1; i++) {
+    if (text[i] !== ' ' || Math.abs(i - cut) > 6) continue;
+    const rest = text.slice(i + 1).trim();
+    // A strength ("500 MG", "100 ML") is part of the name, not a quantity.
+    if (FIGURE_TEXT.test(rest) && !STRENGTH_TAIL.test(rest)) {
+      best = i;
+      break;
+    }
+  }
+  if (best <= 0) return [tok];
+  const leftText = text.slice(0, best).trim();
+  const rightText = text.slice(best + 1).trim();
+  if (!leftText) return [tok];
+  const share = best / text.length;
+  return [
+    { ...tok, text: leftText, width: Math.max(10, width * share) },
+    { ...tok, text: rightText, x: left + width * share, width: Math.max(10, width * (1 - share)) },
+  ];
 }
 
 function parseQty(raw: string): { qty: number; free: number } {
@@ -343,6 +603,8 @@ interface PageParse {
   lines: DraftInvoiceLine[];
   confidences: CellConfidence[];
   layout: PhotoColumnLayout | null;
+  /** A saved layout was used and did not fit this page (it yielded nothing usable). */
+  templateRejected: boolean;
 }
 
 function rowText(row: TextRow): string {
@@ -364,8 +626,10 @@ function valueBelow(
   if (!row || !next) return null;
   for (const tok of row.tokens) {
     if (!label.test(tok.text)) continue;
-    const left = tok.x - 20;
-    const right = tokenRight(tok) + 60;
+    // Relative to the text height, so the same page at another resolution reads alike.
+    const th = tok.height ?? 14;
+    const left = tok.x - 0.8 * th;
+    const right = tokenRight(tok) + 2.5 * th;
     for (const cand of next.tokens) {
       if (tokenRight(cand) < left || cand.x > right) continue;
       const m = value.exec(cand.text);
@@ -383,7 +647,14 @@ function parsePage(
   carry: PhotoColumnLayout | null,
 ): PageParse {
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
-  const rows = clusterTokensIntoRows(tokens, undefined, { center: sourceTier === 'T1_OCR' });
+  let rowTokens = tokens;
+  if (sourceTier === 'T1_OCR') {
+    // The header keywords (one row, spread across the page) give the slope when a header is there;
+    // otherwise the neighbouring-token estimate.
+    const slope = estimateHeaderSlope(tokens) ?? estimateRowSlope(tokens);
+    if (slope !== null) rowTokens = unskewTokens(tokens, slope);
+  }
+  const rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
   const header = detectHeaderRowAndColumns(rows);
 
   // Which columns to use.
@@ -393,7 +664,8 @@ function parsePage(
     layout = { ...options.columnOverride, source: 'override' };
   } else if (header && header.distinctKeys >= 4) {
     layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
-  } else if (flags.layoutMemory && carry) {
+  } else if (carry) {
+    // Columns found on an earlier page of this invoice: later pages rarely repeat the header (always on).
     layout = { ...carry, source: 'carry' };
   } else if (flags.layoutMemory && options.template) {
     layout = { ...options.template, source: 'template' };
@@ -460,6 +732,9 @@ function parsePage(
   const lines: DraftInvoiceLine[] = [];
   const confidences: CellConfidence[] = [];
   const fit: Array<boolean | null> = [];
+  // Rows of a header-less page that have no rate although the columns include one: kept aside, see below.
+  const rateless: boolean[] = [];
+  let templateRejected = false;
 
   if (columns) {
     const cols = columns;
@@ -487,11 +762,15 @@ function parsePage(
       }
 
       const buckets = new Map<PhotoColumnKey, PositionedTextToken[]>();
-      for (const tok of row.tokens) {
-        const colKey = assignColumn(tok, cols);
-        const list = buckets.get(colKey);
-        if (list) list.push(tok);
-        else buckets.set(colKey, [tok]);
+      for (const rawTok of row.tokens) {
+        // A box that reaches over a column boundary ("ZEDOCEF 250 TABS 5 Pkt": two cells read as one)
+        // is split at the boundary when the part in the right-hand column is a figure.
+        for (const tok of splitAcrossColumns(rawTok, cols, row.tokens)) {
+          const colKey = assignColumn(tok, cols);
+          const list = buckets.get(colKey);
+          if (list) list.push(tok);
+          else buckets.set(colKey, [tok]);
+        }
       }
 
       const textOf = (k: PhotoColumnKey): string =>
@@ -545,6 +824,11 @@ function parsePage(
         if (layout?.source === 'template' ? letters < 3 : description.trim().length < 2) continue;
       }
       // For a saved layout: does qty x rate = amount on this row? (used page-wide below, not per row)
+      rateless.push(
+        !hasHeaderRow &&
+          unitCostUgx === 0 &&
+          (layout?.columns.some((c) => c.key === 'unitCostUgx') ?? false),
+      );
       fit.push(
         invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
           ? Math.abs(invoicedQty * unitCostUgx - amountParsed) <=
@@ -614,13 +898,41 @@ function parsePage(
     }
   }
 
-  if (layout?.source === 'template') {
-    // Does the saved layout fit this page? Of the rows that have qty, rate and amount, at least
+  if (rateless.some(Boolean) && !fit.some((f) => f === true)) {
+    // A row with no rate is kept (amber) only on a page where at least one row agrees (qty x rate =
+    // amount): there a faint rate cell is the likely reason. With no agreeing row the page is notes or
+    // totals ("Payment terms | 30 days | 1,250,000") and such rows are dropped.
+    const keep = rateless.map((r) => !r);
+    const kept: DraftInvoiceLine[] = [];
+    const keptConf: CellConfidence[] = [];
+    const keptFit: Array<boolean | null> = [];
+    lines.forEach((l, i) => {
+      if (!keep[i]) return;
+      const ni = kept.length;
+      kept.push({ ...l, lineIndex: ni });
+      keptFit.push(fit[i] ?? null);
+      for (const c of confidences) if (c.lineIndex === i) keptConf.push({ ...c, lineIndex: ni });
+    });
+    lines.length = 0;
+    lines.push(...kept);
+    confidences.length = 0;
+    confidences.push(...keptConf);
+    fit.length = 0;
+    fit.push(...keptFit);
+  }
+  if (layout?.source === 'template' || layout?.source === 'carry') {
+    // Does the saved (or carried) layout fit this page? Of the rows that have qty, rate and amount, at least
     // 60 % must agree (qty x rate = amount). A genuinely misread row then stays, amber, instead of
     // vanishing; a layout that fits nothing (sideways page, other supplier) yields no lines.
     const full = fit.filter((f): f is boolean => f !== null);
     const agreeing = full.filter(Boolean).length;
-    if (full.length > 0 && agreeing / full.length < 0.6) {
+    // With 3+ full rows 60 % must agree; with fewer, one agreeing row is enough (one misread of two
+    // rows must not empty the page).
+    const fits = full.length < 3 ? agreeing >= 1 : agreeing / full.length >= 0.6;
+    if (full.length > 0 && !fits) {
+      // Only a saved layout is reported as "did not fit": a carried page that fits nothing is simply
+      // a page with no table (totals, notes).
+      templateRejected = layout.source === 'template';
       return {
         supplierName,
         invoiceNo,
@@ -629,10 +941,21 @@ function parsePage(
         lines: [],
         confidences: [],
         layout,
+        templateRejected,
       };
     }
+    if (lines.length === 0 && layout.source === 'template') templateRejected = true;
   }
-  return { supplierName, invoiceNo, invoiceDate, declaredTotal, lines, confidences, layout };
+  return {
+    supplierName,
+    invoiceNo,
+    invoiceDate,
+    declaredTotal,
+    lines,
+    confidences,
+    layout,
+    templateRejected,
+  };
 }
 
 /**
@@ -667,12 +990,14 @@ export function reconstructInvoiceFromPages(
   let firstLayout: PhotoColumnLayout | null = null;
   let carry: PhotoColumnLayout | null = null;
   const sources: ReconstructResult['pageLayoutSources'] = [];
+  let anyRejected = false;
 
   for (const page of pages) {
     const pageWidth =
       page.width ?? options.pageWidth ?? Math.max(1, ...page.tokens.map((t) => tokenRight(t)));
     const parsed = parsePage(page.tokens, sourceTier, pageWidth, options, carry);
     sources.push(parsed.layout?.source ?? null);
+    if (parsed.templateRejected) anyRejected = true;
     if (!firstLayout && parsed.layout) firstLayout = parsed.layout;
     if (
       parsed.layout &&
@@ -708,5 +1033,8 @@ export function reconstructInvoiceFromPages(
     confidences,
     layout: firstLayout,
     pageLayoutSources: sources,
+    // The hint is for an invoice the saved layout gave nothing for; a totals-only last page among
+    // pages that read fine must not replace "extracted N lines".
+    templateRejected: anyRejected && lines.length === 0,
   };
 }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  estimateHeaderSlope,
+  estimateRowSlope,
   parsePhotoLayout,
   reconstructInvoiceFromPages,
   reconstructInvoiceFromPositionedTokens,
@@ -184,7 +186,7 @@ describe('multi-page invoices and supplier layout memory', () => {
   const page1 = layoutAPage(ROWS_A.slice(0, 1), true, false);
   const page2 = layoutAPage(ROWS_A.slice(1), false, true, 150); // continuation: no header
 
-  it('without layout memory a page without a header yields no lines (baseline)', () => {
+  it('a page without a header reads with the columns of the previous page, with or without the layout-memory flag', () => {
     const d = reconstructInvoiceFromPages(
       [
         { tokens: page1, width: 1240 },
@@ -192,7 +194,8 @@ describe('multi-page invoices and supplier layout memory', () => {
       ],
       'T1_OCR',
     );
-    expect(d.lines).toHaveLength(1);
+    expect(d.lines).toHaveLength(2);
+    expect(d.pageLayoutSources).toEqual(['header', 'carry']);
   });
 
   it('with layout memory the columns of page 1 are carried to page 2', () => {
@@ -561,5 +564,654 @@ describe('saved layout: a misread row stays (amber) while the layout fits the pa
       { flags: { layoutMemory: true } },
     );
     expect(d.lines.map((l) => l.description)).toEqual(['LYNTAB PILLS', '5% DW']);
+  });
+});
+
+describe('saved layout page fit with few rows, and the "did not fit" signal', () => {
+  const saved = (): PhotoColumnLayout => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    return first.layout as PhotoColumnLayout;
+  };
+  const twoRows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '2 Pkt',
+      batch: 'ZX4410',
+      exp: '15-Mar-28',
+      rate: '3,000.00',
+      amount: '9,999.00',
+    }, // misread
+  ];
+  it('keeps a page of two rows when one agrees (one misread must not empty it)', () => {
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(twoRows, false, false), 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true, rowCheck: true },
+    });
+    expect(d.lines).toHaveLength(2);
+    expect(d.lines.map((l) => l.arithmetic)).toEqual(['ok', 'mismatch']);
+    expect(d.templateRejected).toBe(false);
+  });
+  it('says the layout did not fit when no row agrees, and when the page gives nothing', () => {
+    const noneAgree = twoRows.map((r) => ({ ...r, amount: '1,000.00' }));
+    const d = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(noneAgree, false, false),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        template: saved(),
+        flags: { layoutMemory: true },
+      },
+    );
+    expect(d.lines).toHaveLength(0);
+    expect(d.templateRejected).toBe(true);
+    const empty = reconstructInvoiceFromPositionedTokens([tok('hello world', 100, 100)], 'T1_OCR', {
+      pageWidth: 1240,
+      template: saved(),
+      flags: { layoutMemory: true },
+    });
+    expect(empty.templateRejected).toBe(true);
+  });
+  it('is not set when no saved layout was used', () => {
+    const d = reconstructInvoiceFromPositionedTokens(layoutAPage(ROWS_A, true, true), 'T1_OCR', {
+      pageWidth: 1240,
+      flags: { layoutMemory: true },
+    });
+    expect(d.templateRejected).toBe(false);
+  });
+});
+
+describe('a header box that runs wide must not swallow the descriptions (review of the private run)', () => {
+  const t = (text: string, x: number, y: number, w: number) => ({
+    text,
+    x,
+    y,
+    width: w,
+    height: 40,
+    confidence: 0.95,
+  });
+  const header = (srW: number) => [
+    t('Sr.No', 320, 100, srW),
+    t('Description of Goods', 629, 100, 294),
+    t('Quantity', 1165, 100, 150),
+    t('Batch', 1371, 100, 100),
+    t('Expiry', 1535, 100, 110),
+    t('Rate', 1712, 100, 80),
+    t('Amount', 1916, 100, 130),
+  ];
+  const rows = (): ReturnType<typeof t>[] =>
+    [0, 1, 2].flatMap((i) => {
+      const y = 200 + i * 60;
+      return [
+        t(String(i + 1), 330, y, 30),
+        t(`ZEDOCEF ${String(250 + i)} TABS LONG NAME HERE`, 400, y, 450),
+        t('5 Pkt', 1170, y, 90),
+        t('KL2305A', 1371, y, 140),
+        t('30-Sep-27', 1535, y, 150),
+        t('12,500.00', 1700, y, 150),
+        t('62,500.00', 1900, y, 150),
+      ];
+    });
+  it('reads descriptions that start left of their header', () => {
+    const d = reconstructInvoiceFromPositionedTokens([...header(110), ...rows()], 'T1_OCR', {
+      pageWidth: 2100,
+    });
+    expect(d.lines.map((l) => l.description)).toEqual([
+      'ZEDOCEF 250 TABS LONG NAME HERE',
+      'ZEDOCEF 251 TABS LONG NAME HERE',
+      'ZEDOCEF 252 TABS LONG NAME HERE',
+    ]);
+  });
+  it('even when the Sr.No header box is read very wide (it would own the description by overlap)', () => {
+    const d = reconstructInvoiceFromPositionedTokens([...header(420), ...rows()], 'T1_OCR', {
+      pageWidth: 2100,
+    });
+    expect(d.lines.every((l) => l.description.startsWith('ZEDOCEF'))).toBe(true);
+    expect(d.lines).toHaveLength(3);
+  });
+});
+
+describe('row slope from token centres (always on)', () => {
+  const tk = (text: string, x: number, y: number) => ({
+    text,
+    x,
+    y,
+    width: 90,
+    height: 26,
+    confidence: 0.9,
+  });
+  const tilted = (deg: number) => {
+    const slope = Math.tan((deg * Math.PI) / 180);
+    const out: PositionedTextToken[] = [];
+    for (let r = 0; r < 14; r++) {
+      for (let c = 0; c < 8; c++) {
+        const x = 100 + c * 200;
+        out.push(
+          tk(
+            c === 0 ? 'ITEM ' + String(r) : c === 1 ? String(r + 1) : 'CELL',
+            x,
+            150 + r * 70 + slope * x,
+          ),
+        );
+      }
+    }
+    return out;
+  };
+  it('finds about 2 degrees and none on a level page', () => {
+    const s = estimateRowSlope(tilted(2));
+    expect(s).not.toBeNull();
+    expect(Math.abs((Math.atan(s as number) * 180) / Math.PI - 2)).toBeLessThan(0.4);
+    expect(estimateRowSlope(tilted(0))).toBeNull();
+  });
+  it('lets a skewed table be read row by row', () => {
+    const toks: PositionedTextToken[] = [];
+    const slope = Math.tan((2.2 * Math.PI) / 180);
+    const put = (text: string, x: number, y: number) =>
+      toks.push({
+        text,
+        x,
+        y: y + slope * x,
+        width: Math.max(10, text.length * 10),
+        height: 24,
+        confidence: 0.95,
+      });
+    put('Description', 140, 100);
+    put('Quantity', 470, 100);
+    put('Rate', 850, 100);
+    put('Amount', 985, 100);
+    for (let r = 0; r < 12; r++) {
+      const y = 160 + r * 42;
+      put(`ITEM ${String(r)} NAME`, 140, y);
+      put('5', 470, y);
+      put('1,000', 850, y);
+      put('5,000', 985, y);
+    }
+    const d = reconstructInvoiceFromPositionedTokens(toks, 'T1_OCR', { pageWidth: 1240 });
+    expect(d.lines).toHaveLength(12);
+    expect(d.lines.every((l) => l.invoicedQty === 5 && l.lineTotalUgx === 5000)).toBe(true);
+  });
+});
+
+describe('header cells read as one OCR box', () => {
+  it('splits "Description of Goods Quantity" so every column has a header position', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description of Goods Quantity', 221, 100, 305),
+      t('Batch', 580, 100, 60),
+      t('Expiry', 735, 100, 70),
+      t('Rate', 850, 100, 50),
+      t('Amount', 985, 100, 80),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 42;
+      tokens.push(
+        t(`ITEM ${String(i)} NAME 10S`, 125, y, 200),
+        t(`${String(i + 2)} Pkt`, 440, y, 70),
+        t('AB1234', 580, y, 80),
+        t('30-Sep-27', 735, y, 100),
+        t('1,000.00', 850, y, 90),
+        t(`${String((i + 2) * 1000)}.00`, 985, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1171 });
+    expect(d.lines).toHaveLength(3);
+    expect(d.lines[0]).toMatchObject({
+      description: 'ITEM 0 NAME 10S',
+      invoicedQty: 2,
+      batchNo: 'AB1234',
+    });
+  });
+});
+
+describe('a totals / notes page after a table page gives no lines (review of #52)', () => {
+  const tableRows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '2 Pkt',
+      batch: 'ZX4410',
+      exp: '15-Mar-28',
+      rate: '3,000.00',
+      amount: '6,000.00',
+    },
+  ];
+  const page1 = () => layoutAPage(tableRows, true, false);
+  // Page 2: no header; a payment-terms row (qty-like and amount, no rate) and a gross-amount block.
+  const notes = (): PositionedTextToken[] => [
+    tok('Payment terms', 140, 150),
+    tok('30 days', 470, 150),
+    rtok('1,250,000', 1120, 150),
+    tok('Gross Amount', 140, 200),
+    rtok('68,500.00', 1120, 200),
+    tok('Seven hundred thousand shillings only', 140, 250),
+  ];
+  it('reads no line from the notes page and keeps page 1', () => {
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1(), width: 1240 },
+        { tokens: notes(), width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(2);
+    expect(d.pageLayoutSources).toEqual(['header', 'carry']);
+    expect(d.subtotalUgx).toBe(68500);
+  });
+  it('a notes row that does have a rate but figures that do not agree is dropped too', () => {
+    const junk = [
+      tok('Delivery charge', 140, 150),
+      tok('3', 470, 150),
+      rtok('500.00', 960, 150),
+      rtok('9,999.00', 1120, 150),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1(), width: 1240 },
+        { tokens: junk, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(2);
+  });
+  it('a real continuation page is still read', () => {
+    const more: RowA[] = [
+      {
+        n: 3,
+        desc: 'COFLYN SYRUP',
+        qty: '3 Pkt',
+        batch: 'CF1100',
+        exp: '10-Jan-28',
+        rate: '4,000.00',
+        amount: '12,000.00',
+      },
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: page1(), width: 1240 },
+        { tokens: layoutAPage(more, false, true, 150), width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(3);
+  });
+  it('"saved layout did not fit" is not shown when the invoice read fine', () => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: layoutAPage(ROWS_A, false, false), width: 1240 },
+        { tokens: notes(), width: 1240 },
+      ],
+      'T1_OCR',
+      { template: first.layout, flags: { layoutMemory: true } },
+    );
+    expect(d.lines.length).toBeGreaterThan(0);
+    expect(d.templateRejected).toBe(false);
+  });
+});
+
+describe('"Unit Price" header', () => {
+  it('is the rate column, not the pack', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description', 100, 100, 160),
+      t('Quantity', 400, 100, 90),
+      t('Unit Price', 560, 100, 110),
+      t('Amount', 760, 100, 90),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      tokens.push(
+        t(`ITEM ${String(i)} NAME`, 100, y, 150),
+        t('5', 400, y, 20),
+        t('1,000', 560, y, 70),
+        t('5,000', 760, y, 70),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 900 });
+    expect(d.lines[0]).toMatchObject({ unitCostUgx: 1000, lineTotalUgx: 5000 });
+  });
+});
+
+describe('a real row whose rate cell was missed stays on a header-less page (review of #52)', () => {
+  const rows: RowA[] = [
+    {
+      n: 1,
+      desc: 'LYNTAB PILLS',
+      qty: '5 Pkt',
+      batch: 'KL2305A',
+      exp: '30-Sep-27',
+      rate: '12,500.00',
+      amount: '62,500.00',
+    },
+    {
+      n: 2,
+      desc: 'ZEDOCEF 250 TABS',
+      qty: '4 Pkt',
+      batch: 'ZX4410',
+      exp: '15-Mar-28',
+      rate: '',
+      amount: '8,000.00',
+    }, // rate missed
+    {
+      n: 3,
+      desc: 'COFLYN SYRUP',
+      qty: '3 Pkt',
+      batch: 'CF1100',
+      exp: '10-Jan-28',
+      rate: '4,000.00',
+      amount: '12,000.00',
+    },
+  ];
+  const noRate = (tokens: PositionedTextToken[]) => tokens.filter((t) => t.text !== '');
+  it('carried page: kept, with the rate cell amber', () => {
+    const p1 = layoutAPage(rows.slice(0, 1), true, false);
+    const p2 = noRate(
+      layoutAPage(
+        rows.slice(1).map((r, i) => ({ ...r, n: i + 2 })),
+        false,
+        true,
+        150,
+      ),
+    );
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: p1, width: 1240 },
+        { tokens: p2, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(3);
+    expect(d.lines[1]).toMatchObject({
+      description: 'ZEDOCEF 250 TABS',
+      invoicedQty: 4,
+      lineTotalUgx: 8000,
+    });
+    const rateConf = d.confidences.find((c) => c.lineIndex === 1 && c.field === 'unitCostUgx');
+    expect(rateConf?.confidence).toBeLessThan(0.85);
+  });
+  it('saved layout page: kept too', () => {
+    const first = reconstructInvoiceFromPositionedTokens(
+      layoutAPage(ROWS_A, true, true),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        flags: { layoutMemory: true },
+      },
+    );
+    const d = reconstructInvoiceFromPositionedTokens(
+      noRate(layoutAPage(rows, false, false)),
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+        template: first.layout,
+        flags: { layoutMemory: true },
+      },
+    );
+    expect(d.lines).toHaveLength(3);
+  });
+  it('a page with only rate-less rows (notes) still gives nothing', () => {
+    const p1 = layoutAPage(rows.slice(0, 1), true, false);
+    const notes = [
+      tok('Payment terms', 140, 150),
+      tok('30 days', 470, 150),
+      rtok('1,250,000', 1120, 150),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: p1, width: 1240 },
+        { tokens: notes, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(1);
+  });
+});
+
+describe('skew where the drift across the table is about one row pitch (private-run F1/F4)', () => {
+  // A 90-degree-turned page: header keywords at 7 x positions, descriptions far LEFT of their header,
+  // qty printed "N Pkt", rows 31 px apart, slope 0.0265 (1.5 degrees): 34 px of drift across the table,
+  // i.e. a full row. A slope that shifts the description cluster by one row sharpens the rows just as
+  // well as the true slope, so sharpness alone cannot tell them apart.
+  const slope = 0.0265;
+  const put = (
+    toks: PositionedTextToken[],
+    text: string,
+    x: number,
+    w: number,
+    y: number,
+  ): void => {
+    toks.push({ text, x, y: y + slope * (x + w / 2), width: w, height: 24, confidence: 0.95 });
+  };
+  const build = (rowsN: number, withHeader: boolean): PositionedTextToken[] => {
+    const toks: PositionedTextToken[] = [];
+    if (withHeader) {
+      put(toks, 'Sr.No', 95, 60, 100);
+      put(toks, 'Description of Goods', 324, 219, 100);
+      put(toks, 'Quantity', 1165, 120, 100);
+      put(toks, 'Batch', 1371, 90, 100);
+      put(toks, 'Expiry', 1535, 100, 100);
+      put(toks, 'Rate', 1712, 70, 100);
+      put(toks, 'Amount', 1916, 110, 100);
+    }
+    for (let r = 0; r < rowsN; r++) {
+      const y = 160 + r * 31;
+      put(toks, String(r + 1), 100, 28, y);
+      put(toks, `ITEM ${String(r + 1)} DESCRIPTION NAME`, 168, 300, y);
+      put(toks, `${String((r % 9) + 1)} Pkt`, 1170, 80, y);
+      put(toks, `B${String(1000 + r)}`, 1371, 90, y);
+      put(toks, '30-Sep-27', 1535, 130, y);
+      put(toks, '1,000.00', 1700, 120, y);
+      put(toks, `${String(((r % 9) + 1) * 1000)}.00`, 1900, 130, y);
+    }
+    return toks;
+  };
+  it('estimates the slope from the local row structure, not from aliased sharpness', () => {
+    const s = estimateRowSlope(build(40, true));
+    expect(s).not.toBeNull();
+    expect(Math.abs((s as number) - slope)).toBeLessThan(0.004);
+  });
+  it('reads every row with its description and qty (header found)', () => {
+    const d = reconstructInvoiceFromPositionedTokens(build(40, true), 'T1_OCR', {
+      pageWidth: 2100,
+    });
+    expect(d.lines).toHaveLength(40);
+    expect(d.lines.every((l) => l.description.startsWith('ITEM'))).toBe(true);
+    expect(d.lines.every((l) => l.invoicedQty * l.unitCostUgx === l.lineTotalUgx)).toBe(true);
+  });
+  it('reads a continuation page with no header the same way', () => {
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: build(30, true), width: 2100 },
+        { tokens: build(19, false), width: 2100 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.lines).toHaveLength(49);
+    expect(d.lines.every((l) => l.description.startsWith('ITEM'))).toBe(true);
+  });
+  it('gives the same lines at twice the scale (thresholds follow the text height)', () => {
+    const big = build(40, true).map((t) => ({
+      ...t,
+      x: t.x * 1.5,
+      y: t.y * 1.5,
+      width: (t.width ?? 0) * 1.5,
+      height: (t.height ?? 0) * 1.5,
+    }));
+    const d = reconstructInvoiceFromPositionedTokens(big, 'T1_OCR', { pageWidth: 3150 });
+    expect(d.lines).toHaveLength(40);
+    expect(d.lines.every((l) => l.description.startsWith('ITEM') && l.invoicedQty > 0)).toBe(true);
+  });
+});
+
+describe('one box over two cells (private-run F3 hedge)', () => {
+  it('splits "ITEM NAME 5 Pkt" at the quantity column', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description', 100, 100, 150),
+      t('Quantity', 520, 100, 100),
+      t('Rate', 700, 100, 60),
+      t('Amount', 850, 100, 90),
+    ];
+    for (let i = 0; i < 4; i++) {
+      const y = 150 + i * 40;
+      // description and qty cells read as ONE box reaching into the quantity column
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS 5 Pkt`, 100, y, 470),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines).toHaveLength(4);
+    expect(d.lines[0]).toMatchObject({
+      description: 'ZEDOCEF 250 TABS',
+      invoicedQty: 5,
+      unitCostUgx: 1000,
+    });
+  });
+  it('does not split a long description that merely runs close to the next column', () => {
+    const t = (text: string, x: number, y: number, w: number) => ({
+      text,
+      x,
+      y,
+      width: w,
+      height: 26,
+      confidence: 0.95,
+    });
+    const tokens = [
+      t('Description', 100, 100, 150),
+      t('Quantity', 520, 100, 100),
+      t('Rate', 700, 100, 60),
+      t('Amount', 850, 100, 90),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS TWENTY FIVE MG`, 100, y, 400),
+        t('5 Pkt', 520, y, 60),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines[0]?.description).toBe('ZEDOCEF 250 TABS TWENTY FIVE MG');
+    expect(d.lines[0]?.invoicedQty).toBe(5);
+  });
+});
+
+describe('review of the slope/merge commit', () => {
+  const t = (text: string, x: number, y: number, w: number) => ({
+    text,
+    x,
+    y,
+    width: w,
+    height: 26,
+    confidence: 0.95,
+  });
+  const head = [
+    t('Description', 100, 100, 150),
+    t('Quantity', 520, 100, 100),
+    t('Rate', 700, 100, 60),
+    t('Amount', 850, 100, 90),
+  ];
+  it('does not move a strength out of a long description that reaches over the quantity boundary', () => {
+    const tokens = [...head];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      // 460 px wide: more than 30 % of the box lies in the quantity column, which has its own "5 Pkt"
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS 500 MG`, 100, y, 460),
+        t('5 Pkt', 580, y, 60),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines[0]?.description).toBe('ZEDOCEF 250 TABS 500 MG');
+    expect(d.lines[0]?.invoicedQty).toBe(5);
+  });
+  it('still splits a merged box whose quantity cell is empty', () => {
+    const tokens = [...head];
+    for (let i = 0; i < 3; i++) {
+      const y = 150 + i * 40;
+      tokens.push(
+        t(`ZEDOCEF ${String(250 + i)} TABS 5 Pkt`, 100, y, 470),
+        t('1,000.00', 700, y, 90),
+        t('5,000.00', 850, y, 90),
+      );
+    }
+    const d = reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR', { pageWidth: 1000 });
+    expect(d.lines[0]).toMatchObject({ description: 'ZEDOCEF 250 TABS', invoicedQty: 5 });
+  });
+  it('a stray keyword above the table does not spoil the header slope', () => {
+    const slope = 0.0265;
+    const toks: PositionedTextToken[] = [];
+    const put = (text: string, x: number, w: number, y: number) =>
+      toks.push({ text, x, y: y + slope * (x + w / 2), width: w, height: 24, confidence: 0.95 });
+    put('Rate card ref', 700, 150, 40); // metadata above the table
+    put('Sr.No', 95, 60, 100);
+    put('Description of Goods', 324, 219, 100);
+    put('Quantity', 1165, 120, 100);
+    put('Batch', 1371, 90, 100);
+    put('Expiry', 1535, 100, 100);
+    put('Rate', 1712, 70, 100);
+    put('Amount', 1916, 110, 100);
+    const s = estimateHeaderSlope(toks);
+    expect(s).not.toBeNull();
+    expect(Math.abs((s as number) - slope)).toBeLessThan(0.006);
   });
 });

@@ -1,6 +1,6 @@
 import { suppressBlueInk, type BlueInkResult } from './blue-ink.js';
 import { deskewDocument, type DeskewResult } from './deskew.js';
-import { rotateQuarterTurns, type RasterImage } from './image.js';
+import { downscaleRaster, rotateQuarterTurns, type RasterImage } from './image.js';
 import { candidateTurns, looksUpright, orientationStats, ROTATION_MARGIN } from './orientation.js';
 import {
   reconstructInvoiceFromPages,
@@ -73,10 +73,15 @@ export const READER_FLAG_NAMES = {
  */
 export function parseReaderFlags(spec: string | null | undefined): ReaderFlags {
   const text = (spec ?? '').trim().toLowerCase();
-  if (text === '' || text === 'default') return { ...DEFAULT_READER_FLAGS };
-  if (text === 'none' || text === 'baseline') return { ...READER_FLAGS_NONE };
-  if (text === 'all') return { ...READER_FLAGS_ALL };
-  const parts = text.split(/[\s,]+/).filter(Boolean);
+  // `ocr-max-side=N` is a setting, not a flag (see `parseOcrMaxSide`): ignore it here.
+  const flagText = text
+    .split(/[\s,]+/)
+    .filter((p) => p && !p.replace(/^[+-]/, '').startsWith('ocr-max-side='))
+    .join(',');
+  if (flagText === '' || flagText === 'default') return { ...DEFAULT_READER_FLAGS };
+  if (flagText === 'none' || flagText === 'baseline') return { ...READER_FLAGS_NONE };
+  if (flagText === 'all') return { ...READER_FLAGS_ALL };
+  const parts = flagText.split(',').filter(Boolean);
   const relative = parts.some((p) => p.startsWith('+') || p.startsWith('-'));
   const flags: ReaderFlags = relative ? { ...DEFAULT_READER_FLAGS } : { ...READER_FLAGS_NONE };
   for (const part of parts) {
@@ -87,6 +92,17 @@ export function parseReaderFlags(spec: string | null | undefined): ReaderFlags {
     flags[key] = on;
   }
   return flags;
+}
+
+/**
+ * The OCR picture size from the same setting string as the flags: `ocr-max-side=3000` (800..6000),
+ * for example `all,ocr-max-side=3000`. Undefined when absent or out of range (the default applies).
+ * Lets a pilot PC go back to a larger (or smaller) picture without a new release.
+ */
+export function parseOcrMaxSide(spec: string | null | undefined): number | undefined {
+  const m = /(?:^|[\s,])[+-]?ocr-max-side=(\d{3,5})(?=$|[\s,])/i.exec(spec ?? '');
+  const n = m?.[1] ? Number(m[1]) : NaN;
+  return Number.isFinite(n) && n >= 800 && n <= 6000 ? n : undefined;
 }
 
 export function describeReaderFlags(flags: ReaderFlags): string {
@@ -190,9 +206,17 @@ export function browserRasterCodec(): RasterCodec {
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('2D canvas context unavailable');
       ctx.drawImage(bmp, 0, 0, w, h);
+      const srcW = bmp.width;
+      const srcH = bmp.height;
       bmp.close();
       const d = ctx.getImageData(0, 0, w, h);
-      return { width: w, height: h, data: new Uint8ClampedArray(d.data) };
+      return {
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(d.data),
+        sourceWidth: srcW,
+        sourceHeight: srcH,
+      };
     },
     async encode(img) {
       const canvas = makeCanvas(img.width, img.height);
@@ -224,7 +248,11 @@ export interface PhotoReadOptions {
   /** Columns confirmed or corrected by the clerk (always used when given). */
   columnOverride?: PhotoColumnLayout | null;
   codec?: RasterCodec;
-  /** Longest side kept when decoding a photo for preprocessing (default 3200). */
+  /**
+   * Longest side of the picture the OCR reads (default 2200). OCR time grows with the pixels: a 12 MP
+   * photo takes about twice as long at 4000 px as at 2200 px, with the same text found. A photo no
+   * larger than this goes to the OCR untouched.
+   */
   maxDecodeSide?: number;
 }
 
@@ -258,6 +286,8 @@ export async function preprocessPhoto(
   options: Pick<PhotoReadOptions, 'flags' | 'codec' | 'maxDecodeSide'> & {
     /** Clockwise quarter turns to apply first (orientation fix). */
     quarterTurns?: number;
+    /** The photo already decoded (at `maxDecodeSide`): saves decoding it again. */
+    decoded?: RasterImage | null;
   },
 ): Promise<{
   blob: Blob;
@@ -272,9 +302,17 @@ export async function preprocessPhoto(
     blueInk: null,
     deskew: null,
   };
-  if (!flags.blueInk && !flags.deskew && turns === 0) return { blob: file, info, size: null };
+  const cap = options.maxDecodeSide ?? DEFAULT_OCR_MAX_SIDE;
+  const decoded = options.decoded ?? null;
+  // Untouched when nothing is to be done and the photo is not larger than the OCR needs.
+  const tooBig =
+    decoded !== null &&
+    Math.max(decoded.sourceWidth ?? decoded.width, decoded.sourceHeight ?? decoded.height) >
+      Math.max(decoded.width, decoded.height) + 1;
+  if (!flags.blueInk && !flags.deskew && turns === 0 && !tooBig)
+    return { blob: file, info, size: null };
   const codec = options.codec ?? browserRasterCodec();
-  let img = rotateQuarterTurns(await codec.decode(file, options.maxDecodeSide ?? 3200), turns);
+  let img = rotateQuarterTurns(decoded ?? (await codec.decode(file, cap)), turns);
   if (flags.blueInk) {
     const r: BlueInkResult = suppressBlueInk(img);
     img = r.image;
@@ -287,6 +325,9 @@ export async function preprocessPhoto(
   }
   return { blob: await codec.encode(img), info, size: { width: img.width, height: img.height } };
 }
+
+/** Longest side of the picture the OCR reads when the app does not say otherwise. */
+const DEFAULT_OCR_MAX_SIDE = 2200;
 
 /** Longest side of the downscaled copy used to try other orientations. */
 const PROBE_SIDE = 768;
@@ -323,20 +364,31 @@ export async function readPhotoPages(
     let small: RasterImage | null = null;
     let firstTokens: PositionedTextToken[] | null = null;
     const codec = options.codec ?? browserRasterCodec();
+    // Probe results by turn, so a turn is never OCRed twice for one page.
+    const probed = new Map<number, ReturnType<typeof orientationStats>>();
     const probeScore = async (img: RasterImage, t: number) => {
+      const hit = probed.get(t);
+      if (hit) return hit;
       probes++;
+      let st: ReturnType<typeof orientationStats>;
       try {
         const r = await ocr.predict(await codec.encode(rotateQuarterTurns(img, t)));
-        return orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
+        st = orientationStats(ocrItemsToTokens(r[0]?.items ?? []));
       } catch {
-        return orientationStats([]); // a probe that fails never wins: the page stays as stored
+        st = orientationStats([]); // a probe that fails never wins: the page stays as stored
       }
+      probed.set(t, st);
+      return st;
     };
 
+    // One decode per page, at the size the OCR reads; the small probe copy is made from it.
+    let decoded: RasterImage | null = null;
     if (canProbe) {
       try {
-        small = await codec.decode(file, PROBE_SIDE);
+        decoded = await codec.decode(file, options.maxDecodeSide ?? DEFAULT_OCR_MAX_SIDE);
+        small = downscaleRaster(decoded, PROBE_SIDE);
       } catch {
+        decoded = null;
         small = null; // no decoder here: read as stored
       }
     }
@@ -359,7 +411,7 @@ export async function readPhotoPages(
       orientationMs = nowMs() - tO;
     }
 
-    let pre = await preprocessPhoto(file, { ...options, quarterTurns: turns });
+    let pre = await preprocessPhoto(file, { ...options, quarterTurns: turns, decoded });
     let tPre = nowMs();
     let preMs = tPre - t0 - orientationMs;
     let results = await ocr.predict(pre.blob);
@@ -371,10 +423,12 @@ export async function readPhotoPages(
     if (turns === 0 && small && !looksUpright(orientationStats(firstTokens))) {
       const first = orientationStats(firstTokens);
       const tO = nowMs();
-      let best = { turns: 0, score: first.score };
+      // Compare like with like: the candidates are scored on the small copy, so the page as stored is
+      // scored on the small copy too (not by the full-size first pass, which reads far more and would
+      // out-score every probe of a page that fills only part of the frame).
+      let best = { turns: 0, score: (await probeScore(small, 0)).score };
       for (const t of candidateTurns(first)) {
         const st = await probeScore(small, t);
-        // A downscaled probe reads less than the full pass: it must still win clearly.
         if (st.score > best.score * ROTATION_MARGIN && st.score > 0.05)
           best = { turns: t, score: st.score };
       }
@@ -383,7 +437,7 @@ export async function readPhotoPages(
         turns = best.turns;
         orientationMs += ocrMs; // the first full pass was read in the wrong orientation: part of the check's price
         const tRe = nowMs();
-        pre = await preprocessPhoto(file, { ...options, quarterTurns: turns });
+        pre = await preprocessPhoto(file, { ...options, quarterTurns: turns, decoded });
         tPre = nowMs();
         preMs += tPre - tRe;
         results = await ocr.predict(pre.blob);

@@ -3,6 +3,7 @@ import {
   DEFAULT_READER_FLAGS,
   describeReaderFlags,
   ocrItemsToTokens,
+  parseOcrMaxSide,
   parseReaderFlags,
   READER_FLAGS_ALL,
   READER_FLAGS_NONE,
@@ -73,5 +74,24 @@ describe('ocrItemsToTokens', () => {
       confidence: 0.9,
     });
     expect(t[1]).toMatchObject({ text: 'X', width: 10, height: 10, confidence: 0.5 });
+  });
+});
+
+describe('ocr-max-side setting', () => {
+  it('is read from the same setting string and ignored by the flag parser', () => {
+    expect(parseOcrMaxSide('all,ocr-max-side=3000')).toBe(3000);
+    expect(parseOcrMaxSide('ocr-max-side=1600')).toBe(1600);
+    expect(parseOcrMaxSide('+blue-ink ocr-max-side=2400')).toBe(2400);
+    expect(parseReaderFlags('all,ocr-max-side=3000')).toEqual(READER_FLAGS_ALL);
+    expect(parseReaderFlags('ocr-max-side=3000')).toEqual(DEFAULT_READER_FLAGS);
+    expect(parseReaderFlags('+blue-ink,ocr-max-side=3000').blueInk).toBe(true);
+  });
+  it('rejects values out of range or malformed', () => {
+    expect(parseOcrMaxSide('ocr-max-side=100')).toBeUndefined();
+    expect(parseOcrMaxSide('ocr-max-side=99999')).toBeUndefined();
+    expect(parseOcrMaxSide('ocr-max-side=abc')).toBeUndefined();
+    expect(parseOcrMaxSide('xocr-max-side=3000')).toBeUndefined();
+    expect(parseOcrMaxSide('+blue-ink,+ocr-max-side=3000')).toBe(3000);
+    expect(parseOcrMaxSide(null)).toBeUndefined();
   });
 });

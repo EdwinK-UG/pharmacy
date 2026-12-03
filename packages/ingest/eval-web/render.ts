@@ -161,7 +161,7 @@ function drawPageA(
   if (page.header) {
     ctx.fillRect(60, y - 28, PAGE_W - 120, 2);
     text('Sr.No', cols.serial, y, 18, true);
-    text('Description of Goods', cols.desc, y, 18, true);
+    text('Description of Goods', spec.wideDescription ? cols.desc + 100 : cols.desc, y, 18, true);
     text('Quantity', cols.qty, y, 18, true);
     text('Batch', cols.batch, y, 18, true);
     text('Expiry', cols.expiry, y, 18, true);
@@ -173,7 +173,7 @@ function drawPageA(
   }
   for (const row of page.rows) {
     text(String(row.serial), cols.serial, y, 19);
-    text(row.product.description, cols.desc, y, 19);
+    text(row.description, cols.desc, y, 19);
     text(row.qtyText, cols.qty, y, 19);
     text(row.batch, cols.batch, y, 19);
     text(row.expiryRaw, cols.expiry, y, 19);
@@ -267,7 +267,7 @@ function drawPageB(
   }
   for (const row of page.rows) {
     text(String(row.serial), cols.serial, y, 19);
-    text(row.product.description, cols.desc, y, 19, true);
+    text(row.description, cols.desc, y, 19, true);
     text(row.qtyText, cols.qtyRight, y, 19, true, 'right');
     text(formatMoney(row.rate), cols.rateRight, y, 19, false, 'right');
     text(row.unit, cols.per + 10, y, 19);
@@ -410,6 +410,24 @@ function onLandscapeCanvas(img: RasterImage): RasterImage {
   return out;
 }
 
+/** Re-samples the photo `k` times larger (smoothly), as a higher-resolution camera would store it. */
+function upscale(img: RasterImage, k: number): RasterImage {
+  const src = canvas(img.width, img.height);
+  (src.getContext('2d') as CanvasRenderingContext2D).putImageData(
+    new ImageData(new Uint8ClampedArray(img.data), img.width, img.height),
+    0,
+    0,
+  );
+  const w = Math.round(img.width * k);
+  const h = Math.round(img.height * k);
+  const dst = canvas(w, h);
+  const ctx = dst.getContext('2d') as CanvasRenderingContext2D;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h);
+  return { width: w, height: h, data: new Uint8ClampedArray(d.data) };
+}
+
 export async function renderInvoicePhotos(spec: SyntheticInvoiceSpec): Promise<string[]> {
   const rnd = mulberry32(spec.photo.seed * 7919);
   const out: string[] = [];
@@ -421,6 +439,7 @@ export async function renderInvoicePhotos(spec: SyntheticInvoiceSpec): Promise<s
     if (spec.layout === 'A') dotMatrixTexture(flat, rnd);
     let photo = rotateQuarterTurns(photograph(flat, spec.photo, rnd), spec.photo.quarterTurns ?? 0);
     if (spec.photo.landscapeCanvas) photo = onLandscapeCanvas(photo);
+    if (spec.photo.outputScale) photo = upscale(photo, spec.photo.outputScale);
     const c = canvas(photo.width, photo.height);
     (c.getContext('2d') as CanvasRenderingContext2D).putImageData(
       new ImageData(new Uint8ClampedArray(photo.data), photo.width, photo.height),
