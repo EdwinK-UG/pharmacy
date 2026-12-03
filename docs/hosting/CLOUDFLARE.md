@@ -387,7 +387,9 @@ label differs slightly, pick the closest one and mention it in your report.
 4. Worker `dawatill-notify` → **Settings** → **Bindings** → **Add** → **Email** (the `send_email`
    binding). Name **`EMAIL`**. Choose **Allowed destination addresses / destination address** and
    pick the verified `<owner's inbox>` (this makes it impossible for the Worker to mail anyone else).
-   **Save/Deploy**.
+   **Save/Deploy**. (If the dashboard's Email binding offers **no** destination restriction, skip that choice: the
+   Worker then relies on `NOTIFY_TO` in step 5 plus the rule that Cloudflare only delivers to **verified**
+   destination addresses, and on `workers.dev` and preview URLs being switched off.)
 5. Same Worker → **Settings** → **Variables and Secrets** → **Add** → type **Text**:
    `NOTIFY_TO` = `<owner's inbox>` (the verified destination; this is where form submissions go);
    `NOTIFY_FROM` = `requests@dawatill.app`, the sender address on the domain (Email Sending requires
