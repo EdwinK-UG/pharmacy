@@ -1,0 +1,1 @@
+Updates can now be installed from inside the app (More, then Licence).

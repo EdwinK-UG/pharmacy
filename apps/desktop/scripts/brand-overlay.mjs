@@ -31,11 +31,13 @@ export function buildBrandOverlay({
   icons = [],
   signingBundle = null,
   smokeDebugPort = null,
+  updater = null,
 }) {
   const baseWindow = baseConfig.app?.windows?.[0];
   if (!baseWindow) throw new Error('tauri.conf.json has no app.windows[0]');
   return {
     productName: brand.appName,
+    ...(updater ? { plugins: { updater } } : {}),
     app: {
       windows: [
         {

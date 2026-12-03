@@ -1,6 +1,8 @@
 import { EULA_VERSION } from '@dawa/licensing';
 import { useAuth } from '../auth/context.js';
 import { ExportDataButton, LicenceInstallForm } from './ActivationScreen.js';
+import { isTauriRuntime } from '../pwa.js';
+import { UpdatePanel } from '../updates/UpdatePanel.js';
 import { useLicence } from './context.js';
 
 function Row({ label, value, testId }: { label: string; value: string; testId?: string }) {
@@ -96,6 +98,7 @@ export function LicencePanel() {
           <ExportDataButton />
         </div>
       )}
+      {isTauriRuntime() && auth.can('backup.manage') && <UpdatePanel />}
     </section>
   );
 }

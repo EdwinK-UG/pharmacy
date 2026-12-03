@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBrandPack, windowsSigningConfig } from '../../../packages/licensing/dist/index.js';
 import { buildBrandOverlay } from './brand-overlay.mjs';
+import { updaterPluginConfig } from './update-config.mjs';
 
 /**
  * Runs the Tauri CLI with a brand overlay (PLAN §14.2 "branded builds"): the installer and window
@@ -17,6 +18,11 @@ import { buildBrandOverlay } from './brand-overlay.mjs';
  *   VITE_LICENCE_PUBKEYS     trusted licence PUBLIC keys for the web bundle (hex, comma separated)
  *   DAWA_LICENCE_PUBKEYS     the same keys, compiled into the Rust binary (the desktop trust root)
  *   DAWA_SMOKE_DEBUG_PORT    SMOKE BUILD ONLY. Opens WebView2's debug port for the CI smoke test.
+ *   DAWA_UPDATE_PUBKEY       OPTIONAL. The PUBLIC update-signing key (the .pub file text). Default: the text
+ *                            of apps/desktop/updater/pubkey.txt. With neither, the build has no
+ *                            in-app updater (it says so on the Updates screen). Never a private key.
+ *   DAWA_UPDATE_BASE_URL     OPTIONAL. Where the update feeds live (default https://downloads.dawatill.app).
+ *                            http is accepted only for a local test feed (127.0.0.1 / localhost).
  *   DAWA_LICENCE_ID          the client's licence id, embedded in the build for traceability
  *   DAWA_WINDOWS_CERT_THUMBPRINT  OPTIONAL. Thumbprint of a code-signing certificate already in
  *                            the Windows certificate store: the installer is then signed (M14, Q12).
@@ -56,6 +62,21 @@ if (smokeDebugPort) {
   );
 }
 
+// In-app updates: this brand's own feed and the PUBLIC key the app will trust for update files.
+const pubkeyFile = resolve(__dirname, '../updater/pubkey.txt');
+const updater = updaterPluginConfig({
+  channel: brandName,
+  pubkey:
+    process.env['DAWA_UPDATE_PUBKEY']?.trim() ||
+    (existsSync(pubkeyFile) ? readFileSync(pubkeyFile, 'utf8') : ''),
+  baseUrl: process.env['DAWA_UPDATE_BASE_URL']?.trim() || undefined,
+});
+console.log(
+  updater
+    ? `In-app updates: ON (feed ${updater.endpoints[0]})`
+    : 'In-app updates: OFF (no update public key yet): this build cannot update itself',
+);
+
 const tempDir = mkdtempSync(join(tmpdir(), 'dawa-tauri-brand-'));
 const overlayPath = join(tempDir, 'brand.tauri.conf.json');
 
@@ -68,6 +89,7 @@ writeFileSync(
       icons,
       signingBundle: signing ? signing.bundle : null,
       smokeDebugPort: smokeDebugPort || null,
+      updater,
     }),
     null,
     2,

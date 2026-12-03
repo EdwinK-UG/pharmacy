@@ -29,7 +29,7 @@ import { actorId, actorIdOr } from './auth/session.js';
 import { hashCosts } from './auth/storage.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
-import { useServiceWorker } from './pwa.js';
+import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
 import { AppearanceMenu } from './ui/AppearanceMenu.js';
@@ -85,6 +85,7 @@ const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) :
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
 import { LicenceGate } from './licence/LicenceGate.js';
+import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
@@ -191,6 +192,15 @@ function AppShell() {
   const retailEnabled = hasRetailPos(profile);
   const wholesaleEnabled = hasWholesaleDesk(profile);
   const showSpikeHarness = false;
+  // In-app updates (desktop app, whoever may run backups: the owner by default): one quiet check a little while after
+  // sign-in, behind the first screen. It never blocks selling and stays silent when offline.
+  const appUpdateVersion = useAvailableVersion();
+  const canCheckUpdates = isTauriRuntime() && auth.can('backup.manage');
+  useEffect(() => {
+    if (!canCheckUpdates) return;
+    const t = window.setTimeout(() => void silentUpdateCheck(), 20_000);
+    return () => window.clearTimeout(t);
+  }, [canCheckUpdates]);
 
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
@@ -817,6 +827,16 @@ function AppShell() {
             </div>
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               <DutyControl />
+              {canCheckUpdates && appUpdateVersion && (
+                <Button
+                  variant="warm"
+                  size="sm"
+                  data-testid="app-update-available"
+                  onClick={() => setDesk('licence')}
+                >
+                  New version {appUpdateVersion} is ready
+                </Button>
+              )}
               {updateAvailable && isIdle && (
                 <Button variant="warm" size="sm" onClick={applyUpdateIfIdle}>
                   Update Ready (Idle)

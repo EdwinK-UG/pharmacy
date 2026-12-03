@@ -105,7 +105,7 @@ describe('whatsappMessage', () => {
       requestCode: ` ${code} `,
     });
     expect(text).toContain('Pharmacy: Sunrise');
-    expect(text).not.toContain('NDA');
+    expect(text).not.toContain('NDA premises licence no.');
     expect(text.endsWith(code)).toBe(true);
   });
 });

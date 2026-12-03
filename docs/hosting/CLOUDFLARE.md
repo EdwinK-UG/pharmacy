@@ -387,7 +387,9 @@ label differs slightly, pick the closest one and mention it in your report.
 4. Worker `dawatill-notify` → **Settings** → **Bindings** → **Add** → **Email** (the `send_email`
    binding). Name **`EMAIL`**. Choose **Allowed destination addresses / destination address** and
    pick the verified `<owner's inbox>` (this makes it impossible for the Worker to mail anyone else).
-   **Save/Deploy**.
+   **Save/Deploy**. (If the dashboard's Email binding offers **no** destination restriction, skip that choice: the
+   Worker then relies on `NOTIFY_TO` in step 5 plus the rule that Cloudflare only delivers to **verified**
+   destination addresses, and on `workers.dev` and preview URLs being switched off.)
 5. Same Worker → **Settings** → **Variables and Secrets** → **Add** → type **Text**:
    `NOTIFY_TO` = `<owner's inbox>` (the verified destination; this is where form submissions go);
    `NOTIFY_FROM` = `requests@dawatill.app`, the sender address on the domain (Email Sending requires
@@ -675,6 +677,74 @@ P7. **Run it once and verify.** GitHub → **Actions** → **Publish public inst
 | Upload step fails with 10000 / "Authentication error" | The token lacks **Workers R2 Storage: Edit**, expired, or is for another account: redo P4 and P6. |
 | Upload step fails "bucket not found" | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID. |
 | `Installer ... does not carry the app version` | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together. |
+
+## In-app updates (downloads.dawatill.app/updates)
+
+**What this is.** From version 0.3.0 the desktop app can update itself (RUNBOOK §15): **More → Licence → Updates →
+Check for updates → Update now**. It makes a backup first, downloads the new installer from the brand's own feed on
+`downloads.dawatill.app`, **verifies its signature** against the update **public** key built into the app, installs it
+and restarts. The owner's data, licence and settings are kept.
+
+The workflow **Publish public installer** (the same one as above) now also builds **every brand pack** in `brand/`
+(`default`, `titanium`, ...) and publishes each brand's update to its **own** feed in the same R2 bucket:
+
+| File | Cache | What it is |
+|---|---|---|
+| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to |
+| `updates/<brand>/latest.json` | never cached | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
+
+- **Per brand.** An installed Titanium app only asks `updates/titanium/latest.json`, so it only ever receives Titanium-branded
+  builds that trust the real licence keys. The generic public installer asks `updates/default/latest.json`.
+- **Signing happens in the Linux upload job only**, inside the Environment `public-installer`, with the **private** update key
+  (`TAURI_SIGNING_PRIVATE_KEY`, password `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). The Windows build job never sees it. Before
+  anything is uploaded the job checks that the signature matches the **public** key in the repository
+  (`apps/desktop/updater/pubkey.txt`); a wrong key is refused.
+- **A published version is never replaced** unless the run is started with **republish**, and a feed **never moves back** to an older version.
+- Until the secrets exist (U4), the update files are built and kept as run artifacts and the upload is **skipped with a warning**
+  (the run stays green, the public installer upload is unaffected).
+- Optional repository variable `UPDATE_BRANDS` (comma separated, for example `default,titanium`) limits which brands are built and published.
+- A throw-away-key test (`.github/workflows/desktop-update-test.yml`, label `run-update-test` or **Run workflow**) installs version N,
+  updates it to N+1 from a local feed and checks that the data survived and that an older version is refused. It uses no real keys.
+
+**One-time steps for the owner** (U1 to U3 on your Mac, U4 to U6 with the desktop assistant; **never paste the private key
+or its password into chat**).
+
+U1. **Make the update key (once, on your Mac).** Open **Terminal**, go to the DawaTill repository folder, then run:
+
+    pnpm install
+    mkdir -p ~/dawa-vendor-keys
+    pnpm --filter @dawa/desktop exec tauri signer generate -w ~/dawa-vendor-keys/update-signing.key
+
+    It asks for a **password**: choose a long one and **do not leave it empty** (the publishing job refuses an empty password).
+    Two files appear in the `dawa-vendor-keys` folder in your home folder:
+    `update-signing.key` is the **PRIVATE** key (secret, never share) and `update-signing.key.pub` is the **PUBLIC** key (safe to share).
+U2. **Back both up, with the licence key.** Copy the whole `dawa-vendor-keys` folder to the USB stick you keep with the licence signing
+    key, and write the password with it (on paper, not in a file next to the key). If the private key or password is lost, installed apps
+    can no longer be updated from inside; you would make a new key and carry one more installer to each till.
+U3. **Put the PUBLIC key in the repository.** Open `update-signing.key.pub` in TextEdit and copy the single line. Give that line to your
+    computer helper (it is public, so sharing it is fine) to save as `apps/desktop/updater/pubkey.txt` and merge. The build refuses
+    anything that looks like a private key. Builds made after this carry the updater; builds before it do not.
+U4. **Add the two secrets (desktop assistant).** GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → **`public-installer`**
+    (the same Environment as P6) → **Add environment secret**:
+    1. Name `TAURI_SIGNING_PRIVATE_KEY`, Value = the **whole content** of `update-signing.key` (open it in TextEdit, select all, copy,
+       paste straight into the box) → **Add secret**.
+    2. Name `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, Value = the password from U1 → **Add secret**.
+U5. **Run it and check.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (default branch; tick **republish** only if
+    this app version is already published). When it is green, open
+    `https://downloads.dawatill.app/updates/default/latest.json` and `https://downloads.dawatill.app/updates/titanium/latest.json`:
+    each shows a version, notes and a long `signature`.
+U6. **First time at each pharmacy.** Install one build that contains the updater by hand (RUNBOOK §15.2). After that, updates come from
+    inside the app.
+
+| What you see | Do this |
+|---|---|
+| Run is green but the summary says "In-app updates: not published (no TAURI_SIGNING_PRIVATE_KEY yet)" | Do U4, then **Run workflow** again |
+| "...pubkey.txt is empty" warning | Do U3 first: the apps built in that run have no updater |
+| Error: "The update signing key in the GitHub environment is NOT the key whose public half is in ... pubkey.txt" | The secret in U4 is from a different key pair than the public key in U3. Paste the right private key, or replace `pubkey.txt` with the matching `.pub` |
+| Error: "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty" | Add the password secret (U4 step 2). The key must have a password |
+| "`<brand>` `<version>` not uploaded. ... already published" | By design. Raise the version, or run with **republish** ticked |
+| "...is already published and is NEWER than this build; a feed never goes back" | By design: a feed never moves back. Raise the version above the published one |
+| In the app: "The update did not pass the safety check" | The app's public key differs from the key that signed the file. Rebuild and install one installer with the right `pubkey.txt` (U3, U6) |
 
 ## Demo site (demo.dawatill.app)
 
