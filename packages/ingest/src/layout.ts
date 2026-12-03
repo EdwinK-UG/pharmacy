@@ -787,7 +787,7 @@ function valueBelow(
   return null;
 }
 
-const MONEY_SHAPE = /^\d[\d,.'\u2019]*[.,]\d{2}$|^\d{1,3}(?:,\d{3})+$/;
+const MONEY_SHAPE = /^\d[\d,.'\u2019]*[.,]\d{2}$/;
 
 /** x clusters of a sorted list: a gap wider than `gap` starts a new cluster. */
 function clusterX(values: number[], gap: number): number[][] {
@@ -816,10 +816,11 @@ export function snapColumnsToData(
   const ie = idx('expiryDate');
   const ir = idx('unitCostUgx');
   const ia = idx('lineTotalUgx');
-  if (ie < 0 || ir < 0 || ia < 0 || !(ie < ir && ir < ia)) return [...columns];
+  // only when expiry, rate and amount sit side by side: a column between them would be swallowed
+  if (ie < 0 || ir !== ie + 1 || ia !== ir + 1) return [...columns];
   const h = median(tokens.map((t) => t.height ?? 0).filter((v) => v > 0)) || 20;
   const maxMove = 8 * h;
-  const expiryToks = tokens.filter(
+  const expiryAll = tokens.filter(
     (t) =>
       /\d/.test(t.text) &&
       /[-/.]/.test(t.text) &&
@@ -827,14 +828,23 @@ export function snapColumnsToData(
       normalizeExpiry(t.text) !== null &&
       !MONEY_SHAPE.test(t.text),
   );
-  const moneyToks = tokens.filter((t) => MONEY_SHAPE.test(t.text.trim()));
-  if (expiryToks.length < 3 || moneyToks.length < 6) return [...columns];
+  const moneyAll = tokens.filter((t) => MONEY_SHAPE.test(t.text.trim()));
+  // Table rows only: expiry boxes in the usual column (a date elsewhere on the page is not one) and the
+  // money boxes on the rows between the first and last of them (footer totals are not columns).
+  const expX = median(expiryAll.map((t) => t.x + (t.width ?? 0) / 2));
+  const expiryToks = expiryAll.filter((t) => Math.abs(t.x + (t.width ?? 0) / 2 - expX) <= 6 * h);
+  const yLo = Math.min(...expiryToks.map((t) => t.y)) - h;
+  const yHi = Math.max(...expiryToks.map((t) => t.y)) + h;
+  const moneyToks = moneyAll.filter((t) => t.y >= yLo && t.y <= yHi);
+  if (expiryAll.length < 3 || moneyAll.length < 6) return [...columns];
   const clusters = clusterX(
     moneyToks.map((t) => tokenRight(t)),
     2.5 * h,
   ).filter((c) => c.length >= 2);
   // rate and amount are the two clusters nearest the carried boundaries, in order
-  if (clusters.length < 2) return [...columns];
+  if (expiryToks.length < 3 || moneyToks.length < 6) return [...columns];
+  // exactly rate and amount: a third money column (discount, tax) makes the clusters ambiguous
+  if (clusters.length !== 2) return [...columns];
   const rc = columns[ir] as PxColumn;
   const ac = columns[ia] as PxColumn;
   const rateRight = Number.isFinite(rc.xMax) ? rc.xMax : (rc.xMin as number) + 4 * h;
@@ -861,15 +871,24 @@ export function snapColumnsToData(
     Math.abs(mid(amountCluster) - amountRight) > maxMove
   )
     return [...columns];
+  // Already clean: every expiry, rate and amount box sits inside its own carried column. Nothing to fix.
+  const centre = (t: PositionedTextToken): number => t.x + (t.width ?? 0) / 2;
+  const inside = (t: PositionedTextToken, c: PxColumn): boolean =>
+    centre(t) >= c.xMin && centre(t) <= c.xMax;
+  const ec = columns[ie] as PxColumn;
+  const rateToks = moneyToks.filter((t) => rateCluster.includes(tokenRight(t)));
+  const amountToks = moneyToks.filter((t) => amountCluster.includes(tokenRight(t)));
+  if (
+    expiryToks.every((t) => inside(t, ec)) &&
+    rateToks.every((t) => inside(t, rc)) &&
+    amountToks.every((t) => inside(t, ac))
+  )
+    return [...columns];
   const rateMax = Math.max(...rateCluster);
   const amountMax = Math.max(...amountCluster);
   if (rateMax >= amountMax) return [...columns];
-  const rateMin = Math.min(
-    ...moneyToks.filter((t) => rateCluster.includes(tokenRight(t))).map((t) => t.x),
-  );
-  const amountMin = Math.min(
-    ...moneyToks.filter((t) => amountCluster.includes(tokenRight(t))).map((t) => t.x),
-  );
+  const rateMin = Math.min(...rateToks.map((t) => t.x));
+  const amountMin = Math.min(...amountToks.map((t) => t.x));
   const expiryMax = Math.max(...expiryToks.map((t) => tokenRight(t)));
   const expiryMin = Math.min(...expiryToks.map((t) => t.x));
   const next = columns.slice();

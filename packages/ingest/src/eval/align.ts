@@ -77,7 +77,7 @@ export interface Alignment {
  * Between this and `minSimilarity` a pair holds its place (the row was read with a noisy name AND
  * misread figures) without being counted as found, so its neighbours cannot slide onto it.
  */
-const SKELETON_FLOOR = 0.1;
+const SKELETON_FLOOR = 0.25;
 
 export function alignLines(
   pred: readonly AlignableLine[],
