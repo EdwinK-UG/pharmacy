@@ -478,8 +478,6 @@ Then make a real sale with a dose typed (`1x3x5`) and check the dispensing label
 If a long dose does not fit one label it **continues on a second label** that says so: nothing is
 cut off.
 
----
-
 ### 7.5 Setup template: configure a new client in one step
 
 **Users → (your password) → Setup template** (owner):
@@ -489,12 +487,14 @@ cut off.
   It holds **no people, sales, products, stock, customers, licence, printer names or dispenser initials**,
   so it can be e-mailed. Check the receipt footer first: it is your own wording (a phone number, for example).
 - **Load a setup template…** on the new install: pick the file, read the summary (printers, number of alert
-  rules, roles) and press **Load it**. Alert rules and roles go through the normal steps (they appear in the
+  rules, and for every role exactly which permissions it would gain or lose, sensitive ones marked) and press **Load it**. Alert rules and roles go through the normal steps (they appear in the
   audit trail, and need the signed-in person's permission); the printer part is stored on that computer, which
   keeps its own Windows printer names. A file from another version of DawaTill, or anything that is not a
   setup template, is refused with a plain message and changes nothing.
 - Typical order for a new client: install, activate (§1), create the owner, **load the setup template**,
   choose the Windows printers in Print setup (§7.3), press the two test buttons.
+
+---
 
 ## 8. Barcode scanners
 

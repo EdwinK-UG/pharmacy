@@ -1,4 +1,11 @@
-import { ROLES, validateOpPayload, type CommandContext, type LedgerOpPayloadMap } from '@dawa/core';
+import {
+  PERMISSION_LABELS,
+  ROLES,
+  validateOpPayload,
+  type CommandContext,
+  type LedgerOpPayloadMap,
+  type RolePermissionTable,
+} from '@dawa/core';
 import { getAppLedger } from '../db/client.js';
 import {
   loadPrintSettings,
@@ -22,7 +29,7 @@ import {
 
 export const SETUP_TEMPLATE_FORMAT = 'dawatill-setup';
 export const SETUP_TEMPLATE_VERSION = 1;
-const MAX_TEMPLATE_BYTES = 100_000;
+export const MAX_TEMPLATE_BYTES = 100_000;
 
 export type TemplatePrinter = Pick<
   PrintSettings,
@@ -238,6 +245,49 @@ export async function applySetupTemplate(
   savePrintSettings({ ...current, ...t.printer });
   result.printerApplied = true;
   return result;
+}
+
+/** Permissions that give real control over people, money records or recalled stock: flagged in the preview. */
+export const SENSITIVE_PERMISSIONS: readonly string[] = [
+  'users.manage',
+  'roles.manage',
+  'settings.manage',
+  'backup.manage',
+  'data.export',
+  'stock.release',
+  'stock.negative_override',
+  'sale.void',
+  'sale.refund',
+  'wholesale.credit_override',
+  'costs.view',
+  'audit.view',
+];
+
+/**
+ * What loading the template would change for each role, against the roles as they are now: every
+ * permission gained (allowed outright or by approval) or lost, sensitive ones marked. A template can
+ * come from anywhere, so the owner must see what it grants BEFORE pressing Load.
+ */
+export function describeRoleChanges(t: SetupTemplate, current: RolePermissionTable): string[] {
+  const out: string[] = [];
+  const label = (p: string) =>
+    `${(PERMISSION_LABELS as Record<string, string>)[p] ?? p}${SENSITIVE_PERMISSIONS.includes(p) ? ' (SENSITIVE)' : ''}`;
+  for (const r of t.roles) {
+    const now = current[r.role as keyof RolePermissionTable];
+    const nowAllow = new Set<string>(now?.allow ?? []);
+    const nowReq = new Set<string>(now?.request ?? []);
+    const newAllow = new Set<string>(r.allow);
+    const newReq = new Set<string>(r.request);
+    const gainAllow = [...newAllow].filter((p) => !nowAllow.has(p));
+    const gainReq = [...newReq].filter((p) => !nowReq.has(p) && !nowAllow.has(p));
+    const lost = [...nowAllow, ...nowReq].filter((p) => !newAllow.has(p) && !newReq.has(p));
+    const parts: string[] = [];
+    if (gainAllow.length > 0) parts.push(`may now: ${gainAllow.map(label).join('; ')}`);
+    if (gainReq.length > 0) parts.push(`may ask for approval to: ${gainReq.map(label).join('; ')}`);
+    if (lost.length > 0) parts.push(`loses: ${lost.map(label).join('; ')}`);
+    out.push(`${r.role}: ${parts.length > 0 ? parts.join(' | ') : 'no change from now'}`);
+  }
+  return out;
 }
 
 /** A short plain-words summary of what a template holds, shown before it is applied. */

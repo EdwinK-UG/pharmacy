@@ -14,6 +14,7 @@ import {
   fmtUgx,
   formatKampalaTimestamp,
   padLine,
+  padLines,
   presentOrNull,
   wrapText,
 } from './text.js';
@@ -216,25 +217,26 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   const tin = presentOrNull(doc.tin);
   if (tin) body.push({ text: centerLine(`${m.receipt.tin}: ${tin}`, cols) });
   body.push(sep);
-  body.push({
-    text: padLine(
-      `${m.receipt.receipt}: ${doc.receiptNumber}`,
-      formatKampalaTimestamp(doc.issuedAtIso),
-      cols,
-    ),
-  });
+  for (const text of padLines(
+    `${m.receipt.receipt}: ${doc.receiptNumber}`,
+    formatKampalaTimestamp(doc.issuedAtIso),
+    cols,
+  )) {
+    body.push({ text });
+  }
   body.push({ text: `${m.receipt.cashier}: ${doc.cashierName}` });
   body.push(sep);
 
   for (const line of doc.lines) {
     for (const text of wrapText(line.name, cols)) body.push({ text });
-    body.push({
-      text: padLine(
-        `  ${String(line.qty)} ${line.unitLabel} x ${fmtUgx(line.unitPriceUgx)}`,
-        fmtUgx(line.lineTotalUgx),
-        cols,
-      ),
-    });
+    for (const text of padLines(
+      `${String(line.qty)} ${line.unitLabel} x ${fmtUgx(line.unitPriceUgx)}`,
+      fmtUgx(line.lineTotalUgx),
+      cols,
+      '  ',
+    )) {
+      body.push({ text });
+    }
   }
 
   body.push(sep);
@@ -250,7 +252,7 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
 
   for (const pay of doc.payments) {
     const label = pay.ref ? `${pay.method} (${pay.ref})` : pay.method;
-    body.push({ text: padLine(label, fmtUgx(pay.amountUgx), cols) });
+    for (const text of padLines(label, fmtUgx(pay.amountUgx), cols)) body.push({ text });
   }
   if (doc.changeUgx > 0) {
     body.push({ text: padLine(m.receipt.change, fmtUgx(doc.changeUgx), cols) });
@@ -315,7 +317,8 @@ export function formatEscPosReceipt(doc: ReceiptDocument, opts: ReceiptOptions =
   }
   b.feed(3).cut(opts.cut);
   // The drawer opens only for a sale with cash in it (a card or mobile-money sale leaves it shut).
-  if (opts.drawer && doc.payments.some((p) => p.method === 'cash')) b.drawer(opts.drawer);
+  if (opts.drawer && doc.payments.some((p) => p.method === 'cash' && p.amountUgx > 0))
+    b.drawer(opts.drawer);
   return b.build();
 }
 

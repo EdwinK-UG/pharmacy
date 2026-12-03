@@ -133,3 +133,29 @@ describe('setup template file', () => {
     expect(s.receiptCols).toBe(good().printer.receiptCols);
   });
 });
+
+describe('what a template would change for the roles', () => {
+  it('lists gained and lost permissions per role and marks the sensitive ones', async () => {
+    const { resolveRolePermissions } = await import('@dawa/core');
+    const { describeRoleChanges } = await import('./setup-template.js');
+    const table = resolveRolePermissions(undefined);
+    const t = good();
+    t.roles = [
+      {
+        role: 'cashier',
+        allow: ['sale.create', 'shift.manage', 'users.manage', 'wholesale.payment'],
+        request: ['sale.discount'],
+      },
+      {
+        role: 'stock_clerk',
+        allow: ['catalogue.edit', 'stock.receive', 'stock.adjust', 'alerts.use'],
+        request: ['stock.writeoff', 'stock.release'],
+      },
+    ];
+    const lines = describeRoleChanges(t, table);
+    expect(lines[0]).toContain('cashier: may now:');
+    expect(lines[0]).toContain('Manage users and PINs (SENSITIVE)');
+    expect(lines[0]).toContain('loses:'); // the default cashier had alerts.use, sale.void by request ...
+    expect(lines[1]).toBe('stock_clerk: no change from now');
+  });
+});

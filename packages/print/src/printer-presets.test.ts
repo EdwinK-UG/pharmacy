@@ -131,6 +131,11 @@ describe('receipt options from a preset', () => {
       describeEscPos(formatEscPosReceipt(momo, { dose: 'none', drawer: 'pin2' })),
     ).not.toContain('<DRAWER');
     expect(describeEscPos(formatEscPosReceipt(cash, { dose: 'none' }))).not.toContain('<DRAWER');
+    // a cash payment of nothing does not open it
+    const zero = { ...pilotReceipt, payments: [{ method: 'cash', amountUgx: 0 }] };
+    expect(
+      describeEscPos(formatEscPosReceipt(zero, { dose: 'none', drawer: 'pin2' })),
+    ).not.toContain('<DRAWER');
   });
 
   it('a footer prints above "Thank you" and an empty one prints nothing', () => {
@@ -149,6 +154,41 @@ describe('receipt options from a preset', () => {
     expect(clampCols(10)).toBe(24);
     expect(clampCols(200)).toBe(64);
     expect(clampCols(Number.NaN)).toBe(42);
+  });
+});
+
+describe('a 58 mm (32 column) receipt never loses text', () => {
+  const doc = {
+    ...pilotReceipt,
+    receiptNumber: 'RCP-XXXX-000123',
+    lines: [
+      {
+        ...(pilotReceipt.lines[0] as (typeof pilotReceipt.lines)[number]),
+        name: 'Septrin forte',
+        qty: 3,
+        unitLabel: 'vial',
+        unitPriceUgx: 145_000,
+        lineTotalUgx: 435_000,
+      },
+    ],
+    payments: [{ method: 'momo_mtn', amountUgx: 435_000, ref: 'TX12345678901' }],
+  };
+
+  it('prints the whole receipt number, unit price and payment reference', () => {
+    const text = formatReceiptText(doc, { dose: 'none', cols: 32 });
+    for (const line of text.split('\n')) expect(line.length).toBeLessThanOrEqual(32);
+    expect(text).toContain('RCP-XXXX-000123');
+    expect(text).toContain('UGX 145,000');
+    expect(text).toContain('UGX 435,000');
+    expect(text).toContain('TX12345678901');
+    // the amount is right-aligned on its own line
+    expect(text.split('\n').some((l) => /^ +UGX 435,000$/.test(l))).toBe(true);
+  });
+
+  it('42 columns still print on one line each, exactly as before', () => {
+    const text = formatReceiptText(doc, { dose: 'none' });
+    expect(text).toMatch(/Receipt: RCP-XXXX-000123 +\d\d\/\d\d\/\d{4} \d\d:\d\d/);
+    expect(text).toMatch(/3 vial x UGX 145,000 +UGX 435,000/);
   });
 });
 

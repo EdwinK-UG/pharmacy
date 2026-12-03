@@ -26,7 +26,11 @@ test('Print setup: a printer model fills its defaults, which stay editable and a
   await expect(page.getByTestId('print-cash-drawer')).toHaveValue('pin2');
 
   // still editable
-  await page.getByTestId('print-receipt-cols').fill('44');
+  // typed key by key, as a person does: "4" must not become 24 before the "8" arrives
+  await page.getByTestId('print-receipt-cols').click();
+  await page.getByTestId('print-receipt-cols').press('Control+a');
+  await page.getByTestId('print-receipt-cols').pressSequentially('44');
+  await expect(page.getByTestId('print-receipt-cols')).toHaveValue('44');
   await page.getByTestId('print-receipt-footer').fill('Open Mon to Sat, 8 am to 8 pm');
   await page.getByTestId('print-label-model').selectOption('tsc-te200');
   await expect(page.getByTestId('print-label-size')).toHaveValue('50x30');
@@ -97,6 +101,7 @@ test('Setup template: save it on one install, load it on a fresh one', async ({
   await page2.getByTestId('users-unlock').click();
   await page2.getByTestId('setup-import').setInputFiles(path);
   await expect(page2.getByTestId('setup-preview')).toContainText('1 alert rule(s)');
+  // this file carries no roles, so no role-change box; the unit test covers the box itself
   await page2.getByTestId('setup-apply').click();
   await expect(page2.getByTestId('setup-message')).toContainText('Setup loaded: 1 alert rule(s)');
   await page2.keyboard.press('Alt+a');

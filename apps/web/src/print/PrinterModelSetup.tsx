@@ -7,6 +7,7 @@ import {
   presetLabel,
   receiptPresetById,
 } from '@dawa/print';
+import { useEffect, useState } from 'react';
 import {
   applyLabelPreset,
   applyReceiptPreset,
@@ -32,6 +33,15 @@ export function PrinterModelSetup({
 }) {
   const set = (patch: Partial<PrintSettings>) =>
     onChange(sanitizePrintSettings({ ...settings, ...patch }));
+  // The characters-per-line box keeps what is typed until the person leaves it: clamping on every
+  // keystroke would turn "4" into 24 before the "8" of "48" could be typed.
+  const [colsText, setColsText] = useState(String(settings.receiptCols));
+  useEffect(() => setColsText(String(settings.receiptCols)), [settings.receiptCols]);
+  const commitCols = () => {
+    const n = Number(colsText);
+    if (colsText.trim() === '' || !Number.isFinite(n)) setColsText(String(settings.receiptCols));
+    else set({ receiptCols: n });
+  };
   const receipt = receiptPresetById(settings.receiptModel);
   const labelP = labelPresetById(settings.labelModel);
 
@@ -60,8 +70,18 @@ export function PrinterModelSetup({
           type="number"
           min={24}
           max={64}
-          value={settings.receiptCols}
-          onChange={(e) => set({ receiptCols: Number(e.target.value) })}
+          value={colsText}
+          onChange={(e) => {
+            setColsText(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value.trim() !== '' && Number.isInteger(n) && n >= 24 && n <= 64) {
+              set({ receiptCols: n });
+            }
+          }}
+          onBlur={commitCols}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitCols();
+          }}
           className={`${select} !w-24`}
         />
       </label>

@@ -4,7 +4,9 @@ import { saveFile } from '../files/save-file.js';
 import {
   applySetupTemplate,
   buildSetupTemplate,
+  describeRoleChanges,
   describeTemplate,
+  MAX_TEMPLATE_BYTES,
   parseSetupTemplate,
   serializeSetupTemplate,
   type SetupTemplate,
@@ -16,7 +18,7 @@ import {
  * products, licence or identity travel in it.
  */
 export function SetupTemplatePanel({ onApplied }: { onApplied: () => Promise<void> | void }) {
-  const { context } = useAuth();
+  const { context, roleTable } = useAuth();
   const [pending, setPending] = useState<SetupTemplate | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,6 +52,9 @@ export function SetupTemplatePanel({ onApplied }: { onApplied: () => Promise<voi
     setPending(null);
     if (!file) return;
     try {
+      if (file.size > MAX_TEMPLATE_BYTES) {
+        throw new Error('That file is too large to be a setup template.');
+      }
       setPending(parseSetupTemplate(await file.text()));
     } catch (e) {
       fail(e);
@@ -121,6 +126,19 @@ export function SetupTemplatePanel({ onApplied }: { onApplied: () => Promise<voi
               <li key={l}>{l}</li>
             ))}
           </ul>
+          {pending.roles.length > 0 && (
+            <div
+              data-testid="setup-role-changes"
+              className="rounded bg-amber-50 p-2 text-amber-900"
+            >
+              <p className="font-medium">What the roles in this file would change:</p>
+              <ul className="list-disc pl-5">
+                {describeRoleChanges(pending, roleTable).map((l) => (
+                  <li key={l}>{l}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <p className="text-slate-600">
             Alert rules and roles in the same places are replaced; this device&rsquo;s printer names
             and your dispenser initials are kept.
