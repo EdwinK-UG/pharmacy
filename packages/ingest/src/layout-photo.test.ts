@@ -369,18 +369,49 @@ describe('header detection on unseen layouts', () => {
     });
   const read = (tokens: PositionedTextToken[]) =>
     reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR');
-  it('other column words: Particulars / Batch / Expiration / Quan / PTR / Net Amount', () => {
+  const readWith = (tokens: PositionedTextToken[], flags: Record<string, boolean> = {}) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR', { flags });
+  it('other column words, one flag per group: Goods / Expiration / Quan / PTR', () => {
     const header = [
-      t('Particulars', 140, 100),
+      t('Goods', 140, 100),
       t('Batch', 420, 100),
       t('Expiration', 540, 100),
       t('Quan', 680, 100),
       t('PTR', 760, 100),
       t('Amount', 900, 100),
     ];
-    const d = read([...header, ...dataRows(150)]);
-    expect(d.pageStats[0]?.header.status).toBe('used');
-    expect(d.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
+    const tokens = [...header, ...dataRows(150)];
+    // all off (the default): only Batch and Amount are named
+    const off = readWith(tokens);
+    expect(off.pageStats[0]?.header.status).toBe('none');
+    expect(off.pageStats[0]?.header.extraWords).toEqual([]);
+    // each group on its own names its column and says so
+    const one = (flag: string, group: string, keys: number) => {
+      // the header line alone: a page of three or four such lines would also feed the row slope estimate
+      const d = readWith(header, { [flag]: true });
+      expect(d.pageStats[0]?.header.extraWords).toEqual([group]);
+      expect(d.pageStats[0]?.header.bestKeys).toBeGreaterThanOrEqual(keys);
+    };
+    one('hdrName', 'name', 3);
+    one('hdrExpiry', 'expiry', 3);
+    one('hdrQty', 'qty', 3);
+    one('hdrRate', 'rate', 3);
+    const all = readWith(tokens, { hdrName: true, hdrExpiry: true, hdrQty: true, hdrRate: true });
+    expect(all.pageStats[0]?.header.status).toBe('used');
+    expect(all.pageStats[0]?.header.extraWords.sort()).toEqual(['expiry', 'name', 'qty', 'rate']);
+    expect(all.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
+  });
+  it('MRP left of PTR: MRP stays the rate column (left-most wins), PTR names nothing', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Qty', 680, 100),
+      t('MRP', 760, 100),
+      t('PTR', 840, 100),
+      t('Amount', 900, 100),
+    ];
+    const d = readWith([...header, ...dataRows(150)], { hdrRate: true });
+    expect(d.pageStats[0]?.header.extraWords).toEqual([]);
   });
   it('a header split over two lines is only reported, not used', () => {
     const split = [t('Item', 140, 100), t('Batch', 420, 100), t('Qty', 680, 130)];

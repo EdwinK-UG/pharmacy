@@ -123,12 +123,24 @@ export interface ReconstructFlags {
   rowCheck: boolean;
   /** 2e: strike-through and tick cleanup of the batch cell. */
   cleanup: boolean;
+  /** Extra header words, one flag per group (see `HEADER_EXTRA_WORDS`): description. */
+  hdrName: boolean;
+  /** ... expiry (expiration, exp. dt). */
+  hdrExpiry: boolean;
+  /** ... quantity (quan). */
+  hdrQty: boolean;
+  /** ... rate (PTR, P.T.R.). */
+  hdrRate: boolean;
 }
 
 export const NO_RECONSTRUCT_FLAGS: ReconstructFlags = {
   layoutMemory: false,
   rowCheck: false,
   cleanup: false,
+  hdrName: false,
+  hdrExpiry: false,
+  hdrQty: false,
+  hdrRate: false,
 };
 
 export interface ReconstructOptions {
@@ -220,23 +232,52 @@ const HEADER_KEYWORDS: Array<{ key: PhotoColumnKey; pattern: RegExp }> = [
     key: 'serial',
     pattern: /^\s*(?:sr|s|si|sl)\.?\s*(?:no|n0|#)\.?\s*$|^\s*(?:sr|sl)\.?\s*$|^\s*#\s*$/i,
   },
-  {
-    key: 'description',
-    pattern: /\b(item|description|product|particulars|drug|medicine|goods|details|article)\b/i,
-  },
+  { key: 'description', pattern: /\b(item|description|product|particulars|drug|medicine)\b/i },
   // "Unit Price" / "Unit Cost" is the rate column, not the pack
   { key: 'pack', pattern: /\b(pack|uom|size)\b|\bunit\b(?!\s*(?:price|cost|rate))/i },
   { key: 'batchNo', pattern: /\b(batch|lot|b\.?\s*no)\b/i },
-  { key: 'expiryDate', pattern: /\b(exp|expiry|expiration|exp\.?\s*date|exp\.?\s*dt)\b/i },
-  { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty|quan)\b/i },
-  {
-    key: 'unitCostUgx',
-    pattern: /\b(cost|price|rate|mrp|ptr|p\.t\.r\.?|unit\s*cost|unit\s*price)\b/i,
-  },
+  { key: 'expiryDate', pattern: /\b(exp|expiry|exp\.?\s*date)\b/i },
+  { key: 'invoicedQty', pattern: /\b(qty|quantity|qnty)\b/i },
+  { key: 'unitCostUgx', pattern: /\b(cost|price|rate|mrp|unit\s*cost|unit\s*price)\b/i },
   { key: 'lineTotalUgx', pattern: /\b(amount|amt|total|ext|value)\b/i },
   { key: 'tax', pattern: /^\s*(?:tax|vat|gst)\s*$/i },
   { key: 'ignore', pattern: /^\s*per\s*$/i },
 ];
+
+/** Header words that were added later, one group per flag, so each can be switched off on its own. */
+export type HeaderWordGroup = 'name' | 'expiry' | 'qty' | 'rate';
+const HEADER_EXTRA_WORDS: ReadonlyArray<{
+  group: HeaderWordGroup;
+  key: PhotoColumnKey;
+  pattern: RegExp;
+}> = [
+  { group: 'name', key: 'description', pattern: /\b(goods|details|article)\b/i },
+  { group: 'expiry', key: 'expiryDate', pattern: /\b(expiration|exp\.?\s*dt)\b/i },
+  { group: 'qty', key: 'invoicedQty', pattern: /\bquan\b/i },
+  { group: 'rate', key: 'unitCostUgx', pattern: /\b(ptr|p\.t\.r\.?)\b/i },
+];
+
+/** Does the header word list match this text for this key: 'base', an extra group that is on, or no. */
+function headerWordMatch(
+  kw: { key: PhotoColumnKey; pattern: RegExp },
+  text: string,
+  groups: ReadonlySet<HeaderWordGroup>,
+): 'base' | HeaderWordGroup | null {
+  if (kw.pattern.test(text)) return 'base';
+  for (const ex of HEADER_EXTRA_WORDS) {
+    if (ex.key === kw.key && groups.has(ex.group) && ex.pattern.test(text)) return ex.group;
+  }
+  return null;
+}
+
+export const headerWordGroups = (flags: Partial<ReconstructFlags>): Set<HeaderWordGroup> => {
+  const g = new Set<HeaderWordGroup>();
+  if (flags.hdrName) g.add('name');
+  if (flags.hdrExpiry) g.add('expiry');
+  if (flags.hdrQty) g.add('qty');
+  if (flags.hdrRate) g.add('rate');
+  return g;
+};
 
 /** Keys that make a header row usable as the table header. */
 const MIN_HEADER_KEYS = 3;
@@ -257,16 +298,19 @@ const MAX_SLOPE = Math.tan((6 * Math.PI) / 180);
  * over all pairs survives a stray keyword elsewhere (a "Gross Amount" in the totals). Null without at
  * least four different header keys.
  */
-export function estimateHeaderSlope(tokens: readonly PositionedTextToken[]): number | null {
+export function estimateHeaderSlope(
+  tokens: readonly PositionedTextToken[],
+  groups: ReadonlySet<HeaderWordGroup> = new Set(),
+): number | null {
   // One candidate per key: the TOPMOST short token that reads as that header word (a description
   // cell such as "ITEM 4 NAME" far below, or a "Gross Amount" in the totals, is not the header).
   const topmost = new Map<PhotoColumnKey, { key: PhotoColumnKey; x: number; y: number }>();
-  for (const tok of splitMergedHeaderTokens(tokens)) {
+  for (const tok of splitMergedHeaderTokens(tokens, groups)) {
     if (tok.text.trim().split(/\s+/).length > 3 || tok.text.length > 24) continue;
     const cy = tok.y + (tok.height ?? 0) / 2;
     for (const kw of HEADER_KEYWORDS) {
       if (kw.key === 'ignore' || kw.key === 'tax' || kw.key === 'serial') continue;
-      if (kw.pattern.test(tok.text)) {
+      if (headerWordMatch(kw, tok.text, groups) !== null) {
         const prev = topmost.get(kw.key);
         // The topmost match per key (the header is the first table row). A stray keyword above the
         // table (a metadata "Rate" label) can win a key; the median over pairs absorbs one such outlier.
@@ -411,7 +455,10 @@ function tokenRight(t: PositionedTextToken): number {
  * Such a token is split at the second keyword, each part getting its share of the box by character
  * count, so every column still gets a header position.
  */
-function splitMergedHeaderTokens(tokens: readonly PositionedTextToken[]): PositionedTextToken[] {
+function splitMergedHeaderTokens(
+  tokens: readonly PositionedTextToken[],
+  groups: ReadonlySet<HeaderWordGroup>,
+): PositionedTextToken[] {
   const out: PositionedTextToken[] = [];
   for (const tok of tokens) {
     const words = tok.text.split(/\s+/).filter(Boolean);
@@ -422,7 +469,7 @@ function splitMergedHeaderTokens(tokens: readonly PositionedTextToken[]): Positi
     // Which header key (if any) starts at each word.
     const keyOf = (w: string): PhotoColumnKey | null => {
       for (const kw of HEADER_KEYWORDS)
-        if (kw.key !== 'ignore' && kw.pattern.test(w)) return kw.key;
+        if (kw.key !== 'ignore' && headerWordMatch(kw, w, groups) !== null) return kw.key;
       return null;
     };
     const pieces: string[][] = [];
@@ -478,14 +525,24 @@ export interface HeaderInfo {
   twoLineCandidate: boolean;
   /** Columns the header did not name, among description, qty, rate, amount, batch, expiry. */
   missing: string[];
+  /** Extra header word groups that named a column of the header that was found. */
+  extraWords: string[];
 }
 
-type HeaderHit = { key: PhotoColumnKey; token: PositionedTextToken };
+type HeaderHit = {
+  key: PhotoColumnKey;
+  token: PositionedTextToken;
+  /** The extra word group that made this hit (the base word list did not match). */
+  via?: HeaderWordGroup;
+};
 
-function headerHits(tokens: readonly PositionedTextToken[]): HeaderHit[] {
+function headerHits(
+  tokens: readonly PositionedTextToken[],
+  groups: ReadonlySet<HeaderWordGroup>,
+): HeaderHit[] {
   const hits: HeaderHit[] = [];
   const seen = new Set<PhotoColumnKey>();
-  for (const tok of splitMergedHeaderTokens(tokens)) {
+  for (const tok of splitMergedHeaderTokens(tokens, groups)) {
     for (const kw of HEADER_KEYWORDS) {
       if (kw.key === 'ignore') {
         if (kw.pattern.test(tok.text)) {
@@ -494,9 +551,13 @@ function headerHits(tokens: readonly PositionedTextToken[]): HeaderHit[] {
         }
         continue;
       }
-      if (!seen.has(kw.key) && kw.pattern.test(tok.text)) {
+      if (seen.has(kw.key)) continue;
+      const how = headerWordMatch(kw, tok.text, groups);
+      if (how !== null) {
         seen.add(kw.key);
-        hits.push({ key: kw.key, token: tok });
+        hits.push(
+          how === 'base' ? { key: kw.key, token: tok } : { key: kw.key, token: tok, via: how },
+        );
         break;
       }
     }
@@ -510,6 +571,7 @@ const realHits = (hits: readonly HeaderHit[]): HeaderHit[] =>
 function detectHeaderRowAndColumns(
   rows: readonly TextRow[],
   info?: HeaderInfo,
+  groups: ReadonlySet<HeaderWordGroup> = new Set(),
 ): {
   headerRowIndex: number;
   columns: PxColumn[];
@@ -522,7 +584,7 @@ function detectHeaderRowAndColumns(
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) continue;
-    const hits = headerHits(row.tokens);
+    const hits = headerHits(row.tokens, groups);
     const real = realHits(hits);
     bestKeys = Math.max(bestKeys, real.length);
     if (real.length >= MIN_HEADER_KEYS && hits.length > bestHits.length) {
@@ -541,7 +603,9 @@ function detectHeaderRowAndColumns(
       const a = rows[i] as TextRow;
       const b = rows[i + 1] as TextRow;
       if (b.y - a.y > gapMax) continue;
-      const keys = new Set(realHits(headerHits([...a.tokens, ...b.tokens])).map((h) => h.key));
+      const keys = new Set(
+        realHits(headerHits([...a.tokens, ...b.tokens], groups)).map((h) => h.key),
+      );
       const plausible =
         keys.has('description') || (keys.has('invoicedQty') && keys.has('lineTotalUgx'));
       if (keys.size >= MIN_HEADER_KEYS && plausible) twoLineCandidate = true;
@@ -553,6 +617,7 @@ function detectHeaderRowAndColumns(
     const keys = new Set(bestHits.map((h) => h.key));
     info.bestKeys = bestKeys;
     info.twoLineCandidate = twoLineCandidate;
+    info.extraWords = [...new Set(bestHits.flatMap((h) => (h.via ? [h.via] : [])))];
     info.missing =
       bestIdx < 0
         ? []
@@ -1272,7 +1337,7 @@ function parsePage(
   if (sourceTier === 'T1_OCR') {
     // The header keywords (one row, spread across the page) give the slope when a header is there;
     // otherwise the neighbouring-token estimate.
-    const slope = estimateHeaderSlope(tokens) ?? estimateRowSlope(tokens);
+    const slope = estimateHeaderSlope(tokens, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
     if (slope !== null) {
       rowTokens = unskewTokens(tokens, slope);
       const deg = Math.abs((Math.atan(slope) * 180) / Math.PI);
@@ -1285,8 +1350,9 @@ function parsePage(
     bestKeys: 0,
     twoLineCandidate: false,
     missing: [],
+    extraWords: [],
   };
-  const header = detectHeaderRowAndColumns(rows, headerInfo);
+  const header = detectHeaderRowAndColumns(rows, headerInfo, headerWordGroups(flags));
 
   // Which columns to use.
   let layout: PhotoColumnLayout | null = null;

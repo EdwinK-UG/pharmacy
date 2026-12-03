@@ -95,3 +95,27 @@ describe('ocr-max-side setting', () => {
     expect(parseOcrMaxSide(null)).toBeUndefined();
   });
 });
+
+describe('extra header word flags', () => {
+  it('are off by default and switch on one group at a time', () => {
+    expect(parseReaderFlags('default')).toMatchObject({
+      hdrName: false,
+      hdrExpiry: false,
+      hdrQty: false,
+      hdrRate: false,
+    });
+    expect(parseReaderFlags('+hdr-expiry')).toMatchObject({ hdrExpiry: true, hdrName: false });
+    expect(parseReaderFlags('+hdr-name,+hdr-rate')).toMatchObject({
+      hdrName: true,
+      hdrRate: true,
+      hdrQty: false,
+    });
+    expect(parseReaderFlags('all')).toMatchObject({
+      hdrName: true,
+      hdrExpiry: true,
+      hdrQty: true,
+      hdrRate: true,
+    });
+    expect(describeReaderFlags(parseReaderFlags('+hdr-qty'))).toContain('hdr-qty');
+  });
+});
