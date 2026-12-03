@@ -105,6 +105,23 @@ export async function searchNda(query: string, limit = 8): Promise<NdaEntry[]> {
   return call<NdaEntry[]>({ kind: 'search', query: q, limit });
 }
 
+let allEntries: Promise<NdaEntry[]> | null = null;
+
+/**
+ * The whole register, decoded once in the worker and copied to the page once, for the invoice
+ * reader's "did you mean" suggestions. Empty in tests that replace the worker with `setNdaSearchForTests`.
+ */
+export function loadAllNdaEntries(): Promise<NdaEntry[]> {
+  if (override) return Promise.resolve([]);
+  allEntries ??= loadNdaDictionary()
+    .then(() => call<NdaEntry[]>({ kind: 'entries' }))
+    .catch((err: unknown) => {
+      allEntries = null;
+      throw err instanceof Error ? err : new Error(String(err));
+    });
+  return allEntries;
+}
+
 /** Tests: replace the worker with an in-memory search. Pass null to restore. */
 export function setNdaSearchForTests(search: Search | null): void {
   override = search;

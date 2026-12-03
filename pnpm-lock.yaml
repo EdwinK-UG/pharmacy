@@ -381,6 +381,9 @@ importers:
 
   packages/ingest:
     dependencies:
+      '@dawa/core':
+        specifier: workspace:*
+        version: link:../core
       '@paddleocr/paddleocr-js':
         specifier: 0.4.2
         version: 0.4.2

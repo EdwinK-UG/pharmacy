@@ -27,7 +27,9 @@
     "test:coldstart": "playwright test -c playwright.testbuild.config.ts e2e-testbuild/cold-start.spec.ts",
     "test:demo": "playwright test -c playwright.demo.config.ts",
     "nda:build": "node scripts/build-nda-dictionary.mjs",
-    "nda:check": "node scripts/build-nda-dictionary.mjs --check"
+    "nda:check": "node scripts/build-nda-dictionary.mjs --check",
+    "reader:eval": "node scripts/reader-eval.mjs",
+    "fixtures:synthetic-invoices": "node scripts/generate-synthetic-invoices.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",

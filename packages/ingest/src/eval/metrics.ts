@@ -1,0 +1,454 @@
+import { batchNoKey, normalizeExpiryYearMonth, normalizeInvoiceDate } from '../normalizers.js';
+import { alignLines, descriptionSimilarity, editDistance, type AlignableLine } from './align.js';
+import type { TruthInvoice, TruthLine } from './truth.js';
+
+export interface Counter {
+  n: number;
+  ok: number;
+}
+
+export const rate = (c: Counter): number | null => (c.n === 0 ? null : c.ok / c.n);
+const add = (c: Counter, ok: boolean): void => {
+  c.n++;
+  if (ok) c.ok++;
+};
+const newCounter = (): Counter => ({ n: 0, ok: 0 });
+const mergeCounter = (a: Counter, b: Counter): void => {
+  a.n += b.n;
+  a.ok += b.ok;
+};
+
+/** What the reader produced for one line. */
+export interface PredLine {
+  description: string;
+  packText?: string;
+  batchNo: string;
+  expiryDate: string | null;
+  invoicedQty: number;
+  freeQty: number;
+  unitCostUgx: number;
+  lineTotalUgx: number;
+  arithmetic?: 'ok' | 'mismatch' | 'unchecked';
+  batchStruck?: boolean;
+}
+
+export interface PredInvoice {
+  supplierName: string;
+  invoiceNo: string;
+  invoiceDate: string | null;
+  totalUgx: number;
+  lines: PredLine[];
+}
+
+/** Ordered ids the description matches (catalogue ids, then reference ids). */
+export type DescriptionMatcher = (description: string) => string[];
+
+export const FIELD_NAMES = [
+  'description',
+  'qty',
+  'freeQty',
+  'unitPrice',
+  'amount',
+  'batch',
+  'expiry',
+] as const;
+export type FieldName = (typeof FIELD_NAMES)[number];
+
+/** Raw counts for one invoice; summed into group and overall metrics. */
+export interface InvoiceCounts {
+  header: { supplier: Counter; invoiceNo: Counter; date: Counter; grandTotal: Counter };
+  lines: { truth: number; predicted: number; matched: number; exact: Counter };
+  /** Per field, over matched lines the truth states (and is sure of). */
+  fieldsOnMatched: Record<FieldName, Counter>;
+  /** Per field, over ALL truth lines the truth states: a missed line counts as wrong. */
+  fieldsOnTruth: Record<FieldName, Counter>;
+  /** A batch (or expiry) read where the truth has none, over matched lines with none. */
+  invented: { batch: Counter; expiry: Counter };
+  arithmetic: {
+    predConsistent: Counter;
+    truthConsistent: Counter;
+    sumMatchesTotal: Counter;
+    /** Among lines flagged `mismatch`, how many really have a wrong qty/rate/amount. */
+    flagPrecision: Counter;
+    /** Among lines with a wrong qty/rate/amount, how many were flagged. */
+    flagRecall: Counter;
+  };
+  struckBatch: { flagged: number; flaggedWrong: number };
+  matching: {
+    /** Truth line carries `product_id`: is it the top-1 / in the top-3 for the PREDICTED description? */
+    top1: Counter;
+    top3: Counter;
+    /** No product_id: does the predicted description give the same top-1 as the TRUTH description? */
+    agreeTop1: Counter;
+    /** ... is the truth description's top-1 in the predicted description's top-3? */
+    agreeIn3: Counter;
+    /** Reference baseline: the truth description's own top-1 / top-3 (only with product_id). */
+    truthTop1: Counter;
+    truthTop3: Counter;
+  };
+  failures: Record<string, number>;
+}
+
+export function emptyCounts(): InvoiceCounts {
+  const fields = (): Record<FieldName, Counter> =>
+    Object.fromEntries(FIELD_NAMES.map((f) => [f, newCounter()])) as Record<FieldName, Counter>;
+  return {
+    header: {
+      supplier: newCounter(),
+      invoiceNo: newCounter(),
+      date: newCounter(),
+      grandTotal: newCounter(),
+    },
+    lines: { truth: 0, predicted: 0, matched: 0, exact: newCounter() },
+    fieldsOnMatched: fields(),
+    fieldsOnTruth: fields(),
+    invented: { batch: newCounter(), expiry: newCounter() },
+    arithmetic: {
+      predConsistent: newCounter(),
+      truthConsistent: newCounter(),
+      sumMatchesTotal: newCounter(),
+      flagPrecision: newCounter(),
+      flagRecall: newCounter(),
+    },
+    struckBatch: { flagged: 0, flaggedWrong: 0 },
+    matching: {
+      top1: newCounter(),
+      top3: newCounter(),
+      agreeTop1: newCounter(),
+      agreeIn3: newCounter(),
+      truthTop1: newCounter(),
+      truthTop3: newCounter(),
+    },
+    failures: {},
+  };
+}
+
+export function mergeCounts(into: InvoiceCounts, from: InvoiceCounts): void {
+  for (const k of ['supplier', 'invoiceNo', 'date', 'grandTotal'] as const) {
+    mergeCounter(into.header[k], from.header[k]);
+  }
+  into.lines.truth += from.lines.truth;
+  into.lines.predicted += from.lines.predicted;
+  into.lines.matched += from.lines.matched;
+  mergeCounter(into.lines.exact, from.lines.exact);
+  for (const f of FIELD_NAMES) {
+    mergeCounter(into.fieldsOnMatched[f], from.fieldsOnMatched[f]);
+    mergeCounter(into.fieldsOnTruth[f], from.fieldsOnTruth[f]);
+  }
+  mergeCounter(into.invented.batch, from.invented.batch);
+  mergeCounter(into.invented.expiry, from.invented.expiry);
+  for (const k of Object.keys(into.arithmetic) as Array<keyof InvoiceCounts['arithmetic']>) {
+    mergeCounter(into.arithmetic[k], from.arithmetic[k]);
+  }
+  into.struckBatch.flagged += from.struckBatch.flagged;
+  into.struckBatch.flaggedWrong += from.struckBatch.flaggedWrong;
+  for (const k of Object.keys(into.matching) as Array<keyof InvoiceCounts['matching']>) {
+    mergeCounter(into.matching[k], from.matching[k]);
+  }
+  for (const [k, v] of Object.entries(from.failures))
+    into.failures[k] = (into.failures[k] ?? 0) + v;
+}
+
+// ------------------------------------------------------------------------------------------
+
+const num = (v: number | null | undefined): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+const numEq = (a: number | null, b: number | null): boolean =>
+  a !== null && b !== null && Math.abs(a - b) <= 0.5;
+const alnum = (s: string | null | undefined): string =>
+  (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const TRUTH_KEY: Record<string, string[]> = {
+  unitPrice: ['unitPrice', 'unit_price', 'rate'],
+  freeQty: ['freeQty', 'free_qty'],
+  batch: ['batch', 'batch_no'],
+  expiry: ['expiry', 'expiry_raw'],
+};
+/** The truth lists the fields its author is unsure of (by the truth's own names): those are not scored. */
+const isUncertain = (t: TruthLine, f: string): boolean =>
+  (TRUTH_KEY[f] ?? [f]).some((k) => t.uncertain?.includes(k));
+
+/** Error shape of a wrong number, without the numbers themselves (safe to share). */
+export function classifyNumberError(pred: number, truth: number): string {
+  const p = String(Math.round(pred));
+  const t = String(Math.round(truth));
+  if (pred === 0) return 'read_as_zero_or_missing';
+  if (p.length === t.length) {
+    const d = [...p].filter((c, i) => c !== t[i]).length;
+    return d === 1 ? 'one_digit_substituted' : 'several_digits_wrong';
+  }
+  if (p.length === t.length - 1 && editDistance(p, t) === 1) return 'digit_dropped';
+  if (p.length === t.length + 1 && editDistance(p, t) === 1) return 'digit_added';
+  if (Math.abs(pred * 10 - truth) < 1 || Math.abs(pred / 10 - truth) < 1) return 'factor_of_ten';
+  return 'other';
+}
+
+export function classifyTextError(pred: string, truth: string): string {
+  if (!pred) return 'read_as_empty';
+  const d = editDistance(pred, truth);
+  if (d === 1) return 'one_character';
+  if (d === 2) return 'two_characters';
+  if (pred.length > truth.length + 2) return 'extra_characters';
+  return 'different';
+}
+
+const toAlignable = (
+  description: string,
+  qty: number | null,
+  unitPrice: number | null,
+  amount: number | null,
+): AlignableLine => ({ description, qty, unitPrice, amount });
+
+export function evaluateInvoice(
+  truth: TruthInvoice,
+  pred: PredInvoice,
+  matcher?: DescriptionMatcher,
+): InvoiceCounts {
+  const c = emptyCounts();
+  const fail = (key: string): void => {
+    c.failures[key] = (c.failures[key] ?? 0) + 1;
+  };
+
+  // Header ----------------------------------------------------------------------------------
+  const truthTokens = truth.supplier
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter((t) => t.length >= 3);
+  if (truthTokens.length > 0) {
+    const predUp = pred.supplierName.toUpperCase();
+    const hit = truthTokens.filter((t) => predUp.includes(t)).length;
+    add(c.header.supplier, hit / truthTokens.length >= 0.5);
+  }
+  if (truth.invoice_number) {
+    const ok = alnum(pred.invoiceNo) === alnum(truth.invoice_number);
+    add(c.header.invoiceNo, ok);
+    if (!ok) fail(`header.invoiceNo:${pred.invoiceNo ? 'wrong' : 'not_found'}`);
+  }
+  if (truth.invoice_date) {
+    const t = normalizeInvoiceDate(truth.invoice_date) ?? truth.invoice_date;
+    const ok = pred.invoiceDate === t;
+    add(c.header.date, ok);
+    if (!ok) fail(`header.date:${pred.invoiceDate ? 'wrong' : 'not_found'}`);
+  }
+  const grand = num(truth.totals?.grand_total);
+  if (grand !== null) {
+    const ok = numEq(pred.totalUgx, grand);
+    add(c.header.grandTotal, ok);
+    if (!ok)
+      fail(
+        `header.grandTotal:${pred.totalUgx ? classifyNumberError(pred.totalUgx, grand) : 'not_found'}`,
+      );
+  }
+
+  // Lines -----------------------------------------------------------------------------------
+  const tl = truth.line_items;
+  c.lines.truth = tl.length;
+  c.lines.predicted = pred.lines.length;
+  const alignment = alignLines(
+    pred.lines.map((l) => toAlignable(l.description, l.invoicedQty, l.unitCostUgx, l.lineTotalUgx)),
+    tl.map((l) => toAlignable(l.description, num(l.qty), num(l.unit_price), num(l.amount))),
+  );
+  c.lines.matched = alignment.truthToPred.filter((i) => i >= 0).length;
+  if (c.lines.matched < tl.length) c.failures['line.missed'] = tl.length - c.lines.matched;
+  const extra = pred.lines.length - c.lines.matched;
+  if (extra > 0) c.failures['line.extra'] = extra;
+
+  tl.forEach((t, ti) => {
+    const pi = alignment.truthToPred[ti] ?? -1;
+    const p = pi >= 0 ? pred.lines[pi] : undefined;
+    let allOk = p !== undefined;
+    const score = (
+      field: FieldName,
+      truthHas: boolean,
+      ok: boolean,
+      kindIfWrong: () => string,
+    ): void => {
+      if (!truthHas || isUncertain(t, field)) return;
+      add(c.fieldsOnTruth[field], p !== undefined && ok);
+      if (p) {
+        add(c.fieldsOnMatched[field], ok);
+        if (!ok) {
+          allOk = false;
+          fail(`${field}:${kindIfWrong()}`);
+        }
+      }
+    };
+    const tq = num(t.qty);
+    const tu = num(t.unit_price);
+    const ta = num(t.amount);
+    const tf = num(t.free_qty);
+    score(
+      'description',
+      true,
+      descriptionSimilarity(p?.description ?? '', t.description) >= 0.85,
+      () => classifyTextError(p?.description ?? '', t.description),
+    );
+    score('qty', tq !== null, numEq(p?.invoicedQty ?? null, tq), () =>
+      classifyNumberError(p?.invoicedQty ?? 0, tq ?? 0),
+    );
+    score('freeQty', tf !== null && tf > 0, numEq(p?.freeQty ?? null, tf), () =>
+      classifyNumberError(p?.freeQty ?? 0, tf ?? 0),
+    );
+    score('unitPrice', tu !== null, numEq(p?.unitCostUgx ?? null, tu), () =>
+      classifyNumberError(p?.unitCostUgx ?? 0, tu ?? 0),
+    );
+    score('amount', ta !== null, numEq(p?.lineTotalUgx ?? null, ta), () =>
+      classifyNumberError(p?.lineTotalUgx ?? 0, ta ?? 0),
+    );
+    const tb = t.batch?.trim() ?? '';
+    const batchOk = batchNoKey(p?.batchNo) === batchNoKey(tb);
+    score('batch', tb !== '', batchOk, () => {
+      const pk = batchNoKey(p?.batchNo);
+      return classifyTextError(pk, batchNoKey(tb));
+    });
+    const te = t.expiry?.trim() ?? '';
+    const predYm = p?.expiryDate ? normalizeExpiryYearMonth(p.expiryDate) : null;
+    score('expiry', te !== '', predYm === te, () => (predYm ? 'wrong_date' : 'read_as_empty'));
+    if (p) {
+      if (tb === '' && !isUncertain(t, 'batch')) {
+        add(c.invented.batch, batchNoKey(p.batchNo) !== '');
+      }
+      if (te === '' && !isUncertain(t, 'expiry')) add(c.invented.expiry, predYm !== null);
+      add(c.lines.exact, allOk);
+    } else {
+      add(c.lines.exact, false);
+    }
+
+    // Arithmetic ---------------------------------------------------------------------------
+    if (tq !== null && tu !== null && ta !== null) {
+      add(c.arithmetic.truthConsistent, Math.abs(tq * tu - ta) <= Math.max(1, ta * 0.005));
+    }
+    if (p && p.invoicedQty > 0 && p.unitCostUgx > 0 && p.lineTotalUgx > 0) {
+      const consistent =
+        Math.abs(p.invoicedQty * p.unitCostUgx - p.lineTotalUgx) <=
+        Math.max(1, p.lineTotalUgx * 0.005);
+      add(c.arithmetic.predConsistent, consistent);
+      const wrong =
+        (tq !== null && !numEq(p.invoicedQty, tq)) ||
+        (tu !== null && !numEq(p.unitCostUgx, tu)) ||
+        (ta !== null && !numEq(p.lineTotalUgx, ta));
+      if (p.arithmetic) {
+        if (p.arithmetic === 'mismatch') add(c.arithmetic.flagPrecision, wrong);
+        if (wrong) add(c.arithmetic.flagRecall, p.arithmetic === 'mismatch');
+      }
+    }
+    if (p?.batchStruck) {
+      c.struckBatch.flagged++;
+      if (!batchOk) c.struckBatch.flaggedWrong++;
+    }
+
+    // Product matching ---------------------------------------------------------------------
+    if (matcher && p) {
+      const predIds = matcher(p.description);
+      if (t.product_id) {
+        add(c.matching.top1, predIds[0] === t.product_id);
+        add(c.matching.top3, predIds.slice(0, 3).includes(t.product_id));
+        const truthIds = matcher(t.description);
+        add(c.matching.truthTop1, truthIds[0] === t.product_id);
+        add(c.matching.truthTop3, truthIds.slice(0, 3).includes(t.product_id));
+      } else {
+        const truthIds = matcher(t.description);
+        if (truthIds[0] !== undefined) {
+          add(c.matching.agreeTop1, predIds[0] === truthIds[0]);
+          add(c.matching.agreeIn3, predIds.slice(0, 3).includes(truthIds[0]));
+        }
+      }
+    }
+  });
+
+  // Sum of the predicted lines against the predicted/declared total.
+  if (pred.lines.length > 0 && pred.totalUgx > 0) {
+    const sum = pred.lines.reduce((s, l) => s + l.lineTotalUgx, 0);
+    add(
+      c.arithmetic.sumMatchesTotal,
+      Math.abs(sum - pred.totalUgx) <= Math.max(1, pred.totalUgx * 0.005),
+    );
+  }
+  return c;
+}
+
+// ------------------------------------------------------------------------------------------
+// Aggregation into the shareable shape
+// ------------------------------------------------------------------------------------------
+
+export interface Rate {
+  n: number;
+  ok: number;
+  rate: number | null;
+}
+const R = (c: Counter): Rate => ({ n: c.n, ok: c.ok, rate: rate(c) });
+
+export interface Metrics {
+  invoices: number;
+  header: { supplierMatch: Rate; invoiceNo: Rate; date: Rate; grandTotal: Rate };
+  lines: {
+    truth: number;
+    predicted: number;
+    matched: number;
+    recall: number | null;
+    precision: number | null;
+    exactLine: Rate;
+  };
+  fieldsOnMatched: Record<FieldName, Rate>;
+  fieldsOnTruth: Record<FieldName, Rate>;
+  invented: { batch: Rate; expiry: Rate };
+  arithmetic: {
+    predConsistent: Rate;
+    truthConsistent: Rate;
+    sumMatchesTotal: Rate;
+    flagPrecision: Rate;
+    flagRecall: Rate;
+  };
+  struckBatch: { flagged: number; flaggedWrong: number };
+  matching: {
+    top1: Rate;
+    top3: Rate;
+    truthTop1: Rate;
+    truthTop3: Rate;
+    agreeTop1: Rate;
+    agreeIn3: Rate;
+  };
+  /** Failure kinds and counts: no invoice text or values. */
+  failures: Record<string, number>;
+}
+
+export function summarize(c: InvoiceCounts, invoices: number): Metrics {
+  const fieldMap = (src: Record<FieldName, Counter>): Record<FieldName, Rate> =>
+    Object.fromEntries(FIELD_NAMES.map((f) => [f, R(src[f])])) as Record<FieldName, Rate>;
+  return {
+    invoices,
+    header: {
+      supplierMatch: R(c.header.supplier),
+      invoiceNo: R(c.header.invoiceNo),
+      date: R(c.header.date),
+      grandTotal: R(c.header.grandTotal),
+    },
+    lines: {
+      truth: c.lines.truth,
+      predicted: c.lines.predicted,
+      matched: c.lines.matched,
+      recall: c.lines.truth ? c.lines.matched / c.lines.truth : null,
+      precision: c.lines.predicted ? c.lines.matched / c.lines.predicted : null,
+      exactLine: R(c.lines.exact),
+    },
+    fieldsOnMatched: fieldMap(c.fieldsOnMatched),
+    fieldsOnTruth: fieldMap(c.fieldsOnTruth),
+    invented: { batch: R(c.invented.batch), expiry: R(c.invented.expiry) },
+    arithmetic: {
+      predConsistent: R(c.arithmetic.predConsistent),
+      truthConsistent: R(c.arithmetic.truthConsistent),
+      sumMatchesTotal: R(c.arithmetic.sumMatchesTotal),
+      flagPrecision: R(c.arithmetic.flagPrecision),
+      flagRecall: R(c.arithmetic.flagRecall),
+    },
+    struckBatch: { ...c.struckBatch },
+    matching: {
+      top1: R(c.matching.top1),
+      top3: R(c.matching.top3),
+      truthTop1: R(c.matching.truthTop1),
+      truthTop3: R(c.matching.truthTop3),
+      agreeTop1: R(c.matching.agreeTop1),
+      agreeIn3: R(c.matching.agreeIn3),
+    },
+    failures: Object.fromEntries(Object.entries(c.failures).sort(([a], [b]) => a.localeCompare(b))),
+  };
+}

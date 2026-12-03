@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest';
+import { normalizeExpiryYearMonth } from '../normalizers.js';
+import { parseCatalogueCsv } from '../eval/catalogue.js';
+import { parseTruthInvoice } from '../eval/truth.js';
+import {
+  buildSyntheticInvoices,
+  mulberry32,
+  syntheticCatalogueCsv,
+  truthFromSpec,
+} from './spec.js';
+
+describe('synthetic invoice set', () => {
+  const specs = buildSyntheticInvoices();
+
+  it('is deterministic', () => {
+    expect(JSON.stringify(buildSyntheticInvoices())).toBe(JSON.stringify(specs));
+    const r = mulberry32(1);
+    expect(r()).toBeGreaterThanOrEqual(0);
+  });
+
+  it('has both layouts, several pages, skew and pen marks', () => {
+    expect(
+      specs
+        .map((s) => s.layout)
+        .sort()
+        .join(''),
+    ).toBe('AAAABBBB');
+    expect(specs.some((s) => s.pages.length > 1)).toBe(true);
+    expect(specs.some((s) => s.pages.some((p) => !p.header))).toBe(true);
+    expect(specs.some((s) => s.photo.rotationDeg !== 0 && s.photo.skew > 0)).toBe(true);
+    const pens = specs.flatMap((s) => s.pages.flatMap((p) => p.rows.map((r) => r.pen)));
+    expect(pens).toContain('tick');
+    expect(pens).toContain('strike_batch');
+    expect(
+      new Set(specs.flatMap((s) => s.pages.flatMap((p) => p.rows.map((r) => r.penColour)))),
+    ).toContain('blue');
+  });
+
+  it('keeps every truth file self-consistent (qty x rate = amount, totals, expiry)', () => {
+    for (const spec of specs) {
+      const truth = parseTruthInvoice(truthFromSpec(spec));
+      let sum = 0;
+      for (const line of truth.line_items) {
+        expect((line.qty ?? 0) * (line.unit_price ?? 0)).toBe(line.amount);
+        sum += line.amount ?? 0;
+        if (spec.layout === 'A') {
+          expect(normalizeExpiryYearMonth(line.expiry_raw ?? '')).toBe(line.expiry);
+          expect(line.batch).toBeTruthy();
+        } else {
+          expect(line.batch).toBeNull();
+        }
+      }
+      expect(sum).toBe(truth.totals?.grand_total);
+      expect(truth.images).toHaveLength(spec.pages.length);
+      expect(truth.has_batch_numbers).toBe(spec.layout === 'A');
+    }
+  });
+
+  it('every truth product id is in the catalogue CSV', () => {
+    const ids = new Set(parseCatalogueCsv(syntheticCatalogueCsv()).map((p) => p.id));
+    for (const spec of specs) {
+      for (const l of truthFromSpec(spec).line_items)
+        expect(ids.has(l.product_id ?? '')).toBe(true);
+    }
+  });
+
+  it('contains no real supplier, patient or pilot name', () => {
+    const text = JSON.stringify(specs.map(truthFromSpec));
+    expect(text).toContain('Synthetic');
+    expect(text).not.toMatch(/gmail|@|\bNDA\//);
+  });
+});

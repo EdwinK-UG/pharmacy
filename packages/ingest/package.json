@@ -7,15 +7,20 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./eval": {
+      "types": "./dist/eval/index.d.ts",
+      "import": "./dist/eval/index.js"
     }
   },
   "dependencies": {
+    "@dawa/core": "workspace:*",
     "@paddleocr/paddleocr-js": "0.4.2",
     "xlsx": "0.18.5"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.eval.json",
     "test": "vitest run src"
   }
 }

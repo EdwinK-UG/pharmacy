@@ -1,0 +1,468 @@
+{
+  "supplier": "NILE VALLEY PHARMA DISTRIBUTORS LTD",
+  "invoice_number": "TI/26/4137",
+  "invoice_date": "2026-09-25",
+  "currency": "UGX",
+  "images": [
+    {
+      "file": "syn-a-02-p1.jpg",
+      "page": 1,
+      "role": "page"
+    },
+    {
+      "file": "syn-a-02-p2.jpg",
+      "page": 2,
+      "role": "page"
+    }
+  ],
+  "line_items": [
+    {
+      "description": "VITAGLOW SYRUP",
+      "pack": null,
+      "qty": 2,
+      "free_qty": 0,
+      "batch": "CZ3694E",
+      "expiry": "2029-12",
+      "expiry_raw": "11-Dec-29",
+      "unit_price": 4900,
+      "amount": 9800,
+      "row_no": 1,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-007"
+    },
+    {
+      "description": "PARAFAST TABS",
+      "pack": null,
+      "qty": 4,
+      "free_qty": 0,
+      "batch": "W335251",
+      "expiry": "2029-01",
+      "expiry_raw": "06-Jan-29",
+      "unit_price": 4300,
+      "amount": 17200,
+      "row_no": 2,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-003"
+    },
+    {
+      "description": "DOLOSTOP 50 TABS",
+      "pack": null,
+      "qty": 4,
+      "free_qty": 0,
+      "batch": "ZH23084",
+      "expiry": "2027-03",
+      "expiry_raw": "18-Mar-27",
+      "unit_price": 5700,
+      "amount": 22800,
+      "row_no": 3,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-010"
+    },
+    {
+      "description": "GASTROCALM SUSP",
+      "pack": null,
+      "qty": 15,
+      "free_qty": 0,
+      "batch": "N254002",
+      "expiry": "2027-02",
+      "expiry_raw": "19-Feb-27",
+      "unit_price": 5400,
+      "amount": 81000,
+      "row_no": 4,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-014"
+    },
+    {
+      "description": "BETAFLAM GEL",
+      "pack": null,
+      "qty": 17,
+      "free_qty": 0,
+      "batch": "BS25054",
+      "expiry": "2027-01",
+      "expiry_raw": "10-Jan-27",
+      "unit_price": 4350,
+      "amount": 73950,
+      "row_no": 5,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-009"
+    },
+    {
+      "description": "NOVAGYL 400 TABS",
+      "pack": null,
+      "qty": 24,
+      "free_qty": 0,
+      "batch": "CK4560Z",
+      "expiry": "2027-07",
+      "expiry_raw": "01-Jul-27",
+      "unit_price": 3300,
+      "amount": 79200,
+      "row_no": 6,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-005"
+    },
+    {
+      "description": "AMOXIMAX 500 CAPS",
+      "pack": null,
+      "qty": 11,
+      "free_qty": 0,
+      "batch": "T294949",
+      "expiry": "2027-12",
+      "expiry_raw": "24-Dec-27",
+      "unit_price": 12400,
+      "amount": 136400,
+      "row_no": 7,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-002"
+    },
+    {
+      "description": "FLUNEX CAPS",
+      "pack": null,
+      "qty": 3,
+      "free_qty": 0,
+      "batch": "YT24080",
+      "expiry": "2028-04",
+      "expiry_raw": "19-Apr-28",
+      "unit_price": 3650,
+      "amount": 10950,
+      "row_no": 8,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-013"
+    },
+    {
+      "description": "PEDIAGEL NAPPY CREAM",
+      "pack": null,
+      "qty": 11,
+      "free_qty": 0,
+      "batch": "GB25033",
+      "expiry": "2027-06",
+      "expiry_raw": "13-Jun-27",
+      "unit_price": 5200,
+      "amount": 57200,
+      "row_no": 9,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-021"
+    },
+    {
+      "description": "IBUFLEX 400 TABS",
+      "pack": null,
+      "qty": 1,
+      "free_qty": 0,
+      "batch": "UT22014",
+      "expiry": "2027-02",
+      "expiry_raw": "06-Feb-27",
+      "unit_price": 4450,
+      "amount": 4450,
+      "row_no": 10,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-018"
+    },
+    {
+      "description": "CETRIZON 10 TABS",
+      "pack": null,
+      "qty": 7,
+      "free_qty": 0,
+      "batch": "YV3298M",
+      "expiry": "2029-09",
+      "expiry_raw": "03-Sep-29",
+      "unit_price": 3100,
+      "amount": 21700,
+      "row_no": 11,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-019"
+    },
+    {
+      "description": "ZEDOCEF 250 TABS",
+      "pack": null,
+      "qty": 15,
+      "free_qty": 0,
+      "batch": "WD22024",
+      "expiry": "2027-08",
+      "expiry_raw": "16-Aug-27",
+      "unit_price": 19300,
+      "amount": 289500,
+      "row_no": 12,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-001"
+    },
+    {
+      "description": "COFLYN SYRUP",
+      "pack": null,
+      "qty": 10,
+      "free_qty": 0,
+      "batch": "E292370",
+      "expiry": "2028-07",
+      "expiry_raw": "03-Jul-28",
+      "unit_price": 4650,
+      "amount": 46500,
+      "row_no": 13,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-004"
+    },
+    {
+      "description": "AZIROX 250 CAPS",
+      "pack": null,
+      "qty": 9,
+      "free_qty": 0,
+      "batch": "R253729",
+      "expiry": "2027-04",
+      "expiry_raw": "14-Apr-27",
+      "unit_price": 14350,
+      "amount": 129150,
+      "row_no": 14,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-012"
+    },
+    {
+      "description": "CIPROLEX 500 TABS",
+      "pack": null,
+      "qty": 14,
+      "free_qty": 0,
+      "batch": "K267233",
+      "expiry": "2027-04",
+      "expiry_raw": "16-Apr-27",
+      "unit_price": 11450,
+      "amount": 160300,
+      "row_no": 15,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-011"
+    },
+    {
+      "description": "OMEZOL 20 CAPS",
+      "pack": null,
+      "qty": 1,
+      "free_qty": 0,
+      "batch": "N276105",
+      "expiry": "2027-09",
+      "expiry_raw": "09-Sep-27",
+      "unit_price": 6600,
+      "amount": 6600,
+      "row_no": 16,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-020"
+    },
+    {
+      "description": "FERROMAX TABS",
+      "pack": null,
+      "qty": 24,
+      "free_qty": 0,
+      "batch": "HP20060",
+      "expiry": "2028-11",
+      "expiry_raw": "02-Nov-28",
+      "unit_price": 4000,
+      "amount": 96000,
+      "row_no": 17,
+      "page": 1,
+      "uncertain": [],
+      "product_id": "syn-022"
+    },
+    {
+      "description": "SALBUVENT INHALER",
+      "pack": null,
+      "qty": 12,
+      "free_qty": 0,
+      "batch": "NK23075",
+      "expiry": "2028-02",
+      "expiry_raw": "28-Feb-28",
+      "unit_price": 10000,
+      "amount": 120000,
+      "row_no": 18,
+      "page": 2,
+      "uncertain": [],
+      "product_id": "syn-015"
+    },
+    {
+      "description": "ZINCOVIT DROPS",
+      "pack": null,
+      "qty": 19,
+      "free_qty": 0,
+      "batch": "Y241152",
+      "expiry": "2028-01",
+      "expiry_raw": "01-Jan-28",
+      "unit_price": 2850,
+      "amount": 54150,
+      "row_no": 19,
+      "page": 2,
+      "uncertain": [],
+      "product_id": "syn-017"
+    },
+    {
+      "description": "LYNZOLID 600 TABS",
+      "pack": null,
+      "qty": 22,
+      "free_qty": 0,
+      "batch": "RY9092V",
+      "expiry": "2028-08",
+      "expiry_raw": "16-Aug-28",
+      "unit_price": 33750,
+      "amount": 742500,
+      "row_no": 20,
+      "page": 2,
+      "uncertain": [],
+      "product_id": "syn-016"
+    },
+    {
+      "description": "RESPIRON SYRUP",
+      "pack": null,
+      "qty": 12,
+      "free_qty": 0,
+      "batch": "YP20071",
+      "expiry": "2027-07",
+      "expiry_raw": "20-Jul-27",
+      "unit_price": 3850,
+      "amount": 46200,
+      "row_no": 21,
+      "page": 2,
+      "uncertain": [],
+      "product_id": "syn-024"
+    },
+    {
+      "description": "MALARIX DS TABS",
+      "pack": null,
+      "qty": 13,
+      "free_qty": 0,
+      "batch": "G336323",
+      "expiry": "2027-04",
+      "expiry_raw": "27-Apr-27",
+      "unit_price": 6850,
+      "amount": 89050,
+      "row_no": 22,
+      "page": 2,
+      "uncertain": [],
+      "product_id": "syn-006"
+    },
+    {
+      "description": "ORALYTE SACHETS",
+      "pack": null,
+      "qty": 14,
+      "free_qty": 0,
+      "batch": "AY5132C",
+      "expiry": "2028-08",
+      "expiry_raw": "15-Aug-28",
+      "unit_price": 13550,
+      "amount": 189700,
+      "row_no": 23,
+      "page": 2,
+      "uncertain": [],
+      "product_id": "syn-008"
+    }
+  ],
+  "totals": {
+    "grand_total": 2484300
+  },
+  "has_batch_numbers": true,
+  "pen_marks": [
+    {
+      "page": 1,
+      "row_no": 1,
+      "kind": "tick_and_strike",
+      "colour": "black"
+    },
+    {
+      "page": 1,
+      "row_no": 3,
+      "kind": "strike_batch",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 4,
+      "kind": "strike_batch",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 6,
+      "kind": "tick",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 8,
+      "kind": "tick_and_strike",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 9,
+      "kind": "strike_batch",
+      "colour": "black"
+    },
+    {
+      "page": 1,
+      "row_no": 11,
+      "kind": "tick",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 13,
+      "kind": "tick",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 15,
+      "kind": "tick",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 16,
+      "kind": "tick",
+      "colour": "blue"
+    },
+    {
+      "page": 1,
+      "row_no": 17,
+      "kind": "tick",
+      "colour": "black"
+    },
+    {
+      "page": 2,
+      "row_no": 18,
+      "kind": "tick",
+      "colour": "blue"
+    },
+    {
+      "page": 2,
+      "row_no": 19,
+      "kind": "strike_batch",
+      "colour": "blue"
+    },
+    {
+      "page": 2,
+      "row_no": 20,
+      "kind": "tick_and_strike",
+      "colour": "blue"
+    },
+    {
+      "page": 2,
+      "row_no": 21,
+      "kind": "strike_batch",
+      "colour": "blue"
+    },
+    {
+      "page": 2,
+      "row_no": 23,
+      "kind": "tick",
+      "colour": "blue"
+    }
+  ],
+  "layout_notes": "Synthetic. Layout A: dot-matrix Tax Invoice, Sr.No | Description of Goods | Quantity | Batch | Expiry | Rate | Amount | Tax."
+}

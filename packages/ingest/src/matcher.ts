@@ -1,4 +1,6 @@
+import { formFromText, ndaEntryLabel, rankCandidates, type NdaEntry } from '@dawa/core/reference';
 import { normalizeDescriptionKey, normalizeStrength } from './normalizers.js';
+import type { ReferenceSuggestion } from './types.js';
 
 export interface MatchableProduct {
   id: string;
@@ -27,9 +29,28 @@ export interface ProductMatchCandidate {
 }
 
 export interface ProductMatchResult {
+  /** A catalogue product (alias, GTIN or confident fuzzy hit). NEVER from the reference lists. */
   bestMatch: ProductMatchCandidate | null;
   candidates: ProductMatchCandidate[];
+  /**
+   * NDA-register and non-drug-list suggestions for a line the catalogue could not settle. The clerk
+   * picks one (or none): nothing here creates a product or matches a line by itself.
+   */
+  suggestions: ReferenceSuggestion[];
 }
+
+/** The offline reference data the reader may suggest from (P1b dictionaries). */
+export interface ReferenceData {
+  ndaEntries: readonly NdaEntry[];
+  /** At most this many suggestions (default 5). */
+  limit?: number;
+}
+
+/**
+ * A catalogue fuzzy match at or above this score is final and hides the reference suggestions;
+ * below it, the suggestions are shown after it ("did you mean ...").
+ */
+const CATALOGUE_CONFIDENT_SCORE = 0.8;
 
 const FORM_SYNONYMS: Record<string, string> = {
   tab: 'tablet',
@@ -119,6 +140,8 @@ export function matchInvoiceLine(params: {
   packBaseQty: number;
   catalogue: readonly MatchableProduct[];
   aliases: readonly LearnedSupplierAlias[];
+  /** Reader improvement 2c: when given, unsettled lines also get NDA / non-drug suggestions. */
+  reference?: ReferenceData | undefined;
 }): ProductMatchResult {
   const { supplierId, supplierCode, gtin, description, packBaseQty, catalogue, aliases } = params;
   const productById = new Map(catalogue.map((p) => [p.id, p]));
@@ -146,7 +169,7 @@ export function matchInvoiceLine(params: {
         source: 'alias',
         reason: byCode ? 'Exact learned supplier code alias' : 'Exact learned description alias',
       };
-      return { bestMatch: candidate, candidates: [candidate] };
+      return { bestMatch: candidate, candidates: [candidate], suggestions: [] };
     }
   }
 
@@ -164,7 +187,7 @@ export function matchInvoiceLine(params: {
         source: 'gtin',
         reason: `Exact GTIN/barcode match (${cleanGtin})`,
       };
-      return { bestMatch: candidate, candidates: [candidate] };
+      return { bestMatch: candidate, candidates: [candidate], suggestions: [] };
     }
   }
 
@@ -230,8 +253,33 @@ export function matchInvoiceLine(params: {
   const top5 = scored.slice(0, 5);
   const top = top5[0] ?? null;
 
+  const bestMatch = top && top.score >= 0.55 ? top : null;
+  const settled = bestMatch !== null && bestMatch.score >= CATALOGUE_CONFIDENT_SCORE;
   return {
-    bestMatch: top && top.score >= 0.55 ? top : null,
+    bestMatch,
     candidates: top5,
+    suggestions: !params.reference || settled ? [] : referenceSuggestions(params, params.reference),
   };
+}
+
+/** NDA register first (consumable-looking lines get the non-drug list instead), as `rankCandidates` does. */
+function referenceSuggestions(
+  params: { description: string; packBaseQty: number },
+  reference: ReferenceData,
+): ReferenceSuggestion[] {
+  const ranked = rankCandidates(
+    params.description,
+    reference.ndaEntries,
+    {
+      strength: params.description,
+      form: formFromText(params.description),
+      packBaseQty: params.packBaseQty > 1 ? params.packBaseQty : null,
+    },
+    { limit: reference.limit ?? 5 },
+  );
+  return ranked.map((c) =>
+    c.source === 'nda'
+      ? { source: 'nda', refId: c.entry.nda, label: ndaEntryLabel(c.entry), score: c.score }
+      : { source: 'non_drug', refId: c.item.id, label: c.item.name, score: c.score },
+  );
 }
