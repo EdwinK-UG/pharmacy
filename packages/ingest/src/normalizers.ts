@@ -486,6 +486,16 @@ export interface CleanBatchCell {
  * the real batch (`--B1234--`). Drops those artefacts, keeps a real alphanumeric batch (letters and
  * digits, at least 3 characters with a digit), and reports `struck` so the clerk is asked to check it.
  */
+/** Pack text ("10x10", "100ml", "15gm", "1000s", "10TAB", "30CAP", "1x10x10", "60mlx1") is not a batch. */
+export function looksLikePackText(t: string): boolean {
+  return (
+    /^\d+(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
+    /^\d+(?:\.\d+)?\s*(?:ml|mls|mg|mcg|gm|gms|g|kg|l|lt|ltr|ltrs|iu|s|'s|%|t|tab|tabs|cap|caps|amp|amps|vial|vials)(?:\s*[xX×*]\s*\d+)?$/i.test(
+      t,
+    )
+  );
+}
+
 export function cleanBatchCell(raw: string): CleanBatchCell {
   return cleanBatchCellBase(raw);
 }
@@ -544,7 +554,10 @@ function cleanBatchCellBase(raw: string): CleanBatchCell {
     })
     .filter(
       (t) =>
-        /^[A-Z0-9][A-Z0-9/-]*$/.test(t) && /\d/.test(t) && t.replace(/[^A-Z0-9]/g, '').length >= 3,
+        /^[A-Z0-9][A-Z0-9/-]*$/.test(t) &&
+        /\d/.test(t) &&
+        t.replace(/[^A-Z0-9]/g, '').length >= 3 &&
+        !looksLikePackText(t),
     );
   const value = candidates.sort((a, b) => b.length - a.length)[0] ?? '';
   return { value, struck, empty: value === '', ...(didRepair && value ? { repaired: true } : {}) };

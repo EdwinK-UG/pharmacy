@@ -7,6 +7,7 @@ import {
   normalizePack,
   normalizeUgx,
   normalizeUgxCell,
+  looksLikePackText,
 } from './normalizers.js';
 import type {
   CellConfidence,
@@ -622,30 +623,24 @@ export function parseQty(raw: string): { qty: number; free: number } {
   return { qty: m ? Math.max(0, Number.parseInt(m[0], 10) || 0) : 0, free: 0 };
 }
 
-const QTY_UNIT_WORD = '(?:P[kK][tTlI1]s?|Pcs?|Tabs?|Btls?|Box(?:es)?|Nos|Vials?|Amps?)';
+// Letters match in either case, but a plural "s" only in lowercase: "20 PktSB2301" is Pkt + SB2301.
+const ci = (w: string): string =>
+  [...w].map((c) => `[${c.toUpperCase()}${c.toLowerCase()}]`).join('');
+const QTY_UNIT_WORD = `(?:${ci('pkt')}s?|${ci('pk')}[lI1](?=[\\sA-Za-z])s?|${ci('pc')}s?|${ci('tab')}s?|${ci('btl')}s?|${ci('box')}(?:es)?|${ci('nos')}|${ci('vial')}s?|${ci('amp')}s?)`;
 const QTY_THEN_BATCH = new RegExp(
   `^\\s*(\\d{1,4})\\s*(${QTY_UNIT_WORD})\\.?\\s*([A-Za-z0-9][A-Za-z0-9/-]*)\\s*$`,
-  'i',
 );
 // In the batch cell only the exact "N Pkt" form (a space after the number) counts: a real batch such
 // as "10PC123" or "12PK1234" must never be read as a quantity.
-const PKT_THEN_BATCH = /^\s*(\d{1,4})\s+(P[kK][tT]s?)\.?\s*([A-Za-z0-9][A-Za-z0-9/-]*)\s*$/i;
+const PKT_THEN_BATCH = /^\s*(\d{1,4})\s+([Pp][kK][tT]s?)\.?\s*([A-Za-z0-9][A-Za-z0-9/-]*)\s*$/;
 // Only the mixed-case OCR form ("Pkt", "pkt"): an all-capitals "PKT2024" is a real batch.
-const LEADING_PKT = /^\s*(?:Pkt|pkt)\.?\s*(?=[A-Za-z0-9/-]{3,})/;
+const LEADING_PKT = /^\s*(?:Pkt|pkt)s?\.?\s*(?=[A-Za-z0-9/-]{3,})/;
 const QTY_HAS_UNIT = new RegExp(`\\d\\s*${QTY_UNIT_WORD}\\b`, 'i');
-
-/** Pack text ("10x10", "100ml", "15gm", "1000s", "1x10x10") is not a batch. */
-function looksLikePackText(t: string): boolean {
-  return (
-    /^\d+(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
-    /^\d+(?:\.\d+)?\s*(?:ml|mg|mcg|gm|g|kg|l|lt|iu|s|'s|%)$/i.test(t)
-  );
-}
 
 /** A tail is taken as a batch only when it reads like one: letters with digits, or a long number. */
 function looksLikeBatch(t: string): boolean {
   if (t.startsWith('-') || looksLikePackText(t)) return false;
-  return (/[A-Za-z]/.test(t) && /\d/.test(t)) || /^\d{5,}$/.test(t);
+  return (/[A-Za-z]/.test(t) && /\d/.test(t)) || /^\d{5,7}$/.test(t);
 }
 
 /**
