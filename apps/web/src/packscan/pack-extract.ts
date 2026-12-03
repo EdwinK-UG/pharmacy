@@ -473,6 +473,8 @@ interface Acc {
   mfgSeen: boolean;
   /** Every month a date was read in, labelled or not. */
   allMonths: Set<string>;
+  /** A stacked EXP + MFG label column with no values after it. */
+  stackedEmpty: boolean;
 }
 
 function keep<T extends { confidence: number }>(map: Map<string, T>, key: string, v: T): void {
@@ -514,7 +516,9 @@ function noLicence(text: string): string {
   );
 }
 
-function readText(text: string, conf: number, acc: Acc): void {
+function readText(rawText: string, conf: number, acc: Acc): void {
+  // A licence number ("Mfg. Lic. No.: 1/12/2019") is neither a date nor a label: blank it first.
+  const text = noLicence(rawText);
   readCodeText(text, conf, acc);
   const dates = findDates(text);
   for (const f of dates)
@@ -652,6 +656,7 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
     expSeen: false,
     mfgSeen: false,
     allMonths: new Set(),
+    stackedEmpty: false,
   };
   const rows = rowsFromLines(lines);
   /** A row of labels only ("MFG. DATE:", "B.NO.  EXP."): their values come on later rows. */
@@ -684,6 +689,15 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
       values.push(r);
     }
     for (let k = i; k <= end; k++) inBlock.add(k);
+    const kinds = rows
+      .slice(i, end + 1)
+      .flatMap((r) => splitSegments(r.text).segments.map((g) => g.kind));
+    if (
+      kinds.includes('expiry') &&
+      kinds.includes('mfg') &&
+      values.every((r) => findDates(noLicence(r.text)).length === 0)
+    )
+      acc.stackedEmpty = true;
     if (values.length === 0) continue;
     const block = [...rows.slice(i, end + 1), ...values];
     readText(block.map((r) => r.text).join(' '), Math.min(...block.map((r) => r.confidence)), acc);
@@ -707,7 +721,19 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
         const sg = splitSegments(next.text);
         return sg.segments.length > 0 && sg.lead.trim() === '';
       })();
-      if (endsOpen && !nextOpensWithLabel) readText(joined, conf, acc);
+      // A lone EXP label over two dates stacked under it ("Exp. Date", "16-FEB-2025", "14-DEC-2027"):
+      // the first date may be the manufacture date, so it is not paired with the label alone. The
+      // dates are read unlabelled and the later one is the expiry.
+      const dateOnly = (t: string): boolean =>
+        findDates(noLicence(t)).length > 0 && splitSegments(t).segments.length === 0;
+      const afterNext = rows[i + 2];
+      const loneExpOverTwoDates =
+        segments.length === 1 &&
+        last?.kind === 'expiry' &&
+        dateOnly(next.text) &&
+        afterNext !== undefined &&
+        dateOnly(afterNext.text);
+      if (endsOpen && !nextOpensWithLabel && !loneExpOverTwoDates) readText(joined, conf, acc);
     }
   });
   // Single OCR boxes too: a box can hold a whole "B.NO. X EXP Y" that row-joining reorders.
@@ -755,6 +781,20 @@ function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
   const top = expiry[0];
   if (top && acc.mfgOpen && acc.mfg.size === 0 && [...acc.allMonths].some((m) => m > top.month))
     expiry = [];
+
+  // A stacked EXP + MFG label column with no values, and exactly one date on the whole pack: it is
+  // shown (low confidence) for the clerk to say what it is, never filled in as the expiry.
+  if (
+    expiry.length === 0 &&
+    acc.stackedEmpty &&
+    acc.mfg.size === 0 &&
+    acc.expiry.size === 0 &&
+    acc.allMonths.size === 1 &&
+    acc.looseDates.length >= 1
+  ) {
+    const only = acc.looseDates[0];
+    if (only) expiry = [only];
+  }
 
   const batch = ranked(acc.batch.values());
   const looseBatch = ranked(

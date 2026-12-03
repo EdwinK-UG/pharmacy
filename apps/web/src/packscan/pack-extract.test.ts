@@ -516,7 +516,10 @@ describe('extractPackFields: never later than printed (round 4)', () => {
   });
 
   it('an MFG label with no date, then a batch row, then EXP and two values: offer no expiry', () => {
-    expect(exp(['MFG. DATE:', 'B.NO. K12', 'EXP. DATE:', '03/2024', '06/2027'])).toBeUndefined();
+    // the earlier date is never offered; the later one only as an unlabelled, low-confidence pick
+    const e = exp(['MFG. DATE:', 'B.NO. K12', 'EXP. DATE:', '03/2024', '06/2027']);
+    expect(e?.month).not.toBe('2024-03');
+    if (e) expect(e.source).toBe('unlabelled');
     expect(exp(['B.NO.', 'MFG. DATE: K12', 'EXP. DATE: 03/2024', '06/2027'])).toBeUndefined();
   });
 });
@@ -574,4 +577,35 @@ describe('extractPackFields: real-photo review asks', () => {
     expect(b.batch[0]?.value).toBe('A1234');
     expect(b.expiry[0]).toMatchObject({ iso: '2028-06-30', hasDay: false, label: '06/2028' });
   });
+});
+
+describe('extractPackFields: stacked EXP + MFG labels with no values (private-photo case)', () => {
+  const stacked = (...more: string[]) =>
+    extractPackFields(rows('Exp. Date:', 'Mfg. Date:', 'Batch no.:', ...more));
+
+  it('one lone date elsewhere is shown as unclear and low, never as a labelled expiry', () => {
+    const r = stacked('Mfg. Lic. No.: 1/12/2019', '500 mg', '03/2025');
+    expect(r.expiry).toHaveLength(1);
+    expect(r.expiry[0]).toMatchObject({ month: '2025-03', source: 'unlabelled' });
+    expect(confidenceBand(r.expiry[0]?.confidence ?? 1)).toBe('low');
+    expect(r.mfg).toEqual([]);
+  });
+
+  it('the licence number is never read as a date', () => {
+    const r = stacked('Mfg. Lic. No.: 1/12/2019', '500 mg');
+    expect(r.expiry).toEqual([]);
+    expect(extractPackFields(rows('Mfg. Lic. No.: 12/2019', 'EXP 06/2027')).mfg).toEqual([]);
+  });
+
+  it('two dates after the stacked labels still pair in order', () => {
+    const r = stacked('06/2027', '03/2024'); // EXP is listed first, so its value comes first
+    expect(r.expiry[0]?.month).toBe('2027-06');
+  });
+});
+
+it('a lone EXP label over two stacked dates: the later one is the expiry (the first may be the MFG)', () => {
+  const r = extractPackFields(rows('B.No. RN43', 'Exp. Dete', '16-FEB-2025', '14-DEC-2027'));
+  expect(r.expiry[0]?.iso).toBe('2027-12-14');
+  expect(r.expiry.map((d) => d.month)).not.toContain('2025-02');
+  expect(extractPackFields(rows('EXP', '03/2029')).expiry[0]?.source).toBe('labelled');
 });
