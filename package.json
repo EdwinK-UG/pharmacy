@@ -25,6 +25,8 @@
     "site:dev": "pnpm --filter @dawa/site dev",
     "test:testbuild": "playwright test -c playwright.testbuild.config.ts",
     "test:demo": "playwright test -c playwright.demo.config.ts",
+    "pack:eval": "node scripts/pack-eval.mjs",
+    "pack:synth": "node scripts/pack-synth.mjs",
     "nda:build": "node scripts/build-nda-dictionary.mjs",
     "nda:check": "node scripts/build-nda-dictionary.mjs --check"
   },

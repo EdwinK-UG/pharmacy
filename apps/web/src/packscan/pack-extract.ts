@@ -1,0 +1,563 @@
+/**
+ * Batch and expiry from the text a photo of a pack gives (OCR lines). Pure: no model, no network.
+ *
+ * The rules, in the order they matter:
+ *  - A date next to an MFG / MFD / Manufactured label is NEVER offered as the expiry.
+ *  - A date next to an EXP / Expiry / Use before label is the expiry.
+ *  - With no labels at all, two dates: the later one is the expiry, the earlier the manufacture date.
+ *    One lone unlabelled date is offered as the expiry with low confidence.
+ *  - Batch: the value after B.No. / Batch / Lot / BN. When that field is blank and the number is on
+ *    the date row, the unlabelled code on that row is offered, with lower confidence.
+ *  - Everything is a suggestion with a confidence. The caller shows it; the clerk accepts or fixes it.
+ */
+
+export interface OcrLine {
+  text: string;
+  /** 0..1 */
+  confidence: number;
+  /** Top-left corner and size in image pixels (any consistent unit). */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type SuggestionSource = 'labelled' | 'unlabelled' | 'code_text';
+
+export interface BatchSuggestion {
+  value: string;
+  /** 0..1 */
+  confidence: number;
+  source: SuggestionSource;
+  /** The text it was read from. */
+  raw: string;
+}
+
+export interface DateSuggestion {
+  /** YYYY-MM-DD; a month-only date is the last day of that month. */
+  iso: string;
+  /** YYYY-MM */
+  month: string;
+  /** True when the pack shows a day (DD/MM/YYYY), false for a month-only date. */
+  hasDay: boolean;
+  /** What the count / receive field takes: DD/MM/YYYY when the day is printed, else MM/YYYY. */
+  label: string;
+  confidence: number;
+  source: SuggestionSource;
+  raw: string;
+}
+
+export interface PackExtraction {
+  /** Best first. */
+  batch: BatchSuggestion[];
+  expiry: DateSuggestion[];
+  /** Manufacture dates, kept so they are never confused with the expiry. */
+  mfg: DateSuggestion[];
+}
+
+// ---- text helpers ---------------------------------------------------------------------------
+
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+/** Letters an OCR reads for a digit, applied only inside tokens that look like dates. */
+const DIGIT_FIX: Record<string, string> = {
+  O: '0',
+  Q: '0',
+  D: '0',
+  I: '1',
+  L: '1',
+  '|': '1',
+  Z: '2',
+  S: '5',
+  G: '6',
+  B: '8',
+};
+
+function lastDay(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** 2-digit years: 00..69 are 2000s (shelf lives never reach the 1970s). */
+function fullYear(y: string): number {
+  if (y.length === 4) return Number(y);
+  return 2000 + Number(y);
+}
+
+const MIN_YEAR = 2015;
+const MAX_YEAR = 2045;
+
+function makeDate(
+  year: number,
+  month: number,
+  day: number | null,
+  source: SuggestionSource,
+  raw: string,
+  confidence: number,
+): DateSuggestion | null {
+  if (month < 1 || month > 12 || year < MIN_YEAR || year > MAX_YEAR) return null;
+  const last = lastDay(year, month);
+  if (day !== null && (day < 1 || day > last)) return null;
+  const d = day ?? last;
+  const mm = pad2(month);
+  return {
+    iso: `${String(year)}-${mm}-${pad2(d)}`,
+    month: `${String(year)}-${mm}`,
+    hasDay: day !== null,
+    label: day !== null ? `${pad2(day)}/${mm}/${String(year)}` : `${mm}/${String(year)}`,
+    confidence,
+    source,
+    raw,
+  };
+}
+
+/** Makes a copy where date-looking tokens have digit-lookalike letters turned into digits. */
+function repairDigits(text: string): string {
+  return text
+    .split(/(\s+)/)
+    .map((tok) => {
+      if (!/[/\-.]/.test(tok)) return tok;
+      if (!/^[0-9OQDILZSGB|/\-.]+$/.test(tok)) return tok;
+      if ((tok.match(/[0-9]/g) ?? []).length < 2 && !/^[0-9OQDILZSGB|]{1,2}[/\-.]/.test(tok))
+        return tok;
+      return tok.replace(/[OQDILZSGB|]/g, (c) => DIGIT_FIX[c] ?? c);
+    })
+    .join('');
+}
+
+function monthFromWord(word: string): number | null {
+  const w = word.replace(/0/g, 'O').replace(/1/g, 'I').replace(/5/g, 'S').slice(0, 3);
+  if (w.length < 3) return null;
+  let best = -1;
+  let bestDist = 2;
+  let tie = false;
+  MONTHS.forEach((m, i) => {
+    let d = 0;
+    for (let k = 0; k < 3; k++) if (m[k] !== w[k]) d++;
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+      tie = false;
+    } else if (d === bestDist && d <= 1) tie = true;
+  });
+  if (best < 0 || bestDist > 1 || tie) return null;
+  // A 1-letter slip is only accepted for a word that is plausibly a month (3 to 9 letters).
+  return best + 1;
+}
+
+interface Found {
+  start: number;
+  end: number;
+  date: { year: number; month: number; day: number | null };
+}
+
+/** Every date in the text, left to right, no overlaps. */
+function findDates(text: string): Found[] {
+  const t = repairDigits(text);
+  const found: Found[] = [];
+  const add = (m: RegExpExecArray, year: number, month: number, day: number | null): void => {
+    if (month < 1 || month > 12 || year < MIN_YEAR || year > MAX_YEAR) return;
+    if (day !== null && (day < 1 || day > lastDay(year, month))) return;
+    found.push({ start: m.index, end: m.index + m[0].length, date: { year, month, day } });
+  };
+  // DD/MM/YYYY, DD-MM-YY (Uganda writes day first)
+  for (const m of t.matchAll(
+    /(?<![0-9])(\d{1,2})\s?[/\-.]\s?(\d{1,2})\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/g,
+  )) {
+    add(m, fullYear(m[3] ?? ''), Number(m[2]), Number(m[1]));
+  }
+  // YYYY-MM(-DD)
+  for (const m of t.matchAll(
+    /(?<![0-9])(20\d{2})\s?[/\-.]\s?(\d{1,2})(?:\s?[/\-.]\s?(\d{1,2}))?(?![0-9])/g,
+  )) {
+    add(m, Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : null);
+  }
+  // MM/YYYY, MM/YY, MM-YYYY, MM.YY, "MM YYYY"
+  for (const m of t.matchAll(
+    /(?<![0-9/\-.])(0?[1-9]|1[0-2])\s?[/\-.\s]\s?(\d{4}|\d{2})(?![0-9])/g,
+  )) {
+    add(m, fullYear(m[2] ?? ''), Number(m[1]), null);
+  }
+  // MMM YYYY, MMM-YY, MMMM.YYYY, "JUN'27"
+  for (const m of t.matchAll(/(?<![A-Z])([A-Z01]{3,9})[\s\-./,']{0,3}(\d{4}|\d{2})(?![0-9])/g)) {
+    const month = monthFromWord(m[1] ?? '');
+    if (month !== null) add(m, fullYear(m[2] ?? ''), month, null);
+  }
+  // Compact MMYYYY (only meaningful next to a label; the caller decides)
+  found.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: Found[] = [];
+  let edge = -1;
+  for (const f of found) {
+    if (f.start >= edge) {
+      out.push(f);
+      edge = f.end;
+    } else if (f.start === (out[out.length - 1]?.start ?? -2) && f.end > edge) {
+      out[out.length - 1] = f;
+      edge = f.end;
+    }
+  }
+  return out;
+}
+
+// ---- labels ---------------------------------------------------------------------------------
+
+type LabelKind = 'batch' | 'expiry' | 'mfg';
+
+const LABEL_RE = new RegExp(
+  [
+    // expiry first: "EXP. DATE" must win over "EXP"
+    String.raw`(?<k_exp>(?<![A-Z])(?:EXPIRY\s*DATE|EXPIRATION\s*DATE|EXP(?:IRY|IRES|IRATION|IRE)?\.?\s*(?:DATE|DT)?\.?|EXD|E\.\s?D\.|USE\s*BEFORE|USE\s*BY|BEST\s*BEFORE)(?![A-Z]))`,
+    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|[MHI]F[GD4]\.?\s*(?:DATE|DT)?\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
+    String.raw`(?<k_batch>(?<![A-Z])(?:BATCH\s*(?:NO|NUMBER|NUM|NR)?\.?|B\s?[./]\s?NO\.?|B\.?\s?NO\.?|B\.\s?N\.?|BN|L[O0]T\s*(?:NO|NUMBER|NUM)?\.?|B\s?#|L[O0]T\s?#)(?![A-Z]))`,
+  ].join('|'),
+  'g',
+);
+
+interface Segment {
+  kind: LabelKind;
+  /** Text after the label, up to the next label. */
+  value: string;
+  /** Offset of `value` in the line text. */
+  offset: number;
+}
+
+function splitSegments(text: string): { lead: string; segments: Segment[] } {
+  const ms = [...text.matchAll(LABEL_RE)];
+  const segments: Segment[] = [];
+  ms.forEach((m, i) => {
+    const kind: LabelKind = m.groups?.['k_exp'] ? 'expiry' : m.groups?.['k_mfg'] ? 'mfg' : 'batch';
+    const start = m.index + m[0].length;
+    const end = ms[i + 1]?.index ?? text.length;
+    segments.push({ kind, value: text.slice(start, end), offset: start });
+  });
+  const lead = text.slice(0, ms[0]?.index ?? text.length);
+  return { lead, segments };
+}
+
+// ---- batch value ----------------------------------------------------------------------------
+
+const NOT_A_BATCH = new Set([
+  'NO',
+  'DATE',
+  'MFG',
+  'MFD',
+  'EXP',
+  'BATCH',
+  'LOT',
+  'UGX',
+  'MRP',
+  'PRICE',
+  'RX',
+  'ONLY',
+  'TABLETS',
+  'TABLET',
+  'CAPSULES',
+  'CAPSULE',
+  'STORE',
+  'BELOW',
+  'ABOVE',
+  'NDA',
+  'MAL',
+  'KEEP',
+  'DRY',
+  'PLACE',
+  'USE',
+  'BEFORE',
+  'BY',
+  'BN',
+  'LTD',
+  'MADE',
+  'IN',
+  'INDIA',
+  'KENYA',
+  'UGANDA',
+]);
+
+/** A code that could be a batch: letters and digits with at least one digit, 3..20 characters. */
+function batchShaped(tok: string): boolean {
+  if (tok.length < 3 || tok.length > 20) return false;
+  if (!/[0-9]/.test(tok)) return false;
+  if (!/^[A-Z0-9][A-Z0-9\-/.]*[A-Z0-9]$/.test(tok)) return false;
+  if (NOT_A_BATCH.has(tok)) return false;
+  if (/^\d{8,}$/.test(tok)) return false; // a barcode, not a batch
+  if (/^\d+(\.\d+)?(MG|ML|G|MCG|IU|KG|L|%)$/.test(tok)) return false; // a strength
+  if (/^\d+X\d+(X\d+)?$/.test(tok)) return false; // a pack size
+  if (/^(?:NDA|MAL|HDP)/.test(tok) && /\//.test(tok)) return false; // a registration number
+  return true;
+}
+
+function cleanBatch(tok: string): string {
+  return tok.replace(/^[^A-Z0-9]+|[^A-Z0-9]+$/g, '');
+}
+
+/** Words in a value that could be a batch, with the dates blanked out first. */
+function batchWords(value: string, dates: Found[], offset: number): string[] {
+  let s = value;
+  for (const d of dates) {
+    const a = d.start - offset;
+    const b = d.end - offset;
+    if (b <= 0 || a >= s.length) continue;
+    s =
+      s.slice(0, Math.max(0, a)) + ' '.repeat(Math.min(s.length, b) - Math.max(0, a)) + s.slice(b);
+  }
+  return s
+    .split(/[\s:;,|]+/)
+    .map(cleanBatch)
+    .filter((w) => w.length > 0 && batchShaped(w));
+}
+
+// ---- extraction -----------------------------------------------------------------------------
+
+interface Row {
+  text: string;
+  confidence: number;
+}
+
+const LABEL_END = String.raw`(?:L[O0]T|BATCH|B\.?\s?NO\.?|BN|M[FE][GD4]\.?|DATE|DT\.?|EXP\.?|EXPIRY)`;
+const LABEL_START = String.raw`(?:M[FE][GD4]|MFD|EXP|L[O0]T|BATCH|B\.?\s?NO\b|BN\b|MANUF)`;
+const GLUED_RE = new RegExp(`(${LABEL_END})(?=${LABEL_START})`, 'g');
+
+/** OCR often runs two labels together ("LotMFG EXP:"): put the space back. */
+export function unglue(text: string): string {
+  let t = text;
+  for (let i = 0; i < 3; i++) {
+    const next = t.replace(GLUED_RE, '$1 ');
+    if (next === t) break;
+    t = next;
+  }
+  return t;
+}
+
+/** Joins OCR boxes that sit on one line of the pack, left to right. */
+export function rowsFromLines(lines: readonly OcrLine[]): Row[] {
+  const items = lines
+    .map((l) => ({ ...l, text: unglue(l.text.trim().toUpperCase().replace(/\s+/g, ' ')) }))
+    .filter((l) => l.text.length > 0);
+  if (items.length === 0) return [];
+  const heights = items.map((l) => l.height).sort((a, b) => a - b);
+  const med = heights[Math.floor(heights.length / 2)] ?? 12;
+  const rows: { yc: number; items: typeof items }[] = [];
+  for (const it of [...items].sort((a, b) => a.y + a.height / 2 - (b.y + b.height / 2))) {
+    const yc = it.y + it.height / 2;
+    const row = rows.find((r) => Math.abs(r.yc - yc) <= Math.max(med, it.height) * 0.6);
+    if (row) {
+      row.items.push(it);
+      row.yc = (row.yc * (row.items.length - 1) + yc) / row.items.length;
+    } else rows.push({ yc, items: [it] });
+  }
+  return rows.map((r) => {
+    const sorted = r.items.sort((a, b) => a.x - b.x);
+    const confidence = sorted.reduce((s, i) => s + i.confidence, 0) / sorted.length;
+    return { text: sorted.map((i) => i.text).join(' '), confidence };
+  });
+}
+
+interface Acc {
+  batch: Map<string, BatchSuggestion>;
+  expiry: Map<string, DateSuggestion>;
+  mfg: Map<string, DateSuggestion>;
+  /** Unlabelled dates and codes, used only when nothing is labelled. */
+  looseDates: DateSuggestion[];
+  looseBatch: BatchSuggestion[];
+}
+
+function keep<T extends { confidence: number }>(map: Map<string, T>, key: string, v: T): void {
+  const old = map.get(key);
+  if (!old || old.confidence < v.confidence) map.set(key, v);
+}
+
+const W_LABELLED = 1;
+const W_UNLABELLED_DATE = 0.55;
+const W_UNLABELLED_BATCH = 0.4;
+const W_CODE_TEXT = 1;
+
+function readCodeText(text: string, conf: number, acc: Acc): void {
+  // The code printed in words under a 2D code: (01)...(17)YYMMDD(10)BATCH
+  const b = /\(10\)\s?([A-Z0-9\-/.]{1,20})/.exec(text);
+  const e = /\(17\)\s?(\d{6})/.exec(text);
+  if (b?.[1]) {
+    keep(acc.batch, b[1], {
+      value: b[1],
+      confidence: conf * W_CODE_TEXT,
+      source: 'code_text',
+      raw: b[0],
+    });
+  }
+  if (e?.[1]) {
+    const yy = Number(e[1].slice(0, 2));
+    const mm = Number(e[1].slice(2, 4));
+    const dd = Number(e[1].slice(4, 6));
+    const d = makeDate(2000 + yy, mm, dd === 0 ? null : dd, 'code_text', e[0], conf * W_CODE_TEXT);
+    if (d) keep(acc.expiry, d.iso, d);
+  }
+}
+
+function readText(text: string, conf: number, acc: Acc): void {
+  readCodeText(text, conf, acc);
+  const dates = findDates(text);
+  const { lead, segments } = splitSegments(text);
+  const asSuggestion = (
+    f: Found,
+    source: SuggestionSource,
+    weight: number,
+  ): DateSuggestion | null =>
+    makeDate(
+      f.date.year,
+      f.date.month,
+      f.date.day,
+      source,
+      text.slice(f.start, f.end).trim(),
+      conf * weight,
+    );
+
+  // Values after labels. A label with nothing after it takes the next values on the line, in order
+  // ("MFG DATE  EXP DATE  03/2024  03/2027": the first date is the MFG, the second the EXP).
+  const pending: LabelKind[] = [];
+  const usedDates = new Set<Found>();
+  const usedWords = new Set<string>();
+  for (const seg of segments) {
+    pending.push(seg.kind);
+    const segDates = dates.filter(
+      (d) => d.start >= seg.offset && d.end <= seg.offset + seg.value.length,
+    );
+    const words = batchWords(seg.value, segDates, seg.offset);
+    if (segDates.length === 0 && words.length === 0) continue; // still waiting for its value
+    let di = 0;
+    let wi = 0;
+    for (const kind of pending.splice(0)) {
+      if (kind === 'batch') {
+        const w = words[wi++];
+        if (w) {
+          usedWords.add(w);
+          keep(acc.batch, w, {
+            value: w,
+            confidence: conf * W_LABELLED,
+            source: 'labelled',
+            raw: w,
+          });
+        }
+      } else {
+        const f = segDates[di++];
+        if (!f) continue;
+        usedDates.add(f);
+        const s = asSuggestion(f, 'labelled', W_LABELLED);
+        if (s) keep(kind === 'expiry' ? acc.expiry : acc.mfg, s.iso, s);
+      }
+    }
+    // Extra dates in an expiry segment ("EXP 06/2027 12/2029"): not trusted, left loose.
+  }
+
+  // Unlabelled dates and codes on this line.
+  for (const f of dates) {
+    if (usedDates.has(f)) continue;
+    const s = asSuggestion(f, 'unlabelled', W_UNLABELLED_DATE);
+    if (s) acc.looseDates.push(s);
+  }
+  if (dates.length > 0 || segments.length > 0) {
+    const looseWordsFrom = segments.length > 0 ? text : lead;
+    for (const w of batchWords(looseWordsFrom, dates, 0)) {
+      if (usedWords.has(w)) continue;
+      if (segments.some((s) => s.kind === 'batch') && !usedWords.size) {
+        // A blank batch field with the number on the date row: offered with lower confidence.
+        acc.looseBatch.push({
+          value: w,
+          confidence: conf * W_UNLABELLED_BATCH,
+          source: 'unlabelled',
+          raw: w,
+        });
+      } else if (dates.length > 0) {
+        acc.looseBatch.push({
+          value: w,
+          confidence: conf * W_UNLABELLED_BATCH,
+          source: 'unlabelled',
+          raw: w,
+        });
+      }
+    }
+  }
+}
+
+function ranked<T extends { confidence: number }>(items: Iterable<T>): T[] {
+  return [...items].sort((a, b) => b.confidence - a.confidence);
+}
+
+/** Batch and expiry candidates from OCR lines. Never throws. */
+export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
+  const acc: Acc = {
+    batch: new Map(),
+    expiry: new Map(),
+    mfg: new Map(),
+    looseDates: [],
+    looseBatch: [],
+  };
+  const rows = rowsFromLines(lines);
+  rows.forEach((row, i) => {
+    readText(row.text, row.confidence, acc);
+    // Label on this row, value on the next ("BATCH NO.  EXP.   /  AB123   06/2027").
+    const next = rows[i + 1];
+    if (next) {
+      const joined = `${row.text} ${next.text}`;
+      const conf = Math.min(row.confidence, next.confidence);
+      const { segments } = splitSegments(row.text);
+      const last = segments[segments.length - 1];
+      const endsOpen =
+        last !== undefined &&
+        findDates(last.value).length === 0 &&
+        batchWords(last.value, [], 0).length === 0;
+      if (endsOpen) readText(joined, conf, acc);
+    }
+  });
+  // Single OCR boxes too: a box can hold a whole "B.NO. X EXP Y" that row-joining reorders.
+  for (const l of lines) {
+    const text = unglue(l.text.trim().toUpperCase().replace(/\s+/g, ' '));
+    if (text.length > 0) readText(text, l.confidence, acc);
+  }
+
+  // Loose (unlabelled) dates: only when nothing is labelled as expiry.
+  const mfgIso = new Set([...acc.mfg.values()].map((d) => d.iso));
+  let expiry = ranked(acc.expiry.values());
+  if (expiry.length === 0) {
+    const loose = ranked(
+      new Map(
+        acc.looseDates.filter((d) => !mfgIso.has(d.iso)).map((d) => [d.iso, d] as const),
+      ).values(),
+    );
+    if (loose.length >= 2) {
+      // Two dates and no labels: the later is the expiry, the earlier the manufacture date.
+      const byDate = [...loose].sort((a, b) => (a.iso < b.iso ? 1 : -1));
+      const latest = byDate[0];
+      const earliest = byDate[byDate.length - 1];
+      if (latest) expiry = [latest, ...byDate.slice(1, 3)];
+      if (earliest && acc.mfg.size === 0) acc.mfg.set(earliest.iso, earliest);
+    } else {
+      expiry = loose;
+    }
+  }
+  // A date labelled as a manufacture date is never an expiry, whatever else happens.
+  expiry = expiry.filter((d) => !mfgIso.has(d.iso) || acc.expiry.has(d.iso));
+
+  const batch = ranked(acc.batch.values());
+  const looseBatch = ranked(
+    new Map(
+      acc.looseBatch
+        .filter((b) => ![...acc.batch.keys()].includes(b.value))
+        .filter((b) => !expiry.some((e) => e.raw.replace(/\s/g, '') === b.value))
+        .map((b) => [b.value, b] as const),
+    ).values(),
+  );
+  return {
+    batch: [...batch, ...(batch.length === 0 ? looseBatch : [])].slice(0, 3),
+    expiry: expiry.slice(0, 3),
+    mfg: ranked(acc.mfg.values()).slice(0, 2),
+  };
+}
+
+/** How sure to sound. */
+export function confidenceBand(c: number): 'high' | 'medium' | 'low' {
+  if (c >= 0.75) return 'high';
+  if (c >= 0.45) return 'medium';
+  return 'low';
+}

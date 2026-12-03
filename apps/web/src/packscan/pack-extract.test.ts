@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import { confidenceBand, extractPackFields, type OcrLine } from './pack-extract.js';
+
+/** Lines top to bottom, one per row (x = 10). */
+function rows(...texts: string[]): OcrLine[] {
+  return texts.map((text, i) => ({
+    text,
+    confidence: 0.9,
+    x: 10,
+    y: 10 + i * 30,
+    width: 200,
+    height: 20,
+  }));
+}
+
+/** Boxes on the same row, left to right. */
+function sameRow(y: number, ...texts: string[]): OcrLine[] {
+  return texts.map((text, i) => ({
+    text,
+    confidence: 0.9,
+    x: 10 + i * 150,
+    y,
+    width: 140,
+    height: 20,
+  }));
+}
+
+const top = (r: ReturnType<typeof extractPackFields>) => ({
+  batch: r.batch[0]?.value,
+  expiry: r.expiry[0]?.month,
+});
+
+describe('extractPackFields: labelled values', () => {
+  it.each([
+    ['B.No. A1234  Exp. 06/2027', 'A1234', '2027-06'],
+    ['BATCH NO: KT2305 EXP DATE: 11/2026', 'KT2305', '2026-11'],
+    ['Batch: 230415  Expiry: 04/28', '230415', '2028-04'],
+    ['LOT 7X99-B EXP 12-2027', '7X99-B', '2027-12'],
+    ['BN: PC4410 EXP: JUN 2028', 'PC4410', '2028-06'],
+    ['B/No 88213 Exp Oct-27', '88213', '2027-10'],
+    ['Lot No.: AB-2209/1  Use before 09.2027', 'AB-2209/1', '2027-09'],
+    ['B.NO.:  MX0042   EXP.DATE:  2027/05', 'MX0042', '2027-05'],
+  ])('%s', (text, batch, expiry) => {
+    const r = extractPackFields(rows(text));
+    expect(top(r)).toEqual({ batch, expiry });
+  });
+
+  it('reads DD/MM/YYYY and keeps the printed day', () => {
+    const r = extractPackFields(rows('Batch No. ZT501', 'EXP: 15/08/2027'));
+    expect(r.expiry[0]?.iso).toBe('2027-08-15');
+    expect(r.expiry[0]?.hasDay).toBe(true);
+    expect(r.expiry[0]?.label).toBe('15/08/2027');
+  });
+
+  it('a month-only date is the end of the month, labelled MM/YYYY', () => {
+    const r = extractPackFields(rows('EXP 02/2028'));
+    expect(r.expiry[0]).toMatchObject({ iso: '2028-02-29', label: '02/2028', hasDay: false });
+  });
+
+  it('puts label and value on separate rows (label above value)', () => {
+    const r = extractPackFields(rows('BATCH NO.', 'KB7712', 'EXP. DATE', '03/2029'));
+    expect(top(r)).toEqual({ batch: 'KB7712', expiry: '2029-03' });
+  });
+
+  it('puts label and value in separate OCR boxes on one row', () => {
+    const r = extractPackFields([...sameRow(10, 'B.No.', 'GH5521', 'Exp.', '07/2027')]);
+    expect(top(r)).toEqual({ batch: 'GH5521', expiry: '2027-07' });
+  });
+
+  it('reads a header row of labels and the values on the row below', () => {
+    const r = extractPackFields(rows('B.NO.  MFG.DATE  EXP.DATE', 'RT3302  03/2025  02/2028'));
+    expect(top(r)).toEqual({ batch: 'RT3302', expiry: '2028-02' });
+    expect(r.mfg[0]?.month).toBe('2025-03');
+  });
+});
+
+describe('extractPackFields: the manufacture date is never the expiry', () => {
+  it('MFG and EXP on one line', () => {
+    const r = extractPackFields(rows('MFG: 03/2024  EXP: 02/2027  B.NO. QA1190'));
+    expect(top(r)).toEqual({ batch: 'QA1190', expiry: '2027-02' });
+    expect(r.mfg[0]?.month).toBe('2024-03');
+  });
+
+  it('only a MFG date on the pack: no expiry is offered', () => {
+    const r = extractPackFields(rows('Mfd. 05/2025', 'Batch No. LL201'));
+    expect(r.expiry).toEqual([]);
+    expect(r.mfg[0]?.month).toBe('2025-05');
+  });
+
+  it('MFG later than EXP (a misprint) is still not taken as the expiry', () => {
+    const r = extractPackFields(rows('MFG 09/2027', 'EXP 03/2027'));
+    expect(r.expiry[0]?.month).toBe('2027-03');
+  });
+
+  it('"Manufactured" and "Mfg. Date" spellings', () => {
+    const r = extractPackFields(rows('Manufactured: JAN 2025', 'Expiry Date: JAN 2028'));
+    expect(r.expiry[0]?.month).toBe('2028-01');
+    expect(r.mfg[0]?.month).toBe('2025-01');
+  });
+});
+
+describe('extractPackFields: no labels', () => {
+  it('two dates: the later is the expiry', () => {
+    const r = extractPackFields(rows('03/2024', '02/2027'));
+    expect(r.expiry[0]?.month).toBe('2027-02');
+    expect(r.mfg[0]?.month).toBe('2024-03');
+  });
+
+  it('one lone date is offered with low confidence', () => {
+    const r = extractPackFields(rows('11/2027'));
+    expect(r.expiry[0]?.month).toBe('2027-11');
+    expect(confidenceBand(r.expiry[0]?.confidence ?? 0)).not.toBe('high');
+  });
+
+  it('a labelled expiry beats an unlabelled later date', () => {
+    const r = extractPackFields(rows('EXP 04/2027', '09/2029'));
+    expect(r.expiry[0]?.month).toBe('2027-04');
+  });
+});
+
+describe('extractPackFields: blank batch field, number on the date row', () => {
+  it('offers the unlabelled code with lower confidence than a labelled one', () => {
+    const blank = extractPackFields(rows('Batch No.:', 'MFG 02/2025  EXP 01/2028  CX7781'));
+    expect(blank.batch[0]?.value).toBe('CX7781');
+    expect(blank.batch[0]?.source).toBe('unlabelled');
+    const labelled = extractPackFields(rows('Batch No.: CX7781', 'MFG 02/2025  EXP 01/2028'));
+    expect(labelled.batch[0]?.confidence ?? 0).toBeGreaterThan(blank.batch[0]?.confidence ?? 1);
+  });
+});
+
+describe('extractPackFields: OCR slips', () => {
+  it('letters read for digits in a date', () => {
+    const r = extractPackFields(rows('EXP O6/2O27'));
+    expect(r.expiry[0]?.month).toBe('2027-06');
+  });
+
+  it('a month word with a slip (0CT, N0V)', () => {
+    expect(extractPackFields(rows('EXP 0CT 2027')).expiry[0]?.month).toBe('2027-10');
+    expect(extractPackFields(rows('EXP N0V-27')).expiry[0]?.month).toBe('2027-11');
+  });
+
+  it('does not turn digits of a batch into other characters', () => {
+    const r = extractPackFields(rows('B.NO. B24017 EXP 06/2027'));
+    expect(r.batch[0]?.value).toBe('B24017');
+  });
+
+  it('impossible months and absurd years are not dates', () => {
+    expect(extractPackFields(rows('EXP 13/2027')).expiry).toEqual([]);
+    expect(extractPackFields(rows('EXP 06/1999')).expiry).toEqual([]);
+  });
+});
+
+describe('extractPackFields: junk and safety', () => {
+  it('prices, strengths, pack sizes and barcodes are not batches', () => {
+    const r = extractPackFields(
+      rows('PANADOL 500MG', '10X10', '6161100123456', 'NDA/MAL/HDP/0006', 'UGX 4500'),
+    );
+    expect(r.batch).toEqual([]);
+    expect(r.expiry).toEqual([]);
+  });
+
+  it('empty and garbage input gives nothing and does not throw', () => {
+    expect(extractPackFields([])).toEqual({ batch: [], expiry: [], mfg: [] });
+    expect(extractPackFields(rows('', '   ', '@@@ ### !!!')).batch).toEqual([]);
+  });
+
+  it('reads the words printed under a 2D code', () => {
+    const r = extractPackFields(rows('(01)06161100123456(17)280600(10)AB1234(21)99'));
+    expect(top(r)).toEqual({ batch: 'AB1234', expiry: '2028-06' });
+  });
+
+  it('confidence follows the OCR confidence', () => {
+    const hi = extractPackFields([
+      { text: 'EXP 06/2027', confidence: 0.95, x: 0, y: 0, width: 100, height: 20 },
+    ]);
+    const lo = extractPackFields([
+      { text: 'EXP 06/2027', confidence: 0.4, x: 0, y: 0, width: 100, height: 20 },
+    ]);
+    expect(hi.expiry[0]?.confidence ?? 0).toBeGreaterThan(lo.expiry[0]?.confidence ?? 1);
+    expect(confidenceBand(hi.expiry[0]?.confidence ?? 0)).toBe('high');
+    expect(confidenceBand(lo.expiry[0]?.confidence ?? 1)).toBe('low');
+  });
+});
+
+describe('extractPackFields: labels OCR runs together or misreads', () => {
+  it('glued header labels and a zero for the O in Lot', () => {
+    const r = extractPackFields(rows('LotMFG EXP:', 'XF9181 MAY 2025 FEB 2027'));
+    expect(top(r)).toEqual({ batch: 'XF9181', expiry: '2027-02' });
+    expect(r.mfg[0]?.month).toBe('2025-05');
+    expect(
+      extractPackFields(rows('L0t D66266', 'Mfd. 08/2027', 'Expiry 10/2029')).batch[0]?.value,
+    ).toBe('D66266');
+  });
+
+  it('MFG read as Mf4 or Ifg is still a manufacture label, never the expiry', () => {
+    expect(extractPackFields(rows('Mf4 0CT 2026')).expiry).toEqual([]);
+    expect(extractPackFields(rows('IFG.DATE 05/2026', 'EXP 05/2028')).expiry[0]?.month).toBe(
+      '2028-05',
+    );
+  });
+});

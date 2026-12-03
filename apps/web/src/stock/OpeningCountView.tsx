@@ -31,6 +31,9 @@ import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
+import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
+import { usePackPhoto } from '../packscan/use-pack-photo.js';
+import type { ProductCandidate, ProductSearchDeps } from '../packscan/pack-product.js';
 import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../products/scan-code.js';
 import { searchNda } from '../reference/nda-client.js';
 import type { QuickAddSaved } from '../receiving/quick-add-prefill.js';
@@ -97,6 +100,9 @@ interface FormState {
   /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
   batchFromPack?: boolean;
   expiryFromPack?: boolean;
+  /** Typed in by tapping Use on a photo reading: still to be checked against the pack. */
+  batchFromPhoto?: boolean;
+  expiryFromPhoto?: boolean;
 }
 
 export function OpeningCountView({
@@ -142,6 +148,43 @@ export function OpeningCountView({
   /** A camera scan arrives as the product code only: keep its batch / expiry by that code. */
   const cameraPackRef = useRef<{ code: string; fields: PackFields } | null>(null);
   const today = toKampalaIsoDate(Date.now());
+  // NDA entries a photo suggestion can open, by registration number.
+  const photoNdaRef = useRef(new Map<string, NdaEntry>());
+  const photoDeps = useMemo<ProductSearchDeps>(
+    () => ({
+      searchCatalogue: async (q, n) => {
+        const hits = await catalogue.search(q, n).catch(() => []);
+        const out: ProductCandidate[] = [];
+        for (const h of hits) {
+          const p = catalogue.snapshot().productsById.get(h.productId);
+          if (p)
+            out.push({
+              kind: 'product',
+              id: p.id,
+              brand: p.brandName,
+              generic: '',
+              strengthText: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '',
+            });
+        }
+        return out;
+      },
+      searchNda: async (q, n) => {
+        const entries = await searchNda(q, n).catch(() => [] as NdaEntry[]);
+        return entries.map((e) => {
+          photoNdaRef.current.set(e.nda, e);
+          return {
+            kind: 'nda' as const,
+            id: e.nda,
+            brand: e.brand,
+            generic: e.generic,
+            strengthText: e.strengthText,
+          };
+        });
+      },
+    }),
+    [catalogue],
+  );
+  const photo = usePackPhoto(photoDeps);
 
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -349,6 +392,24 @@ export function OpeningCountView({
     }
     pick(suggestions[highlight]);
   }
+
+  /** Tap on a product the photo suggests: open it (the shop's own) or start it from the register. */
+  function pickFromPhoto(sug: { kind: 'product' | 'nda'; id: string }) {
+    if (sug.kind === 'product') {
+      void startForProduct(sug.id);
+      return;
+    }
+    const entry = photoNdaRef.current.get(sug.id);
+    if (entry) createFromNda(entry);
+  }
+
+  // The photo belongs to one item: it is let go when that item's form closes.
+  const formOpen = form !== null;
+  const wasFormOpen = useRef(false);
+  useEffect(() => {
+    if (wasFormOpen.current && !formOpen) photo.clear();
+    wasFormOpen.current = formOpen;
+  }, [formOpen, photo]);
 
   // ---- sections ----------------------------------------------------------------------------
   function startSection() {
@@ -653,6 +714,12 @@ export function OpeningCountView({
                       }}
                     />
                   </div>
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    label="Photo of the pack"
+                    onFile={(f) => void photo.read(f)}
+                  />
                   <CameraScanButton
                     size="lg"
                     onDetected={(text) => {
@@ -751,6 +818,7 @@ export function OpeningCountView({
                     </Button>
                   </div>
                 )}
+                <PackPhotoPanel photo={photo} testId="oc-photo" onPickProduct={pickFromPhoto} />
               </div>
             )}
 
@@ -838,7 +906,12 @@ export function OpeningCountView({
                       disabled={form.noExpiry}
                       value={form.noExpiry ? '' : form.expiry}
                       onChange={(e) =>
-                        setForm({ ...form, expiry: e.target.value, expiryFromPack: false })
+                        setForm({
+                          ...form,
+                          expiry: e.target.value,
+                          expiryFromPack: false,
+                          expiryFromPhoto: false,
+                        })
                       }
                     />
                     {form.expiryFromPack && (
@@ -848,6 +921,15 @@ export function OpeningCountView({
                         title="Read from the 2D code on the pack. Check it against the printing; you can change it."
                       >
                         from the pack code
+                      </div>
+                    )}
+                    {form.expiryFromPhoto && (
+                      <div
+                        data-testid="oc-expiry-from-photo"
+                        className="mt-1 text-[11px] text-amber-800"
+                        title="Read from a photo of the pack. Check it against the printing; you can change it."
+                      >
+                        from the photo: check it
                       </div>
                     )}
                     {nonMedicine && (
@@ -872,7 +954,12 @@ export function OpeningCountView({
                       placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
                       value={form.batch}
                       onChange={(e) =>
-                        setForm({ ...form, batch: e.target.value, batchFromPack: false })
+                        setForm({
+                          ...form,
+                          batch: e.target.value,
+                          batchFromPack: false,
+                          batchFromPhoto: false,
+                        })
                       }
                     />
                     {form.batchFromPack && (
@@ -884,7 +971,45 @@ export function OpeningCountView({
                         from the pack code
                       </div>
                     )}
+                    {form.batchFromPhoto && (
+                      <div
+                        data-testid="oc-batch-from-photo"
+                        className="mt-1 text-[11px] text-amber-800"
+                        title="Read from a photo of the pack. Check it against the printing; you can change it."
+                      >
+                        from the photo: check it
+                      </div>
+                    )}
                   </div>
+                </div>
+                <div>
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    onFile={(f) => void photo.read(f)}
+                  />
+                  <PackPhotoPanel
+                    photo={photo}
+                    testId="oc-photo"
+                    onUseBatch={(v) =>
+                      setForm((f) =>
+                        f ? { ...f, batch: v, batchFromPack: false, batchFromPhoto: true } : f,
+                      )
+                    }
+                    onUseExpiry={(label) =>
+                      setForm((f) =>
+                        f
+                          ? {
+                              ...f,
+                              expiry: label,
+                              noExpiry: false,
+                              expiryFromPack: false,
+                              expiryFromPhoto: true,
+                            }
+                          : f,
+                      )
+                    }
+                  />
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
