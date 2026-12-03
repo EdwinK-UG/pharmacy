@@ -47,6 +47,8 @@ import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu } from '../ui/Popover.js';
 import { useToast } from '../ui/toast-context.js';
+import { CountLineFields } from './CountLineFields.js';
+import { PhoneCountLauncher } from './PhoneCountLauncher.js';
 import {
   doubleCountWarning,
   expiryLabel,
@@ -602,6 +604,14 @@ export function OpeningCountView({
       )}
 
       {!active && (
+        <PhoneCountLauncher
+          catalogVersion={catalogVersion}
+          onNewProduct={onNewProduct}
+          onCatalogMutated={onCatalogMutated}
+        />
+      )}
+
+      {!active && (
         <GlassPanel area="stock" className="space-y-4 p-4" data-testid="oc-sections">
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-[14rem] flex-1">
@@ -882,125 +892,16 @@ export function OpeningCountView({
                     {warning}
                   </Banner>
                 )}
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label htmlFor="oc-qty" className="ds-field-label">
-                      Quantity *
-                    </label>
-                    <Input
-                      id="oc-qty"
-                      ref={qtyRef}
-                      data-testid="oc-qty"
-                      inputMode="numeric"
-                      value={form.qty}
-                      onChange={(e) => setForm({ ...form, qty: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="oc-unit" className="ds-field-label">
-                      Counted in
-                    </label>
-                    <select
-                      id="oc-unit"
-                      data-testid="oc-unit"
-                      value={form.unitLevel}
-                      onChange={(e) => setForm({ ...form, unitLevel: e.target.value })}
-                      className="ds-input"
-                    >
-                      {product.units.map((u) => (
-                        <option key={u.level} value={u.level}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="oc-expiry" className="ds-field-label">
-                      Expiry (MM/YYYY) {nonMedicine ? '' : '*'}
-                    </label>
-                    <Input
-                      id="oc-expiry"
-                      data-testid="oc-expiry"
-                      placeholder={form.noExpiry ? 'No expiry' : '06/2028'}
-                      disabled={form.noExpiry}
-                      value={form.noExpiry ? '' : form.expiry}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          expiry: e.target.value,
-                          expiryFromPack: false,
-                          expiryFromPhoto: false,
-                        })
-                      }
-                    />
-                    {form.expiryFromPack && (
-                      <div
-                        data-testid="oc-expiry-from-pack"
-                        className="mt-1 text-[11px] text-fg-3"
-                        title="Read from the 2D code on the pack. Check it against the printing; you can change it."
-                      >
-                        from the pack code
-                      </div>
-                    )}
-                    {form.expiryFromPhoto && (
-                      <div
-                        data-testid="oc-expiry-from-photo"
-                        className="mt-1 text-[11px] text-amber-800"
-                        title="Read from a photo of the pack. Check it against the printing; you can change it."
-                      >
-                        from the photo: check it
-                      </div>
-                    )}
-                    {nonMedicine && (
-                      <label className="mt-1 flex items-center gap-1 text-xs text-fg-3">
-                        <input
-                          type="checkbox"
-                          data-testid="oc-no-expiry"
-                          checked={form.noExpiry}
-                          onChange={(e) => setForm({ ...form, noExpiry: e.target.checked })}
-                        />
-                        No expiry on it
-                      </label>
-                    )}
-                  </div>
-                  <div>
-                    <label htmlFor="oc-batch" className="ds-field-label">
-                      Batch (optional)
-                    </label>
-                    <Input
-                      id="oc-batch"
-                      data-testid="oc-batch"
-                      placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
-                      value={form.batch}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          batch: e.target.value,
-                          batchFromPack: false,
-                          batchFromPhoto: false,
-                        })
-                      }
-                    />
-                    {form.batchFromPack && (
-                      <div
-                        data-testid="oc-batch-from-pack"
-                        className="mt-1 text-[11px] text-fg-3"
-                        title="Read from the 2D code on the pack. Check it against the printing; you can change it."
-                      >
-                        from the pack code
-                      </div>
-                    )}
-                    {form.batchFromPhoto && (
-                      <div
-                        data-testid="oc-batch-from-photo"
-                        className="mt-1 text-[11px] text-amber-800"
-                        title="Read from a photo of the pack. Check it against the printing; you can change it."
-                      >
-                        from the photo: check it
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <CountLineFields
+                  values={form}
+                  onChange={(patch) => setForm({ ...form, ...patch })}
+                  units={product.units}
+                  unitName={unit?.name}
+                  nonMedicine={nonMedicine}
+                  autoBatchAllowed={autoBatchAllowed}
+                  expired={Boolean(expiry?.expired)}
+                  qtyRef={qtyRef}
+                />
                 <div>
                   <PackPhotoButton
                     testId="oc-photo"
@@ -1029,37 +930,6 @@ export function OpeningCountView({
                       )
                     }
                   />
-                </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label htmlFor="oc-cost" className="ds-field-label">
-                      Cost per {unit?.name ?? 'unit'} (UGX, optional)
-                    </label>
-                    <Input
-                      id="oc-cost"
-                      data-testid="oc-cost"
-                      inputMode="numeric"
-                      value={form.cost}
-                      onChange={(e) => setForm({ ...form, cost: e.target.value })}
-                    />
-                  </div>
-                  <div className="col-span-2 flex items-end gap-2 text-xs text-fg-3 sm:col-span-3">
-                    {expiry?.expired && (
-                      <span
-                        data-testid="oc-expired-note"
-                        className="text-[color:var(--ds-expired,#b91c1c)]"
-                      >
-                        This date has passed: the stock is counted but blocked from sale. Write it
-                        off from Stock adjust.
-                      </span>
-                    )}
-                    {!form.batch.trim() && autoBatchAllowed && !expiry?.expired && (
-                      <span>
-                        No batch typed: the app makes an automatic batch id and flags it. A recall
-                        cannot find it by number.
-                      </span>
-                    )}
-                  </div>
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button type="submit" variant="primary" data-testid="oc-save" disabled={busy}>

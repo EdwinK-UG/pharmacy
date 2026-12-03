@@ -91,6 +91,46 @@ function ortCpuOnlyForPagesPlugin(): Plugin {
   };
 }
 
+/** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
+const MANIFEST_ICONS = [
+  { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+];
+
+/**
+ * The home-screen icon of the phone counting mode (P1d). Chrome on Android installs from the page's
+ * manifest, whose `start_url` is `/` (the whole app). The counting page swaps in this manifest, so the
+ * icon it adds opens `/?count=phone`, with its own id so it is a separate app from the POS.
+ */
+function countManifestPlugin(): Plugin {
+  return {
+    name: 'dawa-count-manifest',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'count.webmanifest',
+        source: `${JSON.stringify(
+          {
+            name: `${appDisplayName} Count`,
+            short_name: `${appShortName} Count`,
+            description: 'Count stock with a phone. It cannot sell or change prices.',
+            id: '/?count=phone',
+            start_url: '/?count=phone',
+            scope: '/',
+            display: 'standalone',
+            background_color: brand.colors.background,
+            theme_color: brand.colors.primary,
+            icons: MANIFEST_ICONS,
+          },
+          null,
+          2,
+        )}\n`,
+      });
+    },
+  };
+}
+
 /**
  * Writes `dawa-build.json` (environment and test-mode flag, never a key or secret) into the build,
  * so `scripts/check-dist-no-external-urls.mjs --expect <env>` can prove WHAT was built before it is
@@ -175,6 +215,7 @@ export default defineConfig({
     spikeHarnessGatePlugin(),
     ortCpuOnlyForPagesPlugin(),
     buildInfoPlugin(),
+    countManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
     {
       name: 'dawa-brand-html',
@@ -196,6 +237,7 @@ export default defineConfig({
         display: 'standalone',
         background_color: brand.colors.background,
         theme_color: brand.colors.primary,
+        icons: MANIFEST_ICONS,
       },
       workbox: {
         clientsClaim: true,
