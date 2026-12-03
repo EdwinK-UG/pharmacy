@@ -431,3 +431,106 @@ describe('extractPackFields: garbled EXP labels and same-month guard (round 3)',
     expect(r.expiry.map((d) => d.month)).not.toContain('2025-10');
   });
 });
+
+describe('extractPackFields: never later than printed (round 4)', () => {
+  const exp = (text: string | string[]) =>
+    extractPackFields(rows(...(Array.isArray(text) ? text : [text]))).expiry[0];
+
+  it.each([
+    ['EXP JUN 30 27', '2027-06-30'],
+    ['EXP: JUN 30, 27', '2027-06-30'],
+    ['EXP JUN-30-27', '2027-06-30'],
+    ['EXP JUN 15 27', '2027-06-15'],
+  ])('MMM DD YY keeps the day: %s', (text, iso) => {
+    expect(exp(text)?.iso).toBe(iso);
+  });
+
+  it('MFG: JAN 15 24 EXP: DEC 31 26', () => {
+    const r = extractPackFields(rows('MFG: JAN 15 24 EXP: DEC 31 26'));
+    expect(r.expiry[0]?.iso).toBe('2026-12-31');
+    expect(r.mfg[0]?.iso).toBe('2024-01-15');
+  });
+
+  it.each([
+    'EXP15MAR2027',
+    'EXPIRY15/MAR/2027',
+    'MFG15MAR2024EXP14MAR2027',
+    'MFD15MAR2024 EXP14MAR2027',
+    'B.NO.K12 EXP15-MAR-2027',
+  ])('a label glued to the day keeps the day: %s', (text) => {
+    const e = exp(text);
+    expect(e?.month).toBe('2027-03');
+    expect(e?.hasDay).toBe(true);
+    expect(Number(e?.iso.slice(8))).toBeLessThan(31);
+  });
+
+  it('the batch is not the glued label: B.NO.K12', () => {
+    expect(extractPackFields(rows('B.NO.K12 EXP15-MAR-2027')).batch[0]?.value).toBe('K12');
+  });
+
+  it.each(['EXP 15 AUC 2027', 'EXP 15-0EC-2027', 'EXP 15 DFC 2027'])(
+    'a slipped month name after a day offers nothing: %s',
+    (text) => {
+      expect(exp(text)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['MFG: 03/13/2024 EXP: 03/12/2027', '2027-03-12'],
+    ['K12 03/13/2024 03/12/2027', '2027-03-12'],
+  ])('a pack that writes month first is read month first throughout: %s', (text, iso) => {
+    const r = extractPackFields(rows(text));
+    expect(r.expiry[0]?.iso).toBe(iso);
+  });
+
+  it('month-first evidence on one row carries to the next', () => {
+    const r = extractPackFields(rows('MFG: 03/13/2024', 'EXP: 03/12/2027'));
+    expect(r.expiry[0]?.iso).toBe('2027-03-12');
+    const m = extractPackFields(rows('MFG: MAR 13 2024', 'EXP: 03/12/2027'));
+    expect(m.expiry[0]?.iso).toBe('2027-03-12');
+  });
+
+  it('with no month-first evidence a day-first date stays day first (Uganda)', () => {
+    expect(exp('EXP 03/12/2027')?.iso).toBe('2027-12-03');
+    expect(exp('MFG 03/12/2024 EXP 03/12/2027')?.iso).toBe('2027-12-03');
+  });
+
+  it.each(['EXP: FE8-2027', 'MFG: MAR-24 EXP: FE8-27'])(
+    'FEB read as FE8 is not August: %s',
+    (text) => {
+      expect(exp(text)?.month).not.toBe('2027-08');
+    },
+  );
+
+  it('B.NO. MFG. EXP. over K12 MAR-24 FE8-27 does not give August', () => {
+    const r = extractPackFields(rows('B.NO.  MFG.  EXP.', 'K12  MAR-24  FE8-27'));
+    expect(r.expiry.map((d) => d.month)).not.toContain('2027-08');
+  });
+
+  it('labels still glued to a numeric date work: EXP06/2027, Mfd03/2024', () => {
+    expect(exp('EXP06/2027')?.month).toBe('2027-06');
+    const r = extractPackFields(rows('Mfd03/2024 EXP06/2027'));
+    expect(r.mfg[0]?.month).toBe('2024-03');
+    expect(r.expiry[0]?.month).toBe('2027-06');
+    expect(exp('EXP12 2027')?.month).toBe('2027-12');
+  });
+
+  it('an MFG label with no date, then a batch row, then EXP and two values: offer no expiry', () => {
+    expect(exp(['MFG. DATE:', 'B.NO. K12', 'EXP. DATE:', '03/2024', '06/2027'])).toBeUndefined();
+    expect(exp(['B.NO.', 'MFG. DATE: K12', 'EXP. DATE: 03/2024', '06/2027'])).toBeUndefined();
+  });
+});
+
+describe('extractPackFields: more garbled labels (round 4)', () => {
+  it('ExpiryNfo and LOtEXPMHFG are label runs, not values', () => {
+    const a = extractPackFields(rows('B.N0:', 'ExpiryNfo', 'C21', 'SEP 2020', 'JAN 2026'));
+    expect(a.expiry.map((d) => d.month)).not.toContain('2026-01');
+    const b = extractPackFields(rows('LOtEXPMHFG', 'G327-H 14-NOV-202', '16-MAR-2027'));
+    expect(b.expiry).toEqual([]);
+  });
+});
+
+it('EXF (EXP misread) is still an expiry label, so a header row is paired correctly', () => {
+  const r = extractPackFields(rows('Batch No. EXF MFG.DATE', 'NC87', '06/2029 07/2027'));
+  expect(r.expiry[0]?.month).toBe('2029-06');
+});

@@ -163,6 +163,20 @@ interface Found {
   priority?: number;
 }
 
+/**
+ * True on a pack where some date can only be month first (06/30/2027, JUN 30 2027): its other
+ * ambiguous NN/NN/YYYY dates are then month first too, not day first.
+ */
+let monthFirstPack = false;
+const MONTH_FIRST_EVIDENCE = [
+  /(?<![0-9])(0?[1-9]|1[0-2])\s?[/\-.]\s?(1[3-9]|2\d|3[01])\s?[/\-.]\s?\d{2,4}(?![0-9])/,
+  /(?<![A-Z])(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*[\s\-./]?\d{1,2}[,\s\-./]+\d{2,4}(?![0-9])/,
+];
+function hasMonthFirstEvidence(text: string): boolean {
+  const t = text.toUpperCase();
+  return MONTH_FIRST_EVIDENCE.some((re) => re.test(t));
+}
+
 /** Every date in the text, left to right, no overlaps. */
 function findDates(text: string): Found[] {
   const t = repairDigits(text);
@@ -195,9 +209,13 @@ function findDates(text: string): Found[] {
     }
   };
   // DD/MM/YYYY, DD-MM-YY (Uganda writes day first)
-  scan(/(?<![0-9])(\d{1,2})\s?[/\-.]\s?(\d{1,2})\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/, (m) =>
-    add(m, fullYear(m[3] ?? ''), Number(m[2]), Number(m[1])),
-  );
+  scan(/(?<![0-9])(\d{1,2})\s?[/\-.]\s?(\d{1,2})\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/, (m) => {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    // Ambiguous on a pack that writes month first elsewhere: month first here too.
+    if (monthFirstPack && a <= 12 && b <= 12) add(m, fullYear(m[3] ?? ''), a, b);
+    else add(m, fullYear(m[3] ?? ''), b, a);
+  });
   // US month-first MM/DD/YYYY, only when the middle part cannot be a month (06/30/2027)
   scan(
     /(?<![0-9])(0?[1-9]|1[0-2])\s?[/\-.]\s?(1[3-9]|2\d|3[01])\s?[/\-.]\s?(\d{4})(?![0-9])/,
@@ -210,7 +228,7 @@ function findDates(text: string): Found[] {
   // MM/YYYY, MM/YY, MM-YYYY, MM.YY
   // A 2-digit "year" followed by another separator and digit is the day of a longer date (06/30/2027).
   scan(
-    /(?<![0-9/-])(?<![0-9]\.)(0?[1-9]|1[0-2])\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])(?!\s?[/\-.]\s?\d)/,
+    /(?<![A-Z0-9/-])(?<![0-9]\.)(0?[1-9]|1[0-2])\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])(?!\s?[/\-.]\s?\d)/,
     (m) => add(m, fullYear(m[2] ?? ''), Number(m[1]), null),
   );
   // "MM YYYY" with only a space: the year must be four digits (a 2-digit year would swallow the
@@ -225,6 +243,15 @@ function findDates(text: string): Found[] {
     // "JUN 30 2027": the 2-digit number is the day of a longer date, not the year.
     const after = t.slice(m.index + m[0].length);
     if ((m[2] ?? '').length === 2 && /^[\s,.\-/]+\d{4}(?![0-9])/.test(after)) return;
+    if (
+      (m[2] ?? '').length === 2 &&
+      Number(m[2]) <= 31 &&
+      /^[,\s\-./]+\d{2}(?![0-9/\-.])/.test(after)
+    )
+      return;
+    // "15 AUC 2027": a day sits right before the month word, so a month-only reading would be a
+    // later date than the one printed. The day-keeping patterns read it, or nothing is offered.
+    if (/(?<![A-Z0-9])\d{1,2}[\s\-./]?$/.test(t.slice(0, m.index))) return;
     add(m, fullYear(m[2] ?? ''), month, null, 1);
   });
   // 14-MAR-2027, 15JUN2027, 15/JUN/2027: the day is kept (a month-only reading would be later).
@@ -239,6 +266,11 @@ function findDates(text: string): Found[] {
   scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{4})(?![0-9])/, (m) => {
     const month = monthFromWordStrict(m[1] ?? '');
     if (month !== null) add(m, Number(m[3]), month, Number(m[2]));
+  });
+  // JUN 30 27, JUN-30-27: the 2-digit number after the month is the day, then a 2-digit year
+  scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{2})(?![0-9])/, (m) => {
+    const month = monthFromWordStrict(m[1] ?? '');
+    if (month !== null) add(m, fullYear(m[3] ?? ''), month, Number(m[2]));
   });
   // 2027-JUN-15
   scan(/(?<![0-9])(20\d{2})[\s\-./]([A-Z01]{3,9})[\s\-./](\d{1,2})(?![0-9])/, (m) => {
@@ -271,8 +303,8 @@ type LabelKind = 'batch' | 'expiry' | 'mfg';
 const LABEL_RE = new RegExp(
   [
     // expiry first: "EXP. DATE" must win over "EXP"
-    String.raw`(?<k_exp>(?<![A-Z])(?:EXPIRY\s*DATE|EXPIRATION\s*DATE|EXP(?:IRY|IRES|IRATION|IRE)?\.?\s*(?:DATE|DT)?\.?|EXPI[A-Z]{0,4}\.?|EXD|E\.\s?D\.|D\.\s?O\.\s?E\.?|DOE|USE\s*BEFORE|USE\s*BY|BEST\s*BEFORE)(?![A-Z]))`,
-    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|[A-Z]?[MNHI]F[GD40]\.?\s*(?:[D0O]ATE|DT)?|[A-Z]?F[GD40]\.?\s*[D0O]ATE|MF\.?\s*[D0O]ATE|MF\.?|D\.\s?O\.\s?M\.?|DOM\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
+    String.raw`(?<k_exp>(?<![A-Z])(?:EXPIRY\s*DATE|EXPIRATION\s*DATE|EXP(?:IRY|IRES|IRATION|IRE)?\.?\s*(?:DATE|DT)?\.?|EXPI[A-Z]{0,4}\.?|EX[FRPODE]\.?|EXD|E\.\s?D\.|D\.\s?O\.\s?E\.?|DOE|USE\s*BEFORE|USE\s*BY|BEST\s*BEFORE)(?![A-Z]))`,
+    String.raw`(?<k_mfg>(?<![A-Z])(?:DATE\s*OF\s*MANUFACTURE|MANUFACTUR(?:ED|ING|E)?(?:\s*DATE)?|MANUF\.?|[A-Z]?[MNHI]F[GD40O]\.?\s*(?:[D0O]ATE|DT)?|[A-Z]?F[GD40]\.?\s*[D0O]ATE|MF\.?\s*[D0O]ATE|MF\.?|D\.\s?O\.\s?M\.?|DOM\.?|MFD\.?\s*(?:DATE|DT)?\.?|MNF\.?|M\.\s?D\.|PROD(?:UCTION)?\.?\s*DATE)(?![A-Z]))`,
     String.raw`(?<k_batch>(?<![A-Z])(?:BATCH\s*(?:NO|NUMBER|NUM|NR)?\.?|B\s?[./]\s?NO\.?|B\.?\s?NO\.?|B\.\s?N\.?|BN|L[O0]T\s*(?:NO|NUMBER|NUM)?\.?|B\s?#|L[O0]T\s?#)(?![A-Z]))`,
   ].join('|'),
   'g',
@@ -378,8 +410,8 @@ interface Row {
   confidence: number;
 }
 
-const LABEL_END = String.raw`(?:L[O0]T|BATCH|B\.?\s?NO\.?|BN|[MNHI][FE][GD4]\.?|DATE|DT\.?|EXP\.?|EXPIRY)`;
-const LABEL_START = String.raw`(?:[MNHI][FE][GD4]|MFD|EXP|L[O0]T|BATCH|B\.?\s?NO\b|BN\b|MANUF)`;
+const LABEL_END = String.raw`(?:L[O0]T|BATCH|B\.?\s?NO\.?|BN|[MNHI][FE][GD40O]\.?|DATE|DT\.?|EXP\.?|EXPIRY)`;
+const LABEL_START = String.raw`(?:[A-Z]?[MNHI][FE][GD40O]|MFD|EXP|L[O0]T|BATCH|B\.?\s?NO\b|BN\b|MANUF)`;
 const GLUED_RE = new RegExp(`(${LABEL_END})(?=${LABEL_START})`, 'g');
 
 /** OCR often runs two labels together ("LotMFG EXP:"): put the space back. */
@@ -390,6 +422,13 @@ export function unglue(text: string): string {
     if (next === t) break;
     t = next;
   }
+  // "EXP15MAR2027", "Mfd03/2024", "LOT123", "B.NO.K12": a label glued to what follows it.
+  t = t.replace(
+    /(?<![A-Z])(EXPIRY|EXPIRES|EXP|MFG|MFD|MANUF|DATE|DT|BEFORE|BATCH|L[O0]T|B\.\s?NO\.?)(?=[0-9A-Z]*[0-9])(?=[0-9]|[A-Z]\d)/g,
+    '$1 ',
+  );
+  // "2024EXP", "MAR2024MFG": a date glued to the label after it.
+  t = t.replace(/([0-9])(?=(?:EXP|MFG|MFD|L[O0]T|BATCH)(?![A-Z]))/g, '$1 ');
   return t;
 }
 
@@ -430,6 +469,8 @@ interface Acc {
   mfgOpen: boolean;
   /** An EXP label was seen (with or without a value). */
   expSeen: boolean;
+  /** Every month a date was read in, labelled or not. */
+  allMonths: Set<string>;
 }
 
 function keep<T extends { confidence: number }>(map: Map<string, T>, key: string, v: T): void {
@@ -474,6 +515,8 @@ function noLicence(text: string): string {
 function readText(text: string, conf: number, acc: Acc): void {
   readCodeText(text, conf, acc);
   const dates = findDates(text);
+  for (const f of dates)
+    acc.allMonths.add(`${String(f.date.year)}-${String(f.date.month).padStart(2, '0')}`);
   const { lead, segments } = splitSegments(text);
   const asSuggestion = (
     f: Found,
@@ -532,6 +575,7 @@ function readText(text: string, conf: number, acc: Acc): void {
       // manufacture label the date could be either: it is neither.
       const own = labels[labels.length - 1] ?? seg.kind;
       if (labels.slice(0, -1).includes('mfg')) acc.mfgOpen = true;
+      if (own === 'mfg' && !segDates[0]) acc.mfgOpen = true;
       const f = segDates[0];
       if (own === 'batch') {
         const w = words[0];
@@ -585,6 +629,15 @@ function ranked<T extends { confidence: number }>(items: Iterable<T>): T[] {
 
 /** Batch and expiry candidates from OCR lines. Never throws. */
 export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
+  monthFirstPack = lines.some((l) => hasMonthFirstEvidence(unglue(l.text.toUpperCase())));
+  try {
+    return extractWithContext(lines);
+  } finally {
+    monthFirstPack = false;
+  }
+}
+
+function extractWithContext(lines: readonly OcrLine[]): PackExtraction {
   const acc: Acc = {
     batch: new Map(),
     expiry: new Map(),
@@ -594,6 +647,7 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
     suspect: new Set(),
     mfgOpen: false,
     expSeen: false,
+    allMonths: new Set(),
   };
   const rows = rowsFromLines(lines);
   /** A row of labels only ("MFG. DATE:", "B.NO.  EXP."): their values come on later rows. */
@@ -692,6 +746,11 @@ export function extractPackFields(lines: readonly OcrLine[]): PackExtraction {
     ...[...acc.suspect].map((iso) => iso.slice(0, 7)),
   ]);
   expiry = expiry.filter((d) => !mfgMonths.has(d.month));
+  // An MFG label that got no date, and a later date somewhere on the pack than the one an EXP label
+  // took (from the next row): the expiry may really be that later date. Offer nothing.
+  const top = expiry[0];
+  if (top && acc.mfgOpen && acc.mfg.size === 0 && [...acc.allMonths].some((m) => m > top.month))
+    expiry = [];
 
   const batch = ranked(acc.batch.values());
   const looseBatch = ranked(

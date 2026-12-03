@@ -28,3 +28,13 @@ breakdowns by `print_method` and `legibility` for groups of 3 or more only.
 `pnpm pack:synth --out <dir> [--count 40] [--seed 1]` renders made-up packs (solid print, inkjet dot-matrix, dot-matrix
 on a slanted/curved label, grey dots on glossy varnish) with truth in the same format, for trying the tool and for
 regression. Synthetic scores flatter real ones: the extraction rules were tuned against them.
+
+## Known limits (the clerk's check is the safety net)
+
+- If the photo shows an `EXP` label whose own date was not read, and the only legible date is the
+  manufacture date with its `MFG` label also unread, the reader cannot tell: it offers that date as the
+  expiry (labelled, from the `EXP` row). About 1 pack in 100 in the synthetic sets. Real packs may differ.
+- Dates are read day first (Uganda) unless the pack shows a date that can only be month first
+  (06/30/2027, JUN 30 2027); then every ambiguous date on that pack is read month first. A pack that
+  writes month first with no such date is read day first.
+- The extraction rules were tuned against the synthetic packs. Always judge it on the real photos.

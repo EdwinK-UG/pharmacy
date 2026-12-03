@@ -122,7 +122,7 @@ test('synthetic specs are reproducible and cover every print condition and layou
   assert.deepEqual(a, buildSpecs(48, 7));
   assert.notDeepEqual(a, buildSpecs(48, 8));
   assert.equal(new Set(a.map((s) => s.tier.name)).size, 4);
-  assert.equal(new Set(a.map((s) => s.layout)).size, 9);
+  assert.equal(new Set(buildSpecs(200, 7).map((s) => s.layout)).size, 10);
   assert.ok(
     a.some((s) => /^20\d\d[-.]\d\d$/.test(s.expiryRaw)) ||
       buildSpecs(200, 7).some((s) => /^20\d\d[-.]\d\d$/.test(s.expiryRaw)),

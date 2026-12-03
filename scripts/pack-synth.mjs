@@ -50,14 +50,17 @@ function rng(seed) {
   };
 }
 
-function fmt(y, m, kind) {
+function fmt(y, m, kind, role = 'exp') {
   const mm = String(m).padStart(2, '0');
   if (kind === 'MM/YYYY') return `${mm}/${y}`;
   if (kind === 'MM/YY') return `${mm}/${String(y).slice(2)}`;
   if (kind === 'MMM YYYY') return `${MON[m - 1]} ${y}`;
   if (kind === 'MMM-YY') return `${MON[m - 1]}-${String(y).slice(2)}`;
-  if (kind === 'DD-MMM-YYYY') return `15-${MON[m - 1]}-${y}`;
-  if (kind === 'MM/DD/YYYY') return `${mm}/15/${y}`; // US style
+  if (kind === 'DD-MMM-YYYY') return `${role === 'mfg' ? 16 : 14}-${MON[m - 1]}-${y}`;
+  // US style: the MFG day is above 12 (unambiguous), the EXP day is one below it and could be read
+  // either way, as on a real US pack (MFG 03/13/2024, EXP 03/12/2027).
+  if (kind === 'MM/DD/YYYY')
+    return `${mm}/${String(role === 'mfg' ? 13 + (m % 15) : 12 - (m % 12)).padStart(2, '0')}/${y}`;
   if (kind === 'YYYY-MM') return `${y}-${mm}`;
   if (kind === 'YYYY.MM') return `${y}.${mm}`;
   return `${String(15).padStart(2, '0')}/${mm}/${y}`; // DD/MM/YYYY
@@ -108,12 +111,13 @@ export function buildSpecs(count, seed) {
       'mfg_missing',
       'stacked_mfg_first',
       'stacked_exp_first',
+      'glued',
     ]);
     const bl = pick(BATCH_LABELS);
     const el = pick(EXP_LABELS);
     const ml = pick(MFG_LABELS);
     const ed = fmt(y, m, kind);
-    const md = fmt(my, mm, kind);
+    const md = fmt(my, mm, kind, 'mfg');
     let lines;
     if (layout === 'row') lines = [`${ml} ${md}`, `${bl} ${batch}   ${el} ${ed}`];
     else if (layout === 'stack') lines = [`${bl} ${batch}`, `${ml} ${md}`, `${el} ${ed}`];
@@ -121,6 +125,7 @@ export function buildSpecs(count, seed) {
     else if (layout === 'header') lines = [`${bl}   ${ml}   ${el}`, `${batch}   ${md}   ${ed}`];
     else if (layout === 'header_exp_first')
       lines = [`${bl}   ${el}   ${ml}`, `${batch}   ${ed}   ${md}`];
+    else if (layout === 'glued') lines = [`MFG${md}EXP${ed}`, `${bl}${batch}`];
     else if (layout === 'stacked_mfg_first') lines = [`${ml}`, `${el}`, `${md}`, `${ed}`, batch];
     else if (layout === 'stacked_exp_first')
       lines = [`${bl} ${batch}`, `${el}`, `${ml}`, `${ed}`, `${md}`];
