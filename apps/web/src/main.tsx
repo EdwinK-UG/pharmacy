@@ -7,7 +7,7 @@ import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
 import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
-import { isPhoneCountMode } from './phone-count/mode.js';
+import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
 import './index.css';
 
 const PhoneCountApp = lazy(() =>
@@ -45,6 +45,7 @@ if (blocked) {
     </main>,
   );
 } else if (isPhoneCountMode(window.location.search)) {
+  swapToCountManifest(document);
   // Counting-only mode (P1d). It is rendered INSTEAD of the app: no licence screen, no ledger, no
   // till. It has no code path to a sale, a receipt or a price. See phone-count/mode.ts.
   createRoot(rootEl).render(

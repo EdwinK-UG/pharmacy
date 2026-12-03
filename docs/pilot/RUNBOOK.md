@@ -798,8 +798,8 @@ review there. Several phones can count different shelves at the same time.
    the drug register appear) and the details; the computer will create it later.
 5. Everything is saved on the phone as you go. If the phone restarts or has no signal, nothing is lost.
 6. When the shelf is done press **Send count**. Choose WhatsApp (or Bluetooth, Drive) and send the file
-   to the computer's owner. If no share list appears, the file is saved in the phone's **Downloads**:
-   send it from there. A new shelf: **Start a new section**.
+   to the computer's owner. If no share list appears, the file is saved in the phone's **Downloads**
+   (open the **Files** app, then Downloads): send it from there. A new shelf: **Start a new section**.
 
 **Back on the computer: Products → Count opening stock → Import a phone count**:
 
@@ -812,6 +812,12 @@ review there. Several phones can count different shelves at the same time.
      counted elsewhere**: another phone, or the computer, counted it. Exact repeats start unticked.
    - **Expired**: counted, but blocked from sale (write it off from stock adjustment).
    - **This product has no such unit**: pick the right unit from the list on that line.
+   - **Counted before the count pack was made**: the phone's clock is probably set wrong (for
+     example a day behind). Each line shows its **counted time**. Sales rung up before that time
+     are treated as already gone from the shelf, so a wrong clock can take them off twice. Fix the
+     phone's date and time, or count again.
+   - **Changed on the phone after it was imported**: someone corrected a line after sending it. The
+     computer keeps what it imported; fix the difference with a stock adjustment.
 3. Untick any line you do not want. Press **Import**. The lines become normal opening stock, the same as
    if you had counted them on the computer, with the **phone's counting time** and the **counter's
    name** in the audit (Users → Audit). Anything sold between the time the phone counted and now is

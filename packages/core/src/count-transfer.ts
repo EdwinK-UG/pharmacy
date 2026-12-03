@@ -120,6 +120,8 @@ const FileBodySchema = z.object({
   fileId: idString,
   /** The pack this phone counted against, if it had one. */
   packId: idString.nullable(),
+  /** When that pack was made on the computer (the computer's clock); lets the review spot a phone clock set in the past. */
+  packCreatedAt: isoUtc.nullable(),
   counter: z.string().trim().min(1).max(60),
   section: z.string().trim().max(60),
   startedAt: isoUtc,
@@ -263,6 +265,7 @@ export function parseCountFile(text: string): Promise<ParseResult<CountFile>> {
 export interface BuildFileInput {
   fileId: string;
   packId: string | null;
+  packCreatedAt: string | null;
   counter: string;
   section: string;
   startedAt: string;
@@ -276,6 +279,7 @@ export async function buildCountFile(input: BuildFileInput): Promise<CountFile> 
     version: COUNT_TRANSFER_VERSION,
     fileId: input.fileId,
     packId: input.packId,
+    packCreatedAt: input.packCreatedAt,
     counter: input.counter.trim(),
     section: input.section.trim(),
     startedAt: input.startedAt,
@@ -356,6 +360,8 @@ export interface ReviewContext {
   todayIso: string;
   /** Lines the owner pointed at a product by hand (a new item whose product was just created), by line id. */
   forcedProductByLine?: ReadonlyMap<string, string>;
+  /** `receiving.autoBatchId`: when off, a line with no batch number cannot be imported (default true). */
+  autoBatchAllowed?: boolean;
 }
 
 export type ReviewFlag =
@@ -367,7 +373,10 @@ export type ReviewFlag =
   | 'already_imported'
   | 'future_time'
   | 'unit_unknown'
-  | 'product_off';
+  | 'product_off'
+  | 'past_time'
+  | 'changed_after_import'
+  | 'batch_needed';
 
 export interface ReviewRow {
   index: number;
@@ -439,9 +448,34 @@ export function reviewCountFile(file: CountFile, ctx: ReviewContext): ReviewRow[
       flags.push('expired');
     }
     if (Date.parse(line.countedAt) > ctx.nowMs + 5 * 60_000) flags.push('future_time');
-    if (importedIds.has(phoneLineIds(line.lineId).entryId)) flags.push('already_imported');
-
+    const myEntryId = phoneLineIds(line.lineId).entryId;
     const alsoCounted: string[] = [];
+    if (importedIds.has(myEntryId)) {
+      flags.push('already_imported');
+      const was = ctx.existing.find((e) => e.entryId === myEntryId);
+      if (was) {
+        const changed =
+          was.unitQty !== line.unitQty ||
+          was.expiryDate !== line.expiry ||
+          (line.batchNo.trim() !== '' && norm(was.batchNo) !== norm(line.batchNo)) ||
+          (unitLevel !== null && was.unitLevel !== unitLevel);
+        if (changed) {
+          flags.push('changed_after_import');
+          alsoCounted.push(
+            `imported as ${String(was.unitQty)} ${was.unitLevel}, exp ${was.expiryDate}, batch ${was.batchNo}; the phone now says ${String(line.unitQty)} ${line.unitLevel}, exp ${line.expiry}${line.batchNo ? `, batch ${line.batchNo}` : ''}`,
+          );
+        }
+      }
+    }
+    // A count dated before the pack was made on the computer: the phone's clock is set in the past.
+    if (
+      file.packCreatedAt &&
+      Date.parse(line.countedAt) < Date.parse(file.packCreatedAt) - 5 * 60_000
+    ) {
+      flags.push('past_time');
+    }
+    if (ctx.autoBatchAllowed === false && line.batchNo.trim() === '') flags.push('batch_needed');
+
     let exact = false;
     if (productId) {
       for (const e of ctx.existing) {
@@ -478,6 +512,8 @@ export function reviewCountFile(file: CountFile, ctx: ReviewContext): ReviewRow[
       'unit_unknown',
       'product_off',
       'repeat_in_file',
+      'past_time',
+      'batch_needed',
     ];
     rows.push({
       index,
@@ -503,4 +539,9 @@ export const REVIEW_FLAG_TEXT: Record<ReviewFlag, string> = {
   future_time: "The phone's clock was ahead: counted as of now",
   unit_unknown: 'This product has no such unit: pick one',
   product_off: 'This product is switched off',
+  past_time:
+    "Counted before the count pack was made: the phone's clock may be set in the past. Sales since then could be taken off twice",
+  changed_after_import:
+    'Changed on the phone after it was imported. Correct it with a stock adjustment',
+  batch_needed: 'Type the batch number: automatic batch ids are switched off (Settings, Receiving)',
 };

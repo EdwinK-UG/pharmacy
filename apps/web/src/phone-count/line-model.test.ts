@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLine } from './line-model.js';
+import { buildLine, signatures, unsentLines } from './line-model.js';
 
 const base = {
   lineId: 'LINE000000000000000000001',
@@ -85,5 +85,33 @@ describe('a phone line follows the desktop count rules', () => {
       values: { ...values, unitLevel: 'pack' },
     });
     expect(!noName.ok && noName.error).toMatch(/name of the item/);
+  });
+});
+
+describe('lines not yet sent', () => {
+  const mk = (id: string, qty: number) => {
+    const r = buildLine({
+      ...base,
+      lineId: id,
+      item: known,
+      values: { ...values, qty: String(qty) },
+    });
+    if (!r.ok) throw new Error(r.error);
+    return r.line;
+  };
+
+  it('everything is unsent before the first send', () => {
+    expect(unsentLines([mk('LINE000001', 1)], undefined)).toHaveLength(1);
+  });
+
+  it('after a send, a line added or edited later is unsent again', () => {
+    const a = mk('LINE000001', 1);
+    const sent = signatures([a]);
+    expect(unsentLines([a], sent)).toEqual([]);
+    const added = mk('LINE000002', 4);
+    expect(unsentLines([a, added], sent).map((l) => l.lineId)).toEqual(['LINE000002']);
+    const edited = mk('LINE000001', 9);
+    expect(unsentLines([edited], sent).map((l) => l.lineId)).toEqual(['LINE000001']);
+    expect(unsentLines([], sent)).toEqual([]);
   });
 });

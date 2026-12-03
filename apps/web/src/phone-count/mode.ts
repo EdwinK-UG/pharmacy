@@ -20,3 +20,20 @@ export function phoneCountUrl(
   const base = !desktopShell && /^https?:\/\//.test(origin) ? origin : fallbackOrigin;
   return `${base.replace(/\/+$/, '')}/?${PHONE_COUNT_PARAM}=${PHONE_COUNT_VALUE}`;
 }
+
+/**
+ * Points the page at the counting manifest before the browser reads it for "Add to Home screen", so
+ * the icon opens `/?count=phone` and not the whole app.
+ */
+export const COUNT_MANIFEST = '/count.webmanifest';
+export function swapToCountManifest(
+  doc: Pick<Document, 'querySelector' | 'createElement' | 'head'>,
+): void {
+  let link = doc.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  if (!link) {
+    link = doc.createElement('link');
+    link.rel = 'manifest';
+    doc.head.appendChild(link);
+  }
+  link.href = COUNT_MANIFEST;
+}

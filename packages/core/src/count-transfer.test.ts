@@ -45,6 +45,7 @@ async function fileWith(lines: CountLine[]) {
   return buildCountFile({
     fileId: 'FILE000001',
     packId: 'PACK000001',
+    packCreatedAt: '2026-12-03T07:00:00.000Z',
     counter: 'Grace',
     section: 'Shelf A',
     startedAt: '2026-12-03T08:00:00.000Z',
@@ -149,6 +150,7 @@ describe('count file', () => {
         version: 1,
         fileId: 'FILE000001',
         packId: null,
+        packCreatedAt: null,
         counter: 'Grace',
         section: '',
         startedAt: '2026-12-03T08:00:00.000Z',
@@ -172,6 +174,7 @@ describe('count file', () => {
       buildCountFile({
         fileId: 'FILE000001',
         packId: null,
+        packCreatedAt: null,
         counter: '  ',
         section: '',
         startedAt: '2026-12-03T08:00:00.000Z',
@@ -309,5 +312,46 @@ describe('review: a product chosen by hand', () => {
       flags: [],
       defaultAccept: true,
     });
+  });
+});
+
+describe('review: clock, changes after import, batch rule', () => {
+  it('flags a count dated before the pack was made (a phone clock set in the past)', async () => {
+    const file = await fileWith([line({ countedAt: '2026-12-02T09:00:00.000Z' })]);
+    const [row] = reviewCountFile(file, ctx());
+    expect(row?.flags).toContain('past_time');
+    expect(row?.defaultAccept).toBe(false);
+  });
+
+  it('says so when a line already imported was changed on the phone afterwards', async () => {
+    const l = line({ unitQty: 5 });
+    const file = await fileWith([l]);
+    const existing = [
+      {
+        entryId: phoneLineIds(l.lineId).entryId,
+        productId: 'p1',
+        expiryDate: '2028-06-30',
+        batchNo: 'AB1',
+        unitLevel: 'box',
+        unitQty: 3,
+        sectionLabel: 'x',
+      },
+    ];
+    const [row] = reviewCountFile(file, ctx({ existing }));
+    expect(row?.flags).toEqual(
+      expect.arrayContaining(['already_imported', 'changed_after_import']),
+    );
+    expect(row?.alsoCounted[0]).toMatch(/imported as 3 box.*now says 5 box/);
+    // Unchanged: only "already imported".
+    const same = reviewCountFile(await fileWith([line({ unitQty: 3 })]), ctx({ existing }));
+    expect(same[0]?.flags).not.toContain('changed_after_import');
+  });
+
+  it('needs a batch number when automatic batch ids are off', async () => {
+    const file = await fileWith([line({ batchNo: '' })]);
+    expect(reviewCountFile(file, ctx())[0]?.flags).not.toContain('batch_needed');
+    const [row] = reviewCountFile(file, ctx({ autoBatchAllowed: false }));
+    expect(row?.flags).toContain('batch_needed');
+    expect(row?.defaultAccept).toBe(false);
   });
 });

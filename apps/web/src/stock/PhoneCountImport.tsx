@@ -2,6 +2,7 @@ import {
   importPhoneCount,
   isPhoneCountImported,
   listExistingCountLines,
+  loadSettings,
   parseCountFile,
   REVIEW_FLAG_TEXT,
   reviewCountFile,
@@ -9,6 +10,7 @@ import {
   type CountFile,
   type ExistingCountLine,
   type ReviewFlag,
+  type ReviewProduct,
   type ReviewRow,
 } from '@dawa/core';
 import type { NdaEntry } from '@dawa/core/reference';
@@ -28,7 +30,7 @@ import { expiryLabel } from './opening-model.js';
  * counts (with the phone's counting time and the counter's name); a file can be imported once.
  */
 
-const WARN: ReadonlyArray<ReviewFlag> = ['expired', 'also_counted', 'future_time'];
+const WARN: ReadonlyArray<ReviewFlag> = ['expired', 'also_counted', 'future_time', 'past_time'];
 
 export function PhoneCountImport({
   catalogVersion,
@@ -48,6 +50,9 @@ export function PhoneCountImport({
   );
   const [file, setFile] = useState<CountFile | null>(null);
   const [existing, setExisting] = useState<ExistingCountLine[]>([]);
+  const [autoBatchAllowed, setAutoBatchAllowed] = useState(true);
+  /** Products a line points at that the till no longer lists (switched off or removed). */
+  const [offProducts, setOffProducts] = useState<ReadonlyMap<string, ReviewProduct>>(new Map());
   const [forced, setForced] = useState<ReadonlyMap<string, string>>(new Map());
   const [unitFor, setUnitFor] = useState<ReadonlyMap<number, string>>(new Map());
   const [accepted, setAccepted] = useState<ReadonlySet<number>>(new Set());
@@ -58,6 +63,7 @@ export function PhoneCountImport({
     alreadyThere: number;
     failed: Array<{ index: number; message: string }>;
     finished: boolean;
+    nothingNew?: boolean;
   } | null>(null);
   const inited = useRef<Set<string>>(new Set());
 
@@ -66,20 +72,13 @@ export function PhoneCountImport({
   }, [catalogue, catalogVersion]);
 
   const reviewProducts = useMemo(() => {
-    const m = new Map<
-      string,
-      {
-        id: string;
-        name: string;
-        active: boolean;
-        units: Array<{ level: string; name: string; baseQty: number }>;
-      }
-    >();
+    const m = new Map<string, ReviewProduct>();
+    for (const [id, p] of offProducts) m.set(id, p);
     for (const [id, p] of productsById) {
       m.set(id, { id, name: p.brandName, active: true, units: p.units });
     }
     return m;
-  }, [productsById]);
+  }, [productsById, offProducts]);
 
   const rows: ReviewRow[] = useMemo(
     () =>
@@ -91,9 +90,10 @@ export function PhoneCountImport({
             nowMs: Date.now(),
             todayIso: toKampalaIsoDate(Date.now()),
             forcedProductByLine: forced,
+            autoBatchAllowed,
           })
         : [],
-    [file, reviewProducts, barcodeToProductId, existing, forced],
+    [file, reviewProducts, barcodeToProductId, existing, forced, autoBatchAllowed],
   );
 
   // Rows start ticked when the review says they are ready; a row changed by hand is re-decided once.
@@ -127,6 +127,34 @@ export function PhoneCountImport({
         );
       }
       setExisting(await listExistingCountLines(db));
+      setAutoBatchAllowed((await loadSettings(db)).receiving.autoBatchId);
+      // A line may point at a product that has since been switched off: the till does not list it,
+      // so look it up, to say "switched off" and not "new item".
+      const ids = [
+        ...new Set(parsed.value.lines.flatMap((l) => (l.productId ? [l.productId] : []))),
+      ].filter((id) => !productsById.has(id));
+      const off = new Map<string, ReviewProduct>();
+      if (ids.length > 0) {
+        const prods = await db
+          .selectFrom('products')
+          .select(['id', 'brand_name'])
+          .where('id', 'in', ids)
+          .execute();
+        for (const p of prods) {
+          const units = await db
+            .selectFrom('product_units')
+            .select(['level', 'name', 'base_qty'])
+            .where('product_id', '=', p.id)
+            .execute();
+          off.set(p.id, {
+            id: p.id,
+            name: p.brand_name,
+            active: false,
+            units: units.map((u) => ({ level: u.level, name: u.name, baseQty: u.base_qty })),
+          });
+        }
+      }
+      setOffProducts(off);
       inited.current = new Set();
       setForced(new Map());
       setUnitFor(new Map());
@@ -288,7 +316,8 @@ export function PhoneCountImport({
                     </span>
                   </div>
                   <div className="text-xs text-fg-3">
-                    exp {expiryLabel(r.line.expiry)}
+                    counted {new Date(r.line.countedAt).toLocaleString()} · exp{' '}
+                    {expiryLabel(r.line.expiry)}
                     {r.line.batchNo ? ` · batch ${r.line.batchNo}` : ' · no batch'}
                     {r.line.barcode ? ` · ${r.line.barcode}` : ''}
                     {r.matchedBy === 'barcode' ? ' · matched by barcode' : ''}
@@ -304,7 +333,9 @@ export function PhoneCountImport({
                       }
                     >
                       {REVIEW_FLAG_TEXT[f]}
-                      {f === 'also_counted' || f === 'exact_duplicate'
+                      {f === 'also_counted' ||
+                      f === 'exact_duplicate' ||
+                      f === 'changed_after_import'
                         ? `: ${r.alsoCounted.join(', ')}`
                         : ''}
                     </div>
@@ -348,9 +379,11 @@ export function PhoneCountImport({
       {result && (
         <div className="space-y-2" data-testid="pc-import-result">
           <Banner tone={result.finished ? 'ok' : 'low'}>
-            {result.finished
-              ? `Imported ${String(result.imported)} line${result.imported === 1 ? '' : 's'}${result.alreadyThere ? ` (${String(result.alreadyThere)} were already in)` : ''}. The stock is on the system.`
-              : `Imported ${String(result.imported)} line${result.imported === 1 ? '' : 's'}, but ${String(result.failed.length)} could not be added. The file is not closed: fix the problem or untick those lines, and open the same file again.`}
+            {result.nothingNew
+              ? 'Nothing new in this file: every ticked line was already imported from an earlier file. Nothing was changed.'
+              : result.finished
+                ? `Imported ${String(result.imported)} line${result.imported === 1 ? '' : 's'}${result.alreadyThere ? ` (${String(result.alreadyThere)} were already in)` : ''}. The stock is on the system.`
+                : `Imported ${String(result.imported)} line${result.imported === 1 ? '' : 's'}, but ${String(result.failed.length)} could not be added. The file is not closed: fix the problem or untick those lines, and open the same file again.`}
           </Banner>
           {result.failed.length > 0 && (
             <ul className="list-disc pl-5 text-sm text-[color:var(--ds-expired,#b91c1c)]">

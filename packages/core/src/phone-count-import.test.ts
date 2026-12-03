@@ -33,6 +33,7 @@ async function makeFile(lines: CountLine[], fileId = 'FILE000001') {
   const built = await buildCountFile({
     fileId,
     packId: null,
+    packCreatedAt: null,
     counter: 'Grace',
     section: 'Shelf A',
     startedAt: '2026-12-03T08:00:00.000Z',
@@ -336,6 +337,37 @@ describe('importing a phone count', () => {
       expect(again).toMatchObject({ imported: 0, alreadyThere: 1, finished: true });
       expect(await onHand(h)).toBe(200);
       expect(await isPhoneCountImported(h.db, file.contentHash)).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('says "nothing new" instead of failing when every ticked line was imported from an earlier file', async () => {
+    const h = await setup();
+    try {
+      const first = await makeFile([line()], 'FILE000001');
+      await importPhoneCount(
+        h.bus,
+        h.db,
+        first,
+        [{ index: 0, productId: 'p1', unitLevel: 'box' }],
+        ctxOf(h),
+      );
+      const again = await makeFile([line()], 'FILE000002');
+      const res = await importPhoneCount(
+        h.bus,
+        h.db,
+        again,
+        [{ index: 0, productId: 'p1', unitLevel: 'box' }],
+        ctxOf(h),
+      );
+      expect(res).toMatchObject({
+        imported: 0,
+        alreadyThere: 1,
+        finished: false,
+        nothingNew: true,
+      });
+      expect(await onHand(h)).toBe(200);
     } finally {
       h.close();
     }

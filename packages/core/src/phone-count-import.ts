@@ -42,6 +42,8 @@ export interface PhoneImportResult {
   failed: Array<{ index: number; message: string }>;
   /** True when every accepted line is in and the section is closed (the file counts as imported). */
   finished: boolean;
+  /** Every ticked line was already in from an earlier file: nothing was added and no section was made. */
+  nothingNew?: boolean;
 }
 
 /** Was this exact file imported completely? (Its section exists and is finished.) */
@@ -134,9 +136,16 @@ export async function importPhoneCount(
       });
     }
   }
-  if (result.failed.length === 0 && result.imported + result.alreadyThere > 0) {
+  const sectionExists = await db
+    .selectFrom('opening_count_sections')
+    .select('id')
+    .where('id', '=', sectionId)
+    .executeTakeFirst();
+  if (result.failed.length === 0 && sectionExists) {
     await finishOpeningSection(bus, sectionId, ctx);
     result.finished = true;
+  } else if (result.failed.length === 0 && result.imported === 0) {
+    result.nothingNew = true;
   }
   return result;
 }

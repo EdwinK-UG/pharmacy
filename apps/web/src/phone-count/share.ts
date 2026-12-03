@@ -25,9 +25,11 @@ export function downloadFile(file: File): void {
 }
 
 export async function shareOrDownload(file: File, title: string): Promise<ShareOutcome> {
-  if (canShareFiles(file)) {
+  // Chrome on Android only shares a few file types; text is one of them (the .json name stays).
+  const shareable = new File([file], file.name, { type: 'text/plain' });
+  if (canShareFiles(shareable)) {
     try {
-      await navigator.share({ files: [file], title });
+      await navigator.share({ files: [shareable], title });
       return 'shared';
     } catch (err) {
       // The person closed the share sheet: that is not a failure, and nothing should download.

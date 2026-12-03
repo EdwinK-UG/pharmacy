@@ -33,6 +33,7 @@ describe('which mode a page load is', () => {
     // The phone branch renders the counting app and nothing else of the product.
     const branch = main.slice(phone, app);
     expect(branch).toContain('<PhoneCountApp />');
+    expect(branch).toContain('swapToCountManifest(document)');
     expect(branch).not.toMatch(/<App\b|LicenceGate|LicenceProvider|AuthProvider/);
   });
 });

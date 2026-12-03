@@ -65,6 +65,13 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
   await expect(phone.getByTestId('fr-name')).toHaveCount(0);
   await expect(phone.locator('[data-testid^="nav-"]')).toHaveCount(0);
   await expect(phone.getByText(/cannot sell, print receipts or change prices/)).toBeVisible();
+  // The home-screen icon must open the counting page, not the whole app.
+  await expect(phone.locator('link[rel="manifest"]')).toHaveAttribute('href', '/count.webmanifest');
+  const manifest = (await (await phone.request.get('/count.webmanifest')).json()) as {
+    start_url: string;
+    id: string;
+  };
+  expect(manifest).toMatchObject({ start_url: '/?count=phone', id: '/?count=phone' });
   await phone.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
   });
@@ -126,6 +133,20 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
   const countPath = join(dir, countDownload.suggestedFilename());
   await countDownload.saveAs(countPath);
   expect(external).toEqual([]);
+  // After a send nothing is unsent, and the new-section warning says so; a later change is unsent again.
+  const asked: string[] = [];
+  phone.on('dialog', (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await phone.getByTestId('pc-new-section').click();
+  await phone.getByTestId('pc-edit').first().click();
+  await phone.getByTestId('oc-qty').fill('7');
+  await phone.getByTestId('pc-save').click();
+  await phone.getByTestId('pc-new-section').click();
+  expect(asked[0]).toContain('The lines already sent are removed');
+  expect(asked[1]).toContain('1 line has not been sent');
+  await expect(phone.getByTestId('pc-line')).toHaveCount(3);
   await phoneCtx.close();
 
   // ---- computer: review, create the new item, import -------------------------------------------

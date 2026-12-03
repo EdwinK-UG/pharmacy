@@ -18,7 +18,7 @@ import { expiryLabel, readExpiry } from '../stock/opening-model.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
-import { buildLine, type DraftItem } from './line-model.js';
+import { buildLine, signatures, unsentLines, type DraftItem } from './line-model.js';
 import { buildPackIndex, packProductLabel, searchPack } from './pack-search.js';
 import { jsonFile, shareOrDownload } from './share.js';
 import { emptyState, keepStorage, loadState, saveState, type PhoneState } from './storage.js';
@@ -276,10 +276,11 @@ export function PhoneCountApp() {
 
   function newSection() {
     if (!state) return;
-    const unsent = state.lines.length > 0 && !state.lastSentAt;
-    const msg = unsent
-      ? 'This section has lines that were never sent. Start a new section anyway? They will be removed from this phone.'
-      : 'Start a new section? The lines already sent are removed from this phone.';
+    const unsent = unsentLines(state.lines, state.sent);
+    const msg =
+      unsent.length > 0
+        ? `${String(unsent.length)} line${unsent.length === 1 ? ' has' : 's have'} not been sent (new, or changed since you sent). Start a new section anyway? They will be removed from this phone.`
+        : 'Start a new section? The lines already sent are removed from this phone.';
     if (!window.confirm(msg)) return;
     update({ ...emptyState(generateUlid()), pack: state.pack, counter: state.counter });
     setCounting(false);
@@ -294,6 +295,7 @@ export function PhoneCountApp() {
       const file = await buildCountFile({
         fileId: state.fileId,
         packId: state.pack?.packId ?? null,
+        packCreatedAt: state.pack?.createdAt ?? null,
         counter: state.counter,
         section: state.section,
         startedAt: state.startedAt ?? new Date().toISOString(),
@@ -306,7 +308,7 @@ export function PhoneCountApp() {
         `Count: ${state.section || 'stock'}`,
       );
       if (outcome === 'cancelled') return;
-      update({ ...state, lastSentAt: new Date().toISOString() });
+      update({ ...state, lastSentAt: new Date().toISOString(), sent: signatures(state.lines) });
       setNotice(
         outcome === 'shared'
           ? `Shared ${name}. If it reached the computer, you are done with this section.`
@@ -643,6 +645,8 @@ export function PhoneCountApp() {
               or saves it to Downloads. Your count stays on this phone until you start a new
               section.
               {state.lastSentAt && ` Last sent ${new Date(state.lastSentAt).toLocaleString()}.`}
+              {state.lines.length > 0 &&
+                ` ${String(unsentLines(state.lines, state.sent).length)} line(s) not sent yet.`}
             </p>
             <Button variant="ghost" data-testid="pc-new-section" onClick={newSection}>
               Start a new section

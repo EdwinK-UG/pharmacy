@@ -17,6 +17,8 @@ export interface PhoneState {
   fileId: string;
   lines: CountLine[];
   lastSentAt: string | null;
+  /** lineId -> signature of each line as it was when the count was last sent. */
+  sent?: Record<string, string>;
   /** When it was written (ms); the newer of the two stored copies wins. */
   savedAt?: number;
 }

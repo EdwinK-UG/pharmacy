@@ -61,3 +61,30 @@ export function buildLine(args: {
   };
   return { ok: true, line, expired: exp.iso !== NO_EXPIRY_DATE && exp.expired };
 }
+
+/** What a line says, for noticing that it changed after it was sent. */
+export function lineSignature(l: CountLine): string {
+  return JSON.stringify([
+    l.productId ?? null,
+    l.newItem ?? null,
+    l.barcode,
+    l.unitLevel,
+    l.unitQty,
+    l.expiry,
+    l.batchNo,
+    l.costPerUnitUgx,
+  ]);
+}
+
+/** Signatures of every line, as they were when the count was sent. */
+export function signatures(lines: ReadonlyArray<CountLine>): Record<string, string> {
+  return Object.fromEntries(lines.map((l) => [l.lineId, lineSignature(l)]));
+}
+
+/** Lines never sent, or changed since they were sent (a deleted line is not "unsent"). */
+export function unsentLines(
+  lines: ReadonlyArray<CountLine>,
+  sent: Readonly<Record<string, string>> | undefined,
+): CountLine[] {
+  return lines.filter((l) => sent?.[l.lineId] !== lineSignature(l));
+}
