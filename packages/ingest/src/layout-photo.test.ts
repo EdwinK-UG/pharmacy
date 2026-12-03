@@ -250,6 +250,85 @@ describe('pairing by order is not fooled by a heading and a sub-total', () => {
   });
 });
 
+describe('qty at the front of the batch cell', () => {
+  const page = (amount: string) =>
+    layoutAPage(
+      [
+        {
+          n: 1,
+          desc: 'PRODUCT ONE TABS',
+          qty: '',
+          batch: '5 BT1001A',
+          exp: '28-Feb-27',
+          rate: '2,000.00',
+          amount,
+        },
+        {
+          n: 2,
+          desc: 'PRODUCT TWO TABS',
+          qty: '3 Pkt',
+          batch: 'BT1002A',
+          exp: '28-Feb-27',
+          rate: '2,000.00',
+          amount: '6,000.00',
+        },
+      ],
+      true,
+      false,
+    );
+  const run = (amount: string, cleanup = true) =>
+    reconstructInvoiceFromPages([{ tokens: page(amount), width: 1240 }], 'T1_OCR', {
+      flags: { cleanup },
+    });
+  it('takes the number as qty only when number x rate = amount', () => {
+    const d = run('10,000.00');
+    expect(d.lines[0]).toMatchObject({ invoicedQty: 5, batchNo: 'BT1001A' });
+    expect(d.pageStats[0]?.qtyFromBatchCell).toBe(1);
+    const conf = d.confidences.find((c) => c.lineIndex === 0 && c.field === 'invoicedQty');
+    expect(conf?.confidence).toBeLessThanOrEqual(0.6);
+  });
+  it('leaves the cells alone when the arithmetic does not agree', () => {
+    const d = run('9,000.00');
+    expect(d.pageStats[0]?.qtyFromBatchCell).toBe(0);
+    expect(d.lines[0]?.invoicedQty).not.toBe(5);
+  });
+  it('does nothing without the cleanup flag', () => {
+    expect(run('10,000.00', false).pageStats[0]?.qtyFromBatchCell).toBe(0);
+  });
+});
+
+describe('why order pairing was refused', () => {
+  const t = (text: string, x: number, y: number): PositionedTextToken => ({
+    text,
+    x,
+    y,
+    width: Math.max(10, text.length * 10),
+    height: 24,
+    confidence: 0.9,
+  });
+  const columns = [
+    { key: 'description' as const, xMin: -Infinity, xMax: 460 },
+    { key: 'invoicedQty' as const, xMin: 460, xMax: Infinity },
+  ];
+  const rowsOf = (names: number, figures: number) => {
+    const toks: PositionedTextToken[] = [];
+    for (let i = 0; i < names; i++) toks.push(t(`NAME ${String(i)}`, 140, 42 * i));
+    for (let i = 0; i < figures; i++) toks.push(t(String(i + 1), 470, 42 * i + 30));
+    return clusterTokensIntoRows(toks, undefined, { center: true });
+  };
+  it.each([
+    [3, 3, 'tooFew'],
+    [6, 5, 'countsDiffer_moreNames1'],
+    [5, 7, 'countsDiffer_moreFigures2'],
+    [9, 5, 'countsDiffer_moreNames3plus'],
+    [6, 6, 'firstPairOff'],
+  ])('%i names, %i figure lines: %s', (names, figures, reason) => {
+    const info = { reason: '' };
+    expect(pairRowsByOrder(rowsOf(names, figures), 0, columns, true, info)).toBeNull();
+    expect(info.reason).toBe(reason);
+  });
+});
+
 describe('pairing by order: a heading, an unlabelled figures line and drift together', () => {
   it('refuses when the first line is not in line (the offset shrinks to the last line only)', () => {
     const t = (text: string, x: number, y: number): PositionedTextToken => ({

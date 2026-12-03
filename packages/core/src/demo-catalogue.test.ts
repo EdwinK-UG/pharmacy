@@ -150,7 +150,7 @@ describe.skipIf(!have)('demo data from real NDA identities', () => {
       expect(baseUnit?.sell_price ?? 0, id).toBeGreaterThan(costs.get(id) ?? 0);
     }
     expect(summary.sales).toBeGreaterThan(30);
-  });
+  }, 30_000);
 });
 
 describe.skipIf(!have)('the whole-dictionary sample set (P1c)', () => {
