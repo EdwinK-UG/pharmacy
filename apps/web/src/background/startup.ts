@@ -10,6 +10,8 @@
  * PIN entry, but behind the screen rather than in front of it.
  */
 
+import { perfMark } from '../perf-marks.js';
+
 let settled = false;
 const waiting = new Set<() => void>();
 
@@ -17,6 +19,7 @@ const waiting = new Set<() => void>();
 export function markAuthSettled(): void {
   if (settled) return;
   settled = true;
+  perfMark('auth-settled');
   for (const run of [...waiting]) run();
   waiting.clear();
 }

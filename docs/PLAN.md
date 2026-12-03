@@ -484,7 +484,8 @@ These are measured on a 4 GB RAM Windows 10 PC with 20,000 products and 2 years 
 | Keystroke to search results rendered | **< 50 ms** (p95) |
 | Scan to line added | **< 100 ms** |
 | 3-item cash sale, from first keystroke to receipt printing (non-blocking) | **< 10 s**, **≤ 12 keystrokes/scans**, zero mouse use |
-| Cold start to ready-to-sell | < 3 s (desktop), < 4 s (PWA) |
+| Cold start to the sign-in screen showing the names | **< 1.8 s** in CI (main thread throttled 4x; CI runs gave 0.5 to 1.2 s) |
+| Cold start to ready-to-sell (PIN and first search included) | < 3 s (desktop), < 4 s (PWA); CI asserts 4 s at 20,000 products with the main thread throttled 4x (CI runs gave 2.7 to 3.9 s) |
 | Power cut mid-sale | Completed sales are never lost. An in-progress cart is restored on restart. |
 
 ### 4.2 Search that understands a pharmacy counter

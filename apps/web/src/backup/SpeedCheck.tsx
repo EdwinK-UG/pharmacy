@@ -9,6 +9,7 @@ import { defaultParams, runReport } from '../reports/runner.js';
 import { useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
+import { startupReadout } from '../perf-marks.js';
 
 /**
  * "Speed check" for the pilot (M14, docs/pilot/RUNBOOK.md §9). The owner presses one button on
@@ -30,6 +31,19 @@ async function time<T>(fn: () => Promise<T>): Promise<number> {
   const t0 = performance.now();
   await fn();
   return performance.now() - t0;
+}
+
+/** How long THIS start-up took on this PC: the sign-in screen and the Sell search (cold start, PERF1). */
+function StartupLine() {
+  const r = startupReadout();
+  const s = (ms: number | null) => (ms === null ? 'not recorded' : `${(ms / 1000).toFixed(1)} s`);
+  return (
+    <p data-testid="speed-check-startup" className="text-sm text-slate-700">
+      <strong>This start-up:</strong> database open {s(r.databaseOpenMs)}, sign-in screen showing{' '}
+      {s(r.signInMs)}, Sell search ready {s(r.sellReadyMs)} (counted from when the app began to
+      load). Close the app and open it again to measure a fresh start.
+    </p>
+  );
 }
 
 export function SpeedCheck() {
@@ -151,6 +165,7 @@ export function SpeedCheck() {
         Times the slow jobs on this computer, for the pilot notes. It changes nothing and takes up
         to a minute. Close other programs first.
       </p>
+      <StartupLine />
       <button
         type="button"
         data-testid="speed-check-run"
