@@ -77,6 +77,14 @@ export {
   type BarcodelessProduct,
   type DigitSource,
 } from './internal-barcode.js';
+export * from './count-transfer.js';
+export {
+  importPhoneCount,
+  isPhoneCountImported,
+  listExistingCountLines,
+  type PhoneImportDecision,
+  type PhoneImportResult,
+} from './phone-count-import.js';
 export {
   finishOpeningSection,
   listOpeningEntries,
@@ -133,6 +141,9 @@ export {
   demoBarcode,
   planCatalogueProduct,
   selectDemoProducts,
+  selectAllDemoProducts,
+  DEMO_BEST_SELLERS,
+  type AllDemoSelection,
   type DemoProductPlan,
   type DemoProductSpec,
   type SelectDemoOptions,
@@ -453,3 +464,5 @@ export {
 } from './permissions.js';
 export * from './reports/index.js';
 export { SaleValidationError } from './sale-guards.js';
+
+export * from './product-lifecycle.js';

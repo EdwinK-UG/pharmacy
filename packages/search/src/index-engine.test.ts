@@ -36,3 +36,48 @@ describe('@dawa/search PharmacySearchIndex (20k products)', () => {
     expect(p95).toBeLessThan(50);
   });
 });
+
+describe('coversAllTokens (Sell "Not in your products" rule, P1c)', () => {
+  const idx = new PharmacySearchIndex([
+    {
+      id: 'amx',
+      brandName: 'Amoxil',
+      genericName: 'amoxicillin',
+      synonyms: [],
+      strength: '500mg',
+      dosageForm: 'capsule',
+      barcodes: [],
+      salesFreq: 1,
+      inStock: true,
+    },
+    {
+      id: 'pcm',
+      brandName: 'Panadol',
+      genericName: 'paracetamol',
+      synonyms: ['pcm'],
+      strength: '500mg',
+      dosageForm: 'tablet',
+      barcodes: [],
+      salesFreq: 1,
+      inStock: true,
+    },
+  ]);
+
+  it.each([
+    ['amoxil 500', 'amx'],
+    ['pcm 500', 'pcm'],
+    ['amoxicillin 500mg', 'amx'],
+    ['panadol tablet', 'pcm'],
+    ['panadl tabs', 'pcm'],
+  ])('"%s" is fully covered by the stocked product', (query, id) => {
+    const top = idx.search(query, 3)[0];
+    expect(top?.productId).toBe(id);
+    expect(top?.coversAllTokens).toBe(true);
+  });
+
+  it('"panadol extra" is not covered by a stocked Panadol (the word "extra" is missing)', () => {
+    const hits = idx.search('panadol extra', 3);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.some((h) => h.coversAllTokens === true)).toBe(false);
+  });
+});

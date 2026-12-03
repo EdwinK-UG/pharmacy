@@ -37,6 +37,8 @@ export interface TestLicenceOptions {
   tenant?: typeof PILOT_TENANT | (Omit<typeof PILOT_TENANT, 'tin'> & { tin: string | null });
   seats?: number;
   licenceId?: string;
+  /** Vendor-issued `--no-attribution` (Q14): hides "Powered by DawaTill" for this pharmacy only. */
+  showAttribution?: boolean;
 }
 
 export function vendorPublicKey(): string {
@@ -52,6 +54,7 @@ export function issueForRequest(requestCode: string, opts: TestLicenceOptions = 
       tenant: { ...(opts.tenant ?? PILOT_TENANT) },
       licenceProfile: 'wholesale_and_retail',
       seats: opts.seats ?? 3,
+      ...(opts.showAttribution === undefined ? {} : { showAttribution: opts.showAttribution }),
       ...(opts.licenceId ? { licenceId: opts.licenceId } : {}),
       ...(type === 'perpetual'
         ? { maintenanceUntil: opts.maintenanceUntil ?? '2099-12-31' }

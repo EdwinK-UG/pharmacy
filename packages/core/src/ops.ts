@@ -97,6 +97,28 @@ export const ProductUpsertedPayloadSchema = z.object({
   }),
 });
 
+/** Why a product was taken off the shelf list: always a few real words, never blank. */
+const LifecycleReasonSchema = z.string().trim().min(3).max(300);
+
+/** A product with no history at all is removed: it disappears for good (the op stays in the ledger). */
+export const ProductRemovedPayloadSchema = z.object({
+  productId: z.string().min(1),
+  reason: LifecycleReasonSchema,
+});
+
+/** A product with history is discontinued: hidden from selling and receiving, history intact. */
+export const ProductDiscontinuedPayloadSchema = z.object({
+  productId: z.string().min(1),
+  reason: LifecycleReasonSchema,
+  /** Stock on hand (base units) the person was shown and confirmed; recorded for the audit trail. */
+  stockOnHandBase: safeInt.nonnegative().optional(),
+});
+
+export const ProductReactivatedPayloadSchema = z.object({
+  productId: z.string().min(1),
+  reason: LifecycleReasonSchema,
+});
+
 export const ProductUnitUpsertedPayloadSchema = z.object({
   productId: z.string().min(1),
   level: z.string().min(1),
@@ -906,6 +928,14 @@ export const OpeningStockCountedPayloadSchema = z.object({
   unitQty: safeInt.positive(),
   gtin: z.string().nullable().optional(),
   locationId: z.string().nullable().optional(),
+  /** P1d: who counted it on a phone (the importer is the ledger actor). Absent for a count made on this PC. */
+  counterName: z.string().trim().max(60).nullable().optional(),
+  /** P1d: the content hash of the phone count file this line came from. */
+  importFileHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
   /** ISO-8601 UTC, like every sale's `createdAt` (it is compared with them as text). */
   countedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
 });
@@ -932,6 +962,9 @@ export const OP_PAYLOAD_SCHEMAS = {
   'eula.accepted': EulaAcceptedPayloadSchema,
   'generic.upserted': GenericUpsertedPayloadSchema,
   'product.upserted': ProductUpsertedPayloadSchema,
+  'product.removed': ProductRemovedPayloadSchema,
+  'product.discontinued': ProductDiscontinuedPayloadSchema,
+  'product.reactivated': ProductReactivatedPayloadSchema,
   'product_unit.upserted': ProductUnitUpsertedPayloadSchema,
   'product_barcode.upserted': ProductBarcodeUpsertedPayloadSchema,
   'supplier.upserted': SupplierUpsertedPayloadSchema,

@@ -5,3 +5,6 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: false
+  # wrangler (the R2 upload in .github/workflows/publish-installer.yml) pulls in workerd; the upload
+  # never runs a local Worker, so its install script is not needed.
+  workerd: false

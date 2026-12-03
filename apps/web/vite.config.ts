@@ -23,14 +23,15 @@ const buildEnv = resolveBuildEnv(process.env);
 for (const w of buildEnv.warnings) console.warn(`[dawa-build] WARNING: ${w}`);
 console.log(
   `[dawa-build] environment: ${buildEnv.name}${buildEnv.label ? ` (${buildEnv.label})` : ''}` +
-    `${buildEnv.testMode ? ', TEST licence mode' : ''}`,
+    `${buildEnv.testMode ? ', TEST licence mode' : ''}${buildEnv.demo ? ', DEMO' : ''}`,
 );
 const licencePublicKeys = buildEnv.licenceKeys;
 /** Built for Cloudflare Pages (its 25 MiB per-file limit applies). */
 const pagesBuild = isPagesBuild(process.env);
 /** Test builds label themselves in the app name, so an installed test PWA is never mistaken for the real one. */
-const appDisplayName = buildEnv.testMode ? `${brand.appName} TEST` : brand.appName;
-const appShortName = buildEnv.testMode ? `${brand.shortName} TEST` : brand.shortName;
+const marker = buildEnv.demo ? 'DEMO' : 'TEST';
+const appDisplayName = buildEnv.testMode ? `${brand.appName} ${marker}` : brand.appName;
+const appShortName = buildEnv.testMode ? `${brand.shortName} ${marker}` : brand.shortName;
 const enableSpikes = process.env['VITE_ENABLE_SPIKES'] === 'true';
 
 /**
@@ -90,6 +91,46 @@ function ortCpuOnlyForPagesPlugin(): Plugin {
   };
 }
 
+/** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
+const MANIFEST_ICONS = [
+  { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+];
+
+/**
+ * The home-screen icon of the phone counting mode (P1d). Chrome on Android installs from the page's
+ * manifest, whose `start_url` is `/` (the whole app). The counting page swaps in this manifest, so the
+ * icon it adds opens `/?count=phone`, with its own id so it is a separate app from the POS.
+ */
+function countManifestPlugin(): Plugin {
+  return {
+    name: 'dawa-count-manifest',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'count.webmanifest',
+        source: `${JSON.stringify(
+          {
+            name: `${appDisplayName} Count`,
+            short_name: `${appShortName} Count`,
+            description: 'Count stock with a phone. It cannot sell or change prices.',
+            id: '/?count=phone',
+            start_url: '/?count=phone',
+            scope: '/',
+            display: 'standalone',
+            background_color: brand.colors.background,
+            theme_color: brand.colors.primary,
+            icons: MANIFEST_ICONS,
+          },
+          null,
+          2,
+        )}\n`,
+      });
+    },
+  };
+}
+
 /**
  * Writes `dawa-build.json` (environment and test-mode flag, never a key or secret) into the build,
  * so `scripts/check-dist-no-external-urls.mjs --expect <env>` can prove WHAT was built before it is
@@ -107,6 +148,7 @@ function buildInfoPlugin(): Plugin {
             app: brand.appName,
             env: buildEnv.name,
             testMode: buildEnv.testMode,
+            demo: buildEnv.demo,
             label: buildEnv.label,
             pages: pagesBuild,
           },
@@ -150,6 +192,8 @@ export default defineConfig({
     __DAWA_LICENCE_PUBKEYS__: JSON.stringify(licencePublicKeys),
     /** True ONLY in staging and preview builds: the test licence, TEST banner and stamps (ADR-016). */
     __DAWA_TEST_MODE__: JSON.stringify(buildEnv.testMode),
+    /** True ONLY in the public demo build (DAWA_ENV=demo). */
+    __DAWA_DEMO__: JSON.stringify(buildEnv.demo),
     /** `production`, `staging` or `preview`. */
     __DAWA_BUILD_ENV__: JSON.stringify(buildEnv.name),
     /** Test builds only: "staging · dev/phase-1 · abc1234" (shown in the banner). */
@@ -171,6 +215,7 @@ export default defineConfig({
     spikeHarnessGatePlugin(),
     ortCpuOnlyForPagesPlugin(),
     buildInfoPlugin(),
+    countManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
     {
       name: 'dawa-brand-html',
@@ -192,6 +237,7 @@ export default defineConfig({
         display: 'standalone',
         background_color: brand.colors.background,
         theme_color: brand.colors.primary,
+        icons: MANIFEST_ICONS,
       },
       workbox: {
         clientsClaim: true,

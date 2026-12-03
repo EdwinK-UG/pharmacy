@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <!--include:head-->
+    <title>Request received | {{productName}}</title>
+    <meta name="robots" content="noindex" />
+    <script type="module" src="/src/received.ts"></script>
+  </head>
+  <body>
+    <!--include:header page=activate-->
+    <main id="main">
+      <section>
+        <div class="wrap narrow confirm">
+          <h1>Thank you. We have your request.</h1>
+          <p class="lead m-0 mt-4">Please keep this reference number:</p>
+          <p><span class="ref" id="ref">Shown after you send the form</span></p>
+          <p class="banner error-box" id="logo-note" hidden>
+            We could not keep your logo picture. Please send it to us on WhatsApp or e-mail and
+            mention the reference above.
+          </p>
+          <p>
+            We will contact you on the phone number or e-mail you gave us. You do not need to do
+            anything else.
+          </p>
+          <div class="btn-row center">
+            <a class="btn btn-ghost" href="/">Back to the home page</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <!--include:footer-->
+  </body>
+</html>

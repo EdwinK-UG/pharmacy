@@ -41,6 +41,9 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
 const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'generic.upserted': 'catalogue',
   'product.upserted': 'catalogue',
+  'product.removed': 'catalogue',
+  'product.discontinued': 'catalogue',
+  'product.reactivated': 'catalogue',
   'product_unit.upserted': 'catalogue',
   'product_barcode.upserted': 'catalogue',
   'supplier.upserted': 'catalogue',
@@ -135,7 +138,7 @@ export function describeOp(type: string, payload: unknown): string {
     }
     case 'opening_stock.counted': {
       const c = p as LedgerOpPayloadMap['opening_stock.counted'];
-      return `Opening stock counted: ${String(c.unitQty)} ${c.unitLevel} of ${c.productId}${c.sectionLabel ? ` (${c.sectionLabel})` : ''}${c.batchAuto ? ', automatic batch id' : ''}`;
+      return `Opening stock counted: ${String(c.unitQty)} ${c.unitLevel} of ${c.productId}${c.sectionLabel ? ` (${c.sectionLabel})` : ''}${c.batchAuto ? ', automatic batch id' : ''}${c.counterName ? `, counted by ${c.counterName} on a phone at ${c.countedAt}` : ''}`;
     }
     case 'opening_stock.voided': {
       const v = p as LedgerOpPayloadMap['opening_stock.voided'];
@@ -156,6 +159,18 @@ export function describeOp(type: string, payload: unknown): string {
       return i.priceUgx === null
         ? `Removed price-list price for ${i.productId}`
         : `Price list price for ${i.productId} (from ${String(i.minQty)}) set to ${money(i.priceUgx)}`;
+    }
+    case 'product.removed': {
+      const r = p as LedgerOpPayloadMap['product.removed'];
+      return `Removed product ${r.productId}: ${r.reason}`;
+    }
+    case 'product.discontinued': {
+      const r = p as LedgerOpPayloadMap['product.discontinued'];
+      return `Discontinued product ${r.productId}: ${r.reason}`;
+    }
+    case 'product.reactivated': {
+      const r = p as LedgerOpPayloadMap['product.reactivated'];
+      return `Reactivated product ${r.productId}: ${r.reason}`;
     }
     case 'product.upserted':
       return `Edited product ${(p as LedgerOpPayloadMap['product.upserted']).productId}`;

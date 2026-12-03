@@ -10,6 +10,7 @@ import {
 } from '@dawa/db';
 import { EULA_VERSION } from '@dawa/licensing';
 import { getDevicePublicKey } from '../licence/device.js';
+import { perfMark } from '../perf-marks.js';
 import { isTauriRuntime } from '../pwa.js';
 
 export type DawaLedgerDb = ReturnType<typeof createDawaDb<LedgerDatabase>>;
@@ -108,6 +109,11 @@ let ledgerPromise: Promise<AppLedgerHandle> | null = null;
 export function getAppLedger(): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
+      // Test builds only: a requested "erase practice data" runs now, before anything opens the file.
+      if (__DAWA_TEST_MODE__) {
+        const { applyPendingErase } = await import('../test-data/erase.js');
+        await applyPendingErase();
+      }
       let executor: SqliteExecutor;
       const tauriInvoke = isTauriRuntime() ? getTauriInvoke() : null;
 
@@ -119,10 +125,12 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         executor = await openBrowserLedger('/dawa-ledger.sqlite3');
       }
 
+      perfMark('db-opened');
       const db = createDawaDb<LedgerDatabase>(executor);
       // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
       // is followed by a full rebuild from the ops before the version is recorded.
       await runLedgerMigrations(db, { rebuild: async (d) => void (await rebuildProjections(d)) });
+      perfMark('migrated');
       const deviceId = getOrCreateDeviceId();
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
       // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the
@@ -153,6 +161,7 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         });
       }
 
+      perfMark('ledger-ready');
       const handle: AppLedgerHandle = {
         db,
         bus,

@@ -49,6 +49,7 @@ async function firstRun(page: Page): Promise<void> {
 test('a test build: banner, built-in test licence, stamped receipt and label, stamped export, sample data', async ({
   page,
 }) => {
+  test.setTimeout(420_000);
   await firstRun(page);
 
   // 1. The persistent banner (on every screen, including the first-run ones).
@@ -109,7 +110,7 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
   const panel = page.getByTestId('sample-data-panel');
   await panel.scrollIntoViewIfNeeded();
   await page.getByTestId('load-sample-data').click();
-  await expect(page.getByTestId('sample-data-message')).toContainText('Loaded 500 products', {
+  await expect(page.getByTestId('sample-data-message')).toContainText(/Loaded [\d]{4} products/, {
     timeout: 240_000,
   });
   await expect(page.getByTestId('load-sample-data')).toBeDisabled();
@@ -119,6 +120,143 @@ test('a test build: banner, built-in test licence, stamped receipt and label, st
   const list = page.getByTestId('catalogue-list');
   await expect(page.getByTestId('catalogue-item').first()).toBeVisible();
   await expect(list).not.toContainText(/Kampa[A-Z]|Medparacetamol/);
+});
+
+test('Load sample data: the whole register, Panadol Extra found on Sell, and the measured numbers', async ({
+  page,
+}) => {
+  test.setTimeout(420_000);
+  await firstRun(page);
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('load-sample-data').scrollIntoViewIfNeeded();
+  const t0 = Date.now();
+  await page.getByTestId('load-sample-data').click();
+  await expect(page.getByTestId('sample-data-message')).toContainText(/Loaded \d+ products/, {
+    timeout: 300_000,
+  });
+  const loadMs = Date.now() - t0;
+  const text = (await page.getByTestId('sample-data-message').textContent()) ?? '';
+  const products = Number(/Loaded (\d+) products/.exec(text)?.[1]);
+  expect(products).toBeGreaterThan(5000); // every usable dictionary entry plus the non-drug items
+
+  // OPFS size (the database file and its journal).
+  const opfsBytes = await page.evaluate(async () => {
+    const walk = async (dir: FileSystemDirectoryHandle): Promise<number> => {
+      let n = 0;
+      for await (const [, h] of (
+        dir as unknown as { entries: () => AsyncIterable<[string, FileSystemHandle]> }
+      ).entries()) {
+        if (h.kind === 'file') n += (await (h as FileSystemFileHandle).getFile()).size;
+        else n += await walk(h as FileSystemDirectoryHandle);
+      }
+      return n;
+    };
+    return walk(await navigator.storage.getDirectory());
+  });
+
+  // Sell: the owner's example, and search latency with the full set (unthrottled and 4x CPU).
+  await page.getByTestId('nav-retail-pos').click();
+  const search = page.getByTestId('pos-search-input');
+  await expect(async () => {
+    await search.fill('pcm');
+    await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible({
+      timeout: 1000,
+    });
+  }).toPass({ timeout: 60_000 });
+  const timeSearch = async (term: string): Promise<number[]> => {
+    const out: number[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      await search.fill('');
+      const t = await page.evaluate(
+        (q) =>
+          new Promise<number>((resolve) => {
+            const input = document.querySelector(
+              '[data-testid="pos-search-input"]',
+            ) as HTMLInputElement;
+            const list = document.querySelector(
+              '[data-testid="pos-search-results"]',
+            ) as HTMLElement;
+            const start = performance.now();
+            const obs = new MutationObserver(() => {
+              if (list.querySelector('li')) {
+                obs.disconnect();
+                resolve(performance.now() - start);
+              }
+            });
+            obs.observe(list, { childList: true, subtree: true });
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            set?.call(input, q);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }),
+        term,
+      );
+      out.push(t);
+    }
+    return out.sort((a, b) => a - b);
+  };
+  const plain = await timeSearch('amox');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const throttled = await timeSearch('amox');
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const p95 = (xs: number[]) => xs[Math.min(xs.length - 1, Math.ceil(xs.length * 0.95) - 1)] ?? 0;
+  console.log(
+    `SAMPLE-DATA NUMBERS: products=${String(products)} loadMs=${String(loadMs)} opfsMB=${(opfsBytes / 1e6).toFixed(1)} searchP95ms=${p95(plain).toFixed(0)} searchP95At4xMs=${p95(throttled).toFixed(0)}`,
+  );
+  expect(p95(throttled)).toBeLessThan(50); // PLAN §4.1: search p95 < 50 ms (main thread at 4x)
+
+  // The product owner's example: Panadol Extra is in the sample set and sellable.
+  await search.fill('panadol extra');
+  await expect(page.getByTestId('pos-search-results')).toContainText('Panadol Extra');
+});
+
+test('Erase practice data: needs the typed word, wipes this browser, and lands on the first-run screen', async ({
+  page,
+}) => {
+  await firstRun(page);
+  // Something to lose: a product the owner made.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill('Practice Tabs');
+  await page.getByTestId('qa-price').fill('1500');
+  await page.getByTestId('qa-submit').click();
+  await page.getByTestId('products-search').fill('Practice Tabs');
+  await expect(page.getByTestId('catalogue-item').first()).toContainText('Practice Tabs');
+
+  await page.getByTestId('erase-practice-data').scrollIntoViewIfNeeded();
+  await page.getByTestId('erase-practice-data').click();
+  await expect(page.getByTestId('erase-practice-go')).toBeDisabled(); // nothing typed yet
+  await page.getByTestId('erase-practice-input').fill('erase me');
+  await expect(page.getByTestId('erase-practice-go')).toBeDisabled(); // wrong word
+  await page.getByTestId('erase-practice-input').fill('ERASE');
+  await page.getByTestId('erase-practice-go').click();
+
+  // Back at the very first screen (the licence agreement; this build has a built-in licence).
+  await expect(page.getByTestId('eula-agree')).toBeVisible({ timeout: 60_000 });
+  const left = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const files: string[] = [];
+    for await (const name of (root as unknown as { keys: () => AsyncIterable<string> }).keys()) {
+      files.push(name);
+    }
+    return { files, pending: window.localStorage.getItem('dawa.test.erase.pending') };
+  });
+  // The pending note is gone, so the next start does not erase again.
+  expect(left.pending).toBeNull();
+  // And the new owner starts from an empty catalogue.
+  await page.getByTestId('eula-agree').check();
+  await page.getByTestId('eula-name').fill(OWNER.name);
+  await page.getByTestId('eula-accept').click();
+  await page.getByTestId('fr-name').fill(OWNER.name);
+  await page.getByTestId('fr-password').fill(OWNER.password);
+  await page.getByTestId('fr-password2').fill(OWNER.password);
+  await page.getByTestId('fr-pin').fill(OWNER.pin);
+  await page.getByTestId('fr-pin2').fill(OWNER.pin);
+  await page.getByTestId('fr-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('products-search').fill('Practice Tabs');
+  await expect(page.getByTestId('products-empty')).toBeVisible();
 });
 
 test('a test build still rejects a licence that is not signed by its (test) key', async ({

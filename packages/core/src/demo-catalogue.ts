@@ -52,6 +52,77 @@ function shuffled<T>(items: readonly T[], rand: () => number): T[] {
 }
 
 /**
+ * Well-known Uganda pharmacy best-sellers, matched by brand text in the NDA dictionary (case
+ * insensitive). Each pattern takes up to `take` entries, current-register ones first, so Panadol
+ * Extra (2024 register only) is found. "Load sample data" puts these FIRST, so they get stock and
+ * sales history. Names only: nothing clinical. A pattern that matches nothing is skipped.
+ */
+export const DEMO_BEST_SELLERS: ReadonlyArray<{ match: RegExp; take: number }> = [
+  { match: /^panadol (extra|advance|night|baby)/i, take: 6 },
+  { match: /^panadol\b/i, take: 3 },
+  { match: /^hedon\b/i, take: 2 },
+  { match: /^mara ?moja\b/i, take: 1 },
+  { match: /^action\b(?! double)/i, take: 2 },
+  { match: /^cetamol\b/i, take: 3 },
+  { match: /\bparacetamol\b/i, take: 3 },
+  { match: /^coartem\b/i, take: 3 },
+  { match: /artemether.*lumefantrine/i, take: 3 },
+  { match: /^amoxil\b/i, take: 2 },
+  { match: /\bamoxicillin\b/i, take: 3 },
+  { match: /^augmentin\b/i, take: 3 },
+  { match: /^flagyl\b/i, take: 2 },
+  { match: /\bmetronidazole\b/i, take: 2 },
+  { match: /^(ors|oral rehydration)\b/i, take: 2 },
+  { match: /\bzinc\b/i, take: 3 },
+  { match: /^septrin\b/i, take: 2 },
+  { match: /cotrimoxazole/i, take: 2 },
+  { match: /^zentel\b/i, take: 2 },
+  { match: /albendazole/i, take: 2 },
+  { match: /\bibuprofen\b/i, take: 3 },
+  { match: /\bcough\b|\bsyrup\b.*(cough|expectorant)|benylin|piriton/i, take: 4 },
+  { match: /^vitamin c\b/i, take: 2 },
+  { match: /^(lydia|postinor|marvelon|microgynon|depo[- ]provera)/i, take: 5 },
+  { match: /^eno\b/i, take: 1 },
+  { match: /^strepsils\b/i, take: 2 },
+  { match: /^diclofenac\b/i, take: 2 },
+];
+
+export interface AllDemoSelection {
+  specs: DemoProductSpec[];
+  /** How many of the first specs are the curated best-sellers (they get stock and sales first). */
+  bestSellers: number;
+}
+
+/**
+ * "Load sample data" (P1c): EVERY usable product of the dictionary (human, herbal, local traditional;
+ * registrations that are no longer current included) plus every built-in non-drug item. Usable means
+ * a brand and at least one pack. Deterministic: the curated best-sellers first, then the rest in
+ * register order. Nothing is invented: identities are the register's own.
+ */
+export function selectAllDemoProducts(entries: readonly NdaEntry[]): AllDemoSelection {
+  const usable = entries.filter((e) => e.packs.length > 0 && e.brand);
+  const taken = new Set<string>();
+  const first: DemoProductSpec[] = [];
+  for (const { match, take } of DEMO_BEST_SELLERS) {
+    const hits = usable
+      .filter((e) => !taken.has(e.nda) && match.test(e.brand))
+      .sort((a, b) => Number(b.inCurrentRegister) - Number(a.inCurrentRegister))
+      .slice(0, take);
+    for (const e of hits) {
+      taken.add(e.nda);
+      first.push({ kind: 'nda', entry: e, variant: 0 });
+    }
+  }
+  const rest = usable
+    .filter((e) => !taken.has(e.nda))
+    .map((entry): DemoProductSpec => ({ kind: 'nda', entry, variant: 0 }));
+  const nonDrug = NON_DRUG_ITEMS.map(
+    (item): DemoProductSpec => ({ kind: 'non_drug', item, variant: 0 }),
+  );
+  return { specs: [...first, ...nonDrug, ...rest], bestSellers: first.length + nonDrug.length };
+}
+
+/**
  * Picks `count` real products, deterministically for a seed. Essential medicines first (every
  * generic the app already knows, one entry each in turn, so paracetamol, amoxicillin,
  * artemether-lumefantrine, ORS, zinc and metformin come before the long tail), then the rest of the
@@ -258,7 +329,6 @@ export function planCatalogueProduct(
         isControlled: false,
         coldChain: false,
         therapeuticClass: null,
-        active: true,
       },
       newGeneric: null,
       // No box quantities are known for these, so one unit only; no barcode (a common real case).
@@ -307,7 +377,6 @@ export function planCatalogueProduct(
       isControlled: regClass === 'Controlled',
       coldChain: Boolean(seed?.coldChain),
       therapeuticClass: seed ? seed.therapeuticClass : null,
-      active: true,
     },
     newGeneric: !seed && generic && genericId ? { id: genericId, innName: generic } : null,
     units,

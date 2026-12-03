@@ -8,6 +8,7 @@ import {
   type BatchStatus,
 } from '@dawa/core';
 import type { IndexedProduct, SearchHit } from '@dawa/search';
+import { perfMark } from '../perf-marks.js';
 import type { DawaLedgerDb } from '../db/client.js';
 import type { PosProductRecord, PosUnitOption } from './RetailPos.js';
 import type { PosSearchWorkerPayload, PosSearchWorkerResponse } from './pos-search.worker.js';
@@ -29,18 +30,30 @@ type Db = DawaLedgerDb;
 
 export interface PosCatalogue {
   productsById: ReadonlyMap<string, PosProductRecord>;
+  /** Barcodes of ACTIVE products only. */
   barcodeToProductId: ReadonlyMap<string, string>;
+  /**
+   * Barcodes of discontinued products, with the product's name: a scan of one of these
+   * says "discontinued product" instead of selling it or claiming the barcode is unknown (P1c).
+   */
+  discontinuedBarcodes: ReadonlyMap<string, string>;
 }
 
 /** Where the search index lives (a Web Worker in the app, in memory in tests). */
 export interface SearchPort {
+  /** Start restoring a saved index in the background (optional; the build below falls back safely). */
+  restore?(): void;
   build(products: IndexedProduct[]): Promise<void>;
   updateStock(updates: Array<{ id: string; inStock: boolean }>): Promise<void>;
   search(query: string, limit: number): Promise<SearchHit[]>;
   dispose(): void;
 }
 
-const EMPTY: PosCatalogue = { productsById: new Map(), barcodeToProductId: new Map() };
+const EMPTY: PosCatalogue = {
+  productsById: new Map(),
+  barcodeToProductId: new Map(),
+  discontinuedBarcodes: new Map(),
+};
 const ID_CHUNK = 400;
 
 function chunk<T>(xs: readonly T[], n: number): T[][] {
@@ -96,7 +109,7 @@ export async function loadWholeCatalogue(
 ): Promise<{ catalogue: PosCatalogue; searchable: IndexedProduct[] }> {
   // Only the columns the POS reads: the rows cross from the SQLite worker by structured clone and
   // are decoded on the main thread, so unused columns cost start-up time on a 20,000-product shelf.
-  const [products, generics, units, barcodes, batches] = await Promise.all([
+  const [products, generics, units, barcodes, batches, inactive] = await Promise.all([
     db
       .selectFrom('products')
       .select([
@@ -119,12 +132,25 @@ export async function loadWholeCatalogue(
     db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
     // Same query as `loadBatchesOf`, so an incremental refresh equals a full load.
     batchesWithStock(db).execute(),
+    // Discontinued products (a removed one has no barcodes left): only their names, to answer a scan of their barcode.
+    db
+      .selectFrom('products')
+      .select(['id', 'brand_name'])
+      .where('lifecycle', '=', 'discontinued')
+      .execute(),
   ]);
 
+  const inactiveName = new Map(inactive.map((p) => [p.id, p.brand_name]));
   const genericMap = new Map(generics.map((g) => [g.id, g]));
   const bcMap = new Map<string, string>();
   const barcodesByProduct = new Map<string, string[]>();
+  const discontinuedBarcodes = new Map<string, string>();
   for (const bc of barcodes) {
+    const off = inactiveName.get(bc.product_id);
+    if (off !== undefined) {
+      discontinuedBarcodes.set(bc.code, off);
+      continue;
+    }
     bcMap.set(bc.code, bc.product_id);
     const list = barcodesByProduct.get(bc.product_id) ?? [];
     list.push(bc.code);
@@ -186,7 +212,10 @@ export async function loadWholeCatalogue(
       salesFreq: 1,
     });
   }
-  return { catalogue: { productsById, barcodeToProductId: bcMap }, searchable };
+  return {
+    catalogue: { productsById, barcodeToProductId: bcMap, discontinuedBarcodes },
+    searchable,
+  };
 }
 
 /** The batches (with their stock) of just these products. */
@@ -268,8 +297,16 @@ export class PosCatalogueStore {
     // Cleared BEFORE reading: a change that lands while this load runs marks it stale again.
     this.stale = false;
     const db = await this.deps.getDb();
+    perfMark('catalogue-load-start');
+    // The saved search index (if any) is restored and built in the search worker WHILE the database
+    // is read below; `build` then keeps it only if the documents read are identical (PERF1). Worth
+    // it only when the worker can really run beside the main thread (measured: it saves 50 to
+    // 100 ms on 4+ threads and costs about as much on one busy core).
+    if ((navigator.hardwareConcurrency ?? 1) >= 4) this.port().restore?.();
     const { catalogue, searchable } = await loadWholeCatalogue(db, this.today());
+    perfMark('catalogue-read');
     await this.port().build(searchable);
+    perfMark('index-built');
     this.fullFor = version;
     this.set(catalogue);
     return catalogue;
@@ -415,6 +452,7 @@ export function createWorkerSearchPort(): SearchPort {
     });
   };
   return {
+    restore: () => void call({ kind: 'restore' }).catch(() => undefined),
     build: async (products) => void (await call({ kind: 'build', products })),
     updateStock: async (updates) => void (await call({ kind: 'updateStock', updates })),
     search: (query, limit) => call<SearchHit[]>({ kind: 'search', query, limit }),

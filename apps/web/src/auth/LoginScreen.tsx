@@ -1,3 +1,5 @@
+import { perfMark } from '../perf-marks.js';
+import { PoweredBy } from '../components/PoweredBy.js';
 import { Button, GlassPanel } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { ROLE_LABELS, type AuthService, type SignInUser, type VerifyResult } from '@dawa/core';
@@ -47,7 +49,11 @@ export function LoginScreen({
   const pinRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    void service.listUsers({ activeOnly: true }).then((u) => setUsers(u.filter((x) => x.hasPin)));
+    void service.listUsers({ activeOnly: true }).then((u) => {
+      setUsers(u.filter((x) => x.hasPin));
+      // The names are about to be on screen: the sign-in screen is usable (start-up timing, PERF1).
+      requestAnimationFrame(() => perfMark('login-ready'));
+    });
   }, [service]);
 
   useEffect(() => {
@@ -168,6 +174,7 @@ export function LoginScreen({
             {message}
           </div>
         )}
+        <PoweredBy />
       </GlassPanel>
     </div>
   );

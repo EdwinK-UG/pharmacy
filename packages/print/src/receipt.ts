@@ -1,4 +1,4 @@
-import { EscPosBuilder } from './escpos.js';
+import { EscPosBuilder, type CodePage, type CutMode, type DrawerPulse } from './escpos.js';
 import { EN_MESSAGES, type PrintMessages, type WarningCode } from './i18n.js';
 import {
   labelLines,
@@ -14,6 +14,7 @@ import {
   fmtUgx,
   formatKampalaTimestamp,
   padLine,
+  padLines,
   presentOrNull,
   wrapText,
 } from './text.js';
@@ -76,11 +77,45 @@ export type DoseSection = 'list' | 'tearOff' | 'none';
 
 export interface ReceiptOptions {
   dose?: DoseSection;
+  /**
+   * Print the "Powered by DawaTill" credit (default true). Only a deliberately issued licence
+   * (`showAttribution: false`, Q14) turns it off; unlicensed, test and demo builds always print it.
+   */
+  poweredBy?: boolean;
   messages?: PrintMessages;
+  /**
+   * Characters per line (default 42, the conservative 80 mm figure). A 58 mm printer is about 32 and
+   * a full-width 80 mm one 48 (printer presets set it). Kept between 24 and 64.
+   */
+  cols?: number;
+  /** A line or two printed above "Thank you" (the pharmacy's own words); empty prints nothing. */
+  footer?: string;
+  /** The printer's code page, sent once at the start of the job (default cp437). */
+  codePage?: CodePage;
+  /** How the receipt ends (default a partial cut; `none` for printers with no cutter). */
+  cut?: CutMode;
+  /** Open the cash drawer when the sale includes a cash payment (default off). */
+  drawer?: DrawerPulse;
 }
 
 /** 80 mm paper, 72 mm printable, 42 columns of font A (conservative for cheap printers). */
 export const COLS_80MM = 42;
+
+/** Characters per line: a whole number between 24 and 64 (anything else falls back to 42). */
+export function clampCols(cols: number | undefined): number {
+  if (cols === undefined || !Number.isFinite(cols)) return COLS_80MM;
+  return Math.min(64, Math.max(24, Math.trunc(cols)));
+}
+
+/**
+ * The "powered by" credit, the last line of the customer's receipt. Every client build carries it
+ * by default (owner decision 2026-12-02, Q14); only a licence issued with `--no-attribution` omits it. Printers are ASCII-only here, so the separator is a plain hyphen. On a
+ * narrow roll (58 mm is about 32 columns) it drops the address and keeps the name.
+ */
+export function poweredByLine(cols: number): string {
+  const full = 'Powered by DawaTill - dawatill.app';
+  return full.length <= cols ? full : 'Powered by DawaTill'.slice(0, cols);
+}
 
 /** The receipt as styled lines: the customer's receipt, then zero or more tear-off slips. */
 export interface ReceiptLayout {
@@ -157,7 +192,7 @@ export function labelDocumentsFromReceipt(doc: ReceiptDocument): LabelDocument[]
 export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): ReceiptLayout {
   const m = opts.messages ?? EN_MESSAGES;
   const dose = opts.dose ?? 'list';
-  const cols = COLS_80MM;
+  const cols = clampCols(opts.cols);
   const sep: PrintLine = { text: '-'.repeat(cols) };
   const body: PrintLine[] = [];
 
@@ -182,25 +217,26 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   const tin = presentOrNull(doc.tin);
   if (tin) body.push({ text: centerLine(`${m.receipt.tin}: ${tin}`, cols) });
   body.push(sep);
-  body.push({
-    text: padLine(
-      `${m.receipt.receipt}: ${doc.receiptNumber}`,
-      formatKampalaTimestamp(doc.issuedAtIso),
-      cols,
-    ),
-  });
+  for (const text of padLines(
+    `${m.receipt.receipt}: ${doc.receiptNumber}`,
+    formatKampalaTimestamp(doc.issuedAtIso),
+    cols,
+  )) {
+    body.push({ text });
+  }
   body.push({ text: `${m.receipt.cashier}: ${doc.cashierName}` });
   body.push(sep);
 
   for (const line of doc.lines) {
     for (const text of wrapText(line.name, cols)) body.push({ text });
-    body.push({
-      text: padLine(
-        `  ${String(line.qty)} ${line.unitLabel} x ${fmtUgx(line.unitPriceUgx)}`,
-        fmtUgx(line.lineTotalUgx),
-        cols,
-      ),
-    });
+    for (const text of padLines(
+      `${String(line.qty)} ${line.unitLabel} x ${fmtUgx(line.unitPriceUgx)}`,
+      fmtUgx(line.lineTotalUgx),
+      cols,
+      '  ',
+    )) {
+      body.push({ text });
+    }
   }
 
   body.push(sep);
@@ -216,7 +252,7 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
 
   for (const pay of doc.payments) {
     const label = pay.ref ? `${pay.method} (${pay.ref})` : pay.method;
-    body.push({ text: padLine(label, fmtUgx(pay.amountUgx), cols) });
+    for (const text of padLines(label, fmtUgx(pay.amountUgx), cols)) body.push({ text });
   }
   if (doc.changeUgx > 0) {
     body.push({ text: padLine(m.receipt.change, fmtUgx(doc.changeUgx), cols) });
@@ -244,7 +280,13 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   }
 
   body.push(sep);
+  const footer = (opts.footer ?? '').trim();
+  if (footer !== '') {
+    // The footer is at most 120 characters (the settings keep it so), so every line is printed.
+    for (const text of centerWrapped(footer, cols)) body.push({ text });
+  }
   body.push({ text: centerLine(m.receipt.thanks, cols) });
+  if (opts.poweredBy !== false) body.push({ text: centerLine(poweredByLine(cols), cols) });
   if (stamp) {
     body.push(sep);
     for (const text of centerWrapped(stamp, cols)) body.push({ text, bold: true });
@@ -269,12 +311,16 @@ export function formatReceiptText(doc: ReceiptDocument, opts: ReceiptOptions = {
 /** ESC/POS bytes for the 80 mm receipt: init, bold headings, feed and a partial cut. */
 export function formatEscPosReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): Uint8Array {
   const { body, slips } = layoutReceipt(doc, opts);
-  const b = new EscPosBuilder().init().font('A');
+  const b = new EscPosBuilder().init(opts.codePage).font('A');
   for (const l of body) b.line(l.text, { bold: l.bold === true });
   for (const slip of slips) {
     for (const l of slip) b.line(l.text, { bold: l.bold === true });
   }
-  return b.feed(3).cut().build();
+  b.feed(3).cut(opts.cut);
+  // The drawer opens only for a sale with cash in it (a card or mobile-money sale leaves it shut).
+  if (opts.drawer && doc.payments.some((p) => p.method === 'cash' && p.amountUgx > 0))
+    b.drawer(opts.drawer);
+  return b.build();
 }
 
 function linesToHtml(lines: readonly PrintLine[]): string {

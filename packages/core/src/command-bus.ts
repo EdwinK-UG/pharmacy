@@ -36,6 +36,12 @@ import {
 } from './opening-count.js';
 import { guardGrnAutoBatches } from './receiving-guards.js';
 import { guardExpiryForKind } from './product-kind.js';
+import {
+  guardProductKindChange,
+  guardProductLifecycle,
+  guardProductNotRemoved,
+  guardProductsActive,
+} from './product-lifecycle.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
@@ -343,6 +349,53 @@ export class CommandBus {
             );
           }
         }
+      }
+
+      if (
+        cmd.type === 'product.removed' ||
+        cmd.type === 'product.discontinued' ||
+        cmd.type === 'product.reactivated'
+      ) {
+        await guardProductLifecycle(trx, cmd.type, validatedPayload as { productId: string });
+      } else if (cmd.type === 'product.upserted') {
+        await guardProductKindChange(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['product.upserted'],
+        );
+      } else if (
+        cmd.type === 'product_barcode.upserted' ||
+        cmd.type === 'product_unit.upserted' ||
+        cmd.type === 'supplier.alias_learned'
+      ) {
+        await guardProductNotRemoved(
+          trx,
+          (validatedPayload as { productId: string }).productId,
+          cmd.type === 'product_barcode.upserted'
+            ? 'Barcode'
+            : cmd.type === 'product_unit.upserted'
+              ? 'Unit'
+              : 'Supplier alias',
+        );
+      } else if (cmd.type === 'sale.completed') {
+        await guardProductsActive(
+          trx,
+          (validatedPayload as LedgerOpPayloadMap['sale.completed']).lines.map((l) => l.productId),
+          'Sale',
+        );
+      } else if (cmd.type === 'grn.posted') {
+        await guardProductsActive(
+          trx,
+          (validatedPayload as LedgerOpPayloadMap['grn.posted']).lines.map((l) => l.productId),
+          'Receiving',
+        );
+      } else if (cmd.type === 'wholesale.invoice_issued') {
+        await guardProductsActive(
+          trx,
+          (validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued']).lines.map(
+            (l) => l.productId,
+          ),
+          'Wholesale invoice',
+        );
       }
 
       if (cmd.type === 'batch.received') {
