@@ -133,6 +133,15 @@ describe('splitQtyBatch', () => {
     ['', '20 PktA9AAA999', '20 Pkt', 'A9AAA999'],
     ['20 Pkt', 'PktA9AAA999', '20 Pkt', 'A9AAA999'],
     ['10x10', 'KL2305A', '10x10', 'KL2305A'],
+    ['', '10PC123', '', '10PC123'],
+    ['', '12PK1234', '', '12PK1234'],
+    ['', 'PK12345', '', 'PK12345'],
+    ['', 'PKI2301', '', 'PKI2301'],
+    ['5 Pkt', 'PKT2024', '5 Pkt', '2024'],
+    ['5 Pkt 10x10', '', '5 Pkt', ''],
+    ['1 Box 100s', '', '1 Box', ''],
+    ['10 Tabs 100', '', '10 Tabs', ''],
+    ['', '20 PktA9AAA999', '20 Pkt', 'A9AAA999'],
   ])('%s | %s', (q, b, wantQ, wantB) => {
     expect(splitQtyBatch(q, b)).toEqual({ qty: wantQ, batch: wantB });
   });

@@ -627,23 +627,34 @@ const QTY_THEN_BATCH = new RegExp(
   `^\\s*(\\d{1,4})\\s*(${QTY_UNIT_WORD})\\.?\\s*([A-Za-z0-9][A-Za-z0-9/-]*)\\s*$`,
   'i',
 );
-const LEADING_PKT = /^\s*P[kK][tTlI1]s?\.?\s*(?=[A-Za-z0-9/-]{3,})/;
+// In the batch cell only the exact "N Pkt" form (a space after the number) counts: a real batch such
+// as "10PC123" or "12PK1234" must never be read as a quantity.
+const PKT_THEN_BATCH = /^\s*(\d{1,4})\s+(P[kK][tT]s?)\.?\s*([A-Za-z0-9][A-Za-z0-9/-]*)\s*$/;
+const LEADING_PKT = /^\s*Pkt\.?\s*(?=[A-Za-z0-9/-]{3,})/i;
+const QTY_HAS_UNIT = new RegExp(`\\d\\s*${QTY_UNIT_WORD}\\b`, 'i');
+
+/** Pack text ("10x10", "100s", "100") that trails a quantity is not a batch. */
+function looksLikePackText(t: string): boolean {
+  return /^\d+\s*[xX×*]\s*\d+$/.test(t) || /^\d{1,3}s$/i.test(t) || /^\d{1,3}$/.test(t);
+}
 
 /**
  * One OCR box can run the quantity into the batch ("20 PktA9AAA999", "3 Pkt 999999"): it lands in
  * the qty cell (or the batch cell) and the row would read qty 0 and a batch with the unit letters
  * in front. Splits it: qty = the number and unit, batch = the rest. A batch cell that already holds
- * a value is kept; a leading "Pkt" is stripped from a batch.
+ * a value is kept; a leading "Pkt" is stripped from a batch only beside a qty cell with a unit.
  */
 export function splitQtyBatch(qty: string, batch: string): { qty: string; batch: string } {
   let q = qty;
   let b = batch;
+  let split = false;
   const inQty = QTY_THEN_BATCH.exec(q);
   if (inQty?.[1] && inQty[2] && inQty[3] && /\d/.test(inQty[3]) && inQty[3].length >= 3) {
     q = `${inQty[1]} ${inQty[2]}`;
-    if (!b.trim()) b = inQty[3];
+    split = true;
+    if (!b.trim() && !looksLikePackText(inQty[3])) b = inQty[3];
   } else if (!/\d/.test(q)) {
-    const inBatch = QTY_THEN_BATCH.exec(b);
+    const inBatch = PKT_THEN_BATCH.exec(b);
     if (
       inBatch?.[1] &&
       inBatch[2] &&
@@ -653,10 +664,13 @@ export function splitQtyBatch(qty: string, batch: string): { qty: string; batch:
     ) {
       q = `${inBatch[1]} ${inBatch[2]}`;
       b = inBatch[3];
+      split = true;
     }
   }
-  const stripped = b.replace(LEADING_PKT, '');
-  if (stripped !== b && /\d/.test(stripped)) b = stripped;
+  if (split || QTY_HAS_UNIT.test(q)) {
+    const stripped = b.replace(LEADING_PKT, '');
+    if (stripped !== b && /\d/.test(stripped)) b = stripped;
+  }
   return { qty: q.trim(), batch: b.trim() };
 }
 
