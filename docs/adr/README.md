@@ -28,4 +28,6 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [015](015-final-review-b-desktop-shell.md) | Final review fixes B (desktop shell) | Accepted | Final review |
 | [016](016-cloudflare-hosting-and-test-licence.md) | Cloudflare hosting, three environments and the test licence | Accepted | H1 |
 | [018](018-product-lifecycle.md) | Removing, discontinuing and reactivating products (append-only ledger) | Accepted | P1c |
-| [019](019-in-app-updates.md) | In-app updates (signed, per-brand feeds, backup first) | Accepted | UPD1 |
+| [019](019-phone-count.md) | Counting with staff phones (file-based, no sync, no licence on the phone) | Accepted | P1d |
+| [020](020-printer-presets-and-setup-template.md) | Printer model presets and the setup template | Accepted | PRINT1 |
+| [021](021-in-app-updates.md) | In-app updates (signed, per-brand feeds, backup first) | Accepted | UPD1 |

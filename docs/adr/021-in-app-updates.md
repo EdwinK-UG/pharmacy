@@ -1,4 +1,4 @@
-# ADR-019: In-app updates (UPD1)
+# ADR-021: In-app updates (UPD1)
 
 - Status: Accepted
 - Milestone: UPD1

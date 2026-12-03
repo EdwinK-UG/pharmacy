@@ -78,6 +78,8 @@ export interface RawBytesOptions {
    */
   labelLanguage?: 'escpos' | 'tspl';
   tspl?: TsplOptions;
+  /** Defaults for every receipt of this printer (columns, code page, cut, cash drawer, footer). */
+  receipt?: ReceiptOptions;
 }
 
 export class RawBytesTransport implements PrinterTransport {
@@ -89,7 +91,7 @@ export class RawBytesTransport implements PrinterTransport {
   ) {}
 
   printReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): Promise<void> {
-    return this.write(formatEscPosReceipt(doc, opts), 'receipt');
+    return this.write(formatEscPosReceipt(doc, { ...this.options.receipt, ...opts }), 'receipt');
   }
 
   printLabels(docs: readonly LabelDocument[], size: LabelSize): Promise<void> {

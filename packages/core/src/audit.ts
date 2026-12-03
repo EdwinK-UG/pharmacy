@@ -138,7 +138,7 @@ export function describeOp(type: string, payload: unknown): string {
     }
     case 'opening_stock.counted': {
       const c = p as LedgerOpPayloadMap['opening_stock.counted'];
-      return `Opening stock counted: ${String(c.unitQty)} ${c.unitLevel} of ${c.productId}${c.sectionLabel ? ` (${c.sectionLabel})` : ''}${c.batchAuto ? ', automatic batch id' : ''}`;
+      return `Opening stock counted: ${String(c.unitQty)} ${c.unitLevel} of ${c.productId}${c.sectionLabel ? ` (${c.sectionLabel})` : ''}${c.batchAuto ? ', automatic batch id' : ''}${c.counterName ? `, counted by ${c.counterName} on a phone at ${c.countedAt}` : ''}`;
     }
     case 'opening_stock.voided': {
       const v = p as LedgerOpPayloadMap['opening_stock.voided'];
