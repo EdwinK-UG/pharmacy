@@ -87,16 +87,15 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
 
   await phoneCtx.setOffline(true); // from here on, no signal in the back store
 
-  // Line 1: a barcode of a pack product.
-  await phone.getByTestId('pc-search').fill('6161100123456');
+  // Line 1: a GS1 pack code: the product is found by its barcode and batch and expiry fill in.
+  await phone.getByTestId('pc-search').fill('(01)06161100123456(17)280630(10)B-100(21)777');
   await phone.getByTestId('pc-search').press('Enter');
   await expect(phone.getByTestId('pc-form')).toContainText('Panadol Extra');
+  await expect(phone.getByTestId('oc-expiry')).toHaveValue('06/2028');
+  await expect(phone.getByTestId('oc-batch')).toHaveValue('B-100');
+  await expect(phone.getByTestId('oc-batch-from-pack')).toBeVisible();
   await phone.getByTestId('oc-qty').fill('3');
   await phone.getByTestId('oc-unit').selectOption({ index: 0 });
-  await phone.getByTestId('pc-save').click();
-  await expect(phone.getByTestId('pc-error')).toContainText('Expiry is required');
-  await phone.getByTestId('oc-expiry').fill('06/2028');
-  await phone.getByTestId('oc-batch').fill('B-100');
   await phone.getByTestId('pc-save').click();
   await expect(phone.getByTestId('pc-line')).toHaveCount(1);
 
@@ -104,6 +103,8 @@ test('phone count: pack out, count on a phone offline, count file back, review, 
   await phone.getByTestId('pc-search').fill('zinco');
   await phone.getByTestId('pc-suggestion-product').first().click();
   await phone.getByTestId('oc-qty').fill('5');
+  await phone.getByTestId('pc-save').click();
+  await expect(phone.getByTestId('pc-error')).toContainText('Expiry is required');
   await phone.getByTestId('oc-expiry').fill('01/2020');
   await expect(phone.getByTestId('oc-expired-note')).toBeVisible();
   await phone.getByTestId('pc-save').click();

@@ -742,6 +742,11 @@ by itself.
    first, then register entries that are not yet in your catalogue (marked **New · from NDA
    register**). A product that is not in the catalogue is created right there, prefilled from the
    register (§14.1) and with its price set by you.
+   **A pack with a 2D code (GS1 DataMatrix)**: scan the 2D code instead of typing. It finds the
+   product by its barcode and fills the **batch** and **expiry** from the pack; both are marked
+   *from the pack code* and stay editable (editing one removes its mark). The serial number in the
+   code is never used as a batch. The same happens on **Receive**: scan the box in *Scan-to-tick* and
+   a blank batch or expiry on the matching line is filled and marked.
 3. Enter the **quantity** in any unit (boxes, strips, pieces), the **expiry** (required: type
    `06/2028`), the **batch** if the pack shows one, and the **cost** if you know it (both optional).
    **Enter** adds the line. A pack with no batch number gets an **automatic batch id** (§14.5).
@@ -793,7 +798,8 @@ review there. Several phones can count different shelves at the same time.
 2. Type **your name** and the **shelf or section** you are counting. **Start counting**.
 3. **Scan** each pack with the camera (**Scan**), or type the name or barcode. Enter the **quantity**,
    the **expiry** (`06/2028`) and the **batch** if the pack shows one, exactly as on the computer
-   (§14.2). A pack already counted on this phone warns you.
+   (§14.2). A pack that has a 2D code fills the batch and expiry for you, marked "from the pack code":
+   check them against the printing. A pack already counted on this phone warns you.
 4. A barcode that is **not in your list** is kept as a **new item**: type its name (suggestions from
    the drug register appear) and the details; the computer will create it later.
 5. Everything is saved on the phone as you go. If the phone restarts or has no signal, nothing is lost.

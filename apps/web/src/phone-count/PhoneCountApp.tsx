@@ -10,7 +10,7 @@ import {
 } from '@dawa/core';
 import { ndaEntryDetail, ndaEntryLabel, type NdaEntry } from '@dawa/core/reference';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { barcodeFromScan } from '../products/scan-code.js';
+import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../products/scan-code.js';
 import { loadNdaDictionary, searchNda } from '../reference/nda-client.js';
 import { useServiceWorker } from '../pwa.js';
 import { CountLineFields, type CountLineValues } from '../stock/CountLineFields.js';
@@ -149,14 +149,30 @@ export function PhoneCountApp() {
     };
   }, [typed]);
 
-  function startDraftForProduct(p: CountPackProduct, barcode: string) {
+  /** Batch and expiry a GS1 pack code carries, as form values (marked "from the pack code"). */
+  function packValues(pack: PackFields | null): Partial<CountLineValues> {
+    return {
+      ...(pack?.expiryField ? { expiry: pack.expiryField, expiryFromPack: true } : {}),
+      ...(pack?.batchNo ? { batch: pack.batchNo, batchFromPack: true } : {}),
+    };
+  }
+
+  function startDraftForProduct(
+    p: CountPackProduct,
+    barcode: string,
+    pack: PackFields | null = null,
+  ) {
     const top = [...p.units].sort((a, b) => b.baseQty - a.baseQty)[0];
     setDraft({
       item: { productId: p.id, barcode, mayHaveNoExpiry: isNonMedicine(p.kind) },
       title: p.name,
       subtitle: [p.strength, p.form].filter(Boolean).join(' · '),
       units: p.units,
-      values: { ...EMPTY_VALUES, unitLevel: top?.level ?? p.units[0]?.level ?? '' },
+      values: {
+        ...EMPTY_VALUES,
+        unitLevel: top?.level ?? p.units[0]?.level ?? '',
+        ...packValues(pack),
+      },
       countedAt: new Date().toISOString(),
       editingLineId: null,
     });
@@ -165,7 +181,12 @@ export function PhoneCountApp() {
     window.setTimeout(() => qtyRef.current?.focus(), 0);
   }
 
-  function startDraftForNew(name: string, barcode: string, nda?: NdaEntry) {
+  function startDraftForNew(
+    name: string,
+    barcode: string,
+    nda?: NdaEntry,
+    pack: PackFields | null = null,
+  ) {
     setDraft({
       item: {
         newItem: {
@@ -180,7 +201,7 @@ export function PhoneCountApp() {
       title: name,
       subtitle: barcode ? `New item · barcode ${barcode}` : 'New item',
       units: NEW_UNITS,
-      values: { ...EMPTY_VALUES, unitLevel: 'pack' },
+      values: { ...EMPTY_VALUES, unitLevel: 'pack', ...packValues(pack) },
       countedAt: new Date().toISOString(),
       editingLineId: null,
     });
@@ -193,11 +214,12 @@ export function PhoneCountApp() {
   function handleCode(raw: string) {
     const code = barcodeFromScan(raw);
     if (!code) return;
+    const pack = packFieldsFromScan(raw);
     const hit = index.byBarcode.get(code);
-    if (hit) return startDraftForProduct(hit, code);
+    if (hit) return startDraftForProduct(hit, code, pack);
     if (/^\d{6,14}$/.test(code)) {
       setNotice(`The barcode ${code} is not in the count pack: it will be recorded as a new item.`);
-      return startDraftForNew('', code);
+      return startDraftForNew('', code, undefined, pack);
     }
     setQuery(code);
   }
@@ -451,7 +473,8 @@ export function PhoneCountApp() {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          if (/^\d{6,}$/.test(typed)) handleCode(typed);
+                          if (/^\d{6,}$/.test(typed) || packFieldsFromScan(typed))
+                            handleCode(typed);
                           else if (packHits[0]) startDraftForProduct(packHits[0], '');
                         }
                       }}
