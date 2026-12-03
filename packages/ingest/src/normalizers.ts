@@ -64,6 +64,22 @@ export function normalizeExpiry(raw: string): string | null {
   return normalizeExpiryStrict(raw) ?? normalizeExpiryStrict(repairExpiryText(raw));
 }
 
+/**
+ * True when `normalizeExpiry` could read the cell only through its forgiving second pass (an OCR
+ * slip repaired: `0ct`, `SEP27`, stray marks). Such a value is a guess: show it amber.
+ */
+export function expiryNeededRepair(raw: string): boolean {
+  if (normalizeExpiry(raw) === null) return false;
+  if (normalizeExpiryStrict(raw) === null) return true;
+  // Read strictly, but through a guessed month (`0CT`, `OET`): still a guess.
+  const tokens = raw
+    .toUpperCase()
+    .replace(/^\s*(EXP(?:IRY)?|BEST\s+BEFORE|BB|USE\s+BY)[:.\s-]*/i, '')
+    .split(/[-/.\s]+/)
+    .filter((t) => /[A-Z]/.test(t) && t.length >= 3 && t.length <= 4);
+  return tokens.some((t) => MONTH_ABBR[t] === undefined);
+}
+
 const MONTH_NAMES: Record<string, string> = {
   JANUARY: 'JAN',
   FEBRUARY: 'FEB',

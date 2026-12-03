@@ -1,5 +1,6 @@
 import {
   cleanBatchCell,
+  expiryNeededRepair,
   normalizeBatchNo,
   normalizeExpiry,
   normalizeInvoiceDate,
@@ -458,6 +459,7 @@ function parsePage(
 
   const lines: DraftInvoiceLine[] = [];
   const confidences: CellConfidence[] = [];
+  const fit: Array<boolean | null> = [];
 
   if (columns) {
     const cols = columns;
@@ -531,7 +533,24 @@ function parsePage(
       if (invoicedQty === 0 && unitCostUgx === 0 && lineTotalUgx === 0) continue;
       // Without a header row the page may contain header text with numbers in it (a phone
       // number, a date): a table line has a quantity and a price.
-      if (!hasHeaderRow && (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed))) continue;
+      if (!hasHeaderRow) {
+        if (invoicedQty === 0 || (unitCostUgx === 0 && !amountParsed)) continue;
+        // With no header to confirm the columns (a saved layout, carried columns) a table line is
+        // stricter: a name with letters in it and, for a SAVED layout (not columns carried from page 1 of the same
+        // invoice), figures that agree with each other. Junk read
+        // through a layout that does not fit the page (sideways, wrong supplier) fails this.
+        const letters = description.replace(/[^A-Za-z]/g, '').length;
+        // A saved layout is checked hardest (it may not fit the page at all); columns carried from
+        // page 1 of the same invoice only need a name.
+        if (layout?.source === 'template' ? letters < 3 : description.trim().length < 2) continue;
+      }
+      // For a saved layout: does qty x rate = amount on this row? (used page-wide below, not per row)
+      fit.push(
+        invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
+          ? Math.abs(invoicedQty * unitCostUgx - amountParsed) <=
+              Math.max(1, invoicedQty * unitCostUgx * 0.005)
+          : null,
+      );
 
       let arithmetic: DraftInvoiceLine['arithmetic'];
       if (flags.rowCheck) {
@@ -574,6 +593,16 @@ function parsePage(
       for (const [field, rawText, ok, colKey] of fields) {
         let confidence = confOf(colKey, ok);
         if (field === 'batchNo' && batchClean?.struck) confidence = Math.min(confidence, 0.5);
+        // An expiry that was only readable after repairing an OCR slip is a guess: amber (FEFO and
+        // the expired-stock block depend on it).
+        if (
+          field === 'expiryDate' &&
+          flags.cleanup &&
+          expiryDate !== null &&
+          expiryNeededRepair(expRaw)
+        ) {
+          confidence = Math.min(confidence, 0.6);
+        }
         if (
           arithmetic === 'mismatch' &&
           (field === 'invoicedQty' || field === 'unitCostUgx' || field === 'lineTotalUgx')
@@ -585,6 +614,24 @@ function parsePage(
     }
   }
 
+  if (layout?.source === 'template') {
+    // Does the saved layout fit this page? Of the rows that have qty, rate and amount, at least
+    // 60 % must agree (qty x rate = amount). A genuinely misread row then stays, amber, instead of
+    // vanishing; a layout that fits nothing (sideways page, other supplier) yields no lines.
+    const full = fit.filter((f): f is boolean => f !== null);
+    const agreeing = full.filter(Boolean).length;
+    if (full.length > 0 && agreeing / full.length < 0.6) {
+      return {
+        supplierName,
+        invoiceNo,
+        invoiceDate,
+        declaredTotal,
+        lines: [],
+        confidences: [],
+        layout,
+      };
+    }
+  }
   return { supplierName, invoiceNo, invoiceDate, declaredTotal, lines, confidences, layout };
 }
 
