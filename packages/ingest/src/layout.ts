@@ -980,10 +980,11 @@ export function pairRowsByOrder(
   if (!(pitch > 0)) return null;
   const dy = L.map((r, i) => (R[i] as TextRow).y - r.y);
   if (dy.some((d) => Math.abs(d) > 2.5 * pitch)) return null;
-  // Drift builds up from somewhere: at least one line must sit in line already. Two extra lines (a heading
+  // Drift builds up from the top, where the header slope has lined the rows up: the FIRST line must sit in
+  // line already (a heading above the table puts it a whole line off). Two extra lines (a heading
   // above the first row, a sub-total below the last) shift everything by about one line and would pass
   // the smoothness test, and pairing them would give every name its neighbour's figures.
-  if (Math.min(...dy.map((d) => Math.abs(d))) > 0.4 * pitch) return null;
+  if (Math.abs(dy[0] as number) > 0.4 * pitch) return null;
   for (let i = 1; i < dy.length; i++) {
     if (Math.abs((dy[i] as number) - (dy[i - 1] as number)) > 0.35 * pitch) return null;
   }

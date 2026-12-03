@@ -3,6 +3,8 @@ import {
   estimateHeaderSlope,
   estimateRowSlope,
   parsePhotoLayout,
+  clusterTokensIntoRows,
+  pairRowsByOrder,
   reconstructInvoiceFromPages,
   reconstructInvoiceFromPositionedTokens,
   serializePhotoLayout,
@@ -245,6 +247,35 @@ describe('pairing by order is not fooled by a heading and a sub-total', () => {
     expect(d.pageStats[0]?.pairedByOrder).toBe(false);
     const named = d.lines.filter((l) => l.description.startsWith('PRODUCT'));
     expect(named.map((l) => l.invoicedQty)).toEqual([2, 3, 4, 5, 6, 7]);
+  });
+});
+
+describe('pairing by order: a heading, an unlabelled figures line and drift together', () => {
+  it('refuses when the first line is not in line (the offset shrinks to the last line only)', () => {
+    const t = (text: string, x: number, y: number): PositionedTextToken => ({
+      text,
+      x,
+      y,
+      width: Math.max(10, text.length * 10),
+      height: 24,
+      confidence: 0.9,
+    });
+    const tokens: PositionedTextToken[] = [t('TABLETS', 140, 0)];
+    for (let i = 0; i < 10; i++) tokens.push(t(`PRODUCT ${String(i)} CAPS`, 140, 42 * (i + 1)));
+    // the figures of row i sit on row i (one line below the heading), drifting up to 0.65 line by the
+    // last row; an extra figures line under the table lands within 0.4 line of the last name
+    for (let i = 0; i < 10; i++) {
+      const y = 42 * (i + 1) - 42 * 0.65 * (i / 9) - 42;
+      tokens.push(t(String(i + 2), 470, y + 42), t('2,000.00', 870, y + 42));
+    }
+    tokens.push(t('54,000.00', 870, 42 * 11 - 27));
+    const rows = clusterTokensIntoRows(tokens, undefined, { center: true });
+    const columns = [
+      { key: 'description' as const, xMin: -Infinity, xMax: 460 },
+      { key: 'invoicedQty' as const, xMin: 460, xMax: 800 },
+      { key: 'unitCostUgx' as const, xMin: 800, xMax: Infinity },
+    ];
+    expect(pairRowsByOrder(rows, 0, columns, true)).toBeNull();
   });
 });
 
