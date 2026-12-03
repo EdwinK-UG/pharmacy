@@ -1,0 +1,162 @@
+import { Input } from '../ui/components.js';
+
+/**
+ * The fields of one counted line: quantity, the unit it was counted in, expiry, batch and cost.
+ * Used by the count screen on the PC and by the phone counting mode, so a rule or an autofill added
+ * here (a scanned GS1 pack filling expiry and batch, say) works in both.
+ */
+
+export interface CountLineValues {
+  qty: string;
+  unitLevel: string;
+  expiry: string;
+  /** A non-medicine with no expiry date on it (a cannula, gloves). Medicines always need one. */
+  noExpiry: boolean;
+  batch: string;
+  cost: string;
+  /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
+  batchFromPack?: boolean;
+  expiryFromPack?: boolean;
+}
+
+export function CountLineFields({
+  values,
+  onChange,
+  units,
+  unitName,
+  nonMedicine,
+  autoBatchAllowed,
+  expired,
+  qtyRef,
+}: {
+  values: CountLineValues;
+  onChange: (patch: Partial<CountLineValues>) => void;
+  units: ReadonlyArray<{ level: string; name: string }>;
+  /** Name of the selected unit, for the cost label. */
+  unitName: string | undefined;
+  nonMedicine: boolean;
+  autoBatchAllowed: boolean;
+  /** The typed expiry has already passed. */
+  expired: boolean;
+  qtyRef?: React.Ref<HTMLInputElement>;
+}) {
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div>
+          <label htmlFor="oc-qty" className="ds-field-label">
+            Quantity *
+          </label>
+          <Input
+            id="oc-qty"
+            ref={qtyRef}
+            data-testid="oc-qty"
+            inputMode="numeric"
+            value={values.qty}
+            onChange={(e) => onChange({ qty: e.target.value })}
+          />
+        </div>
+        <div>
+          <label htmlFor="oc-unit" className="ds-field-label">
+            Counted in
+          </label>
+          <select
+            id="oc-unit"
+            data-testid="oc-unit"
+            value={values.unitLevel}
+            onChange={(e) => onChange({ unitLevel: e.target.value })}
+            className="ds-input"
+          >
+            {units.map((u) => (
+              <option key={u.level} value={u.level}>
+                {u.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="oc-expiry" className="ds-field-label">
+            Expiry (MM/YYYY) {nonMedicine ? '' : '*'}
+          </label>
+          <Input
+            id="oc-expiry"
+            data-testid="oc-expiry"
+            placeholder={values.noExpiry ? 'No expiry' : '06/2028'}
+            disabled={values.noExpiry}
+            value={values.noExpiry ? '' : values.expiry}
+            onChange={(e) => onChange({ expiry: e.target.value, expiryFromPack: false })}
+          />
+          {values.expiryFromPack && (
+            <div
+              data-testid="oc-expiry-from-pack"
+              className="mt-1 text-[11px] text-fg-3"
+              title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+            >
+              from the pack code
+            </div>
+          )}
+          {nonMedicine && (
+            <label className="mt-1 flex items-center gap-1 text-xs text-fg-3">
+              <input
+                type="checkbox"
+                data-testid="oc-no-expiry"
+                checked={values.noExpiry}
+                onChange={(e) => onChange({ noExpiry: e.target.checked })}
+              />
+              No expiry on it
+            </label>
+          )}
+        </div>
+        <div>
+          <label htmlFor="oc-batch" className="ds-field-label">
+            Batch (optional)
+          </label>
+          <Input
+            id="oc-batch"
+            data-testid="oc-batch"
+            placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
+            value={values.batch}
+            onChange={(e) => onChange({ batch: e.target.value, batchFromPack: false })}
+          />
+          {values.batchFromPack && (
+            <div
+              data-testid="oc-batch-from-pack"
+              className="mt-1 text-[11px] text-fg-3"
+              title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+            >
+              from the pack code
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div>
+          <label htmlFor="oc-cost" className="ds-field-label">
+            Cost per {unitName ?? 'unit'} (UGX, optional)
+          </label>
+          <Input
+            id="oc-cost"
+            data-testid="oc-cost"
+            inputMode="numeric"
+            value={values.cost}
+            onChange={(e) => onChange({ cost: e.target.value })}
+          />
+        </div>
+        <div className="col-span-2 flex items-end gap-2 text-xs text-fg-3 sm:col-span-3">
+          {expired && (
+            <span data-testid="oc-expired-note" className="text-[color:var(--ds-expired,#b91c1c)]">
+              This date has passed: the stock is counted but blocked from sale. Write it off from
+              Stock adjust.
+            </span>
+          )}
+          {!values.batch.trim() && autoBatchAllowed && !expired && (
+            <span>
+              No batch typed: the app makes an automatic batch id and flags it. A recall cannot find
+              it by number.
+            </span>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}

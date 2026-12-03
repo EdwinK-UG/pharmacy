@@ -1,4 +1,4 @@
-# ADR-019: Printer model presets and the setup template
+# ADR-020: Printer model presets and the setup template
 
 - **Status:** Accepted
 - **Date:** 2026-12-03

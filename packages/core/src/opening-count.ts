@@ -171,6 +171,11 @@ export interface OpeningCountInput {
   gtin?: string | null;
   /** When the quantity was seen on the shelf (default: now). */
   countedAtIso?: string;
+  /** Phone import (P1d): who counted, and which file it came from. */
+  counterName?: string | null;
+  importFileHash?: string | null;
+  /** Phone import (P1d): ids made from the phone's line id, so importing a line twice is the same line. */
+  ids?: { entryId: string; batchId: string; movementId: string };
 }
 
 export interface OpeningCountResult {
@@ -217,8 +222,8 @@ async function buildCountedPayload(
   }
   const cost = input.costPerUnitUgx ?? 0;
   const costPerBase = cost > 0 ? (divRoundHalfUpUgx(ugx(cost), unit.base_qty) as number) : 0;
-  const entryId = `oc-${generateUlid(nowMs)}`;
-  const batchId = `batch-${generateUlid(nowMs)}`;
+  const entryId = input.ids?.entryId ?? `oc-${generateUlid(nowMs)}`;
+  const batchId = input.ids?.batchId ?? `batch-${generateUlid(nowMs)}`;
   return {
     payload: {
       entryId,
@@ -226,7 +231,7 @@ async function buildCountedPayload(
       sectionLabel: input.sectionLabel?.trim() || null,
       productId: input.productId,
       batchId,
-      movementId: `mov-oc-${generateUlid(nowMs)}`,
+      movementId: input.ids?.movementId ?? `mov-oc-${generateUlid(nowMs)}`,
       batchNo,
       batchAuto,
       expiryDate: input.expiryDate,
@@ -235,6 +240,8 @@ async function buildCountedPayload(
       unitLevel: input.unitLevel,
       unitQty: input.unitQty,
       gtin: input.gtin ?? null,
+      ...(input.counterName ? { counterName: input.counterName } : {}),
+      ...(input.importFileHash ? { importFileHash: input.importFileHash } : {}),
       countedAt: input.countedAtIso ?? new Date(nowMs).toISOString(),
     },
     result: { entryId, batchId, batchNo, batchAuto },
