@@ -957,7 +957,8 @@ export function pairRowsByOrder(
 ): TextRow[] | null {
   let end = rows.length;
   for (let i = start; i < rows.length; i++) {
-    if (TOTAL_ROW.test(rowText(rows[i] as TextRow))) {
+    const text = rowText(rows[i] as TextRow);
+    if (TOTAL_ROW.test(text) || SUMMARY_ROW.test(text)) {
       end = i;
       break;
     }
@@ -979,6 +980,10 @@ export function pairRowsByOrder(
   if (!(pitch > 0)) return null;
   const dy = L.map((r, i) => (R[i] as TextRow).y - r.y);
   if (dy.some((d) => Math.abs(d) > 2.5 * pitch)) return null;
+  // Drift builds up from somewhere: at least one line must sit in line already. Two extra lines (a heading
+  // above the first row, a sub-total below the last) shift everything by about one line and would pass
+  // the smoothness test, and pairing them would give every name its neighbour's figures.
+  if (Math.min(...dy.map((d) => Math.abs(d))) > 0.4 * pitch) return null;
   for (let i = 1; i < dy.length; i++) {
     if (Math.abs((dy[i] as number) - (dy[i - 1] as number)) > 0.35 * pitch) return null;
   }
@@ -1070,7 +1075,9 @@ function parsePage(
   const tableStart = hasHeaderRow && header ? header.headerRowIndex + 1 : 0;
   let rowsPairedByOrder = false;
   if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
-    const paired = pairRowsByOrder(rows, tableStart, columns, true);
+    // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
+    const pairFrom = header ? Math.max(tableStart, header.headerRowIndex + 1) : tableStart;
+    const paired = pairRowsByOrder(rows, pairFrom, columns, true);
     if (paired) {
       rows = paired;
       rowsPairedByOrder = true;
@@ -1222,7 +1229,19 @@ function parsePage(
       let qtyFromName = false;
       if (flags.cleanup && qtyRaw === '' && (costRaw || amountRaw)) {
         const m = NAME_ENDS_WITH_QTY.exec(description);
-        if (m?.[1] && m[2] && m[3]) {
+        const nq = m?.[2] ? Number(m[2]) : 0;
+        const nr = normalizeUgxCell(costRaw) ?? 0;
+        const na = normalizeUgxCell(amountRaw) ?? 0;
+        // only when qty x rate = amount: a pack size in the name ("6 Tabs", "100 NOS") does not agree
+        if (
+          m?.[1] &&
+          m[2] &&
+          m[3] &&
+          nq > 0 &&
+          nr > 0 &&
+          na > 0 &&
+          Math.abs(nq * nr - na) <= Math.max(1, na * 0.005)
+        ) {
           description = m[1].trim();
           qtyRaw = `${m[2]} ${m[3]}`;
           qtyFromName = true;

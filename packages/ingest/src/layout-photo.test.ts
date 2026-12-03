@@ -216,6 +216,38 @@ describe('qty and batch run into one OCR box (private-run finding)', () => {
   });
 });
 
+describe('pairing by order is not fooled by a heading and a sub-total', () => {
+  it('leaves a correct read alone when two extra lines (a heading, a charge line) make the counts equal', () => {
+    const rows: RowA[] = Array.from({ length: 6 }, (_, i) => ({
+      n: i + 1,
+      desc: `PRODUCT ${String(i + 1)} CAPS`,
+      qty: `${String(i + 2)} Pkt`,
+      batch: `BT${String(1000 + i)}A`,
+      exp: `28-Feb-2${String(i)}`,
+      rate: '2,000.00',
+      amount: `${(2000 * (i + 2)).toLocaleString('en-US')}.00`,
+    }));
+    const page = layoutAPage(rows, true, false);
+    const lastY = Math.max(...page.map((t) => t.y));
+    const topY = 284; // first table row
+    // a heading one line above the first row would collide: move the table down one line
+    const shifted = page.map((t) => (t.y >= topY ? { ...t, y: t.y + 42 } : t));
+    const heading = tok('TABLETS', 140, topY);
+    const subtotal = [
+      tok('Carriage charges', 700, lastY + 42 + 42),
+      rtok('54,000.00', 1120, lastY + 42 + 42),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [{ tokens: [...shifted, heading, ...subtotal], width: 1240 }],
+      'T1_OCR',
+      { flags: { cleanup: true } },
+    );
+    expect(d.pageStats[0]?.pairedByOrder).toBe(false);
+    const named = d.lines.filter((l) => l.description.startsWith('PRODUCT'));
+    expect(named.map((l) => l.invoicedQty)).toEqual([2, 3, 4, 5, 6, 7]);
+  });
+});
+
 describe('qty read as the end of the name', () => {
   const rows: RowA[] = [1, 2, 3].map((n) => ({
     n,
@@ -248,6 +280,28 @@ describe('qty read as the end of the name', () => {
     expect(d.pageStats[0]?.qtyFromName).toBe(3);
     const qtyConf = d.confidences.filter((c) => c.field === 'invoicedQty').map((c) => c.confidence);
     expect(qtyConf.every((c) => c <= 0.6)).toBe(true);
+  });
+  it('does not cut a pack size from the name when qty x rate does not agree', () => {
+    const toks = layoutAPage(
+      [
+        {
+          n: 1,
+          desc: 'GENTAMICIN 80MG 1 AMP',
+          qty: '',
+          batch: 'GT1234A',
+          exp: '28-Feb-27',
+          rate: '500.00',
+          amount: '10,000.00',
+        },
+      ],
+      true,
+      false,
+    );
+    const d = reconstructInvoiceFromPages([{ tokens: toks, width: 1240 }], 'T1_OCR', {
+      flags: { cleanup: true },
+    });
+    expect(d.lines[0]?.description).toBe('GENTAMICIN 80MG 1 AMP');
+    expect(d.pageStats[0]?.qtyFromName).toBe(0);
   });
   it('does nothing without the cleanup flag', () => {
     const d = reconstructInvoiceFromPages([{ tokens: merged(), width: 1240 }], 'T1_OCR');
