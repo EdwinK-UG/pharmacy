@@ -23,8 +23,10 @@ const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
 const UNIFORM = process.env['COLD_UNIFORM'] === '1';
 const RUNS = Number(process.env['COLD_RUNS'] ?? '3');
 // Budgets at 4x main-thread throttle (PLAN §4.1, PERF1). Set from the achieved numbers + margin.
-const BUDGET_SIGN_IN_MS = Number(process.env['BUDGET_SIGN_IN_MS'] ?? '100000');
-const BUDGET_SELL_READY_MS = Number(process.env['BUDGET_SELL_READY_MS'] ?? '100000');
+const BUDGET_SIGN_IN_MS = Number(process.env['BUDGET_SIGN_IN_MS'] ?? (UNIFORM ? '4000' : '2800'));
+const BUDGET_SELL_READY_MS = Number(
+  process.env['BUDGET_SELL_READY_MS'] ?? (UNIFORM ? '6000' : '4000'),
+);
 
 async function firstRun(page: Page): Promise<void> {
   await page.goto('/');
@@ -50,9 +52,18 @@ interface Run {
 }
 
 async function coldStart(page: Page): Promise<Run> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __long: Array<[number, number]> };
+    w.__long = [];
+    new PerformanceObserver((l) => {
+      for (const e of l.getEntries())
+        w.__long.push([Math.round(e.startTime), Math.round(e.duration)]);
+    }).observe({ type: 'longtask', buffered: true });
+  });
   const t0 = Date.now();
   await page.goto('/', { waitUntil: 'commit' });
   await page.getByTestId(`login-user-${OWNER.name}`).waitFor({ timeout: 60_000 });
+  const namesMs = Date.now() - t0;
   await page.getByTestId(`login-user-${OWNER.name}`).click();
   await page.getByTestId('login-pin').waitFor();
   const signInMs = Date.now() - t0;
@@ -75,7 +86,13 @@ async function coldStart(page: Page): Promise<Run> {
         .map((m) => [m.name.slice(5), Math.round(m.startTime)]),
     ),
   );
-  console.log('[COLD_START_MARKS]', JSON.stringify(marks));
+  const long = await page.evaluate(() => (window as unknown as { __long: number[][] }).__long);
+  console.log('[COLD_START_LONGTASKS]', JSON.stringify(long));
+  console.log(
+    '[COLD_START_MARKS]',
+    JSON.stringify(marks),
+    `names=${String(namesMs)} pin=${String(signInMs)}`,
+  );
   return {
     signInMs,
     sellReadyMs,

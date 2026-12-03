@@ -42,6 +42,9 @@ declare global {
   }
 }
 
+/** PERF1: cold-start budgets in CI (PLAN §4.1). */
+const COLD_SIGN_IN_BUDGET_MS = 1_500;
+const COLD_READY_BUDGET_MS = 3_200;
 const THROTTLE = Number(process.env['DAWA_PERF_THROTTLE'] ?? 4);
 const PRODUCTS = Number(process.env['DAWA_PERF_PRODUCTS'] ?? 20_000);
 
@@ -311,24 +314,31 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     '[PERF_COLD]',
     JSON.stringify({ x1: coldUnthrottled, [`x${String(THROTTLE)}`]: coldThrottled }),
   );
-  // Budget: ready-to-sell < 4 s (PWA). "Ready" here includes typing the PIN and the first search.
-  // Asserted with the main thread throttled only. If the whole PC were 4x slower (the workers that
-  // build the index and run SQLite too) the figure would be about 4x the unthrottled one: printed
-  // and flagged, because CI cannot prove it, only the real PC can (RUNBOOK §11).
+  // Budgets (PERF1, measured at 20,000 products with the main thread throttled 4x: sign-in screen
+  // 0.36 s, ready-to-sell 2.5 s; the CI runner agrees within noise). Set with about 2.5x margin for
+  // the sign-in screen and 25% for ready-to-sell, so a regression fails CI. "Ready" includes typing
+  // the PIN and the first search. If the whole PC were 4x slower (the workers that build the index
+  // and run SQLite too) the figure would be about 4x the unthrottled one: printed and flagged,
+  // because CI cannot prove it, only the real PC can (RUNBOOK §11; the Speed check shows this
+  // PC's real start-up times).
   const coldUniformBound = coldUnthrottled.toReadyMs * THROTTLE;
   results['coldStartUniformBoundMs'] = coldUniformBound;
   console.log(
     '[PERF_COLD_UNIFORM_BOUND]',
     JSON.stringify({
       coldStartUniformBoundMs: coldUniformBound,
-      budgetMs: 4_000,
-      atRisk: coldUniformBound > 4_000,
+      budgetMs: COLD_READY_BUDGET_MS,
+      atRisk: coldUniformBound > COLD_READY_BUDGET_MS,
     }),
   );
   expect(
+    coldThrottled.toSignInMs,
+    `cold start to the sign-in screen (budget ${String(COLD_SIGN_IN_BUDGET_MS)} ms), main thread throttled`,
+  ).toBeLessThan(COLD_SIGN_IN_BUDGET_MS);
+  expect(
     coldThrottled.toReadyMs,
-    'cold start to ready-to-sell (budget 4 s PWA), main thread throttled',
-  ).toBeLessThan(4_000);
+    `cold start to ready-to-sell (budget ${String(COLD_READY_BUDGET_MS)} ms), main thread throttled`,
+  ).toBeLessThan(COLD_READY_BUDGET_MS);
 
   console.log('[PERF_SUMMARY]', JSON.stringify(results));
 });
