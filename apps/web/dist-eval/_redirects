@@ -1,0 +1,10 @@
+# Cloudflare Pages redirects (docs/hosting/CLOUDFLARE.md).
+#
+# There is deliberately NO catch-all "/* /index.html 200" rule, and public/404.html exists.
+# The app is a single page at "/": it has no client-side routes, and the service worker answers
+# navigations itself when offline. Pages' automatic single-page fallback is switched OFF by the
+# top-level 404.html (see the "Serving Pages" doc), so a missing /ocr-models/*.tar, /ort/*.wasm or
+# /assets/*.js returns a real 404. With a catch-all they would return index.html with status 200,
+# and the service worker's CacheFirst rule would then cache HTML as a model for a year.
+#
+# Only canonical-URL rules belong here. (Pages already redirects /index.html to /.)

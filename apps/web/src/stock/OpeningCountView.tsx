@@ -31,6 +31,11 @@ import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
+import {
+  handleGs1Key,
+  mapGroupSeparatorSubstitute,
+  readGroupSeparatorSubstitute,
+} from '../pos/hid-scanner.js';
 import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../products/scan-code.js';
 import { searchNda } from '../reference/nda-client.js';
 import type { QuickAddSaved } from '../receiving/quick-add-prefill.js';
@@ -280,11 +285,11 @@ export function OpeningCountView({
         productId,
         unitLevel: top?.level ?? p.units[0]?.level ?? '',
         qty: '',
-        expiry: pack?.expiryMmYyyy ?? '',
+        expiry: pack?.expiryField ?? '',
         noExpiry: false,
         batch: pack?.batchNo ?? '',
         cost: '',
-        ...(pack?.expiryMmYyyy ? { expiryFromPack: true } : {}),
+        ...(pack?.expiryField ? { expiryFromPack: true } : {}),
         ...(pack?.batchNo ? { batchFromPack: true } : {}),
       });
       setEditingId(null);
@@ -321,6 +326,7 @@ export function OpeningCountView({
     const fields = packFieldsFromScan(q);
     const cam = cameraPackRef.current;
     packRef.current = fields ?? (cam && cam.code === q ? cam.fields : null);
+    cameraPackRef.current = null; // a camera scan counts once; a later plain scan must not reuse it
   }
 
   function pick(s: Suggestion | undefined) {
@@ -638,8 +644,19 @@ export function OpeningCountView({
                       aria-label="Find the item"
                       placeholder="Scan a barcode, or type a brand or generic name"
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      onChange={(e) => {
+                        if (cameraPackRef.current && e.target.value !== cameraPackRef.current.code)
+                          cameraPackRef.current = null;
+                        setQuery(
+                          mapGroupSeparatorSubstitute(
+                            e.target.value,
+                            readGroupSeparatorSubstitute(),
+                          ),
+                        );
+                      }}
                       onKeyDown={(e) => {
+                        // FNC1 from a USB scanner (Ctrl+]) is not typed by the browser: add it.
+                        if (handleGs1Key(e, (c) => setQuery((v) => v + c))) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           onSearchEnter();

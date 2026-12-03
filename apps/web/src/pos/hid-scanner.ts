@@ -28,6 +28,20 @@ export function isGroupSeparatorKey(e: KeyLike, substitute: string | null = null
   return substitute !== null && substitute.length === 1 && !e.ctrlKey && e.key === substitute;
 }
 
+/**
+ * Shared key handling for an input a HID scanner types into: a group-separator key (Ctrl+] and the
+ * like, which a browser does not insert by itself) is appended as FNC1. Returns true when handled.
+ */
+export function handleGs1Key(
+  e: { nativeEvent: KeyLike; preventDefault(): void },
+  append: (fnc1: string) => void,
+): boolean {
+  if (!isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) return false;
+  e.preventDefault();
+  append(GS1_FNC1);
+  return true;
+}
+
 /** Replaces every occurrence of the configured substitute character in a scanned string with FNC1. */
 export function mapGroupSeparatorSubstitute(raw: string, substitute: string | null): string {
   if (!substitute || substitute.length !== 1) return raw;

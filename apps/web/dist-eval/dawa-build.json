@@ -1,0 +1,8 @@
+{
+  "app": "DawaTill",
+  "env": "production",
+  "testMode": false,
+  "demo": false,
+  "label": null,
+  "pages": false
+}

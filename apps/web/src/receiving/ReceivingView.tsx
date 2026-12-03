@@ -40,8 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import {
-  GS1_FNC1,
-  isGroupSeparatorKey,
+  handleGs1Key,
   mapGroupSeparatorSubstitute,
   readGroupSeparatorSubstitute,
 } from '../pos/hid-scanner.js';
@@ -631,8 +630,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   function handleScanToTick(raw: string) {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    const parsed = parseScanInput(trimmed);
     setScanTickInput('');
+    let parsed;
+    try {
+      parsed = parseScanInput(trimmed);
+    } catch {
+      setErrorBanner(`Scan-to-tick: "${trimmed}" is not a GS1 DataMatrix or barcode.`);
+      return;
+    }
 
     const code =
       parsed.kind === 'gs1'
@@ -1146,11 +1151,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               }
               onKeyDown={(e) => {
                 // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
-                if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
-                  e.preventDefault();
-                  setScanTickInput((v) => v + GS1_FNC1);
-                  return;
-                }
+                if (handleGs1Key(e, (c) => setScanTickInput((v) => v + c))) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   handleScanToTick(scanTickInput);

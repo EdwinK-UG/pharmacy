@@ -27,8 +27,13 @@ export interface PackFields {
   batchNo: string | null;
   /** Expiry as YYYY-MM-DD (AI(17); day 00 is already resolved to the month's last day). */
   expiryIso: string | null;
-  /** Expiry as MM/YYYY, the form the count screen types. */
+  /** Expiry as MM/YYYY, the form the count screen types for a month-end date. */
   expiryMmYyyy: string | null;
+  /**
+   * What to put in an expiry field so the SAME date is stored: MM/YYYY (read as the month's last
+   * day) only when the code's date is a month end, else the exact DD/MM/YYYY.
+   */
+  expiryField: string | null;
   /** The code also carried a serial number; it is ignored (it is per pack, not per batch). */
   hadSerial: boolean;
 }
@@ -52,14 +57,33 @@ export function packFieldsFromScan(raw: string): PackFields | null {
   }
   if (parsed.kind !== 'gs1') return null;
   const batch = parsed.batchNo?.trim() ?? '';
-  const batchNo = batch && batch.length <= MAX_BATCH_LEN ? batch : null;
+  let batchNo = batch && batch.length <= MAX_BATCH_LEN ? batch : null;
+  // No FNC1 and no (AI) brackets, yet a "21" inside the batch: a scanner that drops the separator
+  // may have glued the serial onto it. A blank batch is safer than a wrong one.
+  if (
+    batchNo &&
+    !text.includes('\u001d') &&
+    !text.includes('(') &&
+    batchNo.slice(1).includes('21')
+  ) {
+    batchNo = null;
+  }
   const expiryIso = parsed.expiryDateIso;
   if (!batchNo && !expiryIso) return null;
   const m = expiryIso ? /^(\d{4})-(\d{2})-\d{2}$/.exec(expiryIso) : null;
+  const d = expiryIso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiryIso) : null;
+  const monthEnd = d
+    ? Number(d[3]) === new Date(Date.UTC(Number(d[1]), Number(d[2]), 0)).getUTCDate()
+    : false;
   return {
     batchNo,
     expiryIso,
     expiryMmYyyy: m ? `${m[2] ?? ''}/${m[1] ?? ''}` : null,
+    expiryField: d
+      ? monthEnd
+        ? `${d[2] ?? ''}/${d[1] ?? ''}`
+        : `${d[3] ?? ''}/${d[2] ?? ''}/${d[1] ?? ''}`
+      : null,
     hadSerial: parsed.serialNo !== null,
   };
 }
