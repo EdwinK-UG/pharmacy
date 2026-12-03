@@ -46,6 +46,7 @@ export interface PredInvoice {
     droppedNoName: number;
     withRate: number;
     agreeing: number;
+    snap?: string | null;
     fitRejected: boolean;
     lines: number;
   }>;
@@ -277,6 +278,7 @@ export function evaluateInvoice(
     inc('withRate', ps.withRate);
     inc('agreeing', ps.agreeing);
     inc('fitRejected', ps.fitRejected ? 1 : 0);
+    if (ps.snap) inc(`snap.${ps.snap}`, 1);
     inc('emptyPages', ps.lines === 0 ? 1 : 0);
   });
 
@@ -311,6 +313,39 @@ export function evaluateInvoice(
   const extra = pred.lines.length - c.lines.matched;
   if (extra > 0) c.failures['line.extra'] = extra;
 
+  // Predicted lines that match no truth line, by kind (numbers only): where the junk rows come from.
+  const FOOTER_WORDS =
+    /\b(?:(?:sub|grand|net)?\s?total|vat|tax|invoice|page|bank|account|a\/c|signature|received|terms|payment|discount|amount\s+in\s+words|rupees|shillings|only|thank|goods\s+once|subject\s+to)\b|\be\.?\s?&?\s?o\.?e/i;
+  const pairedPreds = new Set<number>();
+  alignment.truthToPred.forEach((pi) => pi >= 0 && pairedPreds.add(pi));
+  alignment.truthToPredByOrder.forEach((pi) => pi >= 0 && pairedPreds.add(pi));
+  const tally = (kind: string): void => {
+    c.diag[`diag.unmatchedPred.${kind}`] = (c.diag[`diag.unmatchedPred.${kind}`] ?? 0) + 1;
+  };
+  pred.lines.forEach((l, pi) => {
+    if (pairedPreds.has(pi)) return;
+    const letters = l.description.replace(/[^A-Za-z]/g, '').length;
+    const dupOfMatched = pred.lines.some(
+      (o, oi) =>
+        oi !== pi &&
+        pairedPreds.has(oi) &&
+        o.invoicedQty === l.invoicedQty &&
+        o.lineTotalUgx === l.lineTotalUgx &&
+        descriptionSimilarity(o.description, l.description) >= 0.85,
+    );
+    if (FOOTER_WORDS.test(l.description)) tally('footerOrHeaderText');
+    else if (letters < 3) tally('noName');
+    else if (dupOfMatched) tally('duplicateOfMatched');
+    else if (l.invoicedQty <= 0) tally('noQty');
+    else if (l.unitCostUgx <= 0 && l.lineTotalUgx <= 0) tally('noPriceNoAmount');
+    else {
+      const nearTruth = tl.some((t) => descriptionSimilarity(l.description, t.description) >= 0.5);
+      const agrees = l.arithmetic === 'ok';
+      tally(
+        `plausible${nearTruth ? 'NearTruthName' : 'NoTruthName'}${agrees ? 'Agreeing' : 'Disagreeing'}`,
+      );
+    }
+  });
   // Pairing diagnostics (numbers only). Offsets: how far a content pair sits from the same index.
   tl.forEach((_, ti) => {
     const pi = alignment.truthToPred[ti] ?? -1;

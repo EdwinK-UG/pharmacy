@@ -286,6 +286,49 @@ describe('identical rows (same product, price and quantity in several batches)',
   });
 });
 
+describe('unmatched predicted lines are classified', () => {
+  it('counts junk rows by kind, with numbers only', () => {
+    const junk = (
+      description: string,
+      qty: number,
+      rate: number,
+      total: number,
+      ar?: 'ok' | 'mismatch',
+    ) => ({
+      description,
+      batchNo: '',
+      expiryDate: null,
+      invoicedQty: qty,
+      freeQty: 0,
+      unitCostUgx: rate,
+      lineTotalUgx: total,
+      ...(ar ? { arithmetic: ar } : {}),
+    });
+    const pred: PredInvoice = {
+      ...goodPred,
+      lines: [
+        ...goodPred.lines,
+        junk('SUB TOTAL AMOUNT', 1, 100, 100),
+        junk('CEFOTAXIME 1G INJ', 2, 100, 200, 'ok'),
+        junk('12', 3, 100, 300),
+        junk('LYNTAB PILLS', 5, 12500, 62500, 'ok'),
+        junk('QQQ WWW EEE', 0, 100, 100),
+        junk('QQQ WWW EEE', 2, 0, 0),
+        junk('XYLO MUCO SYRUP', 2, 100, 200, 'ok'),
+        junk('ZEDOCEF 250 TAB', 4, 3000, 99, 'mismatch'),
+      ],
+    };
+    const c = evaluateInvoice(truth, pred);
+    expect(c.diag['diag.unmatchedPred.footerOrHeaderText']).toBe(1);
+    expect(c.diag['diag.unmatchedPred.noName']).toBe(1);
+    expect(c.diag['diag.unmatchedPred.duplicateOfMatched']).toBe(1);
+    expect(c.diag['diag.unmatchedPred.noQty']).toBe(1);
+    expect(c.diag['diag.unmatchedPred.noPriceNoAmount']).toBe(1);
+    expect(c.diag['diag.unmatchedPred.plausibleNoTruthNameAgreeing']).toBe(2); // incl. CEFOTAXIME: not footer text
+    expect(c.diag['diag.unmatchedPred.plausibleNearTruthNameDisagreeing']).toBe(1);
+  });
+});
+
 describe('metrics', () => {
   it('scores a perfect read at 100% and ignores uncertain truth fields', () => {
     const c = evaluateInvoice(truth, goodPred);

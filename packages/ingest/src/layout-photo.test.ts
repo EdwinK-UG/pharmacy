@@ -246,6 +246,7 @@ describe('carried columns fitted to the continuation page data', () => {
       d.lines.slice(1).every((l, i) => l.unitCostUgx === 2000 && l.invoicedQty === i + 3),
     ).toBe(true);
     expect(d.pageStats?.[1]?.agreeing).toBe(4);
+    expect(d.pageStats?.[1]?.snap).toBe('applied');
   });
   it('does not swallow a column between expiry and rate, and leaves clean columns alone', () => {
     const cols: PhotoColumnLayout['columns'] = [];
@@ -291,6 +292,7 @@ describe('carried columns fitted to the continuation page data', () => {
   it('leaves the columns alone when the page has no clear data (little shift)', () => {
     const d = run(0, true);
     expect(d.lines).toHaveLength(5);
+    expect(d.pageStats?.[1]?.snap).toBe('clean');
   });
 });
 
