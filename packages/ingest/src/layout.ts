@@ -997,7 +997,8 @@ function mergeFragmentLines(
 
 const DP_FIRST_WEIGHT = 3; // how much more an offset of the first pair costs
 const DP_FIRST_MAX = 0.75; // the first pair is at most this many lines off
-const DP_MAX_JUMP = 0.5; // the offset changes by at most this many lines from one pair to the next
+const DP_WINDOW = 12; // longest run of lines of one side that can be skipped between two pairs
+const DP_MAX_JUMP = 0.6; // the offset changes by at most this many lines from one pair to the next
 const DP_GAP = 0.6; // skipping a line costs this many lines of offset change
 const DP_MAX_OFFSET = 2.5; // a name and its figures are never more than this many lines apart
 const DP_MAX_MOVE = 2; // no token moves by more than this many lines from the row it was in
@@ -1084,8 +1085,8 @@ export function alignRowsByDrift(
           ? Infinity
           : (DP_FIRST_WEIGHT * Math.abs(dy)) / pitch + DP_GAP * (i + j);
       let from: [number, number] | null = null;
-      for (let i2 = Math.max(0, i - 3); i2 < i; i2++) {
-        for (let j2 = Math.max(0, j - 4); j2 < j; j2++) {
+      for (let i2 = Math.max(0, i - DP_WINDOW); i2 < i; i2++) {
+        for (let j2 = Math.max(0, j - DP_WINDOW); j2 < j; j2++) {
           const c0 = (cost[i2] as number[])[j2] as number;
           if (!Number.isFinite(c0)) continue;
           // drift is gradual: the offset of consecutive pairs never jumps. A jump of about a line is a

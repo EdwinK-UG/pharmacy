@@ -385,6 +385,31 @@ describe('the drift alignment never shifts a flat table by one line', () => {
     expect(ownFigures(d)).toBe(true);
     expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
   });
+  it.each([3, 4, 5])('%i wrapped lines in a row after a product (a long name)', (wraps) => {
+    // slots: products 0-2, then `wraps` name-only lines, then products 3-7
+    const slots = [0, 1, 2, ...[3, 4, 5, 6, 7].map((k) => k + wraps)];
+    const toks = [
+      ...header(),
+      ...slots.flatMap((slot, i) => product(i, slot)),
+      ...Array.from({ length: wraps }, (_, w) =>
+        tok(`WRAPPED NAME LINE ${String(w)}`, 140, 150 + 42 * (3 + w)),
+      ),
+    ];
+    const d = run(toks);
+    expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+    expect(ownFigures(d)).toBe(true);
+  });
+  it('four figures-only lines in a row (notes in the figure columns)', () => {
+    const slots = [0, 1, 2, 7, 8, 9, 10, 11];
+    const toks = [
+      ...header(),
+      ...slots.flatMap((slot, i) => product(i, slot)),
+      ...[3, 4, 5, 6].map((slot) => rtok(`${String(slot)},500.00`, 1120, 150 + 42 * slot)),
+    ];
+    const d = run(toks);
+    expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+    expect(ownFigures(d)).toBe(true);
+  });
   it('a row whose name was missed and a footer note in the description column', () => {
     const toks = [
       ...header(),
