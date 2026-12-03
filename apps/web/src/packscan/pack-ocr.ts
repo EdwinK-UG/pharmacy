@@ -146,9 +146,10 @@ export async function readPackPhoto(
     const { decodeDataMatrixFromBlob } = await import('../pos/zxing-scanner.js');
     return decodeDataMatrixFromBlob(img);
   },
+  prepare: (img: Blob, mode: 'plain' | 'contrast') => Promise<Blob> = prepareImage,
 ): Promise<PackReading> {
   const t0 = performance.now();
-  const plain = await prepareImage(file, 'plain');
+  const plain = await prepare(file, 'plain');
   // The 2D code (if the photo has one) is decoded alongside the OCR: it is exact, so it wins.
   const codePromise = decodeCode(plain)
     .then((text) => (text ? packFieldsFromScan(text) : null))
@@ -161,7 +162,7 @@ export async function readPackPhoto(
   // A second pass (contrast stretched, for faint grey print) costs as much as the first, so it runs
   // only when no expiry was found; a missing batch alone does not trigger it.
   if (fields.expiry.length === 0 && !code?.expiryIso) {
-    const second = await recognize(await prepareImage(file, 'contrast')).catch(() => []);
+    const second = await recognize(await prepare(file, 'contrast')).catch(() => []);
     const f2 = extractPackFields(second);
     const score = (f: PackExtraction): number =>
       (f.expiry[0]?.confidence ?? 0) + (f.batch[0]?.confidence ?? 0);

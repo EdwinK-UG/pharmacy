@@ -609,3 +609,65 @@ it('a lone EXP label over two stacked dates: the later one is the expiry (the fi
   expect(r.expiry.map((d) => d.month)).not.toContain('2025-02');
   expect(extractPackFields(rows('EXP', '03/2029')).expiry[0]?.source).toBe('labelled');
 });
+
+describe('extractPackFields: review round 5', () => {
+  const exp = (text: string | string[]) =>
+    extractPackFields(rows(...(Array.isArray(text) ? text : [text]))).expiry[0];
+
+  it.each([
+    ['EXP: JUN 27   30 TABLETS', '2027-06'],
+    ['EXP. JUN-27 28 CAPSULES', '2027-06'],
+    ['EXP MAY 26, 28 tablets', '2026-05'],
+    ['MFG: MAR 24 EXP: FEB 27 30 TABS', '2027-02'],
+  ])('a pack count after MMM YY is not the year: %s', (text, month) => {
+    expect(exp(text)?.month).toBe(month);
+  });
+
+  it('the same beside the expiry as separate boxes and under a header row', () => {
+    const a = extractPackFields([...sameRow(10, 'EXP: JUN 27', '30 TABLETS')]);
+    expect(a.expiry[0]?.month).toBe('2027-06');
+    const b = extractPackFields(rows('B.NO.  EXP.', 'K12 JUN 27 30 TABS'));
+    expect(b.expiry[0]?.month).toBe('2027-06');
+  });
+
+  it('JUN 30 27 and JUN 27 30 are told apart by taking the earlier reading', () => {
+    expect(exp('EXP JUN 30 27')?.iso).toBe('2027-06-30');
+    expect(exp('EXP JUN 27 30')?.month).toBe('2027-06');
+  });
+
+  it.each([
+    'MFG. LIC. NO. 10/24/2019',
+    'M.L. 5/16/2009',
+    'JANUMET 50/1000',
+    'MARVELON 0.15/0.03',
+    'OCTREOTIDE 0.05 MG/ML',
+    'Mayzent 0.25 mg',
+  ])('"%s" is not month-first evidence: day-first dates stay day first', (text) => {
+    const r = extractPackFields(rows('B.NO. K12', text, 'EXP: 06/05/2027'));
+    expect(r.expiry[0]?.iso).toBe('2027-05-06');
+  });
+
+  it('real month-first evidence still turns ambiguous dates month first', () => {
+    expect(extractPackFields(rows('MFG: 03/13/2024', 'EXP: 06/05/2027')).expiry[0]?.iso).toBe(
+      '2027-06-05',
+    );
+  });
+
+  it.each([
+    'EXPDATE15MAR2027',
+    'EXPIRYDATE15MAR2027',
+    'EXPDT15-MAR-2027',
+    'USE BY15MAR2027',
+    'EXF15MAR2027',
+    'MFGDATE15MAR2024 EXPDATE14MAR2027',
+  ])('a compound label glued to the day never gives the month end: %s', (text) => {
+    const e = exp(text);
+    if (e) expect(Number(e.iso.slice(8))).not.toBe(31);
+  });
+
+  it('a date-shaped token is not a batch (FE8-27)', () => {
+    expect(extractPackFields(rows('B.NO. MFG. EXP.', 'K12 MAR-24 FE8-27')).batch[0]?.value).toBe(
+      'K12',
+    );
+  });
+});

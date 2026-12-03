@@ -88,6 +88,8 @@ function fullYear(y: string): number {
 }
 
 const MIN_YEAR = 2015;
+/** A reading earlier than this is not a competing reading: no stock on a shelf expires in 2015. */
+const PLAUSIBLE_STOCK_YEAR = 2023;
 const MAX_YEAR = 2045;
 
 function makeDate(
@@ -168,13 +170,40 @@ interface Found {
  * ambiguous NN/NN/YYYY dates are then month first too, not day first.
  */
 let monthFirstPack = false;
-const MONTH_FIRST_EVIDENCE = [
-  /(?<![0-9])(0?[1-9]|1[0-2])\s?[/\-.]\s?(1[3-9]|2\d|3[01])\s?[/\-.]\s?\d{2,4}(?![0-9])/,
-  /(?<![A-Z])(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*[\s\-./]?\d{1,2}[,\s\-./]+\d{2,4}(?![0-9])/,
-];
+const MONTH_WORDS = new Set([
+  ...MONTHS,
+  'JANUARY',
+  'FEBRUARY',
+  'MARCH',
+  'APRIL',
+  'JUNE',
+  'JULY',
+  'AUGUST',
+  'SEPT',
+  'SEPTEMBER',
+  'OCTOBER',
+  'NOVEMBER',
+  'DECEMBER',
+]);
 function hasMonthFirstEvidence(text: string): boolean {
-  const t = text.toUpperCase();
-  return MONTH_FIRST_EVIDENCE.some((re) => re.test(t));
+  // Only a real date counts: a licence number or a strength ("JANUMET 50/1000") is not evidence.
+  const t = repairDigits(noLicence(text.toUpperCase()));
+  for (const m of t.matchAll(
+    /(?<![0-9])(0?[1-9]|1[0-2])\s?[/\-.]\s?(1[3-9]|2\d|3[01])\s?[/\-.]\s?(\d{4}|\d{2})(?![0-9])/g,
+  )) {
+    const y = fullYear(m[3] ?? '');
+    if (y >= MIN_YEAR && y <= MAX_YEAR) return true;
+  }
+  for (const m of t.matchAll(
+    /(?<![A-Z0-9])([A-Z]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{4}|\d{2})(?![0-9])/g,
+  )) {
+    const y = fullYear(m[3] ?? '');
+    const month = monthFromWordStrict(m[1] ?? '');
+    if (month !== null && MONTH_WORDS.has(m[1] ?? '') && y >= MIN_YEAR && y <= MAX_YEAR) {
+      if (Number(m[2]) >= 1 && Number(m[2]) <= lastDay(y, month)) return true;
+    }
+  }
+  return false;
 }
 
 /** Every date in the text, left to right, no overlaps. */
@@ -243,15 +272,12 @@ function findDates(text: string): Found[] {
     // "JUN 30 2027": the 2-digit number is the day of a longer date, not the year.
     const after = t.slice(m.index + m[0].length);
     if ((m[2] ?? '').length === 2 && /^[\s,.\-/]+\d{4}(?![0-9])/.test(after)) return;
-    if (
-      (m[2] ?? '').length === 2 &&
-      Number(m[2]) <= 31 &&
-      /^[,\s\-./]+\d{2}(?![0-9/\-.])/.test(after)
-    )
-      return;
     // "15 AUC 2027": a day sits right before the month word, so a month-only reading would be a
     // later date than the one printed. The day-keeping patterns read it, or nothing is offered.
     if (/(?<![A-Z0-9])\d{1,2}[\s\-./]?$/.test(t.slice(0, m.index))) return;
+    // ... and the same when the digits are glued to the month word after a label or anything else
+    // (EXPDATE15MAR2027, EXF15MAR2027): never the month end.
+    if (/\d{1,2}[-./]?$/.test(t.slice(0, m.index))) return;
     add(m, fullYear(m[2] ?? ''), month, null, 1);
   });
   // 14-MAR-2027, 15JUN2027, 15/JUN/2027: the day is kept (a month-only reading would be later).
@@ -270,7 +296,17 @@ function findDates(text: string): Found[] {
   // JUN 30 27, JUN-30-27: the 2-digit number after the month is the day, then a 2-digit year
   scan(/(?<![A-Z])([A-Z01]{3,9})[\s\-./]?(\d{1,2})[,\s\-./]+(\d{2})(?![0-9])/, (m) => {
     const month = monthFromWordStrict(m[1] ?? '');
-    if (month !== null) add(m, fullYear(m[3] ?? ''), month, Number(m[2]));
+    if (month === null) return;
+    // "JUN 27 30 TABLETS" reads two ways: 27 June 2030, or June 2027 plus a stray number. Only the
+    // earlier reading is offered (the other is never later than printed).
+    const mm = String(month).padStart(2, '0');
+    if ((m[2] ?? '').length === 2) {
+      const yB = fullYear(m[2] ?? '');
+      const isoB = `${String(yB)}-${mm}-${String(lastDay(yB, month)).padStart(2, '0')}`;
+      const isoA = `${String(fullYear(m[3] ?? ''))}-${mm}-${(m[2] ?? '').padStart(2, '0')}`;
+      if (yB >= PLAUSIBLE_STOCK_YEAR && yB <= MAX_YEAR && isoA > isoB) return;
+    }
+    add(m, fullYear(m[3] ?? ''), month, Number(m[2]));
   });
   // 2027-JUN-15
   scan(/(?<![0-9])(20\d{2})[\s\-./]([A-Z01]{3,9})[\s\-./](\d{1,2})(?![0-9])/, (m) => {
@@ -376,6 +412,8 @@ function batchShaped(tok: string): boolean {
   if (!/[0-9]/.test(tok)) return false;
   if (!/^[A-Z0-9][A-Z0-9\-/.]*[A-Z0-9]$/.test(tok)) return false;
   if (NOT_A_BATCH.has(tok)) return false;
+  if (/^[A-Z0-9]{3}[-./]\d{2}(\d{2})?$/.test(tok) && monthFromWord(tok.slice(0, 3)) !== null)
+    return false;
   if (/^\d{8,}$/.test(tok)) return false; // a barcode, not a batch
   if (/^\d+(\.\d+)?(MG|ML|G|MCG|IU|KG|L|%)$/.test(tok)) return false; // a strength
   if (/^\d+X\d+(X\d+)?$/.test(tok)) return false; // a pack size
