@@ -166,6 +166,17 @@ export interface PageStats {
   agreeing: number;
   /** What the column snapping did on this page ('applied', 'clean', 'clusters_3', ...); null when not tried. */
   snap: string | null;
+  /** Rows with a name and no figures at all (the figures may sit on the row above or below). */
+  descOnly: number;
+  /** Rows with figures and no name. */
+  figuresOnly: number;
+  /** Rows with figures and a name. */
+  nameAndFigures: number;
+  /** Rows with a rate or amount whose qty cell is empty / has no digits. */
+  qtyCellEmpty: number;
+  qtyCellNoDigits: number;
+  /** Row slope the page was straightened by, in degrees, as a bucket: 'none', '<0.5', '0.5-1', '1-2', '2+'. */
+  slope: string;
   /** The layout-fit check emptied the page. */
   fitRejected: boolean;
   /** Lines the page gave. */
@@ -931,11 +942,16 @@ function parsePage(
 ): PageParse {
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
   let rowTokens = tokens;
+  let slopeBucket = 'none';
   if (sourceTier === 'T1_OCR') {
     // The header keywords (one row, spread across the page) give the slope when a header is there;
     // otherwise the neighbouring-token estimate.
     const slope = estimateHeaderSlope(tokens) ?? estimateRowSlope(tokens);
-    if (slope !== null) rowTokens = unskewTokens(tokens, slope);
+    if (slope !== null) {
+      rowTokens = unskewTokens(tokens, slope);
+      const deg = Math.abs((Math.atan(slope) * 180) / Math.PI);
+      slopeBucket = deg < 0.5 ? '<0.5' : deg < 1 ? '0.5-1' : deg < 2 ? '1-2' : '2+';
+    }
   }
   const rows = clusterTokensIntoRows(rowTokens, undefined, { center: sourceTier === 'T1_OCR' });
   const header = detectHeaderRowAndColumns(rows);
@@ -1045,6 +1061,12 @@ function parsePage(
     withRate: 0,
     agreeing: 0,
     snap: snapStatus,
+    descOnly: 0,
+    figuresOnly: 0,
+    nameAndFigures: 0,
+    qtyCellEmpty: 0,
+    qtyCellNoDigits: 0,
+    slope: slopeBucket,
     fitRejected: false,
     lines: 0,
   };
@@ -1118,7 +1140,10 @@ function parsePage(
       const amountRaw = textOf('lineTotalUgx');
 
       // Skip non-line noise rows
-      if (!description && !batchRaw && !qtyRaw) continue;
+      if (!description && !batchRaw && !qtyRaw) {
+        if (costRaw || amountRaw) stats.figuresOnly += 1;
+        continue;
+      }
 
       const pack = normalizePack(packRaw);
       const batchClean = flags.cleanup ? cleanBatchCell(batchRaw) : null;
@@ -1146,6 +1171,20 @@ function parsePage(
         }
       }
       const lineTotalUgx = amountParsed ?? invoicedQty * unitCostUgx;
+
+      // Row shapes (counts only): a name without figures, or figures without a name, point at rows
+      // whose description and figures were read on different lines.
+      {
+        const named = description.replace(/[^A-Za-z]/g, '').length >= 3;
+        const figured = invoicedQty > 0 || unitCostUgx > 0 || (amountParsed ?? 0) > 0;
+        if (named && !figured) stats.descOnly += 1;
+        else if (!named && figured) stats.figuresOnly += 1;
+        else if (named && figured) stats.nameAndFigures += 1;
+        if (qtyParsed.qty === 0 && (unitCostUgx > 0 || (amountParsed ?? 0) > 0)) {
+          if (qtyRaw === '') stats.qtyCellEmpty += 1;
+          else stats.qtyCellNoDigits += 1;
+        }
+      }
 
       if (invoicedQty === 0 && unitCostUgx === 0 && lineTotalUgx === 0) continue;
       // Without a header row the page may contain header text with numbers in it (a phone

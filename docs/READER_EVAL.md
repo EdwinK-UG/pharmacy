@@ -307,3 +307,11 @@ For every wrong field on a paired line the report counts a cause, first match wi
 - **expiry:** `read_as_empty`, `from_neighbour_row`, `month_wrong_year_ok`, `year_off_by_one`, `year_wrong_month_ok`, `month_and_year_wrong`.
 
 `from_neighbour_row` tells whether dense rows take values from the row above or below. A neighbour value that equals the right value is not counted as a neighbour read.
+
+## Is it row assembly or scorer pairing? (`diag.shift.*`, `diag.rows.*`, `diag.slope.*`)
+
+`from_neighbour_row` can come from two places, and these counts separate them.
+
+- `diag.shift.<kind>.<figuresFromAbove|figuresFromBelow>.<top|middle|bottom>`: for a paired line whose figures (two of qty, rate, amount) do not match its own truth row but match the row one or two above or below. `assembly`: the reader's name matches this truth row and its figures match the neighbour (the name was attached to another row's figures). `pairing`: name and figures both match the neighbour (the scorer paired the line with the wrong truth row). `unclear`: neither name is close. `top`, `middle` and `bottom` are thirds of the invoice by truth row index: an offset that grows down the page points at skew.
+- `diag.rows.*`, from the reader (all pages): `descOnly` (a name and no figures at all), `figuresOnly` (figures and no name), `nameAndFigures`, `qtyCellEmpty` and `qtyCellNoDigits` (a rate or amount is there, the qty cell is empty or has no digits). Lots of `descOnly` next to `figuresOnly` means the descriptions and the figures were read as separate rows.
+- `diag.slope.<none|<0.5|0.5-1|1-2|2+>`: pages by the row slope (degrees) they were straightened by.
