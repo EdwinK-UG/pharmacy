@@ -1,6 +1,13 @@
 import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
-import { reviewCountFile, buildCountFile, parseCountFile, phoneLineIds, phoneSectionId, type CountLine } from './count-transfer.js';
+import {
+  reviewCountFile,
+  buildCountFile,
+  parseCountFile,
+  phoneLineIds,
+  phoneSectionId,
+  type CountLine,
+} from './count-transfer.js';
 import { listOpeningEntries, OpeningCountError } from './opening-count.js';
 import { importPhoneCount, isPhoneCountImported } from './phone-count-import.js';
 import { rebuildProjections } from './projections.js';
@@ -43,7 +50,12 @@ async function setup(): Promise<TestHarness> {
   await h.bus.dispatch(
     {
       type: 'shift.opened',
-      payload: { shiftId: 'shift-1', userId: 'usr-clerk', openingFloatUgx: 0, openedAt: '2026-12-03T06:00:00.000Z' },
+      payload: {
+        shiftId: 'shift-1',
+        userId: 'usr-clerk',
+        openingFloatUgx: 0,
+        openedAt: '2026-12-03T06:00:00.000Z',
+      },
     },
     ctxOf(h),
   );
@@ -103,7 +115,15 @@ describe('importing a phone count', () => {
   it('turns accepted lines into normal opening counts with the phone time and the counter name', async () => {
     const h = await setup();
     try {
-      const file = await makeFile([line(), line({ lineId: 'LINE0000000000000000000002', unitLevel: 'tablet', unitQty: 30, batchNo: '' })]);
+      const file = await makeFile([
+        line(),
+        line({
+          lineId: 'LINE0000000000000000000002',
+          unitLevel: 'tablet',
+          unitQty: 30,
+          batchNo: '',
+        }),
+      ]);
       const res = await importPhoneCount(
         h.bus,
         h.db,
@@ -119,19 +139,38 @@ describe('importing a phone count', () => {
       const entries = await listOpeningEntries(h.db, phoneSectionId(file.contentHash));
       expect(entries).toHaveLength(2);
       const first = entries.find((e) => e.unitLevel === 'box');
-      expect(first).toMatchObject({ id: phoneLineIds(file.lines[0]!.lineId).entryId, countedAt: '2026-12-03T09:00:00.000Z', batchNo: 'AB1' });
+      expect(first).toMatchObject({
+        id: phoneLineIds((file.lines[0] as CountLine).lineId).entryId,
+        countedAt: '2026-12-03T09:00:00.000Z',
+        batchNo: 'AB1',
+      });
       // The no-batch line got an automatic batch id, as on the PC.
       expect(entries.find((e) => e.unitLevel === 'tablet')?.batchAuto).toBe(true);
       // The audit can say who counted it and when.
-      const op = await h.db.selectFrom('ops').select('payload').where('type', '=', 'opening_stock.counted').execute();
+      const op = await h.db
+        .selectFrom('ops')
+        .select('payload')
+        .where('type', '=', 'opening_stock.counted')
+        .execute();
       const payloads = op.map((o) => JSON.parse(o.payload as string) as Record<string, unknown>);
-      expect(payloads.every((p) => p['counterName'] === 'Grace' && p['importFileHash'] === file.contentHash)).toBe(true);
-      const section = await h.db.selectFrom('opening_count_sections').selectAll().executeTakeFirstOrThrow();
+      expect(
+        payloads.every(
+          (p) => p['counterName'] === 'Grace' && p['importFileHash'] === file.contentHash,
+        ),
+      ).toBe(true);
+      const section = await h.db
+        .selectFrom('opening_count_sections')
+        .selectAll()
+        .executeTakeFirstOrThrow();
       expect(section).toMatchObject({ label: 'Shelf A · Grace', finished_at: expect.any(String) });
       // A rebuild from the ops gives the same stock.
-      const before = (await sql.raw('SELECT * FROM opening_count_entries ORDER BY id').execute(h.db)).rows;
+      const before = (
+        await sql.raw('SELECT * FROM opening_count_entries ORDER BY id').execute(h.db)
+      ).rows;
       await rebuildProjections(h.db);
-      expect((await sql.raw('SELECT * FROM opening_count_entries ORDER BY id').execute(h.db)).rows).toEqual(before);
+      expect(
+        (await sql.raw('SELECT * FROM opening_count_entries ORDER BY id').execute(h.db)).rows,
+      ).toEqual(before);
     } finally {
       h.close();
     }
@@ -144,7 +183,9 @@ describe('importing a phone count', () => {
       const d = [{ index: 0, productId: 'p1', unitLevel: 'box' }];
       await importPhoneCount(h.bus, h.db, file, d, ctxOf(h));
       expect(await isPhoneCountImported(h.db, file.contentHash)).toBe(true);
-      await expect(importPhoneCount(h.bus, h.db, file, d, ctxOf(h))).rejects.toThrow(/already imported/);
+      await expect(importPhoneCount(h.bus, h.db, file, d, ctxOf(h))).rejects.toThrow(
+        /already imported/,
+      );
       expect(await onHand(h)).toBe(200);
       // The same file arriving under another name is the same file (the hash is of the content).
       const same = await parseCountFile(JSON.stringify(file));
@@ -158,14 +199,44 @@ describe('importing a phone count', () => {
     const h = await setup();
     try {
       const first = await makeFile([line()], 'FILE000001');
-      await importPhoneCount(h.bus, h.db, first, [{ index: 0, productId: 'p1', unitLevel: 'box' }], ctxOf(h));
-      const second = await makeFile([line(), line({ lineId: 'LINE0000000000000000000002', unitQty: 1, batchNo: 'ZZ' })], 'FILE000002');
+      await importPhoneCount(
+        h.bus,
+        h.db,
+        first,
+        [{ index: 0, productId: 'p1', unitLevel: 'box' }],
+        ctxOf(h),
+      );
+      const second = await makeFile(
+        [line(), line({ lineId: 'LINE0000000000000000000002', unitQty: 1, batchNo: 'ZZ' })],
+        'FILE000002',
+      );
       expect(second.contentHash).not.toBe(first.contentHash);
       const entries = await listOpeningEntries(h.db, phoneSectionId(first.contentHash));
       const rows = reviewCountFile(second, {
-        products: new Map([['p1', { id: 'p1', name: 'Amoxyl', active: true, units: [{ level: 'box', name: 'Box', baseQty: 100 }, { level: 'tablet', name: 'Tablet', baseQty: 1 }] }]]),
+        products: new Map([
+          [
+            'p1',
+            {
+              id: 'p1',
+              name: 'Amoxyl',
+              active: true,
+              units: [
+                { level: 'box', name: 'Box', baseQty: 100 },
+                { level: 'tablet', name: 'Tablet', baseQty: 1 },
+              ],
+            },
+          ],
+        ]),
         barcodeToProductId: new Map(),
-        existing: entries.map((e) => ({ entryId: e.id, productId: e.productId, expiryDate: e.expiryDate, batchNo: e.batchNo, unitLevel: e.unitLevel, unitQty: e.unitQty, sectionLabel: 'Shelf A · Grace' })),
+        existing: entries.map((e) => ({
+          entryId: e.id,
+          productId: e.productId,
+          expiryDate: e.expiryDate,
+          batchNo: e.batchNo,
+          unitLevel: e.unitLevel,
+          unitQty: e.unitQty,
+          sectionLabel: 'Shelf A · Grace',
+        })),
         nowMs: NOW,
         todayIso: '2026-12-03',
       });
@@ -195,7 +266,13 @@ describe('importing a phone count', () => {
       await sellNoStock(h, 3, '2026-12-03T08:00:00.000Z', 'a'); // sold before the phone counted
       await sellNoStock(h, 2, '2026-12-03T10:30:00.000Z', 'b'); // sold after, before the import
       const file = await makeFile([line({ unitLevel: 'tablet', unitQty: 50 })]);
-      await importPhoneCount(h.bus, h.db, file, [{ index: 0, productId: 'p1', unitLevel: 'tablet' }], ctxOf(h));
+      await importPhoneCount(
+        h.bus,
+        h.db,
+        file,
+        [{ index: 0, productId: 'p1', unitLevel: 'tablet' }],
+        ctxOf(h),
+      );
       const [entry] = await listOpeningEntries(h.db, phoneSectionId(file.contentHash));
       expect(entry).toMatchObject({ absorbedBase: 3, reconciledBase: 2 });
       expect(await onHand(h)).toBe(48);
@@ -208,8 +285,16 @@ describe('importing a phone count', () => {
     const h = await setup();
     try {
       await sellNoStock(h, 4, '2026-12-03T11:00:00.000Z', 'c');
-      const file = await makeFile([line({ unitLevel: 'tablet', unitQty: 50, countedAt: '2026-12-03T18:00:00.000Z' })]);
-      await importPhoneCount(h.bus, h.db, file, [{ index: 0, productId: 'p1', unitLevel: 'tablet' }], ctxOf(h));
+      const file = await makeFile([
+        line({ unitLevel: 'tablet', unitQty: 50, countedAt: '2026-12-03T18:00:00.000Z' }),
+      ]);
+      await importPhoneCount(
+        h.bus,
+        h.db,
+        file,
+        [{ index: 0, productId: 'p1', unitLevel: 'tablet' }],
+        ctxOf(h),
+      );
       const [entry] = await listOpeningEntries(h.db, phoneSectionId(file.contentHash));
       expect(entry?.countedAt).toBe('2026-12-03T12:00:00.000Z');
       expect(entry).toMatchObject({ absorbedBase: 4 });
@@ -222,9 +307,15 @@ describe('importing a phone count', () => {
     const h = await setup();
     try {
       await addProduct(h, 'p2', { brandName: 'Zinc' });
-      const file = await makeFile([line(), line({ lineId: 'LINE0000000000000000000002', productId: 'p2' })]);
+      const file = await makeFile([
+        line(),
+        line({ lineId: 'LINE0000000000000000000002', productId: 'p2' }),
+      ]);
       // p2 is switched off: that line fails, the other goes in, the file is NOT marked imported.
-      await h.bus.dispatch({ type: 'product.upserted', payload: { productId: 'p2', fields: { active: false } } }, ctxOf(h));
+      await h.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: 'p2', fields: { active: false } } },
+        ctxOf(h),
+      );
       const d = [
         { index: 0, productId: 'p1', unitLevel: 'box' },
         { index: 1, productId: 'p2', unitLevel: 'box' },
@@ -235,7 +326,13 @@ describe('importing a phone count', () => {
       expect(res.finished).toBe(false);
       expect(await isPhoneCountImported(h.db, file.contentHash)).toBe(false);
       // Untick the bad line and run it again: the good line is not doubled, and the file closes.
-      const again = await importPhoneCount(h.bus, h.db, file, [d[0]!], ctxOf(h));
+      const again = await importPhoneCount(
+        h.bus,
+        h.db,
+        file,
+        [d[0] as (typeof d)[number]],
+        ctxOf(h),
+      );
       expect(again).toMatchObject({ imported: 0, alreadyThere: 1, finished: true });
       expect(await onHand(h)).toBe(200);
       expect(await isPhoneCountImported(h.db, file.contentHash)).toBe(true);
@@ -248,9 +345,17 @@ describe('importing a phone count', () => {
     const h = await setup();
     try {
       const file = await makeFile([line()]);
-      await expect(importPhoneCount(h.bus, h.db, file, [], ctxOf(h))).rejects.toBeInstanceOf(OpeningCountError);
+      await expect(importPhoneCount(h.bus, h.db, file, [], ctxOf(h))).rejects.toBeInstanceOf(
+        OpeningCountError,
+      );
       await expect(
-        importPhoneCount(h.bus, h.db, file, [{ index: 5, productId: 'p1', unitLevel: 'box' }], ctxOf(h)),
+        importPhoneCount(
+          h.bus,
+          h.db,
+          file,
+          [{ index: 5, productId: 'p1', unitLevel: 'box' }],
+          ctxOf(h),
+        ),
       ).rejects.toThrow(/not in the file/);
     } finally {
       h.close();

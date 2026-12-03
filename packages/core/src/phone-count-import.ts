@@ -1,7 +1,12 @@
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
 import type { CommandBus, CommandContext } from './command-bus.js';
-import { phoneLineIds, phoneSectionId, type CountFile } from './count-transfer.js';
+import {
+  phoneLineIds,
+  phoneSectionId,
+  type CountFile,
+  type ExistingCountLine,
+} from './count-transfer.js';
 import {
   finishOpeningSection,
   OpeningCountError,
@@ -123,7 +128,10 @@ export async function importPhoneCount(
       await recordOpeningCount(bus, db, input, ctx);
       result.imported += 1;
     } catch (err) {
-      result.failed.push({ index: d.index, message: err instanceof Error ? err.message : String(err) });
+      result.failed.push({
+        index: d.index,
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
   }
   if (result.failed.length === 0 && result.imported + result.alreadyThere > 0) {
@@ -131,4 +139,33 @@ export async function importPhoneCount(
     result.finished = true;
   }
   return result;
+}
+
+/** Every counted line still standing (this PC and other phones), for the duplicate check in the review. */
+export async function listExistingCountLines(
+  db: Kysely<LedgerDatabase>,
+): Promise<ExistingCountLine[]> {
+  const rows = await db
+    .selectFrom('opening_count_entries as e')
+    .innerJoin('opening_count_sections as s', 's.id', 'e.section_id')
+    .select([
+      'e.id',
+      'e.product_id',
+      'e.expiry_date',
+      'e.batch_no',
+      'e.unit_level',
+      'e.unit_qty',
+      's.label',
+    ])
+    .where('e.status', '=', 'active')
+    .execute();
+  return rows.map((r) => ({
+    entryId: r.id,
+    productId: r.product_id,
+    expiryDate: r.expiry_date,
+    batchNo: r.batch_no,
+    unitLevel: r.unit_level,
+    unitQty: r.unit_qty,
+    sectionLabel: r.label,
+  }));
 }

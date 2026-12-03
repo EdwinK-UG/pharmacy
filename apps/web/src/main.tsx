@@ -1,12 +1,18 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { lazy, Suspense } from 'react';
 import { App } from './App.js';
 import { applyBrandTokens } from './brand/apply.js';
 import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
 import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
+import { isPhoneCountMode } from './phone-count/mode.js';
 import './index.css';
+
+const PhoneCountApp = lazy(() =>
+  import('./phone-count/PhoneCountApp.js').then((m) => ({ default: m.PhoneCountApp })),
+);
 
 applyBrandTokens(__DAWA_BRAND__);
 // Theme and "Reduce effects" are set on <html> before the first render, so there is no flash.
@@ -37,6 +43,16 @@ if (blocked) {
       <h1>This page cannot run here</h1>
       <p data-testid="host-blocked">{blocked}</p>
     </main>,
+  );
+} else if (isPhoneCountMode(window.location.search)) {
+  // Counting-only mode (P1d). It is rendered INSTEAD of the app: no licence screen, no ledger, no
+  // till. It has no code path to a sale, a receipt or a price. See phone-count/mode.ts.
+  createRoot(rootEl).render(
+    <StrictMode>
+      <Suspense fallback={null}>
+        <PhoneCountApp />
+      </Suspense>
+    </StrictMode>,
   );
 } else {
   const start = () =>

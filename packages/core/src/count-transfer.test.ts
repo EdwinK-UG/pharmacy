@@ -102,7 +102,10 @@ describe('count pack', () => {
 
 describe('count file', () => {
   it('round-trips, and its hash does not depend on key order', async () => {
-    const file = await fileWith([line(), line({ lineId: 'LINE0000000000000000000002', unitQty: 1 })]);
+    const file = await fileWith([
+      line(),
+      line({ lineId: 'LINE0000000000000000000002', unitQty: 1 }),
+    ]);
     const parsed = await parseCountFile(JSON.stringify(file));
     expect(parsed.ok && parsed.value.lines).toHaveLength(2);
     // Same content, keys written in another order: still valid.
@@ -122,7 +125,7 @@ describe('count file', () => {
   it('refuses a changed quantity (hash mismatch) and a missing hash', async () => {
     const file = await fileWith([line()]);
     const bumped = JSON.parse(JSON.stringify(file)) as { lines: Array<{ unitQty: number }> };
-    bumped.lines[0]!.unitQty = 200;
+    (bumped.lines[0] as { unitQty: number }).unitQty = 200;
     expect((await parseCountFile(JSON.stringify(bumped))).ok).toBe(false);
     const { contentHash: _h, ...noHash } = file;
     const r = await parseCountFile(JSON.stringify(noHash));
@@ -188,17 +191,39 @@ describe('reviewing a phone count', () => {
   it('accepts a plain line by default and matches a pack product', async () => {
     const file = await fileWith([line()]);
     const [row] = reviewCountFile(file, ctx());
-    expect(row).toMatchObject({ productId: 'p1', matchedBy: 'product', unitLevel: 'box', flags: [], defaultAccept: true });
+    expect(row).toMatchObject({
+      productId: 'p1',
+      matchedBy: 'product',
+      unitLevel: 'box',
+      flags: [],
+      defaultAccept: true,
+    });
   });
 
   it('flags new items, and matches a "new" line by barcode when the product exists by now', async () => {
     const file = await fileWith([
-      line({ lineId: 'LINE0000000000000000000002', productId: undefined, newItem: { name: 'Mystery' }, barcode: '999', unitLevel: 'pack' }),
-      line({ lineId: 'LINE0000000000000000000003', productId: undefined, newItem: { name: 'Amoxyl 500' }, unitLevel: 'piece' }),
+      line({
+        lineId: 'LINE0000000000000000000002',
+        productId: undefined,
+        newItem: { name: 'Mystery' },
+        barcode: '999',
+        unitLevel: 'pack',
+      }),
+      line({
+        lineId: 'LINE0000000000000000000003',
+        productId: undefined,
+        newItem: { name: 'Amoxyl 500' },
+        unitLevel: 'piece',
+      }),
     ]);
     const [a, b] = reviewCountFile(file, ctx());
     expect(a).toMatchObject({ productId: null, flags: ['new_item'], defaultAccept: false });
-    expect(b).toMatchObject({ productId: 'p1', matchedBy: 'barcode', unitLevel: 'tablet', defaultAccept: true });
+    expect(b).toMatchObject({
+      productId: 'p1',
+      matchedBy: 'barcode',
+      unitLevel: 'tablet',
+      defaultAccept: true,
+    });
   });
 
   it('flags expired packs but still lets them be counted', () => {
@@ -215,7 +240,15 @@ describe('reviewing a phone count', () => {
       line({ lineId: 'LINE0000000000000000000002', expiry: '2029-01-31', batchNo: 'Z9' }),
     ]);
     const existing = [
-      { entryId: 'oc-1', productId: 'p1', expiryDate: '2028-06-30', batchNo: 'AB1', unitLevel: 'box', unitQty: 2, sectionLabel: 'Fridge' },
+      {
+        entryId: 'oc-1',
+        productId: 'p1',
+        expiryDate: '2028-06-30',
+        batchNo: 'AB1',
+        unitLevel: 'box',
+        unitQty: 2,
+        sectionLabel: 'Fridge',
+      },
     ];
     const [dup, other] = reviewCountFile(file, ctx({ existing }));
     expect(dup?.flags).toContain('exact_duplicate');
@@ -229,7 +262,15 @@ describe('reviewing a phone count', () => {
     const l1 = line();
     const file = await fileWith([l1, line({ lineId: 'LINE0000000000000000000002' })]);
     const existing = [
-      { entryId: phoneLineIds(l1.lineId).entryId, productId: 'p1', expiryDate: '2028-06-30', batchNo: 'AB1', unitLevel: 'box', unitQty: 2, sectionLabel: 'Shelf A · Grace' },
+      {
+        entryId: phoneLineIds(l1.lineId).entryId,
+        productId: 'p1',
+        expiryDate: '2028-06-30',
+        batchNo: 'AB1',
+        unitLevel: 'box',
+        unitQty: 2,
+        sectionLabel: 'Shelf A · Grace',
+      },
     ];
     const rows = reviewCountFile(file, ctx({ existing }));
     expect(rows[0]?.flags).toContain('already_imported');
@@ -248,5 +289,25 @@ describe('reviewing a phone count', () => {
     const [a, b] = reviewCountFile(file, ctx({ products: off }));
     expect(a?.flags).toEqual(expect.arrayContaining(['unit_unknown', 'product_off']));
     expect(b?.flags).toEqual(expect.arrayContaining(['future_time', 'product_off']));
+  });
+});
+
+describe('review: a product chosen by hand', () => {
+  it('points a new item at the product the owner just created, whatever its barcode', async () => {
+    const file = await fileWith([
+      line({ productId: undefined, newItem: { name: 'Mystery' }, barcode: '', unitLevel: 'pack' }),
+    ]);
+    const [before] = reviewCountFile(file, ctx());
+    expect(before?.flags).toEqual(['new_item']);
+    const [after] = reviewCountFile(
+      file,
+      ctx({ forcedProductByLine: new Map([[(file.lines[0] as CountLine).lineId, 'p1']]) }),
+    );
+    expect(after).toMatchObject({
+      productId: 'p1',
+      unitLevel: 'box',
+      flags: [],
+      defaultAccept: true,
+    });
   });
 });

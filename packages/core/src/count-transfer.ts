@@ -290,7 +290,9 @@ export async function buildCountFile(input: BuildFileInput): Promise<CountFile> 
 }
 
 /** A safe file name for a download or a share: `count-<section>-<counter>-<date>.dawacount.json`. */
-export function countFileName(file: Pick<CountFileBody, 'section' | 'counter' | 'exportedAt'>): string {
+export function countFileName(
+  file: Pick<CountFileBody, 'section' | 'counter' | 'exportedAt'>,
+): string {
   const slug = (s: string) =>
     s
       .toLowerCase()
@@ -306,7 +308,11 @@ export function countFileName(file: Pick<CountFileBody, 'section' | 'counter' | 
 // ---------------------------------------------------------------------------------------------
 
 /** The ledger ids a phone line gets. They depend only on the line, so a line imported twice is the same line. */
-export function phoneLineIds(lineId: string): { entryId: string; batchId: string; movementId: string } {
+export function phoneLineIds(lineId: string): {
+  entryId: string;
+  batchId: string;
+  movementId: string;
+} {
   return {
     entryId: `oc-ph-${lineId}`,
     batchId: `batch-ph-${lineId}`,
@@ -348,6 +354,8 @@ export interface ReviewContext {
   nowMs: number;
   /** Today in Kampala, `YYYY-MM-DD`: an expiry before it is "expired". */
   todayIso: string;
+  /** Lines the owner pointed at a product by hand (a new item whose product was just created), by line id. */
+  forcedProductByLine?: ReadonlyMap<string, string>;
 }
 
 export type ReviewFlag =
@@ -401,7 +409,11 @@ export function reviewCountFile(file: CountFile, ctx: ReviewContext): ReviewRow[
     const flags: ReviewFlag[] = [];
     let productId: string | null = null;
     let matchedBy: ReviewRow['matchedBy'] = null;
-    if (line.productId && ctx.products.has(line.productId)) {
+    const forced = ctx.forcedProductByLine?.get(line.lineId);
+    if (forced && ctx.products.has(forced)) {
+      productId = forced;
+      matchedBy = 'product';
+    } else if (line.productId && ctx.products.has(line.productId)) {
       productId = line.productId;
       matchedBy = 'product';
     } else {
@@ -420,7 +432,7 @@ export function reviewCountFile(file: CountFile, ctx: ReviewContext): ReviewRow[
       // A line that came from the pack counted in that pack's own unit level; a barcode match of a
       // "new item" line is counted in pack/piece. If the product was matched by barcode from a
       // known-product line (the product id is gone), the level may still fit by name.
-      unitLevel = resolveUnit(product, line, line.newItem !== undefined);
+      unitLevel = resolveUnit(product, line, line.newItem !== undefined || forced !== undefined);
       if (!unitLevel) flags.push('unit_unknown');
     }
     if (line.expiry !== NO_EXPIRY_DATE && hasExpiry(line.expiry) && line.expiry < ctx.todayIso) {
