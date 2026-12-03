@@ -67,8 +67,10 @@ for dir in "${dirs[@]}"; do
     echo "::error::Could not check the '$brand' feed (HTTP '$code'). Run the workflow again; nothing was uploaded for it."
     exit 1
   fi
-  # (an unreadable published feed stops the run here; set -e)
-  result="$(node scripts/publish-updates.mjs decide --published "$published" --version "$version" --republish "${REPUBLISH:-false}" 2>"reason-$brand.txt")"
+  if ! result="$(node scripts/publish-updates.mjs decide --published "$published" --version "$version" --republish "${REPUBLISH:-false}" 2>"reason-$brand.txt")"; then
+    echo "::error::$brand: $(cat "reason-$brand.txt"). Nothing was uploaded."
+    exit 1
+  fi
   if [ "$result" != "publish=true" ]; then
     echo "::notice::$brand $version not uploaded. $(cat "reason-$brand.txt")"
     summary "- **$brand $version**: not uploaded. $(cat "reason-$brand.txt")"

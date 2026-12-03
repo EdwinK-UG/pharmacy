@@ -156,8 +156,16 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
 /// (`trusted comment: timestamp:...\tfile:<name>`), from the feed's `signature` field.
 fn signed_file_name(signature_b64: &str) -> Option<String> {
     let text = String::from_utf8(base64_decode(signature_b64)?).ok()?;
-    let line = text.lines().find_map(|l| l.strip_prefix("trusted comment:"))?;
-    line.split('\t')
+    // A minisign signature has four lines: untrusted comment, signature, TRUSTED comment, global
+    // signature. Only line 3 is covered by the global signature, so only line 3 may be read: the
+    // first line is unsigned and could be edited by anyone to say anything. (This is exactly where
+    // the updater plugin reads it from.)
+    let mut lines = text.lines();
+    let _untrusted = lines.next()?;
+    let _signature = lines.next()?;
+    let trusted = lines.next()?.strip_prefix("trusted comment: ")?;
+    trusted
+        .split('\t')
         .find_map(|part| part.trim().strip_prefix("file:"))
         .map(str::to_string)
 }
@@ -388,6 +396,45 @@ mod tests {
         assert!(!signed_file_matches("default", "9.9.9", SIG));
         assert!(!signed_file_matches("default", "0.3.1", "not base64 !!"));
         assert!(!signed_file_matches("default", "0.3.1", ""));
+    }
+
+    fn base64_encode(bytes: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (u32::from(chunk[0]) << 16)
+                | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            out.push(T[(n >> 18) as usize & 63] as char);
+            out.push(T[(n >> 12) as usize & 63] as char);
+            out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        }
+        out
+    }
+
+    #[test]
+    fn an_edited_first_line_cannot_forge_the_signed_name() {
+        // The unsigned first line is changed to look like a trusted comment for another file.
+        // The real signature (line 2), trusted comment (line 3) and global signature (line 4)
+        // are untouched, so the plugin's own check would still pass; ours must refuse.
+        let text = String::from_utf8(super::base64_decode(SIG).unwrap()).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        let forged_line =
+            "trusted comment: timestamp:0\tfile:default-9.9.9-x64-setup.exe";
+        lines[0] = forged_line;
+        let forged = base64_encode(format!("{}\n", lines.join("\n")).as_bytes());
+        assert!(!signed_file_matches("default", "9.9.9", &forged));
+        assert_eq!(
+            signed_file_name(&forged).as_deref(),
+            Some("default-0.3.1-x64-setup.exe")
+        );
+        assert!(signed_file_matches("default", "0.3.1", &forged));
+        // and the honest signature still round-trips through our encoder
+        assert_eq!(
+            super::base64_decode(&base64_encode(text.as_bytes())).unwrap(),
+            text.as_bytes()
+        );
     }
 
     #[test]
