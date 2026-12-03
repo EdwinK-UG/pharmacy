@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+/**
+ * Helpers for the in-app update feeds (UPD1), used by .github/workflows/publish-installer.yml.
+ *
+ * Every brand pack (brand/<name>.json) has its OWN update channel:
+ *   updates/<brand>/latest.json                       the feed the app checks (Tauri static JSON)
+ *   updates/<brand>/<version>/<brand>-<version>-x64-setup.exe   the signed installer the feed points to
+ * so a Titanium till only ever finds Titanium-branded builds that trust the real licence keys.
+ *
+ *   list-brands [--only a,b]   JSON array of the brand names to build ("default" first)
+ *   prepare --brand B --installer F --out DIR [--notes-dir DIR]
+ *       Copies the built installer to DIR under its public name and writes DIR/update-meta.json
+ *       { brand, version, file, sha256, size, notes }.
+ *   decide --published FILE|none --version V [--republish true]
+ *       Prints publish=true|false. A version that is already in the feed is not overwritten unless
+ *       "republish" is ticked, and a feed is NEVER moved back to an OLDER version.
+ *   check-key --pubkey FILE --sig FILE
+ *       Fails unless the signature was made by the private key that matches the PUBLIC key the apps
+ *       trust (their key ids agree), so a wrong key pasted into the secret can never publish updates
+ *       that no installed app would accept.
+ *   feed --meta FILE --sig FILE --base-url URL --out FILE
+ *       Writes the feed (latest.json). The signature is the content of the `.sig` file made with the
+ *       PRIVATE update key, in the upload job only.
+ */
+import { createHash } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  DEFAULT_UPDATE_BASE_URL,
+  assertChannel,
+  buildLatestJson,
+} from '../apps/desktop/scripts/update-config.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Brand names from brand/*.json (the file name is the channel), "default" always first. */
+export function brandNames(files, only = '') {
+  const all = files
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => f.slice(0, -'.json'.length))
+    .filter((n) => n !== '');
+  const wanted = only
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const chosen = wanted.length > 0 ? all.filter((n) => wanted.includes(n)) : all;
+  for (const w of wanted) {
+    if (!all.includes(w))
+      throw new Error(`UPDATE_BRANDS names "${w}" but brand/${w}.json does not exist.`);
+  }
+  const unique = [...new Set(chosen.map(assertChannel))].sort();
+  if (!unique.includes('default') && (wanted.length === 0 || wanted.includes('default'))) {
+    throw new Error('brand/default.json is missing.');
+  }
+  return unique.includes('default')
+    ? ['default', ...unique.filter((n) => n !== 'default')]
+    : unique;
+}
+
+function parseVersion(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** -1, 0 or 1; null if either is not a plain x.y.z version. */
+export function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+}
+
+/**
+ * `published` is the parsed feed on the download address, or null when there is none yet.
+ * Never overwrite a published version unless asked, and never go backwards (an older version in the
+ * feed would be ignored by every app anyway, and would hide the newer one).
+ */
+export function shouldPublishUpdate(published, version, republish = false) {
+  if (!published || typeof published !== 'object' || !published.version) {
+    return { publish: true, reason: 'nothing is published for this brand yet' };
+  }
+  const cmp = compareVersions(version, published.version);
+  if (cmp === null) {
+    return {
+      publish: false,
+      reason: `cannot compare "${version}" with "${String(published.version)}"`,
+    };
+  }
+  if (cmp < 0) {
+    return {
+      publish: false,
+      reason: `${String(published.version)} is already published and is NEWER than this build (${version}); a feed never goes back`,
+    };
+  }
+  if (cmp === 0) {
+    return republish
+      ? { publish: true, reason: `version ${version} is already published; republishing as asked` }
+      : {
+          publish: false,
+          reason: `version ${version} is already published; tick "republish" to replace it`,
+        };
+  }
+  return {
+    publish: true,
+    reason: `a new version: ${String(published.version)} is published, this build is ${version}`,
+  };
+}
+
+export function updateFileName(brand, version) {
+  assertChannel(brand);
+  if (!parseVersion(version)) throw new Error(`Not a plain version number: "${version}"`);
+  return `${brand}-${version}-x64-setup.exe`;
+}
+
+/** The release notes for a version: notes-dir/<version>.txt, else a plain default. */
+export function readNotes(notesDir, version) {
+  const file = notesDir ? join(notesDir, `${version}.txt`) : null;
+  if (file && existsSync(file)) return readFileSync(file, 'utf8').trim();
+  return 'This version has improvements and fixes.';
+}
+
+export function prepareUpdate({ brand, installer, version, outDir, notesDir }) {
+  if (!basename(installer).includes(version)) {
+    throw new Error(
+      `The installer "${basename(installer)}" does not carry the app version ${version}: the version ` +
+        'numbers disagree (pnpm test:scripts checks them).',
+    );
+  }
+  const file = updateFileName(brand, version);
+  mkdirSync(outDir, { recursive: true });
+  copyFileSync(installer, join(outDir, file));
+  const meta = {
+    brand,
+    version,
+    file,
+    sha256: createHash('sha256').update(readFileSync(installer)).digest('hex'),
+    size: statSync(installer).size,
+    notes: readNotes(notesDir, version),
+  };
+  writeFileSync(join(outDir, 'update-meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+  return meta;
+}
+
+export function feedFromMeta({ meta, signature, baseUrl, pubDate = new Date().toISOString() }) {
+  const url = `${baseUrl.replace(/\/+$/, '')}/updates/${assertChannel(meta.brand)}/${meta.version}/${meta.file}`;
+  return buildLatestJson({
+    version: meta.version,
+    notes: meta.notes,
+    pubDate,
+    url,
+    signature,
+  });
+}
+
+/** The 8-byte key id inside a minisign public key or signature (both are base64 of a 2-line text). */
+export function minisignKeyId(base64Text, kind) {
+  const lines = Buffer.from(String(base64Text).trim(), 'base64')
+    .toString('utf8')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const body = lines.find(
+    (l) => !l.startsWith('untrusted comment:') && !l.startsWith('trusted comment:'),
+  );
+  if (!body) throw new Error(`The ${kind} is not a minisign file.`);
+  const raw = Buffer.from(body, 'base64');
+  if (raw.length < 10) throw new Error(`The ${kind} is too short.`);
+  return raw.subarray(2, 10).toString('hex');
+}
+
+export function signatureMatchesKey(pubkeyText, sigText) {
+  return minisignKeyId(pubkeyText, 'public key') === minisignKeyId(sigText, 'signature');
+}
+
+const arg = (args, name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+function main(argv) {
+  const [cmd, ...args] = argv;
+  if (cmd === 'list-brands') {
+    const names = brandNames(readdirSync(join(root, 'brand')), arg(args, '--only') ?? '');
+    console.log(JSON.stringify(names));
+    return;
+  }
+  if (cmd === 'prepare') {
+    const brand = arg(args, '--brand');
+    const installer = arg(args, '--installer');
+    const outDir = arg(args, '--out');
+    if (!brand || !installer || !outDir)
+      throw new Error('usage: prepare --brand B --installer F --out DIR');
+    const version = JSON.parse(
+      readFileSync(join(root, 'apps/desktop/src-tauri/tauri.conf.json'), 'utf8'),
+    ).version;
+    const meta = prepareUpdate({
+      brand,
+      installer,
+      version,
+      outDir,
+      notesDir: arg(args, '--notes-dir') ?? join(root, 'apps/desktop/updater/notes'),
+    });
+    console.log(JSON.stringify(meta, null, 2));
+    return;
+  }
+  if (cmd === 'decide') {
+    const publishedFile = arg(args, '--published');
+    const version = arg(args, '--version');
+    if (!version)
+      throw new Error('usage: decide --published FILE|none --version V [--republish true]');
+    // A feed that exists but cannot be read is NOT "nothing published": stop instead of overwriting it.
+    let published = null;
+    if (publishedFile && publishedFile !== 'none') {
+      try {
+        published = JSON.parse(readFileSync(publishedFile, 'utf8'));
+      } catch {
+        throw new Error(
+          'The feed that is already published could not be read; refusing to replace it.',
+        );
+      }
+      if (!published || typeof published.version !== 'string') {
+        throw new Error(
+          'The feed that is already published has no version; refusing to replace it.',
+        );
+      }
+    }
+    const d = shouldPublishUpdate(published, version, arg(args, '--republish') === 'true');
+    console.log(`publish=${String(d.publish)}`);
+    console.error(d.reason);
+    return;
+  }
+  if (cmd === 'check-key') {
+    const pub = arg(args, '--pubkey');
+    const sig = arg(args, '--sig');
+    if (!pub || !sig) throw new Error('usage: check-key --pubkey FILE --sig FILE');
+    if (!signatureMatchesKey(readFileSync(pub, 'utf8'), readFileSync(sig, 'utf8'))) {
+      throw new Error(
+        'The update signing key in the GitHub environment is NOT the key whose public half is in apps/desktop/updater/pubkey.txt. Apps would refuse these updates, so nothing was published. Check the secret.',
+      );
+    }
+    return;
+  }
+  if (cmd === 'feed') {
+    const metaFile = arg(args, '--meta');
+    const sigFile = arg(args, '--sig');
+    const out = arg(args, '--out');
+    if (!metaFile || !sigFile || !out)
+      throw new Error('usage: feed --meta FILE --sig FILE --base-url URL --out FILE');
+    const feed = feedFromMeta({
+      meta: JSON.parse(readFileSync(metaFile, 'utf8')),
+      signature: readFileSync(sigFile, 'utf8'),
+      baseUrl: arg(args, '--base-url') ?? DEFAULT_UPDATE_BASE_URL,
+    });
+    writeFileSync(out, `${JSON.stringify(feed, null, 2)}\n`);
+    return;
+  }
+  throw new Error('usage: publish-updates.mjs list-brands | prepare | decide | feed');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    main(process.argv.slice(2));
+  } catch (e) {
+    console.error(`[publish-updates] ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+}

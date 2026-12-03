@@ -16,6 +16,16 @@ name: Publish public installer
 #   upload   (Linux)    runs ONLY for the repository's default branch, inside the GitHub Environment
 #                       "public-installer" (whose secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
 #                       are limited to that branch), and puts the files in R2 with a PINNED wrangler.
+#
+# IN-APP UPDATES (UPD1). The same run also builds every brand pack in brand/ (the generic "default"
+# one and each client brand, for example titanium) and publishes a signed UPDATE for each to its own
+# feed, https://downloads.dawatill.app/updates/<brand>/latest.json, which the installed app checks
+# from More, Licence, Updates. Each brand only ever receives its own build. The update files are
+# signed in the Linux upload job with the PRIVATE update key (the environment secrets
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), which the Windows build never
+# sees; the app only trusts the matching PUBLIC key (apps/desktop/updater/pubkey.txt). Until that
+# secret exists the update files are skipped with a warning and the run stays green. Set the
+# repository variable UPDATE_BRANDS (comma separated brand names) to publish only some brands.
 # A manual run from any other branch builds and keeps the artifact but publishes NOTHING. While the
 # secrets are missing the upload is skipped with a warning (CI stays green before the one-off setup in
 # docs/hosting/CLOUDFLARE.md, "Public installer"). A version that is already published is not
@@ -29,6 +39,14 @@ on:
       - 'docs/**'
       - '**/*.md'
       - 'apps/site/**'
+  # A dry run for changes to the build or the update flow: builds every brand, uploads nothing
+  # (the upload job only runs on the default branch).
+  pull_request:
+    paths:
+      - '.github/workflows/publish-installer.yml'
+      - 'scripts/publish-installer.mjs'
+      - 'scripts/publish-updates.mjs'
+      - 'apps/desktop/**'
   workflow_dispatch:
     inputs:
       republish:
@@ -42,20 +60,41 @@ permissions:
 
 # One publish at a time, and never cancel one half way through an upload.
 concurrency:
-  group: publish-installer
+  group: publish-installer-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  # Never a branded or smoke build.
-  DAWA_BRAND: default
   # The R2 bucket (public through the custom domain downloads.dawatill.app).
   R2_BUCKET: dawatill-downloads
 
 jobs:
+  # Which brand packs get built: every brand/<name>.json, or the repository variable UPDATE_BRANDS.
+  plan:
+    name: Plan the builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      brands: ${{ steps.brands.outputs.brands }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: brands
+        env:
+          UPDATE_BRANDS: ${{ vars.UPDATE_BRANDS }}
+        run: echo "brands=$(node scripts/publish-updates.mjs list-brands --only "$UPDATE_BRANDS")" >> "$GITHUB_OUTPUT"
+
   publish:
-    name: Publish public installer
+    name: Build ${{ matrix.brand }}
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        brand: ${{ fromJson(needs.plan.outputs.brands) }}
+    env:
+      # "default" is the public installer; every other brand is a client build whose only job is
+      # to be published as an in-app update for that client.
+      DAWA_BRAND: ${{ matrix.brand }}
     defaults:
       run:
         shell: bash
@@ -119,6 +158,7 @@ jobs:
         run: pnpm check:dist
 
       - name: Run Tauri Rust unit tests (includes the Ed25519 licence verifier)
+        if: matrix.brand == 'default'
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
 
       # Env-gated, exactly as in desktop-windows.yml: signing happens only when the certificate
@@ -159,6 +199,7 @@ jobs:
           if ($bad) { Write-Error "Unsigned or invalid signature: $($bad.Name)"; exit 1 }
 
       - name: Check the installer carries the product name
+        if: matrix.brand == 'default'
         run: |
           ls apps/desktop/src-tauri/target/release/bundle/nsis/
           if ! ls apps/desktop/src-tauri/target/release/bundle/nsis/ | grep -qF "DawaTill"; then
@@ -169,11 +210,13 @@ jobs:
       # The three files that will be published: DawaTill-Setup-<version>.exe, DawaTill-Setup-latest.exe
       # and latest.json {version, file, sha256, size, builtAt, commit}.
       - name: Prepare the release files
+        if: matrix.brand == 'default'
         run: |
           installer="$(ls apps/desktop/src-tauri/target/release/bundle/nsis/*.exe | head -n 1)"
           node scripts/publish-installer.mjs prepare --installer "$installer" --commit "$GITHUB_SHA" --out release
 
       - name: Keep the files with the run (14 days)
+        if: matrix.brand == 'default'
         uses: actions/upload-artifact@v4
         with:
           name: public-installer-release
@@ -181,14 +224,29 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      # The in-app update for this brand: the same installer under its update name, with its size,
+      # hash and release notes (apps/desktop/updater/notes/<version>.txt). Signed later, in the upload job.
+      - name: Prepare the update files
+        run: |
+          installer="$(ls apps/desktop/src-tauri/target/release/bundle/nsis/*.exe | head -n 1)"
+          node scripts/publish-updates.mjs prepare --brand "$DAWA_BRAND" --installer "$installer" --out "update-out/$DAWA_BRAND"
+
+      - name: Keep the update files with the run (14 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-${{ matrix.brand }}
+          path: update-out/${{ matrix.brand }}/
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Say what happens next
         run: |
           {
-            echo "### Release files built"
+            echo "### Built brand: $DAWA_BRAND"
             echo
-            echo "Branch: \`$GITHUB_REF_NAME\`. Version and hash:"
+            echo "Branch: \`$GITHUB_REF_NAME\`. Update files:"
             echo '```json'
-            cat release/latest.json
+            cat "update-out/$DAWA_BRAND/update-meta.json"
             echo '```'
             if [ "$GITHUB_REF" != "refs/heads/${{ github.event.repository.default_branch }}" ]; then
               echo
@@ -201,7 +259,7 @@ jobs:
 
   upload:
     name: Upload to Cloudflare R2
-    needs: publish
+    needs: [plan, publish]
     # Only the default branch ever publishes (a manual run from another branch stops here).
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
@@ -225,13 +283,21 @@ jobs:
       - name: Install the pinned wrangler
         run: |
           corepack enable
-          pnpm install --frozen-lockfile --filter . --ignore-scripts
+          # The desktop package too: it holds the pinned Tauri CLI that signs the update files.
+          pnpm install --frozen-lockfile --filter . --filter @dawa/desktop --ignore-scripts
 
       - name: Fetch the release files built by the previous job
         uses: actions/download-artifact@v4
         with:
           name: public-installer-release
           path: release
+
+      # One folder per brand: updates-in/update-<brand>/.
+      - name: Fetch the in-app update files of every brand
+        uses: actions/download-artifact@v4
+        with:
+          pattern: update-*
+          path: updates-in
 
       # Never silently replace a version that is already published with a different build.
       - name: Is this version already published?
@@ -280,3 +346,16 @@ jobs:
           put "latest.json" application/json "no-cache"
           echo "Published DawaTill $VERSION to $R2_BUCKET." >> "$GITHUB_STEP_SUMMARY"
           cat release/latest.json >> "$GITHUB_STEP_SUMMARY"
+
+      # In-app updates: sign each brand's installer with the PRIVATE update key and publish it to
+      # that brand's own feed (updates/<brand>/latest.json, written LAST). The key reaches this step
+      # only. Missing key: a warning, the run stays green (scripts/upload-updates.sh).
+      - name: Sign and upload the in-app updates
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          REPUBLISH: ${{ inputs.republish }}
+          UPDATES_IN: updates-in
+        run: bash scripts/upload-updates.sh
