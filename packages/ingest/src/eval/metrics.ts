@@ -62,8 +62,10 @@ export interface PredInvoice {
     qtyBatchNoRateAmount?: number;
     qtyBatchNoArithmetic?: number;
     qtyBatchNotBatchShaped?: number;
+    qtyBatchRestShapes?: Record<string, number>;
     orderRefused?: string;
     fragmentsMerged?: number;
+    rowsMoved?: number;
     fitRejected: boolean;
     lines: number;
   }>;
@@ -311,7 +313,11 @@ function causeOf(
         if (/^\d+$/.test(pre)) return 'extra_leadingDigits';
         if (/^(?:PKTS?|PCS?|TABS?|BOX|BOXES|NOS|AMPS?|VIALS?|BTLS?)\d*$/.test(pre))
           return 'extra_leadingUnitWord';
-        return 'extra_leadingOther';
+        // what the leading extra looks like: one letter, one or two characters, a word, or a mix
+        if (/^[A-Z]$/.test(pre)) return 'extra_leadingOther_singleLetter';
+        if (pre.length <= 2) return 'extra_leadingOther_oneTwoChars';
+        if (/^[A-Z]{3,}$/.test(pre)) return 'extra_leadingOther_word';
+        return 'extra_leadingOther_mixed';
       }
       if (pk.startsWith(tk)) {
         const post = pk.slice(tk.length);
@@ -461,13 +467,16 @@ export function evaluateInvoice(
     bump('diag.rows.qtyCellEmpty', ps.qtyCellEmpty ?? 0);
     bump('diag.rows.qtyCellNoDigits', ps.qtyCellNoDigits ?? 0);
     if (ps.slope) bump(`diag.slope.${ps.slope}`);
-    if (ps.pairedByOrder) bump('diag.rows.pairedByOrderPages');
+    if (ps.pairedByOrder) bump('diag.rows.dpAligned');
+    bump('diag.rows.dpMoved', ps.rowsMoved ?? 0);
     bump('diag.rows.qtyFromName', ps.qtyFromName ?? 0);
     bump('diag.rows.qtyFromBatchCell', ps.qtyFromBatchCell ?? 0);
     bump('diag.rows.qtyBatchCellRefused.noSplit', ps.qtyBatchNoSplit ?? 0);
     bump('diag.rows.qtyBatchCellRefused.noRateAmount', ps.qtyBatchNoRateAmount ?? 0);
     bump('diag.rows.qtyBatchCellRefused.noArithmetic', ps.qtyBatchNoArithmetic ?? 0);
     bump('diag.rows.qtyBatchCellRefused.notBatchShaped', ps.qtyBatchNotBatchShaped ?? 0);
+    for (const [shape, n] of Object.entries(ps.qtyBatchRestShapes ?? {}))
+      bump(`diag.rows.qtyBatchCellRest.${shape}`, n);
     bump('diag.rows.fragmentsMerged', ps.fragmentsMerged ?? 0);
     if (ps.orderRefused) bump(`diag.rows.orderRefused.${ps.orderRefused}`);
     bump('diag.rows.qtyEmptyNameEndsInNumber', ps.qtyEmptyNameEndsInNumber ?? 0);

@@ -290,7 +290,10 @@ describe('batch with extra characters: what the extras are', () => {
   it.each([
     ['20BAT1005X', 'extra_leadingDigits'],
     ['PKTBAT1005X', 'unit_prefix'],
-    ['ZZBAT1005X', 'extra_leadingOther'],
+    ['ZZBAT1005X', 'extra_leadingOther_oneTwoChars'],
+    ['ZBAT1005X', 'extra_leadingOther_singleLetter'],
+    ['ABCDBAT1005X', 'extra_leadingOther_word'],
+    ['A1B2CBAT1005X', 'extra_leadingOther_mixed'],
     ['BAT1005X0328', 'extra_trailingDate'],
     ['BAT1005XQQ', 'extra_trailingOther'],
     ['QQBAT1005XQQ', 'extra_middle'],

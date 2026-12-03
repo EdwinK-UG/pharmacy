@@ -4,7 +4,7 @@ import {
   estimateRowSlope,
   parsePhotoLayout,
   clusterTokensIntoRows,
-  pairRowsByOrder,
+  alignRowsByDrift,
   reconstructInvoiceFromPages,
   reconstructInvoiceFromPositionedTokens,
   serializePhotoLayout,
@@ -292,12 +292,155 @@ describe('qty at the front of the batch cell', () => {
     expect(d.pageStats[0]?.qtyFromBatchCell).toBe(0);
     expect(d.lines[0]?.invoicedQty).not.toBe(5);
   });
+  const withBatch = (batch: string, qtyAmount: string) =>
+    reconstructInvoiceFromPages(
+      [
+        {
+          tokens: layoutAPage(
+            [
+              {
+                n: 1,
+                desc: 'PRODUCT ONE TABS',
+                qty: '',
+                batch,
+                exp: '28-Feb-27',
+                rate: '2,000.00',
+                amount: qtyAmount,
+              },
+              {
+                n: 2,
+                desc: 'PRODUCT TWO TABS',
+                qty: '3 Pkt',
+                batch: 'BT1002A',
+                exp: '28-Feb-27',
+                rate: '2,000.00',
+                amount: '6,000.00',
+              },
+            ],
+            true,
+            false,
+          ),
+          width: 1240,
+        },
+      ],
+      'T1_OCR',
+      { flags: { cleanup: true } },
+    );
+  it('widened: a plain token after the number is accepted when the quantity is above 1', () => {
+    const d = withBatch('5 X', '10,000.00');
+    expect(d.lines[0]?.invoicedQty).toBe(5);
+    expect(d.pageStats[0]?.qtyFromBatchCell).toBe(1);
+  });
+  it('widened: not for a quantity of 1, a date or a unit word, and the rest is counted by shape', () => {
+    const one = withBatch('1 X', '2,000.00');
+    expect(one.pageStats[0]?.qtyFromBatchCell).toBe(0);
+    expect(one.pageStats[0]?.qtyBatchRestShapes['singleLetter']).toBe(1);
+    const date = withBatch('5 28-Feb-27', '10,000.00');
+    expect(date.pageStats[0]?.qtyFromBatchCell).toBe(0);
+    expect(date.pageStats[0]?.qtyBatchRestShapes['dateLike']).toBe(1);
+    const unit = withBatch('5 Tabs', '10,000.00');
+    expect(unit.pageStats[0]?.qtyFromBatchCell).toBe(0);
+  });
   it('does nothing without the cleanup flag', () => {
     expect(run('10,000.00', false).pageStats[0]?.qtyFromBatchCell).toBe(0);
   });
 });
 
-describe('why order pairing was refused', () => {
+describe('the drift alignment never shifts a flat table by one line', () => {
+  const header = (): PositionedTextToken[] => [
+    tok('Description', 140, 100),
+    tok('Quantity', 470, 100),
+    tok('Batch', 580, 100),
+    tok('Expiry', 735, 100),
+    tok('Rate', 850, 100),
+    tok('Amount', 985, 100),
+  ];
+  const product = (i: number, slot: number, withName = true): PositionedTextToken[] => {
+    const y = 150 + 42 * slot;
+    return [
+      ...(withName ? [tok(`PRODUCT ${String(i)}`, 140, y)] : []),
+      tok(`${String(i + 2)} Pkt`, 470, y),
+      tok(`BT${String(i)}A`, 580, y),
+      tok('28-Feb-27', 735, y),
+      rtok('1,000.00', 940, y),
+      rtok(`${String(1000 * (i + 2))}.00`, 1120, y),
+    ];
+  };
+  const run = (tokens: PositionedTextToken[]) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR', { flags: { cleanup: true } });
+  const ownFigures = (d: ReturnType<typeof run>) =>
+    d.lines
+      .filter((l) => l.description.startsWith('PRODUCT'))
+      .every((l) => l.invoicedQty === Number(l.description.slice(8)) + 2);
+  it('a description wrapped onto its own line plus an unlabelled subtotal figure', () => {
+    // slot 3 holds the wrapped line of PRODUCT 2's name: a name-only line at a full pitch
+    const slots = [0, 1, 2, 4, 5, 6, 7, 8];
+    const toks = [
+      ...header(),
+      ...slots.flatMap((slot, i) => product(i, slot)),
+      tok('EXTENDED RELEASE 30S', 140, 150 + 42 * 3),
+      rtok('56,000.00', 1120, 150 + 42 * 9),
+    ];
+    const d = run(toks);
+    expect(ownFigures(d)).toBe(true);
+    expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+  });
+  it.each([3, 4, 5])('%i wrapped lines in a row after a product (a long name)', (wraps) => {
+    // slots: products 0-2, then `wraps` name-only lines, then products 3-7
+    const slots = [0, 1, 2, ...[3, 4, 5, 6, 7].map((k) => k + wraps)];
+    const toks = [
+      ...header(),
+      ...slots.flatMap((slot, i) => product(i, slot)),
+      ...Array.from({ length: wraps }, (_, w) =>
+        tok(`WRAPPED NAME LINE ${String(w)}`, 140, 150 + 42 * (3 + w)),
+      ),
+    ];
+    const d = run(toks);
+    expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+    expect(ownFigures(d)).toBe(true);
+  });
+  it.each([12, 13, 20])(
+    '%i wrapped lines in a row: never fewer names with figures than before',
+    (wraps) => {
+      const slots = [0, 1, 2, ...[3, 4, 5, 6, 7].map((k) => k + wraps)];
+      const toks = [
+        ...header(),
+        ...slots.flatMap((slot, i) => product(i, slot)),
+        ...Array.from({ length: wraps }, (_, w) =>
+          tok(`WRAPPED NAME LINE ${String(w)}`, 140, 150 + 42 * (3 + w)),
+        ),
+      ];
+      const d = run(toks);
+      expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+      expect(ownFigures(d)).toBe(true);
+    },
+  );
+  it('four figures-only lines in a row (notes in the figure columns)', () => {
+    const slots = [0, 1, 2, 7, 8, 9, 10, 11];
+    const toks = [
+      ...header(),
+      ...slots.flatMap((slot, i) => product(i, slot)),
+      ...[3, 4, 5, 6].map((slot) => rtok(`${String(slot)},500.00`, 1120, 150 + 42 * slot)),
+    ];
+    const d = run(toks);
+    expect(d.lines.filter((l) => l.description.startsWith('PRODUCT'))).toHaveLength(8);
+    expect(ownFigures(d)).toBe(true);
+  });
+  it('a row whose name was missed and a footer note in the description column', () => {
+    const toks = [
+      ...header(),
+      ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => product(i, i, i !== 3)),
+      tok('Goods once sold will not be taken back', 140, 150 + 42 * 8),
+    ];
+    const d = run(toks);
+    expect(ownFigures(d)).toBe(true);
+    expect(d.lines.some((l) => l.description.startsWith('Goods once') && l.lineTotalUgx > 0)).toBe(
+      false,
+    );
+  });
+});
+
+describe('why the drift alignment was refused, and what it does with unequal counts', () => {
   const t = (text: string, x: number, y: number): PositionedTextToken => ({
     text,
     x,
@@ -310,22 +453,72 @@ describe('why order pairing was refused', () => {
     { key: 'description' as const, xMin: -Infinity, xMax: 460 },
     { key: 'invoicedQty' as const, xMin: 460, xMax: Infinity },
   ];
-  const rowsOf = (names: number, figures: number) => {
-    const toks: PositionedTextToken[] = [];
-    for (let i = 0; i < names; i++) toks.push(t(`NAME ${String(i)}`, 140, 42 * i));
-    for (let i = 0; i < figures; i++) toks.push(t(String(i + 1), 470, 42 * i + 30));
-    return clusterTokensIntoRows(toks, undefined, { center: true });
-  };
-  it.each([
-    [3, 3, 'tooFewLines'],
-    [6, 5, 'countsDiffer_moreNames1'],
-    [5, 7, 'countsDiffer_moreFigures2'],
-    [9, 5, 'countsDiffer_moreNames3plus'],
-    [6, 6, 'firstPairOff'],
-  ])('%i names, %i figure lines: %s', (names, figures, reason) => {
+  it('refuses a short table', () => {
+    const toks = [0, 1, 2].flatMap((i) => [
+      t(`NAME ${String(i)}`, 140, 42 * i),
+      t(String(i + 2), 470, 42 * i),
+    ]);
     const info = { reason: '' };
-    expect(pairRowsByOrder(rowsOf(names, figures), 0, columns, true, info)).toBeNull();
-    expect(info.reason).toBe(reason);
+    expect(
+      alignRowsByDrift(
+        clusterTokensIntoRows(toks, undefined, { center: true }),
+        0,
+        columns,
+        true,
+        info,
+      ),
+    ).toBeNull();
+    expect(info.reason).toBe('tooFewRows');
+  });
+  it('leaves rows alone when the alignment agrees with the height clustering', () => {
+    const toks = Array.from({ length: 8 }, (_, i) => [
+      t(`NAME ${String(i)}`, 140, 42 * i),
+      t(String(i + 2), 470, 42 * i + 2),
+    ]).flat();
+    const info = { reason: '' };
+    expect(
+      alignRowsByDrift(
+        clusterTokensIntoRows(toks, undefined, { center: true }),
+        0,
+        columns,
+        true,
+        info,
+      ),
+    ).toBeNull();
+    expect(info.reason).toBe('agrees');
+  });
+  it('a bowed page with two orphan figure lines: every name gets its own figures, orphans stay alone', () => {
+    // 10 names; the figures drift up (0.4 px per row squared, ~1.6 lines at the bottom); two extra figure
+    // lines (a wrapped fragment and an orphan) sit between rows 3 and 4 and between rows 7 and 8
+    const toks: PositionedTextToken[] = [];
+    for (let i = 0; i < 10; i++) {
+      toks.push(t(`NAME ${String(i)}`, 140, 42 * i));
+      toks.push(t(String(i + 2), 470, 42 * i - 0.4 * i * i));
+    }
+    toks.push(
+      t('9001', 470, 42 * 3.5 - 0.4 * 3.5 * 3.5),
+      t('9002', 470, 42 * 7.5 - 0.4 * 7.5 * 7.5),
+    );
+    const info: { reason: string; moved?: number } = { reason: '' };
+    const out = alignRowsByDrift(
+      clusterTokensIntoRows(toks, undefined, { center: true }),
+      0,
+      columns,
+      true,
+      info,
+    );
+    expect(out).not.toBeNull();
+    expect(info.moved).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < 10; i++) {
+      const row = out?.find((r) => r.tokens.some((tk) => tk.text === `NAME ${String(i)}`));
+      expect(row?.tokens.some((tk) => tk.text === String(i + 2))).toBe(true);
+      expect(row?.tokens.length).toBe(2);
+    }
+    for (const orphan of ['9001', '9002']) {
+      const row = out?.find((r) => r.tokens.some((tk) => tk.text === orphan));
+      expect(row?.tokens.length).toBe(1);
+    }
+    expect(out?.filter((r) => r.moved).length).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -359,9 +552,9 @@ describe('fragment lines are merged before the line counts are compared', () => 
   };
   it('refuses without the split (control) and pairs with it', () => {
     const control = { reason: '' };
-    expect(pairRowsByOrder(build(null), 0, columns, true, control)).not.toBeNull();
+    expect(alignRowsByDrift(build(null), 0, columns, true, control)).not.toBeNull();
     const info: { reason: string; merged?: number } = { reason: '' };
-    const paired = pairRowsByOrder(build(4), 0, columns, true, info);
+    const paired = alignRowsByDrift(build(4), 0, columns, true, info);
     expect(info.merged).toBe(1);
     expect(paired).not.toBeNull();
     expect(paired?.length).toBe(10);
@@ -371,7 +564,7 @@ describe('fragment lines are merged before the line counts are compared', () => 
       expect(r.tokens.some((tk) => tk.text === `${String(2000 * (i + 2))}.00`)).toBe(true);
     });
   });
-  it('does not merge two lines that both hold a value in the same column', () => {
+  it('does not merge two lines that both hold a value in the same column: the extra stays a row of its own', () => {
     const rows = build(null);
     // a second rate token 14 px below row 4's rate
     const extra = clusterTokensIntoRows(
@@ -380,8 +573,13 @@ describe('fragment lines are merged before the line counts are compared', () => 
       { center: true },
     );
     const info: { reason: string; merged?: number } = { reason: '' };
-    expect(pairRowsByOrder(extra, 0, columns, true, info)).toBeNull();
-    expect(info.reason.startsWith('countsDiffer_moreFigures')).toBe(true);
+    const out = alignRowsByDrift(extra, 0, columns, true, info);
+    expect(info.merged).toBe(0);
+    const row = out?.find((r) => r.tokens.some((tk) => tk.text === '1,999.00'));
+    // never merged into row 4's own line: at most one rate token in the row
+    expect(
+      row?.tokens.filter((tk) => tk.text.endsWith('.00') && tk.x === 760).length,
+    ).toBeLessThanOrEqual(1);
   });
   it('a heading line at the top of the page is not the end of the table', () => {
     const rows = build(null);
@@ -390,12 +588,12 @@ describe('fragment lines are merged before the line counts are compared', () => 
     });
     const info = { reason: '' };
     // the heading is row 0: without the rule the table would end there (0 rows) and be refused as too short
-    expect(pairRowsByOrder([...heading, ...rows], 0, columns, true, info)).not.toBeNull();
+    expect(alignRowsByDrift([...heading, ...rows], 0, columns, true, info)).not.toBeNull();
   });
 });
 
 describe('pairing by order: a heading, an unlabelled figures line and drift together', () => {
-  it('refuses when the first line is not in line (the offset shrinks to the last line only)', () => {
+  it('keeps names with their own qty (a heading, an unlabelled figures line and drift together)', () => {
     const t = (text: string, x: number, y: number): PositionedTextToken => ({
       text,
       x,
@@ -419,7 +617,14 @@ describe('pairing by order: a heading, an unlabelled figures line and drift toge
       { key: 'invoicedQty' as const, xMin: 460, xMax: 800 },
       { key: 'unitCostUgx' as const, xMin: 800, xMax: Infinity },
     ];
-    expect(pairRowsByOrder(rows, 0, columns, true)).toBeNull();
+    const out = alignRowsByDrift(rows, 0, columns, true);
+    // either left alone, or every name has its own qty (never its neighbour's)
+    if (out) {
+      for (let i = 0; i < 10; i++) {
+        const row = out.find((r) => r.tokens.some((tk) => tk.text === `PRODUCT ${String(i)} CAPS`));
+        expect(row?.tokens.some((tk) => tk.text === String(i + 2))).toBe(true);
+      }
+    }
   });
 });
 
