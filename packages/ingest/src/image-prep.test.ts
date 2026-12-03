@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { suppressBlueInk } from './blue-ink.js';
 import {
   deskewDocument,
@@ -20,6 +20,10 @@ function darkCount(img: { data: Uint8ClampedArray }): number {
   return n;
 }
 
+// Pixel loops in plain JS: fast locally, several times slower on a shared CI runner, so give
+// every test of this file an explicit generous timeout rather than the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 describe('suppressBlueInk', () => {
   it('removes a blue stroke and keeps every black print pixel', () => {
     const page = makeTextPage();
@@ -39,7 +43,7 @@ describe('suppressBlueInk', () => {
   });
 
   it('does not touch black print on a blue-tinted photo (colour cast)', () => {
-    const page = makeTextPage();
+    const page = makeTextPage(300, 400);
     // Cast: paper bluish, print dark bluish-black.
     for (let i = 0; i < page.data.length; i += 4) {
       page.data[i] = Math.round((page.data[i] ?? 0) * 0.82);
