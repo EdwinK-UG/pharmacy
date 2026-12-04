@@ -538,10 +538,15 @@ PR).
     table) fail it.
   - **Erasure**: a `patient.erased` or a withdrawn "keep records" consent newer than the checkpoint
     drops it (record and journal), so no old image outlives an erasure; the test erases, takes a
-    newer checkpoint, forces a replay from it and finds the data in no table.
-  - **Invalidation**: a backup restore drops it; migrations drop every `ckpt_*` table before they
+    newer checkpoint, forces a replay from it (a late op between that checkpoint and a newer local
+    op; the test asserts the replay started from the checkpoint) and finds the data in no table.
+  - **Invalidation**: a backup restore drops it first thing in its transaction, before any table
+    is emptied, so the replaced ledger's rows are never copied into the journal (tested with a
+    probe on the journal); migrations drop every `ckpt_*` table before they
     run; another schema version or projection version, a journal that overflowed or is missing, or
-    a different op or hash at its position makes it unusable (dropped, full replay); a relay
+    a different op or hash at its position makes it unusable (dropped, full replay; the test's late
+    op sorts after the checkpoint, with an untampered control that does replay from it, so
+    removing either check fails it); a relay
     `reset` drops it. Backups never include `ckpt_*` tables.
   - **Integrity**: the checkpoint is local state and is never read by the integrity check, which
     always verifies the whole chain and recomputes stock from the movements. A journal can only
