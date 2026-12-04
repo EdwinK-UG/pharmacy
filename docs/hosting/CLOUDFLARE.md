@@ -1030,7 +1030,7 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
   `SYNC_RATE_PER_DEVICE_MINUTE` (60) and `SYNC_RATE_PER_TENANT_MINUTE` (240) requests. A batch is at
   most 1 MB, a snapshot at most 32 MB, 64 files (snapshots and beacons) per pharmacy. A compaction
   has its own budget: a base of at most what the pharmacy stores plus a quarter plus 16 MB, three
-  bases and 8 compactions a day. The reference pharmacy (20,000 products, 2 years, 98,163 ops) is
+  bases and 8 compactions (3 of them key changes) a day. The reference pharmacy (20,000 products, 2 years, 98,163 ops) is
   about 66 MB: its first full upload and a compaction each fit in one day.
 - **Free-plan cost (once switched on).** Every sync request is one Worker request and one Durable
   Object request, and writes about two storage rows (the single-use check, and later its clean-up; a

@@ -20,6 +20,8 @@ import { authenticate } from '../entitlement.js';
 import { readSettings, type Env } from '../env.js';
 import { kvUsageStore } from '../usage.js';
 import {
+  COMMIT_BODY_BYTES,
+  MAX_ERASED_RANGES,
   TICKET_TTL_MS,
   TenantSyncCore,
   type Fail,
@@ -267,7 +269,7 @@ export class TenantSync {
           : op === 'pairing' || op === 'compact/begin' || op === 'wipe'
             ? 256
             : op === 'compact/commit'
-              ? 64 * 1024
+              ? COMMIT_BODY_BYTES
               : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
@@ -379,22 +381,25 @@ export class TenantSync {
       if (op === 'compact/commit') {
         const req = body.length === 0 ? {} : (jsonOf(body) as { erased?: unknown } | null);
         const erased = req?.erased ?? [];
+        // Ranges [device, from, to] of the ops the base scrubbed.
         if (
           !Array.isArray(erased) ||
-          erased.length > 2000 ||
+          erased.length > MAX_ERASED_RANGES ||
           !erased.every(
             (e: unknown) =>
-              typeof e === 'object' &&
-              e !== null &&
-              typeof (e as { d?: unknown }).d === 'string' &&
-              DEVICE_ID_RE.test((e as { d: string }).d) &&
-              Number.isSafeInteger((e as { s?: unknown }).s) &&
-              (e as { s: number }).s >= 1,
+              Array.isArray(e) &&
+              e.length === 3 &&
+              typeof e[0] === 'string' &&
+              DEVICE_ID_RE.test(e[0]) &&
+              Number.isSafeInteger(e[1]) &&
+              Number.isSafeInteger(e[2]) &&
+              (e[1] as number) >= 1 &&
+              (e[2] as number) >= (e[1] as number),
           )
         ) {
           return refuse(400, 'invalid_request', 'The request is not valid');
         }
-        const r = await core.commitCompaction(id, erased as { d: string; s: number }[], now);
+        const r = await core.commitCompaction(id, erased as [string, number, number][], now);
         if (!r.ok) return failure(r);
         // Every till (the compacting one too) hears of a new epoch and starts over.
         this.announce(r.cursor, null);
@@ -420,11 +425,11 @@ export class TenantSync {
     if (isBlob) {
       const key = op.slice('blob/'.length);
       if (request.method === 'PUT') {
-        const epoch = url.searchParams.get('epoch');
-        if (epoch !== null && !/^[0-9a-f]{16}$/.test(epoch)) {
-          return refuse(400, 'invalid_request', 'Bad epoch');
+        const ingested = url.searchParams.get('ingested');
+        if (ingested !== null && !CURSOR_RE.test(ingested)) {
+          return refuse(400, 'invalid_request', 'Bad cursor');
         }
-        const r = await core.putBlob(device, key, body, now, epoch);
+        const r = await core.putBlob(device, key, body, now, ingested);
         return r.ok ? reply(200, { size: r.size }) : failure(r);
       }
       if (request.method === 'GET') {

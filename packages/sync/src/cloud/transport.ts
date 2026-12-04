@@ -36,6 +36,7 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  scrubbedOffsetsOf,
   sha256Hex,
   syncRequestBinding,
   toB64u,
@@ -246,6 +247,18 @@ export interface PullOptions {
   includeOwnAfterSeq?: number;
   /** Only this device's own batches (with `includeOwnAfterSeq`). */
   onlyOwn?: boolean;
+}
+
+/** Erased ops as ranges `[device, from, to]` (contiguous seqs folded), for the commit. */
+function erasedRanges(list: readonly { d: string; s: number }[]): [string, number, number][] {
+  const sorted = [...list].sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.s - b.s));
+  const out: [string, number, number][] = [];
+  for (const { d, s } of sorted) {
+    const last = out[out.length - 1];
+    if (last && last[0] === d && s <= last[2] + 1) last[2] = Math.max(last[2], s);
+    else out.push([d, s, s]);
+  }
+  return out;
 }
 
 export class CloudSyncTransport implements SyncTransport {
@@ -618,19 +631,14 @@ export class CloudSyncTransport implements SyncTransport {
   private takeChunk(queue: readonly ChainedSyncOp[]): ChainedSyncOp[] {
     const out: ChainedSyncOp[] = [];
     let bytes = 0;
-    let scrubbed = 0;
     for (const op of queue) {
       const size = new TextEncoder().encode(JSON.stringify(op)).length + 1;
-      const sc = this.r.isScrubbed?.(op) ? 1 : 0;
       if (
         out.length > 0 &&
-        (bytes + size > BATCH_PLAINTEXT_BUDGET ||
-          out.length >= SYNC_LIMITS.maxOpsPerBatch ||
-          scrubbed + sc > SYNC_LIMITS.maxScrubbedPerBatch)
+        (bytes + size > BATCH_PLAINTEXT_BUDGET || out.length >= SYNC_LIMITS.maxOpsPerBatch)
       ) {
         break;
       }
-      scrubbed += sc;
       if (size > BATCH_PLAINTEXT_BUDGET) {
         throw new SyncHttpError(413, 'too_large', `Op ${op.id} is too large to sync`);
       }
@@ -696,7 +704,9 @@ export class CloudSyncTransport implements SyncTransport {
           throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
         }
         const scrubbed = new Set(
-          (opened.header.sc ?? []).map((i) => opened.ops[i]?.id).filter((x) => x !== undefined),
+          scrubbedOffsetsOf(opened.header)
+            .map((i) => opened.ops[i]?.id)
+            .filter((x) => x !== undefined),
         );
         batches.push({
           cursor: b.cursor,
@@ -834,8 +844,7 @@ export class CloudSyncTransport implements SyncTransport {
         if (
           buf.ops.length > 0 &&
           (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
-            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch ||
-            buf.scrubbed.size + scrubbedHere.size > SYNC_LIMITS.maxScrubbedPerBatch)
+            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
         ) {
           buffers.set(b.device, buf);
           await flush(b.device);
@@ -852,7 +861,11 @@ export class CloudSyncTransport implements SyncTransport {
     }
     for (const device of buffers.keys()) await flush(device);
     return (await (
-      await this.send('POST', `${SYNC_PATHS.compact}commit?id=${id}`, json({ erased }))
+      await this.send(
+        'POST',
+        `${SYNC_PATHS.compact}commit?id=${id}`,
+        json({ erased: erasedRanges(erased) }),
+      )
     ).json()) as { epoch: string; cursor: string };
   }
 
@@ -1076,8 +1089,8 @@ export class CloudSyncTransport implements SyncTransport {
   /**
    * Stores a sealed blob. A snapshot (`snapshot/…`) states the cursor its ledger has ingested
    * through (`ingestedCursor`, default the saved pull cursor): once the relay has recorded an
-   * erasure, it refuses a snapshot from a till that has not ingested the current epoch (its
-   * ledger may still hold the erased data).
+   * erasure, it refuses a snapshot from a till that has not ingested through the last
+   * compaction's base (its ledger may still hold the erased data).
    */
   async putBlob(
     key: string,
@@ -1092,8 +1105,7 @@ export class CloudSyncTransport implements SyncTransport {
     if (key.startsWith('snapshot/')) {
       const through =
         options.ingestedCursor !== undefined ? options.ingestedCursor : await this.savedCursor();
-      const epoch = through === null ? null : parseCursor(through)?.epoch;
-      if (epoch) path += `?epoch=${epoch}`;
+      if (through !== null && CURSOR_RE.test(through)) path += `?ingested=${through}`;
     }
     await this.send('PUT', path, sealed);
   }
