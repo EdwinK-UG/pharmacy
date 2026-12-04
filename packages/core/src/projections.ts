@@ -1,12 +1,15 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import {
+  sha256Hex,
   verifyHashChain,
   type ChainedOp,
   type HashChainError,
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
+import { canonicalJson } from './canonical.js';
+import { ERASED_NAME, normaliseSearchName, scrubbedUpsertPayload } from './patients.js';
 import {
   EXPIRY_TIER_RANK,
   validateOpPayload,
@@ -67,6 +70,43 @@ async function shouldApplyField(
     .execute();
 
   return true;
+}
+
+/**
+ * Erasure is the ONE place an op's payload is rewritten after the fact (ADR-024 section 6). Every
+ * earlier `patient.upserted` op of the erased patient listed in `scrubbedOps` has its personal data
+ * replaced by the empty-field placeholder. It runs when the erase is first applied, when a
+ * rebuild replays it (already scrubbed: nothing to do) and when an erase arrives from elsewhere
+ * with the original ops (they are scrubbed on arrival). The op's `hash` is never touched: the
+ * integrity check proves the chain by link plus the recorded digest of the placeholder.
+ */
+export async function patientScrubDigest(patientId: string, createdAt?: string): Promise<string> {
+  return sha256Hex(canonicalJson(scrubbedUpsertPayload(patientId, createdAt)));
+}
+
+async function scrubPatientOps(
+  trx: DbOrTrx,
+  p: LedgerOpPayloadMap['patient.erased'],
+): Promise<void> {
+  for (const [opId, digest] of Object.entries(p.scrubbedOps)) {
+    const row = await trx
+      .selectFrom('ops')
+      .select(['id', 'type', 'payload'])
+      .where('id', '=', opId)
+      .executeTakeFirst();
+    if (!row || row.type !== 'patient.upserted') continue;
+    const current = JSON.parse(row.payload) as { patientId?: string; createdAt?: string };
+    if (current.patientId !== p.patientId) continue;
+    const placeholder = scrubbedUpsertPayload(p.patientId, current.createdAt);
+    const placeholderJson = canonicalJson(placeholder);
+    if ((await sha256Hex(placeholderJson)) !== digest) continue; // not the placeholder the erase vouched for
+    if (canonicalJson(current) === placeholderJson) continue;
+    await trx
+      .updateTable('ops')
+      .set({ payload: JSON.stringify(placeholder) })
+      .where('id', '=', opId)
+      .execute();
+  }
 }
 
 /**
@@ -376,6 +416,7 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
       device_id: op.deviceId,
       cashier_id: p.cashierId,
       customer_id: p.customerId ?? null,
+      patient_id: p.patientId ?? null,
       channel: p.channel,
       status: 'completed',
       subtotal: p.subtotalUgx,
@@ -2064,6 +2105,203 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'patient.upserted': {
+      const p = validateOpPayload('patient.upserted', op.payload);
+      const existing = await trx
+        .selectFrom('patients')
+        .select(['id', 'erased_at'])
+        .where('id', '=', p.patientId)
+        .executeTakeFirst();
+      if (existing?.erased_at) return; // an erased patient never takes new personal data
+      if (!existing) {
+        await trx
+          .insertInto('patients')
+          .values({
+            id: p.patientId,
+            name: p.fields.name ?? p.patientId,
+            name_search: normaliseSearchName(p.fields.name ?? p.patientId),
+            phone: null,
+            phone_search: null,
+            sex: null,
+            date_of_birth: null,
+            dob_approximate: 0,
+            address: null,
+            allergies_text: null,
+            allergy_classes: '[]',
+            chronic_conditions: null,
+            notes: null,
+            consent_records: 0,
+            consent_records_at: null,
+            consent_records_by: null,
+            consent_contact: 0,
+            consent_contact_at: null,
+            consent_contact_by: null,
+            consent_cloud_reading: 0,
+            consent_cloud_reading_at: null,
+            consent_cloud_reading_by: null,
+            active: 1,
+            erased_at: null,
+            created_by: op.actorUserId,
+            created_at: p.createdAt ?? op.hlc,
+            last_contacted_at: null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      const f = p.fields;
+      const updates: Record<string, unknown> = {};
+      const apply = async (field: string, apply: () => void): Promise<void> => {
+        if (await shouldApplyField(trx, 'patient', p.patientId, field, op.hlc, op.id)) apply();
+      };
+      if (f.name !== undefined) {
+        await apply('name', () => {
+          updates['name'] = f.name;
+          updates['name_search'] = normaliseSearchName(f.name ?? '');
+        });
+      }
+      if (f.phone !== undefined) {
+        await apply('phone', () => {
+          updates['phone'] = f.phone;
+          updates['phone_search'] = f.phone ? f.phone.slice(-9) : null;
+        });
+      }
+      const plain: Array<[string, string, unknown]> = [
+        ['sex', 'sex', f.sex],
+        ['dateOfBirth', 'date_of_birth', f.dateOfBirth],
+        [
+          'dobApproximate',
+          'dob_approximate',
+          f.dobApproximate === undefined ? undefined : f.dobApproximate ? 1 : 0,
+        ],
+        ['address', 'address', f.address],
+        ['allergiesText', 'allergies_text', f.allergiesText],
+        [
+          'allergyClasses',
+          'allergy_classes',
+          f.allergyClasses === undefined ? undefined : JSON.stringify(f.allergyClasses),
+        ],
+        ['chronicConditions', 'chronic_conditions', f.chronicConditions],
+        ['notes', 'notes', f.notes],
+        ['active', 'active', f.active === undefined ? undefined : f.active ? 1 : 0],
+      ];
+      for (const [fieldKey, col, val] of plain) {
+        if (val === undefined) continue;
+        await apply(fieldKey, () => {
+          updates[col] = val;
+        });
+      }
+      if (Object.keys(updates).length > 0) {
+        await trx.updateTable('patients').set(updates).where('id', '=', p.patientId).execute();
+      }
+      return;
+    }
+
+    case 'patient.consent_recorded': {
+      const p = validateOpPayload('patient.consent_recorded', op.payload);
+      if (
+        !(await shouldApplyField(trx, 'patient', p.patientId, `consent:${p.kind}`, op.hlc, op.id))
+      ) {
+        return;
+      }
+      const flag = p.granted ? 1 : 0;
+      const at = p.granted ? p.recordedAt : null;
+      const by = p.granted ? op.actorUserId : null;
+      const set =
+        p.kind === 'records'
+          ? { consent_records: flag, consent_records_at: at, consent_records_by: by }
+          : p.kind === 'contact'
+            ? { consent_contact: flag, consent_contact_at: at, consent_contact_by: by }
+            : {
+                consent_cloud_reading: flag,
+                consent_cloud_reading_at: at,
+                consent_cloud_reading_by: by,
+              };
+      await trx
+        .updateTable('patients')
+        .set(set)
+        .where('id', '=', p.patientId)
+        .where('erased_at', 'is', null)
+        .execute();
+      if (p.kind === 'records' && !p.granted) {
+        // Withdrawing "keep my records" stops the processing of health data: the four health
+        // fields are cleared in the same step (deterministic on replay). The earlier ops still
+        // hold them; erasure on request removes that history too (ADR-024 sections 3 and 6).
+        await trx
+          .updateTable('patients')
+          .set({
+            allergies_text: null,
+            allergy_classes: '[]',
+            chronic_conditions: null,
+            notes: null,
+          })
+          .where('id', '=', p.patientId)
+          .where('erased_at', 'is', null)
+          .execute();
+      }
+      return;
+    }
+
+    case 'patient.accessed': {
+      // The op itself is the record (audit view). No projection holds it.
+      validateOpPayload('patient.accessed', op.payload);
+      return;
+    }
+
+    case 'patient.contacted': {
+      const p = validateOpPayload('patient.contacted', op.payload);
+      await trx
+        .insertInto('patient_contacts')
+        .values({
+          id: op.id,
+          patient_id: p.patientId,
+          channel: p.channel,
+          template_id: p.templateId,
+          by_user_id: op.actorUserId,
+          at: p.at,
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      await trx
+        .updateTable('patients')
+        .set({ last_contacted_at: p.at })
+        .where('id', '=', p.patientId)
+        .where((eb) =>
+          eb.or([eb('last_contacted_at', 'is', null), eb('last_contacted_at', '<', p.at)]),
+        )
+        .execute();
+      return;
+    }
+
+    case 'patient.erased': {
+      const p = validateOpPayload('patient.erased', op.payload);
+      await trx
+        .updateTable('patients')
+        .set({
+          name: ERASED_NAME,
+          name_search: normaliseSearchName(ERASED_NAME),
+          phone: null,
+          phone_search: null,
+          sex: null,
+          date_of_birth: null,
+          dob_approximate: 0,
+          address: null,
+          allergies_text: null,
+          allergy_classes: '[]',
+          chronic_conditions: null,
+          notes: null,
+          consent_records: 0,
+          consent_contact: 0,
+          consent_cloud_reading: 0,
+          active: 0,
+          erased_at: p.erasedAt,
+        })
+        .where('id', '=', p.patientId)
+        .execute();
+      await trx.deleteFrom('patient_contacts').where('patient_id', '=', p.patientId).execute();
+      await scrubPatientOps(trx, p);
+      return;
+    }
+
     case 'expiry.acknowledged': {
       const p = validateOpPayload('expiry.acknowledged', op.payload);
       const tier = EXPIRY_TIER_RANK[p.tier];
@@ -2457,6 +2695,8 @@ export async function rebuildProjections(
     await trx.deleteFrom('notification_prefs').execute();
     await trx.deleteFrom('alert_reads').execute();
     await trx.deleteFrom('expiry_acks').execute();
+    await trx.deleteFrom('patient_contacts').execute();
+    await trx.deleteFrom('patients').execute();
     await trx.deleteFrom('alerts').execute();
     await trx.deleteFrom('alert_rules').execute();
     await trx.deleteFrom('shift_cash_events').execute();
@@ -2578,8 +2818,26 @@ export async function verifyOpChain(
     const redacted = (op.payload as { redactedOps?: Record<string, string> }).redactedOps ?? {};
     for (const [id, digest] of Object.entries(redacted)) linkOnlyOps.set(id, digest);
   }
+  // Scrubbed patient ops (erasure on request): vouched for by the chained `patient.erased` op that
+  // names them, for the same reason (ADR-024 section 6).
+  // An erase vouches only for `patient.upserted` ops of ITS OWN patient. Anything else it names (a
+  // sale, a stock op, another patient's op: a forged or damaged erase) is ignored here, so that op
+  // keeps its full content-hash check and the ledger reports it if it was changed.
+  const scrubbedOps = new Map<string, string>();
+  const byId = new Map(chainedOps.map((o) => [o.id, o]));
+  for (const op of chainedOps) {
+    if (op.type !== 'patient.erased') continue;
+    const erased = op.payload as { patientId?: string; scrubbedOps?: Record<string, string> };
+    for (const [id, digest] of Object.entries(erased.scrubbedOps ?? {})) {
+      const named = byId.get(id);
+      const ownUpsert =
+        named?.type === 'patient.upserted' &&
+        (named.payload as { patientId?: string }).patientId === erased.patientId;
+      if (ownUpsert) scrubbedOps.set(id, digest);
+    }
+  }
   for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
-  return verifyHashChain(chainedOps, undefined, { linkOnlyOps });
+  return verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });
 }
 
 /**

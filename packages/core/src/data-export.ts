@@ -86,6 +86,8 @@ const EXPORT_TABLES = [
   'batches',
   'stock_levels',
   'customers',
+  'patients',
+  'patient_contacts',
   'sales',
   'sale_lines',
   'payments',

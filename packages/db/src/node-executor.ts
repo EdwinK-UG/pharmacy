@@ -32,6 +32,8 @@ export class NodeSqliteExecutor implements SqliteExecutor {
       trimmed.startsWith('SELECT') ||
       trimmed.startsWith('PRAGMA') ||
       trimmed.startsWith('WITH') ||
+      // Query plans, so a test can prove a query uses its index.
+      trimmed.startsWith('EXPLAIN') ||
       /\bRETURNING\b/i.test(sql);
 
     if (returnsRows) {

@@ -545,6 +545,8 @@ These are measured on a 4 GB RAM Windows 10 PC with 20,000 products and 2 years 
   - Configurable rounding to the nearest 50/100/500 UGX.
 - **Customer optional.** The default is an anonymous quick sale. A phone-number lookup brings up
   the history and a "repeat last purchase" button for chronic patients.
+  (PT1, ADR-024: F2 searches the retail patients by name or phone and can add one by name and
+  phone; the history needs `patients.view` and is recorded; "repeat last purchase" is still to come.)
 - **Receipts.**
   - Thermal ESC/POS 58/80 mm, printed in the background so the counter never waits.
   - Other options: no print, or a WhatsApp/SMS receipt through the phone's share sheet (no paid
@@ -960,6 +962,35 @@ the owner's phone free or nearly free instead, cheapest first:
   and outbox. Messages carry only product, batch, quantities and dates. They never carry patient
   data, the "who bought this batch" list (§8.1), or customer, prescriber or buyer names. Telegram,
   WhatsApp and SMS are not private to us.
+
+#### 8.2.2 Planned: automatic refill reminders for patients
+
+**Status: planned, not started. Target: Phase 3**, beside §8.2.1 (it needs the same sending channels).
+Agreed with the owner on 2026-12-04. Today (PT1, ADR-024) staff press a WhatsApp or SMS button on a
+patient and the text opens in their own app; nothing is automatic. The planned engine:
+
+1. **Days of supply.** When a sale line is for a patient, capture dose and frequency (optional;
+   prefilled from a read prescription or the patient's last purchase of that product, editable), with
+   a clear "chronic / repeat" flag. Days of supply = quantity ÷ daily dose. PT1 already keeps the
+   typed dosage instructions on the sale line (`label_instructions`, e.g. `1x3x5`), which is the data
+   this will start from.
+2. **Refill schedule.** For each patient and chronic item, next due = last dispense + days of supply.
+   The reminder goes N days before (default 3, an owner setting) and is cancelled or moved when the
+   patient buys again. One-off courses are never reminded unless flagged chronic.
+3. **Refills due screen.** Today, overdue and upcoming, with a row action to message or dismiss.
+4. **Sending.** Through the `SmsGateway` seam (`packages/notify/src/sms.ts`), by whichever the owner
+   chooses **[VALIDATE]**: an SMS aggregator called from our Worker (per-message cost, an API key
+   as a Worker secret), or the pharmacy's own Android phone acting as the gateway (§8.2.1 item 4).
+   The interface stays `send(to, text)` returning an id and status, plus delivery-status callbacks;
+   a "manual" provider (the outbox lists rows to send by hand) and a fake one for tests come first.
+   Queued, sent and failed states, retries and the audit trail use the existing ledger outbox.
+5. **WhatsApp stays manual.** Automatic WhatsApp to patients would need the WhatsApp Business
+   Platform, and Meta's commerce and messaging policies restrict medicine-related business messaging
+   **[VALIDATE]**; unofficial libraries risk a ban (§8.2.1 item 3). So WhatsApp remains the staff
+   member's own button.
+6. **Consent, opt-out, quiet hours.** Only with the patient's contact consent on file (ADR-024). A
+   per-patient opt-out, and quiet hours (no messages at night). Text names no medicine or
+   condition, as the manual templates already do.
 
 ### 8.3 Demand forecasting & stock recommendations ("the more you use it, the smarter it gets")
 
@@ -1810,8 +1841,8 @@ and it must include a way to collect those fixtures.
 | Phase | Duration (indicative) | Deliverables | Exit criteria |
 |---|---|---|---|
 | **0: Spikes** | 1–2 weeks | SQLite-WASM/OPFS + Tauri SQLite behind the shared Kysely layer; search index perf on 20k synthetic products on a low-end PC; PaddleOCR-in-browser spike on **synthetic and public sample invoices** (does not wait for real fixtures); licence-file and brand-pack ADR; confirm regs status | §4.1 perf met in spike; OCR spike runs offline on target hardware |
-| **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer. *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
-| **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customers & credit; **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
+| **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer; **retail patients (PT1, ADR-024): a patient record with separate consents (keep records, be contacted, online reading), health details by permission with every opening audited, erasure on request, a Patients screen, a patient picker on Sell, and WhatsApp/SMS from the staff's own phone** (part A); **photographing a prescription and reading it with the cloud reader once the patient consents** (part B). *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
+| **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customer credit (retail patients arrived early, in PT1); **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
 | **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; **WhatsApp Business orders inbox (§12.1) and pharmacy web shop on own domain (§12.2)**; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
 | **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures; supplier e-invoice network; pill-counting R&D | |
 | **5: Paid add-on modules** | starts after cloud sync (Phase 3) and LAN sync (Phase 2); can run in parallel with Phase 4 | Finance Lite + statement matching, then HR Lite, then payroll, each unlocked by a licence feature flag (§12.3); new cloud-reader endpoint for PDF statements, after its ADR; live bank/MoMo sync **[VALIDATE]** | Pilot pharmacy reconciles a month of MoMo/bank statements to shift takings; module pricing agreed |

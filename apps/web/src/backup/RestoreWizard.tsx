@@ -103,6 +103,26 @@ export function RestoreWizard({
               : '.'}
           </p>
         )}
+        {done.erasureWarning && (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900"
+            data-testid="restore-erasure-warning"
+          >
+            {done.erasureWarning}
+          </p>
+        )}
+        {done.reappliedErasures.length > 0 && (
+          <p
+            className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"
+            data-testid="restore-erasures"
+          >
+            {String(done.reappliedErasures.length)} patient
+            {done.reappliedErasures.length === 1 ? '' : 's'} erased on this computer after this
+            backup {done.reappliedErasures.length === 1 ? 'was' : 'were'} erased again, so their
+            details did not come back: {done.reappliedErasures.join(', ')}.
+          </p>
+        )}
         <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
           {CREDENTIALS_NOTE}
         </p>
@@ -136,6 +156,14 @@ export function RestoreWizard({
           Make a backup of the current data first if you may need it.
         </p>
       )}
+      <p
+        className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700"
+        data-testid="restore-erasure-note"
+      >
+        Patients you erased on this computer stay erased: if the backup still holds one, it is
+        erased again straight after the restore and listed here. An erasure made on another computer
+        cannot be known here.
+      </p>
       <fieldset className="space-y-1">
         <legend className="text-sm font-medium">Where is the backup?</legend>
         <label className="flex items-center gap-2 text-sm">
