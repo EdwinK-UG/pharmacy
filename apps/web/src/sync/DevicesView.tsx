@@ -5,7 +5,7 @@
 import { listSyncConflicts } from '@dawa/core';
 import type { Licence } from '@dawa/licensing';
 import type { PairingStatus } from '@dawa/sync';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderSVG } from 'uqr';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
@@ -362,9 +362,11 @@ function AddDeviceModal({
   }, [available, licence.licenceId, attempt]);
   // While the code is up, ask the cloud what became of it (#88): once a device has claimed it the
   // code is hidden, and if another device tried it too, the owner is warned.
+  const contestedSeen = useRef<{ refused: number; at: string } | null>(null);
   const [claim, setClaim] = useState<PairingStatus | null>(null);
   useEffect(() => {
     setClaim(null);
+    contestedSeen.current = null;
     if (typeof pairing !== 'string' || pairing === 'none') return;
     let stop = false;
     const check = async () => {
@@ -381,15 +383,15 @@ function AddDeviceModal({
     };
   }, [pairing]);
   const claimed = claim !== null && (claim.state === 'claimed' || claim.state === 'used');
-  // Kept beyond this dialog: the owner may close it before reading the warning.
+  // Kept beyond this dialog: the owner may close it before reading the warning. Written only when
+  // more attempts are seen (not on every poll), with the time first seen: a dismissal sticks
+  // unless someone tries the code again.
   useEffect(() => {
-    if (claim && claim.refused > 0) {
-      writeContested({
-        at: new Date().toISOString(),
-        ...(claim.device ? { claimedBy: claim.device } : {}),
-      });
-      onContested();
-    }
+    if (!claim || claim.refused <= (contestedSeen.current?.refused ?? 0)) return;
+    const at = contestedSeen.current?.at ?? new Date().toISOString();
+    contestedSeen.current = { refused: claim.refused, at };
+    writeContested({ at, ...(claim.device ? { claimedBy: claim.device } : {}) });
+    onContested();
   }, [claim, onContested]);
   const url = useMemo(() => {
     if (!secret || pairing === null || expired || claimed) return null;

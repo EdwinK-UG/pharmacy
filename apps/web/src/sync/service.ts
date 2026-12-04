@@ -155,10 +155,10 @@ function httpRefusal(err: unknown): { status: number; message: string } | null {
     : null;
 }
 
-/** Shown on a device the vendor removed from the licence (ADR-025 §7, licence cut-off). */
 /** How often a till publishes and compares head beacons (ADR-026). */
 export const HEADS_EVERY_MS = 10 * 60_000;
 
+/** Shown on a device the vendor removed from the licence (ADR-025 §7, licence cut-off). */
 export const REMOVED_DEVICE_MESSAGE =
   "This device is no longer on the pharmacy's licence, so it cannot sync. Changes made here and not yet sent stay on this device. To use it again, add it from another device with Add a phone or another computer, or ask DawaTill.";
 
@@ -187,7 +187,10 @@ export class SyncService {
     }, INTERVAL_MS);
     // A due replay is checked often: it waits for the till to be free, not for the next round.
     const replayTimer = setInterval(() => {
-      void this.replayIfIdle().then((ran) => (ran ? undefined : this.checkpointIfIdle()));
+      // A failure here (a busy database, a closed tab) is retried 5 s later: never unhandled.
+      void this.replayIfIdle()
+        .then((ran) => (ran ? undefined : this.checkpointIfIdle()))
+        .catch(() => undefined);
     }, 5_000);
     this.stopFns.push(() => clearInterval(replayTimer));
     const onOnline = () => void this.run();

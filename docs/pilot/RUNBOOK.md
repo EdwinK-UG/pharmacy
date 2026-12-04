@@ -711,7 +711,7 @@ Notes:
 | Sync dot: "Sync stopped: Another device has a newer version of the app" | Update this device (§15), then it continues where it stopped |
 | Sync dot: "Sync stopped: … tamper check" or "two different histories" | Do not reset anything. Make a backup (§9.2) and call the vendor with the message on **Devices & sync** |
 | Sync dot: "The cloud refused this device" | The licence no longer includes cloud sync, or the cloud refused it for the reason shown. Check with the vendor; selling on this device is not affected |
-| Sync dot: "This device is no longer on the pharmacy's licence" | The vendor removed it (a lost or replaced till). Changes made on it and not yet sent stay on it. To use it again: **Add a phone or another computer** from the PC, or ask the vendor to add it back |
+| Sync dot: "This device is no longer on the pharmacy's licence" | The vendor removed it (a lost or replaced till). Changes made on it and not yet sent stay on it. To use it again: **Add a phone or another computer** from the PC, or ask the vendor to add it back. **A lost, stolen or replaced device still holds the sync key: the owner changes the sync key (rekey) after the removal** |
 | Sync dot: "Changes from other devices show when the till is free" | Normal. Another device's changes need the database for a few seconds; this waits until no cart is open and nobody has typed for 30 s, or press **Sync now** on Devices & sync with no cart open. It also happens at each shift close |
 | Devices & sync: "Barcode … was given to two products" | Two devices gave one barcode to different products while offline. Scanning it adds neither: search the product by name. Fix it on the Products screen: give the other product its own barcode |
 | A new phone says "Not ready yet" | The vendor has not added it to the licence yet, or the PC has not synced since. Wait a minute and press **Get my licence** again, or paste the licence |
@@ -1175,6 +1175,9 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
   everywhere after the next sync.
 - **Sync stopped: This device is no longer on the pharmacy's licence…**: the vendor removed it.
   Its unsent changes stay on it. Add it again with a new code.
+  **When a phone or computer is lost, stolen or replaced**: ask the vendor to remove it from the
+  licence, then change the pharmacy's sync key (rekey), so the old device's copy of the key no
+  longer opens anything new. Re-add the devices you keep with a new code.
 - **Sync warning: Another device saw different changes in the cloud…** (or "The cloud served an
   older record…", or "The cloud has not sent this device changes…"): every till compares what it
   holds with what the others report, every 10 minutes. Selling goes on. Call support with the

@@ -1883,14 +1883,6 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
 export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length - 1]?.id ?? 0;
 
 /**
- * Brings the database to the newest schema. Safe to call on every start, on a new file, on a
- * database written before versioning existed (version 0 with tables already there) and again
- * after an interrupted run.
- *
- * A database that is NEWER than this build (someone installed an older app over newer data) is
- * refused: running old code over a schema it does not know risks silent corruption.
- */
-/**
  * The projection checkpoint's journal (ADR-025 §7: `ckpt_*` tables and triggers, built by the core
  * from the current schema) is dropped before any schema step runs, so no step trips over a trigger
  * naming an old column. The core rebuilds it when the bus opens; the checkpoint is gone with it.
@@ -1914,6 +1906,14 @@ async function dropCheckpointJournal(db: Kysely<LedgerDatabase>): Promise<void> 
   }
 }
 
+/**
+ * Brings the database to the newest schema. Safe to call on every start, on a new file, on a
+ * database written before versioning existed (version 0 with tables already there) and again
+ * after an interrupted run.
+ *
+ * A database that is NEWER than this build (someone installed an older app over newer data) is
+ * refused: running old code over a schema it does not know risks silent corruption.
+ */
 export async function runLedgerMigrations(
   db: Kysely<LedgerDatabase>,
   options: MigrationOptions = {},

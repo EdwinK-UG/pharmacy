@@ -420,6 +420,8 @@ export class SyncEngine {
       if (redacted) {
         // The relay may already hold this device's chain past these ops (they were sent before the
         // backup was taken). An empty push asks how far; anything it holds needs no sending.
+        // The relay's answer is trusted here without comparing hashes: a relay holding a different
+        // chain for this device is caught later by the head beacons (`fork`, ADR-026).
         const { acceptedSeq } = await this.relay.push(this.deviceId, []);
         const lastRow = rows[rows.length - 1];
         if (lastRow && acceptedSeq > pushedSeq) {

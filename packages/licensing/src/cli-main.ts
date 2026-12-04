@@ -314,6 +314,13 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
         io.out(
           `Removed device; ${String(next.devices.length)}/${String(next.seats)} seats in use.`,
         );
+        if (licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE)) {
+          // The removed device still holds the pharmacy's sync key; only the relay keeps it out
+          // until a rekey (ADR-026 threat model).
+          io.err(
+            `WARNING: ${required(values, 'device-id')} still holds the pharmacy's sync key. Post this revision to the relay at once, and have the owner change the pharmacy's sync key (rekey) — always for a lost, stolen or replaced device.`,
+          );
+        }
         return 0;
       }
       case 'renew': {

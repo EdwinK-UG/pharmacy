@@ -47,6 +47,13 @@ declare global {
       editsMs: number;
       fromCheckpointMs: number;
     }>;
+    __DAWA_TEST_SALE_LATENCY__?: (n: number) => Promise<{
+      sales: number;
+      offP50Ms: number;
+      onP50Ms: number;
+      offP95Ms: number;
+      onP95Ms: number;
+    }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
     __perfScan?: (codes: string[]) => Promise<number[]>;
   }
@@ -223,6 +230,19 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     JSON.stringify({ saleMs, events: events.length }),
   );
   expect(saleMs, '3-item sale (budget 10 s)').toBeLessThan(10_000);
+
+  // ---- the sale path's cost of the sync checkpoint journal (ADR-025 §7, SY4 review SHOULD 4) ----
+  // Dispatch time of a 3-line cash sale in this browser's SQLite, journal off vs on, alternating
+  // blocks, unthrottled. Printed, and bounded loosely: the till's budget is the whole sale above.
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const saleLatency = await page.evaluate(async () => {
+    if (!window.__DAWA_TEST_SALE_LATENCY__) throw new Error('sale latency hook missing');
+    return window.__DAWA_TEST_SALE_LATENCY__(100);
+  });
+  console.log('[PERF_SALE_JOURNAL_X1]', JSON.stringify(saleLatency));
+  results['saleJournalX1'] = saleLatency;
+  expect(saleLatency.onP95Ms, 'sale dispatch p95 with the journal on').toBeLessThan(500);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
 
   // ---- receipt -> ready for the next scan ----------------------------------------------------
   // The counter's rhythm: the receipt prints and the next customer's first pack is scanned at once.
