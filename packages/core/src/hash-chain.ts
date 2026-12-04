@@ -36,6 +36,13 @@ export const REDACTABLE_OP_TYPES: ReadonlySet<string> = new Set([
   'user.credential_set',
 ]);
 
+/**
+ * Ops whose payload an erasure on request may replace with a placeholder (ADR-024 section 6).
+ * Kept apart from `REDACTABLE_OP_TYPES` on purpose: a backup's restore record can vouch only for
+ * credential ops, and only a chained `patient.erased` op can vouch for these.
+ */
+export const SCRUBBABLE_OP_TYPES: ReadonlySet<string> = new Set(['patient.upserted']);
+
 export interface VerifyChainOptions {
   /**
    * Credential ops restored from a backup, as `op id -> sha256 (hex) of its canonical payload` as
@@ -48,6 +55,12 @@ export interface VerifyChainOptions {
    * BEFORE the backup, which is why the backup refuses to redact an op whose own hash fails.
    */
   linkOnlyOps?: ReadonlyMap<string, string>;
+  /**
+   * Patient ops scrubbed by an erasure, as `op id -> sha256 (hex) of the placeholder payload`,
+   * taken from the chained `patient.erased` ops. Checked like `linkOnlyOps`, for
+   * `SCRUBBABLE_OP_TYPES` only.
+   */
+  scrubbedOps?: ReadonlyMap<string, string>;
 }
 
 export interface HashChainError {
@@ -150,8 +163,12 @@ export async function verifyHashChain(
           actual: op.prevHash,
         });
       }
-      const redactedDigest = options.linkOnlyOps?.get(op.id);
-      if (redactedDigest !== undefined && REDACTABLE_OP_TYPES.has(op.type)) {
+      const redactedDigest = REDACTABLE_OP_TYPES.has(op.type)
+        ? options.linkOnlyOps?.get(op.id)
+        : SCRUBBABLE_OP_TYPES.has(op.type)
+          ? options.scrubbedOps?.get(op.id)
+          : undefined;
+      if (redactedDigest !== undefined) {
         linkOnlyCount += 1;
         const payloadDigest = await sha256Hex(canonicalJson(op.payload));
         if (payloadDigest !== redactedDigest) {

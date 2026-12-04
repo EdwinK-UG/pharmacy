@@ -5,6 +5,7 @@ import {
   generateDemoCatalogueAndSales,
   NO_EXPIRY_DATE,
   quickAddProduct,
+  searchPatients,
   ROLE_LABELS,
   toKampalaIsoDate,
   verifyLedgerIntegrity,
@@ -50,6 +51,9 @@ const AlertsView = lazy(() =>
 const AuditView = lazy(() => import('./auth/AuditView.js').then((m) => ({ default: m.AuditView })));
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
+);
+const PatientsView = lazy(() =>
+  import('./patients/PatientsView.js').then((m) => ({ default: m.PatientsView })),
 );
 const UsersView = lazy(() => import('./auth/UsersView.js').then((m) => ({ default: m.UsersView })));
 const ReceivingView = lazy(() =>
@@ -101,6 +105,7 @@ const SpikeHarness = __DAWA_ENABLE_SPIKES__
 type DeskMode =
   | 'retail_pos'
   | 'products'
+  | 'patients'
   | 'opening_count'
   | 'receiving'
   | 'wholesale_desk'
@@ -276,11 +281,63 @@ function AppShell() {
       __DAWA_TEST_BATCHES__?: () => Promise<
         Array<{ batchNo: string; batchAuto: boolean; qtyBase: number; expiryDate: string }>
       >;
+      __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
+      __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
         salesPerDay: number;
       }) => Promise<SeedProbe[]>;
+    };
+    // PT1: bulk patients, and the time a patient search takes in THIS build (browser SQLite).
+    win.__DAWA_TEST_SEED_PATIENTS__ = async (n) => {
+      const { db } = await getAppLedger();
+      const at = new Date().toISOString();
+      for (let i = 0; i < n; i += 500) {
+        const rows = Array.from({ length: Math.min(500, n - i) }, (_, k) => {
+          const x = i + k;
+          return {
+            id: `pat-bulk-${String(x)}`,
+            name: `Bulk Patient ${String(x)}`,
+            name_search: `bulk patient ${String(x)}`,
+            phone: `+2567${String(10_000_000 + x)}`,
+            phone_search: `7${String(10_000_000 + x)}`,
+            sex: null,
+            date_of_birth: null,
+            dob_approximate: 0,
+            address: null,
+            allergies_text: null,
+            allergy_classes: '[]',
+            chronic_conditions: null,
+            notes: null,
+            consent_records: 0,
+            consent_records_at: null,
+            consent_records_by: null,
+            consent_contact: 0,
+            consent_contact_at: null,
+            consent_contact_by: null,
+            consent_cloud_reading: 0,
+            consent_cloud_reading_at: null,
+            consent_cloud_reading_by: null,
+            active: 1,
+            erased_at: null,
+            created_by: null,
+            created_at: at,
+            last_contacted_at: null,
+          };
+        });
+        await db.insertInto('patients').values(rows).execute();
+      }
+    };
+    win.__DAWA_TEST_PATIENT_SEARCH_MS__ = async (queries) => {
+      const { db } = await getAppLedger();
+      const out: number[] = [];
+      for (const q of queries) {
+        const t0 = performance.now();
+        await searchPatients(db, actorIdOr('usr-e2e-seed'), q, { limit: 50 });
+        out.push(performance.now() - t0);
+      }
+      return out;
     };
     win.__DAWA_TEST_SEED_POS__ = async (opts) => {
       const { bus, deviceId } = await getAppLedger();
@@ -742,6 +799,8 @@ function AppShell() {
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
       delete win.__DAWA_TEST_SEED_USERS__;
+      delete win.__DAWA_TEST_SEED_PATIENTS__;
+      delete win.__DAWA_TEST_PATIENT_SEARCH_MS__;
       delete win.__DAWA_TEST_SEED_20K__;
       delete win.__DAWA_TEST_LEDGER_STATS__;
       delete win.__DAWA_TEST_BATCHES__;
@@ -828,6 +887,17 @@ function AppShell() {
       icon: 'box',
     },
     { id: 'products', label: 'Products', testId: 'nav-products', area: 'stock', icon: 'tag' },
+    ...(auth.can('patients.lookup') || auth.can('patients.view')
+      ? [
+          {
+            id: 'patients',
+            label: 'Patients',
+            testId: 'nav-patients',
+            area: 'sales' as const,
+            icon: 'users' as const,
+          },
+        ]
+      : []),
     ...(wholesaleEnabled
       ? [
           {
@@ -1101,6 +1171,9 @@ function AppShell() {
                       }}
                       onGoProducts={() => setDesk('products')}
                     />
+                  ) : desk === 'patients' ? (
+                    // A new key per person: opened health details never survive a PIN switch or a lock.
+                    <PatientsView key={auth.user?.id ?? 'locked'} />
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (

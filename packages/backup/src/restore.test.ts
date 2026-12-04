@@ -821,3 +821,249 @@ export type _Db = LedgerDatabase;
 void createDawaDb;
 void NodeSqliteExecutor;
 void runLedgerMigrations;
+
+describe('patients in a backup (PT1)', () => {
+  it('restores patients, consents and an erased patient exactly, and the ledger still verifies', async () => {
+    const { l, keys } = await source();
+    const dispatch = (
+      type: 'patient.upserted' | 'patient.consent_recorded' | 'patient.erased',
+      payload: unknown,
+    ) => l.bus.dispatch({ type, payload } as never, l.ctx());
+    const now = new Date().toISOString();
+    await dispatch('patient.upserted', {
+      patientId: 'pat-keep',
+      createdAt: now,
+      fields: { name: 'Mary Keep', phone: '+256701000222' },
+    });
+    await dispatch('patient.consent_recorded', {
+      patientId: 'pat-keep',
+      kind: 'records',
+      granted: true,
+      how: 'verbal',
+      recordedAt: now,
+    });
+    await dispatch('patient.upserted', {
+      patientId: 'pat-keep',
+      fields: { allergiesText: 'made-up allergy' },
+    });
+    await dispatch('patient.upserted', {
+      patientId: 'pat-gone',
+      createdAt: now,
+      fields: { name: 'Jane Gone', phone: '+256772000111' },
+    });
+    await dispatch('patient.erased', {
+      patientId: 'pat-gone',
+      erasedAt: now,
+      basis: 'patient_request',
+      scrubbedOps: {},
+    });
+
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+
+    const rows = (db: Ledger['db']) =>
+      db.selectFrom('patients').selectAll().orderBy('id').execute();
+    expect(await rows(target.db)).toEqual(await rows(l.db));
+    const restored = await rows(target.db);
+    expect(restored.map((r) => r.name)).toEqual(['Erased patient', 'Mary Keep']);
+    expect(restored.find((r) => r.id === 'pat-keep')?.allergies_text).toBe('made-up allergy');
+
+    // The erased person's data is in neither copy of the history.
+    const text = (await target.db.selectFrom('ops').select('payload').execute())
+      .map((o) => o.payload)
+      .join('\n');
+    expect(text).not.toContain('Jane Gone');
+    expect(text).not.toContain('+256772000111');
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    await rebuildProjections(target.db);
+    expect(await rows(target.db)).toEqual(await rows(l.db));
+  });
+});
+
+describe('erasures survive a restore of an older backup (PR 82)', () => {
+  it('back up, erase, restore the old backup: the patient is erased again and no personal data is in the ops', async () => {
+    const { l, keys } = await source();
+    const now = new Date().toISOString();
+    const send = (type: 'patient.upserted' | 'patient.erased', payload: unknown) =>
+      l.bus.dispatch({ type, payload } as never, l.ctx());
+    await send('patient.upserted', {
+      patientId: 'pat-gone',
+      createdAt: now,
+      fields: { name: 'Jane Gone', phone: '+256772000111', address: 'Plot 9, Made-up Road' },
+    });
+    await send('patient.upserted', {
+      patientId: 'pat-keep',
+      createdAt: now,
+      fields: { name: 'Mary Keep', phone: '+256701000222' },
+    });
+    const old = await backupOf(l, keys); // the patient is still here in this backup
+    await send('patient.erased', {
+      patientId: 'pat-gone',
+      erasedAt: now,
+      basis: 'patient_request',
+      scrubbedOps: {},
+    });
+    expect(
+      (await l.db.selectFrom('ops').select('payload').execute()).map((o) => o.payload).join(''),
+    ).not.toContain('Jane Gone');
+
+    // The PC fails: the owner restores the OLD backup over this ledger.
+    const result = await restoreInto(l, old.bytes, { passphrase: PASS });
+    expect(result.reappliedErasures).toHaveLength(1);
+    expect(result.reappliedErasures[0]).toMatch(/^P-[0-9A-Z]{5}$/); // a reference, never a name
+
+    const rows = await l.db
+      .selectFrom('patients')
+      .select(['id', 'name', 'phone', 'address', 'erased_at'])
+      .orderBy('id')
+      .execute();
+    expect(rows.map((r) => [r.id, r.name, r.phone, r.address, r.erased_at !== null])).toEqual([
+      ['pat-gone', 'Erased patient', null, null, true],
+      ['pat-keep', 'Mary Keep', '+256701000222', null, false],
+    ]);
+    const text = (await l.db.selectFrom('ops').select('payload').execute())
+      .map((o) => o.payload)
+      .join('\n');
+    expect(text).not.toContain('Jane Gone');
+    expect(text).not.toContain('+256772000111');
+    expect(text).not.toContain('Made-up Road');
+    expect(text).toContain('Mary Keep');
+    expect(await l.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
+    await rebuildProjections(l.db);
+    expect(
+      (
+        await l.db
+          .selectFrom('patients')
+          .select('name')
+          .where('id', '=', 'pat-gone')
+          .executeTakeFirstOrThrow()
+      ).name,
+    ).toBe('Erased patient');
+  });
+
+  it('a restore onto a fresh install with no erasures re-applies nothing', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    expect(
+      (await restoreInto(target, taken.bytes, { passphrase: PASS })).reappliedErasures,
+    ).toEqual([]);
+  });
+
+  it('an interrupted restore leaves the carried erasures in the database, and repair finishes them', async () => {
+    const { l, keys } = await source();
+    const now = new Date().toISOString();
+    await l.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: { patientId: 'pat-gone', createdAt: now, fields: { name: 'Jane Gone' } },
+      } as never,
+      l.ctx(),
+    );
+    const old = await backupOf(l, keys);
+    await l.bus.dispatch(
+      {
+        type: 'patient.erased',
+        payload: { patientId: 'pat-gone', erasedAt: now, basis: 'other', scrubbedOps: {} },
+      } as never,
+      l.ctx(),
+    );
+    // Replace the database but stop before the follow-up steps (a power cut after the replacement).
+    const opened = await openBackup(old.bytes, { passphrase: PASS });
+    const snap = parseSnapshot(opened.plaintext);
+    await replaceDatabase(l.db, snap, {
+      restoreId: 'rs-cut',
+      restoredAtMs: Date.now(),
+      destination: 'file',
+      keyCheck: dataKeyCheck(opened.dataKey),
+      keyring: keyringOf(opened.header),
+      carriedErasures: ['pat-gone'],
+    });
+    expect(
+      (await l.db.selectFrom('pending_erasures').selectAll().execute()).map((r) => r.patient_id),
+    ).toEqual(['pat-gone']);
+    expect(
+      (await l.db.selectFrom('patients').select('erased_at').executeTakeFirstOrThrow()).erased_at,
+    ).toBeNull(); // back, for now
+    const bus = await CommandBus.open(l.db, l.deviceId, 'unenforced');
+    await repairRestoreRecords(l.db, bus, {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: l.deviceId,
+      nowMs: Date.now() + 5,
+    });
+    expect((await l.db.selectFrom('patients').select('name').executeTakeFirstOrThrow()).name).toBe(
+      'Erased patient',
+    );
+    expect(await l.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+  });
+});
+
+describe('a carried erasure that keeps failing does not block the restore (PR 82 review)', () => {
+  it('finishes the restore with a warning, keeps the erasure owed, and a later repair applies it', async () => {
+    const { l, keys } = await source();
+    const now = new Date().toISOString();
+    await l.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: { patientId: 'pat-gone', createdAt: now, fields: { name: 'Jane Gone' } },
+      } as never,
+      l.ctx(),
+    );
+    const old = await backupOf(l, keys);
+    await l.bus.dispatch(
+      {
+        type: 'patient.erased',
+        payload: { patientId: 'pat-gone', erasedAt: now, basis: 'other', scrubbedOps: {} },
+      } as never,
+      l.ctx(),
+    );
+    // A bus whose erase always fails (whatever the reason): the restore must still complete.
+    const failing = async (): Promise<CommandBus> => {
+      const real = await CommandBus.open(l.db, l.deviceId, 'unenforced');
+      return new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'dispatch') {
+            return (cmd: { type: string }, ctx: unknown) =>
+              cmd.type === 'patient.erased'
+                ? Promise.reject(new Error('disk is full'))
+                : (target.dispatch as (c: unknown, x: unknown) => Promise<unknown>)(cmd, ctx);
+          }
+          const v = (target as never as Record<string | symbol, unknown>)[prop];
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+    };
+    const result = await restoreFromBackup({
+      bytes: old.bytes,
+      credential: { passphrase: PASS },
+      destination: 'file',
+      db: l.db,
+      makeBus: failing,
+      deviceId: l.deviceId,
+    });
+    expect(result.erasureWarning).toMatch(/could not be erased again/);
+    expect(result.reappliedErasures).toEqual([]);
+    expect(result.keyset).toBeDefined(); // the backup key was still proven
+    expect(
+      (await l.db.selectFrom('pending_erasures').selectAll().execute()).map((r) => r.patient_id),
+    ).toEqual(['pat-gone']);
+    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
+
+    // With a working bus the repair step finishes it.
+    const bus = await CommandBus.open(l.db, l.deviceId, 'unenforced');
+    await repairRestoreRecords(l.db, bus, {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: l.deviceId,
+      nowMs: Date.now() + 9,
+    });
+    expect((await l.db.selectFrom('patients').select('name').executeTakeFirstOrThrow()).name).toBe(
+      'Erased patient',
+    );
+    expect(await l.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+  });
+});

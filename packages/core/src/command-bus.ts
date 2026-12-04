@@ -14,6 +14,7 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { guardNotificationOp } from './alert-guards.js';
+import { guardPatientOp } from './patient-guards.js';
 import { guardExpiryAck, resolveRemoveAll } from './expiry-banner.js';
 import {
   authorizeOp,
@@ -474,6 +475,15 @@ export class CommandBus {
       }
 
       await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
+
+      if (cmd.type.startsWith('patient.')) {
+        validatedPayload = (await guardPatientOp(
+          trx,
+          cmd.type,
+          validatedPayload,
+          ctx.actorUserId,
+        )) as typeof validatedPayload;
+      }
 
       if (cmd.type === 'expiry.acknowledged') {
         await guardExpiryAck(

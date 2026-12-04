@@ -2,12 +2,14 @@ import {
   forwardRef,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type TableHTMLAttributes,
 } from 'react';
@@ -297,8 +299,49 @@ export function Modal({
   // Drawn in the shell's layer host (see layer-context.ts), never in <body>: the lock screen's `inert`
   // wrapper must cover it, and a `backdrop-filter` ancestor (the glass header) must not contain it.
   const host = useContext(LayerContext);
+  const scrim = useRef<HTMLDivElement>(null);
+  // Focus moves into the dialog when it opens, stays there while Tab is pressed, and goes back to
+  // whatever had it when the dialog closes.
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = scrim.current?.querySelector<HTMLElement>('[role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) {
+      dialog.setAttribute('tabindex', '-1');
+      dialog.focus({ preventScroll: true });
+    }
+    return () => {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+  const trapTab = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab') return;
+    const dialog = scrim.current?.querySelector<HTMLElement>('[role="dialog"]');
+    if (!dialog) return;
+    const items = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((el) => !(el as HTMLButtonElement).disabled && el.getClientRects().length > 0);
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!first || !last) {
+      e.preventDefault();
+      return;
+    }
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === dialog)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    } else if (!dialog.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
   const overlay = (
-    <div className="ds-scrim" data-sheet="">
+    <div ref={scrim} className="ds-scrim" data-sheet="" onKeyDown={trapTab}>
       <GlassPanel
         level={3}
         {...rest}
