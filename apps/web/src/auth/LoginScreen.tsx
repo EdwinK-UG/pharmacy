@@ -105,7 +105,7 @@ export function LoginScreen({
             </p>
           </div>
         </div>
-        <ul className="grid grid-cols-2 gap-2" data-testid="login-users">
+        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="login-users">
           {users.map((u) => (
             <li key={u.id}>
               <button
