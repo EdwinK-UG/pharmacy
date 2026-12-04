@@ -52,7 +52,7 @@ export interface DesiredAlert {
   data: Record<string, string | number | boolean | null>;
 }
 
-interface RuleRow {
+export interface RuleRow {
   kind: string;
   scope_type: string;
   scope_id: string;
@@ -60,9 +60,9 @@ interface RuleRow {
   params_json: string;
 }
 
-type RuleMap = Map<string, RuleRow>;
+export type RuleMap = Map<string, RuleRow>;
 
-async function loadRules(db: Db, kind: 'expiry' | 'stock'): Promise<RuleMap> {
+export async function loadRules(db: Db, kind: 'expiry' | 'stock'): Promise<RuleMap> {
   const rows = await db.selectFrom('alert_rules').selectAll().where('kind', '=', kind).execute();
   return new Map(rows.map((r) => [`${r.scope_type}:${r.scope_id}`, r]));
 }

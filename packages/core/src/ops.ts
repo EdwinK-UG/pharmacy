@@ -674,6 +674,42 @@ export const AlertReadPayloadSchema = z.object({
   readAt: z.string().min(1),
 });
 
+/**
+ * Expiry banner tiers by urgency (PLAN §8.1). `watch` = inside the outer lead time (yellow), `soon`
+ * = the middle one (amber), `urgent` = the inner one, 1 month by default (red), `expired` = past
+ * expiry and still in stock (deep red).
+ */
+export const ExpiryBannerTierSchema = z.enum(['watch', 'soon', 'urgent', 'expired']);
+
+/** Urgency rank of each tier: a higher rank is more urgent. Stored in `expiry_acks.tier`. */
+export const EXPIRY_TIER_RANK: Record<z.infer<typeof ExpiryBannerTierSchema>, number> = {
+  watch: 1,
+  soon: 2,
+  urgent: 3,
+  expired: 4,
+};
+
+/** What the person who answered the expiry banner decided to do with a batch. */
+export const ExpiryAckActionSchema = z.enum([
+  'return_to_supplier',
+  'quarantine',
+  'discount',
+  'leave_on_shelf',
+  'write_off',
+]);
+
+/**
+ * Someone answered the expiry banner for one batch at one tier. Who and when come from the op
+ * (actor and time). A batch that later reaches a MORE urgent tier needs a new answer.
+ */
+export const ExpiryAcknowledgedPayloadSchema = z.object({
+  batchId: z.string().min(1),
+  tier: ExpiryBannerTierSchema,
+  action: ExpiryAckActionSchema,
+  note: z.string().trim().max(200).nullable().optional(),
+  acknowledgedAt: z.string().min(1),
+});
+
 export const AlertDismissedPayloadSchema = z.object({
   dedupeKey: z.string().min(1),
   userId: z.string().min(1),
@@ -997,6 +1033,7 @@ export const OP_PAYLOAD_SCHEMAS = {
   'alert.resolved': AlertResolvedPayloadSchema,
   'alert.read': AlertReadPayloadSchema,
   'alert.dismissed': AlertDismissedPayloadSchema,
+  'expiry.acknowledged': ExpiryAcknowledgedPayloadSchema,
   'notification_pref.set': NotificationPrefSetPayloadSchema,
   'outbox.queued': OutboxQueuedPayloadSchema,
   'outbox.status_changed': OutboxStatusChangedPayloadSchema,

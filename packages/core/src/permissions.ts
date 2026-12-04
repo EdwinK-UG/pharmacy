@@ -342,6 +342,8 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'alert.resolved': () => [need('alerts.use', 'Resolve an alert')],
     'alert.read': () => [],
     'alert.dismissed': () => [],
+    // Answering the expiry banner is a stock decision, like quarantining a batch.
+    'expiry.acknowledged': () => [need('stock.adjust', 'Answer an expiry warning')],
     'notification_pref.set': () => [],
     'outbox.queued': () => [need('alerts.use', 'Queue a notification')],
     'outbox.status_changed': () => [need('alerts.use', 'Update a notification')],
