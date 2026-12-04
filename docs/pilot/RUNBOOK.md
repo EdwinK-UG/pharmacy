@@ -1184,7 +1184,9 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
 22 s on a test computer. [VALIDATE] Time it on the owner's phone at the pilot and note it here.
 
 **How long "Updating from other devices…" takes** (the replay of other devices' changes):
-__RUNBOOK_REPLAY__ [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
+about 1.3 s on a test computer for a day's changes on a two-year,
+20,000-product pharmacy. The rare full replay (after a restore or an update, or a change older than
+the last checkpoint) took about 2.7 minutes there, and runs only when no cart is open. [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
 
 ## A. Demo script (10 minutes)
 

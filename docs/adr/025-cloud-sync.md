@@ -476,7 +476,11 @@ PR).
   cart is open, and after each shift close. Measured in Chromium on the 20,000-product, two-year
   reference ledger (98,321 ops; `e2e/performance.spec.ts`, `[PERF_SYNC_REPLAY]`, in a slow CI-like
   container): a **full** replay took **252 s**. Far over the budget even at an idle moment, so a
-  replay normally starts from a checkpoint (below). __CKPT_NUMBERS__ The pilot PC and phone figures
+  replay normally starts from a checkpoint (below). With the undo journal (below), on the same ledger
+  (98,241 ops, Chromium, 4 December 2026 run): full replay 161 s; setting a checkpoint 153 ms; 300
+  product edits after it 24.8 s with the journal on vs 21.4 s off (+16 %, about 11 ms per edit in the
+  browser); the replay from the checkpoint 1.29 s, within the 2 s budget. A full replay is now only
+  the fallback (no checkpoint, an op older than it, an erasure, a restore, a migration). The pilot PC and phone figures
   go in RUNBOOK §16 [VALIDATE].
 - **Checkpointed replay (blocking for switching sync on): a row-level undo journal.** A first
   design copied every projection table at the checkpoint; on the reference ledger the copy took
