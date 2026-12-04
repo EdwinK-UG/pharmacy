@@ -389,3 +389,36 @@ test('the reading choice sits beside the capture buttons, applies to that captur
   expect(await page.evaluate(() => localStorage.getItem('dawa.reading.device'))).toBe('offline');
   expect(seen.count).toBe(0);
 });
+
+test('screenshots: the reading choice on the count screen and on a Receive line after a cloud read', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000);
+  await mockReader(context, () => ({ status: 200, body: PACK_OK }));
+  await seed(page);
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await page.getByTestId('oc-start').click();
+  await expect(page.getByTestId('oc-photo-reading-toggle').first()).toBeVisible();
+  await page.screenshot({ path: 'docs/screenshots/cr1-count-reading-light.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: 'docs/screenshots/cr1-count-reading-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  await page.getByTestId('nav-receiving').click();
+  await page.getByTestId('grn-add-line-btn').click();
+  await page.getByTestId('grn-line-product-0').selectOption('prod-e2e-pcm');
+  await page.getByTestId('grn-photo-0-file').setInputFiles({
+    name: 'side.png',
+    mimeType: 'image/png',
+    buffer: await png(page, ['(no code on this pack)']),
+  });
+  await page.getByTestId('reading-notice-ok').click();
+  await expect(page.getByTestId('grn-photo-0-batch-0-value')).toHaveText('CLD-7781', {
+    timeout: 30_000,
+  });
+  await page.screenshot({ path: 'docs/screenshots/cr1-pack-photo-light.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: 'docs/screenshots/cr1-pack-photo-dark.png' });
+});
