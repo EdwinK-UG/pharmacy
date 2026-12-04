@@ -27,6 +27,32 @@ export interface VisionProvider {
 }
 
 /**
+ * The request body for one read. Shared with the A/B eval (scripts/reader-ab-eval.mjs), so the
+ * eval sends exactly what the Worker sends. `output_config.effort` is "low" (the measured
+ * setting); no temperature is sent.
+ */
+export function buildMessageParams(req: VisionRequest): Anthropic.MessageCreateParamsNonStreaming {
+  return {
+    model: req.model,
+    max_tokens: req.maxTokens,
+    output_config: { effort: 'low' },
+    ...(req.disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/jpeg', data: req.imageBase64 },
+          },
+          { type: 'text', text: req.prompt },
+        ],
+      },
+    ],
+  };
+}
+
+/**
  * The Anthropic Messages API through the official SDK. `output_config.effort` is "low" (the
  * measured setting); no temperature is sent. Images and answers are never logged or stored.
  * `fetchImpl` lets tests prove the request shape without any network.
@@ -42,27 +68,9 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
       const started = Date.now();
       const elapsed = () => Date.now() - started;
       try {
-        const message = await client.messages.create(
-          {
-            model: req.model,
-            max_tokens: req.maxTokens,
-            output_config: { effort: 'low' },
-            ...(req.disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'image',
-                    source: { type: 'base64', media_type: 'image/jpeg', data: req.imageBase64 },
-                  },
-                  { type: 'text', text: req.prompt },
-                ],
-              },
-            ],
-          },
-          { timeout: req.timeoutMs },
-        );
+        const message = await client.messages.create(buildMessageParams(req), {
+          timeout: req.timeoutMs,
+        });
         if (message.stop_reason === 'refusal') {
           return {
             ok: false,
