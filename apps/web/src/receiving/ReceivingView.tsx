@@ -32,6 +32,7 @@ import {
   parsePhotoLayout,
   parseXlsxBuffer,
   PHOTO_COLUMN_KEYS,
+  rowNumberRemovedFrom,
   serializePhotoLayout,
   suggestSellingPriceUgx,
   validateDraftGrn,
@@ -69,7 +70,7 @@ import {
   choiceKey,
   type StaffChoice,
 } from './batch-merge-plan.js';
-import { appendPhotoPageLines, newPageConfidences } from './photo-append.js';
+import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
   handleGs1Key,
@@ -578,6 +579,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   const isLowConf = (lineIndex: number, field: CellFieldName): boolean =>
     lowConfKeySet.has(`${String(lineIndex)}:${field}`);
+
+  /** What each description was read as, by line (for the "was: ..." hint). */
+  const readDescriptions = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const c of confidences) if (c.field === 'description') m.set(c.lineIndex, c.rawText);
+    return m;
+  }, [confidences]);
 
   async function handleCreateSupplier() {
     const name = newSupplierName.trim();
@@ -1103,6 +1111,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   }
 
   function removeLine(index: number) {
+    setConfidences((prev) => dropLineConfidences(prev, index));
     setDraft((prev) => {
       const lines = prev.lines
         .filter((_, idx) => idx !== index)
@@ -1968,6 +1977,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               ) : (
                 draft.lines.map((line, idx) => {
                   const rowKey = line.rowId ?? `line-${String(idx)}`;
+                  const was = rowNumberRemovedFrom(readDescriptions.get(idx), line.description);
                   const matchedProd = line.matchedProductId
                     ? catalogue.find((p) => p.id === line.matchedProductId)
                     : undefined;
@@ -1991,6 +2001,23 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             lowConf={isLowConf(idx, 'description')}
                             onChange={(v) => updateLine(idx, { description: v })}
                           />
+                          {was !== null && (
+                            <div
+                              data-testid={`grn-line-was-${String(idx)}`}
+                              className="text-[11px] text-slate-500"
+                            >
+                              was: {was}{' '}
+                              <button
+                                type="button"
+                                data-testid={`grn-line-was-undo-${String(idx)}`}
+                                aria-label={`Undo row-number removal, line ${String(idx + 1)}`}
+                                className="underline"
+                                onClick={() => updateLine(idx, { description: was })}
+                              >
+                                Undo
+                              </button>
+                            </div>
+                          )}
                           <select
                             data-testid={`grn-line-product-${String(idx)}`}
                             value={line.matchedProductId ?? ''}

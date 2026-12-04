@@ -52,7 +52,7 @@ export interface DesiredAlert {
   data: Record<string, string | number | boolean | null>;
 }
 
-interface RuleRow {
+export interface RuleRow {
   kind: string;
   scope_type: string;
   scope_id: string;
@@ -60,9 +60,9 @@ interface RuleRow {
   params_json: string;
 }
 
-type RuleMap = Map<string, RuleRow>;
+export type RuleMap = Map<string, RuleRow>;
 
-async function loadRules(db: Db, kind: 'expiry' | 'stock'): Promise<RuleMap> {
+export async function loadRules(db: Db, kind: 'expiry' | 'stock'): Promise<RuleMap> {
   const rows = await db.selectFrom('alert_rules').selectAll().where('kind', '=', kind).execute();
   return new Map(rows.map((r) => [`${r.scope_type}:${r.scope_id}`, r]));
 }
@@ -94,14 +94,14 @@ function isoToDmy(iso: string): string {
   return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 }
 
-interface UnitRow {
+export interface UnitRow {
   level: string;
   name: string;
   base_qty: number;
 }
 
 /** "3 Box (100) + 4 Tablet": largest units first, never fractional. */
-function qtyLabel(totalBase: number, units: readonly UnitRow[]): string {
+export function qtyLabel(totalBase: number, units: readonly UnitRow[]): string {
   if (totalBase <= 0) return '0';
   const parts = decomposeBaseUnits(
     baseQty(totalBase),
@@ -122,7 +122,7 @@ function productLabel(p: {
     : p.brand_name;
 }
 
-async function unitsByProduct(
+export async function unitsByProduct(
   db: Db,
   productIds: readonly string[],
 ): Promise<Map<string, UnitRow[]>> {

@@ -7,7 +7,13 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
-import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
+import {
+  EXPIRY_TIER_RANK,
+  validateOpPayload,
+  type LedgerOpPayloadMap,
+  type LedgerOpType,
+  type Op,
+} from './ops.js';
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
@@ -2058,6 +2064,22 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'expiry.acknowledged': {
+      const p = validateOpPayload('expiry.acknowledged', op.payload);
+      const tier = EXPIRY_TIER_RANK[p.tier];
+      // The highest tier wins, so a replay in any order ends on the same answer.
+      await sql`
+        INSERT INTO expiry_acks (batch_id, tier, action, ack_by, ack_at, note, op_id)
+        VALUES (${p.batchId}, ${tier}, ${p.action}, ${op.actorUserId}, ${p.acknowledgedAt}, ${p.note ?? null}, ${op.id})
+        ON CONFLICT (batch_id) DO UPDATE SET
+          tier = excluded.tier, action = excluded.action, ack_by = excluded.ack_by,
+          ack_at = excluded.ack_at, note = excluded.note, op_id = excluded.op_id
+        WHERE excluded.tier > expiry_acks.tier
+           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at >= expiry_acks.ack_at)
+      `.execute(trx);
+      return;
+    }
+
     case 'notification_pref.set': {
       const p = validateOpPayload('notification_pref.set', op.payload);
       if (
@@ -2434,6 +2456,7 @@ export async function rebuildProjections(
     await trx.deleteFrom('notification_outbox').execute();
     await trx.deleteFrom('notification_prefs').execute();
     await trx.deleteFrom('alert_reads').execute();
+    await trx.deleteFrom('expiry_acks').execute();
     await trx.deleteFrom('alerts').execute();
     await trx.deleteFrom('alert_rules').execute();
     await trx.deleteFrom('shift_cash_events').execute();

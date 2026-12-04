@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripRowSerials, stripRowSerialsDetailed } from './normalizers.js';
+import { rowNumberRemovedFrom, stripRowSerials, stripRowSerialsDetailed } from './normalizers.js';
 
 describe('stripRowSerials', () => {
   it('strips a sequence 1..N', () => {
@@ -106,6 +106,59 @@ describe('stripRowSerials', () => {
     // 3 and 4 are not part of the longest run 5,6,7,8; they match their positions
     expect(r.map((x) => x.text)).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta', 'Eps', 'Zeta']);
     expect(r.every((x) => x.stripped)).toBe(true);
+  });
+
+  it('keeps real names even in a small invoice sorted so that they form a run', () => {
+    const cases = [
+      ['2 Way Foley Catheter 16Fr', '3 Way Foley Catheter 18Fr', '4 Way Tap'],
+      [
+        '1 Step Pregnancy Test',
+        '2 Way Foley Catheter 16Fr',
+        '3 Way Foley Catheter 18Fr',
+        'Amoxil Caps',
+        'Panadol Tabs',
+      ],
+      ['1 Litre Spirit', '5 Ltr Jik', '20 Pcs Gloves', '24 Bottles Water'],
+      ['1 Vial Quillex', '2 Sachets Zedomol', '3 Packs Brantil'],
+    ];
+    for (const names of cases) expect(stripRowSerials(names)).toEqual(names);
+  });
+
+  it.each([
+    ['sizes', ['2 Inch Gauze', '4 Inch Crepe', '6 Inch Crepe']],
+    ['cm', ['5 cm Crepe', '10 cm Crepe', '15 cm Crepe']],
+    ['mm', ['2 mm Suture', '3 mm Suture', '4 mm Suture']],
+    ['Fr', ['16 Fr Catheter', '18 Fr Catheter', '20 Fr Catheter']],
+    ['counts', ['1 Dozen Gloves', '2 Doz Gloves', '3 Pc Gloves', '4 Pcs Gloves']],
+    ['containers', ['1 Ctn Soap', '2 Cartons Soap', '3 Tins Milk']],
+    ['dose forms', ['1 Tablet Box', '2 Tablets Box', '3 Capsules Box']],
+    ['durations', ['1 Day Pack', '2 Days Pack', '3 Month Plan', '4 Hour Gel']],
+    ['sheets and units', ['1 Sheet Dressing', '2 Pieces Lint', '3 Units Strip']],
+    ['stars', ['5 Star Soap', '7 Star Soap', '9 Star Soap']],
+  ])('keeps the number before a unit word: %s', (_group, names) => {
+    expect(stripRowSerials(names)).toEqual(names);
+  });
+
+  it.each([
+    ['ch', ['14 Ch Tube', '16 Ch Tube', '18 Ch Tube']],
+    ['ft', ['6 ft Rope', '8 ft Rope', '10 ft Rope']],
+    ['week(s)', ['1 Week Course', '2 Weeks Course', '3 Weeks Course']],
+    ['pcs', ['10 Pcs Gloves', '20 Pcs Gloves', '30 Pc Gloves']],
+  ])('keeps the number before a unit word: %s (more)', (_group, names) => {
+    expect(stripRowSerials(names)).toEqual(names);
+  });
+
+  it('still strips a real row-number list after the unit words were added', () => {
+    expect(
+      stripRowSerials(['12 Amoxicillin Caps 500mg', '13 Zedomol Tabs', '14 Quillex Syrup 100ml']),
+    ).toEqual(['Amoxicillin Caps 500mg', 'Zedomol Tabs', 'Quillex Syrup 100ml']);
+  });
+
+  it('exposes what was removed, and only while the name is unedited', () => {
+    expect(rowNumberRemovedFrom('13 Curamol Tabs', 'Curamol Tabs')).toBe('13 Curamol Tabs');
+    expect(rowNumberRemovedFrom('13 Curamol Tabs', 'Curamol Tabs 2')).toBeNull();
+    expect(rowNumberRemovedFrom('13 Curamol Tabs', '13 Curamol Tabs')).toBeNull();
+    expect(rowNumberRemovedFrom(undefined, 'X')).toBeNull();
   });
 
   it('leaves a single line alone', () => {

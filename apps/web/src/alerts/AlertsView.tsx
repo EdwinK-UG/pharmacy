@@ -1,21 +1,46 @@
-import { useState } from 'react';
+import type { ExpiryBannerTier } from '@dawa/core';
+import { useEffect, useState } from 'react';
+import { ExpiryReview } from '../expiry/ExpiryReview.js';
+import type { ExpiryBannerHandle } from '../expiry/useExpiryBanner.js';
 import { CentreTab } from './CentreTab.js';
 import { OutboxTab } from './OutboxTab.js';
 import { PrefsTab } from './PrefsTab.js';
 import { RulesTab } from './RulesTab.js';
 import type { AlertsEngineState } from './useAlertsEngine.js';
 
-type Tab = 'centre' | 'rules' | 'prefs' | 'outbox';
+type Tab = 'centre' | 'expiry' | 'rules' | 'prefs' | 'outbox';
 const TABS: readonly [Tab, string][] = [
   ['centre', 'Notification centre'],
+  ['expiry', 'Expiry review'],
   ['rules', 'Alert rules'],
   ['prefs', 'Preferences & e-mail'],
   ['outbox', 'Outbox'],
 ];
 
 /** Alerts & notifications desk (PLAN §8): centre, rules, delivery preferences and outbox. */
-export function AlertsView({ engine }: { engine: AlertsEngineState }) {
-  const [tab, setTab] = useState<Tab>('centre');
+export function AlertsView({
+  engine,
+  expiry,
+  reviewRequest,
+  onStockChanged,
+  onGoProducts,
+}: {
+  engine: AlertsEngineState;
+  expiry: ExpiryBannerHandle;
+  /** The expiry banner's "Review" button: opens the Expiry review, on one tier or all. */
+  reviewRequest: { tier: ExpiryBannerTier | null; n: number } | null;
+  onStockChanged: () => void;
+  onGoProducts: () => void;
+}) {
+  const [tab, setTab] = useState<Tab>(reviewRequest ? 'expiry' : 'centre');
+  const [tierFilter, setTierFilter] = useState<ExpiryBannerTier | null>(
+    reviewRequest?.tier ?? null,
+  );
+  useEffect(() => {
+    if (!reviewRequest) return;
+    setTab('expiry');
+    setTierFilter(reviewRequest.tier);
+  }, [reviewRequest]);
   return (
     <section
       className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
@@ -60,6 +85,18 @@ export function AlertsView({ engine }: { engine: AlertsEngineState }) {
           running={engine.running}
           onRunNow={engine.runNow}
           onChanged={() => void engine.runNow()}
+        />
+      )}
+      {tab === 'expiry' && (
+        <ExpiryReview
+          expiry={expiry}
+          tierFilter={tierFilter}
+          onTierFilter={setTierFilter}
+          onChanged={() => {
+            onStockChanged();
+            void engine.runNow();
+          }}
+          onGoProducts={onGoProducts}
         />
       )}
       {tab === 'rules' && <RulesTab onChanged={() => void engine.runNow()} />}

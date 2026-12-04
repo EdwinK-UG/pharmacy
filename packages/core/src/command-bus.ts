@@ -14,6 +14,7 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { guardNotificationOp } from './alert-guards.js';
+import { guardExpiryAck, resolveRemoveAll } from './expiry-banner.js';
 import {
   authorizeOp,
   canonicalSaleOverrides,
@@ -192,6 +193,13 @@ export class CommandBus {
         approverUserId: ctx.approverUserId ?? null,
         deviceId: this.deviceId,
       });
+      if (cmd.type === 'stock.moved') {
+        // "Take the whole batch": the quantity is read here, in this transaction (EX1).
+        validatedPayload = (await resolveRemoveAll(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['stock.moved'],
+        )) as typeof validatedPayload;
+      }
       if (
         cmd.type === 'user.created' ||
         cmd.type === 'user.updated' ||
@@ -466,6 +474,14 @@ export class CommandBus {
       }
 
       await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
+
+      if (cmd.type === 'expiry.acknowledged') {
+        await guardExpiryAck(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['expiry.acknowledged'],
+          ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now()),
+        );
+      }
 
       const lastOp = await trx
         .selectFrom('ops')

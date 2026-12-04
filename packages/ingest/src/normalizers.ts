@@ -571,7 +571,7 @@ const LEADING_SERIAL = /^(\d{1,3})([.)-]?)\s+(\S.*)$/;
 // What follows the number when it is a strength or a pack ("500 mg", "10 x 10", "5 % Dextrose",
 // "2 in 1 ..."), never a row number.
 const SERIAL_NOT_ROW =
-  /^(?:(?:mg|mcg|µg|ug|g|gm|gms|kg|ml|l|iu|x|tabs?|caps?|nos|pcs|s)(?![a-z])|%|×|in\s+\d)/i;
+  /^(?:(?:mg|mcg|µg|ug|g|gm|gms|kg|ml|l|iu|x|tabs?|caps?|nos|s|in|way|step|ply|layer|lit(?:re|er)s?|ltrs?|bottles?|vials?|amps?|ampoules?|strips?|tubes?|sachets?|rolls?|pairs?|boxe?s?|pkts?|pack(?:et)?s?|cm|mm|inch(?:es)?|fr|ch|ft|doz(?:en)?|pcs?|pieces?|units?|ctns?|cartons?|tins?|tablets?|capsules?|sheets?|days?|months?|hours?|weeks?|star)(?![a-z])|%|×)/i;
 
 function leadingSerial(description: string): { n: number; rest: string; punct: boolean } | null {
   const m = LEADING_SERIAL.exec(description.trim());
@@ -635,4 +635,14 @@ export function stripRowSerialsDetailed(
       ? { text: c.rest, stripped: true }
       : { text: d, stripped: false };
   });
+}
+
+/**
+ * The text as read, when `description` is `raw` with a row number taken off the front (what the
+ * receiving grid shows as "was: ..."); null otherwise (also once the name was edited).
+ */
+export function rowNumberRemovedFrom(raw: string | undefined, description: string): string | null {
+  if (!raw || raw === description) return null;
+  const m = LEADING_SERIAL.exec(raw.trim());
+  return m?.[3] && m[3].trim() === description.trim() ? raw : null;
 }

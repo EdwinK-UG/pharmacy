@@ -306,6 +306,7 @@ export {
   type LedgerOpPayloadMap,
   type LedgerOpType,
   type Op,
+  EXPIRY_TIER_RANK,
 } from './ops.js';
 export {
   AUTO_DOCUMENT_NUMBER,
@@ -374,6 +375,26 @@ export {
   type RaisedAlert,
   type ReorderPointProvider,
 } from './alerts.js';
+export {
+  acknowledgeExpiry,
+  allowedActions,
+  bannerSummary,
+  bannerTierOf,
+  bannerToday,
+  BANNER_TIERS_BY_URGENCY,
+  ExpiryAckError,
+  loadExpiryBanner,
+  needsResponse,
+  removeBatchStock,
+  TIER_TEXT,
+  tierCutoffs,
+  type BannerBatch,
+  type ExpiryAck,
+  type ExpiryAckAction,
+  type ExpiryBannerState,
+  type ExpiryBannerTier,
+  type TierCounts,
+} from './expiry-banner.js';
 export {
   deliverDueOutbox,
   dismissAlert,
