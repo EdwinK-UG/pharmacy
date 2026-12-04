@@ -165,7 +165,7 @@ function emptyDraft(): DraftInvoice {
  */
 function fit(value: string | number | null | undefined, min: number, max: number): CSSProperties {
   const n = Math.min(max, Math.max(min, String(value ?? '').length + 1));
-  return { '--fit': n } as CSSProperties;
+  return { '--fit': n, '--fit-min': min, '--fit-max': max } as CSSProperties;
 }
 
 /** Product description: wraps onto as many lines as the name needs instead of hiding its end. */
@@ -178,10 +178,25 @@ function DescriptionField(props: {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // Engines with `field-sizing: content` grow the box themselves; the others are measured here.
+    // Engines with `field-sizing: content` grow the box themselves; the others are measured here,
+    // on every edit and whenever the column width changes (window resize, invoice preview opening).
     if (typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')) return;
-    el.style.height = 'auto';
-    el.style.height = `${String(el.scrollHeight)}px`;
+    const measure = (): void => {
+      el.style.height = 'auto';
+      el.style.height = `${String(el.scrollHeight)}px`;
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth) return;
+      lastWidth = el.clientWidth;
+      measure();
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
   }, [props.value]);
   return (
     <textarea

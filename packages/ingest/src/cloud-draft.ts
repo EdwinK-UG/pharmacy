@@ -1,5 +1,5 @@
 import type { CloudInvoiceHeader, CloudInvoiceLine, CloudLineField } from '@dawa/cloud-reading';
-import { normalizeExpiry, normalizePack, stripRowSerials } from './normalizers.js';
+import { normalizeExpiry, normalizePack, stripRowSerialsDetailed } from './normalizers.js';
 import type { CellConfidence, CellFieldName, DraftInvoice, DraftInvoiceLine } from './types.js';
 
 /**
@@ -32,14 +32,15 @@ export function draftFromCloudInvoice(
   input: CloudInvoiceInput,
 ): DraftInvoice & { confidences: CellConfidence[] } {
   const confidences: CellConfidence[] = [];
-  const names = stripRowSerials(input.lines.map((l) => l.description));
+  const names = stripRowSerialsDetailed(input.lines.map((l) => l.description));
   const lines: DraftInvoiceLine[] = input.lines.map((line, lineIndex) => {
-    const l = { ...line, description: names[lineIndex] ?? line.description };
+    const l = { ...line, description: names[lineIndex]?.text ?? line.description };
+    const nameCleaned = names[lineIndex]?.stripped === true;
     const pack = normalizePack(l.packText);
     const expiryDate = l.expiryDate ? normalizeExpiry(l.expiryDate) : null;
     const unsure = new Set<CellFieldName>(l.uncertain.map((f) => FIELD_OF[f]));
     const present: Array<[CellFieldName, string, boolean]> = [
-      ['description', l.description, l.description !== ''],
+      ['description', line.description, l.description !== ''],
       ['pack', l.packText, l.packText !== ''],
       ['batchNo', l.batchNo, l.batchNo !== ''],
       ['expiryDate', l.expiryDate ?? '', expiryDate !== null],
@@ -48,7 +49,11 @@ export function draftFromCloudInvoice(
       ['lineTotalUgx', String(l.lineTotal), l.lineTotal > 0],
     ];
     for (const [field, rawText, ok] of present) {
-      const confidence = !ok ? MISSING : unsure.has(field) ? CHECK : SURE;
+      const confidence = !ok
+        ? MISSING
+        : unsure.has(field) || (field === 'description' && nameCleaned)
+          ? CHECK
+          : SURE;
       confidences.push({ lineIndex, field, confidence, rawText });
     }
     return {

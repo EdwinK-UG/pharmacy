@@ -2077,6 +2077,12 @@ button:hover:not(:disabled):is(
   overflow-wrap: anywhere;
 }
 @supports (field-sizing: content) {
+  .rcv-fit {
+    field-sizing: content;
+    width: auto;
+    min-width: calc(var(--fit-min, 6) * 1ch + 1.25rem);
+    max-width: min(100%, calc(var(--fit-max, 32) * 1ch + 1.25rem));
+  }
   .rcv-desc {
     field-sizing: content;
     width: 100%;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripRowSerials } from './normalizers.js';
+import { stripRowSerials, stripRowSerialsDetailed } from './normalizers.js';
 
 describe('stripRowSerials', () => {
   it('strips a sequence 1..N', () => {
@@ -46,18 +46,66 @@ describe('stripRowSerials', () => {
       '5 x 10 Vorexa',
     ];
     expect(stripRowSerials(names)).toEqual(names);
-    const mixed = ['1 Zedomol', '2 in 1 Quillex Gel', '3 Brantil', '4 x 10 Vorexa'];
+    const mixed = [
+      '1 Zedomol',
+      '2 in 1 Quillex Gel',
+      '3 Brantil',
+      '4 x 10 Vorexa',
+      '5 Lumet',
+      '6 Orlan',
+    ];
     expect(stripRowSerials(mixed)).toEqual([
       'Zedomol',
       '2 in 1 Quillex Gel',
       'Brantil',
       '4 x 10 Vorexa',
+      'Lumet',
+      'Orlan',
     ]);
     expect(stripRowSerials(['5% Dextrose', '10 x 10 Strips', '1g Sachet'])).toEqual([
       '5% Dextrose',
       '10 x 10 Strips',
       '1g Sachet',
     ]);
+  });
+
+  it('keeps real leading numbers without a run of row numbers', () => {
+    const foley = [
+      'Amoxil 500mg Caps',
+      '2 Way Foley Catheter 16Fr',
+      '3 Way Foley Catheter 18Fr',
+      'Gauze Roll',
+      'Cotton Wool 500g',
+      'Panadol Tabs',
+    ];
+    expect(stripRowSerials(foley)).toEqual(foley);
+    const step = ['1 Step Pregnancy Test', 'Amoxil Caps', 'Cotton Wool', '4 Way Tap'];
+    expect(stripRowSerials(step)).toEqual(step);
+    const two = ['2 Way Foley Catheter', '3 Way Foley Catheter'];
+    expect(stripRowSerials(two)).toEqual(two);
+    const twoPlain = ['1 Zedomol Tabs', '2 Quillex Syrup'];
+    expect(stripRowSerials(twoPlain)).toEqual(twoPlain);
+  });
+
+  it('strips a two-line run only when every number has . ) or -', () => {
+    expect(stripRowSerials(['1. Zedomol Tabs', '2. Quillex Syrup'])).toEqual([
+      'Zedomol Tabs',
+      'Quillex Syrup',
+    ]);
+  });
+
+  it('strips by position inside a numbered invoice (reaches the positional rule)', () => {
+    const r = stripRowSerialsDetailed([
+      '5 Alpha',
+      '6 Beta',
+      '3 Gamma',
+      '4 Delta',
+      '7 Eps',
+      '8 Zeta',
+    ]);
+    // 3 and 4 are not part of the longest run 5,6,7,8; they match their positions
+    expect(r.map((x) => x.text)).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta', 'Eps', 'Zeta']);
+    expect(r.every((x) => x.stripped)).toBe(true);
   });
 
   it('leaves a single line alone', () => {

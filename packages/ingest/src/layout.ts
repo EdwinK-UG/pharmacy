@@ -8,7 +8,7 @@ import {
   normalizeUgx,
   normalizeUgxCell,
   looksLikePackText,
-  stripRowSerials,
+  stripRowSerialsDetailed,
 } from './normalizers.js';
 import type {
   CellConfidence,
@@ -1924,17 +1924,16 @@ export function reconstructInvoiceFromPages(
   void flags;
 
   // Row numbers ("Sl No") that ended up at the front of the names: judged over the whole invoice.
-  const cleaned = stripRowSerials(lines.map((l) => l.description));
-  cleaned.forEach((d, i) => {
+  // The cleaned name is shown amber (confirm it) and the original wording stays in rawText.
+  stripRowSerialsDetailed(lines.map((l) => l.description)).forEach((r, i) => {
     const l = lines[i];
-    if (l && d !== l.description) {
-      lines[i] = { ...l, description: d };
-      const ci = confidences.findIndex(
-        (c) => c.lineIndex === l.lineIndex && c.field === 'description',
-      );
-      const c = confidences[ci];
-      if (c) confidences[ci] = { ...c, rawText: d };
-    }
+    if (!l || !r.stripped) return;
+    lines[i] = { ...l, description: r.text };
+    const ci = confidences.findIndex(
+      (c) => c.lineIndex === l.lineIndex && c.field === 'description',
+    );
+    const c = confidences[ci];
+    if (c) confidences[ci] = { ...c, confidence: Math.min(c.confidence, 0.6) };
   });
 
   const subtotalUgx = lines.reduce((sum, l) => sum + l.lineTotalUgx, 0);

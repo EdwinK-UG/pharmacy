@@ -95,6 +95,8 @@ describe('draftFromCloudInvoice row numbers', () => {
       'Quillex Syrup',
       'Brantil 5 x 10',
     ]);
-    expect(d.confidences.find((c) => c.field === 'description')?.rawText).toBe('Zedomol Tabs');
+    const c = d.confidences.find((x) => x.field === 'description');
+    expect(c?.rawText).toBe('1 Zedomol Tabs');
+    expect(c?.confidence).toBeLessThan(0.85);
   });
 });
