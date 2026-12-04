@@ -8,7 +8,7 @@ import type { PackPhotoState } from './use-pack-photo.js';
 /**
  * "Read batch & expiry from a photo": the clerk snaps the side of the pack where they are printed;
  * the offline OCR reads it on this device; the suggestions are shown with how sure it is, and
- * NOTHING is filled in or saved until the clerk taps one. The photo is never stored or sent.
+ * NOTHING is filled in or saved until the clerk taps one. With cloud reading the photo is sent to the DawaTill cloud reader (not stored); offline reading never sends it.
  */
 
 const BAND_TEXT = { high: 'sure', medium: 'check it', low: 'check this' } as const;
@@ -149,9 +149,27 @@ export function PackPhotoPanel({
       className="mt-2 rounded-lg border border-hairline p-3 text-sm"
       data-testid={`${testId}-panel`}
     >
-      <p className="mb-2 text-xs text-fg-3">
-        Read from the photo on this device. Nothing is filled in until you tap Use.
+      {r.fellBack && (
+        <p className="mb-2 text-xs text-amber-800" data-testid={`${testId}-fellback`}>
+          {r.fellBack}
+        </p>
+      )}
+      <p className="mb-2 text-xs text-fg-3" data-testid={`${testId}-source`}>
+        {r.source === 'cloud'
+          ? 'Read by the cloud reader. Nothing is filled in until you tap Use.'
+          : r.source === 'code'
+            ? "Read from the pack's 2D code. Nothing is filled in until you tap Use."
+            : 'Read from the photo on this device. Nothing is filled in until you tap Use.'}
       </p>
+      {(r.notes ?? []).map((n) => (
+        <p
+          key={n}
+          className="mb-2 text-xs font-semibold text-amber-800"
+          data-testid={`${testId}-note`}
+        >
+          {n}
+        </p>
+      ))}
       {nothing && (
         <p data-testid={`${testId}-nothing`}>
           Nothing readable. Try again closer, straight on, with the printing lit evenly, or type it

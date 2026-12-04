@@ -1,0 +1,309 @@
+import {
+  CLOUD_READ_PATHS,
+  CLOUD_TIMEOUT_MS,
+  MAX_IMAGE_BYTES,
+  MAX_INVOICE_PAGES,
+  MAX_PACK_PHOTOS,
+  type CloudErrorBody,
+  type CloudErrorCode,
+  type CloudInvoiceResponse,
+  type CloudMeta,
+  type CloudPackResponse,
+  type CloudReadKind,
+} from '@dawa/cloud-reading';
+import { authorize, DEVICE_PROOF_PURPOSE, type Denied, type Granted } from './entitlement.js';
+import { readSettings, type Env, type Settings } from './env.js';
+import { INVOICE_PROMPT, MAX_TOKENS, PACK_PROMPT, PROMPT_VERSION } from './prompts.js';
+import {
+  createAnthropicProvider,
+  extractJsonObject,
+  type VisionProvider,
+  type VisionResult,
+} from './provider.js';
+import {
+  mergeInvoicePages,
+  mergePackReads,
+  normalizeInvoicePage,
+  normalizePackAnswer,
+  type InvoicePage,
+  type PackPhotoRead,
+} from './sanity.js';
+import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
+
+export { DEVICE_PROOF_PURPOSE };
+
+/** Everything the handler needs from outside, so a test can replace the provider and the clock. */
+export interface Deps {
+  provider: VisionProvider | null;
+  usage: UsageStore;
+  now: () => number;
+  log: (entry: Record<string, unknown>) => void;
+}
+
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'POST, GET, OPTIONS',
+  'access-control-allow-headers': 'content-type, x-dawa-device',
+  'access-control-max-age': '86400',
+} as const;
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...CORS,
+    },
+  });
+}
+
+function fail(
+  status: number,
+  code: CloudErrorCode,
+  message: string,
+  extra: Partial<CloudErrorBody> = {},
+): Response {
+  const body: CloudErrorBody = { error: { code, message }, ...extra };
+  return json(status, body);
+}
+
+function denied(d: Denied): Response {
+  return fail(d.status, d.code, d.message, d.allowance ? { allowance: d.allowance } : {});
+}
+
+function base64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+const isJpeg = (b: Uint8Array): boolean =>
+  b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+
+interface ParsedRequest {
+  licence: string | null;
+  sessionId: string | null;
+  images: Uint8Array[];
+}
+
+async function parse(request: Request, kind: CloudReadKind): Promise<ParsedRequest | Response> {
+  const type = request.headers.get('content-type') ?? '';
+  if (!type.includes('multipart/form-data')) {
+    return fail(400, 'invalid_request', 'Send multipart/form-data with the licence and the images');
+  }
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  const max = (kind === 'pack' ? MAX_PACK_PHOTOS : MAX_INVOICE_PAGES) * MAX_IMAGE_BYTES + 100_000;
+  if (declared > max) return fail(413, 'too_large', 'The upload is too large');
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return fail(400, 'invalid_request', 'The upload could not be read');
+  }
+  const licence = form.get('licence');
+  const session = form.get('session');
+  const images: Uint8Array[] = [];
+  for (const part of form.getAll('image')) {
+    if (typeof part === 'string') return fail(400, 'invalid_request', 'An image is not a file');
+    if (part.size > MAX_IMAGE_BYTES) return fail(413, 'too_large', 'An image is too large');
+    const bytes = new Uint8Array(await part.arrayBuffer());
+    if (!isJpeg(bytes)) return fail(400, 'invalid_request', 'Images must be JPEG');
+    images.push(bytes);
+  }
+  const limit = kind === 'pack' ? MAX_PACK_PHOTOS : MAX_INVOICE_PAGES;
+  if (images.length === 0) return fail(400, 'invalid_request', 'Send at least one image');
+  if (images.length > limit) {
+    return fail(
+      400,
+      'invalid_request',
+      `At most ${String(limit)} ${kind === 'pack' ? 'photos' : 'pages'} per read`,
+    );
+  }
+  const sessionId =
+    typeof session === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(session) ? session : null;
+  return { licence: typeof licence === 'string' ? licence : null, sessionId, images };
+}
+
+function metaOf(
+  model: string,
+  started: number,
+  now: number,
+  images: number,
+  granted: Granted,
+): CloudMeta {
+  return {
+    model,
+    latencyMs: Math.max(0, now - started),
+    images,
+    promptVersion: PROMPT_VERSION,
+    allowance: granted.allowance,
+  };
+}
+
+/** Runs the model on each image (at most `parallel` at a time) and keeps the order. */
+async function readAll(
+  provider: VisionProvider,
+  images: Uint8Array[],
+  model: string,
+  prompt: string,
+  maxTokens: number,
+  timeoutMs: number,
+  parallel: number,
+): Promise<VisionResult[]> {
+  const out: VisionResult[] = new Array<VisionResult>(images.length);
+  for (let i = 0; i < images.length; i += parallel) {
+    const slice = images.slice(i, i + parallel);
+    const results = await Promise.all(
+      slice.map((img) =>
+        provider.read({ model, prompt, imageBase64: base64(img), maxTokens, timeoutMs }),
+      ),
+    );
+    results.forEach((r, j) => {
+      out[i + j] = r;
+    });
+  }
+  return out;
+}
+
+function providerFailure(results: VisionResult[]): Response {
+  const refused = results.some((r) => !r.ok && r.kind === 'refusal');
+  if (refused) return fail(422, 'refused', 'The reader declined to read this image');
+  return fail(
+    502,
+    'provider_error',
+    'The reader could not read this just now. Try again, or read on this computer.',
+  );
+}
+
+async function handleRead(
+  request: Request,
+  kind: CloudReadKind,
+  settings: Settings,
+  deps: Deps,
+): Promise<Response> {
+  if (!deps.provider) return fail(500, 'server', 'The reader is not set up yet');
+  const parsed = await parse(request, kind);
+  if (parsed instanceof Response) return parsed;
+  const nowMs = deps.now();
+  const granted = await authorize({
+    licenceJson: parsed.licence,
+    deviceProof: request.headers.get('x-dawa-device'),
+    kind,
+    sessionId: parsed.sessionId,
+    nowMs,
+    settings,
+    usage: deps.usage,
+  });
+  if (!granted.ok) {
+    deps.log({ kind, status: granted.status, code: granted.code, images: parsed.images.length });
+    return denied(granted);
+  }
+
+  const started = deps.now();
+  const model = kind === 'pack' ? settings.packModel : settings.invoiceModel;
+  const timeoutMs =
+    kind === 'pack' ? CLOUD_TIMEOUT_MS.pack - 1500 : CLOUD_TIMEOUT_MS.invoice - 3000;
+  const results = await readAll(
+    deps.provider,
+    parsed.images,
+    model,
+    kind === 'pack' ? PACK_PROMPT : INVOICE_PROMPT,
+    kind === 'pack' ? MAX_TOKENS.pack : MAX_TOKENS.invoice,
+    timeoutMs,
+    kind === 'pack' ? 3 : 4,
+  );
+  const answers = results.map((r) => (r.ok ? extractJsonObject(r.text) : null));
+  const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
+  const log = (status: number, extra: Record<string, unknown> = {}) =>
+    // Counts and timings only: never an image, an answer, a licence or a pharmacy.
+    deps.log({
+      kind,
+      status,
+      images: parsed.images.length,
+      okImages: usable.length,
+      ms: deps.now() - started,
+      model,
+      ...extra,
+    });
+
+  if (usable.length === 0) {
+    await granted.refund();
+    log(results.some((r) => !r.ok && r.kind === 'refusal') ? 422 : 502, {
+      outcome: results.map((r) => (r.ok ? 'unparsable' : r.kind)).join(','),
+    });
+    return providerFailure(results);
+  }
+
+  const meta = metaOf(model, started, deps.now(), parsed.images.length, granted);
+  if (kind === 'pack') {
+    const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
+    const merged = mergePackReads(reads, nowMs);
+    const body: CloudPackResponse = { kind: 'pack', ...merged, meta };
+    log(200);
+    return json(200, body);
+  }
+
+  const failedPages: number[] = [];
+  const pages: InvoicePage[] = [];
+  answers.forEach((a, i) => {
+    if (a === null) failedPages.push(i);
+    else pages.push(normalizeInvoicePage(a, nowMs));
+  });
+  const merged = mergeInvoicePages(pages);
+  const notes = [...merged.notes];
+  if (failedPages.length > 0) {
+    notes.push(
+      `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,
+    );
+  }
+  const body: CloudInvoiceResponse = {
+    kind: 'invoice',
+    header: merged.header,
+    lines: merged.lines,
+    totalMatches: merged.totalMatches,
+    failedPages,
+    notes,
+    meta,
+  };
+  log(200, { lines: merged.lines.length });
+  return json(200, body);
+}
+
+export async function handleRequest(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const url = new URL(request.url);
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  if (request.method === 'GET' && url.pathname === '/health') {
+    return json(200, { ok: true, service: 'dawatill-cloud-reader', promptVersion: PROMPT_VERSION });
+  }
+  const settings = readSettings(env);
+  try {
+    if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.pack) {
+      return await handleRead(request, 'pack', settings, deps);
+    }
+    if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.invoice) {
+      return await handleRead(request, 'invoice', settings, deps);
+    }
+  } catch {
+    deps.log({ status: 500, outcome: 'unhandled' });
+    return fail(500, 'server', 'The reader failed. Try again, or read on this computer.');
+  }
+  return fail(400, 'invalid_request', 'Unknown address');
+}
+
+export default {
+  fetch(request: Request, env: Env): Promise<Response> {
+    const deps: Deps = {
+      provider: env.ANTHROPIC_API_KEY ? createAnthropicProvider(env.ANTHROPIC_API_KEY) : null,
+      // Without a bound KV namespace nothing can be counted (the free trial would be unlimited), so
+      // every read fails with a clear "not set up" error until the owner binds USAGE.
+      usage: env.USAGE ? kvUsageStore(env.USAGE) : unboundUsageStore(),
+      now: () => Date.now(),
+      log: (entry) => console.log(JSON.stringify(entry)),
+    };
+    return handleRequest(request, env, deps);
+  },
+};

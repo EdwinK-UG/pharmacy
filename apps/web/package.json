@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@dawa/backup": "workspace:*",
+    "@dawa/cloud-reading": "workspace:*",
     "@dawa/core": "workspace:*",
     "@dawa/db": "workspace:*",
     "@dawa/ingest": "workspace:*",

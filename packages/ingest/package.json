@@ -14,6 +14,7 @@
     }
   },
   "dependencies": {
+    "@dawa/cloud-reading": "workspace:*",
     "@dawa/core": "workspace:*",
     "@paddleocr/paddleocr-js": "0.4.2",
     "xlsx": "0.18.5"

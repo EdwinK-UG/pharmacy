@@ -33,6 +33,7 @@ import { getPosCatalogue } from '../pos/catalogue-app.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
 import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
+import { useReadingFlow } from '../reading/useReadingFlow.js';
 import type { ProductCandidate, ProductSearchDeps } from '../packscan/pack-product.js';
 import {
   handleGs1Key,
@@ -191,7 +192,8 @@ export function OpeningCountView({
     }),
     [catalogue],
   );
-  const photo = usePackPhoto(photoDeps);
+  const readingFlow = useReadingFlow();
+  const photo = usePackPhoto(photoDeps, readingFlow);
 
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -571,6 +573,7 @@ export function OpeningCountView({
 
   return (
     <div className="space-y-5" data-area="stock" data-testid="opening-count">
+      {readingFlow.dialog}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold">Count opening stock</h2>
