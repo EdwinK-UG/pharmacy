@@ -518,10 +518,10 @@ describe('reading patients', () => {
     h.close();
   });
 
-  // The 50 ms product target is a timing gate: it runs in its own serial CI step (DAWA_PERF=1,
-  // `-t "perf:"`), not in the parallel unit run where other suites steal the CPU. Run it by hand with
-  // `DAWA_PERF=1 pnpm --filter @dawa/core exec vitest run src/patients.test.ts -t "perf:"`.
-  it.skipIf(process.env['DAWA_PERF'] !== '1')(
+  // The 50 ms product target is a timing gate. It is skipped in the parallel unit run (other suites
+  // steal the CPU) and runs alone with `pnpm test:perf` (sets DAWA_PERF_CORE=1; CI runs the same
+  // script in its own step, which FAILS if no perf test ran). Not related to DAWA_PERF (e2e).
+  it.skipIf(process.env['DAWA_PERF_CORE'] !== '1')(
     'perf: searches 20,000 patients within the 50 ms budget (median of 7 runs)',
     async () => {
       const h = await seeded();
@@ -579,7 +579,10 @@ describe('reading patients', () => {
         'patient search median ms per query',
         medians.map((m) => m.toFixed(1)).join(', '),
       );
-      expect(Math.max(...medians)).toBeLessThan(50);
+      expect(
+        Math.max(...medians),
+        `medians (ms) per query: ${medians.map((m) => m.toFixed(1)).join(', ')}`,
+      ).toBeLessThan(50);
       h.close();
     },
   );
