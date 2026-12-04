@@ -185,7 +185,10 @@ function checkLinkage(
   if (!first || !last) throw new SyncCryptoError('bad_batch', 'An empty batch');
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i] as ChainedSyncOp;
-    if (op.tenantId !== tenant) {
+    // The ops' own tenantId is the app's ('ten-local' on every device so far), not the licence id:
+    // the tenant binding is the header `t` in the AAD and the key derivation. One batch, one value.
+    void tenant;
+    if (op.tenantId !== first.tenantId) {
       throw new SyncCryptoError('wrong_tenant', 'An op belongs to another pharmacy');
     }
     if (op.deviceId !== deviceId) {
