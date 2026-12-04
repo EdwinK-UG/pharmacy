@@ -13,7 +13,7 @@ import {
 import type { UsageStore } from '../usage.js';
 
 /**
- * One pharmacy's cloud sync store (ADR-025): the core of the `TenantSync` Durable Object, kept
+ * One pharmacy's cloud sync store (ADR-026): the core of the `TenantSync` Durable Object, kept
  * free of Cloudflare types so it runs in tests against a Map. It holds sealed op batches in the
  * order they arrived (each gets the next tenant cursor) and sealed blobs. It cannot read either.
  * It checks only what it can see: the cleartext header (tenant, device, seq range, key id), sizes,
@@ -116,6 +116,9 @@ const fail = (status: number, code: Fail['code'], message: string, high?: number
   ...(high !== undefined ? { high } : {}),
 });
 
+/** The `prevHash` of every device's first op (`@dawa/core` GENESIS_HASH). */
+const GENESIS_HASH = '0'.repeat(64);
+
 const pad = (n: number): string => String(n).padStart(16, '0');
 const batchKey = (c: number): string => `b:${pad(c)}`;
 const chunkKey = (c: number, n: number): string => `c:${pad(c)}:${String(n).padStart(3, '0')}`;
@@ -216,8 +219,10 @@ export class TenantSyncCore {
     if (h.f <= high) {
       return fail(409, 'seq_overlap', 'The server already holds some of these ops', high);
     }
-    // The chain continues by seq AND hash (ADR-024): anything else is a fork of this device.
-    if (high > 0 && highHash !== undefined && h.p !== highHash) {
+    // The chain continues by seq AND hash (ADR-025): anything else is a fork of this device.
+    // A device's first batch starts from the genesis hash (a forged "first" batch cannot).
+    const expected = high === 0 ? GENESIS_HASH : highHash;
+    if (expected !== undefined && h.p !== expected) {
       return fail(409, 'fork', "This batch does not continue the device's chain", high);
     }
     if (meta.usedBytes + bytes.length > this.quotas.tenantMaxBytes) {

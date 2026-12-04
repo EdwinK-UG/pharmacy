@@ -315,5 +315,5 @@ export default {
 
 /** The phone link's Durable Object class must be exported from the Worker's entry module. */
 export { LinkSession } from './link/session.js';
-/** Cloud sync's Durable Object class (ADR-025), likewise. */
+/** Cloud sync's Durable Object class (ADR-026), likewise. */
 export { TenantSync } from './sync/tenant.js';

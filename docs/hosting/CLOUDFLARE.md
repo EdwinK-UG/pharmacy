@@ -971,7 +971,7 @@ on the free plan.
 
 ### C5b. Cloud sync's Durable Object (nothing to do)
 
-**Cloud sync** ([ADR-025](../adr/025-cloud-sync-transport.md)) is part of the same Worker, under
+**Cloud sync** ([ADR-026](../adr/026-cloud-sync-transport.md)) is part of the same Worker, under
 `/v1/sync/`. It keeps one **Durable Object** per pharmacy (per licence id), class `TenantSync`, holding
 that pharmacy's synced ledger changes and snapshots, **encrypted on the tills with a key the Worker
 never sees**. **You do not create it.** The binding (`SYNC`) and its migration (tag `v2-tenant-sync`,

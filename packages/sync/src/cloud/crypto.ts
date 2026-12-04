@@ -14,7 +14,7 @@ import {
 } from './protocol.js';
 
 /**
- * End-to-end encryption for cloud sync (ADR-025). The tenant SYNC KEY (32 random bytes) is made
+ * End-to-end encryption for cloud sync (ADR-026). The tenant SYNC KEY (32 random bytes) is made
  * on the first device and handed to the others by pairing; the server never sees it. Everything
  * leaves a device sealed with AES-256-GCM under a key derived from it, with a fresh random 96-bit
  * nonce, and the cleartext header as additional data.

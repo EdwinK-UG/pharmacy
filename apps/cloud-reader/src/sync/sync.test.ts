@@ -214,6 +214,14 @@ describe('sync push', () => {
     const wrongDevice = await push(rig, await batch(rig, 'dev-1', 1, 1), 'dev-2');
     expect((await errorOf(wrongDevice)).code).toBe('wrong_device');
 
+    // A first batch that does not start from the genesis hash: refused.
+    const forgedFirst = await sealBatch(
+      keys,
+      'dev-1',
+      await chain('dev-1', 1, 1, 'a'.repeat(64), TENANT),
+      signerFor('dev-1', () => rig.clock.now),
+    );
+    expect(await errorOf(await push(rig, forgedFirst))).toMatchObject({ code: 'fork', high: 0 });
     const b13 = await batch(rig, 'dev-1', 1, 3);
     const first = await push(rig, b13);
     expect(await first.json()).toEqual({ cursor: '1', duplicate: false, high: 3 });

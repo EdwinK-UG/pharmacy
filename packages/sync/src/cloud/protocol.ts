@@ -1,5 +1,5 @@
 /**
- * Cloud sync wire contract (ADR-025). Shared by the `cloud` transport in the apps and the tenant
+ * Cloud sync wire contract (ADR-026). Shared by the `cloud` transport in the apps and the tenant
  * Durable Object in the cloud reader Worker. Everything a device uploads is an ENVELOPE: a small
  * cleartext header the server needs for routing and ordering, then AES-256-GCM ciphertext the
  * server cannot read. The header bytes are the AES-GCM additional data, so the server cannot change

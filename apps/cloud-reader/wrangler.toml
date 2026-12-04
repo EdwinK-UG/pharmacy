@@ -28,7 +28,7 @@ DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 # Production never accepts the public test licence key. Only a staging Worker sets this to "true".
 ALLOW_TEST_LICENCE = "false"
-# Cloud sync quotas per pharmacy (ADR-025): stored MB, uploaded MB per UTC day, requests per minute.
+# Cloud sync quotas per pharmacy (ADR-026): stored MB, uploaded MB per UTC day, requests per minute.
 SYNC_TENANT_MAX_MB = "256"
 SYNC_DAILY_UPLOAD_MB = "64"
 SYNC_RATE_PER_DEVICE_MINUTE = "60"
@@ -51,7 +51,7 @@ class_name = "LinkSession"
 tag = "v1-phone-link"
 new_sqlite_classes = ["LinkSession"]
 
-# Cloud sync (ADR-025): one SQLite-backed Durable Object per pharmacy (licence id) holding its
+# Cloud sync (ADR-026): one SQLite-backed Durable Object per pharmacy (licence id) holding its
 # encrypted op batches and snapshots. Created by the deploy from the migration below (no dashboard
 # step). Free plan: 5 GB of Durable Object storage per account, so the quotas below are per tenant.
 [[durable_objects.bindings]]

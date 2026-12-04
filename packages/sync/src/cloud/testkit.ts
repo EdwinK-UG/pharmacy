@@ -147,8 +147,8 @@ export class FakeSyncServer {
         error: { code: h.f > high + 1 ? 'seq_gap' : 'seq_overlap', message: 'seq', high },
       });
     }
-    const prevHash = this.hashes.get(device);
-    if (high > 0 && prevHash !== undefined && prevHash !== h.p) {
+    const prevHash = high === 0 ? '0'.repeat(64) : this.hashes.get(device);
+    if (prevHash !== undefined && prevHash !== h.p) {
       return this.json(409, { error: { code: 'fork', message: 'fork', high } });
     }
     const cursor = this.batches.length + 1;

@@ -35,7 +35,7 @@ if (!/compatibility_flags\s*=\s*\[[^\]]*"nodejs_compat"/.test(wranglerToml)) {
   );
   process.exit(1);
 }
-// The Durable Objects (phone link ADR-023, cloud sync ADR-025) must be declared (binding and
+// The Durable Objects (phone link ADR-023, cloud sync ADR-026) must be declared (binding and
 // SQLite migration) for production AND staging, and each class must be exported by the entry module.
 const OBJECTS = [
   { binding: 'LINKS', className: 'LinkSession', tag: 'v1-phone-link' },

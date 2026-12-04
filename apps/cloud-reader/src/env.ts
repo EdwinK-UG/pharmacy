@@ -31,7 +31,7 @@ export interface Env {
   USAGE?: KvLike;
   /** Phone link sessions (ADR-023): one SQLite-backed Durable Object per session. */
   LINKS?: DurableObjectNamespaceLike;
-  /** Cloud sync (ADR-025): one SQLite-backed Durable Object per pharmacy (licence id). */
+  /** Cloud sync (ADR-026): one SQLite-backed Durable Object per pharmacy (licence id). */
   SYNC?: DurableObjectNamespaceLike;
   /** Cloud sync quotas (whole numbers; defaults sized for the free plan, see sync/tenant.ts). */
   SYNC_TENANT_MAX_MB?: string;

@@ -38,7 +38,7 @@ import {
 } from './protocol.js';
 
 /**
- * The `cloud` sync transport (PLAN §3.4, ADR-025): this device's ops go up as sealed, signed
+ * The `cloud` sync transport (PLAN §3.4, ADR-026): this device's ops go up as sealed, signed
  * batches to the tenant's Durable Object; other devices' batches come down by cursor. The server
  * holds ciphertext only. Offline, pushed ops wait in a persisted outbox and are retried with
  * backoff; the pull cursor is persisted only when the caller says the ops are applied.
@@ -719,7 +719,7 @@ export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTran
 }
 
 /**
- * The interface the sync engine (ADR-024) drives. The engine keeps the cursor and the pushed seq in
+ * The interface the sync engine (ADR-025) drives. The engine keeps the cursor and the pushed seq in
  * its own ledger table, in the same transaction as the ingest, so this adapter keeps no state.
  */
 export interface CloudOpRelay {

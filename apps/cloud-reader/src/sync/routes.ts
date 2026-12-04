@@ -33,7 +33,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
 };
 
 /**
- * Cloud sync's front door (ADR-025). It only routes: the licence signature is checked here (pure,
+ * Cloud sync's front door (ADR-026). It only routes: the licence signature is checked here (pure,
  * no storage) so that a stranger cannot make Durable Objects spring up for made-up tenants, and a
  * declared length over the limit is refused before anything is read. The tenant's Durable Object
  * then authenticates the request in full (device proof, single-use nonce, revision mark, feature)

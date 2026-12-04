@@ -1,6 +1,6 @@
-# ADR-025: Cloud sync transport (end-to-end encrypted, one Durable Object per pharmacy)
+# ADR-026: Cloud sync transport (end-to-end encrypted, one Durable Object per pharmacy)
 
-- **Status:** Proposed (SY2; the sync engine and its merge rules are ADR-024, owned by SY1)
+- **Status:** Proposed (SY2; the sync engine and its merge rules are ADR-025, owned by SY1)
 - **Date:** 2026-12-04
 - **Milestone:** SY2
 - **PLAN references:** §3.3 (Cloudflare Durable Objects per tenant), §3.4 (op record, hash chain,
@@ -13,7 +13,7 @@
 PLAN §3.4 lists a `cloud` transport: owner remote view, several tills, several branches, off-site
 copy. The ledger already gives every op a per-device `seq` and hash chain, and
 `CommandBus.ingestRemoteOps` already verifies and applies ops from other devices idempotently
-(ADR-024 builds the engine around it). This ADR is only the **transport**: how ops and snapshots
+(ADR-025 builds the engine around it). This ADR is only the **transport**: how ops and snapshots
 travel through our Cloudflare Worker without the Worker (or anyone who gets into it) being able to
 read a pharmacy's sales, patients or prices.
 
@@ -36,7 +36,7 @@ service.
 - Client: `CloudSyncTransport` in `@dawa/sync` (`createCloudTransport`, then
   `init({ syncKey, licenceJson, licence, deviceId, signer })`, `push`, `pull`, `commitCursor`,
   `subscribe`, `putBlob`, `getBlob`, `heads`). It implements `SyncTransport`.
-- The sync engine (ADR-024) drives it through `asOpRelay(transport)` (`CloudOpRelay`): `push(deviceId,
+- The sync engine (ADR-025) drives it through `asOpRelay(transport)` (`CloudOpRelay`): `push(deviceId,
   ops)` sends once and returns `{ acceptedSeq }`, the highest seq of this device the server holds;
   `pull(cursor, limit, { includeOwnAfterSeq? })` returns one page `{ ops, cursor, more }`. The adapter
   keeps no state: the engine stores the cursor and its pushed seq in the ledger, in the same
@@ -134,8 +134,9 @@ it, then syncs normally. Client: `fetchLicenceForDevice(...)`.
 - `pull` takes `limit` (ops per page, in whole batches) and `own=<seq>`: the caller's own batches
   holding ops after that seq are then included. A till restored from an older backup, or reinstalled,
   gets its own later ops back before it writes, instead of forking its own chain.
-- **The chain continues by seq and hash** (the relay rule of ADR-024). Per device the server accepts a
-  batch only if `fromSeq = highest held + 1` **and** `p` equals the held last hash. Re-sending a held
+- **The chain continues by seq and hash** (the relay rule of ADR-025). Per device the server accepts a
+  batch only if `fromSeq = highest held + 1` **and** `p` equals the held last hash (the genesis hash,
+  64 zeros, for a device's first batch). Re-sending a held
   range is a harmless duplicate only if `h` matches too (a lost reply, re-sealed with a new nonce, so
   bytes cannot be compared). Otherwise: a gap is `409 seq_gap`, a partial overlap `409 seq_overlap`, a
   different chain `409 fork`, each with the server's high mark. The relay adapter returns that mark as
@@ -165,7 +166,7 @@ records), its snapshots, and the integrity of what each till applies.
 | Adversary / event | What they can do | Why it is contained |
 |---|---|---|
 | Someone who reads the Durable Object storage or the Worker (a Cloudflare insider, a leaked account token, us) | See per pharmacy: device ids, seq ranges, the chain-end hashes of each batch, sizes, arrival times, key id, number of tills | **Cannot read any op or snapshot** (AES-256-GCM, key only on tills). Metadata is the accepted leak (PLAN §3.4 "the server sees only metadata"). |
-| The same, actively | Drop, delay, reorder or replay stored batches; serve one till an old view; refuse service | **Cannot forge or alter a batch** (AEAD over header and body, plus the producing till's signature). Reordering within a device is caught by `seq`/`prevHash`; a replayed batch is an idempotent duplicate at ingest. Withholding (a "fork" view) is detectable only by comparing heads between tills or with Drive backups; out of scope for SY2 and noted for ADR-024. |
+| The same, actively | Drop, delay, reorder or replay stored batches; serve one till an old view; refuse service | **Cannot forge or alter a batch** (AEAD over header and body, plus the producing till's signature). Reordering within a device is caught by `seq`/`prevHash`; a replayed batch is an idempotent duplicate at ingest. Withholding (a "fork" view) is detectable only by comparing heads between tills or with Drive backups; out of scope for SY2 and noted for ADR-025. |
 | A till restored from an old backup, or two installs claiming one device id | Write a second chain for the same device | Refused as `409 fork` (seq and hash must continue); the till can first pull its own later ops (`own=`). |
 | Network attacker | See TLS traffic sizes and timing | TLS to Cloudflare; content is end-to-end encrypted regardless. |
 | Someone holding a copy of the licence file (it is not secret) | Nothing | Every request needs a fresh proof by a till's private key. |
@@ -173,6 +174,7 @@ records), its snapshots, and the integrity of what each till applies.
 | A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | After re-issue, from the first request with the new revision the old one is refused everywhere (revision mark) and sockets are closed. **It keeps the sync key**: rotating the key on removal is a later step (key rotation). Its old batches stay verifiable. |
 | A legitimate till turned hostile (malware on a pharmacy PC) | Write wrong ops under its own name | Cannot write as another till (signature). Its ops are attributed to it and hash-chained; this is the same trust as a LAN till. |
 | A mis-paired till (wrong key) | Fill the stream with unreadable batches | Refused by key id; told to pair again. |
+| Erasure of a patient's data (`patient.erased`, ADR-024) | The ledger scrubs earlier payloads in place, keeping their hashes; the server still holds the original batches | **Erased personal data stays on the server as ciphertext** until a later compaction or re-upload replaces those batches. Only holders of the sync key can read it. Receivers verify scrubbed ops through the erase op (core ingest), which needs batches to stay seq-contiguous, as they are. Compaction is a later step (below). |
 | Someone probing `POST licence` | Nothing | Needs the private key of a device the newest revision lists; a uniform 404 otherwise; rate-limited. |
 | Another pharmacy | Nothing | Its licence routes to its own object; a header naming another tenant is refused; the key is per tenant (HKDF info includes the licence id). |
 | Test key holders (it is public by design, ADR-016) | Use staging sync with the one test licence | Production never trusts the test key (build check); staging Workers have their own objects, never production's. |
@@ -188,7 +190,7 @@ compaction of old batches behind a snapshot, and photo blobs (the blob endpoint 
 - Owners can sync tills and branches through our cloud without trusting it with their data; losing
   every till and the sync key means the cloud copy is unreadable (the backup recovery key remains the
   way back, ADR-011).
-- The transport is independent of the engine: ADR-024 decides when to push and pull and how to apply.
+- The transport is independent of the engine: ADR-025 decides when to push and pull and how to apply.
 - The Worker gained a second Durable Object class and a new migration tag; `check-bundle.mjs` checks
   both are declared for production and staging, that production refuses the test licence, and that
   staging binds no production namespace or address.

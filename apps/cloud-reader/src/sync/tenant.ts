@@ -116,7 +116,7 @@ interface Attachment {
 }
 
 /**
- * One pharmacy's cloud sync (ADR-025): one SQLite-backed Durable Object per licence id. Every
+ * One pharmacy's cloud sync (ADR-026): one SQLite-backed Durable Object per licence id. Every
  * request is authenticated HERE, not only in the Worker, so the single-use nonce and the licence
  * revision mark are checked against this object's strongly consistent storage. Then the body is
  * read (never more than the limit) and must be exactly what the device proof was bound to.
