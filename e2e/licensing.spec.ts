@@ -272,8 +272,16 @@ test.describe('M11 licensing, activation and branding', () => {
     await search.fill('pcm');
     await expect(page.getByTestId('pos-search-results')).toContainText('Panadol');
     await page.keyboard.press('Enter');
-    await page.keyboard.press('F9');
-    await expect(page.getByTestId('pos-safety-alert')).toContainText('read-only');
+    // F9 only once the line is in the cart (otherwise it can land on an empty cart).
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+    // Right after opening the till its shift may still be loading ("try again in a moment"):
+    // press F9 again until the read-only refusal shows (no sale can go through either way).
+    await expect(async () => {
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('pos-safety-alert')).toContainText('read-only', {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 15_000 });
 
     const exp = await downloadExport(page);
     expect(exp.tables.sales).toHaveLength(1);
