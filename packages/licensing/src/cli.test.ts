@@ -463,4 +463,22 @@ describe('sign-activation for a further device of a cloud-sync licence (#88)', (
     expect(http.err).toMatch(/https/);
     expect(http.asked).toEqual([]);
   });
+
+  it('removing a device from a cloud-sync licence tells the vendor to have the owner rekey (#104)', async () => {
+    const out = join(dir, 'licence.removed.json');
+    const r = await run([
+      'remove-device',
+      '--key',
+      secret,
+      '--licence',
+      one,
+      '--device-id',
+      'dev-pc',
+      '--out',
+      out,
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.err).toMatch(/dev-pc still holds the pharmacy's sync key/);
+    expect(r.err).toMatch(/change the pharmacy's sync key \(rekey\)/);
+  });
 });

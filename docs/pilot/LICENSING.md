@@ -125,7 +125,12 @@ ledger and still verify on the other devices.
 3. The pharmacy pastes the file text or code into the same screen and accepts the agreement
    (the draft text is `[DRAFT — LEGAL REVIEW REQUIRED]` until counsel replaces it).
 
-Free a seat with `remove-device --device-id <id>`; renew with
+Free a seat with `remove-device --device-id <id>`. **On a cloud-sync licence**, a removed device
+still holds the pharmacy's sync key: post the new revision to the relay at once (the owner's PC
+does it when it installs the licence, or anyone with `POST /v1/sync/revision`), and have the owner
+**change the sync key (rekey)** — always after removing a lost, stolen or replaced device. Until
+the rekey, only the relay keeps the removed device out (ADR-026 threat model). The tool prints this
+warning. Renew with
 `renew --maintenance-until D` (perpetual) or `renew --valid-until D` (subscription), then send the
 new file: the owner installs it on the **Licence** page (works even when read-only).
 
