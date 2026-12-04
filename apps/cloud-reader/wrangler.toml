@@ -18,10 +18,11 @@ keep_vars = true
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
-# How an invoice page is asked for and read back (output tokens are ~90% of the cost). "json" +
-# "adaptive" is the measured default; "compact" / "disabled" are switched on only after the A/B eval
-# (scripts/reader-ab-eval.mjs) passes.
-INVOICE_FORMAT = "json"
+# How an invoice page is asked for and read back (output tokens are ~90% of the cost). "compact"
+# was chosen after the A/B exam (ADR-022, "Invoice reply format"): about half the errors and 27%
+# lower cost than "json". Set back to "json" to return to the old reply at any time.
+# INVOICE_THINKING stays "adaptive": "disabled" saved nothing and read expiry dates worse.
+INVOICE_FORMAT = "compact"
 INVOICE_THINKING = "adaptive"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
@@ -125,7 +126,7 @@ simple = { limit = 20, period = 60 }
 [env.staging.vars]
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
-INVOICE_FORMAT = "json"
+INVOICE_FORMAT = "compact"
 INVOICE_THINKING = "adaptive"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
