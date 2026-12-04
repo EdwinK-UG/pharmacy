@@ -77,6 +77,11 @@ export interface AuthenticateInput {
   usage: UsageStore;
   /** Wording of the "bound to different content" refusal. */
   mismatchMessage?: string;
+  /**
+   * Let a read-only (lapsed subscription) licence through: reading back the pharmacy's own data is
+   * never refused (PLAN §14.3). Off for anything that writes or costs money.
+   */
+  allowReadOnly?: boolean;
 }
 
 export interface Authenticated {
@@ -84,6 +89,10 @@ export interface Authenticated {
   licence: Licence;
   /** True for a licence signed by the public test key (never paid; staging only). */
   viaTestKey: boolean;
+  /** The licence device that signed this request. */
+  deviceId: string;
+  /** False when the licence is read-only (only with `allowReadOnly`). */
+  canWrite: boolean;
 }
 
 /**
@@ -116,7 +125,9 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
     return bad('Only the built-in test licence is accepted from the test key');
   }
   const status = evaluateLicence({ verification, nowMs });
-  if (!status.canWrite) return bad(status.message);
+  if (!status.canWrite && !(input.allowReadOnly && status.state === 'read_only')) {
+    return bad(status.message);
+  }
 
   if (!input.deviceProof) return bad('The request is not signed by a device');
   const proof = verifyDeviceProof(input.deviceProof, licence, input.purpose, nowMs, input.bind);
@@ -146,7 +157,7 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
       return bad('This computer has an old copy of the licence. Load the current licence file.');
     }
   }
-  return { ok: true, licence, viaTestKey };
+  return { ok: true, licence, viaTestKey, deviceId: proof.deviceId, canWrite: status.canWrite };
 }
 
 /**

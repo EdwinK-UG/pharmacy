@@ -8,8 +8,15 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
+import { parseHlc } from './hlc.js';
 import { canonicalJson } from './canonical.js';
-import { ERASED_NAME, normaliseSearchName, scrubbedUpsertPayload } from './patients.js';
+import {
+  ERASED_NAME,
+  isScrubPlaceholder,
+  normaliseSearchName,
+  scrubbedUpsertPayload,
+} from './patients.js';
+import { SCRUB_PENDING_PREFIX } from './sync-order.js';
 import { retainUntil } from './rx-checklist.js';
 import {
   EXPIRY_TIER_RANK,
@@ -85,7 +92,7 @@ export async function patientScrubDigest(patientId: string, createdAt?: string):
   return sha256Hex(canonicalJson(scrubbedUpsertPayload(patientId, createdAt)));
 }
 
-async function scrubPatientOps(
+export async function scrubPatientOps(
   trx: DbOrTrx,
   p: LedgerOpPayloadMap['patient.erased'],
 ): Promise<void> {
@@ -496,6 +503,31 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
   }
 }
 
+/** Two shelves were given one code (ADR-025): kept for the owner to rename one. */
+async function recordShelfClash(
+  trx: DbOrTrx,
+  op: Op,
+  code: string,
+  winnerId: string,
+  loserId: string,
+): Promise<void> {
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: 'shelf_code',
+      code,
+      winner_id: winnerId,
+      winner_product_id: null,
+      loser_id: loserId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+}
+
 /**
  * Applies a single validated Op to SQLite projection tables inside an existing transaction.
  * Designed to be idempotent and order-independent (per-field LWW for attributes + commutative
@@ -736,6 +768,36 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       );
       if (!win) return;
 
+      // Codes are unique across the catalogue. Two devices can give one code to two products while
+      // offline; the first claim in ledger order keeps it everywhere (ADR-025), the later one is
+      // not applied (it is still in the ledger and shows in the audit).
+      const holder = await trx
+        .selectFrom('product_barcodes')
+        .select(['id', 'product_id'])
+        .where('code', '=', p.code)
+        .where('id', '!=', p.barcodeId)
+        .executeTakeFirst();
+      if (holder) {
+        await trx.deleteFrom('product_barcodes').where('id', '=', p.barcodeId).execute();
+        // Recorded for the owner: scanning this code now finds the OTHER product.
+        await trx
+          .insertInto('sync_conflicts')
+          .values({
+            op_id: op.id,
+            kind: 'barcode_code',
+            code: p.code,
+            winner_id: holder.id,
+            winner_product_id: holder.product_id,
+            loser_id: p.barcodeId,
+            loser_product_id: p.productId,
+            device_id: op.deviceId,
+            at_hlc: op.hlc,
+          })
+          .onConflict((oc) => oc.column('op_id').doNothing())
+          .execute();
+        return;
+      }
+
       await trx
         .insertInto('product_barcodes')
         .values({
@@ -820,12 +882,22 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .executeTakeFirst();
 
       if (!existing) {
+        const branchId = p.fields.branchId ?? op.branchId;
+        const wanted = p.fields.code ?? p.locationId;
+        const codeTaken = await trx
+          .selectFrom('locations')
+          .select('id')
+          .where('branch_id', '=', branchId)
+          .where('code', '=', wanted)
+          .executeTakeFirst();
+        if (codeTaken) await recordShelfClash(trx, op, wanted, codeTaken.id, p.locationId);
         await trx
           .insertInto('locations')
           .values({
             id: p.locationId,
-            branch_id: p.fields.branchId ?? op.branchId,
-            code: p.fields.code ?? p.locationId,
+            branch_id: branchId,
+            // Taken by another shelf (named alike on two devices): keep the id until renamed.
+            code: codeTaken ? p.locationId : wanted,
             name: p.fields.name ?? p.locationId,
             kind: p.fields.kind ?? 'shelf',
             active: p.fields.active === false ? 0 : 1,
@@ -853,6 +925,30 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         if (val === undefined) continue;
         if (await shouldApplyField(trx, 'location', p.locationId, fieldKey, op.hlc, op.id)) {
           updates[colName] = val;
+        }
+      }
+      // A code is unique per branch: if another location already holds it (two devices named two
+      // shelves alike while offline), the first in ledger order keeps it (ADR-025).
+      if (updates.code !== undefined) {
+        const cur = await trx
+          .selectFrom('locations')
+          .select('branch_id')
+          .where('id', '=', p.locationId)
+          .executeTakeFirst();
+        const taken = await trx
+          .selectFrom('locations')
+          .select('id')
+          .where(
+            'branch_id',
+            '=',
+            (updates.branch_id as string | undefined) ?? cur?.branch_id ?? '',
+          )
+          .where('code', '=', updates.code as string)
+          .where('id', '!=', p.locationId)
+          .executeTakeFirst();
+        if (taken) {
+          await recordShelfClash(trx, op, String(updates.code), taken.id, p.locationId);
+          delete updates.code;
         }
       }
       if (Object.keys(updates).length > 0) {
@@ -1489,9 +1585,18 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             min_shelf_life_months: p.fields.minShelfLifeMonths ?? null,
             rep_user_id: p.fields.repUserId ?? null,
             active: p.fields.active === false ? 0 : 1,
-            created_at: p.createdAt ?? op.hlc,
+            created_at: p.createdAt ?? new Date(parseHlc(op.hlc).wallMs).toISOString(),
           })
           .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      } else {
+        // The earliest creation time wins, so ops arriving in any order give the same row (ADR-025).
+        const createdAt = p.createdAt ?? new Date(parseHlc(op.hlc).wallMs).toISOString();
+        await trx
+          .updateTable('customers')
+          .set({ created_at: createdAt })
+          .where('id', '=', p.customerId)
+          .where('created_at', '>', createdAt)
           .execute();
       }
 
@@ -2035,9 +2140,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           await trx.updateTable('alerts').set(body).where('dedupe_key', '=', p.dedupeKey).execute();
           return;
         }
-        // Two devices may raise the same alert before they sync: the first one wins, and only a
-        // strictly higher tier changes an open alert.
-        if (p.tier <= existing.tier) return;
+        // Two devices may raise the same alert before they sync: a strictly higher tier changes an
+        // open alert, and at the same tier the earliest raise (by HLC) is kept. That is a maximum,
+        // so raises arriving in any order give the same row (ADR-025); on one device the earliest
+        // raise is also the first, as before.
+        if (p.tier < existing.tier) return;
+        if (p.tier === existing.tier && (existing.raised_hlc ?? '') <= op.hlc) return;
       }
       await trx
         .insertInto('alerts')
@@ -2225,19 +2333,30 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .execute();
       if (p.kind === 'records' && !p.granted) {
         // Withdrawing "keep my records" stops the processing of health data: the four health
-        // fields are cleared in the same step (deterministic on replay). The earlier ops still
-        // hold them; erasure on request removes that history too (ADR-024 sections 3 and 6).
-        await trx
-          .updateTable('patients')
-          .set({
-            allergies_text: null,
-            allergy_classes: '[]',
-            chronic_conditions: null,
-            notes: null,
-          })
-          .where('id', '=', p.patientId)
-          .where('erased_at', 'is', null)
-          .execute();
+        // fields are cleared in the same step. Each clear is a last-writer-wins write of its own
+        // field (ADR-025): an older edit from another device that arrives later cannot bring the
+        // data back, and a newer one wins in any order. The earlier ops still hold the data;
+        // erasure on request removes that history too (ADR-024 sections 3 and 6).
+        const cleared: Record<string, unknown> = {};
+        const health: Array<[string, string, unknown]> = [
+          ['allergiesText', 'allergies_text', null],
+          ['allergyClasses', 'allergy_classes', '[]'],
+          ['chronicConditions', 'chronic_conditions', null],
+          ['notes', 'notes', null],
+        ];
+        for (const [field, col, empty] of health) {
+          if (await shouldApplyField(trx, 'patient', p.patientId, field, op.hlc, op.id)) {
+            cleared[col] = empty;
+          }
+        }
+        if (Object.keys(cleared).length > 0) {
+          await trx
+            .updateTable('patients')
+            .set(cleared)
+            .where('id', '=', p.patientId)
+            .where('erased_at', 'is', null)
+            .execute();
+        }
       }
       return;
     }
@@ -2250,6 +2369,13 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'patient.contacted': {
       const p = validateOpPayload('patient.contacted', op.payload);
+      // A contact from another device that sorts after the erase is not linked to the record.
+      const contacted = await trx
+        .selectFrom('patients')
+        .select('erased_at')
+        .where('id', '=', p.patientId)
+        .executeTakeFirst();
+      if (contacted?.erased_at) return;
       await trx
         .insertInto('patient_contacts')
         .values({
@@ -2294,11 +2420,20 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           consent_contact: 0,
           consent_cloud_reading: 0,
           active: 0,
-          erased_at: p.erasedAt,
+          // The first erase's time: a follow-up erase (sync, ADR-025) does not move it.
+          erased_at: sql<string>`COALESCE(erased_at, ${p.erasedAt})`,
         })
         .where('id', '=', p.patientId)
         .execute();
       await trx.deleteFrom('patient_contacts').where('patient_id', '=', p.patientId).execute();
+      // The field times came from the original payloads here but from the placeholders on a
+      // device that only ever saw them scrubbed (and on a rebuild): drop them so every device
+      // holds the same. An erased patient takes no further edits, so nothing needs them.
+      await trx
+        .deleteFrom('entity_field_hlc')
+        .where('entity_type', '=', 'patient')
+        .where('entity_id', '=', p.patientId)
+        .execute();
       await scrubPatientOps(trx, p);
       return;
     }
@@ -2394,7 +2529,9 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           tier = excluded.tier, action = excluded.action, ack_by = excluded.ack_by,
           ack_at = excluded.ack_at, note = excluded.note, op_id = excluded.op_id
         WHERE excluded.tier > expiry_acks.tier
-           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at >= expiry_acks.ack_at)
+           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at > expiry_acks.ack_at)
+           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at = expiry_acks.ack_at
+               AND excluded.op_id > expiry_acks.op_id)
       `.execute(trx);
       return;
     }
@@ -2644,11 +2781,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       const p = validateOpPayload('backup.completed', op.payload);
       const existing = await trx
         .selectFrom('backup_status')
-        .select('last_at')
+        .select(['last_at', 'backup_id'])
         .where('destination', '=', p.destination)
         .executeTakeFirst();
-      // Latest snapshot wins, by the time it was taken; a replay in any order gives the same row.
-      if (!existing || existing.last_at <= p.at) {
+      // Latest snapshot wins, by the time it was taken, ties by backup id: a maximum, so a replay
+      // in any order gives the same row (ADR-025).
+      if (
+        !existing ||
+        existing.last_at < p.at ||
+        (existing.last_at === p.at && existing.backup_id < p.backupId)
+      ) {
         await trx
           .insertInto('backup_status')
           .values({
@@ -2733,7 +2875,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
   }
 }
 
-function rowToOp(row: LedgerDatabase['ops']): Op {
+export function rowToOp(row: LedgerDatabase['ops']): Op {
   const type = row.type as LedgerOpType;
   const parsedPayload = JSON.parse(row.payload) as unknown;
   return {
@@ -2763,6 +2905,20 @@ export async function rebuildProjections(
   afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    const replayedOps = await replayProjections(trx);
+    if (afterReplay) await afterReplay(trx);
+    return { replayedOps };
+  });
+}
+
+/**
+ * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
+ * caller's transaction. `rebuildProjections` and the sync ingest (when ops arrive out of order,
+ * ADR-025) share it, so there is exactly one canonical order.
+ */
+export async function replayProjections(trx: Transaction<LedgerDatabase>): Promise<number> {
+  {
+    await trx.deleteFrom('sync_conflicts').execute();
     await trx.deleteFrom('redacted_ops').execute();
     await trx.deleteFrom('ledger_restores').execute();
     await trx.deleteFrom('backup_status').execute();
@@ -2827,10 +2983,10 @@ export async function rebuildProjections(
     for (const row of rows) {
       await applyOpToProjections(trx, rowToOp(row));
     }
-    if (afterReplay) await afterReplay(trx);
-
-    return { replayedOps: rows.length };
-  });
+    // Every stored op is now shown: a replay sync deferred is no longer due.
+    await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
+    return rows.length;
+  }
 }
 
 /**
@@ -2859,6 +3015,12 @@ export interface LedgerIntegrityReport {
   /** Restores whose database was replaced but whose `ledger.restored` op is not appended yet. */
   unfinishedRestores: number;
   hashChainErrors: HashChainError[];
+  /**
+   * Patient records another device emptied (an erasure) whose erase has not arrived here yet:
+   * linked correctly but unproven, so the ledger is not reported valid. Sync stops with a `chain`
+   * block if the erase never comes. Shown as "waiting for another device", not as tampering.
+   */
+  pendingScrubs: Array<{ opId: string; deviceId: string }>;
   stockMismatches: Array<{
     batchId: string;
     projectedQtyBase: number;
@@ -2869,8 +3031,12 @@ export interface LedgerIntegrityReport {
 /** The hash-chain half of the integrity check (ops only; no projections are read). */
 export async function verifyOpChain(
   db: Kysely<LedgerDatabase>,
-  options: VerifyChainOptions = {},
-): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
+  options: VerifyChainOptions & { localDeviceId?: string } = {},
+): Promise<
+  Awaited<ReturnType<typeof verifyHashChain>> & {
+    pendingScrubs: Array<{ opId: string; deviceId: string }>;
+  }
+> {
   const opRows = await db
     .selectFrom('ops')
     .selectAll()
@@ -2920,8 +3086,36 @@ export async function verifyOpChain(
       if (ownUpsert) scrubbedOps.set(id, digest);
     }
   }
+  // A scrubbed op of ANOTHER device that sync stored before its erase arrived (ADR-025): its link
+  // to the chain is still checked, but it is never counted as valid. It is reported apart as
+  // waiting for that erase. The row must name the op's own device and stored hash, and an op of
+  // this device is never accepted this way (a row anyone could write must not vouch for anything).
+  const pendingScrubs: Array<{ opId: string; deviceId: string }> = [];
+  const pending = await db
+    .selectFrom('sync_local')
+    .select(['key', 'value'])
+    .where('key', 'like', `${SCRUB_PENDING_PREFIX}%`)
+    .execute();
+  for (const { key, value } of pending) {
+    const id = key.slice(SCRUB_PENDING_PREFIX.length);
+    const named = byId.get(id);
+    const row = parsePendingScrub(value);
+    if (
+      named?.type === 'patient.upserted' &&
+      row &&
+      row.deviceId === named.deviceId &&
+      row.hash === named.hash &&
+      named.deviceId !== options.localDeviceId &&
+      !scrubbedOps.has(id) &&
+      isScrubPlaceholder(named.payload)
+    ) {
+      scrubbedOps.set(id, await sha256Hex(canonicalJson(named.payload)));
+      pendingScrubs.push({ opId: id, deviceId: named.deviceId });
+    }
+  }
   for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
-  return verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });
+  const result = await verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });
+  return { ...result, pendingScrubs };
 }
 
 /**
@@ -2933,6 +3127,13 @@ export async function verifyLedgerIntegrity(
   options: VerifyChainOptions & {
     /** The restore itself calls this before it can append its record. */
     allowUnfinishedRestore?: boolean;
+    /** This device: its own ops are never accepted as waiting for an erase. */
+    localDeviceId?: string;
+    /**
+     * A restore: records waiting for another device's erase do not make the backup unusable (sync
+     * starts over after a restore and still stops with `chain` if the erase never comes).
+     */
+    allowPendingScrubs?: boolean;
   } = {},
 ): Promise<LedgerIntegrityReport> {
   const chainResult = await verifyOpChain(db, options);
@@ -2964,12 +3165,75 @@ export async function verifyLedgerIntegrity(
   return {
     valid:
       chainResult.valid &&
+      (chainResult.pendingScrubs.length === 0 || options.allowPendingScrubs === true) &&
       stockMismatches.length === 0 &&
       (unfinishedRestores === 0 || options.allowUnfinishedRestore === true),
     checkedOps: chainResult.checkedCount,
     linkOnlyOps: chainResult.linkOnlyCount,
     unfinishedRestores,
     hashChainErrors: chainResult.errors,
+    pendingScrubs: chainResult.pendingScrubs,
     stockMismatches,
   };
+}
+
+/** A `scrub_pending:` row's value: the op's device and its stored hash (ADR-025). */
+export function parsePendingScrub(value: string): { deviceId: string; hash: string } | null {
+  try {
+    const v = JSON.parse(value) as { deviceId?: unknown; hash?: unknown };
+    return typeof v.deviceId === 'string' && typeof v.hash === 'string'
+      ? { deviceId: v.deviceId, hash: v.hash }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clashes sync resolved by rule that still matter (ADR-025): a barcode whose losing product has
+ * not been given another code of its own, a shelf still carrying its id instead of a code. Newest
+ * first. The owner fixes them on the Products / shelves screens; a fix makes the row drop out.
+ */
+export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sync_conflicts'][]> {
+  const rows = await db
+    .selectFrom('sync_conflicts')
+    .selectAll()
+    .orderBy('at_hlc', 'desc')
+    .execute();
+  const open: LedgerDatabase['sync_conflicts'][] = [];
+  for (const r of rows) {
+    if (r.kind === 'barcode_code') {
+      // Keyed by the losing PRODUCT, not the losing barcode id (which never got a row): it is
+      // fixed once that product holds a barcode written after the clash (a new one, the losing
+      // barcode re-pointed to another code, or the winner's moved to it), or is removed.
+      if (!r.loser_product_id) continue;
+      const product = await db
+        .selectFrom('products')
+        .select('lifecycle')
+        .where('id', '=', r.loser_product_id)
+        .executeTakeFirst();
+      if (!product || product.lifecycle === 'removed') continue;
+      const fixed = await db
+        .selectFrom('product_barcodes')
+        .innerJoin('entity_field_hlc', (j) =>
+          j
+            .onRef('entity_field_hlc.entity_id', '=', 'product_barcodes.id')
+            .on('entity_field_hlc.entity_type', '=', 'product_barcode')
+            .on('entity_field_hlc.field', '=', 'barcode'),
+        )
+        .select('product_barcodes.id')
+        .where('product_barcodes.product_id', '=', r.loser_product_id)
+        .where('entity_field_hlc.hlc', '>', r.at_hlc)
+        .executeTakeFirst();
+      if (!fixed) open.push(r);
+    } else {
+      const shelf = await db
+        .selectFrom('locations')
+        .select('code')
+        .where('id', '=', r.loser_id)
+        .executeTakeFirst();
+      if (shelf?.code === r.loser_id) open.push(r);
+    }
+  }
+  return open;
 }

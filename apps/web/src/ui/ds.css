@@ -435,6 +435,11 @@ body {
   box-shadow: var(--shadow-1), var(--inner-light);
   border-radius: var(--r-lg);
 }
+/* A menu panel is placed by its Tailwind offsets (top-full, right-0 ...), so it must be absolute.
+   .ds-glass above is unlayered and would otherwise win over Tailwind's layered `absolute`. */
+.ds-popover {
+  position: absolute;
+}
 .ds-glass[data-level='0'] {
   background: var(--glass-0);
   box-shadow: var(--inner-light);
@@ -2564,7 +2569,6 @@ button:hover:not(:disabled):is(
 
   /* Menus open towards the left edge of their button, so they stay on screen. */
   .ds-popover {
-    position: absolute; /* .ds-glass sets relative, which would win over Tailwind's absolute */
     left: auto;
     right: 0;
     max-width: calc(100vw - 24px);
@@ -2601,5 +2605,43 @@ button:hover:not(:disabled):is(
   .ds-main table.grn-lines tr.grn-line > td[data-cell='batch'],
   .ds-main table.grn-lines tr.grn-line > td[data-cell='expiry'] {
     grid-column: 1 / -1;
+  }
+}
+
+/* The compact expiry bar on a phone shows its whole message: the text takes the full width and the
+   buttons sit on a row below it, so nothing is cut off. */
+@media (max-width: 639px) {
+  .ds-expiry-slot {
+    height: auto;
+    min-height: 52px;
+  }
+  .ds-expiry[data-compact='true'] {
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    row-gap: 4px;
+  }
+  .ds-expiry[data-compact='true'] .ds-expiry-text {
+    flex: 1 1 calc(100% - 32px);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.25;
+  }
+}
+
+/* Sub-tabs (Alerts, Wholesale ...) on a phone: the pills wrap inside a rounded card instead of
+   squeezing into one long pill, and each is a full-size touch target. */
+@media (max-width: 639px) {
+  .ds-main nav.border-b {
+    width: 100%;
+    flex-wrap: wrap;
+    overflow: visible;
+    border-radius: var(--r-lg);
+  }
+  .ds-main nav.border-b button {
+    flex: 1 1 auto;
+    text-align: center;
   }
 }

@@ -1,3 +1,4 @@
+import type { RelayPushResult } from './cloud/transport.js';
 export interface SyncOpEnvelope {
   id: string;
   hlc: string;
@@ -44,3 +45,102 @@ export interface SyncTransport {
   putBlob?(key: string, data: Uint8Array): Promise<void>;
   getBlob?(key: string): Promise<Uint8Array>;
 }
+
+/**
+ * A relay: a store-and-forward service every device of a pharmacy pushes its own chain to and
+ * pulls everyone's ops from, in one total order (ADR-025). The cloud Durable Object and the LAN
+ * hub implement it. The order is the order ops were accepted, which keeps causality: a device
+ * pushes an op only after it pulled whatever that op depends on.
+ */
+export interface OpRelay {
+  readonly kind: SyncTransport['kind'];
+  /**
+   * Which log this is (the cloud transport's 32-hex id from origin, licence and key id; a hub's
+   * id): a cursor is a position in one log, so this device's position is kept per relay id.
+   */
+  readonly relayId: string;
+  /**
+   * Appends this device's ops (consecutive seqs of its own chain). `acceptedSeq` is the highest
+   * seq of this device the relay now holds; it may take fewer than sent (a size cap). Branch on
+   * `conflict` only: `fork` when the relay holds a different op at a position sent, `gap` when it
+   * holds less of the chain than the first op sent continues (it lost data): send again from
+   * `acceptedSeq + 1`.
+   */
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
+  /**
+   * Other devices' ops after `cursor` (null: from the start), about `limit`, in relay order. The
+   * caller's own ops are left out, except those after `includeOwnAfterSeq` when it is given (a
+   * reinstalled or restored device getting its own chain back). Cursors are opaque. `reset`: the
+   * cursor belonged to an older log (the relay was compacted or rebuilt), so this page starts
+   * again from the beginning; ingesting it again is harmless.
+   */
+  pull(
+    cursor: string | null,
+    limit: number,
+    options?: { includeOwnAfterSeq?: number },
+  ): Promise<RelayPullResult>;
+}
+
+export interface RelayPullResult {
+  ops: ChainedSyncOp[];
+  cursor: string;
+  more: boolean;
+  reset?: true;
+}
+
+export {
+  MAX_AHEAD_MS,
+  SyncEngine,
+  type SyncBlock,
+  type SyncBlockReason,
+  type SyncEngineOptions,
+  type SyncPosition,
+  type SyncReport,
+} from './engine.js';
+export { MemoryRelay } from './memory-relay.js';
+
+export * from './cloud/protocol.js';
+export {
+  SyncCryptoError,
+  SYNC_KEY_BYTES,
+  deriveSyncKeys,
+  deviceKeysFrom,
+  newSyncKey,
+  open as openEnvelope,
+  openBatch,
+  openBlob,
+  sealBatch,
+  sealBlob,
+  sealSegment,
+  scrubbedOffsets,
+  type Attestation,
+  type BatchPlaintext,
+  type DeviceKeyLookup,
+  type DeviceProofSigner,
+  type OpenedBlob,
+  type ScrubbedCheck,
+  type SyncCryptoErrorCode,
+  type SyncKeys,
+} from './cloud/crypto.js';
+export {
+  CloudSyncTransport,
+  POLL_IDLE_MS,
+  relayIdOf,
+  SyncBatchError,
+  asOpRelay,
+  SyncHttpError,
+  createCloudTransport,
+  fetchLicenceForDevice,
+  memoryStateStore,
+  type CloudInit,
+  type CloudTransportOptions,
+  type CloudOpRelay,
+  type PullOptions,
+  type PullPage,
+  type PushResult,
+  type Beacon,
+  type HeadFinding,
+  type RelayPushResult,
+  type SyncStateStore,
+  type WebSocketLike,
+} from './cloud/transport.js';

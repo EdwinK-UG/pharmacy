@@ -649,8 +649,8 @@ citation). It never nags.
 6. **Post.** Posting creates batches and stock movements, updates the cost, proposes new selling
    prices from markup rules (the owner accepts all or edits), records the supplier payable, and
    archives the original document.
-7. **Learn.** Corrections update supplier templates and item aliases. With consent, the image
-   plus the verified JSON are stored as training data (§5.5).
+7. **Learn.** Corrections update supplier templates and item aliases. Unless the pharmacy has
+   opted out, the page image plus the verified JSON are kept as training data (§5.5, §5.5.1).
 
 **Target [VALIDATE in Phase 0]:** A 20-line invoice from a *known* supplier is verified and
 posted in **under 2 minutes**, vs an estimated 15–20 minutes of manual typing.
@@ -690,7 +690,8 @@ input ──► [T0] Structured? (CSV/XLSX/digital PDF text layer) ──yes─�
 - **T2** is used when the hardware allows it (detected at runtime) and the user enables it.
 - **T3** is used only when the client opts in, for example "use cloud AI for hard documents". It
   runs *our* inference server with open weights, so there is no third-party AI provider. Images
-  are deleted after processing unless training consent was given.
+  are deleted after processing, except page records kept for training (§5.5.1) unless the
+  pharmacy opted out.
 
 **Normaliser rules** (with unit tests for each):
 - Expiry formats: `03/28`, `03/2028`, `MAR-28`, `2028-03`, `EXP 03.2028`. An expiry without a
@@ -736,10 +737,135 @@ interface Extractor {
 ### 5.5 Data flywheel (instead of training from scratch)
 
 - Every verified GRN produces a gold-labelled example: an image paired with the verified JSON.
-- With explicit client consent (opt-in, off by default, stated in the DPPA privacy notice), we
-  collect these examples.
+- With the client's consent, we collect these examples. Consent is on by default, with a clear
+  notice and a one-tap opt-out, and is stated in the licence terms and the DPPA privacy notice
+  (§5.5.1).
 - Phase 4: run a LoRA fine-tune of the chosen small VLM on Ugandan pharmacy invoices and pack
   photos, then ship it as a model update. This costs little compared with training from scratch.
+- Collection is planned ahead of training, in §5.5.1.
+
+#### 5.5.1 Planned: invoice training-data collection
+
+**Status:** planned. It brings forward the *collection* half of §5.5, for about one week of
+work, so the data starts accumulating early. It is scheduled straight after the cloud sync
+work for phones (ADR-025/026), which is being built ahead of the §15 phase order.
+Training itself stays in Phase 4.
+
+**Context.**
+- Today, invoice photos that the on-device tiers cannot read go to the **cloud reader** when
+  the pharmacy has the `cloud-reading` feature. The cloud reader is a Cloudflare Worker that
+  calls a third-party AI provider (ADR-022). That is a deliberate, opt-in exception to §5.2
+  T3's "own inference server".
+- This section is how we get *to* T3: the collected data trains the open-weight model that T3
+  will host.
+
+**What is collected.** One *page record* per confirmed invoice page that has an image:
+- photos read by any tier (T1, T2 or the cloud reader);
+- rendered pages of a digital PDF.
+
+CSV/XLSX imports have no image and are not collected. Each page record holds:
+- the page image, at a 1600 px long edge in JPEG;
+- the lines the pharmacist confirmed on the GRN;
+- which fields the pharmacist corrected;
+- the supplier template id.
+
+The app adds no user names. **Prescriptions and anything linked to a patient are never
+collected.**
+
+**What a photo may still show, and the safeguards.**
+- An invoice photo can show signatures, stamps, staff phone numbers or handwritten notes. The
+  confirmed lines carry the pharmacy's supplier prices, which are commercially sensitive.
+- **Safeguards:**
+  - The review screen has an **"Exclude this page from training"** switch.
+  - Page records are only ever used to train and test the reader. They are never shown to
+    another pharmacy and never used for price comparison.
+  - Access is limited to the Worker and to the training job.
+
+**Consent: on by default, with a clear notice and a one-tap opt-out** (owner decision,
+2026-12-04; the build records it in its own ADR).
+- Most owners never visit a settings page, so collection is **on by default** wherever the
+  licence carries the `training-data` feature (§14.4), meaning the vendor offers it to this
+  pharmacy.
+- **The notice.**
+  - **When it appears.** The first time anyone uploads or captures an invoice page, on any
+    capture path (PC, phone, the phone link or the PWA), a short notice appears in the upload
+    flow.
+  - **Nothing is collected until it is answered.** The first page is held back until then.
+  - **Wording:** plain and not alarming, but it says what happens: *"[Brand] saves the invoice
+    pages you scan to train its invoice reader. Prescriptions are never used. You can stop this
+    at any time in Settings."* Here [Brand] is the pharmacy's brand name from the brand pack
+    (§14.2), not a hard-coded "DawaTill".
+  - **Buttons:** **"OK"** and **"Don't use my invoices"**, equally prominent. A "more" link
+    explains the 30-day deletion and that trained models are not recalled.
+  - **Combined notices.** When the cloud reader's first-use notice (ADR-022) shows on the same
+    upload, the two are combined into one notice.
+  - **Where the answer lives.** It is stored in synced settings, so every device of the pharmacy
+    honours it and the notice is not shown twice.
+- **Who may change it.** Users with the settings permission (owner or admin) can change the
+  switch in Settings. Every change is audited.
+- It is also stated in the licence terms and the DPPA privacy notice.
+- **[VALIDATE with a lawyer before the pilot]** under the DPPA 2019. Ask:
+  1. What is the lawful basis for keeping these pages for training: the licence contract,
+     legitimate interest, or consent?
+  2. If consent is needed, does "OK", or carrying on after the notice, count as consent?
+  3. Pages can carry third parties' personal data, such as signatures and the names or phone
+     numbers of staff or supplier representatives. How should that be handled beyond the
+     per-page exclude switch? For example, by masking anything outside the item table before
+     storing.
+
+  If the advice is that opt-in is required, the notice becomes an opt-in question with **no
+  pre-selected answer**.
+- It is unavailable in zero-knowledge mode (§3.4), because it sends readable images.
+- **Opting out (withdrawing):**
+  - All of that pharmacy's page records are deleted within 30 days, including any in the
+    held-out test set. They are stored under one prefix per licence. The bucket keeps no
+    backups or versions.
+  - Models already trained are not recalled. The next monthly retraining excludes the
+    withdrawn data.
+  - The notice's "more" link and the licence terms promise the 30-day deletion and say that
+    trained models are not recalled.
+
+**Where it is stored: Cloudflare R2, not Google Drive.**
+- **R2** is a private bucket in our existing Cloudflare account, written only by the reader
+  Worker.
+  - Free tier **[VALIDATE before build]**: 10 GB of storage per account, no download fees, then
+    about US$0.015 per GB a month. 10 GB is about 20,000–30,000 pages.
+  - The free tier is shared with R2 attachments (§3.3). The Worker therefore stops collecting
+    when the **whole account** reaches 9 GB and raises an alert, so nothing is billed without
+    a decision.
+  - **[VALIDATE before build]** Cloudflare may ask for a card on file to switch R2 on.
+  - **[VALIDATE before build]** Choose the bucket location, and confirm the DPPA position on
+    cross-border storage, as for the cloud reader.
+- **Google Drive was rejected.**
+  - The server would need a standing login to the owner's personal Drive, which is broad access
+    to personal files. The free 15 GB is shared with Gmail. Other pharmacies' records would sit
+    in a personal account.
+  - A Workspace or service account avoids the personal login. It still adds a second storage
+    processor and a second set of credentials to guard, and gives nothing R2 does not.
+  - The pharmacy's *own* backups to its *own* Drive (Phase 1) are a different case and stay as
+    they are.
+
+**Test set.**
+- Before any training, a held-out set of page records is frozen and never trained on.
+- Every new model is accepted only if it passes a pre-registered "no worse than the current
+  reader" test on that set. That test pairs the same pages across models, uses an
+  invoice-clustered bootstrap confidence interval, and has a small fixed non-inferiority
+  margin.
+- The cloud reader's A/B evaluation script (`scripts/reader-ab-eval.mjs`) does exactly
+  this, and it is reused.
+
+**Training plan (Phase 4).**
+- The first LoRA fine-tune of a small open-weight vision model starts at about 1,000 confirmed
+  pages **[VALIDATE in Phase 4]**. After that it is retrained monthly, or when data has grown by
+  about 20%.
+- It is deployed as a hybrid:
+  - our model reads first;
+  - the cloud reader is the fallback when arithmetic checks fail or confidence is low.
+- Hosting a GPU model costs more than the cloud reader until volume is high, roughly 50–100+
+  busy pharmacies **[VALIDATE in Phase 4]**. So the switch is a cost decision made on measured
+  numbers.
+- **[VALIDATE in Phase 4]** Check the AI provider's terms on training with its outputs.
+  Pharmacist-corrected labels are the pharmacy's own.
 
 ### 5.6 Phase-0 evaluation harness (must exist before choosing models)
 
@@ -1818,6 +1944,9 @@ patients and our reputation, and it is consistent with the Data Protection and P
   branded-build trigger. It also has an internal admin console for us.
 - **Phase 1** only needs a CLI that issues and signs licences offline. The service comes in
   Phase 3, before selling at scale.
+- **Planned feature `training-data`** (§5.5.1). It offers invoice training-data collection to
+  a pharmacy. Collection is then on by default, with the upload notice and opt-out. It needs an issue-time
+  option like `--cloud-reading`, and `DEFAULT_FEATURES` stays unchanged.
 
 ---
 
@@ -1843,8 +1972,8 @@ and it must include a way to collect those fixtures.
 | **0: Spikes** | 1–2 weeks | SQLite-WASM/OPFS + Tauri SQLite behind the shared Kysely layer; search index perf on 20k synthetic products on a low-end PC; PaddleOCR-in-browser spike on **synthetic and public sample invoices** (does not wait for real fixtures); licence-file and brand-pack ADR; confirm regs status | §4.1 perf met in spike; OCR spike runs offline on target hardware |
 | **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer; **retail patients (PT1, ADR-024): a patient record with separate consents (keep records, be contacted, online reading), health details by permission with every opening audited, erasure on request, a Patients screen, a patient picker on Sell, and WhatsApp/SMS from the staff's own phone** (part A); **photographing a prescription and reading it with the cloud reader (Sonnet 5.5) only once the patient consents, a review screen with the s.20 checklist, the prescription kept 5 years, and "Add items to cart" on Sell** (part B, ADR-024). *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
 | **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customer credit (retail patients arrived early, in PT1); **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
-| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; **WhatsApp Business orders inbox (§12.1) and pharmacy web shop on own domain (§12.2)**; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
-| **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures; supplier e-invoice network; pill-counting R&D | |
+| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; **WhatsApp Business orders inbox (§12.1) and pharmacy web shop on own domain (§12.2)**; T2 local VLM; T3 hosted inference (opt-in); invoice training-data collection (§5.5.1, built early, right after phone sync); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
+| **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures and the collected page records (§5.5.1); supplier e-invoice network; pill-counting R&D | |
 | **5: Paid add-on modules** | starts after cloud sync (Phase 3) and LAN sync (Phase 2); can run in parallel with Phase 4 | Finance Lite + statement matching, then HR Lite, then payroll, each unlocked by a licence feature flag (§12.3); new cloud-reader endpoint for PDF statements, after its ADR; live bank/MoMo sync **[VALIDATE]** | Pilot pharmacy reconciles a month of MoMo/bank statements to shift takings; module pricing agreed |
 
 ---

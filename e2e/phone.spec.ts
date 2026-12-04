@@ -326,6 +326,10 @@ test('phone: lock screen, sign-in, expiry banner and toasts fit', async ({ page 
   // expiry banner: thumb-sized buttons, no sideways scroll, nothing wider than the screen
   const banner = page.getByTestId('expiry-banner');
   await expect(banner).toBeVisible({ timeout: 20_000 });
+  // the whole message shows: the text is not cut off to one line with an ellipsis
+  const text = banner.locator('.ds-expiry-text');
+  expect(await text.evaluate((n) => n.scrollHeight <= n.clientHeight + 1)).toBe(true);
+  expect(await text.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   await page.getByTestId('expiry-banner-toggle').click();
   await expect(page.getByTestId('expiry-banner-detail')).toBeVisible();
   await expectTouchTargets(
@@ -437,4 +441,35 @@ test('tablet band 640-767px: the bottom bar stays, buttons keep their names and 
   }
   await goTo(page, 'nav-products');
   await expect(page.getByRole('button', { name: /Add product \(Alt\+N\)/ })).toBeVisible();
+});
+
+test('phone: the Alerts and Wholesale sub-tabs are whole pills inside their box', async ({
+  page,
+}) => {
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    if (width === 360) await openApp(page);
+    for (const dest of ['nav-alerts', 'nav-wholesale']) {
+      await goTo(page, dest);
+      const nav = page.locator('.ds-main nav.border-b');
+      await expect(nav).toBeVisible();
+      const box = await nav.boundingBox();
+      expect(box).not.toBeNull();
+      const buttons = nav.getByRole('button');
+      const n = await buttons.count();
+      expect(n).toBeGreaterThan(2);
+      for (let i = 0; i < n; i++) {
+        const b = await buttons.nth(i).boundingBox();
+        expect(b).not.toBeNull();
+        if (b && box) {
+          expect(b.x).toBeGreaterThanOrEqual(box.x);
+          expect(b.x + b.width).toBeLessThanOrEqual(box.x + box.width + 1);
+          expect(b.height).toBeGreaterThanOrEqual(43.5);
+        }
+        // the label is not cut off inside its pill
+        expect(await buttons.nth(i).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
+      await expectNoSidewaysScroll(page);
+    }
+  }
 });

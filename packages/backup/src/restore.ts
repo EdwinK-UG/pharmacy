@@ -145,6 +145,7 @@ export async function replaceDatabase(
       integrity = await verifyLedgerIntegrity(trx, {
         linkOnlyOps: redacted,
         allowUnfinishedRestore: true,
+        allowPendingScrubs: true,
       });
       if (!integrity.valid) {
         throw new RestoreVerificationError(
@@ -164,6 +165,7 @@ export async function replaceDatabase(
     const integrity = await verifyLedgerIntegrity(db, {
       linkOnlyOps: redacted,
       allowUnfinishedRestore: true,
+      allowPendingScrubs: true,
     });
     if (!integrity.valid) {
       throw new RestoreVerificationError(

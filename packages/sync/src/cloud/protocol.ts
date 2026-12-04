@@ -1,0 +1,455 @@
+/**
+ * Cloud sync wire contract (ADR-026). Shared by the `cloud` transport in the apps and the tenant
+ * Durable Object in the cloud reader Worker. Everything a device uploads is an ENVELOPE: a small
+ * cleartext header the server needs for routing and ordering, then AES-256-GCM ciphertext the
+ * server cannot read. The header bytes are the AES-GCM additional data, so the server cannot change
+ * a single field of it (tenant, device, seq range, direction, key id, nonce) without the receiving
+ * device noticing.
+ *
+ * Constants, types and pure parsing only: no key, no network.
+ */
+
+export const SYNC_PATHS = {
+  prefix: '/v1/sync/',
+  push: '/v1/sync/push',
+  pull: '/v1/sync/pull',
+  heads: '/v1/sync/heads',
+  /** `GET held?seq=N`: the caller's own batch holding seq N (checking an overlap). */
+  held: '/v1/sync/held',
+  /** `/v1/sync/blob/<key>` */
+  blob: '/v1/sync/blob/',
+  /** A single-use ticket for the WebSocket (a browser cannot send headers on a WebSocket). */
+  ticket: '/v1/sync/ticket',
+  /** `GET /v1/sync/ws?t=<licenceId>&ticket=<ticket>` */
+  ws: '/v1/sync/ws',
+  /** Long-poll fallback: answers when the tenant's cursor passes `after`, or after a timeout. */
+  wait: '/v1/sync/wait',
+  /** A device the vendor just added fetches the newest licence revision (it has none listing it). */
+  licence: '/v1/sync/licence',
+  /** An authenticated till registers a pairing token (its hash) for that fetch. */
+  pairing: '/v1/sync/pairing',
+  /** Anyone may hand the relay a newer vendor-signed licence revision (cuts off removed devices). */
+  revision: '/v1/sync/revision',
+  /** `compact/begin`, `compact/part?id=`, `compact/commit?id=`: replace the history with a base. */
+  compact: '/v1/sync/compact/',
+  /** Delete the pharmacy's whole cloud copy (tills push again to rebuild it). */
+  wipe: '/v1/sync/wipe',
+  /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
+  blobs: '/v1/sync/blobs',
+} as const;
+
+/** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
+export const SYNC_PROOF_PURPOSE = 'dawa-sync-v1';
+/** The producing device signs each op batch for this purpose (verified by the receiving devices). */
+export const SYNC_BATCH_SIG_PURPOSE = 'dawa-sync-batch-v1';
+/** The writing device signs each blob (snapshot) for this purpose. */
+export const SYNC_BLOB_SIG_PURPOSE = 'dawa-sync-blob-v1';
+/** What a device signs to fetch the newest licence revision that lists it. */
+export const SYNC_LICENCE_PURPOSE = 'dawa-sync-licence-v1';
+/** The licence feature that enables cloud sync (the staging test licence does not need it). */
+export const CLOUD_SYNC_FEATURE = 'cloud-sync';
+
+export const SYNC_LICENCE_HEADER = 'x-dawa-licence';
+export const SYNC_DEVICE_HEADER = 'x-dawa-device';
+/**
+ * The sync key id. The production relay ignores it; for the public test licence (staging) it
+ * picks the object, so testers who paired separately never share (and pin) one test tenant.
+ */
+export const SYNC_KID_HEADER = 'x-dawa-kid';
+
+export const SYNC_LIMITS = {
+  /** One sealed op batch (header + ciphertext). */
+  maxBatchBytes: 1024 * 1024,
+  /** Ops per batch. */
+  maxOpsPerBatch: 500,
+  /** One sealed blob (a snapshot for bootstrapping a new device). */
+  maxBlobBytes: 32 * 1024 * 1024,
+  /** Blobs kept per tenant. */
+  maxBlobs: 64,
+  /** The cleartext envelope header. */
+  maxHeaderBytes: 1024,
+  /** The licence header (base64url of the signed licence JSON). */
+  maxLicenceHeaderBytes: 24 * 1024,
+  /** Batches returned by one pull page, and their total size. */
+  pullPageBatches: 64,
+  pullPageBytes: 4 * 1024 * 1024,
+  /** Largest `limit` (ops) a pull may ask for. */
+  maxPullOps: 10_000,
+  /** Long-poll wait. */
+  waitMs: 25_000,
+} as const;
+
+export const ENVELOPE_MAGIC = 'DWS1';
+const MAGIC_BYTES = new TextEncoder().encode(ENVELOPE_MAGIC);
+
+/**
+ * Direction of an envelope. Everything sealed today is written by one device for the whole tenant
+ * ("up"). It is in the additional data so that any later message kind addressed the other way
+ * (server or one device to another) can never be mistaken for, or replayed as, one of these.
+ */
+export type SyncDirection = 'up';
+
+interface HeaderBase {
+  v: 1;
+  /** Tenant: the licence id. */
+  t: string;
+  /** Device that sealed it. */
+  d: string;
+  dir: SyncDirection;
+  /** Key id: 16 hex characters derived from the sync key (a wrong key is reported as such). */
+  kid: string;
+  /** AES-GCM nonce, base64url of 12 random bytes. */
+  iv: string;
+}
+
+export interface BatchHeader extends HeaderBase {
+  kind: 'ops';
+  /** First and last seq of the device's ops inside. */
+  f: number;
+  to: number;
+  /** Op count (always `to - f + 1`). */
+  n: number;
+  /**
+   * `prevHash` of the first op and `hash` of the last (hex). Hashes reveal nothing about content;
+   * they let the server continue each device's chain by seq AND hash, and tell a re-sent batch
+   * from a different one (a fork) although every sealing uses a fresh nonce.
+   */
+  p: string;
+  h: string;
+  /**
+   * The ops the sender holds scrubbed (an erased patient's, ADR-024): a bitmap, base64url, one
+   * bit per op from `f` (bit i of byte i>>3, low bit first). Absent when none. The relay refuses
+   * a batch that covers an op it recorded as erased without marking it: a till that has not yet
+   * ingested the erasure cannot upload the original again. (The first form, an array of offsets,
+   * is still read.) Self-declared by the sender: it stops a lagging honest till, not a hostile one.
+   */
+  sc?: string | number[];
+}
+
+export interface BlobHeader extends HeaderBase {
+  kind: 'blob';
+  key: string;
+  /** The writer's version (a snapshot's cursor or time): the server never lets it go down. */
+  ver: number;
+}
+
+export type EnvelopeHeader = BatchHeader | BlobHeader;
+
+export const LICENCE_ID_RE = /^lic_[A-Za-z0-9]{6,40}$/;
+/** Device ids are licence device ids (1 to 100 characters); no control characters. */
+export const DEVICE_ID_RE = /^[\x21-\x7e]{1,100}$/;
+export const KID_RE = /^[0-9a-f]{16}$/;
+const IV_RE = /^[A-Za-z0-9_-]{16}$/;
+/** `snapshot/<device>`, `photo/<id>`: up to three segments, no dot-only segment. */
+export const BLOB_KEY_RE =
+  /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]{1,64}(?:\/[A-Za-z0-9._-]{1,64}){0,2}$/;
+/** A server cursor: a decimal integer (0 = before everything). */
+/**
+ * A server cursor: `0` (before everything) or `<epoch>:<n>`. The epoch is minted by the relay when
+ * it first stores anything, so a cursor from another relay (re-created, or another environment)
+ * is recognised as foreign (`409 cursor_ahead`) instead of silently skipping batches.
+ */
+export const CURSOR_RE = /^(0|[0-9a-f]{16}:(0|[1-9]\d{0,14}))$/;
+
+export interface ParsedCursor {
+  epoch: string | null;
+  n: number;
+}
+
+export function parseCursor(text: string): ParsedCursor | null {
+  if (!CURSOR_RE.test(text)) return null;
+  if (text === '0') return { epoch: null, n: 0 };
+  const [epoch, n] = text.split(':') as [string, string];
+  return { epoch, n: Number(n) };
+}
+
+export function formatCursor(epoch: string, n: number): string {
+  return `${epoch}:${String(n)}`;
+}
+
+/**
+ * True when cursor `a` is news after `b`: further on in the same epoch, or from another epoch
+ * (the relay was re-created; pulling then answers `cursor_ahead` and the reader starts over).
+ */
+export function cursorAfter(a: string, b: string | null): boolean {
+  const pa = parseCursor(a);
+  if (!pa) return false;
+  const pb = b === null ? null : parseCursor(b);
+  if (!pb || pb.epoch === null) return pa.n > 0;
+  if (pa.epoch !== pb.epoch) return true;
+  return pa.n > pb.n;
+}
+
+const HASH_RE = /^[0-9a-f]{64}$/;
+const isSeq = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 1;
+
+/** Checks the shape of a parsed header. Returns null when anything is off. */
+export function validateHeader(h: unknown): EnvelopeHeader | null {
+  if (typeof h !== 'object' || h === null || Array.isArray(h)) return null;
+  const o = h as Record<string, unknown>;
+  if (
+    o.v !== 1 ||
+    typeof o.t !== 'string' ||
+    !LICENCE_ID_RE.test(o.t) ||
+    typeof o.d !== 'string' ||
+    !DEVICE_ID_RE.test(o.d) ||
+    o.dir !== 'up' ||
+    typeof o.kid !== 'string' ||
+    !KID_RE.test(o.kid) ||
+    typeof o.iv !== 'string' ||
+    !IV_RE.test(o.iv)
+  ) {
+    return null;
+  }
+  if (o.kind === 'ops') {
+    if (!isSeq(o.f) || !isSeq(o.to) || !Number.isSafeInteger(o.n)) return null;
+    if (o.to < o.f || o.n !== o.to - o.f + 1 || o.n > SYNC_LIMITS.maxOpsPerBatch) return null;
+    if (typeof o.p !== 'string' || !HASH_RE.test(o.p)) return null;
+    if (typeof o.h !== 'string' || !HASH_RE.test(o.h)) return null;
+    if (o.sc !== undefined && validScrubbed(o.sc, o.n) === null) return null;
+    const keys = Object.keys(o)
+      .filter((k) => k !== 'sc')
+      .sort()
+      .join(',');
+    if (keys !== 'd,dir,f,h,iv,kid,kind,n,p,t,to,v') return null;
+    return o as unknown as BatchHeader;
+  }
+  if (o.kind === 'blob') {
+    if (typeof o.key !== 'string' || !BLOB_KEY_RE.test(o.key)) return null;
+    const keys = Object.keys(o).sort().join(',');
+    if (!Number.isSafeInteger(o.ver) || (o.ver as number) < 0) return null;
+    if (keys !== 'd,dir,iv,key,kid,kind,t,v,ver') return null;
+    return o as unknown as BlobHeader;
+  }
+  return null;
+}
+
+/** `DWS1 | u16 big-endian header length | header JSON | ciphertext`. */
+export function encodeEnvelope(headerBytes: Uint8Array, ciphertext: Uint8Array): Uint8Array {
+  if (headerBytes.length > SYNC_LIMITS.maxHeaderBytes) throw new Error('Envelope header too large');
+  const out = new Uint8Array(6 + headerBytes.length + ciphertext.length);
+  out.set(MAGIC_BYTES, 0);
+  out[4] = (headerBytes.length >> 8) & 0xff;
+  out[5] = headerBytes.length & 0xff;
+  out.set(headerBytes, 6);
+  out.set(ciphertext, 6 + headerBytes.length);
+  return out;
+}
+
+export interface ParsedEnvelope {
+  header: EnvelopeHeader;
+  /** The exact header bytes: the AES-GCM additional data. */
+  headerBytes: Uint8Array;
+  ciphertext: Uint8Array;
+}
+
+/** Parses an envelope's framing and header (no decryption). Null when malformed. */
+export function parseEnvelope(bytes: Uint8Array): ParsedEnvelope | null {
+  if (bytes.length < 6) return null;
+  for (let i = 0; i < 4; i++) if (bytes[i] !== MAGIC_BYTES[i]) return null;
+  const len = ((bytes[4] ?? 0) << 8) | (bytes[5] ?? 0);
+  if (len < 2 || len > SYNC_LIMITS.maxHeaderBytes || bytes.length < 6 + len) return null;
+  const headerBytes = bytes.subarray(6, 6 + len);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(headerBytes));
+  } catch {
+    return null;
+  }
+  const header = validateHeader(parsed);
+  if (!header) return null;
+  const ciphertext = bytes.subarray(6 + len);
+  // AES-GCM's 16-byte tag plus at least one byte of plaintext.
+  if (ciphertext.length < 17) return null;
+  return { header, headerBytes, ciphertext };
+}
+
+export async function sha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (const b of digest) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** The blob name of a device's head beacon: `beacon/` + the first 32 hex of sha256(deviceId). */
+export async function beaconKeyFor(deviceId: string): Promise<string> {
+  return `beacon/${(await sha256Hex(deviceId)).slice(0, 32)}`;
+}
+
+/**
+ * What the device proof on a sync request is bound to: the method, the path with its query, and
+ * the body. A captured proof is therefore useless for any other request, and single-use anyway.
+ */
+export async function syncRequestBinding(
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array,
+): Promise<string> {
+  return sha256Hex(
+    `dawa-sync-req-v1\n${method.toUpperCase()}\n${pathAndQuery}\n${await sha256Hex(body)}`,
+  );
+}
+
+/** What a batch signature is bound to (the hash chain commits to everything in between). */
+export async function batchSignatureBinding(input: {
+  tenant: string;
+  deviceId: string;
+  fromSeq: number;
+  toSeq: number;
+  firstPrevHash: string;
+  lastHash: string;
+}): Promise<string> {
+  return sha256Hex(
+    [
+      'dawa-sync-batch-v1',
+      input.tenant,
+      input.deviceId,
+      String(input.fromSeq),
+      String(input.toSeq),
+      input.firstPrevHash,
+      input.lastHash,
+    ].join('\n'),
+  );
+}
+
+/** The offsets an `sc` field marks, or null when it is malformed (or marks none). */
+function validScrubbed(sc: unknown, n: number): number[] | null {
+  let out: number[] = [];
+  if (typeof sc === 'string') {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(sc)) return null;
+    let bytes: Uint8Array;
+    try {
+      bytes = fromB64u(sc);
+    } catch {
+      return null;
+    }
+    // Canonical: exactly this many bytes, and the same text they encode to (no stray padding bits).
+    if (bytes.length !== Math.ceil(n / 8) || toB64u(bytes) !== sc) return null;
+    for (let i = 0; i < bytes.length * 8; i++) {
+      if (((bytes[i >> 3] ?? 0) >> (i & 7)) & 1) {
+        if (i >= n) return null;
+        out.push(i);
+      }
+    }
+  } else if (Array.isArray(sc)) {
+    if (
+      !sc.every(
+        (x, i) =>
+          Number.isSafeInteger(x) &&
+          (x as number) >= 0 &&
+          (x as number) < n &&
+          (i === 0 || (x as number) > (sc[i - 1] as number)),
+      )
+    ) {
+      return null;
+    }
+    out = sc as number[];
+  } else {
+    return null;
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** The offsets (from `f`) of the ops a batch header marks as scrubbed. */
+export function scrubbedOffsetsOf(h: BatchHeader): number[] {
+  return h.sc === undefined ? [] : (validScrubbed(h.sc, h.n) ?? []);
+}
+
+/** The `sc` bitmap for `offsets` of a batch of `n` ops (undefined when there are none). */
+export function encodeScrubbed(offsets: readonly number[], n: number): string | undefined {
+  if (offsets.length === 0) return undefined;
+  const bytes = new Uint8Array(Math.ceil(n / 8));
+  for (const i of offsets) bytes[i >> 3] = (bytes[i >> 3] ?? 0) | (1 << (i & 7));
+  return toB64u(bytes);
+}
+
+export function toB64u(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function fromB64u(text: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('Not base64url');
+  const b64 = text.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Error codes the sync endpoints answer with (`{ error: { code, message, ... } }`). */
+export type SyncErrorCode =
+  | 'invalid_request'
+  | 'licence_invalid'
+  | 'not_entitled'
+  | 'wrong_tenant'
+  | 'wrong_device'
+  | 'wrong_key'
+  | 'seq_gap'
+  | 'seq_overlap'
+  | 'fork'
+  | 'too_large'
+  | 'quota_exceeded'
+  | 'rate_limited'
+  | 'not_found'
+  | 'cursor_ahead'
+  | 'compaction_stale'
+  /** Another till's compaction is under way: try again in a few minutes (retryable). */
+  | 'compaction_busy'
+  /** The pharmacy's sync key is being changed: old-key writes wait (retryable). */
+  | 'rekey_in_progress'
+  /** The batch or snapshot holds an op the relay recorded as erased: ingest the erasure first. */
+  | 'erased_op'
+  | 'not_enabled'
+  | 'server';
+
+export interface SyncErrorBody {
+  error: {
+    code: SyncErrorCode;
+    message: string;
+    high?: number;
+    /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
+    highHash?: string;
+    head?: string;
+  };
+}
+
+export interface PushResponse {
+  cursor: string;
+  duplicate: boolean;
+  /** The server's highest seq for this device after the push. */
+  high: number;
+}
+
+export interface PulledBatch {
+  cursor: string;
+  device: string;
+  /** base64url of the envelope. */
+  data: string;
+}
+
+export interface PullResponse {
+  batches: PulledBatch[];
+  /** Pass as `after` next time (it moves past batches the caller is not sent, such as its own). */
+  next: string;
+  more: boolean;
+  /** The tenant's newest cursor. */
+  head: string;
+}
+
+export interface HeadsResponse {
+  head: string;
+  /** The relay's epoch (see `CURSOR_RE`). */
+  epoch: string;
+  /** Highest seq held per device. */
+  devices: Record<string, number>;
+  /** `hash` of that op, per device. */
+  hashes: Record<string, string>;
+  usedBytes: number;
+  quotaBytes: number;
+}

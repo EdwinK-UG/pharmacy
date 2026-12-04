@@ -15,10 +15,10 @@ import {
   type CloudReadKind,
   requestBinding,
 } from '@dawa/cloud-reading';
+import { SYNC_PATHS } from '@dawa/sync';
 import { authorize, type Denied, type Granted } from './entitlement.js';
 import { readSettings, type Env, type Settings } from './env.js';
 import {
-  INVOICE_PROMPT,
   MAX_TOKENS,
   PACK_PROMPT,
   PROMPT_VERSION,
@@ -27,6 +27,7 @@ import {
   RX_SYSTEM_PROMPT,
 } from './prompts.js';
 import { mergePrescriptionPages, normalizePrescription } from './rx-sanity.js';
+import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
 import {
   createAnthropicProvider,
   extractJsonObject,
@@ -43,6 +44,7 @@ import {
 } from './sanity.js';
 import { CORS, json } from './http.js';
 import { handleLink } from './link/routes.js';
+import { handleSync } from './sync/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
@@ -132,18 +134,18 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
 }
 
 function metaOf(
-  kind: CloudReadKind,
   model: string,
   started: number,
   now: number,
   images: number,
   granted: Granted,
+  promptVersion: string,
 ): CloudMeta {
   return {
     model,
     latencyMs: Math.max(0, now - started),
     images,
-    promptVersion: kind === 'prescription' ? RX_PROMPT_VERSION : PROMPT_VERSION,
+    promptVersion,
     allowance: granted.allowance,
   };
 }
@@ -231,14 +233,26 @@ async function handleRead(
     deps.provider,
     parsed.images,
     model,
-    kind === 'pack' ? PACK_PROMPT : kind === 'prescription' ? RX_PROMPT : INVOICE_PROMPT,
+    kind === 'pack'
+      ? PACK_PROMPT
+      : kind === 'prescription'
+        ? RX_PROMPT
+        : invoicePromptFor(settings.invoiceFormat),
     MAX_TOKENS[kind],
     timeoutMs,
     kind === 'pack' ? 3 : 4,
-    kind === 'pack',
+    kind === 'pack' || (kind === 'invoice' && settings.invoiceThinking === 'disabled'),
     kind === 'prescription' ? RX_SYSTEM_PROMPT : undefined,
   );
-  const answers = results.map((r) => (r.ok ? extractJsonObject(r.text) : null));
+  let badRows = 0;
+  const answers = results.map((r) => {
+    if (!r.ok) return null;
+    if (kind === 'pack' || kind === 'prescription') return extractJsonObject(r.text);
+    const reply = parseInvoiceReply(r.text, settings.invoiceFormat);
+    if (!reply) return null;
+    badRows += reply.badRows;
+    return reply.answer;
+  });
   const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
   const log = (status: number, extra: Record<string, unknown> = {}) =>
     // Counts and timings only: never an image, an answer, a licence or a pharmacy.
@@ -262,7 +276,14 @@ async function handleRead(
     return providerFailure(results);
   }
 
-  const meta = metaOf(kind, model, started, deps.now(), parsed.images.length, granted);
+  const meta = metaOf(
+    model,
+    started,
+    deps.now(),
+    parsed.images.length,
+    granted,
+    kind === 'prescription' ? RX_PROMPT_VERSION : promptVersionFor(kind, settings.invoiceFormat),
+  );
   if (kind === 'pack') {
     const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
     const merged = mergePackReads(reads, nowMs);
@@ -306,6 +327,11 @@ async function handleRead(
       `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,
     );
   }
+  if (badRows > 0) {
+    notes.push(
+      `${String(badRows)} row${badRows === 1 ? '' : 's'} could not be read cleanly. Check the lines marked amber.`,
+    );
+  }
   const body: CloudInvoiceResponse = {
     kind: 'invoice',
     header: merged.header,
@@ -327,6 +353,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   }
   const settings = readSettings(env);
   try {
+    if (url.pathname.startsWith(SYNC_PATHS.prefix)) {
+      return await handleSync(request, env, settings, deps);
+    }
     if (url.pathname.startsWith(LINK_PATHS.prefix)) {
       return await handleLink(request, env, settings, deps);
     }
@@ -362,3 +391,5 @@ export default {
 
 /** The phone link's Durable Object class must be exported from the Worker's entry module. */
 export { LinkSession } from './link/session.js';
+/** Cloud sync's Durable Object class (ADR-026), likewise. */
+export { TenantSync } from './sync/tenant.js';

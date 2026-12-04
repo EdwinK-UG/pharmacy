@@ -340,14 +340,16 @@ describe('migration 7 (products.lifecycle)', () => {
       await sql`UPDATE products SET active = 0 WHERE id = 'p-off'`.execute(h.db);
       await sql`ALTER TABLE products DROP COLUMN lifecycle`.execute(h.db);
       await sql.raw('PRAGMA user_version = 6').execute(h.db);
-      const r = await runLedgerMigrations(h.db);
-      expect(r.applied).toHaveLength(LEDGER_MIGRATIONS.length - 6);
-      expect(await readSchemaVersion(h.db)).toBe(LEDGER_MIGRATIONS.length);
+      // Up to migration 8: this checks step 7's own effect (migration 10 rebuilds from the ops).
+      const upTo8 = { migrations: LEDGER_MIGRATIONS.slice(0, 8) };
+      const r = await runLedgerMigrations(h.db, upTo8);
+      expect(r.applied).toHaveLength(2);
+      expect(await readSchemaVersion(h.db)).toBe(8);
       expect(await lifecycleOf(h, 'p-live')).toEqual({ lifecycle: 'active', active: 1 });
       expect(await lifecycleOf(h, 'p-off')).toEqual({ lifecycle: 'discontinued', active: 0 });
       // A rerun of the step itself (an interrupted run) changes nothing.
       await sql.raw('PRAGMA user_version = 6').execute(h.db);
-      await runLedgerMigrations(h.db);
+      await runLedgerMigrations(h.db, upTo8);
       expect(await lifecycleOf(h, 'p-off')).toEqual({ lifecycle: 'discontinued', active: 0 });
     } finally {
       h.close();

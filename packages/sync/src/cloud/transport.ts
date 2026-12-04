@@ -1,0 +1,1390 @@
+import { TEST_LICENCE_ID, type Licence, type LicenceDevice } from '@dawa/licensing';
+import {
+  isChainedSyncOp,
+  type ChainedSyncOp,
+  type SyncOpEnvelope,
+  type SyncTransport,
+} from '../index.js';
+import {
+  SyncCryptoError,
+  deriveSyncKeys,
+  deviceKeysFrom,
+  openBatch,
+  openBlob,
+  sealBatch,
+  sealBlob,
+  sealSegment,
+  type Attestation,
+  type DeviceKeyLookup,
+  type DeviceProofSigner,
+  type OpenedBlob,
+  type ScrubbedCheck,
+  type SyncKeys,
+} from './crypto.js';
+import {
+  BLOB_KEY_RE,
+  CURSOR_RE,
+  KID_RE,
+  SYNC_DEVICE_HEADER,
+  SYNC_KID_HEADER,
+  SYNC_LICENCE_HEADER,
+  SYNC_LICENCE_PURPOSE,
+  SYNC_LIMITS,
+  SYNC_PATHS,
+  SYNC_PROOF_PURPOSE,
+  beaconKeyFor,
+  cursorAfter,
+  fromB64u,
+  parseCursor,
+  scrubbedOffsetsOf,
+  sha256Hex,
+  syncRequestBinding,
+  toB64u,
+  type HeadsResponse,
+  type PullResponse,
+  type PushResponse,
+  type SyncErrorBody,
+  type SyncErrorCode,
+} from './protocol.js';
+
+/**
+ * The `cloud` sync transport (PLAN §3.4, ADR-026): this device's ops go up as sealed, signed
+ * batches to the tenant's Durable Object; other devices' batches come down by cursor. The server
+ * holds ciphertext only. Unsent ops wait in memory (the ledger is the durable queue) and are
+ * retried with backoff; the pull cursor is saved only when the caller says the ops are applied.
+ * Everything saved is keyed by the relay's identity (`relayId`).
+ */
+
+/** Small persistent key-value store (the app backs it with its ledger database or storage). */
+export interface SyncStateStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+}
+
+export function memoryStateStore(): SyncStateStore & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    get: (k) => Promise.resolve(data.get(k) ?? null),
+    set: (k, v) => {
+      data.set(k, v);
+      return Promise.resolve();
+    },
+  };
+}
+
+export interface WebSocketLike {
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  close(code?: number, reason?: string): void;
+}
+
+export interface CloudTransportOptions {
+  /** e.g. `https://reader.dawatill.app` (staging: `https://reader-staging.dawatill.app`). */
+  baseUrl: string;
+  state: SyncStateStore;
+  fetch?: (request: Request) => Promise<Response>;
+  /** Opens a WebSocket; leave out to poll only. */
+  webSocket?: (url: string) => WebSocketLike;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  /** 0..1, for backoff jitter. */
+  random?: () => number;
+  /** Attempts per request for network errors, 429 and 5xx (default 5). */
+  maxAttempts?: number;
+  /** Retry the outbox in the background after a failed flush (default true). */
+  autoRetry?: boolean;
+}
+
+export interface CloudInit {
+  /** The tenant sync key (32 bytes). It never leaves the device except by pairing. */
+  syncKey: Uint8Array;
+  /** The signed licence file as installed (sent with each request). */
+  licenceJson: string;
+  /** The same licence, verified and parsed by the app. */
+  licence: Pick<Licence, 'licenceId' | 'devices'>;
+  /** This device (must be listed in the licence). */
+  deviceId: string;
+  /** Makes a device proof with this device's key. */
+  signer: DeviceProofSigner;
+  /** Devices of earlier licence revisions, so batches from a since-removed till still verify. */
+  formerDevices?: readonly LicenceDevice[];
+  /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
+  readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
+  /**
+   * Says whether the ledger holds an op scrubbed (an erased patient's, ADR-024). Batches list
+   * such ops in their header; the relay refuses a batch that covers an op it recorded as erased
+   * without listing it, so a till that has not ingested an erasure cannot upload the original.
+   */
+  isScrubbed?: ScrubbedCheck;
+}
+
+export class SyncHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: SyncErrorCode | 'network',
+    message: string,
+    readonly high?: number,
+    /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
+    readonly highHash?: string,
+  ) {
+    super(message);
+    this.name = 'SyncHttpError';
+  }
+  get retryable(): boolean {
+    if (this.code === 'not_enabled') return false;
+    // Another till is compacting, or the key is being changed: both clear within minutes.
+    if (this.code === 'compaction_busy' || this.code === 'rekey_in_progress') return true;
+    return this.code === 'network' || this.status === 429 || this.status >= 500;
+  }
+}
+
+/** A batch that cannot be opened or verified; `cursor` lets the caller decide to skip it. */
+export class SyncBatchError extends Error {
+  constructor(
+    readonly reason: SyncCryptoError,
+    readonly cursor: string,
+    readonly before: string,
+  ) {
+    super(reason.message);
+    this.name = 'SyncBatchError';
+  }
+}
+
+/** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
+const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
+/** Polling (no WebSocket): how often to ask when nothing is new. */
+export const POLL_IDLE_MS = 60_000;
+
+interface Ready {
+  keys: SyncKeys;
+  relayId: string;
+  licenceHeader: string;
+  deviceId: string;
+  signer: DeviceProofSigner;
+  deviceKey: DeviceKeyLookup;
+  readOwnOps?: CloudInit['readOwnOps'];
+  isScrubbed?: ScrubbedCheck;
+}
+
+export interface PushResult {
+  /** The highest seq of this device the server holds (as a string, per `SyncTransport`). */
+  acceptedUpTo: string;
+  /** Ops still waiting in memory (offline, or the server is busy). */
+  queued: number;
+}
+
+/** The answer to a one-shot push (`pushOnce`, the engine's relay). */
+export interface RelayPushResult {
+  /** Highest seq of this device the relay holds. */
+  acceptedSeq: number;
+  /**
+   * Set when the relay did not take what was sent: `gap` (it lacks ops before them; push again
+   * from `acceptedSeq + 1`) or `fork` (it holds a different chain for this device). Decide on
+   * this field, never by comparing `acceptedSeq` with what was sent.
+   */
+  conflict?: 'fork' | 'gap';
+}
+
+export interface PullPage {
+  ops: ChainedSyncOp[];
+  /** Pass back as `cursor` for the next page. */
+  cursor: string;
+  more: boolean;
+  /** The pharmacy's newest cursor. */
+  head: string;
+}
+
+interface OpenedPulled {
+  cursor: string;
+  device: string;
+  ops: ChainedSyncOp[];
+  atts: Attestation[];
+  /** Ids of the ops its header lists as scrubbed. */
+  scrubbed: Set<string>;
+}
+
+interface BeaconBody {
+  v: 1;
+  /** When the till wrote it (ms). */
+  at: number;
+  devices: Record<string, { seq: number; hash: string }>;
+}
+
+/** A till's published view of every device's head. */
+export interface Beacon {
+  deviceId: string;
+  at: number;
+  devices: Record<string, { seq: number; hash: string }>;
+}
+
+export interface HeadFinding {
+  /**
+   * `fork`: another till saw a different hash at `seq`. `behind`: the relay holds the device
+   * further than this till has (by another till's beacon) for longer than the grace period, so
+   * the relay may be withholding it from this till. `rollback`: this till's own beacon is older
+   * than it last wrote. `missing`: this till's own beacon is gone after it wrote one.
+   */
+  kind: 'fork' | 'behind' | 'rollback' | 'missing';
+  /** The device whose chain the finding is about. */
+  device: string;
+  /** The till whose beacon showed it. */
+  reportedBy: string;
+  seq: number;
+  /** For `behind`: how far this till has that device. */
+  mine?: number;
+}
+
+export interface PullOptions {
+  /** Ops per page, roughly (whole batches; at least one batch). */
+  limit?: number;
+  /**
+   * Also return this device's OWN batches holding ops after this seq (a till restored from an
+   * older backup gets its later ops back before writing). Left out: own batches are skipped.
+   */
+  includeOwnAfterSeq?: number;
+  /** Only this device's own batches (with `includeOwnAfterSeq`). */
+  onlyOwn?: boolean;
+}
+
+/** Erased ops as ranges `[device, from, to]` (contiguous seqs folded), for the commit. */
+function erasedRanges(list: readonly { d: string; s: number }[]): [string, number, number][] {
+  const sorted = [...list].sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.s - b.s));
+  const out: [string, number, number][] = [];
+  for (const { d, s } of sorted) {
+    const last = out[out.length - 1];
+    if (last && last[0] === d && s <= last[2] + 1) last[2] = Math.max(last[2], s);
+    else out.push([d, s, s]);
+  }
+  return out;
+}
+
+export class CloudSyncTransport implements SyncTransport {
+  readonly kind = 'cloud' as const;
+  private ready: Ready | null = null;
+  private readonly fetchFn: (request: Request) => Promise<Response>;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
+  private readonly maxAttempts: number;
+  /**
+   * Ops waiting to go up, in memory only: the ledger is the durable queue (an op is never kept a
+   * second time, unencrypted, outside it). After a restart the caller pushes again from the ledger,
+   * or `readOwnOps` fills what the server reports missing.
+   */
+  private outbox: ChainedSyncOp[] = [];
+  private acked: number | null = null;
+  private ackedLoaded = false;
+  private ackedVerified = false;
+  private chain: Promise<unknown> = Promise.resolve();
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryRound = 0;
+  private closed = false;
+  /** When this till last wrote its beacon (kept in the state store: survives a restart). */
+  private lastBeaconAt: { at: number; epoch: string } | null = null;
+  private beaconLoaded = false;
+
+  constructor(private readonly opts: CloudTransportOptions) {
+    this.fetchFn = opts.fetch ?? ((r) => fetch(r));
+    this.now = opts.now ?? (() => Date.now());
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.random = opts.random ?? Math.random;
+    this.maxAttempts = Math.max(1, opts.maxAttempts ?? 5);
+  }
+
+  async init(input: CloudInit): Promise<void> {
+    if (!input.licence.devices.some((d) => d.deviceId === input.deviceId)) {
+      throw new Error('This device is not listed in the licence');
+    }
+    const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
+    this.ready = {
+      keys,
+      relayId: await relayIdOf(this.opts.baseUrl, input.licence.licenceId, keys.kid),
+      licenceHeader: toB64u(new TextEncoder().encode(input.licenceJson)),
+      deviceId: input.deviceId,
+      signer: input.signer,
+      deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
+      ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
+      ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
+    };
+    this.lastBeaconAt = null;
+    this.beaconLoaded = false;
+    this.outbox = [];
+    this.acked = null;
+    this.ackedLoaded = false;
+    this.ackedVerified = false;
+    this.closed = false;
+  }
+
+  /** This device's id (as given to `init`). */
+  get deviceId(): string {
+    return this.r.deviceId;
+  }
+
+  /**
+   * Who this relay is: the server address, the pharmacy and the sync key id. Sync state (cursor,
+   * pushed seq) belongs to one relay; key it by this so a till moved to another server, pharmacy
+   * or key never carries a cursor across.
+   */
+  get relayId(): string {
+    return this.r.relayId;
+  }
+
+  private get r(): Ready {
+    if (!this.ready) throw new Error('The cloud transport is not initialised');
+    return this.ready;
+  }
+
+  private key(name: 'pullCursor' | 'ackedSeq' | 'beaconAt'): string {
+    return `cloud.${this.r.relayId}.${name}.v2`;
+  }
+
+  /** Runs `fn` after everything queued before it (pushes and flushes never interleave). */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  // ---------------------------------------------------------------- requests
+
+  private backoffMs(attempt: number): number {
+    const cap = Math.min(30_000, 500 * 2 ** attempt);
+    return Math.floor(cap / 2 + (this.random() * cap) / 2);
+  }
+
+  /** One signed request (a fresh single-use proof per attempt). Throws `SyncHttpError`. */
+  private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
+    const { signer, licenceHeader, keys } = this.r;
+    const payload = body ?? new Uint8Array(0);
+    const proof = await signer(
+      SYNC_PROOF_PURPOSE,
+      await syncRequestBinding(method, pathAndQuery, payload),
+    );
+    const headers: Record<string, string> = {
+      [SYNC_LICENCE_HEADER]: licenceHeader,
+      [SYNC_DEVICE_HEADER]: proof,
+      [SYNC_KID_HEADER]: keys.kid,
+    };
+    if (body) headers['content-type'] = 'application/octet-stream';
+    let res: Response;
+    try {
+      const init: RequestInit = { method, headers };
+      if (body) init.body = payload;
+      res = await this.fetchFn(
+        new Request(new URL(pathAndQuery, this.opts.baseUrl).toString(), init),
+      );
+    } catch {
+      throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
+    }
+    if (res.ok) return res;
+    let err: SyncErrorBody['error'] | undefined;
+    try {
+      err = ((await res.json()) as SyncErrorBody).error;
+    } catch {
+      err = undefined;
+    }
+    throw new SyncHttpError(
+      res.status,
+      err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request'),
+      err?.message ?? `The sync server answered ${String(res.status)}`,
+      err?.high,
+      err?.highHash,
+    );
+  }
+
+  /** `once` with retries and backoff for network errors, 429 and 5xx. */
+  private async send(
+    method: string,
+    pathAndQuery: string,
+    body?: Uint8Array,
+    attempts = this.maxAttempts,
+  ): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.once(method, pathAndQuery, body);
+      } catch (e) {
+        if (!(e instanceof SyncHttpError) || !e.retryable || attempt + 1 >= attempts) throw e;
+        if (this.closed) throw e;
+        await this.sleep(this.backoffMs(attempt));
+      }
+    }
+  }
+
+  private checkOwn(ops: readonly SyncOpEnvelope[]): ChainedSyncOp[] {
+    return ops.map((op) => {
+      if (!isChainedSyncOp(op)) throw new Error('Cloud sync needs chained ops');
+      if (op.deviceId !== this.r.deviceId) throw new Error("Push only this device's own ops");
+      return op;
+    });
+  }
+
+  /** Seals and sends one contiguous run. Returns the server's high mark for this device. */
+  private async sendChunk(chunk: readonly ChainedSyncOp[], attempts: number): Promise<number> {
+    const sealed = await sealBatch(
+      this.r.keys,
+      this.r.deviceId,
+      chunk,
+      this.r.signer,
+      this.r.isScrubbed,
+    );
+    const res = (await (
+      await this.send('POST', SYNC_PATHS.push, sealed, attempts)
+    ).json()) as PushResponse;
+    return res.high;
+  }
+
+  /**
+   * Does the relay hold exactly this op of this device? Fetches the device's own batch holding
+   * `op.seq` (one lookup, however long the history) and compares the hash. The chain commits to
+   * every earlier op, so one matching hash proves the whole prefix is the same.
+   */
+  private async holdsSameOp(op: ChainedSyncOp): Promise<boolean> {
+    const res = (await (
+      await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`)
+    ).json()) as { batch: { cursor: string; device: string; data: string } | null };
+    if (!res.batch || res.batch.device !== this.r.deviceId) return false;
+    let opened: { ops: ChainedSyncOp[] };
+    try {
+      opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
+    } catch (e) {
+      if (e instanceof SyncCryptoError) return false;
+      throw e;
+    }
+    const held = opened.ops.find((o) => o.seq === op.seq);
+    return held !== undefined && held.hash === op.hash && held.id === op.id;
+  }
+
+  /**
+   * After `seq_overlap` with the server holding up to `high` (hash `highHash`): the ops not yet
+   * held, if the relay's copy of the overlapping part is this same chain; null if it is a
+   * different chain (a fork). When this push includes the op at `high` the answer is local (its
+   * hash against `highHash`); otherwise the relay's batch holding the last overlapping op is read.
+   */
+  private async afterOverlap(
+    ops: readonly ChainedSyncOp[],
+    high: number,
+    highHash: string | undefined,
+  ): Promise<ChainedSyncOp[] | null> {
+    const rest = ops.filter((o) => o.seq > high);
+    const atHigh = ops.find((o) => o.seq === high);
+    if (atHigh && highHash !== undefined) return atHigh.hash === highHash ? rest : null;
+    const held = ops.filter((o) => o.seq <= high);
+    const probe = held[held.length - 1];
+    if (probe && !(await this.holdsSameOp(probe))) return null;
+    return rest;
+  }
+
+  // ---------------------------------------------------------------- push (relay: one shot)
+
+  /**
+   * Sends `ops` (this device's, seq-contiguous, oldest first) once, as as many batches as needed,
+   * with no queue and no retry: the ledger is the queue and the caller tries again next round.
+   * After an overlap (a reply that was lost, then a longer re-send) it checks the relay holds the
+   * same ops and carries on with the rest. A gap or a different chain comes back as `conflict`.
+   * Network and server errors throw `SyncHttpError`.
+   */
+  async pushOnce(ops: readonly SyncOpEnvelope[]): Promise<RelayPushResult> {
+    let rest = this.checkOwn(ops).sort((a, b) => a.seq - b.seq);
+    if (rest.length === 0) {
+      return { acceptedSeq: (await this.heads()).devices[this.r.deviceId] ?? 0 };
+    }
+    let high = (rest[0] as ChainedSyncOp).seq - 1;
+    while (rest.length > 0) {
+      const chunk = this.takeChunk(rest);
+      try {
+        high = await this.sendChunk(chunk, 1);
+        rest = rest.slice(chunk.length);
+      } catch (e) {
+        if (!(e instanceof SyncHttpError) || typeof e.high !== 'number') throw e;
+        if (e.code === 'seq_gap') return { acceptedSeq: e.high, conflict: 'gap' };
+        if (e.code === 'fork') return { acceptedSeq: e.high, conflict: 'fork' };
+        if (e.code !== 'seq_overlap') throw e;
+        const left = await this.afterOverlap(rest, e.high, e.highHash);
+        if (left === null) return { acceptedSeq: e.high, conflict: 'fork' };
+        high = e.high;
+        rest = left;
+      }
+    }
+    return { acceptedSeq: high };
+  }
+
+  // ---------------------------------------------------------------- push (SyncTransport: queued)
+
+  private async loadAcked(): Promise<void> {
+    if (this.ackedLoaded) return;
+    const raw = await this.opts.state.get(this.key('ackedSeq'));
+    this.acked = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
+    this.ackedLoaded = true;
+  }
+
+  private async saveAcked(): Promise<void> {
+    if (this.acked !== null) await this.opts.state.set(this.key('ackedSeq'), String(this.acked));
+  }
+
+  /**
+   * Queues this device's ops (in memory) and sends what it can, retrying with backoff. Resolves
+   * once they are on the server or waiting (offline, server busy); rejects only for what retrying
+   * cannot fix (licence refused, wrong sync key, a fork, a gap the ledger cannot fill).
+   */
+  push(ops: SyncOpEnvelope[]): Promise<PushResult> {
+    const own = this.checkOwn(ops);
+    return this.serial(async () => {
+      await this.loadAcked();
+      const queue = this.outbox;
+      // Only against the queue: what the server holds is dropped at flush, once its mark is known.
+      const tail = queue[queue.length - 1]?.seq ?? 0;
+      queue.push(...[...own].sort((a, b) => a.seq - b.seq).filter((op) => op.seq > tail));
+      return this.flushNow();
+    });
+  }
+
+  /** Sends whatever is queued now (also run in the background after a failure). */
+  flush(): Promise<PushResult> {
+    return this.serial(() => this.flushNow());
+  }
+
+  private result(): PushResult {
+    return { acceptedUpTo: String(this.acked ?? 0), queued: this.outbox.length };
+  }
+
+  private async flushNow(): Promise<PushResult> {
+    await this.loadAcked();
+    const queue = this.outbox;
+    try {
+      // The server's mark is the truth: checked once per session (and after a wipe or a rekey),
+      // since the relay may have been wiped or compacted since the saved mark was written.
+      if (!this.ackedVerified && queue.length > 0) {
+        this.acked = (await this.heads()).devices[this.r.deviceId] ?? 0;
+        this.ackedVerified = true;
+        await this.saveAcked();
+      }
+      while (queue.length > 0) {
+        const acked = this.acked ?? 0;
+        let drop = 0;
+        while (drop < queue.length && (queue[drop] as ChainedSyncOp).seq <= acked) drop++;
+        if (drop > 0) {
+          queue.splice(0, drop);
+          continue;
+        }
+        const head = queue[0] as ChainedSyncOp;
+        if (head.seq > acked + 1) {
+          await this.fillGap(queue, acked, head.seq);
+          continue;
+        }
+        const chunk = this.takeChunk(queue);
+        try {
+          this.acked = await this.sendChunk(chunk, this.maxAttempts);
+        } catch (e) {
+          if (e instanceof SyncHttpError && typeof e.high === 'number' && e.code === 'seq_gap') {
+            this.acked = e.high;
+          } else if (
+            e instanceof SyncHttpError &&
+            typeof e.high === 'number' &&
+            e.code === 'seq_overlap'
+          ) {
+            // The server holds some of these (a reply lost on the way): if it is this chain, carry
+            // on after it; if not, this device's history forked.
+            if ((await this.afterOverlap(chunk, e.high, e.highHash)) === null) {
+              throw new SyncHttpError(409, 'fork', 'The relay holds a different chain', e.high);
+            }
+            this.acked = e.high;
+          } else {
+            throw e;
+          }
+        }
+        await this.saveAcked();
+      }
+      this.retryRound = 0;
+    } catch (e) {
+      if (e instanceof SyncHttpError && e.retryable) {
+        this.scheduleRetry();
+        return this.result();
+      }
+      throw e;
+    }
+    return this.result();
+  }
+
+  /** The server lacks ops before the queue's head: read them from the ledger, or give up clearly. */
+  private async fillGap(queue: ChainedSyncOp[], acked: number, headSeq: number): Promise<void> {
+    const read = this.r.readOwnOps;
+    if (!read) {
+      throw new SyncHttpError(
+        409,
+        'seq_gap',
+        `The server holds this device's ops up to ${String(acked)}; push from ${String(acked + 1)}`,
+        acked,
+      );
+    }
+    const missing = (await read(acked, SYNC_LIMITS.maxOpsPerBatch * 4)).filter(
+      (op) => op.seq > acked && op.seq < headSeq && op.deviceId === this.r.deviceId,
+    );
+    if (missing.length === 0 || missing[0]?.seq !== acked + 1) {
+      throw new SyncHttpError(409, 'seq_gap', 'The ledger cannot fill the gap', acked);
+    }
+    queue.unshift(...missing);
+  }
+
+  private takeChunk(queue: readonly ChainedSyncOp[]): ChainedSyncOp[] {
+    const out: ChainedSyncOp[] = [];
+    let bytes = 0;
+    for (const op of queue) {
+      const size = new TextEncoder().encode(JSON.stringify(op)).length + 1;
+      if (
+        out.length > 0 &&
+        (bytes + size > BATCH_PLAINTEXT_BUDGET || out.length >= SYNC_LIMITS.maxOpsPerBatch)
+      ) {
+        break;
+      }
+      if (size > BATCH_PLAINTEXT_BUDGET) {
+        throw new SyncHttpError(413, 'too_large', `Op ${op.id} is too large to sync`);
+      }
+      out.push(op);
+      bytes += size;
+      // Keep only a contiguous run.
+      const next = queue[out.length];
+      if (next && next.seq !== op.seq + 1) break;
+    }
+    return out;
+  }
+
+  private scheduleRetry(): void {
+    if (this.opts.autoRetry === false || this.closed || this.retryTimer) return;
+    const delay = this.backoffMs(Math.min(this.retryRound++, 7)) * 2;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flush().catch(() => undefined);
+    }, delay);
+  }
+
+  // ---------------------------------------------------------------- pull
+
+  /**
+   * One page of ops after `cursor`, opened and verified. Other devices' ops only, unless
+   * `includeOwnAfterSeq` asks for this device's own later ops too. Nothing is saved. A cursor this
+   * relay does not recognise (another epoch, or past its head) throws `SyncHttpError`
+   * `cursor_ahead`: start again from `null`.
+   */
+  async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
+    const page = await this.fetchBatches(cursor, options, this.r.keys);
+    return {
+      ops: page.batches.flatMap((b) => b.ops),
+      cursor: page.next,
+      more: page.more,
+      head: page.head,
+    };
+  }
+
+  /** One page of opened, verified batches, with their cursors and signatures. */
+  private async fetchBatches(
+    cursor: string | null,
+    options: PullOptions,
+    keys: SyncKeys,
+  ): Promise<{ batches: OpenedPulled[]; next: string; more: boolean; head: string }> {
+    const after = cursor ?? '0';
+    if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
+    let q = `${SYNC_PATHS.pull}?after=${after}`;
+    if (options.limit !== undefined) {
+      q += `&limit=${String(Math.max(1, Math.min(SYNC_LIMITS.maxPullOps, Math.floor(options.limit))))}`;
+    }
+    if (options.includeOwnAfterSeq !== undefined) {
+      q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
+    }
+    if (options.onlyOwn) q += '&only=own';
+    const res = (await (await this.send('GET', q)).json()) as PullResponse;
+    const batches: OpenedPulled[] = [];
+    let before = after;
+    for (const b of res.batches) {
+      try {
+        const opened = await openBatch(keys, fromB64u(b.data), this.r.deviceKey);
+        if (opened.header.d !== b.device) {
+          throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
+        }
+        const scrubbed = new Set(
+          scrubbedOffsetsOf(opened.header)
+            .map((i) => opened.ops[i]?.id)
+            .filter((x) => x !== undefined),
+        );
+        batches.push({
+          cursor: b.cursor,
+          device: b.device,
+          ops: opened.ops,
+          atts: opened.atts,
+          scrubbed,
+        });
+      } catch (e) {
+        if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
+        throw e;
+      }
+      before = b.cursor;
+    }
+    return { batches, next: res.next, more: res.more && res.next !== after, head: res.head };
+  }
+
+  // ---------------------------------------------------------------- compaction, rekey, wipe
+
+  /**
+   * Compacts the relay (ADR-026): pulls every batch up to the current head, passes each op
+   * through `scrub` (give back the ledger's stored copy: an erased patient's ops come back
+   * scrubbed), re-seals them as base segments that keep the original device signatures, and
+   * swaps them in as a new epoch. The old ciphertext, and every blob, is then deleted by the
+   * relay. Every till starts over from the new epoch (ingest skips what it has). Retries if new
+   * batches made the base stale. With `newSyncKey` it is a rekey: the base is sealed under the new
+   * key and the relay accepts only that key from then on (re-pair the remaining tills with it).
+   */
+  async compact(
+    opts: {
+      scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>;
+      newSyncKey?: Uint8Array;
+    } = {},
+  ): Promise<{ epoch: string; cursor: string }> {
+    if (opts.newSyncKey && this.r.keys.tenant === TEST_LICENCE_ID) {
+      // Test-licence pharmacies are told apart by their key id (ADR-026): a new key would be a
+      // new, empty relay, and the rekeyed base would be left where nobody can reach it.
+      throw new Error('A test licence cannot change its sync key. Pair again with a new key.');
+    }
+    const target = opts.newSyncKey
+      ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
+      : this.r.keys;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const done = await this.compactOnce(target, opts.scrub);
+        if (opts.newSyncKey) {
+          this.ready = {
+            ...this.r,
+            keys: target,
+            relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
+          };
+          this.acked = null;
+          this.ackedLoaded = false;
+          this.ackedVerified = false;
+          this.outbox = [];
+        }
+        return done;
+      } catch (e) {
+        if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
+      }
+    }
+  }
+
+  /** Rekey: `compact` under a new sync key (after removing a device). */
+  rekey(
+    newSyncKey: Uint8Array,
+    scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>,
+  ): Promise<{ epoch: string; cursor: string }> {
+    return this.compact({ newSyncKey, ...(scrub ? { scrub } : {}) });
+  }
+
+  private async compactOnce(
+    target: SyncKeys,
+    scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
+  ): Promise<{ epoch: string; cursor: string }> {
+    const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
+    interface Buf {
+      ops: ChainedSyncOp[];
+      atts: Attestation[];
+      bytes: number;
+      scrubbed: Set<string>;
+    }
+    const empty = (): Buf => ({ ops: [], atts: [], bytes: 0, scrubbed: new Set() });
+    const buffers = new Map<string, Buf>();
+    /** Ops the scrub changed: the relay records them as erased (ADR-024). */
+    const erased: { d: string; s: number }[] = [];
+    /** Parts sealed before the compaction began (sent once it has an id). */
+    const sealedEarly: Uint8Array[] = [];
+    let id: string | null = null;
+    const flush = async (device: string) => {
+      const buf = buffers.get(device);
+      if (!buf || buf.ops.length === 0) return;
+      const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
+        buf.scrubbed.has(op.id),
+      );
+      if (id === null) sealedEarly.push(sealed);
+      else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+      buffers.set(device, empty());
+    };
+    const take = async (b: OpenedPulled) => {
+      const ops: ChainedSyncOp[] = [];
+      const scrubbedHere = new Set<string>();
+      for (const op of b.ops) {
+        const kept = scrub ? await scrub(op) : op;
+        if (
+          kept.id !== op.id ||
+          kept.seq !== op.seq ||
+          kept.deviceId !== op.deviceId ||
+          kept.tenantId !== op.tenantId ||
+          kept.prevHash !== op.prevHash ||
+          kept.hash !== op.hash
+        ) {
+          throw new Error('scrub may change an op payload only, never its id, place or hash');
+        }
+        const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
+        if (changed) erased.push({ d: op.deviceId, s: op.seq });
+        if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
+          scrubbedHere.add(op.id);
+        }
+        ops.push(kept);
+      }
+      const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
+      const buf = buffers.get(b.device) ?? empty();
+      if (
+        buf.ops.length > 0 &&
+        (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
+          buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
+      ) {
+        buffers.set(b.device, buf);
+        await flush(b.device);
+      }
+      const cur = buffers.get(b.device) ?? empty();
+      cur.ops.push(...ops);
+      cur.atts.push(...b.atts);
+      cur.bytes += size;
+      for (const x of scrubbedHere) cur.scrubbed.add(x);
+      buffers.set(b.device, cur);
+    };
+    /** Pulls, scrubs and seals every batch after `from`, up to `upTo` (or the head). */
+    const readThrough = async (from: string | null, upTo: number | null) => {
+      let after = from;
+      for (;;) {
+        const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
+        for (const b of page.batches) {
+          if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
+          await take(b);
+          after = b.cursor;
+        }
+        if (!page.more) return after;
+        after = page.next;
+      }
+    };
+    // Most of the work comes first, before the compaction begins: the history is pulled,
+    // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
+    // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
+    // minutes), the few batches since are read, and the parts go up.
+    const early = await readThrough(null, null);
+    const begun = (await (
+      await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
+    ).json()) as { id: string; upTo: string };
+    id = begun.id;
+    const upTo = parseCursor(begun.upTo);
+    const read = early === null ? null : parseCursor(early);
+    if (!upTo || (read && (read.epoch !== upTo.epoch || read.n > upTo.n))) {
+      // Another compaction moved the relay on meanwhile.
+      throw new SyncHttpError(409, 'compaction_stale', 'The relay changed. Start again.');
+    }
+    // The early parts go first: per device the parts must continue the chain in order.
+    for (const sealed of sealedEarly.splice(0)) {
+      await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+    }
+    if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
+    for (const device of buffers.keys()) await flush(device);
+    return (await (
+      await this.send(
+        'POST',
+        `${SYNC_PATHS.compact}commit?id=${id}`,
+        json({ erased: erasedRanges(erased) }),
+      )
+    ).json()) as { epoch: string; cursor: string };
+  }
+
+  /**
+   * Deletes the pharmacy's whole cloud copy (all tills start over; each pushes its ledger again,
+   * which rebuilds the copy). The storage is freed. Kept: the licence revision mark, the sync key
+   * id (only the same key may write afterwards; `forgetKey` lets a newly paired key in) and the
+   * record of erased ops (an unscrubbed copy is still refused).
+   */
+  async wipe(options: { forgetKey?: boolean } = {}): Promise<{ epoch: string }> {
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        confirm: this.r.keys.tenant,
+        ...(options.forgetKey ? { forgetKey: true } : {}),
+      }),
+    );
+    const res = (await (await this.send('POST', SYNC_PATHS.wipe, body)).json()) as {
+      epoch: string;
+    };
+    this.acked = null;
+    this.ackedLoaded = false;
+    this.ackedVerified = false;
+    this.outbox = [];
+    return res;
+  }
+
+  // ---------------------------------------------------------------- head beacons
+
+  /**
+   * Publishes this till's view of every device's head (seq and hash), signed and sealed, as its
+   * beacon. Other tills compare it with what they can pull (`compareBeacons`).
+   */
+  async publishBeacon(
+    view: Readonly<Record<string, { seq: number; hash: string }>>,
+  ): Promise<void> {
+    const at = this.now();
+    const { epoch } = await this.heads();
+    const beacon: BeaconBody = { v: 1, at, devices: { ...view } };
+    await this.putBlob(
+      await beaconKeyFor(this.r.deviceId),
+      new TextEncoder().encode(JSON.stringify(beacon)),
+      at,
+    );
+    this.lastBeaconAt = { at, epoch };
+    this.beaconLoaded = true;
+    await this.opts.state.set(this.key('beaconAt'), `${String(at)}:${epoch}`);
+  }
+
+  /** When (and in which relay epoch) this till last wrote its beacon. */
+  private async loadBeaconAt(): Promise<{ at: number; epoch: string } | null> {
+    if (!this.beaconLoaded) {
+      const raw = await this.opts.state.get(this.key('beaconAt'));
+      const m = raw === null ? null : /^(\d{1,15}):([0-9a-f]{16})$/.exec(raw);
+      this.lastBeaconAt = m ? { at: Number(m[1]), epoch: m[2] as string } : null;
+      this.beaconLoaded = true;
+    }
+    return this.lastBeaconAt;
+  }
+
+  /** Every till's latest beacon, each verified (signed by the till its name belongs to). */
+  async readBeacons(): Promise<Beacon[]> {
+    const { blobs } = (await (
+      await this.send('GET', `${SYNC_PATHS.blobs}?prefix=beacon/`)
+    ).json()) as { blobs: { key: string; device: string }[] };
+    const out: Beacon[] = [];
+    for (const b of blobs) {
+      let opened: OpenedBlob;
+      try {
+        opened = await this.getBlobVerified(b.key);
+      } catch (e) {
+        if (e instanceof SyncCryptoError || (e instanceof SyncHttpError && e.status === 404)) {
+          continue;
+        }
+        throw e;
+      }
+      if ((await beaconKeyFor(opened.deviceId)) !== b.key) continue;
+      try {
+        const body = JSON.parse(new TextDecoder().decode(opened.data)) as BeaconBody;
+        if (body.v !== 1 || typeof body.at !== 'number' || typeof body.devices !== 'object')
+          continue;
+        out.push({ deviceId: opened.deviceId, at: body.at, devices: body.devices });
+      } catch {
+        continue;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Compares the other tills' beacons with this till's ledger (`local`) and the relay's heads.
+   * A `fork` is a device whose op at some seq has another hash there than here. `behind` is a
+   * device another till saw further than this till has, for longer than `graceMs`, although the
+   * relay says it holds it that far: the relay may be withholding batches from this till. (A
+   * beacon past the relay's own head is a producer that has not pushed yet: offline or over
+   * quota, nothing withheld.) `rollback` is this till's own beacon served older than it last
+   * wrote, and `missing` that beacon gone; both survive a restart. The engine shows the owner
+   * what it finds.
+   */
+  async compareBeacons(
+    local: {
+      headOf(deviceId: string): { seq: number; hash: string } | null;
+      hashAt(deviceId: string, seq: number): string | null;
+    },
+    options: { graceMs?: number } = {},
+  ): Promise<HeadFinding[]> {
+    const grace = options.graceMs ?? 10 * 60_000;
+    const now = this.now();
+    const findings: HeadFinding[] = [];
+    const mine0 = await this.loadBeaconAt();
+    const beacons = await this.readBeacons();
+    const relay = await this.heads();
+    // A compaction or wipe deletes every blob: a beacon from an earlier epoch is not owed.
+    const mineAt = mine0 !== null && mine0.epoch === relay.epoch ? mine0.at : null;
+    let sawOwn = false;
+    for (const b of beacons) {
+      if (b.deviceId === this.r.deviceId) {
+        sawOwn = true;
+        if (mineAt !== null && b.at < mineAt) {
+          findings.push({ kind: 'rollback', device: b.deviceId, reportedBy: b.deviceId, seq: 0 });
+        }
+        continue;
+      }
+      for (const [device, seen] of Object.entries(b.devices)) {
+        if (!Number.isSafeInteger(seen.seq) || typeof seen.hash !== 'string') continue;
+        const mine = local.headOf(device);
+        if (mine && mine.seq >= seen.seq) {
+          const here = local.hashAt(device, seen.seq);
+          if (here !== null && here !== seen.hash) {
+            findings.push({ kind: 'fork', device, reportedBy: b.deviceId, seq: seen.seq });
+          }
+        } else if (now - b.at > grace) {
+          if ((relay.devices[device] ?? 0) < seen.seq) continue;
+          findings.push({
+            kind: 'behind',
+            device,
+            reportedBy: b.deviceId,
+            seq: seen.seq,
+            mine: mine?.seq ?? 0,
+          });
+        }
+      }
+    }
+    if (!sawOwn && mineAt !== null) {
+      findings.push({
+        kind: 'missing',
+        device: this.r.deviceId,
+        reportedBy: this.r.deviceId,
+        seq: 0,
+      });
+    }
+    return findings;
+  }
+
+  /**
+   * Other devices' ops after `cursor`, page by page, oldest first. Each page is opened and
+   * verified before it is yielded. The cursor is NOT saved here: call `commitCursor` once the
+   * page's ops are applied, so a crash pulls them again (ingest is idempotent). A cursor this
+   * relay does not recognise starts over from the beginning (ingest skips what it has).
+   */
+  async *pull(cursor: string | null): AsyncIterable<{ ops: ChainedSyncOp[]; cursor: string }> {
+    let after: string | null = cursor;
+    for (;;) {
+      let page: PullPage;
+      try {
+        page = await this.pullPage(after);
+      } catch (e) {
+        if (e instanceof SyncHttpError && e.code === 'cursor_ahead' && after !== null) {
+          after = null;
+          continue;
+        }
+        throw e;
+      }
+      if (page.cursor !== (after ?? '0') || page.ops.length > 0) {
+        yield { ops: page.ops, cursor: page.cursor };
+      }
+      if (!page.more) return;
+      after = page.cursor;
+    }
+  }
+
+  async savedCursor(): Promise<string | null> {
+    return this.opts.state.get(this.key('pullCursor'));
+  }
+
+  /** Records that everything up to `cursor` is applied locally. Never moves back in one epoch. */
+  async commitCursor(cursor: string): Promise<void> {
+    if (!CURSOR_RE.test(cursor)) throw new Error('Not a sync cursor');
+    const prev = await this.savedCursor();
+    const p = prev === null ? null : parseCursor(prev);
+    const c = parseCursor(cursor);
+    if (p && c && p.epoch === c.epoch && p.n >= c.n) return;
+    await this.opts.state.set(this.key('pullCursor'), cursor);
+  }
+
+  async heads(): Promise<HeadsResponse> {
+    return (await (await this.send('GET', SYNC_PATHS.heads)).json()) as HeadsResponse;
+  }
+
+  // ---------------------------------------------------------------- pairing
+
+  /**
+   * Registers a fresh pairing token (valid 24 hours) and returns it. Put it in the pairing QR: a
+   * device the vendor adds later proves it holds it when it fetches its licence
+   * (`fetchLicenceForDevice`), so that endpoint is useless to anyone without the QR.
+   */
+  async createPairingToken(): Promise<string> {
+    const raw = new Uint8Array(24);
+    crypto.getRandomValues(raw);
+    const token = toB64u(raw);
+    const body = new TextEncoder().encode(JSON.stringify({ hash: await sha256Hex(token) }));
+    await this.send('POST', SYNC_PATHS.pairing, body);
+    return token;
+  }
+
+  // ---------------------------------------------------------------- blobs
+
+  /**
+   * Stores a blob sealed and signed by this device. `version` (default: now) must not go down for
+   * one name; a snapshot is `snapshot/<this device>`.
+   */
+  /**
+   * Stores a sealed blob. A snapshot (`snapshot/…`) states the cursor its ledger has ingested
+   * through (`ingestedCursor`, default the saved pull cursor): once the relay has recorded an
+   * erasure, it refuses a snapshot from a till that has not ingested through the last
+   * compaction's base (its ledger may still hold the erased data).
+   */
+  async putBlob(
+    key: string,
+    data: Uint8Array,
+    version: number = this.now(),
+    options: { ingestedCursor?: string | null } = {},
+  ): Promise<void> {
+    if (!BLOB_KEY_RE.test(key)) throw new Error('Not a valid file name');
+    const sealed = await sealBlob(this.r.keys, this.r.deviceId, key, data, version, this.r.signer);
+    if (sealed.length > SYNC_LIMITS.maxBlobBytes) throw new Error('The file is too large to sync');
+    let path = `${SYNC_PATHS.blob}${key}`;
+    if (key.startsWith('snapshot/')) {
+      const through =
+        options.ingestedCursor !== undefined ? options.ingestedCursor : await this.savedCursor();
+      if (through !== null && CURSOR_RE.test(through)) path += `?ingested=${through}`;
+    }
+    await this.send('PUT', path, sealed);
+  }
+
+  /** The blob's bytes, its writer verified (`getBlobVerified` also says who and which version). */
+  async getBlob(key: string): Promise<Uint8Array> {
+    return (await this.getBlobVerified(key)).data;
+  }
+
+  async getBlobVerified(key: string): Promise<OpenedBlob> {
+    if (!BLOB_KEY_RE.test(key)) throw new Error('Not a valid file name');
+    const res = await this.send('GET', `${SYNC_PATHS.blob}${key}`);
+    return openBlob(this.r.keys, key, new Uint8Array(await res.arrayBuffer()), this.r.deviceKey);
+  }
+
+  // ---------------------------------------------------------------- notifications
+
+  /**
+   * Calls `onNew(cursor)` when the relay holds something past the caller's position (`after`,
+   * e.g. the engine's cursor) and past what was already announced. Uses a WebSocket (a short
+   * single-use ticket from an authenticated request, since a browser cannot sign a WebSocket); with
+   * no WebSocket, or after repeated failures, it asks `wait` (which answers at once) every
+   * `POLL_IDLE_MS` while nothing is new. The message carries a cursor only.
+   */
+  subscribe(
+    onNew: (cursor: string) => void,
+    options: {
+      /** Where the caller has pulled to (the engine's own cursor); news is anything past it. */
+      after?: () => string | null;
+    } = {},
+  ): () => void {
+    let stopped = false;
+    let socket: WebSocketLike | null = null;
+    let failures = 0;
+    let last: string | null = null;
+    /** The later of what was already announced and what the caller has pulled. */
+    const floor = (): string | null => {
+      const a = options.after?.() ?? null;
+      if (a !== null && CURSOR_RE.test(a) && (last === null || cursorAfter(a, last))) return a;
+      return last;
+    };
+    const notify = (cursor: unknown): boolean => {
+      if (typeof cursor !== 'string' || !CURSOR_RE.test(cursor)) return false;
+      if (!cursorAfter(cursor, floor())) return false;
+      last = cursor;
+      onNew(cursor);
+      return true;
+    };
+    const poll = async () => {
+      let attempt = 0;
+      while (!stopped && !this.closed) {
+        try {
+          const res = (await (
+            await this.once('GET', `${SYNC_PATHS.wait}?after=${floor() ?? '0'}`)
+          ).json()) as { head: string };
+          attempt = 0;
+          notify(res.head);
+          await this.sleep(POLL_IDLE_MS);
+        } catch (e) {
+          if (e instanceof SyncHttpError && !e.retryable) return;
+          await this.sleep(this.backoffMs(Math.min(attempt++, 6)));
+        }
+      }
+    };
+    const connect = async () => {
+      if (stopped || this.closed) return;
+      const factory = this.opts.webSocket;
+      if (!factory || failures >= 3) {
+        void poll();
+        return;
+      }
+      let opened = false;
+      try {
+        const { ticket } = (await (await this.once('POST', SYNC_PATHS.ticket)).json()) as {
+          ticket: string;
+        };
+        const base = new URL(this.opts.baseUrl);
+        base.protocol = base.protocol === 'http:' ? 'ws:' : 'wss:';
+        const url = new URL(SYNC_PATHS.ws, base);
+        url.searchParams.set('ticket', ticket);
+        socket = factory(url.toString());
+        socket.onopen = () => {
+          opened = true;
+          failures = 0;
+        };
+        socket.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as { op?: unknown; cursor?: unknown };
+            if (msg.op === 'new' || msg.op === 'ready') notify(msg.cursor);
+          } catch {
+            // Ignore anything unreadable.
+          }
+        };
+        socket.onerror = () => undefined;
+        socket.onclose = () => {
+          socket = null;
+          if (stopped) return;
+          if (!opened) failures++;
+          void this.sleep(this.backoffMs(Math.min(failures, 6))).then(connect);
+        };
+      } catch (e) {
+        if (e instanceof SyncHttpError && !e.retryable && e.code !== 'not_enabled') {
+          // No ticket service (e.g. 503 without a ticket key): poll instead.
+          failures = 3;
+        } else if (e instanceof SyncHttpError && !e.retryable) {
+          return;
+        } else {
+          failures++;
+          await this.sleep(this.backoffMs(Math.min(failures, 6)));
+        }
+        void connect();
+      }
+    };
+    void connect();
+    return () => {
+      stopped = true;
+      try {
+        socket?.close(1000, 'bye');
+      } catch {
+        // Already closed.
+      }
+    };
+  }
+
+  /** Stops background retries (subscriptions are stopped by their own unsubscribe). */
+  close(): void {
+    this.closed = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+}
+
+/** `sha256(origin | licenceId | kid)`, first 16 bytes in hex. */
+export async function relayIdOf(baseUrl: string, licenceId: string, kid: string): Promise<string> {
+  return (await sha256Hex(`${new URL(baseUrl).origin}|${licenceId}|${kid}`)).slice(0, 32);
+}
+
+/**
+ * For a device the vendor has just added (a phone joining): fetches the newest licence revision
+ * that lists it, proving it holds its device key AND the pairing token from the pairing QR.
+ * Returns the licence JSON text, or null when the server has none listing this device (or the
+ * token is unknown or expired). Install it only after verifying it as usual.
+ */
+export async function fetchLicenceForDevice(input: {
+  baseUrl: string;
+  licenceId: string;
+  deviceId: string;
+  /** From the pairing QR (`createPairingToken` on a paired till). */
+  pairingToken: string;
+  /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`). */
+  kid: string;
+  signer: DeviceProofSigner;
+  fetch?: (request: Request) => Promise<Response>;
+}): Promise<string | null> {
+  if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
+  const nonceBytes = new Uint8Array(16);
+  crypto.getRandomValues(nonceBytes);
+  const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const body = new TextEncoder().encode(
+    JSON.stringify({
+      licenceId: input.licenceId,
+      deviceId: input.deviceId,
+      kid: input.kid,
+      token: input.pairingToken,
+      nonce,
+    }),
+  );
+  const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
+  const doFetch = input.fetch ?? ((r: Request) => fetch(r));
+  let res: Response;
+  try {
+    res = await doFetch(
+      new Request(new URL(SYNC_PATHS.licence, input.baseUrl).toString(), {
+        method: 'POST',
+        headers: { [SYNC_DEVICE_HEADER]: proof, 'content-type': 'application/json' },
+        body,
+      }),
+    );
+  } catch {
+    throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new SyncHttpError(
+      res.status,
+      res.status === 503 ? 'not_enabled' : res.status >= 500 ? 'server' : 'invalid_request',
+      'The licence could not be fetched',
+    );
+  }
+  return ((await res.json()) as { licence: string }).licence;
+}
+
+export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {
+  return new CloudSyncTransport(opts);
+}
+
+/**
+ * The interface the sync engine (ADR-025) drives. The engine keeps the cursor and the pushed seq in
+ * its own ledger table, keyed by `relayId`, in the same transaction as the ingest, so this adapter
+ * keeps no state of its own beyond the last cursor its `pull` returned (for `subscribe`).
+ */
+export interface CloudOpRelay {
+  readonly kind: 'cloud';
+  /** Key the engine's sync state by this (see `CloudSyncTransport.relayId`). */
+  readonly relayId: string;
+  /** See `RelayPushResult`: branch on `conflict`. */
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
+  /**
+   * One page after `cursor`. `reset: true` means the relay did not recognise the cursor (it was
+   * re-created, or this is another server) and the page starts from the beginning: keep
+   * ingesting (it is idempotent) and store the new cursor.
+   */
+  pull(
+    cursor: string | null,
+    limit: number,
+    options?: { includeOwnAfterSeq?: number },
+  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean; reset?: true }>;
+  /** Calls `onNew(cursor)` when the relay holds something past the cursor `pull` last returned. */
+  subscribe(onNew: (cursor: string) => void): () => void;
+}
+
+/** Wraps an initialised cloud transport for the engine: one shot, no queue, nothing persisted. */
+export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
+  let pulledTo: string | null = null;
+  return {
+    kind: 'cloud',
+    get relayId() {
+      return transport.relayId;
+    },
+    subscribe: (onNew) => transport.subscribe(onNew, { after: () => pulledTo }),
+    push: (deviceId, ops) => {
+      if (deviceId !== transport.deviceId) {
+        return Promise.reject(new Error('The relay pushes only its own device'));
+      }
+      return transport.pushOnce(ops);
+    },
+    pull: async (cursor, limit, options = {}) => {
+      const opts = {
+        limit,
+        ...(options.includeOwnAfterSeq !== undefined
+          ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
+          : {}),
+      };
+      let reset = false;
+      let page: PullPage;
+      try {
+        page = await transport.pullPage(cursor, opts);
+      } catch (e) {
+        if (!(e instanceof SyncHttpError) || e.code !== 'cursor_ahead' || cursor === null) throw e;
+        reset = true;
+        page = await transport.pullPage(null, opts);
+      }
+      if (pulledTo === null || reset || cursorAfter(page.cursor, pulledTo)) pulledTo = page.cursor;
+      return {
+        ops: page.ops,
+        cursor: page.cursor,
+        more: page.more,
+        ...(reset ? { reset: true as const } : {}),
+      };
+    },
+  };
+}
