@@ -55,21 +55,7 @@
   --rail-w: 84px;
   --rail-wide: 224px;
   --test-strip-h: 0px;
-  --brand-primary: #0e7490;
-  --brand-primary-rgb: 14 116 144;
-  --brand-primary-50: #f1f7f8;
-  --brand-primary-100: #ddecef;
-  --brand-primary-200: #cce2e8;
-  --brand-primary-700: #0d6b85;
-  --brand-primary-800: #0b5c73;
-  --brand-primary-900: #09485b;
-  --brand-selected-dark: #133029;
-  --brand-secondary: var(--brand-primary-800);
-  --brand-secondary-rgb: 11 92 115;
-  --brand-accent: #d7ad66;
-  --brand-accent-rgb: 215 173 102;
-  --brand-surface: #eaf0ec;
-  --brand-on-primary: #ffffff;
+  /* Brand defaults live in index.css (one source); applyBrandTokens overrides them at start-up. */
   --fg-on-brand: var(--brand-on-primary);
   --accent: var(--brand-primary-700);
   --accent-ink: var(--brand-primary-800);
@@ -322,7 +308,8 @@
 @media (prefers-reduced-motion: reduce),
   (prefers-reduced-transparency: reduce),
   (prefers-contrast: more) {
-  :root {
+  /* :root:root so these beat the dark-theme blocks above (same specificity, later wins). */
+  :root:root {
     --bf: none;
     --bf-strong: none;
     --glass-0: var(--glass-solid-0);
@@ -338,7 +325,7 @@
   }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root {
+  :root:root {
     --glass-0: var(--glass-solid-0);
     --glass-1: var(--glass-solid-1);
     --glass-2: var(--glass-solid-2);

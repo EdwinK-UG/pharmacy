@@ -53,7 +53,7 @@ export function safeBrandTokens(raw: string): Record<string, string> {
   };
 }
 
-/** Replacement for apps/web/src/brand/apply.ts; keeps its public API. */
+/** Everything the design system derives from a brand pack's colours (pure, unit-tested). */
 export function designTokensFor(colors: BrandPack['colors']): Record<string, string> {
   const base = deriveBrandTokens(colors); // Retains existing validation and accent/background tokens.
   return {
@@ -62,6 +62,11 @@ export function designTokensFor(colors: BrandPack['colors']): Record<string, str
     '--brand-accent-rgb': rgb(colors.accent).join(' '),
   };
 }
+/**
+ * Applies the active brand pack as CSS custom properties on :root (PLAN §14.2: runtime theming
+ * with design tokens). The Tailwind theme and ui/ds.css map onto these, so any build can show any
+ * pack's colours without rebuilding.
+ */
 export function applyBrandTokens(pack: BrandPack, root: HTMLElement = document.documentElement) {
   for (const [name, value] of Object.entries(designTokensFor(pack.colors)))
     root.style.setProperty(name, value);
