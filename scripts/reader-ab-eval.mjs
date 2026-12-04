@@ -21,6 +21,9 @@
  *                        for a partial one only its truth rows count (an extra predicted line is not
  *                        an error). `page` matches the image order (1-based, or 0-based if a 0 occurs).
  *                        `uncertain` (array of field names, or true) excludes those fields.
+ *                        `images` entries may also be objects { file, page, role }: ordered by
+ *                        `page`, and one whose `role` starts with "duplicate" is skipped. Lines
+ *                        without a `page` on a single-image invoice are put on page 1.
  *   --images-root <dir>  folder the truth image paths are relative to (required unless --dry-run)
  *   --arms A,B,C         arms to run; A is always needed (default A,B,C)
  *   --repeats N          calls per invoice page per arm (default 3)
@@ -53,8 +56,8 @@
  * model did not give (unmatched, or the call was truncated / unparsable / refused) is an error in
  * every field, so failing on hard pages can never look better. Per line: description, pack, qty,
  * free_qty, batch (exact, and a case/space-insensitive score), expiry, unit_price, amount. Per
- * invoice, merged across pages as the app does: supplier (similarity), invoice_number (exact after
- * trim), invoice_date, total (numeric).
+ * invoice, merged across pages as the app does: supplier (token containment, legal suffixes dropped, threshold 0.8), invoice_number (exact after
+ * trim), invoice_date (the truth's printed date, day-first, read to ISO), total (numeric).
  *
  * Infrastructure failures (errored/expired/canceled batch requests, network errors) are retried
  * (batch, batch again, then sync, bounded) and are never scored as a model miss. If any call is
@@ -94,12 +97,14 @@ import {
   DEFAULT_DESCRIPTION_THRESHOLD,
   NON_INFERIORITY_MARGIN_PP,
   RATES,
+  SUPPLIER_CONTAINMENT_THRESHOLD,
   analyse,
   callCost,
   callCounts,
   estimateCost,
   isPartialStatus,
   loadTruthDir,
+  resolveImagePath,
   headerCounts,
   pageHeaderStates,
   placebo,
@@ -295,7 +300,10 @@ async function main() {
     return;
   }
   validate(args);
-  const { invoices, skipped, unreadable } = loadTruthDir(args.truth, args.limit);
+  const { invoices, skipped, unreadable, headerUnscorable, headerWarnings } = loadTruthDir(
+    args.truth,
+    args.limit,
+  );
   if (invoices.length === 0) throw new EvalError('No scorable invoice in the truth folder');
   const layouts = invoices.map((inv) => truthLinesByImage(inv));
   const unscorableTruthLines = layouts.reduce((s, l) => s + l.unscorable, 0);
@@ -314,7 +322,7 @@ async function main() {
     const linesPerCall = truthLineCount / Math.max(1, callsPerArm / args.repeats);
     let total = 0;
     console.log(
-      `Invoices to score: ${invoices.length} (skipped by status: ${JSON.stringify(skipped)}, unreadable: ${unreadable}, truth lines without a usable page: ${unscorableTruthLines})`,
+      `Invoices to score: ${invoices.length} (skipped by status: ${JSON.stringify(skipped)}, unreadable: ${unreadable}, truth lines without a usable page: ${unscorableTruthLines}, truth header not scorable: ${JSON.stringify(headerUnscorable)}, header warnings: ${JSON.stringify(headerWarnings)})`,
     );
     console.log(
       `Requests: ${callsPerArm * args.arms.length} (${callsPerArm} per arm x ${args.arms.length} arms; ${args.repeats} repeats)`,
@@ -398,10 +406,8 @@ async function main() {
         images.set(
           k,
           (async () => {
-            const path = resolve(imagesRoot, invoices[ii].images[pi]);
-            if (relative(imagesRoot, path).startsWith('..')) {
-              throw new EvalError(`Image path of invoice #${ii} leaves --images-root`);
-            }
+            const path = resolveImagePath(imagesRoot, invoices[ii].images[pi]);
+            if (!path) throw new EvalError(`Image path of invoice #${ii} leaves --images-root`);
             try {
               return await resizer.resize(readFileSync(path), mimeOf(path), longEdge);
             } catch {
@@ -643,6 +649,7 @@ async function main() {
         bootstrap_seed: BOOTSTRAP_SEED,
         non_inferiority_margin_pp: NON_INFERIORITY_MARGIN_PP,
         description_similarity_threshold: args.descThreshold,
+        supplier_containment_threshold: SUPPLIER_CONTAINMENT_THRESHOLD,
         image_long_edge: longEdge,
         jpeg_quality: 0.85,
         rates_usd_per_million: {
@@ -656,6 +663,9 @@ async function main() {
         invoices_partial: invoices.filter((i) => isPartialStatus(i.line_items_status)).length,
         skipped_by_status: skipped,
         unreadable_truth_files: unreadable,
+        // Invoices whose truth header field cannot be scored (counts only; the field is left out).
+        header_unscorable: headerUnscorable,
+        header_warnings: headerWarnings,
         truth_lines: truthLineCount,
         unscorable_truth_lines: unscorableTruthLines,
         calls: jobs.length,
@@ -705,6 +715,16 @@ function sumCounts(a, b) {
 
 /** Aggregates only: rates, CIs, tokens, cost. */
 function printSummary(report, arms) {
+  const hu = report.counts.header_unscorable;
+  const hw = report.counts.header_warnings;
+  if (Object.values(hu).some((n) => n > 0)) {
+    console.log(`Truth header fields not scorable (left out), invoices: ${JSON.stringify(hu)}`);
+  }
+  if (Object.values(hw).some((n) => n > 0)) {
+    console.log(
+      `WARNING truth dates to check, invoices: ${JSON.stringify(hw)} (year outside 2015-2035, or looks like YY-MM-DD)`,
+    );
+  }
   console.log('\nCost per arm');
   for (const a of arms) {
     const c = report.cost[a];
@@ -717,6 +737,9 @@ function printSummary(report, arms) {
       `\nINCOMPLETE: ${report.counts.calls_missing_after_retries} call(s) never completed after retries. No verdict. Re-run with --resume.`,
     );
     return;
+  }
+  for (const a of arms) {
+    for (const w of report.analysis.arms[a].warnings ?? []) console.log(`\nWARNING arm ${a}: ${w}`);
   }
   for (const a of arms) {
     const v = report.analysis.arms[a].vs_reference;

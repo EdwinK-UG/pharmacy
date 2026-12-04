@@ -21,6 +21,7 @@ import {
   type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
+import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
@@ -97,6 +98,29 @@ export interface CloudTransportOptions {
   maxAttempts?: number;
   /** Retry the outbox in the background after a failed flush (default true). */
   autoRetry?: boolean;
+  /**
+   * Makes the store where a compaction keeps the base parts it seals before it begins (default:
+   * memory). The sealed history can be as large as the pharmacy's cloud copy, so pass
+   * `opfsOrMemorySpool` (the function itself) in the web app and the desktop webview, or a spool
+   * on the desktop shell's file system. It is called once per run, while the run holds the
+   * device's compaction lock.
+   */
+  spool?: () => Promise<PartSpool>;
+}
+
+/**
+ * A compaction or rekey that ran out of time (the relay answered `compaction_expired`): the relay
+ * drops a compaction an hour after its begin, and a rekey holds the other tills for at most 20
+ * minutes. The line is too slow; retrying on it would fail again. `ownerMessage` is for the owner.
+ */
+export class CompactionTooSlowError extends Error {
+  readonly ownerMessage =
+    'The internet connection is too slow to finish updating the cloud copy. Try again on a ' +
+    'faster connection. For a key change, first ask staff to close the app on the other tills.';
+  constructor(readonly elapsedMs: number | null) {
+    super('The compaction could not finish in time on this connection');
+    this.name = 'CompactionTooSlowError';
+  }
 }
 
 export interface CloudInit {
@@ -758,6 +782,17 @@ export class CloudSyncTransport implements SyncTransport {
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
+    // One compaction at a time per device: two would share and delete each other's parts.
+    return singleFlight(COMPACTION_LOCK, () => this.compactRuns(target, opts));
+  }
+
+  private async compactRuns(
+    target: SyncKeys,
+    opts: {
+      scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>;
+      newSyncKey?: Uint8Array;
+    },
+  ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
         const done = await this.compactOnce(target, opts.scrub);
@@ -774,6 +809,7 @@ export class CloudSyncTransport implements SyncTransport {
         }
         return done;
       } catch (e) {
+        if (e instanceof CompactionTooSlowError) throw e;
         if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
       }
     }
@@ -802,100 +838,114 @@ export class CloudSyncTransport implements SyncTransport {
     const buffers = new Map<string, Buf>();
     /** Ops the scrub changed: the relay records them as erased (ADR-024). */
     const erased: { d: string; s: number }[] = [];
-    /** Parts sealed before the compaction began (sent once it has an id). */
-    const sealedEarly: Uint8Array[] = [];
+    /** Parts sealed before the compaction began: spooled (not held), streamed up once it has an id. */
+    const spool = await (this.opts.spool ?? (() => Promise.resolve(memoryPartSpool())))();
+    let spooled = 0;
     let id: string | null = null;
-    const flush = async (device: string) => {
-      const buf = buffers.get(device);
-      if (!buf || buf.ops.length === 0) return;
-      const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
-        buf.scrubbed.has(op.id),
-      );
-      if (id === null) sealedEarly.push(sealed);
-      else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
-      buffers.set(device, empty());
-    };
-    const take = async (b: OpenedPulled) => {
-      const ops: ChainedSyncOp[] = [];
-      const scrubbedHere = new Set<string>();
-      for (const op of b.ops) {
-        const kept = scrub ? await scrub(op) : op;
+    let beganAt: number | null = null;
+    try {
+      const flush = async (device: string) => {
+        const buf = buffers.get(device);
+        if (!buf || buf.ops.length === 0) return;
+        const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
+          buf.scrubbed.has(op.id),
+        );
+        if (id === null) await spool.put(spooled++, sealed);
+        else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+        buffers.set(device, empty());
+      };
+      const take = async (b: OpenedPulled) => {
+        const ops: ChainedSyncOp[] = [];
+        const scrubbedHere = new Set<string>();
+        for (const op of b.ops) {
+          const kept = scrub ? await scrub(op) : op;
+          if (
+            kept.id !== op.id ||
+            kept.seq !== op.seq ||
+            kept.deviceId !== op.deviceId ||
+            kept.tenantId !== op.tenantId ||
+            kept.prevHash !== op.prevHash ||
+            kept.hash !== op.hash
+          ) {
+            throw new Error('scrub may change an op payload only, never its id, place or hash');
+          }
+          const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
+          if (changed) erased.push({ d: op.deviceId, s: op.seq });
+          if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
+            scrubbedHere.add(op.id);
+          }
+          ops.push(kept);
+        }
+        const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
+        const buf = buffers.get(b.device) ?? empty();
         if (
-          kept.id !== op.id ||
-          kept.seq !== op.seq ||
-          kept.deviceId !== op.deviceId ||
-          kept.tenantId !== op.tenantId ||
-          kept.prevHash !== op.prevHash ||
-          kept.hash !== op.hash
+          buf.ops.length > 0 &&
+          (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
+            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
         ) {
-          throw new Error('scrub may change an op payload only, never its id, place or hash');
+          buffers.set(b.device, buf);
+          await flush(b.device);
         }
-        const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
-        if (changed) erased.push({ d: op.deviceId, s: op.seq });
-        if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
-          scrubbedHere.add(op.id);
+        const cur = buffers.get(b.device) ?? empty();
+        cur.ops.push(...ops);
+        cur.atts.push(...b.atts);
+        cur.bytes += size;
+        for (const x of scrubbedHere) cur.scrubbed.add(x);
+        buffers.set(b.device, cur);
+      };
+      /** Pulls, scrubs and seals every batch after `from`, up to `upTo` (or the head). */
+      const readThrough = async (from: string | null, upTo: number | null) => {
+        let after = from;
+        for (;;) {
+          const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
+          for (const b of page.batches) {
+            if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
+            await take(b);
+            after = b.cursor;
+          }
+          if (!page.more) return after;
+          after = page.next;
         }
-        ops.push(kept);
+      };
+      // Most of the work comes first, before the compaction begins: the history is pulled,
+      // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
+      // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
+      // minutes), the few batches since are read, and the parts go up.
+      const early = await readThrough(null, null);
+      const begun = (await (
+        await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
+      ).json()) as { id: string; upTo: string };
+      id = begun.id;
+      beganAt = this.now();
+      const upTo = parseCursor(begun.upTo);
+      const read = early === null ? null : parseCursor(early);
+      if (!upTo || (read && (read.epoch !== upTo.epoch || read.n > upTo.n))) {
+        // Another compaction moved the relay on meanwhile.
+        throw new SyncHttpError(409, 'compaction_stale', 'The relay changed. Start again.');
       }
-      const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
-      const buf = buffers.get(b.device) ?? empty();
-      if (
-        buf.ops.length > 0 &&
-        (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
-          buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
-      ) {
-        buffers.set(b.device, buf);
-        await flush(b.device);
+      // The early parts go first: per device the parts must continue the chain in order.
+      for (let i = 0; i < spooled; i++) {
+        await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, await spool.get(i));
       }
-      const cur = buffers.get(b.device) ?? empty();
-      cur.ops.push(...ops);
-      cur.atts.push(...b.atts);
-      cur.bytes += size;
-      for (const x of scrubbedHere) cur.scrubbed.add(x);
-      buffers.set(b.device, cur);
-    };
-    /** Pulls, scrubs and seals every batch after `from`, up to `upTo` (or the head). */
-    const readThrough = async (from: string | null, upTo: number | null) => {
-      let after = from;
-      for (;;) {
-        const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
-        for (const b of page.batches) {
-          if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
-          await take(b);
-          after = b.cursor;
-        }
-        if (!page.more) return after;
-        after = page.next;
+      if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
+      for (const device of buffers.keys()) await flush(device);
+      return (await (
+        await this.send(
+          'POST',
+          `${SYNC_PATHS.compact}commit?id=${id}`,
+          json({ erased: erasedRanges(erased) }),
+        )
+      ).json()) as { epoch: string; cursor: string };
+    } catch (e) {
+      // Out of time (ADR-026): retrying on the same line would only use up the day's budget.
+      // Any other `compaction_stale` (another till's compaction, a wipe) is retried as before.
+      if (e instanceof SyncHttpError && e.code === 'compaction_expired') {
+        throw new CompactionTooSlowError(beganAt === null ? null : this.now() - beganAt);
       }
-    };
-    // Most of the work comes first, before the compaction begins: the history is pulled,
-    // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
-    // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
-    // minutes), the few batches since are read, and the parts go up.
-    const early = await readThrough(null, null);
-    const begun = (await (
-      await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
-    ).json()) as { id: string; upTo: string };
-    id = begun.id;
-    const upTo = parseCursor(begun.upTo);
-    const read = early === null ? null : parseCursor(early);
-    if (!upTo || (read && (read.epoch !== upTo.epoch || read.n > upTo.n))) {
-      // Another compaction moved the relay on meanwhile.
-      throw new SyncHttpError(409, 'compaction_stale', 'The relay changed. Start again.');
+      throw e;
+    } finally {
+      await spool.clear();
     }
-    // The early parts go first: per device the parts must continue the chain in order.
-    for (const sealed of sealedEarly.splice(0)) {
-      await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
-    }
-    if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
-    for (const device of buffers.keys()) await flush(device);
-    return (await (
-      await this.send(
-        'POST',
-        `${SYNC_PATHS.compact}commit?id=${id}`,
-        json({ erased: erasedRanges(erased) }),
-      )
-    ).json()) as { epoch: string; cursor: string };
   }
 
   /**

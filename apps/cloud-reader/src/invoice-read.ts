@@ -26,7 +26,7 @@ export const invoicePromptFor = (format: InvoiceFormat): string =>
 
 /** The JSON reply keeps the plain version, so existing clients and logs see no change. */
 export const promptVersionFor = (kind: 'pack' | 'invoice', format: InvoiceFormat): string =>
-  kind === 'invoice' && format === 'compact' ? `${PROMPT_VERSION}+compact1` : PROMPT_VERSION;
+  kind === 'invoice' && format === 'compact' ? `${PROMPT_VERSION}+compact2` : PROMPT_VERSION;
 
 export interface InvoiceReply {
   /** What `normalizeInvoicePage` takes. */

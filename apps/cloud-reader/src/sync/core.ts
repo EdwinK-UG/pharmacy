@@ -136,6 +136,8 @@ interface Meta {
   erased?: boolean;
   /** The last committed compaction: a retried commit (a lost reply) gets the same answer. */
   lastCommit?: { id: string; cursor: string; epoch: string };
+  /** Ids of the last compactions dropped for running out of time (`compaction_expired`). */
+  expired?: string[];
 }
 
 /** The first, bounded form of the erased record (a single row); read and folded into blocks. */
@@ -287,6 +289,9 @@ const fail = (
   ...(high !== undefined ? { high } : {}),
   ...(highHash !== undefined ? { highHash } : {}),
 });
+
+/** The last few expired compaction ids, with `id` added. */
+const expiredWith = (meta: Meta, id: string): string[] => [...(meta.expired ?? []), id].slice(-8);
 
 const rekeyBusy = (): Fail =>
   fail(409, 'rekey_in_progress', "The pharmacy's sync key is being changed. Try again shortly.");
@@ -906,6 +911,8 @@ export class TenantSyncCore {
       }
       // An abandoned staging that wrote nothing leaves nothing to delete.
       if (prior && prior.next > 1) meta.garbage = [...(meta.garbage ?? []), prior.epoch];
+      if (prior && now - prior.startedAt > STAGING_TTL_MS)
+        meta.expired = expiredWith(meta, prior.id);
       const row: StagingRow = {
         id: newEpoch() + newEpoch(),
         epoch: newEpoch(),
@@ -932,10 +939,22 @@ export class TenantSyncCore {
     return r;
   }
 
-  private async staging(tx: SyncStorage, id: string, now: number): Promise<StagingRow | null> {
+  /**
+   * The compaction `id`, or why it is gone: `compaction_expired` when it ran out of time (the
+   * relay drops a compaction an hour after its begin: the line was too slow; retrying on it would
+   * fail again), else `compaction_stale` (another till's compaction replaced it, or a wipe).
+   */
+  private async staging(tx: SyncStorage, id: string, now: number): Promise<StagingRow | Fail> {
     const row = await tx.get<StagingRow>('S');
-    if (!row || row.id !== id || now - row.startedAt > STAGING_TTL_MS) return null;
-    return row;
+    if (row && row.id === id) {
+      if (now - row.startedAt <= STAGING_TTL_MS) return row;
+      return fail(409, 'compaction_expired', 'The compaction ran out of time on this connection.');
+    }
+    const meta = await tx.get<Meta>('m');
+    if (meta?.expired?.includes(id)) {
+      return fail(409, 'compaction_expired', 'The compaction ran out of time on this connection.');
+    }
+    return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
   }
 
   /**
@@ -957,7 +976,7 @@ export class TenantSyncCore {
     if (h.t !== this.tenant) return fail(403, 'wrong_tenant', 'The part is for another pharmacy');
     return this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
-      if (!st) return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
+      if (!('id' in st)) return st;
       if (h.kid !== st.kid) return fail(409, 'wrong_key', 'The part is sealed under another key');
       const meta = await this.meta(now, tx);
       // A base holds only what the relay holds: devices it knows, up to their heads. (So a till
@@ -1021,12 +1040,12 @@ export class TenantSyncCore {
     const r = await this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
       const meta = await this.meta(now, tx);
-      if (!st) {
+      if (!('id' in st)) {
         const last = meta.lastCommit;
         if (last?.id === id && last.epoch === meta.epoch) {
           return { ok: true as const, cursor: last.cursor, epoch: last.epoch };
         }
-        return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
+        return st;
       }
       const tailRows = [
         ...(
@@ -1038,6 +1057,14 @@ export class TenantSyncCore {
       ].filter((row) => row.cursor <= meta.head);
       const stale = (msg: string) => fail(409, 'compaction_stale', msg);
       if (st.kid !== meta.kid && meta.kid !== null && tailRows.length > 0) {
+        // Past its longest hold, old-key writes got in: the upload was too slow for the hold.
+        if (now - st.startedAt > STAGING_LEASE_MAX_MS) {
+          return fail(
+            409,
+            'compaction_expired',
+            'The key change took longer than other tills can be held; they wrote meanwhile.',
+          );
+        }
         return stale('New batches arrived under the old key. Start the rekey again.');
       }
       const firstTail = new Map<string, BatchRow>();
@@ -1185,8 +1212,10 @@ export class TenantSyncCore {
     const meta = await this.store.get<Meta>('m');
     if (!meta) return false;
     const garbage = [...(meta.garbage ?? [])];
+    let expired = meta.expired;
     if (st && now - st.startedAt > STAGING_TTL_MS) {
       if (st.next > 1) garbage.push(st.epoch);
+      expired = expiredWith(meta, st.id);
       await this.store.delete('S');
     }
     let deleted = 0;
@@ -1208,13 +1237,17 @@ export class TenantSyncCore {
       if (rest) break;
       garbage.shift();
     }
-    if (garbage.length !== (meta.garbage ?? []).length || deleted > 0) {
+    if (garbage.length !== (meta.garbage ?? []).length || deleted > 0 || expired !== meta.expired) {
       const latest = (await this.store.get<Meta>('m')) ?? meta;
       // Only drop what this run finished: a compaction may have added an epoch meanwhile.
       const finished = (meta.garbage ?? []).filter((e) => !garbage.includes(e));
       const kept = (latest.garbage ?? []).filter((e) => !finished.includes(e));
       const added = garbage.filter((e) => !kept.includes(e));
-      await this.store.put('m', { ...latest, garbage: [...kept, ...added] });
+      await this.store.put('m', {
+        ...latest,
+        garbage: [...kept, ...added],
+        ...(expired ? { expired } : {}),
+      });
     }
     return garbage.length > 0;
   }

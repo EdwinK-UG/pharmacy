@@ -447,6 +447,11 @@ export type SyncErrorCode =
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'
+  /**
+   * The compaction ran out of time (the relay drops one an hour after its begin, and a rekey
+   * holds other tills for at most 20 minutes): the line is too slow. Not retried.
+   */
+  | 'compaction_expired'
   /** Another till's compaction is under way: try again in a few minutes (retryable). */
   | 'compaction_busy'
   /** The pharmacy's sync key is being changed: old-key writes wait (retryable). */
