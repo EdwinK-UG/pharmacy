@@ -6,7 +6,9 @@ import {
   openApp,
   openShiftOnPos,
   seedUsers,
+  OWNER,
   signIn,
+  switchTo,
   waitForSearchReady,
 } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
@@ -74,7 +76,10 @@ async function expectNoSidewaysScroll(page: Page): Promise<void> {
   expect(over).toBeLessThanOrEqual(0);
 }
 
-/** Every visible button and field in `selector` is at least 44px each way (checkboxes aside). */
+/**
+ * Every visible button and field in `selector` is at least 44px each way (checkboxes aside), and
+ * every text field is at least 16px so iOS does not zoom the page on focus.
+ */
 async function expectTouchTargets(page: Page, selector: string): Promise<void> {
   const small = await page.evaluate((sel) => {
     const out: string[] = [];
@@ -85,6 +90,10 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
         if (el.classList.contains('sr-only')) continue;
         const b = el.getBoundingClientRect();
         if (b.width === 0 || b.height === 0) continue;
+        const fs = Number.parseFloat(getComputedStyle(el).fontSize);
+        if (el.tagName !== 'BUTTON' && fs < 16) {
+          out.push(`${el.tagName} ${el.getAttribute('data-testid') ?? ''} font ${String(fs)}px`);
+        }
         if (b.width < 43.5 || b.height < 43.5) {
           out.push(
             `${el.tagName} ${el.getAttribute('data-testid') ?? el.textContent?.slice(0, 20) ?? ''} ${String(Math.round(b.width))}x${String(Math.round(b.height))}`,
@@ -167,6 +176,15 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
     expect(box.x).toBeLessThanOrEqual(1);
   }
   await expectTouchTargets(page, '[role="dialog"]');
+  // Tab stays inside the sheet, forwards and backwards
+  for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(
+    true,
+  );
+  for (let i = 0; i < 40; i++) await page.keyboard.press('Shift+Tab');
+  expect(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(
+    true,
+  );
   await shot(page, `${testInfo.project.name}-tender-sheet`);
   await dialog.getByTestId('complete-sale-btn').scrollIntoViewIfNeeded();
   await page.getByRole('button', { name: /^Cancel/ }).click();
@@ -222,6 +240,12 @@ test('phone: receiving shows each line as a card with batch, expiry and qty edit
   await expect(page.locator('table.grn-lines thead')).toBeHidden();
   await expectTouchTargets(page, '[data-testid="grn-line-0"]');
   await expectNoSidewaysScroll(page);
+  // the blocking messages still show under the cards, and Post stays disabled until the line is ticked
+  const panel = page.getByTestId('grn-validation-panel');
+  await expect(panel).toBeVisible();
+  await expect(page.getByTestId('grn-post-btn')).toBeDisabled();
+  const pbox = await panel.boundingBox();
+  if (pbox) expect(pbox.x + pbox.width).toBeLessThanOrEqual(vw);
   await card.scrollIntoViewIfNeeded();
   await shot(page, `${testInfo.project.name}-receive-card`);
 
@@ -325,23 +349,92 @@ test('phone: lock screen, sign-in, expiry banner and toasts fit', async ({ page 
   await shot(page, `${testInfo.project.name}-sign-in-pin`);
   await signIn(page, CASHIER.name, CASHIER.pin);
 
-  // a toast sits inside the screen, above the bottom bar
-  await page.evaluate(() => {
-    const region = document.querySelector('.ds-toast-region');
-    if (!region) return;
-    const toast = document.createElement('div');
-    toast.className = 'ds-toast ds-glass';
-    toast.textContent = 'A long made-up toast message that has to wrap on a narrow phone screen';
-    region.appendChild(toast);
-  });
-  const region = page.locator('.ds-toast-region');
-  if ((await region.count()) > 0) {
-    const r = await region.boundingBox();
-    const vw = page.viewportSize()?.width ?? 0;
-    if (r && r.width > 0) {
-      expect(r.x).toBeGreaterThanOrEqual(0);
-      expect(r.x + r.width).toBeLessThanOrEqual(vw);
-    }
+  // a real toast sits inside the screen, above the bottom bar
+  await switchTo(page, OWNER.name, OWNER.pin);
+  await goTo(page, 'nav-products');
+  await page
+    .getByTestId('catalogue-item')
+    .filter({ hasText: 'Zendol' })
+    .first()
+    .getByTestId('item-more')
+    .click();
+  await page.getByTestId('item-make-barcode').click();
+  const toast = page.locator('.ds-toast').first();
+  await expect(toast).toBeVisible();
+  const vw = page.viewportSize()?.width ?? 0;
+  const tbox = await toast.boundingBox();
+  expect(tbox).not.toBeNull();
+  if (tbox) {
+    expect(tbox.x).toBeGreaterThanOrEqual(0);
+    expect(tbox.x + tbox.width).toBeLessThanOrEqual(vw);
+    const barTop = (await page.locator('nav.ds-bottombar').boundingBox())?.y ?? 0;
+    expect(tbox.y + tbox.height).toBeLessThanOrEqual(barTop);
   }
   await expectNoSidewaysScroll(page);
+});
+
+test('phone: 360px wide, the main screens keep their targets and do not scroll sideways', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+  await page.getByTestId('pos-search-input').fill('pcm');
+  await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible();
+  await page.getByTestId('pos-search-input').press('Enter');
+  await expectTouchTargets(page, '#root');
+  await expectNoSidewaysScroll(page);
+  await page.getByTestId('open-tender-btn').click();
+  await expectTouchTargets(page, '[role="dialog"]');
+  await expectNoSidewaysScroll(page);
+  await page.keyboard.press('Escape');
+  await goTo(page, 'nav-receiving');
+  await page.getByTestId('grn-add-line-btn').click();
+  await expectTouchTargets(page, '#root');
+  await expectNoSidewaysScroll(page);
+  // batch and expiry fill the card width, so the expiry hint is not clipped
+  const expiry = page.getByTestId('grn-line-expiry-0');
+  expect(await expiry.evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(true);
+  await goTo(page, 'nav-products');
+  await expectTouchTargets(page, '#root');
+  await expectNoSidewaysScroll(page);
+});
+
+test('tablet band 640-767px: the bottom bar stays, buttons keep their names and shortcut hints', async ({
+  page,
+}) => {
+  for (const width of [640, 700, 767]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (width === 640) {
+      await openApp(page);
+      await page.evaluate(async () => {
+        await (
+          window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+        ).__DAWA_TEST_SEED_POS__();
+      });
+      await waitForSearchReady(page);
+      await openShiftOnPos(page);
+      await page.getByTestId('pos-search-input').fill('pcm');
+      await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible();
+      await page.getByTestId('pos-search-input').press('Enter');
+    }
+    const tender = page.getByTestId('open-tender-btn');
+    await expect.poll(() => tender.innerText()).toBe('Tender / Split (F8)');
+    await expect(page.getByRole('button', { name: 'Tender / Split (F8)' })).toBeVisible();
+    await expect
+      .poll(async () => (await page.getByTestId('exact-cash-btn').innerText()).replace(/\s+/g, ' '))
+      .toBe('Exact Cash (F9)');
+    await expect
+      .poll(async () => (await page.getByTestId('park-cart-btn').innerText()).replace(/\s+/g, ' '))
+      .toBe('Park (F4)');
+    await expectNoSidewaysScroll(page);
+  }
+  await goTo(page, 'nav-products');
+  await expect(page.getByRole('button', { name: /Add product \(Alt\+N\)/ })).toBeVisible();
 });

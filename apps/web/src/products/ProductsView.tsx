@@ -252,7 +252,7 @@ export function ProductsView({
           )}
           <Button variant="primary" data-testid="quick-add-product-btn" onClick={onAdd}>
             <Icon name="plus" size={16} />
-            Add product<span className="ds-hide-phone"> (Alt+N)</span>
+            Add product<span className="ds-hide-xs"> (Alt+N)</span>
           </Button>
           <OverflowMenu entries={pageMenu} label="Barcodes and printing" testId="products-more" />
         </div>
