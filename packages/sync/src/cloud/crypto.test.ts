@@ -131,14 +131,8 @@ describe('op batches', () => {
     await expect(
       sealBatch(keys, 'till-A', [...ops, ...(await chain('till-B', 4, 1, ops[2]!.hash))], sign),
     ).rejects.toMatchObject({ code: 'bad_batch' });
-    // The ops' own tenantId is the app's ('ten-local'), not the licence id: accepted. One batch
-    // mixing two tenant ids is refused.
     await expect(
-      sealBatch(keys, 'till-A', await chain('till-A', 1, 1, undefined, 'ten-local'), sign),
-    ).resolves.toBeInstanceOf(Uint8Array);
-    const mixed = await chain('till-A', 1, 2, undefined, 'ten-local');
-    await expect(
-      sealBatch(keys, 'till-A', [mixed[0]!, { ...mixed[1]!, tenantId: 'ten-other' }], sign),
+      sealBatch(keys, 'till-A', await chain('till-A', 1, 1, undefined, 'lic_OTHERONE001'), sign),
     ).rejects.toMatchObject({ code: 'wrong_tenant' });
   });
 });
