@@ -14,6 +14,7 @@ import {
   syncRequestBinding,
   toB64u,
   type CloudSyncTransport,
+  type CloudTransportOptions,
 } from '@dawa/sync';
 import type { DurableObjectNamespaceLike, Env } from '../env.js';
 import { handleRequest } from '../index.js';
@@ -224,6 +225,7 @@ export interface SyncRig {
     deviceId: 'dev-1' | 'dev-2',
     syncKey: Uint8Array,
     licence?: string,
+    over?: Partial<CloudTransportOptions>,
   ): Promise<CloudSyncTransport>;
 }
 
@@ -309,7 +311,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
     },
     send,
     req,
-    async client(deviceId, syncKey, licence = syncLicence()) {
+    async client(deviceId, syncKey, licence = syncLicence(), over = {}) {
       const t = createCloudTransport({
         baseUrl: 'https://reader.test',
         state: memoryStateStore(),
@@ -327,6 +329,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
         sleep: () => new Promise((r) => setTimeout(r, 1)),
         autoRetry: false,
         maxAttempts: 1,
+        ...over,
       });
       const parsed = JSON.parse(licence) as LicenceBody;
       await t.init({

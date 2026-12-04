@@ -1,4 +1,5 @@
 import type { RelayPushResult } from './cloud/transport.js';
+export { memoryPartSpool, opfsPartSpool, type PartSpool } from './cloud/spool.js';
 export interface SyncOpEnvelope {
   id: string;
   hlc: string;
@@ -124,6 +125,7 @@ export {
 } from './cloud/crypto.js';
 export {
   CloudSyncTransport,
+  CompactionTooSlowError,
   POLL_IDLE_MS,
   relayIdOf,
   SyncBatchError,

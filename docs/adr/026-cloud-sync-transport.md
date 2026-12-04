@@ -365,12 +365,19 @@ sealed under the new key, committed with the new `kid`. **While it runs the rela
 writes back** (pushes and blob writes answer `409 rekey_in_progress`, retryable): a lease that runs
 five minutes from the begin or the last part, and **never longer than 20 minutes from the begin**
 however often it is renewed. To keep that hold short, the client **pulls, scrubs and seals the whole
-history before it begins** (nothing is held while it downloads); after the begin it reads only the
-few batches pushed since and uploads the parts. So the hold mainly covers the upload: the reference
-pharmacy's base, about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about
-0.45 Mbit/s. Below that, with other tills pushing all the while, a rekey can go stale and use up the
-day's three. **The app should ask the owner to pause the other tills during a rekey** (SY3/engine
-UI); a paused pharmacy has nothing to make it stale however slow the line. A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
+history before it begins** (nothing is held while it downloads). The sealed parts are **spooled**
+(`spool` option: `opfsPartSpool()` in the web app, the desktop shell's file system), not held in
+memory: the sealed history can be as large as the pharmacy's cloud copy (256 MB at most), too much
+for a 4 GB till. After the begin it reads only the few batches pushed since and streams the parts
+up. So the hold mainly covers the upload: the reference pharmacy's base, about 66 MB, goes up in
+about 4.5 minutes at 2 Mbit/s and in 20 minutes at about 0.45 Mbit/s. Below that, with other tills
+pushing all the while, the rekey goes stale. **The app should ask the owner to pause the other tills
+during a rekey** (SY3/engine UI). Even a paused pharmacy is bounded by the staging's one-hour
+expiry: an upload slower than about 0.15 Mbit/s (66 MB in an hour) cannot finish, rekey or plain
+compaction. In both cases, a compaction that goes stale more than 20 minutes after its begin ends
+with **`CompactionTooSlowError`** (no retry: the same line would fail again and use up the day's
+budget), whose `ownerMessage` the app shows: the connection is too slow, try again on a faster one
+with the other tills paused. A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
 another during a rekey; the rekey finishes on its first begin). If the lease lapses and old-key
 batches arrive, the commit is stale and the client starts again. From then on the relay accepts
 only the new key id,

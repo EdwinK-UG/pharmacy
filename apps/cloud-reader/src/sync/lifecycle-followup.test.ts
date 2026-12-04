@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index maps they just filled */
 import {
+  CompactionTooSlowError,
   SyncHttpError,
   deriveSyncKeys,
   newSyncKey,
@@ -225,5 +226,80 @@ describe('review of #95: ranges, and the history read before the begin', () => {
     // Every pull came before the begin (nothing was pushed in between); after it only parts.
     expect(ops.slice(0, begin).filter((o) => o === 'pull').length).toBeGreaterThan(0);
     expect(ops.slice(begin).filter((o) => o === 'pull')).toEqual([]);
+  });
+});
+
+describe('review of #97: spooled parts, and a line too slow to finish', () => {
+  it('spools the parts sealed before the begin (not held in memory) and clears them', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const parts = new Map<number, Uint8Array>();
+    let cleared = 0;
+    const a = await rig.client('dev-1', key, undefined, {
+      spool: () =>
+        Promise.resolve({
+          put: (i, b) => {
+            parts.set(i, b);
+            return Promise.resolve();
+          },
+          get: (i) => Promise.resolve(parts.get(i)!),
+          clear: () => {
+            cleared++;
+            parts.clear();
+            return Promise.resolve();
+          },
+        }),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    let most = 0;
+    const real = parts.set.bind(parts);
+    parts.set = (i, b) => {
+      most = Math.max(most, i + 1);
+      return real(i, b);
+    };
+    await a.compact();
+    expect(most).toBeGreaterThan(1);
+    expect(cleared).toBe(1);
+    expect(parts.size).toBe(0);
+  });
+
+  it('a rekey that cannot finish in time says so (no retries on the same line)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const oldKey = newSyncKey();
+    const b = await rig.client('dev-2', oldKey);
+    const opsB = await chain('dev-2', 1, 2);
+    await b.push(opsB.slice(0, 1));
+    const parts = new Map<number, Uint8Array>();
+    let slowed = false;
+    const a = await rig.client('dev-1', oldKey, undefined, {
+      spool: () =>
+        Promise.resolve({
+          put: (i, x) => {
+            parts.set(i, x);
+            return Promise.resolve();
+          },
+          // The upload crawls: past the 20-minute hold, another till's write gets in.
+          get: async (i) => {
+            if (!slowed) {
+              slowed = true;
+              rig.clock.now += 21 * MIN;
+              await b.pushOnce(opsB);
+            }
+            return parts.get(i)!;
+          },
+          clear: () => {
+            parts.clear();
+            return Promise.resolve();
+          },
+        }),
+    });
+    // Enough history that parts are sealed (and spooled) before the begin.
+    await a.push(await chain('dev-1', 1, 1200));
+    const err = await a.rekey(newSyncKey()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CompactionTooSlowError);
+    expect((err as CompactionTooSlowError).ownerMessage).toMatch(/too slow/);
+    const m = rig.ns.states.get(NAME)!.map.get('m') as { cday: { begins: number } };
+    expect(slowed).toBe(true);
+    expect(m.cday.begins).toBe(1);
   });
 });
