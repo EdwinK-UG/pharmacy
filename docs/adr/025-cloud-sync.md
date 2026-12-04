@@ -352,44 +352,63 @@ one Wi-Fi network with no internet. The engine is already transport-agnostic: a 
 
 ### 6. Adding a device (SY3b)
 
-**On the PC** (any device that has the sync key; the permission is `settings.manage`, owner by
-default): **Devices & sync** (also opened from the header's sync dot) lists the licence's devices
-with the time of each one's newest change, this device's sync status, and **Add a phone or another
-computer**. That shows a QR code for
+**On the PC** (any device that has the sync key): **Devices & sync** (also opened from the header's
+sync dot) lists the licence's devices with the time of each one's newest change, this device's sync
+status, and **Add a phone or another computer**. Showing the code needs `settings.manage` (owner by
+default), enforced by the command bus, not only the screen: the bus checks it before the key or a
+token is made (`assertMayDispatch`), and the showing is recorded as a `sync.device_code_shown` op
+(who, when, whether the key was made, whether a pairing token was issued; no secret), which the
+audit trail lists. The code is for
 
 ```
-https://app.dawatill.app/?join=<licenceId>&from=<deviceId>&name=<trading name>#k=<sync key>&p=<pairing token>
+https://app.dawatill.app/?join#l=<licenceId>&f=<deviceId>&n=<trading name>&k=<sync key>&p=<pairing token>
 ```
 
-The **pairing token** is registered with the cloud by this device when the code is shown (valid
-for a day, stored hashed, ADR-026); the cloud hands the new device its licence only with it. If
-this device cannot reach the cloud within 15 s the code is shown without one, and the new device's
-licence has to be pasted. This device keeps its last token for a day: after the vendor re-issues the
-licence for the new device, it uses that token to fetch the newer revision itself.
+Only the bare `?join` flag is in the query; everything else is in the fragment, which browsers never
+send to a server (none of the licence id, device id and name is secret, but none belongs in the app
+host's logs either).
+
+The **pairing token** (ADR-026) is registered with the cloud when the code is shown. It is single
+use and short lived: 10 minutes until a device first uses it; from then on it works for that device
+only (for as long as the vendor may take to add it) and is used up when the device gets its
+licence. A device that opens the code claims it at once, so a photograph of the screen is of no use
+afterwards: anyone else is told the code was already used. The token itself never travels: the new
+device sends a proof made with it (`pairingMac`). The code hides itself after the 10 minutes, and
+once the licence lists one more device; "Show a new code" makes a fresh one. If this device cannot
+reach the cloud within 15 s, the code is shown without a token (and says so), and the new device's
+licence has to be pasted.
 
 The first time, it makes the pharmacy's **sync key** (32 random bytes, `sync/sync-key.ts`), kept in
 this device's storage like the device key (never in the ledger, a backup or the cloud), and sync
 starts at once. The key is only in the fragment, which browsers never send to a server.
 
 **On the new device**, start-up moves the key into its storage and takes it out of the address bar
-and history before anything else runs (`consumeJoinLink`). The device is "joining" until its first
-full sync:
+and history before anything else runs (`consumeJoinLink`). **Only a fresh device joins**
+(`vetPendingJoin`, when the ledger opens): one licensed to another pharmacy ignores the link, and
+one that already wrote anything of its own beyond its licence and agreement does not join (it would
+push its users, products and sales, or its own copy of the catalogue, into the pharmacy). Both say
+why. A device that holds nothing but the built-in catalogue (opened once before) is offered "Erase
+this device and join", which wipes its browser data at the next start and then joins with the same
+code; a device with real data is never offered that, and the desktop app (data in a file) never
+is. The device is "joining" until its first full sync:
 - it does **not** seed the base catalogue (that would add thousands of duplicate ops to the shared
   ledger);
 - the activation screen says it is joining which pharmacy, and the request code names that licence.
   The vendor adds the device's key to the licence as today (a seat, ADR-010). **Get my licence**
-  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only with the
-  pairing token and the sync key's id, and only if that revision lists this device's key, proven
-  by a device proof), or the licence can be pasted. A licence of
-  another pharmacy is refused while joining;
+  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only with a proof
+  of the pairing token and the sync key's id, and only if that revision lists this device's key,
+  proven by a device proof), or the licence can be pasted. A licence of another pharmacy is refused
+  while joining;
 - after the licence (and the agreement), **Getting <pharmacy>'s data** shows the changes received
   until the first round finishes. Only then does the app start, so there is no first-run setup: the
   users, PINs, roles, products and stock all come from the other devices, and everyone signs in
   with their usual PIN. "Use this device on its own" cancels the join.
 
 **Licence revisions.** Adding a device re-issues the licence; the cloud then refuses the older
-revision. A device whose sync is refused for an older revision fetches the newest one (which lists
-it too) and installs it itself, so the PC keeps syncing after a phone was added.
+revision. A device whose sync is refused for an older revision fetches the newest one itself, with
+its own older copy as the proof (vendor-signed, listing it, and the key that signs the request), and
+installs it, so the PC keeps syncing after a phone was added, however long the vendor took. No
+pairing token is needed for that.
 
 **Status.** A dot in the header (hidden when sync is not set up): "Synced 10 s ago", "Offline,
 12 changes waiting", "Sync stopped: …" (an engine block or the cloud refusing the device, in plain
@@ -400,8 +419,9 @@ index.
 
 **Replays wait for a free till** (review #84, SHOULD 1). A late op that does not commute leaves a
 `replay_due` mark; the round never replays itself. The service runs the replay at most once per
-round, only when no cart is open and there has been no keyboard or touch input for 30 s
-(`sync/activity.ts`), with "Updating from other devices…" over the app while it holds the database.
+round, only when no cart is open on either desk (the till's cart, or a wholesale invoice in
+progress) and there has been no keyboard or touch input for 30 s (`sync/activity.ts`), with
+"Updating from other devices…" over the app while it holds the database.
 Until then the status reads "Changes from other devices show when the till is free". A till that
 is never quiet for 30 s still catches up: once a replay has waited 15 minutes, the next moment with
 no open cart runs it, and every shift close runs it. **Sync now**
@@ -410,9 +430,11 @@ that is still joining has no till to protect and replays at once.
 
 **Conflicts.** A barcode or shelf code claimed by two products (first claim wins, ADR-025 §2)
 appears under **Needs attention** on Devices & sync, naming both products and the code. Scanning a
-contested barcode at the till does not add either product: it warns that the barcode was given to
-two products and asks the cashier to search the product by name, so a wrongly labelled pack is never
-sold as the other item.
+contested barcode at the till does not add either product, whatever form the scanner sends (the
+EAN-13, the same code as a 14-digit GTIN with a leading 0, or a GS1 element string): it warns that the
+barcode was given to two products and asks the cashier to search the product by name, so a wrongly
+labelled pack is never sold as the other item. The till re-reads the list after every local
+catalogue change, so a fix made on this device takes effect at once.
 
 **The relay's answers** (ADR-026). The position is kept per relay id (32 hex from the server,
 licence and key id: a new key or server starts from the beginning). Cursors are opaque. A pull
