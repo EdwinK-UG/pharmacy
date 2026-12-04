@@ -1,3 +1,5 @@
+import { COMPACT_FIELDS } from './prompts.js';
+
 /**
  * The compact invoice reply (prompts.ts INVOICE_PROMPT_COMPACT) parsed back into the SAME raw
  * object the JSON reply gives, so `normalizeInvoicePage` and the app see no difference.
@@ -9,16 +11,8 @@
  * treats a JSON row with unreadable numbers), and it is counted in `badRows`.
  */
 
-export const COMPACT_COLUMNS = [
-  'description',
-  'pack',
-  'qty',
-  'free_qty',
-  'batch',
-  'expiry',
-  'unit_price',
-  'amount',
-] as const;
+/** The column names, in the order the prompt asks for them (one list: COMPACT_FIELDS). */
+export const COMPACT_COLUMNS = COMPACT_FIELDS.map(([name]) => name);
 
 /** The token for "not on this page / not readable". */
 export const COMPACT_NULL = '-';

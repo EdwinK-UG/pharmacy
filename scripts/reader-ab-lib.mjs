@@ -5,7 +5,7 @@
  * except `scorePage().debug`, which the CLI writes only when `--debug-file` is given.
  */
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
 // ------------------------------------------------------------------ constants (pre-registered)
 
@@ -15,8 +15,12 @@ export const BOOTSTRAP_RESAMPLES = 10_000;
 export const BOOTSTRAP_SEED = 20261204;
 /** Percentage points: an arm passes when the UPPER bound of its 95% CI of (arm - A) is below this. */
 export const NON_INFERIORITY_MARGIN_PP = 0.5;
+/** Supplier passes when the shorter name's tokens (legal suffixes dropped) are this far inside the longer. */
+export const SUPPLIER_CONTAINMENT_THRESHOLD = 0.8;
 export const DEFAULT_DESCRIPTION_THRESHOLD = 0.8;
 /** Below this a predicted line is not the same line as a truth line, whatever the order. */
+/** An arm is flagged when its pack is empty on more than this share of lines that have one. */
+export const PACK_DROPPED_WARN_PCT = 90;
 export const ALIGN_MIN_SCORE = 0.4;
 
 export const ARMS = {
@@ -73,6 +77,7 @@ export const METRICS = [
   'parse_failure',
   'refusal',
   'pages_not_fully_correct',
+  'pack_dropped',
 ];
 
 // ------------------------------------------------------------------ truth
@@ -136,6 +141,61 @@ export function uncertainFields(line) {
   return out;
 }
 
+/**
+ * The truth's `images` as a plain list of relative paths in page order, or `{ error }` when the
+ * list cannot be put in order without guessing (the invoice is then unscorable, never realigned
+ * silently). An entry is a string or an object `{ file, page, role }`; an object whose `role`
+ * starts with "duplicate" is skipped. Rules, after the duplicates are gone:
+ * - a malformed entry (not a string, or an object without a `file`, or a `page` that is not an
+ *   integer) is an error;
+ * - one image: fine, whatever `page` says;
+ * - several images, all plain strings: their order is the page order;
+ * - several images with any object: EVERY entry needs a `page`, the pages must be distinct and
+ *   exactly 1..n (or 0..n-1), and the list is ordered by them.
+ * Line `page` numbers then count in the returned list.
+ */
+export function normalizeTruthImages(images) {
+  if (!Array.isArray(images)) return { error: 'malformed' };
+  const entries = [];
+  for (const img of images) {
+    if (typeof img === 'string') {
+      if (img.trim() === '') return { error: 'malformed' };
+      entries.push({ file: img, page: null, plain: true });
+      continue;
+    }
+    if (!img || typeof img !== 'object' || typeof img.file !== 'string' || img.file.trim() === '') {
+      return { error: 'malformed' };
+    }
+    const role = String(img.role ?? '')
+      .trim()
+      .toLowerCase();
+    let page = null;
+    if (img.page !== null && img.page !== undefined) {
+      page = typeof img.page === 'number' ? img.page : Number.NaN;
+      if (!Number.isInteger(page)) return { error: 'malformed' };
+    }
+    if (role.startsWith('duplicate')) continue;
+    entries.push({ file: img.file, page, plain: false });
+  }
+  if (entries.length === 0) return { error: 'no_images' };
+  if (entries.length === 1) return { files: [entries[0].file] };
+  if (entries.every((e) => e.plain)) return { files: entries.map((e) => e.file) };
+  if (entries.some((e) => e.page === null)) return { error: 'missing_page' };
+  const pages = entries.map((e) => e.page).sort((x, y) => x - y);
+  const from = pages[0];
+  const consecutive = pages.every((p, i) => p === from + i);
+  if (!consecutive || (from !== 0 && from !== 1)) return { error: 'bad_pages' };
+  return { files: [...entries].sort((x, y) => x.page - y.page).map((e) => e.file) };
+}
+
+/** `rel` under `root` as an absolute path, or null if it is empty, absolute or climbs out of `root`. */
+export function resolveImagePath(root, rel) {
+  if (typeof rel !== 'string' || rel.trim() === '' || isAbsolute(rel)) return null;
+  const full = resolve(root, rel);
+  const up = relative(root, full);
+  return up === '' || up.startsWith('..') || isAbsolute(up) ? null : full;
+}
+
 /** Reads every `*.json` of a folder (sorted). Errors name the index, never the file. */
 export function loadTruthDir(dir, limit = null) {
   const names = readdirSync(dir)
@@ -144,6 +204,9 @@ export function loadTruthDir(dir, limit = null) {
   const out = [];
   const skipped = {};
   let unreadable = 0;
+  // Counts of invoices whose truth header cannot be scored, or looks wrong (never the values).
+  const headerUnscorable = { invoice_date: 0, total: 0 };
+  const headerWarnings = { date_year_out_of_range: 0, date_yymmdd_like: 0 };
   for (const name of names) {
     let t;
     try {
@@ -164,10 +227,21 @@ export function loadTruthDir(dir, limit = null) {
       skipped[k] = (skipped[k] ?? 0) + 1;
       continue;
     }
-    out.push(t);
+    const imgs = normalizeTruthImages(t.images);
+    if (imgs.error) {
+      skipped.unscorable_images = (skipped.unscorable_images ?? 0) + 1;
+      continue;
+    }
+    const issues = truthDateIssues(t.invoice_date);
+    if (issues.unparsed) headerUnscorable.invoice_date++;
+    if (issues.year) headerWarnings.date_year_out_of_range++;
+    if (issues.yymmdd) headerWarnings.date_yymmdd_like++;
+    const hasTotal = t.totals !== null && t.totals !== undefined && t.totals !== '';
+    if (hasTotal && truthHeader(t).total === undefined) headerUnscorable.total++;
+    out.push({ ...t, images: imgs.files });
     if (limit !== null && out.length >= limit) break;
   }
-  return { invoices: out, skipped, unreadable };
+  return { invoices: out, skipped, unreadable, headerUnscorable, headerWarnings };
 }
 
 // ------------------------------------------------------------------ field comparison
@@ -314,12 +388,128 @@ export function truthLinesByImage(invoice) {
 
 const textOf = (v) => (v === null || v === undefined ? '' : String(v).trim());
 
+const MONTHS = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+/**
+ * A date as printed on the invoice -> "YYYY-MM-DD", or null when it cannot be read. Uganda is
+ * day-first: "05-03-2024" is 5 March. Accepts DD-Mon-YY, DD-Mon-YYYY, D-MM-YYYY, DD.MM.YYYY,
+ * DD/MM/YY, "5 March 2024" and ISO; month names in any case, abbreviated or full; a 2-digit year
+ * is 20YY. A date that is not a real calendar day is null.
+ */
+export function parseTruthDate(raw) {
+  const text = textOf(raw);
+  if (text === '') return null;
+  const parts = text
+    .replace(/(\d)(st|nd|rd|th)\b/gi, '$1')
+    .split(/[\s\-./,]+/)
+    .filter(Boolean);
+  if (parts.length !== 3) return null;
+  const num = (x) => (/^\d{1,4}$/.test(x) ? Number(x) : null);
+  const mon = (x) => (/^\d{1,2}$/.test(x) ? Number(x) : (MONTHS[x.toLowerCase()] ?? null));
+  let y;
+  let m;
+  let d;
+  if (/^\d{4}$/.test(parts[0])) {
+    [y, m, d] = [num(parts[0]), mon(parts[1]), num(parts[2])];
+  } else {
+    [d, m, y] = [num(parts[0]), mon(parts[1]), num(parts[2])];
+    if (y !== null && /^\d{2}$/.test(parts[2])) y += 2000;
+    else if (y !== null && !/^\d{4}$/.test(parts[2])) y = null;
+  }
+  if (y === null || m === null || d === null || m < 1 || m > 12 || d < 1) return null;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) {
+    return null;
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+const SUPPLIER_SUFFIXES = new Set(['ltd', 'limited', 'co', 'company', 'u', 'uganda']);
+
+/**
+ * Supplier names match by token containment: case and punctuation ignored, common legal suffixes
+ * (ltd, limited, co, company, (u), uganda) dropped, and the shorter token set must be at least
+ * SUPPLIER_CONTAINMENT_THRESHOLD inside the longer (the truth often adds an address or a suffix).
+ * When the longer name has several tokens, at least 2 must be shared, or half of the longer's.
+ */
+export function supplierMatches(truth, pred) {
+  const tokens = (s) => {
+    const all = descTokens(s);
+    const kept = all.filter((t) => !SUPPLIER_SUFFIXES.has(t));
+    return new Set(kept.length > 0 ? kept : all);
+  };
+  const a = tokens(truth);
+  const b = tokens(pred);
+  if (a.size === 0 || b.size === 0) return false;
+  const [short, long] = a.size <= b.size ? [a, b] : [b, a];
+  let inside = 0;
+  for (const t of short) if (long.has(t)) inside++;
+  if (inside / short.size < SUPPLIER_CONTAINMENT_THRESHOLD) return false;
+  // One shared word is not a match for a longer name ("Medical" is inside many names): with more
+  // than one token in the longer name, the shared tokens must be 2 or more, or half of the longer.
+  return long.size === 1 || inside >= 2 || inside / long.size >= 0.5;
+}
+
+/** The plausible range for an invoice year; a date outside it is more likely misread than real. */
+export const PLAUSIBLE_YEARS = [2015, 2035];
+
+/**
+ * What is wrong with a truth date, for the report (counts only): `unparsed` (present but cannot be
+ * read, so the field is not scored), `year` (read, but the year is outside PLAUSIBLE_YEARS), and
+ * `yymmdd` (looks like YY-MM-DD: three 2-digit numbers that also read as a plausible year-first date).
+ */
+export function truthDateIssues(raw) {
+  const text = textOf(raw);
+  if (text === '') return { unparsed: false, year: false, yymmdd: false };
+  const iso = parseTruthDate(text);
+  const year =
+    iso !== null &&
+    (Number(iso.slice(0, 4)) < PLAUSIBLE_YEARS[0] || Number(iso.slice(0, 4)) > PLAUSIBLE_YEARS[1]);
+  let yymmdd = false;
+  const parts = text.split(/[\s\-./,]+/).filter(Boolean);
+  if (parts.length === 3 && parts.every((x) => /^\d{2}$/.test(x))) {
+    const [a, b, c] = parts.map(Number);
+    const d = new Date(Date.UTC(2000 + a, b - 1, c));
+    const real =
+      d.getUTCFullYear() === 2000 + a && d.getUTCMonth() === b - 1 && d.getUTCDate() === c;
+    yymmdd = real && 2000 + a >= PLAUSIBLE_YEARS[0] && 2000 + a <= PLAUSIBLE_YEARS[1];
+  }
+  return { unparsed: iso === null, year, yymmdd };
+}
+
 /** The truth header values that can be scored (missing ones are left out). */
 export function truthHeader(invoice) {
   const h = {};
   if (textOf(invoice.supplier) !== '') h.supplier = textOf(invoice.supplier);
   if (textOf(invoice.invoice_number) !== '') h.invoice_number = textOf(invoice.invoice_number);
-  if (textOf(invoice.invoice_date) !== '') h.invoice_date = textOf(invoice.invoice_date);
+  // The truth keeps dates as printed; one that cannot be read is simply not scored.
+  const date = parseTruthDate(invoice.invoice_date);
+  if (date) h.invoice_date = date;
   const t = invoice.totals;
   const candidates =
     t !== null && typeof t === 'object'
@@ -343,7 +533,8 @@ export function truthHeader(invoice) {
 export function pageHeaderStates(
   truthH,
   pred,
-  { descThreshold = DEFAULT_DESCRIPTION_THRESHOLD } = {},
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept so callers need not change
+  _options = {},
 ) {
   const out = {};
   for (const f of Object.keys(truthH)) {
@@ -361,7 +552,7 @@ export function pageHeaderStates(
     }
     const ok =
       f === 'supplier'
-        ? descSimilarity(truthH.supplier, v) >= descThreshold
+        ? supplierMatches(truthH.supplier, v)
         : f === 'invoice_number'
           ? textOf(v) === truthH.invoice_number
           : f === 'invoice_date'
@@ -414,6 +605,8 @@ export function scorePage(
     missed: truthLines.length - pairs.length,
     extra: full && predLines ? predLines.length - pairs.length : 0,
     extraDen: full ? truthLines.length : 0,
+    // Matched lines whose truth has a pack but the answer's pack is empty (a dropped column).
+    packDropped: { e: 0, n: 0 },
     pageCorrect: false,
     /** truth index -> { field: boolean (correct) } for the run-to-run noise measure. */
     perLine: new Map(),
@@ -444,6 +637,10 @@ export function scorePage(
       line[f] = ok[f];
       if (f !== 'batch_lenient' && !ok[f]) allCorrect = false;
     }
+    if (p && !skip.has('pack') && packKey(t.pack) !== '') {
+      res.packDropped.n++;
+      if (packKey(p.packText) === '') res.packDropped.e++;
+    }
     res.perLine.set(ti, line);
     if (p) res.debug.push({ truthIndex: ti, predIndex: predOf.get(ti), ok, truth: t, pred: p });
   });
@@ -467,6 +664,7 @@ export function callCounts({ page, status }) {
   c.parse_failure = { e: status === 'parse_failure' ? 1 : 0, n: 1 };
   c.refusal = { e: status === 'refusal' ? 1 : 0, n: 1 };
   c.pages_not_fully_correct = { e: page.pageCorrect ? 0 : 1, n: 1 };
+  c.pack_dropped = { ...page.packDropped };
   return c;
 }
 
@@ -618,7 +816,15 @@ export function analyse(averages, { reference = 'A', margin = NON_INFERIORITY_MA
       const { rate, cells } = pooledRate(averages[arm], m);
       rates[m] = { rate_pct: rate, cells };
     }
-    const entry = { rates, vs_reference: null };
+    const entry = { rates, vs_reference: null, warnings: [] };
+    // An arm whose pack column is empty on nearly every line that has a pack in the truth has lost
+    // the column (a prompt or parser problem), whatever the other numbers say.
+    const dropped = rates.pack_dropped;
+    if (dropped.cells > 0 && dropped.rate_pct > PACK_DROPPED_WARN_PCT) {
+      entry.warnings.push(
+        `pack column empty on ${Math.round(dropped.rate_pct)}% of lines where the truth has a pack`,
+      );
+    }
     if (arm !== reference && ref) {
       const shared = Object.keys(averages[arm]).filter((i) => ref[i]);
       const metrics = {};
