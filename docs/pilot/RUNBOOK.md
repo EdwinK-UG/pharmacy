@@ -1124,17 +1124,32 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
 **Add a phone (about five minutes, with internet on both):**
 
 1. On the PC, with internet: **More → Devices & sync → Add a phone or another computer.** A QR
-   code appears after a few seconds. The first time, this also starts sync on the PC. (Without
-   internet the code still appears, with a warning: then the phone cannot fetch its licence by
-   itself and you paste it there in step 4.)
+   code appears after a few seconds. The first time, this also starts sync on the PC. Showing the
+   code is recorded in **Audit** (who, when, and whether the sync key was made), and only a user
+   allowed to change settings can do it.
+   - The code **works once and for 10 minutes**. It hides itself when it expires or when the new
+     device has been added; press **Show a new code** for another. A photo of an old code is of
+     no use.
+   - **The PC must be online.** Without internet the code still appears, with a warning, but the
+     phone cannot fetch its licence by itself: you paste it there in step 4.
 2. On the phone, open the camera and scan the code. DawaTill opens and says **Add this device to
-   Titanium Family Medicare**.
+   Titanium Family Medicare**. It joins only a **new** device (fresh browser or fresh install):
+   - A device that already has its own users, products or sales is refused ("This device already
+     has its own data…"); nothing is changed. Use a new device, or ask support.
+   - A device that was only started (it holds just the built-in list of medicines) is refused
+     with **Erase this device and join**. That button wipes this browser's DawaTill data and
+     joins. It is not offered in the installed Windows app.
+   - A code for another pharmacy than the licence installed on this device is refused.
 3. On the phone, press **Send activation request**. You (the vendor) add the phone to the
-   licence (`sign-activation`, as for any computer) and send the new licence to the owner, who
-   installs it on the PC (Licence page). Or skip that: within a day of showing the code, the PC
-   fetches it by itself the next time it syncs.
+   licence (`sign-activation`, as for any computer) and send the new licence to the owner. The PC
+   needs nothing: the next time it syncs, the cloud refuses its older licence and the PC fetches the
+   new one with its own copy as proof.
 4. On the phone, press **Get my licence** ("Not ready yet" means step 3 has not reached the cloud;
-   wait a minute and press again). Or paste the licence you sent. Then accept the agreement.
+   wait a minute and press again). The phone claims the code the first time it asks, so the same
+   phone can keep asking for up to 7 days. Another device that tries the same code gets **"This
+   code was already used by another device…"**: show a new code; if nobody else scanned it,
+   someone may have photographed it, so tell the owner. Or paste the licence you sent. Then accept
+   the agreement.
 5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
    screen with the pharmacy's people. Everyone uses their usual PIN.
 6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
@@ -1147,10 +1162,29 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
 - Two devices can sell the same stock while offline. When they sync, stock can go below zero. That
   is allowed, and it shows in the stock and variance reports: count the shelf and adjust.
 - Receipt numbers carry each device's own code, so two devices never print the same number.
+- Some changes from another device are shown only when the till is free: **Changes from other
+  devices show when the till is free**. They are shown at a quiet moment, after **Sync now**, or at
+  a shift close, never while a cart is open on either desk. While they are being applied a box
+  says **Updating from other devices…** with a progress bar; normally this takes about a second.
 - Keep making backups (§9) on the PC: sync is not a backup.
+
+**When something looks wrong:**
+- **A barcode on two products** (given to different products on two devices while offline): both
+  are listed under **Devices & sync → Needs attention**, and a scan of that code (in any of its
+  printed forms) adds neither. Give the code to the right product on one device; the clash clears
+  everywhere after the next sync.
+- **Sync stopped: This device is no longer on the pharmacy's licence…**: the vendor removed it.
+  Its unsent changes stay on it. Add it again with a new code.
+- **Sync warning: Another device saw different changes in the cloud…** (or "The cloud served an
+  older record…", or "The cloud has not sent this device changes…"): every till compares what it
+  holds with what the others report, every 10 minutes. Selling goes on. Call support with the
+  device names; do not erase or restore any device first.
 
 **How long the first download takes:** a year of a busy pharmacy (about 45,000 records) took
 22 s on a test computer. [VALIDATE] Time it on the owner's phone at the pilot and note it here.
+
+**How long "Updating from other devices…" takes** (the replay of other devices' changes):
+__RUNBOOK_REPLAY__ [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
 
 ## A. Demo script (10 minutes)
 

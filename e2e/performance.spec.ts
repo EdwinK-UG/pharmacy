@@ -43,6 +43,7 @@ declare global {
       fullMs: number;
       checkpointMs: number;
       editsAfter: number;
+      editsOffMs: number;
       editsMs: number;
       fromCheckpointMs: number;
     }>;

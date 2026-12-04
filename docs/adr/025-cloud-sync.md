@@ -478,28 +478,47 @@ PR).
   container): a **full** replay took **252 s**. Far over the budget even at an idle moment, so a
   replay normally starts from a checkpoint (below). __CKPT_NUMBERS__ The pilot PC and phone figures
   go in RUNBOOK §16 [VALIDATE].
-- **Checkpointed replay (blocking for switching sync on).** A checkpoint is a copy of every
-  projection table (`PROJECTION_TABLES`, as `ckpt_<table>`), taken in one transaction at an idle
-  moment once 300 ops have been written since the last (and after each shift close), never while a
-  replay is due. Its record in `sync_local` holds the (hlc, id) of the newest op it reflects, that
-  op's stored hash, the schema version and the projection-rules version (`PROJECTION_VERSION`,
-  bumped with any change to how an op is applied). A replay puts the copy back and re-applies only
-  the ops after its position; it falls back to a full replay whenever the copy cannot be vouched
-  for. Rules:
+- **Checkpointed replay (blocking for switching sync on): a row-level undo journal.** A first
+  design copied every projection table at the checkpoint; on the reference ledger the copy took
+  6.9 s to take and 48 s to put back, so it was replaced. Now, while a checkpoint is set, triggers on
+  every projection table (`PROJECTION_TABLES`, 51 tables) record what changes after it: the first
+  old image of a row updated or deleted (`ckpt_old_<table>`, keyed by rowid) and the rowid of a row
+  inserted (`ckpt_new`). Taking a checkpoint is clearing the journal and writing its record in
+  `sync_local`: the (hlc, id) of the newest op it reflects, that op's stored hash, the schema
+  version and the projection-rules version (`PROJECTION_VERSION`, bumped with any change to how an
+  op is applied). A replay rolls back (deletes the inserted and changed rowids, re-inserts the old
+  images with their rowids), then re-applies only the ops after the position, journaling again. It
+  falls back to a full replay whenever the journal cannot be vouched for. A checkpoint is set at an
+  idle moment when there is none, at each shift close, and when the journal has grown past 20,000
+  rows; never while a replay is due. Rules:
+  - **Coverage**: a schema test fails when a table is neither a journaled projection (three
+    triggers each) nor a listed device-local table (`ops`, `parked_carts`, `pending_erasures`,
+    `sync_state`, `sync_local`), and when any table is `WITHOUT ROWID` or virtual (the journal
+    keys on rowid). A test deletes a row, lets a new row reuse its rowid, and gets both back exactly.
+  - **Cap**: the journal counts its rows; at 100,000 it stops and spoils the checkpoint (the next
+    replay is full, then a new checkpoint is set at idle), so a till that is never idle cannot grow
+    it without bound.
   - **Equivalence**: an op that sorts before the checkpoint's position is missing from it, so its
     arrival drops the checkpoint. `sync-checkpoint.test.ts` runs the random sim (three profiles,
     one with patients, consent and erasures; replay now and deferred; 10 seeds each) with
     checkpoints taken at random moments and checks every device equals a full rebuild, and that
-    the checkpoint path ran. A negative control (not dropping it on an earlier op) fails it.
+    the checkpoint path ran. Negative controls (not dropping it on an earlier op, not journaling a
+    table) fail it.
   - **Erasure**: a `patient.erased` or a withdrawn "keep records" consent newer than the checkpoint
-    drops it (tables and record), so no copy of the projections outlives an erasure; the test
-    erases, takes a newer checkpoint, forces a replay from it and finds the data in no table.
-  - **Invalidation**: a backup restore drops it; another schema version or projection version, a
-    missing table, or a different op or hash at its position makes it unusable (dropped, full
-    replay); a relay `reset` drops it. Backups never include `ckpt_*` tables.
+    drops it (record and journal), so no old image outlives an erasure; the test erases, takes a
+    newer checkpoint, forces a replay from it and finds the data in no table.
+  - **Invalidation**: a backup restore drops it; migrations drop every `ckpt_*` table before they
+    run; another schema version or projection version, a journal that overflowed or is missing, or
+    a different op or hash at its position makes it unusable (dropped, full replay); a relay
+    `reset` drops it. Backups never include `ckpt_*` tables.
   - **Integrity**: the checkpoint is local state and is never read by the integrity check, which
-    always verifies the whole chain and recomputes stock from the movements. A copy can only change
-    where a replay starts, never what counts as valid.
+    always verifies the whole chain and recomputes stock from the movements. A journal can only
+    change where a replay starts, never what counts as valid.
+  - **Cost on the sale path** (`sync-checkpoint-perf.test.ts`, `[PERF]`): a 3-line cash sale, journal
+    off vs on, p50 1.52 vs 1.70 ms and p95 2.26 vs 2.93 ms (Node SQLite); asserted p95 < 50 ms and
+    the median under twice the unjournaled one.
+  - **Progress**: a replay reports how far it is every 500 ops; the "Updating from other
+    devices…" overlay shows a bar and a percentage. It starts only with no cart open on either desk.
 - **Documentation:** RUNBOOK §16 (adding a phone, every day, troubleshooting), LICENSING.md
   (cloud sync and seats).
 

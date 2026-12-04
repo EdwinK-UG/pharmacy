@@ -323,6 +323,7 @@ function AppShell() {
         fullMs: number;
         checkpointMs: number;
         editsAfter: number;
+        editsOffMs: number;
         editsMs: number;
         fromCheckpointMs: number;
       }>;
@@ -608,10 +609,6 @@ function AppShell() {
       let t0 = performance.now();
       await bus.replayIfDue();
       const fullMs = Math.round(performance.now() - t0);
-      t0 = performance.now();
-      await takeCheckpoint(db);
-      const checkpointMs = Math.round(performance.now() - t0);
-      // Work after the checkpoint (300 edits, journaled), then a replay that starts from it.
       const products = await db.selectFrom('products').select('id').limit(300).execute();
       const ctx = {
         tenantId: 'ten-local',
@@ -619,14 +616,23 @@ function AppShell() {
         deviceId: (await getAppLedger()).deviceId,
         actorUserId: actorIdOr('usr-e2e-seed'),
       };
+      const edit = async (vatCode: 'A' | 'B') => {
+        const t = performance.now();
+        for (const p of products) {
+          await bus.dispatch(
+            { type: 'product.upserted', payload: { productId: p.id, fields: { vatCode } } },
+            ctx,
+          );
+        }
+        return Math.round(performance.now() - t);
+      };
+      // The same 300 edits with the journal off (no checkpoint) and on: what journaling costs.
+      const editsOffMs = await edit('A');
       t0 = performance.now();
-      for (const p of products) {
-        await bus.dispatch(
-          { type: 'product.upserted', payload: { productId: p.id, fields: { vatCode: 'B' } } },
-          ctx,
-        );
-      }
-      const editsMs = Math.round(performance.now() - t0);
+      await takeCheckpoint(db);
+      const checkpointMs = Math.round(performance.now() - t0);
+      // Work after the checkpoint (300 edits, journaled), then a replay that starts from it.
+      const editsMs = await edit('B');
       await markDue();
       t0 = performance.now();
       await bus.replayIfDue();
@@ -637,6 +643,7 @@ function AppShell() {
         fullMs,
         checkpointMs,
         editsAfter: products.length,
+        editsOffMs,
         editsMs,
         fromCheckpointMs,
       };
