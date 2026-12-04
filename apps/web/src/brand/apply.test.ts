@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { designTokensFor } from './apply.js';
+import { brandFaviconHref, designTokensFor } from './apply.js';
 
 type RGB = [number, number, number];
 const rgb = (hex: string): RGB =>
@@ -70,5 +70,17 @@ describe('designTokensFor', () => {
       // Dark-theme brand ink must read on the lightest dark glass surface.
       expect(ratio(s['--brand-primary-200'] ?? '', '#304c3b'), primary).toBeGreaterThanOrEqual(7);
     }
+  });
+});
+
+describe('brandFaviconHref', () => {
+  it('draws the tab icon in the brand colour', () => {
+    const href = brandFaviconHref('#4b5320');
+    expect(href.startsWith('data:image/svg+xml,')).toBe(true);
+    expect(decodeURIComponent(href)).toContain('fill="#4b5320"');
+  });
+  it('falls back to the shipped icon for anything but #rrggbb', () => {
+    expect(brandFaviconHref('red')).toBe('/favicon.svg');
+    expect(brandFaviconHref('#4b5320"/><script>')).toBe('/favicon.svg');
   });
 });

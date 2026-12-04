@@ -71,4 +71,19 @@ export function applyBrandTokens(pack: BrandPack, root: HTMLElement = document.d
   for (const [name, value] of Object.entries(designTokensFor(pack.colors)))
     root.style.setProperty(name, value);
   document.title = pack.appName;
+  const icon = document.getElementById('dawa-favicon');
+  if (icon instanceof HTMLLinkElement) icon.href = brandFaviconHref(pack.colors.primary);
+}
+
+/**
+ * The browser-tab icon in the brand's colour: the same cross as public/favicon.svg, as a data URI
+ * (no network). A colour that is not plain #rrggbb falls back to the shipped icon.
+ */
+export function brandFaviconHref(primary: string): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(primary)) return '/favicon.svg';
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">' +
+    `<rect width="64" height="64" rx="16" fill="${primary}"/>` +
+    '<path d="M26 14h12v12h12v12H38v12H26V38H14V26h12z" fill="#fff"/></svg>';
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
