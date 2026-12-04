@@ -131,7 +131,7 @@ export function SellPatientBar({
           }}
           placeholder="Name or phone (leave blank for anonymous sale)"
           autoComplete="off"
-          className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
+          className="ds-input !min-h-9 max-sm:!min-h-11 min-w-48 flex-1 !text-xs max-sm:!text-base"
         />
         {patientId && (
           <Pill tone="ok" data-testid="pos-patient-linked">

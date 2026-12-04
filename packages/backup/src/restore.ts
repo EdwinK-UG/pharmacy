@@ -353,7 +353,11 @@ export async function repairRestoreRecords(
     repaired += 1;
   }
   // An interrupted restore also leaves its carried erasures to apply.
-  await finishPendingErasures(db, bus, ids);
+  try {
+    await finishPendingErasures(db, bus, ids);
+  } catch {
+    // Still owed: stays in `pending_erasures` and is retried; it must not block the owner's sign-in.
+  }
   return repaired;
 }
 

@@ -1643,7 +1643,7 @@ export function RetailPos({
                 setPrintSettings(next);
                 savePrintSettings(next);
               }}
-              className="ds-input !min-h-9 !text-xs font-normal normal-case tracking-normal"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !text-xs max-sm:!text-base font-normal normal-case tracking-normal"
             >
               <option value="off">None: print dose slips on the receipt</option>
               {LABEL_SIZES.map((size) => (
@@ -1669,7 +1669,7 @@ export function RetailPos({
                 savePrintSettings(next);
               }}
               placeholder="blank = write-in line"
-              className="ds-input !min-h-9 !w-40 !text-xs font-normal normal-case tracking-normal"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !w-40 !text-xs max-sm:!text-base font-normal normal-case tracking-normal"
             />
           </label>
           <PrinterModelSetup
@@ -1923,7 +1923,7 @@ export function RetailPos({
                   void parkCurrentCart();
                 }}
               >
-                Park (F4)
+                Park<span className="ds-hide-xs"> (F4)</span>
               </Button>
             </div>
 
@@ -2022,7 +2022,7 @@ export function RetailPos({
                                 })),
                               );
                             }}
-                            className="ds-input !min-h-9 !w-32 !px-2.5 !text-xs font-mono"
+                            className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs max-sm:!text-base font-mono"
                           />
                           {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
                             <Pill
@@ -2155,7 +2155,7 @@ export function RetailPos({
                   void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
                 }}
               >
-                Exact Cash (F9)
+                Exact Cash<span className="ds-hide-xs"> (F9)</span>
               </Button>
               <Button
                 variant="secondary"
@@ -2168,7 +2168,8 @@ export function RetailPos({
                   if (ensureShiftOpen()) setTenderOpen(true);
                 }}
               >
-                Tender / Split (F8)
+                <span className="ds-phone-only">Pay</span>
+                <span className="ds-hide-xs">Tender / Split (F8)</span>
               </Button>
             </div>
           </GlassPanel>
@@ -2185,7 +2186,7 @@ export function RetailPos({
                 aria-label="Cash rounding step"
                 value={roundingStep}
                 onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
-                className="ds-input !min-h-9 !w-auto !text-xs"
+                className="ds-input !min-h-9 max-sm:!min-h-11 !w-auto !text-xs max-sm:!text-base"
               >
                 <option value={0}>Rounding: None</option>
                 <option value={50}>Round 50 UGX</option>
@@ -2252,7 +2253,7 @@ export function RetailPos({
                 <select
                   value={momoMethod}
                   onChange={(e) => setMomoMethod(e.target.value as 'momo_mtn' | 'momo_airtel')}
-                  className="ds-input !px-2 !text-xs"
+                  className="ds-input !px-2 !text-xs max-sm:!text-base"
                 >
                   <option value="momo_mtn">MTN MoMo</option>
                   <option value="momo_airtel">Airtel Money</option>
@@ -2265,7 +2266,7 @@ export function RetailPos({
                   step="1"
                   value={momoAmountStr}
                   onChange={(e) => setMomoAmountStr(e.target.value)}
-                  className="ds-input !px-2 !text-xs font-mono"
+                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
                 />
               </div>
               <div className="col-span-4 sm:col-span-3">
@@ -2276,7 +2277,7 @@ export function RetailPos({
                   value={momoRef}
                   onChange={(e) => setMomoRef(e.target.value)}
                   placeholder="TXN ID"
-                  className="ds-input !px-2 !text-xs font-mono"
+                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
                 />
               </div>
               <div className="col-span-2">

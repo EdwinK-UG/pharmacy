@@ -1001,3 +1001,69 @@ describe('erasures survive a restore of an older backup (PR 82)', () => {
     expect(await l.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
   });
 });
+
+describe('a carried erasure that keeps failing does not block the restore (PR 82 review)', () => {
+  it('finishes the restore with a warning, keeps the erasure owed, and a later repair applies it', async () => {
+    const { l, keys } = await source();
+    const now = new Date().toISOString();
+    await l.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: { patientId: 'pat-gone', createdAt: now, fields: { name: 'Jane Gone' } },
+      } as never,
+      l.ctx(),
+    );
+    const old = await backupOf(l, keys);
+    await l.bus.dispatch(
+      {
+        type: 'patient.erased',
+        payload: { patientId: 'pat-gone', erasedAt: now, basis: 'other', scrubbedOps: {} },
+      } as never,
+      l.ctx(),
+    );
+    // A bus whose erase always fails (whatever the reason): the restore must still complete.
+    const failing = async (): Promise<CommandBus> => {
+      const real = await CommandBus.open(l.db, l.deviceId, 'unenforced');
+      return new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'dispatch') {
+            return (cmd: { type: string }, ctx: unknown) =>
+              cmd.type === 'patient.erased'
+                ? Promise.reject(new Error('disk is full'))
+                : (target.dispatch as (c: unknown, x: unknown) => Promise<unknown>)(cmd, ctx);
+          }
+          const v = (target as never as Record<string | symbol, unknown>)[prop];
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+    };
+    const result = await restoreFromBackup({
+      bytes: old.bytes,
+      credential: { passphrase: PASS },
+      destination: 'file',
+      db: l.db,
+      makeBus: failing,
+      deviceId: l.deviceId,
+    });
+    expect(result.erasureWarning).toMatch(/could not be erased again/);
+    expect(result.reappliedErasures).toEqual([]);
+    expect(result.keyset).toBeDefined(); // the backup key was still proven
+    expect(
+      (await l.db.selectFrom('pending_erasures').selectAll().execute()).map((r) => r.patient_id),
+    ).toEqual(['pat-gone']);
+    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
+
+    // With a working bus the repair step finishes it.
+    const bus = await CommandBus.open(l.db, l.deviceId, 'unenforced');
+    await repairRestoreRecords(l.db, bus, {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: l.deviceId,
+      nowMs: Date.now() + 9,
+    });
+    expect((await l.db.selectFrom('patients').select('name').executeTakeFirstOrThrow()).name).toBe(
+      'Erased patient',
+    );
+    expect(await l.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+  });
+});

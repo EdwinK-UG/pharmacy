@@ -154,6 +154,17 @@ that rule collide with the DPPA. The decision, kept as small as possible:
   rule above to the arrival path so that a scrubbed op still verifies by link plus digest; and (c)
   carry erasures to every device (ids only). This ADR does not implement that; it is specified here for
   the sync design.
+- **Requirement for Phase 2 sync: clearing on consent withdrawal is not per-field versioned.**
+  Withdrawing "keep my records" nulls the four health fields in the projection without writing their
+  per-field last-writer-wins stamps, so a later `patient.upserted` from another device that was made
+  before the withdrawal (older HLC) could, under per-field LWW, win and put a value back. On one
+  device the command layer refuses it (no consent). The sync design must stamp the four fields when a
+  withdrawal clears them (or make the withdrawal win over any older health write) and test the
+  conflict. Not fixed here.
+- **System principal and erasure.** The system principal may issue `patient.erased` only for a patient
+  listed in `pending_erasures` (owed by a restore); the command layer refuses it otherwise. A carried
+  erasure that cannot be applied does not stop the restore or the owner proving the backup key: the
+  restore finishes with a warning, the erasure stays owed, and the next restore step retries it.
 - A scrubbed op is verified by chain link and payload digest only, so its header fields (actor, time,
   approver) are not covered by a content hash. That is the same limitation as credentials restored from
   a backup (ADR-011 §4). Recording a digest of each scrubbed op's header in the erase op would close it;

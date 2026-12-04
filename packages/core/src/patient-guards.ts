@@ -1,6 +1,8 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Transaction } from 'kysely';
+import { PermissionDeniedError } from './authorization.js';
 import { canonicalJson } from './canonical.js';
+import { isSystemPrincipal } from './permissions.js';
 import { sha256Hex } from './hash-chain.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
 import { healthFieldsIn, scrubbedUpsertPayload } from './patients.js';
@@ -49,6 +51,7 @@ export async function guardPatientOp<T extends LedgerOpType>(
   trx: Trx,
   type: T,
   payload: LedgerOpPayloadMap[T],
+  actorUserId: string,
 ): Promise<LedgerOpPayloadMap[T]> {
   switch (type) {
     case 'patient.upserted': {
@@ -100,6 +103,21 @@ export async function guardPatientOp<T extends LedgerOpType>(
     }
     case 'patient.erased': {
       const p = payload as LedgerOpPayloadMap['patient.erased'];
+      if (isSystemPrincipal(actorUserId)) {
+        // Upkeep may only finish an erasure a restore recorded as owed (ADR-024 section 6): it can
+        // never erase a patient on its own initiative.
+        const owed = await trx
+          .selectFrom('pending_erasures')
+          .select('patient_id')
+          .where('patient_id', '=', p.patientId)
+          .executeTakeFirst();
+        if (!owed) {
+          throw new PermissionDeniedError(
+            'denied',
+            'The system principal may only erase a patient that a restore recorded as erased on this computer',
+          );
+        }
+      }
       await requireLivePatient(trx, p.patientId);
       const ops = await trx
         .selectFrom('ops')

@@ -481,6 +481,7 @@ export class CommandBus {
           trx,
           cmd.type,
           validatedPayload,
+          ctx.actorUserId,
         )) as typeof validatedPayload;
       }
 

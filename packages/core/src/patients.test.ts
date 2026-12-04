@@ -41,7 +41,7 @@ import { checkpointAfterErasure, exportPatientRecord } from './patient-maintenan
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { DEFAULT_ROLE_PERMISSIONS, requiredPermissions, roleDecision } from './permissions.js';
-import type { Role } from './permissions.js';
+import { SYSTEM_PRINCIPAL_ID, type Role } from './permissions.js';
 import {
   addProduct,
   openTestShift,
@@ -1093,3 +1093,50 @@ function scrubbedFor(id: string) {
 async function sha256Of(v: unknown): Promise<string> {
   return sha256Hex(canonicalJson(v));
 }
+
+describe('the system principal and erasure (PR 82 review)', () => {
+  const asSystem = (h: TestHarness, patientId: string) =>
+    h.bus.dispatch(
+      {
+        type: 'patient.erased',
+        payload: { patientId, erasedAt: NOW, basis: 'other', scrubbedOps: {} },
+      },
+      h.ctx({ actorUserId: SYSTEM_PRINCIPAL_ID }),
+    );
+
+  it('may erase only a patient a restore recorded as owed, never on its own initiative', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test', phone: '+256772123456' });
+    await addPatient(h, 'pat-2', { name: 'Mary Keep', phone: '+256701234567' });
+    await expect(asSystem(h, 'pat-1')).rejects.toBeInstanceOf(PermissionDeniedError);
+    await h.db
+      .insertInto('pending_erasures')
+      .values({ patient_id: 'pat-1', restore_id: 'rs-1' })
+      .execute();
+    await expect(asSystem(h, 'pat-2')).rejects.toBeInstanceOf(PermissionDeniedError); // not owed
+    await asSystem(h, 'pat-1');
+    const rows = await h.db
+      .selectFrom('patients')
+      .select(['id', 'erased_at'])
+      .orderBy('id')
+      .execute();
+    expect(rows.map((r) => [r.id, r.erased_at !== null])).toEqual([
+      ['pat-1', true],
+      ['pat-2', false],
+    ]);
+    h.close();
+  });
+
+  it('the refusal message names what the system principal may do', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test' });
+    await expect(asSystem(h, 'pat-1')).rejects.toThrow(/system principal may only/);
+    await expect(
+      h.bus.dispatch(
+        { type: 'patient.accessed', payload: { patientId: 'pat-1', scope: 'health', at: NOW } },
+        h.ctx({ actorUserId: SYSTEM_PRINCIPAL_ID }),
+      ),
+    ).rejects.toThrow(/backup records and re-applying carried erasures/);
+    h.close();
+  });
+});

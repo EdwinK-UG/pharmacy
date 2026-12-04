@@ -168,6 +168,8 @@ export interface RestoreResult {
   ownerIds: string[];
   /** Short references (P-XXXXX, never names) of the patients erased again because the backup was older than their erasure. */
   reappliedErasures: string[];
+  /** Set when an owed erasure could not be applied (it is retried later); shown as a warning, never a failure. */
+  erasureWarning: string | null;
 }
 
 export async function restoreFromBackup(input: RestoreInput): Promise<RestoreResult> {
@@ -223,12 +225,22 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
     deviceId: input.deviceId,
     nowMs: nowMs + 1,
   });
-  const reappliedErasures = await finishPendingErasures(input.db, bus, {
-    tenantId: input.tenantId ?? 'ten-local',
-    branchId: input.branchId ?? 'br-main',
-    deviceId: input.deviceId,
-    nowMs: nowMs + 2,
-  });
+  // A carried erasure that cannot be applied must not stop the owner proving the backup key and
+  // signing in again: it stays recorded as owed, is retried at the next start of the restore step, and
+  // is shown as a warning to resolve.
+  let reappliedErasures: string[] = [];
+  let erasureWarning: string | null = null;
+  try {
+    reappliedErasures = await finishPendingErasures(input.db, bus, {
+      tenantId: input.tenantId ?? 'ten-local',
+      branchId: input.branchId ?? 'br-main',
+      deviceId: input.deviceId,
+      nowMs: nowMs + 2,
+    });
+  } catch {
+    erasureWarning =
+      'Some patients erased on this computer could not be erased again after the restore. Their details are back until it is done: open Patients and erase them again, or restart and the restore will retry.';
+  }
   const owners = await sql<{ id: string }>`
     SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY display_name
   `.execute(input.db);
@@ -240,6 +252,7 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
     keyset: keysetFromOpened(opened, nowMs),
     ownerIds: owners.rows.map((r) => r.id),
     reappliedErasures,
+    erasureWarning,
   };
 }
 

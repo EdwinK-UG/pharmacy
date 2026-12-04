@@ -103,6 +103,15 @@ export function RestoreWizard({
               : '.'}
           </p>
         )}
+        {done.erasureWarning && (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900"
+            data-testid="restore-erasure-warning"
+          >
+            {done.erasureWarning}
+          </p>
+        )}
         {done.reappliedErasures.length > 0 && (
           <p
             className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"
