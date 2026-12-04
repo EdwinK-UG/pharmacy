@@ -1004,6 +1004,10 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
   sync does **not** need the staging usage counter: its single-use checks live in the pharmacy's own
   Durable Object.
 - Never edit the migration tag `v2-tenant-sync` once deployed; a later change needs a new tag.
+- **Keeping the relay clean is done from the tills, not here** (ADR-026, "Relay lifecycle"): after a
+  patient's data is erased, a till compacts the relay (the old copy is deleted within minutes); when
+  a till is removed, the vendor hands the new licence revision to the relay and a till re-keys; an
+  owner can wipe the pharmacy's cloud copy. Nothing to set up in the dashboard for these.
 - A pharmacy will need the licence feature `cloud-sync` (C7). A lapsed subscription can still **read
   back** its data, but not add to it.
 - Quotas per pharmacy, set as plain variables in `wrangler.toml` (production / staging):

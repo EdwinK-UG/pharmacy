@@ -171,11 +171,30 @@ export async function open(
 export type DeviceProofSigner = (purpose: string, bindHex: string) => Promise<string>;
 
 /** What is inside a sealed op batch. */
+/**
+ * The producing device's signature over one range of its chain: what a batch carries, and what a
+ * base segment (after a compaction) carries for each original batch it packs.
+ */
+export interface Attestation {
+  f: number;
+  to: number;
+  /** prevHash of op `f`, hash of op `to`. */
+  p: string;
+  h: string;
+  /** Device proof (purpose `dawa-sync-batch-v1`) over `batchSignatureBinding`. */
+  sig: string;
+}
+
 export interface BatchPlaintext {
   v: 1;
   ops: ChainedSyncOp[];
-  /** Device proof (purpose `dawa-sync-batch-v1`) over `batchSignatureBinding`. */
-  sig: string;
+  /** A batch: one signature over its whole range. */
+  sig?: string;
+  /**
+   * A base segment (a compaction re-sealed a device's original batches, perhaps with erased
+   * payloads scrubbed): the original signatures, one per original batch, covering the segment.
+   */
+  atts?: Attestation[];
 }
 
 /**
@@ -260,7 +279,7 @@ export async function openBatch(
   keys: SyncKeys,
   bytes: Uint8Array,
   deviceKey: DeviceKeyLookup,
-): Promise<{ header: BatchHeader; ops: ChainedSyncOp[] }> {
+): Promise<{ header: BatchHeader; ops: ChainedSyncOp[]; atts: Attestation[] }> {
   const { header, plaintext } = await open(keys, bytes);
   if (header.kind !== 'ops') throw new SyncCryptoError('bad_batch', 'Not an op batch');
   let body: BatchPlaintext;
@@ -271,7 +290,9 @@ export async function openBatch(
   } catch {
     throw new SyncCryptoError('bad_batch', 'The batch is not readable');
   }
-  if (body.v !== 1 || !Array.isArray(body.ops) || typeof body.sig !== 'string') {
+  const hasSig = typeof body.sig === 'string';
+  const hasAtts = Array.isArray(body.atts) && body.atts.length > 0;
+  if (body.v !== 1 || !Array.isArray(body.ops) || hasSig === hasAtts) {
     throw new SyncCryptoError('bad_batch', 'The batch is not readable');
   }
   const link = checkLinkage(body.ops, header.d);
@@ -291,11 +312,81 @@ export async function openBatch(
       'A batch comes from a device this licence does not list. Load the current licence.',
     );
   }
-  const bind = await batchSignatureBinding({ tenant: keys.tenant, deviceId: header.d, ...link });
-  if (!signedBy(keys, header.d, pubKey, SYNC_BATCH_SIG_PURPOSE, body.sig, bind)) {
-    throw new SyncCryptoError('bad_signature', 'A batch signature does not verify');
+  const atts: Attestation[] = hasSig
+    ? [
+        {
+          f: link.fromSeq,
+          to: link.toSeq,
+          p: link.firstPrevHash,
+          h: link.lastHash,
+          sig: body.sig as string,
+        },
+      ]
+    : (body.atts as Attestation[]);
+  // The attestations must cover the ops exactly, end to end, each at real chain ends.
+  let next = link.fromSeq;
+  for (const a of atts) {
+    const first = body.ops[a.f - link.fromSeq];
+    const last = body.ops[a.to - link.fromSeq];
+    if (
+      typeof a !== 'object' ||
+      a.f !== next ||
+      a.to < a.f ||
+      !first ||
+      !last ||
+      first.prevHash !== a.p ||
+      last.hash !== a.h ||
+      typeof a.sig !== 'string'
+    ) {
+      throw new SyncCryptoError('bad_batch', 'The batch signatures do not cover it');
+    }
+    const bind = await batchSignatureBinding({
+      tenant: keys.tenant,
+      deviceId: header.d,
+      fromSeq: a.f,
+      toSeq: a.to,
+      firstPrevHash: a.p,
+      lastHash: a.h,
+    });
+    if (!signedBy(keys, header.d, pubKey, SYNC_BATCH_SIG_PURPOSE, a.sig, bind)) {
+      throw new SyncCryptoError('bad_signature', 'A batch signature does not verify');
+    }
+    next = a.to + 1;
   }
-  return { header, ops: body.ops };
+  if (next !== link.toSeq + 1) {
+    throw new SyncCryptoError('bad_batch', 'The batch signatures do not cover it');
+  }
+  return { header, ops: body.ops, atts };
+}
+
+/**
+ * Seals a base segment: ops of one device (as stored in the ledger now, so with erased payloads
+ * scrubbed), with the original device signatures that cover them. Ids, seqs and hashes are as
+ * the device chained them; only a scrubbed payload differs, which the ledger's ingest vouches for
+ * through the chained erase op (ADR-024).
+ */
+export async function sealSegment(
+  keys: SyncKeys,
+  deviceId: string,
+  ops: readonly ChainedSyncOp[],
+  atts: readonly Attestation[],
+): Promise<Uint8Array> {
+  if (ops.length > SYNC_LIMITS.maxOpsPerBatch) throw new Error('Too many ops for one segment');
+  const link = checkLinkage(ops, deviceId);
+  const body: BatchPlaintext = { v: 1, ops: [...ops], atts: [...atts] };
+  return seal(
+    keys,
+    {
+      kind: 'ops',
+      d: deviceId,
+      f: link.fromSeq,
+      to: link.toSeq,
+      n: ops.length,
+      p: link.firstPrevHash,
+      h: link.lastHash,
+    },
+    new TextEncoder().encode(JSON.stringify(body)),
+  );
 }
 
 /** A device proof checked at the time it states: batches and blobs are read long after. */

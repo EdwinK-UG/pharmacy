@@ -10,6 +10,7 @@ import {
   openBlob,
   sealBatch,
   sealBlob,
+  sealSegment,
   type DeviceProofSigner,
 } from './crypto.js';
 import { encodeEnvelope, parseEnvelope } from './protocol.js';
@@ -144,6 +145,52 @@ describe('op batches', () => {
     expect(parseEnvelope(sealed)?.header.t).toBe(TENANT);
     const opened = await openBatch(keys, sealed, deviceKeysFrom(DEVICES));
     expect(opened.ops.every((o) => o.tenantId === 'ten-local')).toBe(true);
+  });
+});
+
+describe('base segments (compaction)', () => {
+  it('carry the original batch signatures; a scrubbed payload still verifies', async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const sign = signerFor('till-A', devA.secretKeyHex);
+    const ops = await chain('till-A', 1, 5);
+    // Two original batches, 1-2 and 3-5, each signed by till A.
+    const b1 = await openBatch(
+      keys,
+      await sealBatch(keys, 'till-A', ops.slice(0, 2), sign),
+      deviceKeysFrom(DEVICES),
+    );
+    const b2 = await openBatch(
+      keys,
+      await sealBatch(keys, 'till-A', ops.slice(2), sign),
+      deviceKeysFrom(DEVICES),
+    );
+    const scrubbed = ops.map((o) => (o.seq === 2 ? { ...o, payload: { erased: true } } : o));
+    const seg = await sealSegment(keys, 'till-A', scrubbed, [...b1.atts, ...b2.atts]);
+    const opened = await openBatch(keys, seg, deviceKeysFrom(DEVICES));
+    expect(opened.ops).toEqual(scrubbed);
+    expect(opened.atts).toHaveLength(2);
+    // Attestations that leave a hole, or one made by another till, are refused.
+    await expect(
+      openBatch(
+        keys,
+        await sealSegment(keys, 'till-A', scrubbed, [...b2.atts]),
+        deviceKeysFrom(DEVICES),
+      ),
+    ).rejects.toMatchObject({ code: 'bad_batch' });
+    const byB = await openBatch(
+      keys,
+      await sealBatch(keys, 'till-A', ops.slice(0, 2), signerFor('till-A', devB.secretKeyHex)),
+      deviceKeysFrom(DEVICES),
+    ).catch((e: unknown) => e);
+    expect(byB).toMatchObject({ code: 'bad_signature' });
+    const forgedAtt = { ...b1.atts[0]!, sig: b2.atts[0]!.sig };
+    await expect(
+      openBatch(
+        keys,
+        await sealSegment(keys, 'till-A', scrubbed, [forgedAtt, ...b2.atts]),
+        deviceKeysFrom(DEVICES),
+      ),
+    ).rejects.toMatchObject({ code: 'bad_signature' });
   });
 });
 

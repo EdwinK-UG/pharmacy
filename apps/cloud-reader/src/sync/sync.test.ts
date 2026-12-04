@@ -448,14 +448,21 @@ describe('sync pull', () => {
     const e = await epochOf(rig);
     const st = rig.ns.states.get(`tenant:${TENANT}`)!;
     // A stray row past the head (as if a write had landed without its meta).
-    st.map.set('b:0000000000000002', { cursor: 2, d: 'dev-1', f: 2, to: 2, size: 1, chunks: 1 });
+    st.map.set(`b:${e}:0000000000000002`, {
+      cursor: 2,
+      d: 'dev-1',
+      f: 2,
+      to: 2,
+      size: 1,
+      chunks: 1,
+    });
     const page = (await (
       await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', deviceId: 'dev-2' }))
     ).json()) as PullResponse;
     expect(page.batches.map((b) => b.cursor)).toEqual([cur(e, 1)]);
     expect(page).toMatchObject({ next: cur(e, 1), more: false });
     // The stored bytes of batch 1 went missing: 500 (the till retries), the cursor does not move.
-    st.map.delete('c:0000000000000001:000');
+    st.map.delete(`c:${e}:0000000000000001:000`);
     const res = await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', deviceId: 'dev-2' }));
     expect(res.status).toBe(500);
   });

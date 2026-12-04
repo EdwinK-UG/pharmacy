@@ -117,6 +117,14 @@ export async function readLimited(request: Request, limit: number): Promise<Uint
   return out;
 }
 
+function jsonOf(body: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 function decodeLicence(header: string | null): string | null {
   if (!header || header.length > SYNC_LIMITS.maxLicenceHeaderBytes) return null;
   try {
@@ -202,7 +210,11 @@ export class TenantSync {
     core: TenantSyncCore,
   ): Promise<Response> {
     const isBlob = op.startsWith('blob/');
-    const writes = op === 'push' || (isBlob && request.method === 'PUT');
+    const writes =
+      op === 'push' ||
+      (isBlob && request.method === 'PUT') ||
+      op.startsWith('compact/') ||
+      op === 'wipe';
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -234,11 +246,11 @@ export class TenantSync {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
     const limit =
-      op === 'push'
+      op === 'push' || op === 'compact/part'
         ? SYNC_LIMITS.maxBatchBytes
         : isBlob && writes
           ? SYNC_LIMITS.maxBlobBytes
-          : op === 'pairing'
+          : op === 'pairing' || op === 'compact/begin' || op === 'wipe'
             ? 256
             : 0;
     const body = await readLimited(request, limit);
@@ -305,6 +317,44 @@ export class TenantSync {
         return refuse(400, 'invalid_request', 'The request is not valid');
       }
       return reply(200, { expiresAt: await core.addPairing(hash, now) });
+    }
+    if (op.startsWith('compact/') && request.method === 'POST') {
+      const id = url.searchParams.get('id') ?? '';
+      if (op === 'compact/begin') {
+        const req = jsonOf(body) as { upTo?: unknown; kid?: unknown } | null;
+        if (!req || typeof req.upTo !== 'string' || typeof req.kid !== 'string') {
+          return refuse(400, 'invalid_request', 'The request is not valid');
+        }
+        const r = await core.beginCompaction(req.upTo, req.kid, now);
+        return r.ok ? reply(200, { id: r.id }) : failure(r);
+      }
+      if (op === 'compact/part') {
+        const r = await core.compactionPart(id, body, now);
+        return r.ok ? reply(200, { n: r.n }) : failure(r);
+      }
+      if (op === 'compact/commit') {
+        const r = await core.commitCompaction(id, now);
+        if (!r.ok) return failure(r);
+        // Every till (the compacting one too) hears of a new epoch and starts over.
+        this.announce(r.cursor, null);
+        return reply(200, { cursor: r.cursor, epoch: r.epoch });
+      }
+    }
+    if (op === 'wipe' && request.method === 'POST') {
+      const req = jsonOf(body) as { confirm?: unknown } | null;
+      if (!req || req.confirm !== core.tenant) {
+        return refuse(400, 'invalid_request', 'Confirm with the licence id');
+      }
+      const { epoch } = await core.wipe(now);
+      this.announce(`${epoch}:0`, null);
+      return reply(200, { epoch });
+    }
+    if (op === 'blobs' && request.method === 'GET') {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      if (!/^[A-Za-z0-9._/-]{0,64}$/.test(prefix)) {
+        return refuse(400, 'invalid_request', 'Bad prefix');
+      }
+      return reply(200, { blobs: await core.listBlobs(prefix) });
     }
     if (isBlob) {
       const key = op.slice('blob/'.length);
@@ -406,7 +456,7 @@ export class TenantSync {
   }
 
   /** Tells every other device's socket that there is something new (a cursor, nothing else). */
-  private announce(cursor: string, from: string): void {
+  private announce(cursor: string, from: string | null): void {
     const text = JSON.stringify({ op: 'new', cursor });
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment() as Attachment | null;

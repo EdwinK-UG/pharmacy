@@ -28,6 +28,12 @@ export const SYNC_PATHS = {
   pairing: '/v1/sync/pairing',
   /** Anyone may hand the relay a newer vendor-signed licence revision (cuts off removed devices). */
   revision: '/v1/sync/revision',
+  /** `compact/begin`, `compact/part?id=`, `compact/commit?id=`: replace the history with a base. */
+  compact: '/v1/sync/compact/',
+  /** Delete the pharmacy's whole cloud copy (tills push again to rebuild it). */
+  wipe: '/v1/sync/wipe',
+  /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
+  blobs: '/v1/sync/blobs',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
@@ -57,7 +63,7 @@ export const SYNC_LIMITS = {
   /** One sealed blob (a snapshot for bootstrapping a new device). */
   maxBlobBytes: 32 * 1024 * 1024,
   /** Blobs kept per tenant. */
-  maxBlobs: 16,
+  maxBlobs: 64,
   /** The cleartext envelope header. */
   maxHeaderBytes: 1024,
   /** The licence header (base64url of the signed licence JSON). */
@@ -252,6 +258,11 @@ export async function sha256Hex(data: Uint8Array | string): Promise<string> {
   return hex;
 }
 
+/** The blob name of a device's head beacon: `beacon/` + the first 32 hex of sha256(deviceId). */
+export async function beaconKeyFor(deviceId: string): Promise<string> {
+  return `beacon/${(await sha256Hex(deviceId)).slice(0, 32)}`;
+}
+
 /**
  * What the device proof on a sync request is bound to: the method, the path with its query, and
  * the body. A captured proof is therefore useless for any other request, and single-use anyway.
@@ -322,6 +333,7 @@ export type SyncErrorCode =
   | 'rate_limited'
   | 'not_found'
   | 'cursor_ahead'
+  | 'compaction_stale'
   | 'not_enabled'
   | 'server';
 

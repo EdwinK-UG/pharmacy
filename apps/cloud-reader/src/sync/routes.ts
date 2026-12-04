@@ -34,6 +34,11 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   ticket: { methods: ['POST'], limit: 0 },
   wait: { methods: ['GET'], limit: 0 },
   pairing: { methods: ['POST'], limit: 256 },
+  'compact/begin': { methods: ['POST'], limit: 256 },
+  'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
+  'compact/commit': { methods: ['POST'], limit: 0 },
+  wipe: { methods: ['POST'], limit: 256 },
+  blobs: { methods: ['GET'], limit: 0 },
 };
 
 /** Unauthenticated sync calls per client IP per minute (when no rate-limit binding is set). */
@@ -95,7 +100,7 @@ export async function handleSync(
   const url = new URL(request.url);
   const started = deps.now();
   const op = url.pathname.slice(SYNC_PATHS.prefix.length);
-  const opName = op.startsWith('blob/') ? 'blob' : op;
+  const opName = op.startsWith('blob/') ? 'blob' : op.replace('/', '-');
   const log = (status: number, extra: Record<string, unknown> = {}) =>
     deps.log({ sync: opName, method: request.method, status, ms: deps.now() - started, ...extra });
   if (env.SYNC_ENABLED !== 'true') {
