@@ -1123,14 +1123,16 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
 
 **Add a phone (about five minutes, with internet on both):**
 
-1. On the PC: **More → Devices & sync → Add a phone or another computer.** A QR code appears.
-   The first time, this also starts sync on the PC.
+1. On the PC, with internet: **More → Devices & sync → Add a phone or another computer.** A QR
+   code appears after a few seconds. The first time, this also starts sync on the PC. (Without
+   internet the code still appears, with a warning: then the phone cannot fetch its licence by
+   itself and you paste it there in step 4.)
 2. On the phone, open the camera and scan the code. DawaTill opens and says **Add this device to
    Titanium Family Medicare**.
 3. On the phone, press **Send activation request**. You (the vendor) add the phone to the
    licence (`sign-activation`, as for any computer) and send the new licence to the owner, who
-   installs it on the PC (Licence page). Or skip that: the PC fetches it by itself the next time it
-   syncs.
+   installs it on the PC (Licence page). Or skip that: within a day of showing the code, the PC
+   fetches it by itself the next time it syncs.
 4. On the phone, press **Get my licence** ("Not ready yet" means step 3 has not reached the cloud;
    wait a minute and press again). Or paste the licence you sent. Then accept the agreement.
 5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
