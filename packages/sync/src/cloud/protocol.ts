@@ -30,6 +30,12 @@ export const SYNC_PATHS = {
   pairing: '/v1/sync/pairing',
   /** Anyone may hand the relay a newer vendor-signed licence revision (cuts off removed devices). */
   revision: '/v1/sync/revision',
+  /** `compact/begin`, `compact/part?id=`, `compact/commit?id=`: replace the history with a base. */
+  compact: '/v1/sync/compact/',
+  /** Delete the pharmacy's whole cloud copy (tills push again to rebuild it). */
+  wipe: '/v1/sync/wipe',
+  /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
+  blobs: '/v1/sync/blobs',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
@@ -59,9 +65,11 @@ export const SYNC_LIMITS = {
   /** One sealed blob (a snapshot for bootstrapping a new device). */
   maxBlobBytes: 32 * 1024 * 1024,
   /** Blobs kept per tenant. */
-  maxBlobs: 16,
+  maxBlobs: 64,
   /** The cleartext envelope header. */
   maxHeaderBytes: 1024,
+  /** Scrubbed ops one batch may list in its header (`sc`); a sender splits batches to fit. */
+  maxScrubbedPerBatch: 32,
   /** The licence header (base64url of the signed licence JSON). */
   maxLicenceHeaderBytes: 24 * 1024,
   /** Batches returned by one pull page, and their total size. */
@@ -110,6 +118,12 @@ export interface BatchHeader extends HeaderBase {
    */
   p: string;
   h: string;
+  /**
+   * Offsets (from `f`) of the ops the sender holds scrubbed (an erased patient's, ADR-024).
+   * Absent when none. The relay refuses a batch that covers an op it recorded as erased without
+   * listing it: a till that has not yet ingested the erasure cannot upload the original again.
+   */
+  sc?: number[];
 }
 
 export interface BlobHeader extends HeaderBase {
@@ -192,7 +206,27 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
     if (o.to < o.f || o.n !== o.to - o.f + 1 || o.n > SYNC_LIMITS.maxOpsPerBatch) return null;
     if (typeof o.p !== 'string' || !HASH_RE.test(o.p)) return null;
     if (typeof o.h !== 'string' || !HASH_RE.test(o.h)) return null;
-    const keys = Object.keys(o).sort().join(',');
+    if (o.sc !== undefined) {
+      const sc = o.sc;
+      if (
+        !Array.isArray(sc) ||
+        sc.length === 0 ||
+        sc.length > SYNC_LIMITS.maxScrubbedPerBatch ||
+        !sc.every(
+          (x, i) =>
+            Number.isSafeInteger(x) &&
+            (x as number) >= 0 &&
+            (x as number) < (o.n as number) &&
+            (i === 0 || (x as number) > (sc[i - 1] as number)),
+        )
+      ) {
+        return null;
+      }
+    }
+    const keys = Object.keys(o)
+      .filter((k) => k !== 'sc')
+      .sort()
+      .join(',');
     if (keys !== 'd,dir,f,h,iv,kid,kind,n,p,t,to,v') return null;
     return o as unknown as BatchHeader;
   }
@@ -254,6 +288,11 @@ export async function sha256Hex(data: Uint8Array | string): Promise<string> {
   return hex;
 }
 
+/** The blob name of a device's head beacon: `beacon/` + the first 32 hex of sha256(deviceId). */
+export async function beaconKeyFor(deviceId: string): Promise<string> {
+  return `beacon/${(await sha256Hex(deviceId)).slice(0, 32)}`;
+}
+
 /**
  * What the device proof on a sync request is bound to: the method, the path with its query, and
  * the body. A captured proof is therefore useless for any other request, and single-use anyway.
@@ -309,6 +348,35 @@ export function fromB64u(text: string): Uint8Array {
 }
 
 /** Error codes the sync endpoints answer with (`{ error: { code, message, ... } }`). */
+/**
+ * Proof that a joining device holds the pairing token from the QR, without sending the token
+ * (#88): HMAC-SHA256 keyed with the token's SHA-256 (what the relay stores) over the request's
+ * licence, device and nonce. Lowercase hex.
+ */
+export async function pairingMac(
+  tokenHashHex: string,
+  licenceId: string,
+  deviceId: string,
+  nonce: string,
+): Promise<string> {
+  if (!/^[0-9a-f]{64}$/.test(tokenHashHex)) throw new Error('Not a pairing token hash');
+  const keyBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) keyBytes[i] = parseInt(tokenHashHex.slice(i * 2, i * 2 + 2), 16);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const mac = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(`dawa-pairing-v1|${licenceId}|${deviceId}|${nonce}`),
+  );
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export type SyncErrorCode =
   | 'invalid_request'
   | 'licence_invalid'
@@ -324,6 +392,15 @@ export type SyncErrorCode =
   | 'rate_limited'
   | 'not_found'
   | 'cursor_ahead'
+  | 'compaction_stale'
+  /** Another till's compaction is under way: try again in a few minutes (retryable). */
+  | 'compaction_busy'
+  /** The pharmacy's sync key is being changed: old-key writes wait (retryable). */
+  | 'rekey_in_progress'
+  /** The batch or snapshot holds an op the relay recorded as erased: ingest the erasure first. */
+  | 'erased_op'
+  /** The pairing code was already claimed by another device (it works for one device only). */
+  | 'pairing_used'
   | 'not_enabled'
   | 'server';
 

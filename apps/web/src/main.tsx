@@ -9,7 +9,13 @@ import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
 import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
 import { isPhoneLinkMode, swapToLinkManifest } from './phone-link/mode.js';
-import { consumeJoinLink } from './sync/sync-key.js';
+import {
+  consumeJoinLink,
+  eraseAndJoinPending,
+  requestEraseAndJoin,
+  setPendingJoin,
+  takeEraseAndJoin,
+} from './sync/sync-key.js';
 import './index.css';
 
 const PhoneCountApp = lazy(() =>
@@ -78,6 +84,17 @@ if (blocked) {
   // it out of the address bar before anything else runs.
   consumeJoinLink(window.location, window.history);
   const start = async () => {
+    // "Erase this device and join" (ADR-025 §6): carried out before anything opens the database,
+    // then the same join goes on as on a new device.
+    if (eraseAndJoinPending()) {
+      const join = takeEraseAndJoin();
+      const { wipeBrowserData } = await import('./demo/reset.js');
+      const stuck = await wipeBrowserData();
+      if (join) {
+        if (stuck.length > 0) requestEraseAndJoin(join);
+        else setPendingJoin(join);
+      }
+    }
     // Open the database (its worker loads the SQLite WASM and the file on its own thread) while this
     // thread is still loading and compiling the app's code, instead of after it (PERF1). A demo
     // build must not: it may have to erase its data first (`runPendingDemoReset`). `getAppLedger` is

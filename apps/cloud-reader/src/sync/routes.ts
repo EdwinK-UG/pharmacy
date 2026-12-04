@@ -35,6 +35,11 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   ticket: { methods: ['POST'], limit: 0 },
   wait: { methods: ['GET'], limit: 0 },
   pairing: { methods: ['POST'], limit: 256 },
+  'compact/begin': { methods: ['POST'], limit: 256 },
+  'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
+  'compact/commit': { methods: ['POST'], limit: 64 * 1024 },
+  wipe: { methods: ['POST'], limit: 256 },
+  blobs: { methods: ['GET'], limit: 0 },
 };
 
 /** Unauthenticated sync calls per client IP per minute (when no rate-limit binding is set). */
@@ -81,7 +86,7 @@ function declaredOver(request: Request, limit: number): boolean {
 
 /**
  * Cloud sync's front door (ADR-026). It only routes, and refuses early:
- *  - everything, when `SYNC_ENABLED` is not "true" (production until relay purge exists);
+ *  - everything, when `SYNC_ENABLED` is not "true" (production until its separate switch commit);
  *  - a request whose licence signature does not verify (pure, no storage), so a stranger cannot
  *    make Durable Objects spring up for made-up tenants;
  *  - the calls that carry no licence (WebSocket, licence fetch, revision) beyond a per-IP limit,
@@ -99,7 +104,7 @@ export async function handleSync(
   const url = new URL(request.url);
   const started = deps.now();
   const op = url.pathname.slice(SYNC_PATHS.prefix.length);
-  const opName = op.startsWith('blob/') ? 'blob' : op;
+  const opName = op.startsWith('blob/') ? 'blob' : op.replace('/', '-');
   const log = (status: number, extra: Record<string, unknown> = {}) =>
     deps.log({ sync: opName, method: request.method, status, ms: deps.now() - started, ...extra });
   if (env.SYNC_ENABLED !== 'true') {
@@ -142,7 +147,11 @@ export async function handleSync(
       return withCors(res);
     }
     if (request.method !== 'POST') return fail(400, 'invalid_request', 'Unknown address');
-    const limit = op === 'licence' ? 1024 : SYNC_LIMITS.maxLicenceHeaderBytes;
+    // `licence` may carry a till's own (escaped) licence copy (#88): twice the largest licence.
+    const limit =
+      op === 'licence'
+        ? 2 * SYNC_LIMITS.maxLicenceHeaderBytes + 1024
+        : SYNC_LIMITS.maxLicenceHeaderBytes;
     if (request.headers.get('content-length') === null || declaredOver(request, limit)) {
       log(413);
       return fail(413, 'too_large', 'The request is too large');

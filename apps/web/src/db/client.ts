@@ -1,4 +1,4 @@
-import { pendingJoin } from '../sync/sync-key.js';
+import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
 import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
 import {
   createDawaDb,
@@ -153,6 +153,21 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
           allowTestLicence: __DAWA_TEST_MODE__,
         });
       const bus = await openBus();
+
+      // A join link is followed only on a fresh device, for its own licence (ADR-025 §6).
+      if (pendingJoin()) {
+        const own = await db
+          .selectFrom('ops')
+          .select(['type', 'actor_user_id'])
+          .where('device_id', '=', deviceId)
+          .execute();
+        const readout = await bus.readLicence().catch(() => null);
+        vetPendingJoin({
+          installedLicenceId: readout?.licence?.licenceId ?? null,
+          ownOps: own.map((o) => ({ type: o.type, actor: o.actor_user_id })),
+          canErase: !isTauriRuntime(),
+        });
+      }
 
       const existingGenerics = await db
         .selectFrom('generics')

@@ -33,7 +33,11 @@ describe('join link', () => {
     const u = new URL(url);
     expect(u.search).not.toContain(key);
     expect(u.search).not.toContain(pairing);
-    expect(u.hash).toBe(`#k=${key}&p=${pairing}`);
+    // Nothing but the bare flag reaches the app host: the rest is in the fragment.
+    expect(u.search).toBe('?join');
+    expect(u.hash).toContain(`k=${key}`);
+    expect(u.hash).toContain(`p=${pairing}`);
+    expect(u.hash).toContain('l=lic_TEST01');
     expect(parseJoin(u.search, u.hash)).toEqual({
       key,
       licenceId: 'lic_TEST01',
@@ -57,6 +61,15 @@ describe('join link', () => {
     expect(parseJoin('?join=lic_X', '#k=short')).toBeNull();
     expect(parseJoin('?join=lic_X', '')).toBeNull();
     expect(parseJoin('?other=1', `#k=${newSyncKey()}`)).toBeNull();
+    expect(parseJoin('?join', `#k=${newSyncKey()}`)).toBeNull(); // no licence
+    // A link from an earlier version (licence and names in the query) still reads.
+    const k = newSyncKey();
+    expect(parseJoin('?join=lic_OLD&from=dev-x&name=Sim', `#k=${k}`)).toEqual({
+      licenceId: 'lic_OLD',
+      key: k,
+      fromDevice: 'dev-x',
+      pharmacy: 'Sim',
+    });
   });
 });
 
@@ -417,6 +430,204 @@ describe('a till that is never idle', () => {
       expect(await sync.replayIfIdle()).toBe(true);
       sync.stop();
     } finally {
+      await pc.db.destroy();
+    }
+  });
+});
+
+describe('a contested barcode is refused in every form a scanner sends', () => {
+  it('matches the EAN-13, the 14-digit GTIN with a leading 0, and either way round', async () => {
+    const { codeVariants, isContestedBarcode, isContestedScan, setContestedForTest } =
+      await import('./contested.js');
+    expect(codeVariants('6009900000017')).toEqual(['6009900000017', '06009900000017']);
+    expect(codeVariants('06009900000017')).toEqual(['06009900000017', '6009900000017']);
+    // Stored as the EAN-13.
+    setContestedForTest(['6009900000017']);
+    expect(isContestedBarcode('6009900000017')).toBe(true);
+    expect(isContestedBarcode('06009900000017')).toBe(true);
+    // A GS1 scan carries both; the lookup may match either.
+    expect(isContestedScan(['06009900000017', '6009900000017'])).toBe(true);
+    expect(isContestedScan([undefined, '6009900000017'])).toBe(true);
+    // Stored as the GTIN-14.
+    setContestedForTest(['06009900000017']);
+    expect(isContestedScan(['06009900000017', null])).toBe(true);
+    expect(isContestedBarcode('6009900000017')).toBe(true);
+    // Another code is not refused.
+    expect(isContestedBarcode('6009900000024')).toBe(false);
+    setContestedForTest([]);
+  });
+});
+
+describe('only a fresh device joins (ADR-025 §6, #88)', () => {
+  function withStorage() {
+    const m = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    };
+    (globalThis as { window?: unknown }).window = { localStorage: storage };
+    return () => delete (globalThis as { window?: unknown }).window;
+  }
+  const join = () => ({
+    key: newSyncKey(),
+    licenceId: 'lic_SIM01',
+    fromDevice: 'dev-web-pc000009',
+    pharmacy: 'Sim Pharmacy',
+  });
+
+  it('a new device may join; its licence and agreement do not count as data', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      k.setPendingJoin(join());
+      expect(k.vetPendingJoin({ installedLicenceId: null, ownOps: [], canErase: true })).toBeNull();
+      expect(
+        k.vetPendingJoin({
+          installedLicenceId: 'lic_SIM01',
+          ownOps: [
+            { type: 'licence.installed', actor: 'usr-system' },
+            { type: 'eula.accepted', actor: 'usr-owner' },
+          ],
+          canErase: true,
+        }),
+      ).toBeNull();
+      expect(k.pendingJoin()?.licenceId).toBe('lic_SIM01');
+    } finally {
+      done();
+    }
+  });
+
+  it('a link for another pharmacy than the installed licence is dropped, nothing offered', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      k.setPendingJoin(join());
+      const r = k.vetPendingJoin({ installedLicenceId: 'lic_OTHER', ownOps: [], canErase: true });
+      expect(r).toMatchObject({ canErase: false });
+      expect(r?.message).toMatch(/another pharmacy/);
+      expect(k.pendingJoin()).toBeNull();
+      expect(k.joinRefusal()?.message).toMatch(/another pharmacy/);
+    } finally {
+      done();
+    }
+  });
+
+  it('a device with its own users or sales is refused with no erase on offer', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      k.setPendingJoin(join());
+      const r = k.vetPendingJoin({
+        installedLicenceId: null,
+        ownOps: [
+          { type: 'generic.upserted', actor: k.SEED_ACTOR },
+          { type: 'user.created', actor: 'usr-owner' },
+        ],
+        canErase: true,
+      });
+      expect(r).toMatchObject({ canErase: false });
+      expect(r?.join).toBeUndefined();
+      expect(k.pendingJoin()).toBeNull();
+    } finally {
+      done();
+    }
+  });
+
+  it('a device holding only the built-in catalogue may be erased and then join with the same code', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      const j = join();
+      k.setPendingJoin(j);
+      const r = k.vetPendingJoin({
+        installedLicenceId: null,
+        ownOps: [{ type: 'generic.upserted', actor: k.SEED_ACTOR }],
+        canErase: true,
+      });
+      expect(r).toMatchObject({ canErase: true, join: j });
+      // The desktop app keeps its data in a file: no erase there.
+      k.setPendingJoin(j);
+      expect(
+        k.vetPendingJoin({
+          installedLicenceId: null,
+          ownOps: [{ type: 'generic.upserted', actor: k.SEED_ACTOR }],
+          canErase: false,
+        }),
+      ).toMatchObject({ canErase: false });
+      k.requestEraseAndJoin(j);
+      expect(k.eraseAndJoinPending()).toBe(true);
+      expect(k.takeEraseAndJoin()).toEqual(j);
+      expect(k.eraseAndJoinPending()).toBe(false);
+    } finally {
+      done();
+    }
+  });
+
+  it('a device holding another pharmacy key does not take a join link', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      k.saveSyncSecret({ key: newSyncKey(), licenceId: 'lic_MINE' });
+      const url = new URL(
+        joinUrl('https://app.dawatill.app/', { ...join(), pairing: 'p'.repeat(32) }),
+      );
+      let replaced = false;
+      const got = k.consumeJoinLink(
+        { search: url.search, hash: url.hash, pathname: '/' },
+        { replaceState: () => void (replaced = true) },
+      );
+      expect(replaced).toBe(true); // the key leaves the address bar either way
+      expect(got).toBeNull();
+      expect(k.pendingJoin()).toBeNull();
+    } finally {
+      done();
+    }
+  });
+});
+
+describe('an open cart holds a replay back, on either desk (no isIdle override)', () => {
+  it('a stale replay and Sync now both wait for the cart, then run', async () => {
+    const { setCartOpen, setDeskActive } = await import('./activity.js');
+    const pc = await ledger('dev-web-pc000005');
+    try {
+      const T = Date.UTC(2026, 11, 4, 11);
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000005',
+        relay: new MemoryRelay().view('dev-web-pc000005'),
+        manual: true,
+        now: () => T,
+      });
+      sync.start();
+      const due = () =>
+        pc.db
+          .insertInto('sync_local')
+          .values({ key: 'replay_due', value: new Date(T - 20 * 60_000).toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      await due();
+      // Stale (20 min), but the till has a cart open.
+      setCartOpen(true);
+      expect(await sync.replayIfIdle()).toBe(false);
+      expect(getSyncStatus().replayPending).toBe(true);
+      // Sync now with that cart open: the round runs, the replay still waits.
+      await sync.runNow();
+      expect(await pc.bus.replayDue()).toBe(true);
+      setCartOpen(false);
+      // The wholesale desk has an invoice in progress: same.
+      setDeskActive(true);
+      expect(await sync.replayIfIdle()).toBe(false);
+      setDeskActive(false);
+      expect(await sync.replayIfIdle()).toBe(true);
+      expect(getSyncStatus()).toMatchObject({ replayPending: false, replaying: false });
+      // Sync now with no cart: runs at once.
+      await due();
+      await sync.runNow();
+      expect(await pc.bus.replayDue()).toBe(false);
+      sync.stop();
+    } finally {
+      setCartOpen(false);
       await pc.db.destroy();
     }
   });

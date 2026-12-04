@@ -1,5 +1,5 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { openExternalUrl } from '../backup/openExternal.js';
 import { RestoreWizard } from '../backup/RestoreWizard.js';
@@ -7,6 +7,7 @@ import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
 import { activationRequestUrl } from './request-link.js';
 import { pendingJoin, setPendingJoin } from '../sync/sync-key.js';
+import { JoinRefusalBanner } from '../sync/JoinRefusal.js';
 
 /**
  * The product's own name (or logo) for screens shown before any licence exists. It never shows the
@@ -247,9 +248,15 @@ function JoinBanner({
   const { install, deviceId } = useLicence();
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  async function getLicence() {
+  // The code works once and for 10 minutes: this device claims it as soon as it is opened, so a
+  // photo of the same code is of no use to anyone else (#88). The vendor may add it later.
+  useEffect(() => {
+    void getLicence(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the banner appears
+  }, [deviceId]);
+  async function getLicence(quiet = false) {
     if (!deviceId) return;
-    setBusy(true);
+    if (!quiet) setBusy(true);
     setNote(null);
     try {
       const join = pendingJoin();
@@ -267,17 +274,22 @@ function JoinBanner({
         syncKey: join.key,
       });
       if (!text) {
-        setNote(
-          'Not ready yet: DawaTill has not added this device, or the other computer has not synced since. Try again in a few minutes, or paste the licence below.',
-        );
+        if (!quiet) {
+          setNote(
+            'Not ready yet: DawaTill has not added this device, or the code has expired (it lasts 10 minutes until this device first uses it). Try again in a few minutes, show a new code on the other computer, or paste the licence below.',
+          );
+        }
         return;
       }
       await install(text);
     } catch (e) {
+      const code = (e as { code?: unknown }).code;
       setNote(
-        e instanceof Error
-          ? `Could not get the licence: ${e.message}`
-          : 'Could not get the licence. Check the internet and try again.',
+        code === 'pairing_used'
+          ? 'This code was already used by another device. Show a new code on the other computer and scan that one. If you did not scan it before, tell the owner: someone may have photographed it.'
+          : e instanceof Error
+            ? `Could not get the licence: ${e.message}`
+            : 'Could not get the licence. Check the internet and try again.',
       );
     } finally {
       setBusy(false);
@@ -357,6 +369,7 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
         data-level="3"
       >
         <ProductMark />
+        <JoinRefusalBanner />
         {step === 'licence' ? (
           <>
             {join ? (

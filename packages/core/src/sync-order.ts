@@ -162,6 +162,7 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
     case 'patient.contacted':
       return [[`patient:${s('patientId')}`, 'add']];
     case 'patient.accessed':
+    case 'sync.device_code_shown':
       return [];
     case 'setting.changed':
       return [[`setting:${s('key')}`, 'add']];

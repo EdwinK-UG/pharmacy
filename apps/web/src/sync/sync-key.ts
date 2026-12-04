@@ -118,16 +118,20 @@ export function ensureSyncSecret(licenceId: string): SyncSecret {
   return fresh;
 }
 
-/** The address the QR code carries. The key is in the fragment only. */
+/**
+ * The address the QR code carries. Everything but the bare `?join` flag is in the fragment, which
+ * browsers never send to a server: the key, the pairing token, and also the licence id, the showing
+ * device and the trading name (none secret, but none for the app host's logs either, #88).
+ */
 export function joinUrl(base: string, req: JoinRequest): string {
-  const q = new URLSearchParams({
-    [JOIN_PARAM]: req.licenceId,
-    from: req.fromDevice,
-    name: req.pharmacy,
+  const frag = new URLSearchParams({
+    l: req.licenceId,
+    f: req.fromDevice,
+    n: req.pharmacy,
+    k: req.key,
   });
-  const frag = new URLSearchParams({ k: req.key });
   if (req.pairing) frag.set('p', req.pairing);
-  return `${base.replace(/\/+$/, '')}/?${q.toString()}#${frag.toString()}`;
+  return `${base.replace(/\/+$/, '')}/?${JOIN_PARAM}#${frag.toString()}`;
 }
 
 const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -135,37 +139,116 @@ const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
 /** Reads a join link (the page's own search and hash). Null when it is not one or is damaged. */
 export function parseJoin(search: string, hash: string): JoinRequest | null {
   const q = new URLSearchParams(search);
-  const licenceId = q.get(JOIN_PARAM);
-  if (!licenceId) return null;
+  if (!q.has(JOIN_PARAM)) return null;
   const frag = new URLSearchParams(hash.replace(/^#/, ''));
+  // The licence and names are in the fragment; a link made by an earlier version had them in the
+  // query.
+  const licenceId = frag.get('l') ?? q.get(JOIN_PARAM) ?? '';
+  if (!licenceId) return null;
   const key = frag.get('k') ?? '';
   if (!isValidKey(key)) return null;
   const pairing = frag.get('p') ?? '';
   return {
     licenceId,
     key,
-    fromDevice: q.get('from') ?? '',
-    pharmacy: (q.get('name') ?? '').slice(0, 120),
+    fromDevice: frag.get('f') ?? q.get('from') ?? '',
+    pharmacy: (frag.get('n') ?? q.get('name') ?? '').slice(0, 120),
     ...(PAIRING_RE.test(pairing) ? { pairing } : {}),
   };
 }
 
-const PAIRING_KEY = 'dawa.sync.pairing';
-/** A pairing token is good for a day at the cloud; it is reused a little less long. */
-const PAIRING_REUSE_MS = 23 * 3600_000;
+const REFUSAL_KEY = 'dawa.sync.joinRefused';
+const ERASE_JOIN_KEY = 'dawa.sync.eraseAndJoin';
 
-/**
- * The PC keeps the last pairing token it made: after the vendor re-issues the licence for the new
- * device, the cloud refuses the PC's older copy, and this token lets the PC fetch the new one.
- */
-export function rememberPairing(licenceId: string, token: string, atMs: number): void {
-  write(PAIRING_KEY, { licenceId, token, atMs });
+export interface JoinRefusal {
+  message: string;
+  /**
+   * This device holds only set-up data (the built-in catalogue, its licence and agreement): it
+   * may be erased and then join, with the same code. Never offered when it holds real data.
+   */
+  canErase: boolean;
+  /** The join that was refused, kept only while erasing is on offer. */
+  join?: JoinRequest;
 }
 
-export function recentPairing(licenceId: string, nowMs: number): string | null {
-  const p = read<{ licenceId: string; token: string; atMs: number }>(PAIRING_KEY);
-  if (!p || p.licenceId !== licenceId || !PAIRING_RE.test(p.token)) return null;
-  return nowMs - p.atMs < PAIRING_REUSE_MS ? p.token : null;
+/** Why a join link was refused on this device (shown until dismissed). */
+export function joinRefusal(): JoinRefusal | null {
+  return read<JoinRefusal>(REFUSAL_KEY);
+}
+
+export function clearJoinRefusal(): void {
+  write(REFUSAL_KEY, null);
+}
+
+/** Op types a device that is about to join may already hold: its licence and agreement. */
+export const JOIN_ALLOWED_OP_TYPES: ReadonlySet<string> = new Set([
+  'licence.installed',
+  'eula.accepted',
+]);
+
+/** Who writes the built-in base catalogue at first start (`seedBaseCatalogue`). */
+export const SEED_ACTOR = 'usr-system-seed';
+
+/**
+ * Only a fresh device joins (ADR-025 §6, #88): one that already holds its own data would push all
+ * of it (its users, products, sales, or its own copy of the catalogue) into the pharmacy, and a link
+ * for another pharmacy than the one this device is licensed to is not followed. Returns the refusal
+ * (and drops the pending join), or null when the join may go on.
+ */
+export function vetPendingJoin(state: {
+  /** The licence id installed on this device, if any. */
+  installedLicenceId: string | null;
+  /** This device's OWN ops (type and actor); other devices' ops are what joining brings. */
+  ownOps: ReadonlyArray<{ type: string; actor: string }>;
+  /** Erasing is possible here (a browser; the desktop app keeps its data in a file). */
+  canErase: boolean;
+}): JoinRefusal | null {
+  const j = pendingJoin();
+  if (!j) return null;
+  let refusal: JoinRefusal | null = null;
+  const extra = state.ownOps.filter((o) => !JOIN_ALLOWED_OP_TYPES.has(o.type));
+  if (state.installedLicenceId && state.installedLicenceId !== j.licenceId) {
+    refusal = {
+      message:
+        'That code is for another pharmacy than the one this device is licensed to, so this device did not join it. Nothing was changed.',
+      canErase: false,
+    };
+  } else if (extra.length > 0) {
+    const setupOnly = extra.every((o) => o.actor === SEED_ACTOR);
+    refusal = setupOnly
+      ? {
+          message:
+            'This device was already started on its own (it holds the built-in list of medicines), so it cannot join as it is: that would add a second copy of the catalogue to the pharmacy.',
+          canErase: state.canErase,
+          ...(state.canErase ? { join: j } : {}),
+        }
+      : {
+          message:
+            "This device already has its own data (users, products or sales), so it cannot join another device's pharmacy: that would mix the two. Nothing was changed. Use a new device, or ask support.",
+          canErase: false,
+        };
+  }
+  if (refusal) {
+    setPendingJoin(null);
+    write(REFUSAL_KEY, refusal);
+  }
+  return refusal;
+}
+
+/** "Erase this device and join": noted here, carried out at the next start (`main.tsx`). */
+export function requestEraseAndJoin(join: JoinRequest): void {
+  write(ERASE_JOIN_KEY, join);
+}
+
+/** The join to resume after this device's data was erased, read (and cleared) once. */
+export function takeEraseAndJoin(): JoinRequest | null {
+  const j = read<JoinRequest>(ERASE_JOIN_KEY);
+  write(ERASE_JOIN_KEY, null);
+  return j && isValidKey(j.key) ? j : null;
+}
+
+export function eraseAndJoinPending(): boolean {
+  return read<JoinRequest>(ERASE_JOIN_KEY) !== null;
 }
 
 /** A join that was started on this device and is not finished (no licence yet, or not caught up). */

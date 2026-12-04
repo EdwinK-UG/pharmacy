@@ -8,8 +8,27 @@ import { getAppLedger } from '../db/client.js';
 
 let contested = new Set<string>();
 
+/**
+ * The forms one printed code can be stored under: a GTIN-14 with a leading 0 is the EAN-13 without
+ * it, and the other way round.
+ */
+export function codeVariants(code: string): string[] {
+  const out = [code];
+  if (/^0\d{13}$/.test(code)) out.push(code.slice(1));
+  if (/^\d{13}$/.test(code)) out.push(`0${code}`);
+  return out;
+}
+
+/**
+ * True when any code a scan carries (a plain code, or a GS1 element string's GTIN-14 and EAN-13),
+ * in any of its forms, is a contested one: whichever form the lookup matched, it is refused.
+ */
+export function isContestedScan(codes: readonly (string | null | undefined)[]): boolean {
+  return codes.some((c) => !!c && codeVariants(c).some((v) => contested.has(v)));
+}
+
 export function isContestedBarcode(code: string): boolean {
-  return contested.has(code);
+  return isContestedScan([code]);
 }
 
 /** Re-reads the open barcode clashes (after a sync brought changes, or a fix). */

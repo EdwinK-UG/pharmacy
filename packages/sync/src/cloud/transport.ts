@@ -1,4 +1,4 @@
-import type { Licence, LicenceDevice } from '@dawa/licensing';
+import { TEST_LICENCE_ID, type Licence, type LicenceDevice } from '@dawa/licensing';
 import {
   isChainedSyncOp,
   type ChainedSyncOp,
@@ -13,9 +13,12 @@ import {
   openBlob,
   sealBatch,
   sealBlob,
+  sealSegment,
+  type Attestation,
   type DeviceKeyLookup,
   type DeviceProofSigner,
   type OpenedBlob,
+  type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
 import {
@@ -29,9 +32,11 @@ import {
   SYNC_LIMITS,
   SYNC_PATHS,
   SYNC_PROOF_PURPOSE,
+  beaconKeyFor,
   cursorAfter,
   fromB64u,
   parseCursor,
+  pairingMac,
   sha256Hex,
   syncRequestBinding,
   toB64u,
@@ -108,6 +113,12 @@ export interface CloudInit {
   formerDevices?: readonly LicenceDevice[];
   /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
   readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
+  /**
+   * Says whether the ledger holds an op scrubbed (an erased patient's, ADR-024). Batches list
+   * such ops in their header; the relay refuses a batch that covers an op it recorded as erased
+   * without listing it, so a till that has not ingested an erasure cannot upload the original.
+   */
+  isScrubbed?: ScrubbedCheck;
 }
 
 export class SyncHttpError extends Error {
@@ -124,6 +135,8 @@ export class SyncHttpError extends Error {
   }
   get retryable(): boolean {
     if (this.code === 'not_enabled') return false;
+    // Another till is compacting, or the key is being changed: both clear within minutes.
+    if (this.code === 'compaction_busy' || this.code === 'rekey_in_progress') return true;
     return this.code === 'network' || this.status === 429 || this.status >= 500;
   }
 }
@@ -153,6 +166,7 @@ interface Ready {
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
   readOwnOps?: CloudInit['readOwnOps'];
+  isScrubbed?: ScrubbedCheck;
 }
 
 export interface PushResult {
@@ -183,6 +197,46 @@ export interface PullPage {
   head: string;
 }
 
+interface OpenedPulled {
+  cursor: string;
+  device: string;
+  ops: ChainedSyncOp[];
+  atts: Attestation[];
+  /** Ids of the ops its header lists as scrubbed. */
+  scrubbed: Set<string>;
+}
+
+interface BeaconBody {
+  v: 1;
+  /** When the till wrote it (ms). */
+  at: number;
+  devices: Record<string, { seq: number; hash: string }>;
+}
+
+/** A till's published view of every device's head. */
+export interface Beacon {
+  deviceId: string;
+  at: number;
+  devices: Record<string, { seq: number; hash: string }>;
+}
+
+export interface HeadFinding {
+  /**
+   * `fork`: another till saw a different hash at `seq`. `behind`: the relay holds the device
+   * further than this till has (by another till's beacon) for longer than the grace period, so
+   * the relay may be withholding it from this till. `rollback`: this till's own beacon is older
+   * than it last wrote. `missing`: this till's own beacon is gone after it wrote one.
+   */
+  kind: 'fork' | 'behind' | 'rollback' | 'missing';
+  /** The device whose chain the finding is about. */
+  device: string;
+  /** The till whose beacon showed it. */
+  reportedBy: string;
+  seq: number;
+  /** For `behind`: how far this till has that device. */
+  mine?: number;
+}
+
 export interface PullOptions {
   /** Ops per page, roughly (whole batches; at least one batch). */
   limit?: number;
@@ -211,10 +265,14 @@ export class CloudSyncTransport implements SyncTransport {
   private outbox: ChainedSyncOp[] = [];
   private acked: number | null = null;
   private ackedLoaded = false;
+  private ackedVerified = false;
   private chain: Promise<unknown> = Promise.resolve();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
   private closed = false;
+  /** When this till last wrote its beacon (kept in the state store: survives a restart). */
+  private lastBeaconAt: { at: number; epoch: string } | null = null;
+  private beaconLoaded = false;
 
   constructor(private readonly opts: CloudTransportOptions) {
     this.fetchFn = opts.fetch ?? ((r) => fetch(r));
@@ -237,10 +295,14 @@ export class CloudSyncTransport implements SyncTransport {
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
+      ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
     };
+    this.lastBeaconAt = null;
+    this.beaconLoaded = false;
     this.outbox = [];
     this.acked = null;
     this.ackedLoaded = false;
+    this.ackedVerified = false;
     this.closed = false;
   }
 
@@ -263,7 +325,7 @@ export class CloudSyncTransport implements SyncTransport {
     return this.ready;
   }
 
-  private key(name: 'pullCursor' | 'ackedSeq'): string {
+  private key(name: 'pullCursor' | 'ackedSeq' | 'beaconAt'): string {
     return `cloud.${this.r.relayId}.${name}.v2`;
   }
 
@@ -349,7 +411,13 @@ export class CloudSyncTransport implements SyncTransport {
 
   /** Seals and sends one contiguous run. Returns the server's high mark for this device. */
   private async sendChunk(chunk: readonly ChainedSyncOp[], attempts: number): Promise<number> {
-    const sealed = await sealBatch(this.r.keys, this.r.deviceId, chunk, this.r.signer);
+    const sealed = await sealBatch(
+      this.r.keys,
+      this.r.deviceId,
+      chunk,
+      this.r.signer,
+      this.r.isScrubbed,
+    );
     const res = (await (
       await this.send('POST', SYNC_PATHS.push, sealed, attempts)
     ).json()) as PushResponse;
@@ -454,7 +522,8 @@ export class CloudSyncTransport implements SyncTransport {
     return this.serial(async () => {
       await this.loadAcked();
       const queue = this.outbox;
-      const tail = queue[queue.length - 1]?.seq ?? this.acked ?? 0;
+      // Only against the queue: what the server holds is dropped at flush, once its mark is known.
+      const tail = queue[queue.length - 1]?.seq ?? 0;
       queue.push(...[...own].sort((a, b) => a.seq - b.seq).filter((op) => op.seq > tail));
       return this.flushNow();
     });
@@ -473,8 +542,11 @@ export class CloudSyncTransport implements SyncTransport {
     await this.loadAcked();
     const queue = this.outbox;
     try {
-      if (this.acked === null && queue.length > 0) {
+      // The server's mark is the truth: checked once per session (and after a wipe or a rekey),
+      // since the relay may have been wiped or compacted since the saved mark was written.
+      if (!this.ackedVerified && queue.length > 0) {
         this.acked = (await this.heads()).devices[this.r.deviceId] ?? 0;
+        this.ackedVerified = true;
         await this.saveAcked();
       }
       while (queue.length > 0) {
@@ -547,14 +619,19 @@ export class CloudSyncTransport implements SyncTransport {
   private takeChunk(queue: readonly ChainedSyncOp[]): ChainedSyncOp[] {
     const out: ChainedSyncOp[] = [];
     let bytes = 0;
+    let scrubbed = 0;
     for (const op of queue) {
       const size = new TextEncoder().encode(JSON.stringify(op)).length + 1;
+      const sc = this.r.isScrubbed?.(op) ? 1 : 0;
       if (
         out.length > 0 &&
-        (bytes + size > BATCH_PLAINTEXT_BUDGET || out.length >= SYNC_LIMITS.maxOpsPerBatch)
+        (bytes + size > BATCH_PLAINTEXT_BUDGET ||
+          out.length >= SYNC_LIMITS.maxOpsPerBatch ||
+          scrubbed + sc > SYNC_LIMITS.maxScrubbedPerBatch)
       ) {
         break;
       }
+      scrubbed += sc;
       if (size > BATCH_PLAINTEXT_BUDGET) {
         throw new SyncHttpError(413, 'too_large', `Op ${op.id} is too large to sync`);
       }
@@ -585,6 +662,21 @@ export class CloudSyncTransport implements SyncTransport {
    * `cursor_ahead`: start again from `null`.
    */
   async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
+    const page = await this.fetchBatches(cursor, options, this.r.keys);
+    return {
+      ops: page.batches.flatMap((b) => b.ops),
+      cursor: page.next,
+      more: page.more,
+      head: page.head,
+    };
+  }
+
+  /** One page of opened, verified batches, with their cursors and signatures. */
+  private async fetchBatches(
+    cursor: string | null,
+    options: PullOptions,
+    keys: SyncKeys,
+  ): Promise<{ batches: OpenedPulled[]; next: string; more: boolean; head: string }> {
     const after = cursor ?? '0';
     if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
     let q = `${SYNC_PATHS.pull}?after=${after}`;
@@ -596,22 +688,323 @@ export class CloudSyncTransport implements SyncTransport {
     }
     if (options.onlyOwn) q += '&only=own';
     const res = (await (await this.send('GET', q)).json()) as PullResponse;
-    const ops: ChainedSyncOp[] = [];
+    const batches: OpenedPulled[] = [];
     let before = after;
     for (const b of res.batches) {
       try {
-        const opened = await openBatch(this.r.keys, fromB64u(b.data), this.r.deviceKey);
+        const opened = await openBatch(keys, fromB64u(b.data), this.r.deviceKey);
         if (opened.header.d !== b.device) {
           throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
         }
-        ops.push(...opened.ops);
+        const scrubbed = new Set(
+          (opened.header.sc ?? []).map((i) => opened.ops[i]?.id).filter((x) => x !== undefined),
+        );
+        batches.push({
+          cursor: b.cursor,
+          device: b.device,
+          ops: opened.ops,
+          atts: opened.atts,
+          scrubbed,
+        });
       } catch (e) {
         if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
         throw e;
       }
       before = b.cursor;
     }
-    return { ops, cursor: res.next, more: res.more && res.next !== after, head: res.head };
+    return { batches, next: res.next, more: res.more && res.next !== after, head: res.head };
+  }
+
+  // ---------------------------------------------------------------- compaction, rekey, wipe
+
+  /**
+   * Compacts the relay (ADR-026): pulls every batch up to the current head, passes each op
+   * through `scrub` (give back the ledger's stored copy: an erased patient's ops come back
+   * scrubbed), re-seals them as base segments that keep the original device signatures, and
+   * swaps them in as a new epoch. The old ciphertext, and every blob, is then deleted by the
+   * relay. Every till starts over from the new epoch (ingest skips what it has). Retries if new
+   * batches made the base stale. With `newSyncKey` it is a rekey: the base is sealed under the new
+   * key and the relay accepts only that key from then on (re-pair the remaining tills with it).
+   */
+  async compact(
+    opts: {
+      scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>;
+      newSyncKey?: Uint8Array;
+    } = {},
+  ): Promise<{ epoch: string; cursor: string }> {
+    if (opts.newSyncKey && this.r.keys.tenant === TEST_LICENCE_ID) {
+      // Test-licence pharmacies are told apart by their key id (ADR-026): a new key would be a
+      // new, empty relay, and the rekeyed base would be left where nobody can reach it.
+      throw new Error('A test licence cannot change its sync key. Pair again with a new key.');
+    }
+    const target = opts.newSyncKey
+      ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
+      : this.r.keys;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const done = await this.compactOnce(target, opts.scrub);
+        if (opts.newSyncKey) {
+          this.ready = {
+            ...this.r,
+            keys: target,
+            relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
+          };
+          this.acked = null;
+          this.ackedLoaded = false;
+          this.ackedVerified = false;
+          this.outbox = [];
+        }
+        return done;
+      } catch (e) {
+        if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
+      }
+    }
+  }
+
+  /** Rekey: `compact` under a new sync key (after removing a device). */
+  rekey(
+    newSyncKey: Uint8Array,
+    scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>,
+  ): Promise<{ epoch: string; cursor: string }> {
+    return this.compact({ newSyncKey, ...(scrub ? { scrub } : {}) });
+  }
+
+  private async compactOnce(
+    target: SyncKeys,
+    scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
+  ): Promise<{ epoch: string; cursor: string }> {
+    const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
+    // The relay fixes where the base ends (its head when the compaction begins): from then on,
+    // during a rekey, it holds old-key writes back, so nothing can make the base stale.
+    const begun = (await (
+      await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
+    ).json()) as { id: string; upTo: string };
+    const { id } = begun;
+    const upTo = parseCursor(begun.upTo)?.n ?? 0;
+    interface Buf {
+      ops: ChainedSyncOp[];
+      atts: Attestation[];
+      bytes: number;
+      scrubbed: Set<string>;
+    }
+    const empty = (): Buf => ({ ops: [], atts: [], bytes: 0, scrubbed: new Set() });
+    const buffers = new Map<string, Buf>();
+    /** Ops the scrub changed: the relay records them as erased (ADR-024). */
+    const erased: { d: string; s: number }[] = [];
+    const flush = async (device: string) => {
+      const buf = buffers.get(device);
+      if (!buf || buf.ops.length === 0) return;
+      const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
+        buf.scrubbed.has(op.id),
+      );
+      await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+      buffers.set(device, empty());
+    };
+    let after: string | null = null;
+    let done = upTo === 0;
+    while (!done) {
+      const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
+      for (const b of page.batches) {
+        if ((parseCursor(b.cursor)?.n ?? 0) > upTo) {
+          done = true;
+          break;
+        }
+        const ops: ChainedSyncOp[] = [];
+        const scrubbedHere = new Set<string>();
+        for (const op of b.ops) {
+          const kept = scrub ? await scrub(op) : op;
+          if (
+            kept.id !== op.id ||
+            kept.seq !== op.seq ||
+            kept.deviceId !== op.deviceId ||
+            kept.tenantId !== op.tenantId ||
+            kept.prevHash !== op.prevHash ||
+            kept.hash !== op.hash
+          ) {
+            throw new Error('scrub may change an op payload only, never its id, place or hash');
+          }
+          const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
+          if (changed) erased.push({ d: op.deviceId, s: op.seq });
+          if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
+            scrubbedHere.add(op.id);
+          }
+          ops.push(kept);
+        }
+        const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
+        const buf = buffers.get(b.device) ?? empty();
+        if (
+          buf.ops.length > 0 &&
+          (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
+            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch ||
+            buf.scrubbed.size + scrubbedHere.size > SYNC_LIMITS.maxScrubbedPerBatch)
+        ) {
+          buffers.set(b.device, buf);
+          await flush(b.device);
+        }
+        const cur = buffers.get(b.device) ?? empty();
+        cur.ops.push(...ops);
+        cur.atts.push(...b.atts);
+        cur.bytes += size;
+        for (const x of scrubbedHere) cur.scrubbed.add(x);
+        buffers.set(b.device, cur);
+      }
+      if (!page.more) done = true;
+      after = page.next;
+    }
+    for (const device of buffers.keys()) await flush(device);
+    return (await (
+      await this.send('POST', `${SYNC_PATHS.compact}commit?id=${id}`, json({ erased }))
+    ).json()) as { epoch: string; cursor: string };
+  }
+
+  /**
+   * Deletes the pharmacy's whole cloud copy (all tills start over; each pushes its ledger again,
+   * which rebuilds the copy). The storage is freed. Kept: the licence revision mark, the sync key
+   * id (only the same key may write afterwards; `forgetKey` lets a newly paired key in) and the
+   * record of erased ops (an unscrubbed copy is still refused).
+   */
+  async wipe(options: { forgetKey?: boolean } = {}): Promise<{ epoch: string }> {
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        confirm: this.r.keys.tenant,
+        ...(options.forgetKey ? { forgetKey: true } : {}),
+      }),
+    );
+    const res = (await (await this.send('POST', SYNC_PATHS.wipe, body)).json()) as {
+      epoch: string;
+    };
+    this.acked = null;
+    this.ackedLoaded = false;
+    this.ackedVerified = false;
+    this.outbox = [];
+    return res;
+  }
+
+  // ---------------------------------------------------------------- head beacons
+
+  /**
+   * Publishes this till's view of every device's head (seq and hash), signed and sealed, as its
+   * beacon. Other tills compare it with what they can pull (`compareBeacons`).
+   */
+  async publishBeacon(
+    view: Readonly<Record<string, { seq: number; hash: string }>>,
+  ): Promise<void> {
+    const at = this.now();
+    const { epoch } = await this.heads();
+    const beacon: BeaconBody = { v: 1, at, devices: { ...view } };
+    await this.putBlob(
+      await beaconKeyFor(this.r.deviceId),
+      new TextEncoder().encode(JSON.stringify(beacon)),
+      at,
+    );
+    this.lastBeaconAt = { at, epoch };
+    this.beaconLoaded = true;
+    await this.opts.state.set(this.key('beaconAt'), `${String(at)}:${epoch}`);
+  }
+
+  /** When (and in which relay epoch) this till last wrote its beacon. */
+  private async loadBeaconAt(): Promise<{ at: number; epoch: string } | null> {
+    if (!this.beaconLoaded) {
+      const raw = await this.opts.state.get(this.key('beaconAt'));
+      const m = raw === null ? null : /^(\d{1,15}):([0-9a-f]{16})$/.exec(raw);
+      this.lastBeaconAt = m ? { at: Number(m[1]), epoch: m[2] as string } : null;
+      this.beaconLoaded = true;
+    }
+    return this.lastBeaconAt;
+  }
+
+  /** Every till's latest beacon, each verified (signed by the till its name belongs to). */
+  async readBeacons(): Promise<Beacon[]> {
+    const { blobs } = (await (
+      await this.send('GET', `${SYNC_PATHS.blobs}?prefix=beacon/`)
+    ).json()) as { blobs: { key: string; device: string }[] };
+    const out: Beacon[] = [];
+    for (const b of blobs) {
+      let opened: OpenedBlob;
+      try {
+        opened = await this.getBlobVerified(b.key);
+      } catch (e) {
+        if (e instanceof SyncCryptoError || (e instanceof SyncHttpError && e.status === 404)) {
+          continue;
+        }
+        throw e;
+      }
+      if ((await beaconKeyFor(opened.deviceId)) !== b.key) continue;
+      try {
+        const body = JSON.parse(new TextDecoder().decode(opened.data)) as BeaconBody;
+        if (body.v !== 1 || typeof body.at !== 'number' || typeof body.devices !== 'object')
+          continue;
+        out.push({ deviceId: opened.deviceId, at: body.at, devices: body.devices });
+      } catch {
+        continue;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Compares the other tills' beacons with this till's ledger (`local`) and the relay's heads.
+   * A `fork` is a device whose op at some seq has another hash there than here. `behind` is a
+   * device another till saw further than this till has, for longer than `graceMs`, although the
+   * relay says it holds it that far: the relay may be withholding batches from this till. (A
+   * beacon past the relay's own head is a producer that has not pushed yet: offline or over
+   * quota, nothing withheld.) `rollback` is this till's own beacon served older than it last
+   * wrote, and `missing` that beacon gone; both survive a restart. The engine shows the owner
+   * what it finds.
+   */
+  async compareBeacons(
+    local: {
+      headOf(deviceId: string): { seq: number; hash: string } | null;
+      hashAt(deviceId: string, seq: number): string | null;
+    },
+    options: { graceMs?: number } = {},
+  ): Promise<HeadFinding[]> {
+    const grace = options.graceMs ?? 10 * 60_000;
+    const now = this.now();
+    const findings: HeadFinding[] = [];
+    const mine0 = await this.loadBeaconAt();
+    const beacons = await this.readBeacons();
+    const relay = await this.heads();
+    // A compaction or wipe deletes every blob: a beacon from an earlier epoch is not owed.
+    const mineAt = mine0 !== null && mine0.epoch === relay.epoch ? mine0.at : null;
+    let sawOwn = false;
+    for (const b of beacons) {
+      if (b.deviceId === this.r.deviceId) {
+        sawOwn = true;
+        if (mineAt !== null && b.at < mineAt) {
+          findings.push({ kind: 'rollback', device: b.deviceId, reportedBy: b.deviceId, seq: 0 });
+        }
+        continue;
+      }
+      for (const [device, seen] of Object.entries(b.devices)) {
+        if (!Number.isSafeInteger(seen.seq) || typeof seen.hash !== 'string') continue;
+        const mine = local.headOf(device);
+        if (mine && mine.seq >= seen.seq) {
+          const here = local.hashAt(device, seen.seq);
+          if (here !== null && here !== seen.hash) {
+            findings.push({ kind: 'fork', device, reportedBy: b.deviceId, seq: seen.seq });
+          }
+        } else if (now - b.at > grace) {
+          if ((relay.devices[device] ?? 0) < seen.seq) continue;
+          findings.push({
+            kind: 'behind',
+            device,
+            reportedBy: b.deviceId,
+            seq: seen.seq,
+            mine: mine?.seq ?? 0,
+          });
+        }
+      }
+    }
+    if (!sawOwn && mineAt !== null) {
+      findings.push({
+        kind: 'missing',
+        device: this.r.deviceId,
+        reportedBy: this.r.deviceId,
+        seq: 0,
+      });
+    }
+    return findings;
   }
 
   /**
@@ -681,11 +1074,29 @@ export class CloudSyncTransport implements SyncTransport {
    * Stores a blob sealed and signed by this device. `version` (default: now) must not go down for
    * one name; a snapshot is `snapshot/<this device>`.
    */
-  async putBlob(key: string, data: Uint8Array, version: number = this.now()): Promise<void> {
+  /**
+   * Stores a sealed blob. A snapshot (`snapshot/…`) states the cursor its ledger has ingested
+   * through (`ingestedCursor`, default the saved pull cursor): once the relay has recorded an
+   * erasure, it refuses a snapshot from a till that has not ingested the current epoch (its
+   * ledger may still hold the erased data).
+   */
+  async putBlob(
+    key: string,
+    data: Uint8Array,
+    version: number = this.now(),
+    options: { ingestedCursor?: string | null } = {},
+  ): Promise<void> {
     if (!BLOB_KEY_RE.test(key)) throw new Error('Not a valid file name');
     const sealed = await sealBlob(this.r.keys, this.r.deviceId, key, data, version, this.r.signer);
     if (sealed.length > SYNC_LIMITS.maxBlobBytes) throw new Error('The file is too large to sync');
-    await this.send('PUT', `${SYNC_PATHS.blob}${key}`, sealed);
+    let path = `${SYNC_PATHS.blob}${key}`;
+    if (key.startsWith('snapshot/')) {
+      const through =
+        options.ingestedCursor !== undefined ? options.ingestedCursor : await this.savedCursor();
+      const epoch = through === null ? null : parseCursor(through)?.epoch;
+      if (epoch) path += `?epoch=${epoch}`;
+    }
+    await this.send('PUT', path, sealed);
   }
 
   /** The blob's bytes, its writer verified (`getBlobVerified` also says who and which version). */
@@ -822,33 +1233,47 @@ export async function relayIdOf(baseUrl: string, licenceId: string, kid: string)
 }
 
 /**
- * For a device the vendor has just added (a phone joining): fetches the newest licence revision
- * that lists it, proving it holds its device key AND the pairing token from the pairing QR.
- * Returns the licence JSON text, or null when the server has none listing this device (or the
- * token is unknown or expired). Install it only after verifying it as usual.
+ * The newest licence revision for a device that cannot authenticate the normal way (#88): a
+ * device the vendor has just added (a phone joining) proves it holds the pairing token from the QR
+ * (`pairingToken`; only a proof made with it is sent), or a till whose copy is older sends that copy
+ * (`currentLicence`). Either way the request is signed with the device key. Returns the licence
+ * JSON text, or null when the server has none listing this device yet (or the token is unknown or
+ * expired). Throws `SyncHttpError` `pairing_used` when another device already used the code.
+ * Install it only after verifying it as usual.
  */
-export async function fetchLicenceForDevice(input: {
-  baseUrl: string;
-  licenceId: string;
-  deviceId: string;
-  /** From the pairing QR (`createPairingToken` on a paired till). */
-  pairingToken: string;
-  /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`). */
-  kid: string;
-  signer: DeviceProofSigner;
-  fetch?: (request: Request) => Promise<Response>;
-}): Promise<string | null> {
+export async function fetchLicenceForDevice(
+  input: {
+    baseUrl: string;
+    licenceId: string;
+    deviceId: string;
+    /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`): routes test-licence tenants. */
+    kid: string;
+    signer: DeviceProofSigner;
+    fetch?: (request: Request) => Promise<Response>;
+  } & ({ pairingToken: string } | { currentLicence: string }),
+): Promise<string | null> {
   if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
   const nonceBytes = new Uint8Array(16);
   crypto.getRandomValues(nonceBytes);
   const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const how =
+    'pairingToken' in input
+      ? {
+          mac: await pairingMac(
+            await sha256Hex(input.pairingToken),
+            input.licenceId,
+            input.deviceId,
+            nonce,
+          ),
+        }
+      : { current: input.currentLicence };
   const body = new TextEncoder().encode(
     JSON.stringify({
       licenceId: input.licenceId,
       deviceId: input.deviceId,
       kid: input.kid,
-      token: input.pairingToken,
       nonce,
+      ...how,
     }),
   );
   const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
@@ -866,6 +1291,9 @@ export async function fetchLicenceForDevice(input: {
     throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
   }
   if (res.status === 404) return null;
+  if (res.status === 409) {
+    throw new SyncHttpError(409, 'pairing_used', 'This code was already used by another device');
+  }
   if (!res.ok) {
     throw new SyncHttpError(
       res.status,
