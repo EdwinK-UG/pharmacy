@@ -148,6 +148,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       await transport.publishBeacon(local.view);
       return findings;
     },
+    pairingStatus: (token) => transport.pairingStatus(token),
   };
 }
 
@@ -169,6 +170,8 @@ export async function fetchJoinLicence(input: {
     licenceId: input.licenceId,
     deviceId: input.deviceId,
     pairingToken: input.pairingToken,
+    // The relay checks the request against this key before the code is claimed (#88).
+    pubKey: getDeviceKeys().publicKeyHex,
     kid,
     signer: signerFor(input.deviceId, input.licenceId),
     fetch: (request) => fetch(request),

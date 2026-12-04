@@ -4,6 +4,7 @@
  */
 import { listSyncConflicts } from '@dawa/core';
 import type { Licence } from '@dawa/licensing';
+import type { PairingStatus } from '@dawa/sync';
 import { useEffect, useMemo, useState } from 'react';
 import { renderSVG } from 'uqr';
 import { useAuth } from '../auth/context.js';
@@ -213,6 +214,8 @@ export function DevicesView() {
 
 /** How long the add-device code is shown: the cloud's pairing token lasts as long (ADR-026). */
 const PAIRING_SHOW_MS = 10 * 60_000;
+/** How often the PC asks what became of the code it shows. */
+const PAIRING_POLL_MS = 5_000;
 
 function AddDeviceModal({
   licence,
@@ -279,7 +282,17 @@ function AddDeviceModal({
         }
         if (!token) await new Promise((r) => setTimeout(r, 1_000));
       }
-      await bus.dispatch(shown(keyCreated, token !== null), ctx).catch(() => undefined);
+      // Showing the code is audited (#88): if the record cannot be written, it is not shown.
+      try {
+        await bus.dispatch(shown(keyCreated, token !== null), ctx);
+      } catch (e) {
+        if (!cancelled) {
+          setError(
+            `The code was not shown because showing it could not be recorded: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+        return;
+      }
       if (cancelled) return;
       setPairing(token ?? 'none');
       // Hidden again when the token expires: a photo of the screen is no use after that.
@@ -291,8 +304,29 @@ function AddDeviceModal({
       cancelled = true;
     };
   }, [available, licence.licenceId, attempt]);
+  // While the code is up, ask the cloud what became of it (#88): once a device has claimed it the
+  // code is hidden, and if another device tried it too, the owner is warned.
+  const [claim, setClaim] = useState<PairingStatus | null>(null);
+  useEffect(() => {
+    setClaim(null);
+    if (typeof pairing !== 'string' || pairing === 'none') return;
+    let stop = false;
+    const check = async () => {
+      const status = await getSyncService()
+        ?.pairingStatus(pairing)
+        .catch(() => null);
+      if (!stop && status) setClaim(status);
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), PAIRING_POLL_MS);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [pairing]);
+  const claimed = claim !== null && (claim.state === 'claimed' || claim.state === 'used');
   const url = useMemo(() => {
-    if (!secret || pairing === null || expired) return null;
+    if (!secret || pairing === null || expired || claimed) return null;
     return joinUrl(
       phoneLinkBase(
         window.location.origin,
@@ -306,7 +340,7 @@ function AddDeviceModal({
         ...(pairing !== 'none' ? { pairing } : {}),
       },
     );
-  }, [secret, pairing, expired, fromDevice]);
+  }, [secret, pairing, expired, claimed, fromDevice]);
   // The device was added (the licence now lists one more): the code has done its job.
   const [devicesAtOpen] = useState(() => licence.devices.length);
   const added = licence.devices.length > devicesAtOpen;
@@ -326,6 +360,21 @@ function AddDeviceModal({
           </Banner>
         ) : (
           <>
+            {claim !== null && claim.refused > 0 && (
+              <Banner tone="expired" data-testid="add-device-code-tried">
+                Another device also tried to use this code. If only your own phone or computer
+                scanned it, someone may have photographed the screen. They cannot join with it, but
+                the code also carries the pharmacy&rsquo;s sync key: once your device is added, ask
+                DawaTill to change the pharmacy&rsquo;s sync key.
+              </Banner>
+            )}
+            {claimed && !added && (
+              <p className="text-sm text-fg-2" data-testid="add-device-claimed">
+                Scanned by device <span className="font-mono">{claim.device}</span>. Check the new
+                device shows the same name on its screen. It joins once DawaTill adds it to the
+                licence.
+              </p>
+            )}
             {added ? (
               <Banner tone="brand" data-testid="add-device-added">
                 The new device is on the licence. It downloads the pharmacy&rsquo;s data now; this

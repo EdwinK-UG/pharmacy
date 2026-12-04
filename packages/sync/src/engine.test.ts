@@ -841,9 +841,9 @@ describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
       pull: async (cursor, limit, options) => {
         pulls += 1;
         const page = await view.pull(cursor, limit, options);
-        if (pulls > 1) return page;
-        const ops = page.ops.filter((o) => o.type !== 'patient.erased');
-        return { ...page, ops, cursor, more: false };
+        // The first pull of the round sees nothing new (the erase reached the relay just after).
+        if (pulls > 1 || cursor === null) return page;
+        return { ops: [], cursor, more: false };
       },
       push: async (deviceId, ops) => {
         if (JSON.stringify(ops).includes('Secret Lane')) {

@@ -15,7 +15,7 @@ import {
   syncRequestBinding,
   type SyncErrorCode,
 } from '@dawa/sync';
-import { TEST_KEY_ID, verifyDeviceProof, verifyLicence } from '@dawa/licensing';
+import { TEST_KEY_ID, verifyDeviceProof, verifyLicence, type Licence } from '@dawa/licensing';
 import { authenticate } from '../entitlement.js';
 import { readSettings, type Env } from '../env.js';
 import { kvUsageStore } from '../usage.js';
@@ -203,6 +203,9 @@ export class TenantSync {
     try {
       if (op === 'ws' && request.method === 'GET') return await this.upgrade(request, url, core);
       if (op === 'licence' && request.method === 'POST') return await this.licence(request, core);
+      if (op === 'pairing/check' && request.method === 'POST') {
+        return await this.pairingCheck(request, core);
+      }
       if (op === 'revision' && request.method === 'POST') return await this.revision(request, core);
       return await this.authed(request, url, op, core);
     } catch {
@@ -227,6 +230,7 @@ export class TenantSync {
     const writes =
       op === 'push' ||
       op === 'pairing' ||
+      op === 'pairing/status' ||
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
       op === 'wipe';
@@ -266,7 +270,7 @@ export class TenantSync {
         ? SYNC_LIMITS.maxBatchBytes
         : isBlob && writes
           ? SYNC_LIMITS.maxBlobBytes
-          : op === 'pairing' || op === 'compact/begin' || op === 'wipe'
+          : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
             ? 256
             : op === 'compact/commit'
               ? COMMIT_BODY_BYTES
@@ -340,6 +344,18 @@ export class TenantSync {
         return refuse(400, 'invalid_request', 'The request is not valid');
       }
       return reply(200, { expiresAt: await core.addPairing(hash, now) });
+    }
+    if (op === 'pairing/status' && request.method === 'POST') {
+      let hash: unknown;
+      try {
+        hash = (JSON.parse(new TextDecoder().decode(body)) as { hash?: unknown }).hash;
+      } catch {
+        hash = null;
+      }
+      if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) {
+        return refuse(400, 'invalid_request', 'The request is not valid');
+      }
+      return reply(200, await core.pairingStatus(hash, now));
     }
     if ((op.startsWith('compact/') || op === 'wipe') && request.method === 'POST') {
       // Only a till on the pharmacy's current key may compact, rekey or wipe: a mis-paired or
@@ -471,6 +487,7 @@ export class TenantSync {
       deviceId?: unknown;
       nonce?: unknown;
       mac?: unknown;
+      pubKey?: unknown;
       current?: unknown;
     };
     try {
@@ -486,7 +503,8 @@ export class TenantSync {
       !/^[A-Za-z0-9_-]{1,64}$/.test(req.deviceId) ||
       typeof req.nonce !== 'string' ||
       !/^[0-9a-f]{16,64}$/.test(req.nonce) ||
-      byPairing === byLicence
+      byPairing === byLicence ||
+      (byPairing && (typeof req.pubKey !== 'string' || !/^[0-9a-f]{64}$/.test(req.pubKey)))
     ) {
       return refuse(400, 'invalid_request', 'The request is not valid');
     }
@@ -519,6 +537,21 @@ export class TenantSync {
       return reply(200, { licence: json });
     }
 
+    // The request must be signed by the key it names, BEFORE the code is looked at: a stranger
+    // with a photo of the QR but no signature cannot claim it and lock the real phone out (#88).
+    const pubKey = req.pubKey as string;
+    const signed = verifyDeviceProof(
+      request.headers.get(SYNC_DEVICE_HEADER) ?? '',
+      {
+        licenceId: core.tenant,
+        devices: [{ deviceId, pubKey }] as unknown as Licence['devices'],
+      },
+      SYNC_LICENCE_PURPOSE,
+      now,
+      bodyHash,
+    );
+    if (!signed.ok || signed.deviceId !== deviceId) return notFound();
+    if ((await usage.incr(`nonce:${core.tenant}:${signed.nonce}`, 600)) > 1) return notFound();
     const pairing = await core.findPairing(
       req.mac as string,
       core.tenant,
@@ -527,28 +560,62 @@ export class TenantSync {
       now,
     );
     if (!pairing) return notFound();
-    if (pairing.device !== null && pairing.device !== deviceId) {
+    const { row } = pairing;
+    const mine = row.device === deviceId && row.pubKey === pubKey;
+    if (row.device !== undefined && (!mine || row.used)) {
+      // Claimed by another device (or key), or already used: counted, so the till that showed
+      // the code can warn that someone else had it.
+      if (!mine) await core.refusePairing(pairing.key, row);
       return refuse(409, 'pairing_used', 'This code was already used by another device');
     }
-    if (pairing.device === null) await core.claimPairing(pairing.key, deviceId, now);
+    if (row.device === undefined) await core.claimPairing(pairing.key, deviceId, pubKey, now);
     const json = await core.newestLicence();
     if (!json) return notFound();
     const v = verifyLicence(json, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
-    if (!v.ok) return notFound();
-    const proof = verifyDeviceProof(
-      request.headers.get(SYNC_DEVICE_HEADER) ?? '',
-      v.licence,
-      SYNC_LICENCE_PURPOSE,
-      now,
-      bodyHash,
-    );
-    // Not listed yet (the vendor has not added it): 404, the claim stays for when it is.
-    if (!proof.ok || proof.deviceId !== deviceId) return notFound();
-    if ((await usage.incr(`nonce:${core.tenant}:${proof.nonce}`, 600)) > 1) return notFound();
-    await core.consumePairing(pairing.key);
+    // Not listed yet (the vendor has not added it), or listed with another key: 404, the claim
+    // stays for when the vendor adds THIS key.
+    if (!v.ok || !v.licence.devices.some((d) => d.deviceId === deviceId && d.pubKey === pubKey)) {
+      return notFound();
+    }
+    await core.consumePairing(pairing.key, { ...row, device: deviceId, pubKey }, now);
     return reply(200, { licence: json });
+  }
+
+  /**
+   * The vendor's signing tool asks, before adding a device to the licence, whether that device and
+   * key claimed a pairing code its activation request proves it scanned (#88). No licence: the
+   * answer (yes or no for one device, key and proof) is of no use to a stranger. Rate-limited
+   * like the licence fetch.
+   */
+  private async pairingCheck(request: Request, core: TenantSyncCore): Promise<Response> {
+    const now = this.now();
+    if (!core.hitUnauthenticated('licence', now)) {
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    }
+    const body = await readLimited(request, 1024);
+    if (!body) return refuse(413, 'too_large', 'The request is too large');
+    let req: { licenceId?: unknown; deviceId?: unknown; pubKey?: unknown; join?: unknown };
+    try {
+      req = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as typeof req;
+    } catch {
+      return refuse(400, 'invalid_request', 'The request could not be read');
+    }
+    if (
+      req.licenceId !== core.tenant ||
+      typeof req.deviceId !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(req.deviceId) ||
+      typeof req.pubKey !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(req.pubKey) ||
+      typeof req.join !== 'string'
+    ) {
+      return refuse(400, 'invalid_request', 'The request is not valid');
+    }
+    const r = await core.checkPairingClaim(req.join, core.tenant, req.deviceId, req.pubKey, now);
+    return r.claimed
+      ? reply(200, r)
+      : refuse(404, 'not_found', 'No device with this key claimed a pairing code');
   }
 
   /**

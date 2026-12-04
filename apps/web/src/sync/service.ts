@@ -17,7 +17,13 @@ import {
   takeCheckpoint,
   type CommandBus,
 } from '@dawa/core';
-import { SyncEngine, type HeadFinding, type OpRelay, type SyncBlock } from '@dawa/sync';
+import {
+  SyncEngine,
+  type HeadFinding,
+  type OpRelay,
+  type PairingStatus,
+  type SyncBlock,
+} from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
 import { describeHeadFindings } from './heads.js';
@@ -55,6 +61,8 @@ export interface LiveRelay extends OpRelay {
   createPairingToken?(): Promise<string>;
   /** Publishes this till's head beacon and compares the others' with the ledger (ADR-026). */
   checkHeads?(): Promise<HeadFinding[]>;
+  /** What became of a pairing token this till registered (#88). */
+  pairingStatus?(token: string): Promise<PairingStatus>;
 }
 
 const OFF: SyncStatus = {
@@ -355,6 +363,11 @@ export class SyncService {
   }
 
   /** A pairing token for the "Add a device" QR code, or null when the relay cannot make one. */
+  async pairingStatus(token: string): Promise<PairingStatus | null> {
+    if (this.stopped || !this.deps.relay.pairingStatus) return null;
+    return this.deps.relay.pairingStatus(token);
+  }
+
   async createPairingToken(): Promise<string | null> {
     if (this.stopped || !this.deps.relay.createPairingToken) return null;
     return this.deps.relay.createPairingToken();
