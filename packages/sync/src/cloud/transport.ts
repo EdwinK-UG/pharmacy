@@ -116,6 +116,8 @@ export class SyncHttpError extends Error {
     readonly code: SyncErrorCode | 'network',
     message: string,
     readonly high?: number,
+    /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
+    readonly highHash?: string,
   ) {
     super(message);
     this.name = 'SyncHttpError';
@@ -315,6 +317,7 @@ export class CloudSyncTransport implements SyncTransport {
       err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request'),
       err?.message ?? `The sync server answered ${String(res.status)}`,
       err?.high,
+      err?.highHash,
     );
   }
 
@@ -354,38 +357,44 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /**
-   * Does the relay hold exactly this op of this device? Reads the device's own batch holding
-   * `op.seq` back (rare: only after an overlap) and compares hashes. The chain commits to every
-   * earlier op, so one matching hash proves the whole prefix is the same.
+   * Does the relay hold exactly this op of this device? Fetches the device's own batch holding
+   * `op.seq` (one lookup, however long the history) and compares the hash. The chain commits to
+   * every earlier op, so one matching hash proves the whole prefix is the same.
    */
   private async holdsSameOp(op: ChainedSyncOp): Promise<boolean> {
-    let cursor: string | null = null;
-    for (let page = 0; page < 64; page++) {
-      const res = await this.pullPage(cursor, {
-        includeOwnAfterSeq: op.seq - 1,
-        onlyOwn: true,
-        limit: 1,
-      });
-      const held = res.ops.find((o) => o.deviceId === this.r.deviceId && o.seq === op.seq);
-      if (held) return held.hash === op.hash && held.id === op.id;
-      if (!res.more) return false;
-      cursor = res.cursor;
+    const res = (await (
+      await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`)
+    ).json()) as { batch: { cursor: string; device: string; data: string } | null };
+    if (!res.batch || res.batch.device !== this.r.deviceId) return false;
+    let opened: { ops: ChainedSyncOp[] };
+    try {
+      opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
+    } catch (e) {
+      if (e instanceof SyncCryptoError) return false;
+      throw e;
     }
-    return false;
+    const held = opened.ops.find((o) => o.seq === op.seq);
+    return held !== undefined && held.hash === op.hash && held.id === op.id;
   }
 
   /**
-   * After `seq_overlap` with the server holding up to `high`: the ops not yet held, if the relay's
-   * copy of the overlapping part is this same chain; null if it is a different chain (a fork).
+   * After `seq_overlap` with the server holding up to `high` (hash `highHash`): the ops not yet
+   * held, if the relay's copy of the overlapping part is this same chain; null if it is a
+   * different chain (a fork). When this push includes the op at `high` the answer is local (its
+   * hash against `highHash`); otherwise the relay's batch holding the last overlapping op is read.
    */
   private async afterOverlap(
     ops: readonly ChainedSyncOp[],
     high: number,
+    highHash: string | undefined,
   ): Promise<ChainedSyncOp[] | null> {
+    const rest = ops.filter((o) => o.seq > high);
+    const atHigh = ops.find((o) => o.seq === high);
+    if (atHigh && highHash !== undefined) return atHigh.hash === highHash ? rest : null;
     const held = ops.filter((o) => o.seq <= high);
     const probe = held[held.length - 1];
     if (probe && !(await this.holdsSameOp(probe))) return null;
-    return ops.filter((o) => o.seq > high);
+    return rest;
   }
 
   // ---------------------------------------------------------------- push (relay: one shot)
@@ -413,7 +422,7 @@ export class CloudSyncTransport implements SyncTransport {
         if (e.code === 'seq_gap') return { acceptedSeq: e.high, conflict: 'gap' };
         if (e.code === 'fork') return { acceptedSeq: e.high, conflict: 'fork' };
         if (e.code !== 'seq_overlap') throw e;
-        const left = await this.afterOverlap(rest, e.high);
+        const left = await this.afterOverlap(rest, e.high, e.highHash);
         if (left === null) return { acceptedSeq: e.high, conflict: 'fork' };
         high = e.high;
         rest = left;
@@ -494,7 +503,7 @@ export class CloudSyncTransport implements SyncTransport {
           ) {
             // The server holds some of these (a reply lost on the way): if it is this chain, carry
             // on after it; if not, this device's history forked.
-            if ((await this.afterOverlap(chunk, e.high)) === null) {
+            if ((await this.afterOverlap(chunk, e.high, e.highHash)) === null) {
               throw new SyncHttpError(409, 'fork', 'The relay holds a different chain', e.high);
             }
             this.acked = e.high;

@@ -94,28 +94,56 @@ export function fakeSyncState(): SyncDurableObjectState & {
         for (const key of Array.isArray(k) ? k : [k]) map.delete(key);
         return Promise.resolve();
       },
-      list: <T>(o: { prefix: string; start?: string; limit?: number }) => {
+      list: <T>(o: {
+        prefix: string;
+        start?: string;
+        end?: string;
+        reverse?: boolean;
+        limit?: number;
+      }) => {
         const rows = [...map.entries()]
-          .filter(([k]) => k.startsWith(o.prefix) && (o.start === undefined || k >= o.start))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .slice(0, o.limit ?? Infinity) as [string, T][];
-        return Promise.resolve(new Map(rows));
+          .filter(
+            ([k]) =>
+              k.startsWith(o.prefix) &&
+              (o.start === undefined || k >= o.start) &&
+              (o.end === undefined || k < o.end),
+          )
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        if (o.reverse) rows.reverse();
+        return Promise.resolve(new Map(rows.slice(0, o.limit ?? Infinity) as [string, T][]));
       },
       setAlarm: (t: number) => {
         state.alarm = t;
         return Promise.resolve();
       },
       getAlarm: () => Promise.resolve(state.alarm),
-      /** All or nothing: a throw restores the map as it was. */
+      /** All or nothing: a throw undoes every write the transaction made. */
       transaction: async <T>(
         fn: (txn: SyncDurableObjectState['storage']) => Promise<T>,
       ): Promise<T> => {
-        const before = new Map(map);
+        const undo = new Map<string, { had: boolean; v: unknown }>();
+        const remember = (k: string) => {
+          if (!undo.has(k)) undo.set(k, { had: map.has(k), v: map.get(k) });
+        };
+        const base = txnView();
+        const txn: SyncDurableObjectState['storage'] = {
+          ...base,
+          put: (k, v) => {
+            remember(k);
+            return base.put(k, v);
+          },
+          delete: (k) => {
+            for (const key of Array.isArray(k) ? k : [k]) remember(key);
+            return base.delete(k);
+          },
+        };
         try {
-          return await fn(txnView());
+          return await fn(txn);
         } catch (e) {
-          map.clear();
-          for (const [k, v] of before) map.set(k, v);
+          for (const [k, { had, v }] of undo) {
+            if (had) map.set(k, v);
+            else map.delete(k);
+          }
           throw e;
         }
       },

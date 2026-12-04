@@ -43,7 +43,13 @@ export interface SyncDurableObjectState {
     get<T>(key: string): Promise<T | undefined>;
     put<T>(key: string, value: T): Promise<void>;
     delete(keys: string | string[]): Promise<unknown>;
-    list<T>(options: { prefix: string; start?: string; limit?: number }): Promise<Map<string, T>>;
+    list<T>(options: {
+      prefix: string;
+      start?: string;
+      end?: string;
+      reverse?: boolean;
+      limit?: number;
+    }): Promise<Map<string, T>>;
     setAlarm(scheduledTime: number): Promise<void>;
     getAlarm(): Promise<number | null>;
     transaction<T>(closure: (txn: SyncDurableObjectState['storage']) => Promise<T>): Promise<T>;
@@ -80,12 +86,15 @@ function reply(status: number, body: unknown): Response {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
 }
-const failure = (f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'head'>): Response =>
+const failure = (
+  f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'highHash' | 'head'>,
+): Response =>
   reply(f.status, {
     error: {
       code: f.code,
       message: f.message,
       ...(f.high !== undefined ? { high: f.high } : {}),
+      ...(f.highHash !== undefined ? { highHash: f.highHash } : {}),
       ...(f.head !== undefined ? { head: f.head } : {}),
     },
   });
@@ -202,7 +211,8 @@ export class TenantSync {
     core: TenantSyncCore,
   ): Promise<Response> {
     const isBlob = op.startsWith('blob/');
-    const writes = op === 'push' || (isBlob && request.method === 'PUT');
+    // Registering a pairing token adds a device's way in: a write, like a push.
+    const writes = op === 'push' || op === 'pairing' || (isBlob && request.method === 'PUT');
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -275,6 +285,11 @@ export class TenantSync {
       return 'ok' in r ? failure(r) : reply(200, r);
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
+    if (op === 'held' && request.method === 'GET') {
+      const seq = url.searchParams.get('seq') ?? '';
+      if (!/^[1-9]\d{0,14}$/.test(seq)) return refuse(400, 'invalid_request', 'Bad seq');
+      return reply(200, { batch: await core.heldBatch(device, Number(seq)) });
+    }
     if (op === 'wait' && request.method === 'GET') {
       // Answers at once (a held request would keep this object awake and billed): tills that
       // cannot use a WebSocket ask about once a minute.
@@ -335,7 +350,7 @@ export class TenantSync {
   private async licence(request: Request, core: TenantSyncCore): Promise<Response> {
     const notFound = () => refuse(404, 'not_found', 'No licence for this device yet');
     const now = this.now();
-    if (!core.hitUnauthenticated(now)) {
+    if (!core.hitUnauthenticated('licence', now)) {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
     }
     const body = await readLimited(request, 1024);
@@ -385,7 +400,7 @@ export class TenantSync {
    */
   private async revision(request: Request, core: TenantSyncCore): Promise<Response> {
     const now = this.now();
-    if (!core.hitUnauthenticated(now)) {
+    if (!core.hitUnauthenticated('revision', now)) {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
     }
     const body = await readLimited(request, SYNC_LIMITS.maxLicenceHeaderBytes);

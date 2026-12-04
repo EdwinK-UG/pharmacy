@@ -24,6 +24,7 @@ import {
   type HeadsResponse,
   type PullResponse,
   type SyncKeys,
+  asOpRelay,
 } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -460,6 +461,47 @@ describe('sync pull', () => {
     expect(res.status).toBe(500);
   });
 
+  it('an overlap is checked in one step however long the history (review round 2)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    // 17,000 batches of another till ahead of this one's (more than 64 pages of 256 rows).
+    const direct = coreOn(rig);
+    const hashOf = (i: number) => i.toString(16).padStart(64, '0');
+    for (let i = 1; i <= 17_000; i++) {
+      const header = new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          kind: 'ops',
+          t: TENANT,
+          d: 'dev-1',
+          f: i,
+          to: i,
+          n: 1,
+          p: hashOf(i - 1),
+          h: hashOf(i),
+          dir: 'up',
+          kid: keys.kid,
+          iv: 'A'.repeat(16),
+        }),
+      );
+      await direct.push('dev-1', encodeEnvelope(header, new Uint8Array(32)), rig.clock.now);
+    }
+    const t = await rig.client('dev-2', KEY);
+    const relay = asOpRelay(t);
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await relay.push('dev-2', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    const pulls = () => rig.h.logs.filter((l) => l.sync === 'pull' || l.sync === 'held').length;
+    const before = pulls();
+    // The reply to 1..3 was lost; the engine re-sends 1..5: delivered, no false fork, no scan.
+    expect(await relay.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    expect(pulls()).toBe(before);
+    // A re-send that stops below the mark (no op at `high` in it): one `held` lookup.
+    expect(await relay.push('dev-2', ops.slice(0, 2))).toEqual({ acceptedSeq: 5 });
+    expect(pulls()).toBe(before + 1);
+    // A different chain below the mark is still a fork.
+    const other = await chain('dev-2', 1, 2, 'c'.repeat(64), TENANT);
+    expect(await relay.push('dev-2', other)).toEqual({ acceptedSeq: 5, conflict: 'fork' });
+  }, 60_000);
+
   it('a push is all or nothing', async () => {
     const rig = syncRig();
     await push(rig, await batch(rig, 'dev-1', 1, 1));
@@ -716,6 +758,35 @@ describe('licence fetch for a newly added device', () => {
     expect(answers.filter((s) => s === 429).length).toBeGreaterThan(20);
     // The pharmacy's tills are untouched.
     expect((await push(rig, await batch(rig, 'dev-1', 1, 1))).status).toBe(200);
+  });
+
+  it('revision hand-overs never use up the licence fetches (separate buckets)', async () => {
+    const rig = syncRig({ SYNC_UNAUTH_LIMIT: { limit: () => Promise.resolve({ success: true }) } });
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', licence: withDev3(2) }))).status,
+    ).toBe(200);
+    const v2 = withDev3(2);
+    for (let i = 0; i < 15; i++) {
+      await rig.send(
+        new Request('https://reader.test/v1/sync/revision', {
+          method: 'POST',
+          headers: { 'content-length': String(v2.length) },
+          body: v2,
+        }),
+      );
+    }
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
+  });
+
+  it('a read-only (lapsed) licence cannot register pairing tokens', async () => {
+    const rig = syncRig();
+    const lapsed = syncLicence({ type: 'subscription', validUntil: '2026-09-01' });
+    const body = new TextEncoder().encode(JSON.stringify({ hash: 'a'.repeat(64) }));
+    const res = await rig.send(
+      await rig.req({ method: 'POST', path: '/v1/sync/pairing', body, licence: lapsed }),
+    );
+    expect(res.status).toBe(401);
   });
 
   it('a vendor-signed revision handed over directly cuts off a removed device at once', async () => {
