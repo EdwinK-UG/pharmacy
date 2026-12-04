@@ -71,6 +71,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'patient.upserted': 'patients',
   'patient.consent_recorded': 'patients',
   'patient.accessed': 'patients',
+  'sync.device_code_shown': 'settings',
   'patient.contacted': 'patients',
   'patient.erased': 'patients',
   'prescription.recorded': 'patients',
@@ -260,6 +261,10 @@ export function describeOp(type: string, payload: unknown): string {
     case 'patient.accessed': {
       const v = p as LedgerOpPayloadMap['patient.accessed'];
       return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'history' ? 'purchase history' : v.scope === 'export' ? 'the exported record' : 'prescriptions'} of patient ${patientRef(v.patientId)}`;
+    }
+    case 'sync.device_code_shown': {
+      const c = p as LedgerOpPayloadMap['sync.device_code_shown'];
+      return `Showed the code to add a phone or another computer${c.keyCreated ? ' (the sync key was made)' : ''}${c.pairingIssued ? '' : ' (no pairing token: offline)'}`;
     }
     case 'patient.contacted': {
       const c = p as LedgerOpPayloadMap['patient.contacted'];

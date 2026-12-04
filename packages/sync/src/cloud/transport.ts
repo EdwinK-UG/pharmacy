@@ -21,6 +21,7 @@ import {
   type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
+import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
@@ -36,6 +37,7 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  pairingMac,
   scrubbedOffsetsOf,
   sha256Hex,
   syncRequestBinding,
@@ -96,6 +98,29 @@ export interface CloudTransportOptions {
   maxAttempts?: number;
   /** Retry the outbox in the background after a failed flush (default true). */
   autoRetry?: boolean;
+  /**
+   * Makes the store where a compaction keeps the base parts it seals before it begins (default:
+   * memory). The sealed history can be as large as the pharmacy's cloud copy, so pass
+   * `opfsOrMemorySpool` (the function itself) in the web app and the desktop webview, or a spool
+   * on the desktop shell's file system. It is called once per run, while the run holds the
+   * device's compaction lock.
+   */
+  spool?: () => Promise<PartSpool>;
+}
+
+/**
+ * A compaction or rekey that ran out of time (the relay answered `compaction_expired`): the relay
+ * drops a compaction an hour after its begin, and a rekey holds the other tills for at most 20
+ * minutes. The line is too slow; retrying on it would fail again. `ownerMessage` is for the owner.
+ */
+export class CompactionTooSlowError extends Error {
+  readonly ownerMessage =
+    'The internet connection is too slow to finish updating the cloud copy. Try again on a ' +
+    'faster connection. For a key change, first ask staff to close the app on the other tills.';
+  constructor(readonly elapsedMs: number | null) {
+    super('The compaction could not finish in time on this connection');
+    this.name = 'CompactionTooSlowError';
+  }
 }
 
 export interface CloudInit {
@@ -167,6 +192,14 @@ interface Ready {
   deviceKey: DeviceKeyLookup;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
+}
+
+export interface PairingStatus {
+  state: 'waiting' | 'claimed' | 'used' | 'expired';
+  /** The device that claimed it. */
+  device?: string;
+  /** Other devices refused after the claim. */
+  refused: number;
 }
 
 export interface PushResult {
@@ -749,6 +782,17 @@ export class CloudSyncTransport implements SyncTransport {
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
+    // One compaction at a time per device: two would share and delete each other's parts.
+    return singleFlight(COMPACTION_LOCK, () => this.compactRuns(target, opts));
+  }
+
+  private async compactRuns(
+    target: SyncKeys,
+    opts: {
+      scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>;
+      newSyncKey?: Uint8Array;
+    },
+  ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
         const done = await this.compactOnce(target, opts.scrub);
@@ -765,6 +809,7 @@ export class CloudSyncTransport implements SyncTransport {
         }
         return done;
       } catch (e) {
+        if (e instanceof CompactionTooSlowError) throw e;
         if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
       }
     }
@@ -793,100 +838,114 @@ export class CloudSyncTransport implements SyncTransport {
     const buffers = new Map<string, Buf>();
     /** Ops the scrub changed: the relay records them as erased (ADR-024). */
     const erased: { d: string; s: number }[] = [];
-    /** Parts sealed before the compaction began (sent once it has an id). */
-    const sealedEarly: Uint8Array[] = [];
+    /** Parts sealed before the compaction began: spooled (not held), streamed up once it has an id. */
+    const spool = await (this.opts.spool ?? (() => Promise.resolve(memoryPartSpool())))();
+    let spooled = 0;
     let id: string | null = null;
-    const flush = async (device: string) => {
-      const buf = buffers.get(device);
-      if (!buf || buf.ops.length === 0) return;
-      const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
-        buf.scrubbed.has(op.id),
-      );
-      if (id === null) sealedEarly.push(sealed);
-      else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
-      buffers.set(device, empty());
-    };
-    const take = async (b: OpenedPulled) => {
-      const ops: ChainedSyncOp[] = [];
-      const scrubbedHere = new Set<string>();
-      for (const op of b.ops) {
-        const kept = scrub ? await scrub(op) : op;
+    let beganAt: number | null = null;
+    try {
+      const flush = async (device: string) => {
+        const buf = buffers.get(device);
+        if (!buf || buf.ops.length === 0) return;
+        const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
+          buf.scrubbed.has(op.id),
+        );
+        if (id === null) await spool.put(spooled++, sealed);
+        else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+        buffers.set(device, empty());
+      };
+      const take = async (b: OpenedPulled) => {
+        const ops: ChainedSyncOp[] = [];
+        const scrubbedHere = new Set<string>();
+        for (const op of b.ops) {
+          const kept = scrub ? await scrub(op) : op;
+          if (
+            kept.id !== op.id ||
+            kept.seq !== op.seq ||
+            kept.deviceId !== op.deviceId ||
+            kept.tenantId !== op.tenantId ||
+            kept.prevHash !== op.prevHash ||
+            kept.hash !== op.hash
+          ) {
+            throw new Error('scrub may change an op payload only, never its id, place or hash');
+          }
+          const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
+          if (changed) erased.push({ d: op.deviceId, s: op.seq });
+          if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
+            scrubbedHere.add(op.id);
+          }
+          ops.push(kept);
+        }
+        const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
+        const buf = buffers.get(b.device) ?? empty();
         if (
-          kept.id !== op.id ||
-          kept.seq !== op.seq ||
-          kept.deviceId !== op.deviceId ||
-          kept.tenantId !== op.tenantId ||
-          kept.prevHash !== op.prevHash ||
-          kept.hash !== op.hash
+          buf.ops.length > 0 &&
+          (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
+            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
         ) {
-          throw new Error('scrub may change an op payload only, never its id, place or hash');
+          buffers.set(b.device, buf);
+          await flush(b.device);
         }
-        const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
-        if (changed) erased.push({ d: op.deviceId, s: op.seq });
-        if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
-          scrubbedHere.add(op.id);
+        const cur = buffers.get(b.device) ?? empty();
+        cur.ops.push(...ops);
+        cur.atts.push(...b.atts);
+        cur.bytes += size;
+        for (const x of scrubbedHere) cur.scrubbed.add(x);
+        buffers.set(b.device, cur);
+      };
+      /** Pulls, scrubs and seals every batch after `from`, up to `upTo` (or the head). */
+      const readThrough = async (from: string | null, upTo: number | null) => {
+        let after = from;
+        for (;;) {
+          const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
+          for (const b of page.batches) {
+            if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
+            await take(b);
+            after = b.cursor;
+          }
+          if (!page.more) return after;
+          after = page.next;
         }
-        ops.push(kept);
+      };
+      // Most of the work comes first, before the compaction begins: the history is pulled,
+      // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
+      // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
+      // minutes), the few batches since are read, and the parts go up.
+      const early = await readThrough(null, null);
+      const begun = (await (
+        await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
+      ).json()) as { id: string; upTo: string };
+      id = begun.id;
+      beganAt = this.now();
+      const upTo = parseCursor(begun.upTo);
+      const read = early === null ? null : parseCursor(early);
+      if (!upTo || (read && (read.epoch !== upTo.epoch || read.n > upTo.n))) {
+        // Another compaction moved the relay on meanwhile.
+        throw new SyncHttpError(409, 'compaction_stale', 'The relay changed. Start again.');
       }
-      const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
-      const buf = buffers.get(b.device) ?? empty();
-      if (
-        buf.ops.length > 0 &&
-        (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
-          buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
-      ) {
-        buffers.set(b.device, buf);
-        await flush(b.device);
+      // The early parts go first: per device the parts must continue the chain in order.
+      for (let i = 0; i < spooled; i++) {
+        await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, await spool.get(i));
       }
-      const cur = buffers.get(b.device) ?? empty();
-      cur.ops.push(...ops);
-      cur.atts.push(...b.atts);
-      cur.bytes += size;
-      for (const x of scrubbedHere) cur.scrubbed.add(x);
-      buffers.set(b.device, cur);
-    };
-    /** Pulls, scrubs and seals every batch after `from`, up to `upTo` (or the head). */
-    const readThrough = async (from: string | null, upTo: number | null) => {
-      let after = from;
-      for (;;) {
-        const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
-        for (const b of page.batches) {
-          if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
-          await take(b);
-          after = b.cursor;
-        }
-        if (!page.more) return after;
-        after = page.next;
+      if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
+      for (const device of buffers.keys()) await flush(device);
+      return (await (
+        await this.send(
+          'POST',
+          `${SYNC_PATHS.compact}commit?id=${id}`,
+          json({ erased: erasedRanges(erased) }),
+        )
+      ).json()) as { epoch: string; cursor: string };
+    } catch (e) {
+      // Out of time (ADR-026): retrying on the same line would only use up the day's budget.
+      // Any other `compaction_stale` (another till's compaction, a wipe) is retried as before.
+      if (e instanceof SyncHttpError && e.code === 'compaction_expired') {
+        throw new CompactionTooSlowError(beganAt === null ? null : this.now() - beganAt);
       }
-    };
-    // Most of the work comes first, before the compaction begins: the history is pulled,
-    // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
-    // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
-    // minutes), the few batches since are read, and the parts go up.
-    const early = await readThrough(null, null);
-    const begun = (await (
-      await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
-    ).json()) as { id: string; upTo: string };
-    id = begun.id;
-    const upTo = parseCursor(begun.upTo);
-    const read = early === null ? null : parseCursor(early);
-    if (!upTo || (read && (read.epoch !== upTo.epoch || read.n > upTo.n))) {
-      // Another compaction moved the relay on meanwhile.
-      throw new SyncHttpError(409, 'compaction_stale', 'The relay changed. Start again.');
+      throw e;
+    } finally {
+      await spool.clear();
     }
-    // The early parts go first: per device the parts must continue the chain in order.
-    for (const sealed of sealedEarly.splice(0)) {
-      await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
-    }
-    if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
-    for (const device of buffers.keys()) await flush(device);
-    return (await (
-      await this.send(
-        'POST',
-        `${SYNC_PATHS.compact}commit?id=${id}`,
-        json({ erased: erasedRanges(erased) }),
-      )
-    ).json()) as { epoch: string; cursor: string };
   }
 
   /**
@@ -1100,6 +1159,28 @@ export class CloudSyncTransport implements SyncTransport {
     return token;
   }
 
+  /**
+   * What became of a pairing token this till registered (#88): `waiting` (nobody claimed it yet),
+   * `claimed` by a device (with its id) that has no licence yet, `used` (that device got its
+   * licence), or `expired`. `refused` counts other devices that tried it after the claim: more than
+   * none means someone else had the code (a photo of the screen).
+   */
+  async pairingStatus(token: string): Promise<PairingStatus> {
+    const body = new TextEncoder().encode(JSON.stringify({ hash: await sha256Hex(token) }));
+    const r = (await (await this.send('POST', SYNC_PATHS.pairingStatus, body)).json()) as {
+      state?: unknown;
+      device?: unknown;
+      refused?: unknown;
+    };
+    const state =
+      r.state === 'claimed' || r.state === 'used' || r.state === 'waiting' ? r.state : 'expired';
+    return {
+      state,
+      ...(typeof r.device === 'string' ? { device: r.device } : {}),
+      refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
+    };
+  }
+
   // ---------------------------------------------------------------- blobs
 
   /**
@@ -1264,33 +1345,59 @@ export async function relayIdOf(baseUrl: string, licenceId: string, kid: string)
 }
 
 /**
- * For a device the vendor has just added (a phone joining): fetches the newest licence revision
- * that lists it, proving it holds its device key AND the pairing token from the pairing QR.
- * Returns the licence JSON text, or null when the server has none listing this device (or the
- * token is unknown or expired). Install it only after verifying it as usual.
+ * The newest licence revision for a device that cannot authenticate the normal way (#88): a
+ * device the vendor has just added (a phone joining) proves it holds the pairing token from the QR
+ * (`pairingToken`; only a proof made with it is sent), or a till whose copy is older sends that copy
+ * (`currentLicence`). Either way the request is signed with the device key. Returns the licence
+ * JSON text, or null when the server has none listing this device yet (or the token is unknown or
+ * expired). Throws `SyncHttpError` `pairing_used` when another device already used the code.
+ * Install it only after verifying it as usual.
  */
-export async function fetchLicenceForDevice(input: {
-  baseUrl: string;
-  licenceId: string;
-  deviceId: string;
-  /** From the pairing QR (`createPairingToken` on a paired till). */
-  pairingToken: string;
-  /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`). */
-  kid: string;
-  signer: DeviceProofSigner;
-  fetch?: (request: Request) => Promise<Response>;
-}): Promise<string | null> {
+export async function fetchLicenceForDevice(
+  input: {
+    baseUrl: string;
+    licenceId: string;
+    deviceId: string;
+    /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`): routes test-licence tenants. */
+    kid: string;
+    signer: DeviceProofSigner;
+    fetch?: (request: Request) => Promise<Response>;
+  } & (
+    | {
+        pairingToken: string;
+        /**
+         * This device's public key (hex). The relay checks the request's signature against it
+         * BEFORE the code is claimed, and binds the claim to it: only a licence listing this
+         * device with this key is handed out (#88).
+         */
+        pubKey: string;
+      }
+    | { currentLicence: string }
+  ),
+): Promise<string | null> {
   if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
   const nonceBytes = new Uint8Array(16);
   crypto.getRandomValues(nonceBytes);
   const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const how =
+    'pairingToken' in input
+      ? {
+          mac: await pairingMac(
+            await sha256Hex(input.pairingToken),
+            input.licenceId,
+            input.deviceId,
+            nonce,
+          ),
+          pubKey: input.pubKey,
+        }
+      : { current: input.currentLicence };
   const body = new TextEncoder().encode(
     JSON.stringify({
       licenceId: input.licenceId,
       deviceId: input.deviceId,
       kid: input.kid,
-      token: input.pairingToken,
       nonce,
+      ...how,
     }),
   );
   const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
@@ -1308,6 +1415,9 @@ export async function fetchLicenceForDevice(input: {
     throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
   }
   if (res.status === 404) return null;
+  if (res.status === 409) {
+    throw new SyncHttpError(409, 'pairing_used', 'This code was already used by another device');
+  }
   if (!res.ok) {
     throw new SyncHttpError(
       res.status,
@@ -1316,6 +1426,57 @@ export async function fetchLicenceForDevice(input: {
     );
   }
   return ((await res.json()) as { licence: string }).licence;
+}
+
+/**
+ * For the vendor's signing tool (#88): did this device, with this public key, claim a pairing code
+ * of this pharmacy that its activation request's `joinProof` (`pairingJoinProof`) was made with?
+ * No licence is needed: the answer says nothing a stranger could use. `kid` routes test licences.
+ */
+export async function checkPairingClaim(input: {
+  baseUrl: string;
+  licenceId: string;
+  deviceId: string;
+  pubKey: string;
+  joinProof: string;
+  kid?: string;
+  fetch?: (request: Request) => Promise<Response>;
+}): Promise<{ claimed: boolean; used: boolean; refused: number }> {
+  const doFetch = input.fetch ?? ((r: Request) => fetch(r));
+  const body = JSON.stringify({
+    licenceId: input.licenceId,
+    deviceId: input.deviceId,
+    pubKey: input.pubKey,
+    join: input.joinProof,
+    ...(input.kid ? { kid: input.kid } : {}),
+  });
+  let res: Response;
+  try {
+    res = await doFetch(
+      new Request(new URL(SYNC_PATHS.pairingCheck, input.baseUrl).toString(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      }),
+    );
+  } catch {
+    throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
+  }
+  if (res.status === 404) return { claimed: false, used: false, refused: 0 };
+  if (!res.ok) {
+    throw new SyncHttpError(
+      res.status,
+      res.status >= 500 ? 'server' : 'invalid_request',
+      'The pairing check failed',
+    );
+  }
+  const r = (await res.json()) as { claimed?: unknown; used?: unknown; refused?: unknown };
+  return {
+    claimed: r.claimed === true,
+    used: r.used === true,
+    // Other devices tried the code: do not sign without the owner (#88).
+    refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
+  };
 }
 
 export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {

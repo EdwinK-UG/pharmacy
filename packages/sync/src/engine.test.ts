@@ -411,6 +411,46 @@ describe('SyncEngine (ADR-025)', () => {
     expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(4);
   });
 
+  it('a restored device whose credential ops are placeholders does not resend what the relay holds', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    // As after a restore: positions cleared, and op 1 came back with its payload replaced.
+    await pc.db.deleteFrom('sync_state').execute();
+    const first = await pc.db
+      .selectFrom('ops')
+      .select('id')
+      .where('seq', '=', 1)
+      .executeTakeFirstOrThrow();
+    await pc.db
+      .insertInto('redacted_ops')
+      .values({ op_id: first.id, restore_id: 'rst-1', payload_digest: '0'.repeat(64) })
+      .execute();
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect((await pc.engine.position()).pushedSeq).toBe(4);
+    expect(relay.log).toHaveLength(4);
+  });
+
+  it('a placeholder op the relay never received blocks the push (it cannot be verified elsewhere)', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    const first = await pc.db
+      .selectFrom('ops')
+      .select('id')
+      .where('seq', '=', 1)
+      .executeTakeFirstOrThrow();
+    await pc.db
+      .insertInto('redacted_ops')
+      .values({ op_id: first.id, restore_id: 'rst-1', payload_digest: '0'.repeat(64) })
+      .execute();
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked?.reason).toBe('restored_ledger');
+    expect(relay.log).toHaveLength(0);
+  });
+
   it('a replay is deferred: the ops are stored, shown only after replayIfDue, and the mark survives', async () => {
     const relay = new MemoryRelay();
     const pc = await device('dev-pc', relay);
@@ -775,6 +815,83 @@ describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
     // The phone erased its own edit before sending it: the relay never held the address.
     expect(JSON.stringify(relay.log)).not.toContain('Secret Lane');
     expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it('a push refused as erased_op (an erase reached the relay mid-round) pulls it and sends the scrubbed op', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await run(phone, {
+      type: 'patient.upserted',
+      payload: { patientId: 'pat-1', fields: { address: 'Sim Secret Lane 9' } },
+    });
+    await erase(pc, 'pat-1');
+    expect((await pc.engine.syncOnce()).blocked).toBeNull();
+    // The phone's first pull of the round misses the erase (it reached the relay just after);
+    // the relay then refuses the original as `erased_op`, as the cloud relay does (ADR-026).
+    const view = relay.view('dev-phone');
+    let pulls = 0;
+    let refusals = 0;
+    const racing: typeof view = {
+      kind: view.kind,
+      relayId: view.relayId,
+      pull: async (cursor, limit, options) => {
+        pulls += 1;
+        const page = await view.pull(cursor, limit, options);
+        // The first pull of the round sees nothing new (the erase reached the relay just after).
+        if (pulls > 1 || cursor === null) return page;
+        return { ops: [], cursor, more: false };
+      },
+      push: async (deviceId, ops) => {
+        if (JSON.stringify(ops).includes('Secret Lane')) {
+          refusals += 1;
+          throw Object.assign(new Error('erased'), { code: 'erased_op' });
+        }
+        return view.push(deviceId, ops);
+      },
+    };
+    const engine = new SyncEngine(phone.db, phone.bus, 'dev-phone', racing, {
+      pageSize: 7,
+      pushBatch: 5,
+      now: () => phone.clockMs,
+    });
+    expect((await engine.syncOnce()).blocked).toBeNull();
+    expect(refusals).toBe(1);
+    expect(pulls).toBeGreaterThan(1);
+    expect(JSON.stringify(relay.log)).not.toContain('Secret Lane');
+    expect(await opsText(phone)).not.toContain('Secret Lane');
+    expect((await pc.engine.syncOnce()).blocked).toBeNull();
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it('a push refused as erased_op twice in one round stops the round with a block', async () => {
+    const relay = new MemoryRelay();
+    const phone = await device('dev-phone', relay);
+    await addPatient(phone, 'pat-1', NAME);
+    const view = relay.view('dev-phone');
+    let refusals = 0;
+    const engine = new SyncEngine(
+      phone.db,
+      phone.bus,
+      'dev-phone',
+      {
+        kind: view.kind,
+        relayId: view.relayId,
+        pull: (c, l, o) => view.pull(c, l, o),
+        push: () => {
+          refusals += 1;
+          return Promise.reject(Object.assign(new Error('erased'), { code: 'erased_op' }));
+        },
+      },
+      { pageSize: 7, pushBatch: 5, now: () => phone.clockMs },
+    );
+    const rep = await engine.syncOnce();
+    expect(refusals).toBe(2);
+    expect(rep.blocked).toMatchObject({ reason: 'invalid', deviceId: 'dev-phone' });
+    expect(rep.blocked?.message).toMatch(/erased elsewhere/);
   });
 
   it('a contact made on another device after the erase is not linked to the erased record', async () => {

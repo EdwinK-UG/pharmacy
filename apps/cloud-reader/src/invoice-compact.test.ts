@@ -3,10 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { readSettings } from './env.js';
 import type { Env } from './env.js';
 import { handleRequest } from './index.js';
-import { MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
+import { COMPACT_COLUMNS, MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
 import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
-import { INVOICE_PROMPT, INVOICE_PROMPT_COMPACT, PROMPT_VERSION } from './prompts.js';
-import { buildMessageParams } from './provider.js';
+import {
+  COMPACT_FIELDS,
+  INVOICE_PROMPT,
+  INVOICE_PROMPT_COMPACT,
+  PROMPT_VERSION,
+} from './prompts.js';
+import { buildMessageParams, createAnthropicProvider, thinkingOffFor } from './provider.js';
 import { normalizeInvoicePage, toNumber } from './sanity.js';
 import { JPEG, NOW, form, harness, post, vendor } from './test-helpers.js';
 
@@ -53,10 +58,9 @@ const PAGE = {
 /** The compact text a model would write for a JSON page (synthetic data; `-` for null). */
 function toCompact(p: typeof PAGE): string {
   const c = (v: unknown) => (v === null || v === undefined ? '-' : String(v));
+  // The columns come from the SAME list the prompt is built from, in the prompt's order.
   const rows = p.lines.map((l) =>
-    [l.description, l.pack, l.qty, l.free_qty, l.batch, l.expiry, l.unit_price, l.amount]
-      .map(c)
-      .join('|'),
+    COMPACT_COLUMNS.map((name) => c((l as Record<string, unknown>)[name])).join('|'),
   );
   return [
     `supplier: ${p.supplier}`,
@@ -79,6 +83,38 @@ const normalised = (text: string, format: 'json' | 'compact') => {
   const r = parseInvoiceReply(text, format);
   return r ? normalizeInvoicePage(r.answer, NOW) : null;
 };
+
+describe('compact column order and pack', () => {
+  it('the prompt asks for the columns in the order the parser reads them', () => {
+    const asked = COMPACT_FIELDS.map(([name]) => name);
+    expect(asked).toEqual([...COMPACT_COLUMNS]);
+    // The prompt names the columns, in that order, exactly as the JSON keys, joined by |.
+    expect(INVOICE_PROMPT_COMPACT).toContain(`: ${asked.join('|')}.`);
+    // ... and says what each holds (the JSON schema's types), pack included.
+    expect(INVOICE_PROMPT_COMPACT).toContain('pack text, or -');
+    // Every column the JSON prompt's schema names is a column here.
+    for (const [name] of COMPACT_FIELDS) expect(INVOICE_PROMPT).toContain(`"${name}"`);
+  });
+
+  it('the example row in the prompt reads back with its pack in the pack field', () => {
+    const from = INVOICE_PROMPT_COMPACT.indexOf('For example: ') + 'For example: '.length;
+    const row = INVOICE_PROMPT_COMPACT.slice(
+      from,
+      INVOICE_PROMPT_COMPACT.indexOf('. Write a single'),
+    );
+    const r = parseCompactInvoice(`rows:\n${row}\nend`);
+    expect(r?.badRows).toBe(0);
+    const page = normalizeInvoicePage(r?.answer ?? {}, NOW);
+    expect(page.lines[0]).toMatchObject({ packText: 'btl', qty: 5, batchNo: 'AB123' });
+  });
+
+  it('every pack value survives the round trip, and none is empty', () => {
+    const viaCompact = normalised(toCompact(PAGE), 'compact');
+    const packs = viaCompact?.lines.map((l) => l.packText);
+    expect(packs).toEqual(['10x10', '', '100s']);
+    expect(packs).toEqual(normalised(JSON.stringify(PAGE), 'json')?.lines.map((l) => l.packText));
+  });
+});
 
 describe('compact invoice parser', () => {
   it('yields exactly what the JSON path yields for the same content', () => {
@@ -257,6 +293,93 @@ describe('toNumber', () => {
   });
 });
 
+describe('thinking off, per model', () => {
+  it('Sonnet 5.5 uses between_tools; Haiku 5.5 and others keep disabled', () => {
+    expect(thinkingOffFor('claude-sonnet-5-5')).toEqual({ type: 'between_tools' });
+    expect(thinkingOffFor('claude-sonnet-5-5-20261201')).toEqual({ type: 'between_tools' });
+    expect(thinkingOffFor('claude-sonnet-5-5-something')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('claude-sonnet-5-5-2026120')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('xclaude-sonnet-5-5')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('claude-haiku-5-5')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('claude-sonnet-5-50')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('some-other-model')).toEqual({ type: 'disabled' });
+  });
+
+  it('effort never exceeds high when between_tools is used', () => {
+    const body = buildMessageParams({
+      model: 'claude-sonnet-5-5',
+      prompt: 'P',
+      imageBase64: 'QQ==',
+      maxTokens: 10,
+      timeoutMs: 1,
+      disableThinking: true,
+    });
+    expect(body.thinking).toEqual({ type: 'between_tools' });
+    expect(['low', 'medium', 'high']).toContain(body.output_config?.effort);
+  });
+
+  it('the pack request body is exactly what it was (Haiku, thinking disabled, effort low)', () => {
+    expect(
+      buildMessageParams({
+        model: 'claude-haiku-5-5',
+        prompt: 'P',
+        imageBase64: 'QUJD',
+        maxTokens: 2000,
+        timeoutMs: 1,
+        disableThinking: true,
+      }),
+    ).toEqual({
+      model: 'claude-haiku-5-5',
+      max_tokens: 2000,
+      output_config: { effort: 'low' },
+      thinking: { type: 'disabled' },
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
+            { type: 'text', text: 'P' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('the wire request carries the right thinking for each model', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const f = ((_u: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 'm',
+            type: 'message',
+            role: 'assistant',
+            model: 'x',
+            content: [{ type: 'text', text: '{}' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    }) as typeof fetch;
+    const provider = createAnthropicProvider('test-key', f);
+    const req = {
+      prompt: 'P',
+      imageBase64: 'QQ==',
+      maxTokens: 10,
+      timeoutMs: 1000,
+      disableThinking: true,
+    };
+    await provider.read({ ...req, model: 'claude-sonnet-5-5' });
+    await provider.read({ ...req, model: 'claude-haiku-5-5' });
+    expect(seen[0]?.thinking).toEqual({ type: 'between_tools' });
+    expect(seen[1]?.thinking).toEqual({ type: 'disabled' });
+  });
+});
+
 describe('invoice format and thinking config', () => {
   it('defaults stay json + adaptive; only the exact values switch', () => {
     expect(readSettings({})).toMatchObject({ invoiceFormat: 'json', invoiceThinking: 'adaptive' });
@@ -283,8 +406,16 @@ describe('invoice format and thinking config', () => {
     expect(adaptive.output_config).toEqual({ effort: 'low' });
     expect(adaptive).not.toHaveProperty('thinking');
     expect(adaptive.max_tokens).toBe(8000);
-    expect(buildMessageParams({ ...base, disableThinking: true })).toMatchObject({
+    expect(
+      buildMessageParams({ ...base, model: 'claude-haiku-5-5', disableThinking: true }),
+    ).toMatchObject({
       thinking: { type: 'disabled' },
+      output_config: { effort: 'low' },
+    });
+    expect(
+      buildMessageParams({ ...base, model: 'claude-sonnet-5-5', disableThinking: true }),
+    ).toMatchObject({
+      thinking: { type: 'between_tools' },
       output_config: { effort: 'low' },
     });
   });

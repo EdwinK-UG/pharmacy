@@ -83,6 +83,8 @@ export async function listTables(db: Runner): Promise<TableDef[]> {
   const tables = await sql<{ name: string; sql: string }>`
     SELECT name, sql FROM sqlite_master
     WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_'
+      -- Projection checkpoints (ADR-025 §7) are a local cache of the projections: never backed up.
+      AND substr(name, 1, 5) <> 'ckpt_'
     ORDER BY name
   `.execute(db);
   const out: TableDef[] = [];

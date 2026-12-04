@@ -18,8 +18,22 @@ import { LicenceContext, type LicenceContextValue } from './context.js';
 import { getCurrentUser } from '../auth/session.js';
 import { getAppLedger, getTauriInvoke } from '../db/client.js';
 import { isTauriRuntime } from '../pwa.js';
-import { getDevicePublicKey, getFingerprintHash, makeActivationRequestCode } from './device.js';
+import {
+  getDevicePublicKey,
+  getFingerprintHash,
+  joinProofFor,
+  makeActivationRequestCode,
+} from './device.js';
 import { setLicenceStatus } from './store.js';
+import { pendingJoin } from '../sync/sync-key.js';
+
+function licenceIdOf(json: string): string | null {
+  try {
+    return (JSON.parse(json) as { licenceId?: string }).licenceId ?? null;
+  } catch {
+    return null;
+  }
+}
 
 const POLL_MS = 60_000;
 /** Whoever installs the first licence is not a user yet (first-run order: licence, EULA, owner). */
@@ -196,6 +210,13 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
     async (input: string) => {
       try {
         const licenceJson = decodeLicenceInput(input);
+        // A device joining a pharmacy (ADR-025 §6) takes only that pharmacy's licence.
+        const join = pendingJoin();
+        if (join && licenceIdOf(licenceJson) !== join.licenceId) {
+          throw new Error(
+            `This licence is for another pharmacy than the one this device is joining${join.pharmacy ? ` (${join.pharmacy})` : ''}. Paste the licence DawaTill sent for this device, or choose "Use this device on its own".`,
+          );
+        }
         const { bus, deviceId: dev } = await getAppLedger();
         await bus.dispatch(
           {
@@ -249,11 +270,31 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
     [refresh],
   );
 
-  // A fresh nonce after every install; stable while the screen is open.
-  const requestCode = useMemo(
-    () => (deviceId ? makeActivationRequestCode(deviceId, licenceIdForRequest, requestSeq) : ''),
-    [deviceId, licenceIdForRequest, requestSeq],
-  );
+  // A fresh nonce after every install; stable while the screen is open. A device that scanned the
+  // pharmacy's code proves it in the request (#88), so the vendor can check it with the relay.
+  const [requestCode, setRequestCode] = useState('');
+  useEffect(() => {
+    if (!deviceId) {
+      setRequestCode('');
+      return;
+    }
+    let live = true;
+    const join = pendingJoin();
+    const licenceId = licenceIdForRequest ?? join?.licenceId ?? null;
+    void (async () => {
+      let joinProof: string | undefined;
+      if (join?.pairing && licenceId === join.licenceId) {
+        joinProof = await joinProofFor(join.pairing, join.licenceId, deviceId).catch(
+          () => undefined,
+        );
+      }
+      if (live)
+        setRequestCode(makeActivationRequestCode(deviceId, licenceId, requestSeq, joinProof));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [deviceId, licenceIdForRequest, requestSeq]);
 
   const value = useMemo<LicenceContextValue>(
     () => ({

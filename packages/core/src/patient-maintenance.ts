@@ -67,7 +67,17 @@ export interface PendingErasureResult {
 export async function finishPendingErasures(
   db: Db,
   bus: CommandBus,
-  ids: { tenantId: string; branchId: string; deviceId: string; nowMs: number },
+  ids: {
+    tenantId: string;
+    branchId: string;
+    deviceId: string;
+    nowMs: number;
+    /**
+     * The pharmacy and branch to erase each patient under, from that patient's own ops (sync:
+     * the record may come from another branch's device). Defaults to `tenantId` / `branchId`.
+     */
+    scopeOf?: (patientId: string) => Promise<{ tenantId: string; branchId: string } | null>;
+  },
 ): Promise<PendingErasureResult> {
   const pending = await db
     .selectFrom('pending_erasures')
@@ -85,6 +95,10 @@ export async function finishPendingErasures(
         .executeTakeFirst();
       // Live again after a restore, or erased but holding an edit no erase lists (sync).
       if (row && (row.erased_at === null || (await hasUnlistedUpserts(db, patient_id)))) {
+        const scope = (await ids.scopeOf?.(patient_id)) ?? {
+          tenantId: ids.tenantId,
+          branchId: ids.branchId,
+        };
         await bus.dispatch(
           {
             type: 'patient.erased',
@@ -96,8 +110,8 @@ export async function finishPendingErasures(
             },
           },
           {
-            tenantId: ids.tenantId,
-            branchId: ids.branchId,
+            tenantId: scope.tenantId,
+            branchId: scope.branchId,
             deviceId: ids.deviceId,
             actorUserId: SYSTEM_PRINCIPAL_ID,
             nowMs: ids.nowMs,

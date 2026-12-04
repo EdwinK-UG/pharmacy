@@ -20,8 +20,16 @@ import {
   finishPendingErasures,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { ChainedSyncOp, OpRelay } from './index.js';
+
+/** The relay recorded an op as erased and this device sent the original (ADR-026 `erased_op`). */
+function isErasedOpRefusal(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'erased_op';
+}
+
+/** Internal marker: the push was refused as `erased_op`; pull and push again. */
+const ERASED_OP_REFUSED: SyncBlock = { reason: 'invalid', message: 'erased_op' };
 
 export type SyncBlockReason =
   /** An op from a newer app version (unknown type or envelope version): update this device. */
@@ -169,27 +177,50 @@ export class SyncEngine {
       };
       return report;
     }
-    report.blocked = await this.pull(report);
-    if (report.blocked) return report;
+    // At most twice: a push the relay refuses as `erased_op` (it recorded an erasure this device
+    // has not pulled yet) pulls again, which brings the erase and scrubs the op here, then pushes
+    // the placeholder in its place (ADR-024 section 6, ADR-026).
+    for (let attempt = 0; ; attempt++) {
+      report.blocked = await this.pullThenPush(report);
+      if (report.blocked !== ERASED_OP_REFUSED) break;
+      if (attempt >= 1) {
+        report.blocked = {
+          reason: 'invalid',
+          message:
+            'The cloud refused a patient record this device holds as erased elsewhere. Sync will try again.',
+          deviceId: this.deviceId,
+        };
+        return report;
+      }
+    }
+    if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
+    return report;
+  }
+
+  private async pullThenPush(report: SyncReport): Promise<SyncBlock | null> {
+    const pulled = await this.pull(report);
+    if (pulled) return pulled;
     // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
     // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
     const unvouched = (await this.bus.pendingScrubs())[0];
     if (unvouched) {
-      report.blocked = {
+      return {
         reason: 'chain',
         message:
           'A patient record from another device was emptied without an erase that allows it. Contact support.',
         opId: unvouched.opId,
         deviceId: unvouched.deviceId,
       };
-      return report;
     }
     // An edit of a patient another device erased meanwhile is owed a follow-up erase: write it
     // before pushing, so this device's original never leaves it (ADR-024 section 6, ADR-025 §2).
     await this.finishOwedErasures();
-    report.blocked = await this.push(report);
-    if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
-    return report;
+    try {
+      return await this.push(report);
+    } catch (err) {
+      if (isErasedOpRefusal(err)) return ERASED_OP_REFUSED;
+      throw err;
+    }
   }
 
   private async finishOwedErasures(): Promise<void> {
@@ -198,26 +229,41 @@ export class SyncEngine {
       .select('patient_id')
       .executeTakeFirst();
     if (!owed) return;
-    // The pharmacy and branch this device writes under: from its own newest op, else any op.
-    const ref =
-      (await this.db
-        .selectFrom('ops')
-        .select(['tenant_id', 'branch_id'])
-        .where('device_id', '=', this.deviceId)
-        .orderBy('seq', 'desc')
-        .limit(1)
-        .executeTakeFirst()) ??
-      (await this.db
-        .selectFrom('ops')
-        .select(['tenant_id', 'branch_id'])
-        .limit(1)
-        .executeTakeFirst());
-    if (!ref) return;
+    // Each follow-up erase is written under the pharmacy and branch of the patient's own ops: its
+    // erase if this device holds one, else its earliest record. One pass over those patients' ops.
+    const owedIds = (
+      await this.db.selectFrom('pending_erasures').select('patient_id').execute()
+    ).map((r) => r.patient_id);
+    const rows = await this.db
+      .selectFrom('ops')
+      .select(['tenant_id', 'branch_id', 'type', 'hlc', 'payload'])
+      .where('type', 'in', ['patient.erased', 'patient.upserted'])
+      .where(sql<boolean>`json_extract(payload, '$.patientId') IN (${sql.join(owedIds)})`)
+      .orderBy('hlc', 'asc')
+      .execute();
+    const scopes = new Map<string, { tenantId: string; branchId: string; erase: boolean }>();
+    for (const r of rows) {
+      const pid = (JSON.parse(r.payload) as { patientId?: string }).patientId;
+      if (!pid) continue;
+      const erase = r.type === 'patient.erased';
+      const have = scopes.get(pid);
+      if (!have || (erase && !have.erase)) {
+        scopes.set(pid, { tenantId: r.tenant_id, branchId: r.branch_id, erase });
+      }
+    }
+    const scopeOf = (patientId: string) => Promise.resolve(scopes.get(patientId) ?? null);
+    const fallback = await this.db
+      .selectFrom('ops')
+      .select(['tenant_id', 'branch_id'])
+      .limit(1)
+      .executeTakeFirst();
+    if (!fallback) return;
     await finishPendingErasures(this.db, this.bus, {
-      tenantId: ref.tenant_id,
-      branchId: ref.branch_id,
+      tenantId: fallback.tenant_id,
+      branchId: fallback.branch_id,
       deviceId: this.deviceId,
       nowMs: this.now(),
+      scopeOf,
     });
   }
 
@@ -235,6 +281,8 @@ export class SyncEngine {
       });
       report.pulled += page.ops.length;
       if (page.reset) {
+        // A rebuilt or compacted relay: start future replays from scratch too (ADR-025 §7).
+        await this.bus.discardCheckpoint();
         // Another log (the relay was compacted or rebuilt): what it holds of this device's chain
         // may be less than this device last sent. An empty push asks; send again from there.
         const { acceptedSeq } = await this.relay.push(this.deviceId, []);
@@ -370,6 +418,14 @@ export class SyncEngine {
         )
         .executeTakeFirst();
       if (redacted) {
+        // The relay may already hold this device's chain past these ops (they were sent before the
+        // backup was taken). An empty push asks how far; anything it holds needs no sending.
+        const { acceptedSeq } = await this.relay.push(this.deviceId, []);
+        const lastRow = rows[rows.length - 1];
+        if (lastRow && acceptedSeq > pushedSeq) {
+          await this.savePosition({ pushedSeq: Math.min(acceptedSeq, lastRow.seq) });
+          continue;
+        }
         return {
           reason: 'restored_ledger',
           message:

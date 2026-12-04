@@ -1,0 +1,530 @@
+/**
+ * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
+ * lists, and "Add a phone or another computer".
+ */
+import { listSyncConflicts } from '@dawa/core';
+import type { Licence } from '@dawa/licensing';
+import type { PairingStatus } from '@dawa/sync';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { renderSVG } from 'uqr';
+import { useAuth } from '../auth/context.js';
+import { getAppLedger } from '../db/client.js';
+import { useLicence } from '../licence/context.js';
+import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
+import { isTauriRuntime } from '../pwa.js';
+import { getActiveTenantIdentity } from '../tenant.js';
+import { Banner, Button, Modal } from '../ui/components.js';
+import { licenceIncludesSync } from './relay.js';
+import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
+import { useStorageSafety } from './storage.js';
+import { ensureSyncSecret, joinUrl, loadSyncSecret, type SyncSecret } from './sync-key.js';
+import { actorId } from '../auth/session.js';
+
+interface DeviceRow {
+  deviceId: string;
+  activatedAt: string | null;
+  lastSeenMs: number | null;
+}
+
+/** Wall time of the newest op a device wrote, from its HLC (`<13-digit ms>-...`). */
+async function lastSeenByDevice(): Promise<Map<string, number>> {
+  const { db } = await getAppLedger();
+  const out = new Map<string, number>();
+  let after = '';
+  for (;;) {
+    const next = await db
+      .selectFrom('ops')
+      .select('device_id')
+      .where('device_id', '>', after)
+      .orderBy('device_id', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!next) return out;
+    const last = await db
+      .selectFrom('ops')
+      .select('hlc')
+      .where('device_id', '=', next.device_id)
+      .orderBy('seq', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    const ms = Number(last?.hlc.slice(0, 13));
+    if (Number.isFinite(ms)) out.set(next.device_id, ms);
+    after = next.device_id;
+  }
+}
+
+/** Open clashes in plain words (ADR-025 §2). */
+async function describeConflicts(): Promise<string[]> {
+  const { db } = await getAppLedger();
+  const open = await listSyncConflicts(db);
+  const name = async (id: string | null) =>
+    id
+      ? ((
+          await db
+            .selectFrom('products')
+            .select('brand_name')
+            .where('id', '=', id)
+            .executeTakeFirst()
+        )?.brand_name ?? id)
+      : '?';
+  const out: string[] = [];
+  for (const c of open) {
+    if (c.kind === 'barcode_code') {
+      out.push(
+        `Barcode ${c.code} was given to two products: ${await name(c.winner_product_id)} keeps it, and the till will not add it by scan until this is fixed. Give ${await name(c.loser_product_id)} its own barcode on the Products screen (or move the barcode to it).`,
+      );
+    } else {
+      out.push(
+        `Two shelves were named ${c.code}. One kept it; the other is now called "${c.loser_id}": rename it.`,
+      );
+    }
+  }
+  return out;
+}
+
+/** A code shown here was tried by another device (#88): kept until the owner dismisses it. */
+const CONTESTED_KEY = 'dawa.sync.contestedCode';
+interface ContestedNote {
+  at: string;
+  claimedBy?: string;
+}
+function readContested(): ContestedNote | null {
+  try {
+    const raw = localStorage.getItem(CONTESTED_KEY);
+    return raw ? (JSON.parse(raw) as ContestedNote) : null;
+  } catch {
+    return null;
+  }
+}
+function writeContested(note: ContestedNote | null): void {
+  try {
+    if (note) localStorage.setItem(CONTESTED_KEY, JSON.stringify(note));
+    else localStorage.removeItem(CONTESTED_KEY);
+  } catch {
+    // Private window: the warning shows only while the code is open.
+  }
+}
+
+export function DevicesView() {
+  const auth = useAuth();
+  const { status, deviceId } = useLicence();
+  const sync = useSyncStatus();
+  const storage = useStorageSafety();
+  const [licence, setLicence] = useState<Licence | null>(null);
+  const [rows, setRows] = useState<DeviceRow[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [now, setNow] = useState(() => Date.now());
+  const [contested, setContested] = useState<ContestedNote | null>(() => readContested());
+  const onContested = useCallback(() => setContested(readContested()), []);
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const { bus } = await getAppLedger();
+      const l = (await bus.readLicence())?.licence ?? null;
+      setLicence(l);
+      setConflicts(await describeConflicts());
+      const seen = await lastSeenByDevice();
+      setRows(
+        (l?.devices ?? []).map((d) => ({
+          deviceId: d.deviceId,
+          activatedAt: d.activatedAt,
+          lastSeenMs: seen.get(d.deviceId) ?? null,
+        })),
+      );
+    })();
+  }, [status?.licenceId, sync.lastSyncedAt]);
+
+  const available = licence !== null && licenceIncludesSync(licence);
+  const d = describeSyncStatus(sync, now);
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5 p-4" data-testid="devices-view">
+      <header>
+        <h2 className="text-lg font-semibold text-fg-1">Devices &amp; sync</h2>
+        <p className="text-sm text-fg-2">
+          Every device of the pharmacy works offline and keeps the same stock, sales, products and
+          users once it is online again.
+        </p>
+      </header>
+
+      <section className="ds-card space-y-2 p-4">
+        <h3 className="text-sm font-semibold text-fg-1">This device</h3>
+        <p className="text-sm" data-testid="sync-status-text">
+          {d.label}
+        </p>
+        {sync.block && <Banner tone="expired">{sync.block.message}</Banner>}
+        {sync.state !== 'off' && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="sync-now"
+            onClick={() => void getSyncService()?.runNow()}
+          >
+            Sync now
+          </Button>
+        )}
+        {storage.warning && (
+          <Banner tone="low" data-testid="storage-warning">
+            {storage.warning}
+          </Banner>
+        )}
+        <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
+        {sync.offline && sync.detail && (
+          <p className="text-xs text-fg-3" data-testid="sync-detail">
+            Last error: {sync.detail}
+          </p>
+        )}
+      </section>
+
+      {contested && (
+        <Banner tone="expired" data-testid="sync-contested-code">
+          <p>
+            On {new Date(contested.at).toLocaleString()} another device tried a code shown here
+            {contested.claimedBy ? (
+              <>
+                {' '}
+                (it had been scanned by <span className="font-mono">{contested.claimedBy}</span>)
+              </>
+            ) : null}
+            . Someone may have photographed the screen. Ask DawaTill to change the pharmacy&rsquo;s
+            sync key once the devices you want are added.
+          </p>
+          <Button
+            size="sm"
+            className="mt-2"
+            data-testid="sync-contested-dismiss"
+            onClick={() => {
+              writeContested(null);
+              setContested(null);
+            }}
+          >
+            Done, the key was changed
+          </Button>
+        </Banner>
+      )}
+
+      {conflicts.length > 0 && (
+        <section className="ds-card space-y-2 p-4" data-testid="sync-conflicts">
+          <h3 className="text-sm font-semibold text-fg-1">Needs attention</h3>
+          <p className="text-xs text-fg-2">
+            Two devices made the same change differently while offline. The first one was kept; fix
+            the other so nothing is sold or put away under the wrong name.
+          </p>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {conflicts.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="ds-card space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-fg-1">
+            Devices on this licence ({rows.length} of {licence?.seats ?? '?'} seats)
+          </h3>
+          {auth.can('settings.manage') && (
+            <Button size="sm" data-testid="add-device" onClick={() => setAdding(true)}>
+              Add a phone or another computer
+            </Button>
+          )}
+        </div>
+        <ul className="divide-y divide-border-1 text-sm">
+          {rows.map((r) => (
+            <li key={r.deviceId} className="flex flex-wrap justify-between gap-2 py-2">
+              <span className="font-mono text-xs">
+                {r.deviceId}
+                {r.deviceId === deviceId ? ' (this device)' : ''}
+              </span>
+              <span className="text-xs text-fg-3">
+                {r.lastSeenMs
+                  ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
+                  : 'No changes received yet'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {adding && licence && (
+        <AddDeviceModal
+          licence={licence}
+          available={available}
+          fromDevice={deviceId ?? ''}
+          onClose={() => setAdding(false)}
+          onContested={onContested}
+        />
+      )}
+    </div>
+  );
+}
+
+/** How long the add-device code is shown: the cloud's pairing token lasts as long (ADR-026). */
+const PAIRING_SHOW_MS = 10 * 60_000;
+/** How often the PC asks what became of the code it shows. */
+const PAIRING_POLL_MS = 5_000;
+
+function AddDeviceModal({
+  licence,
+  available,
+  fromDevice,
+  onClose,
+  onContested,
+}: {
+  licence: Licence;
+  available: boolean;
+  fromDevice: string;
+  onClose: () => void;
+  /** Another device tried the code: the page shows the stored warning too. */
+  onContested: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [secret, setSecret] = useState<SyncSecret | null>(null);
+  // The cloud hands the new device its licence only with a pairing token this PC registered
+  // (ADR-026): single-use and short-lived, so the code is hidden again when it expires.
+  const [pairing, setPairing] = useState<string | null | 'none'>(null);
+  const [expired, setExpired] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!available) return;
+    let cancelled = false;
+    setExpired(false);
+    setPairing(null);
+    void (async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorId(),
+      };
+      const shown = (keyCreated: boolean, pairingIssued: boolean) => ({
+        type: 'sync.device_code_shown' as const,
+        payload: { shownAt: new Date().toISOString(), keyCreated, pairingIssued },
+      });
+      // Allowed in the command layer before the key or a token is made (#88), then recorded.
+      try {
+        await bus.assertMayDispatch(shown(false, false), ctx);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      let made: SyncSecret;
+      const keyCreated = !loadSyncSecret(licence.licenceId);
+      try {
+        made = ensureSyncSecret(licence.licenceId);
+        if (!cancelled) setSecret(made);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      // Sync starts when the key is first made, so wait a moment for it.
+      let token: string | null = null;
+      const until = Date.now() + 15_000;
+      while (!cancelled && !token && Date.now() < until) {
+        const service = getSyncService();
+        if (service) {
+          try {
+            token = await service.createPairingToken();
+          } catch {
+            // offline or refused: try again until the time is up
+          }
+        }
+        if (!token) await new Promise((r) => setTimeout(r, 1_000));
+      }
+      // Showing the code is audited (#88): if the record cannot be written, it is not shown.
+      try {
+        await bus.dispatch(shown(keyCreated, token !== null), ctx);
+      } catch (e) {
+        if (!cancelled) {
+          setError(
+            `The code was not shown because showing it could not be recorded: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+        return;
+      }
+      if (cancelled) return;
+      setPairing(token ?? 'none');
+      // Hidden again when the token expires: a photo of the screen is no use after that.
+      window.setTimeout(() => {
+        if (!cancelled) setExpired(true);
+      }, PAIRING_SHOW_MS);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [available, licence.licenceId, attempt]);
+  // While the code is up, ask the cloud what became of it (#88): once a device has claimed it the
+  // code is hidden, and if another device tried it too, the owner is warned.
+  const [claim, setClaim] = useState<PairingStatus | null>(null);
+  useEffect(() => {
+    setClaim(null);
+    if (typeof pairing !== 'string' || pairing === 'none') return;
+    let stop = false;
+    const check = async () => {
+      const status = await getSyncService()
+        ?.pairingStatus(pairing)
+        .catch(() => null);
+      if (!stop && status) setClaim(status);
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), PAIRING_POLL_MS);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [pairing]);
+  const claimed = claim !== null && (claim.state === 'claimed' || claim.state === 'used');
+  // Kept beyond this dialog: the owner may close it before reading the warning.
+  useEffect(() => {
+    if (claim && claim.refused > 0) {
+      writeContested({
+        at: new Date().toISOString(),
+        ...(claim.device ? { claimedBy: claim.device } : {}),
+      });
+      onContested();
+    }
+  }, [claim, onContested]);
+  const url = useMemo(() => {
+    if (!secret || pairing === null || expired || claimed) return null;
+    return joinUrl(
+      phoneLinkBase(
+        window.location.origin,
+        isTauriRuntime(),
+        __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
+      ),
+      {
+        ...secret,
+        fromDevice,
+        pharmacy: getActiveTenantIdentity().tradingName,
+        ...(pairing !== 'none' ? { pairing } : {}),
+      },
+    );
+  }, [secret, pairing, expired, claimed, fromDevice]);
+  // The device was added (the licence now lists one more): the code has done its job.
+  const [devicesAtOpen] = useState(() => licence.devices.length);
+  const added = licence.devices.length > devicesAtOpen;
+  const shownUrl = added ? null : url;
+  const qr = useMemo(
+    () => (shownUrl ? renderSVG(shownUrl, { ecc: 'M', border: 2 }) : null),
+    [shownUrl],
+  );
+  const seatsFree = licence.seats - licence.devices.length;
+
+  return (
+    <Modal label="Add a phone or another computer" size="sm" data-testid="add-device-panel">
+      <div className="space-y-4">
+        {!available ? (
+          <Banner tone="low">
+            Cloud sync is not part of this licence yet. Ask DawaTill to add it, then come back here.
+          </Banner>
+        ) : (
+          <>
+            {claim !== null && claim.refused > 0 && (
+              <Banner tone="expired" data-testid="add-device-code-tried">
+                Another device also tried to use this code. If only your own phone or computer
+                scanned it, someone may have photographed the screen. They cannot join with it, but
+                the code also carries the pharmacy&rsquo;s sync key: once your device is added, ask
+                DawaTill to change the pharmacy&rsquo;s sync key.
+              </Banner>
+            )}
+            {claimed && !added && (
+              <p className="text-sm text-fg-2" data-testid="add-device-claimed">
+                Scanned by device <span className="font-mono">{claim.device}</span>. Check the new
+                device shows the same name on its screen. It joins once DawaTill adds it to the
+                licence.
+              </p>
+            )}
+            {added ? (
+              <Banner tone="brand" data-testid="add-device-added">
+                The new device is on the licence. It downloads the pharmacy&rsquo;s data now; this
+                code is no longer shown.
+              </Banner>
+            ) : expired ? (
+              <div className="space-y-2" data-testid="add-device-expired">
+                <p className="text-sm text-fg-2">
+                  This code has expired (it lasts 10 minutes and works once). Show a new one when
+                  the device is ready to scan it.
+                </p>
+                <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                  Show a new code
+                </Button>
+              </div>
+            ) : (
+              !url &&
+              !error && (
+                <p className="text-sm text-fg-2" data-testid="add-device-preparing">
+                  Preparing the code&hellip;
+                </p>
+              )
+            )}
+            {pairing === 'none' && (
+              <Banner tone="low" data-testid="add-device-offline">
+                This computer could not reach the DawaTill cloud, so the new device cannot fetch its
+                licence by itself: paste the licence there when DawaTill sends it.
+              </Banner>
+            )}
+            {qr && (
+              <div
+                className="mx-auto w-60 rounded-lg bg-white p-2"
+                role="img"
+                aria-label="QR code to add a device"
+                data-testid="add-device-qr"
+                // uqr renders plain SVG from the address; no user input reaches it unescaped.
+                dangerouslySetInnerHTML={{ __html: qr }}
+              />
+            )}
+            <ol className="list-decimal space-y-1 pl-5 text-sm text-fg-2">
+              <li>On the new phone or computer, scan this code with the camera.</li>
+              <li>
+                It shows its activation request. Press <strong>Send activation request</strong>{' '}
+                there: DawaTill adds the device to your licence.
+              </li>
+              <li>
+                When it is added, the device gets its licence and downloads the pharmacy&rsquo;s
+                data. Then everyone signs in there with their usual PIN.
+              </li>
+            </ol>
+            {seatsFree <= 0 && (
+              <Banner tone="low">
+                All {licence.seats} seats are in use. DawaTill can add a seat or remove an old
+                device.
+              </Banner>
+            )}
+            <details className="text-sm">
+              <summary className="cursor-pointer text-fg-2">Cannot scan? Show the link</summary>
+              <p className="mt-1 text-xs text-fg-3">
+                Open this address on the new device. It holds the key: send it only to yourself,
+                never to a group.
+              </p>
+              <textarea
+                readOnly
+                data-testid="add-device-link"
+                aria-label="Link to add a device"
+                value={shownUrl ?? ''}
+                rows={3}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mt-1 w-full rounded-lg border border-border-1 p-2 font-mono text-[11px] break-all"
+              />
+            </details>
+            <Banner tone="brand">
+              This code holds your pharmacy&rsquo;s sync key. Show it only to your own devices.
+            </Banner>
+          </>
+        )}
+        {error && <Banner tone="expired">{error}</Banner>}
+        <div className="flex justify-end">
+          <Button variant="secondary" onClick={onClose} data-testid="add-device-close">
+            Close
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

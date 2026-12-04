@@ -69,6 +69,8 @@ export function makeActivationRequestCode(
   deviceId: string,
   licenceId: string | null,
   _seq = 0,
+  /** From `joinProofFor`: the device scanned this pharmacy's code (#88). */
+  joinProof?: string,
 ): string {
   void _seq;
   return createActivationRequestCode(
@@ -77,6 +79,25 @@ export function makeActivationRequestCode(
       secretKeyHex: getDeviceKeys().secretKeyHex,
       fingerprintHash: getFingerprintHash(),
     },
-    { licenceId, nowMs: Date.now(), nonceHex: randomNonceHex() },
+    {
+      licenceId,
+      nowMs: Date.now(),
+      nonceHex: randomNonceHex(),
+      ...(joinProof ? { joinProof } : {}),
+    },
   );
+}
+
+/**
+ * Proof for the activation request that this device scanned a live code of the pharmacy (#88):
+ * made with the pairing token from the QR, this device's id and public key. The vendor's tool asks
+ * the relay to check it before signing this device into the licence.
+ */
+export async function joinProofFor(
+  pairingToken: string,
+  licenceId: string,
+  deviceId: string,
+): Promise<string> {
+  const { pairingJoinProof, sha256Hex } = await import('@dawa/sync');
+  return pairingJoinProof(await sha256Hex(pairingToken), licenceId, deviceId, getDevicePublicKey());
 }

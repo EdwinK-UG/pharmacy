@@ -1,6 +1,7 @@
 import {
   AuthService,
   AttemptLimiter,
+  checkpointPosition,
   CommandBus,
   hasUsableCredentialHash,
   hashSecret,
@@ -8,6 +9,8 @@ import {
   LOCKED_CREDENTIAL_HASH,
   rebuildProjections,
   storePrescriptionImage,
+  scrubbedUpsertPayload,
+  takeCheckpoint,
   verifyLedgerIntegrity,
 } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
@@ -30,7 +33,7 @@ import {
   runDriveCycle,
 } from './service.js';
 import { GDriveTransport, MemoryDriveApi } from './drive.js';
-import { createSnapshot, dbContentDigest, parseSnapshot } from './snapshot.js';
+import { createSnapshot, dbContentDigest, listTables, parseSnapshot } from './snapshot.js';
 import { CHEAP_KDF, newLedger, populate, type Ledger } from './testkit.js';
 
 const PASS = 'a long backup passphrase';
@@ -154,6 +157,57 @@ describe('restore on a fresh install', () => {
     // the one op the source wrote after the snapshot is the backup.completed record of the backup itself
     expect(opsB.length).toBe(opsA.length - 1);
     expect(opsA.filter((o) => !opsB.some((x) => x.id === o.id))).toHaveLength(1);
+  });
+
+  it('a backup holding its own emptied patient record and a forged waiting row is refused (ADR-025 §2)', async () => {
+    const { l, keys } = await source();
+    const op = await l.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: {
+          patientId: 'pat-1',
+          createdAt: new Date().toISOString(),
+          fields: { name: 'Sim Patient Nakato' },
+        },
+      },
+      l.ctx(),
+    );
+    // Emptied in the file, with a row claiming it only waits for another device's erase.
+    await l.db
+      .updateTable('ops')
+      .set({ payload: canonicalJson(scrubbedUpsertPayload('pat-1', op.payload.createdAt)) })
+      .where('id', '=', op.id)
+      .execute();
+    await l.db
+      .insertInto('sync_local')
+      .values({
+        key: `scrub_pending:${op.id}`,
+        value: JSON.stringify({ deviceId: l.deviceId, hash: op.hash }),
+      })
+      .execute();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await expect(restoreInto(target, taken.bytes, { passphrase: PASS })).rejects.toBeInstanceOf(
+      RestoreVerificationError,
+    );
+    // The fresh install is left as it was.
+    expect(await target.db.selectFrom('ops').select('id').execute()).toEqual([]);
+  });
+
+  it("projection checkpoints are never backed up, and a restore drops the target's (ADR-025 §7)", async () => {
+    const { l, keys } = await source();
+    expect(await takeCheckpoint(l.db)).toBe(true);
+    const taken = await backupOf(l, keys);
+    expect((await listTables(l.db)).some((t) => t.name.startsWith('ckpt_'))).toBe(false);
+    const target = await freshInstall();
+    await target.bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 5 } },
+      target.ctx(),
+    );
+    expect(await takeCheckpoint(target.db)).toBe(true);
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+    expect(await checkpointPosition(target.db)).toBeNull();
   });
 
   it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {

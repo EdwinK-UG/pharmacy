@@ -86,7 +86,7 @@ async function openShift(d: SimDevice): Promise<void> {
 }
 
 /** One random business action on device `d` (a guard may refuse it, which is fine). */
-type Profile = 'mixed' | 'counter' | 'skewed' | 'day';
+type Profile = 'mixed' | 'counter' | 'skewed' | 'day' | 'patients';
 
 /**
  * `counter`: a normal day at the till: sales from known batches, price and product edits, stock
@@ -106,6 +106,9 @@ async function randomAction(d: SimDevice, r: () => number, profile: Profile): Pr
     const k = r();
     if (k < 0.12) return everydayAction(d, r, n, productId, at);
     if (k < 0.14) return rareAction(d, r, n, productId, at);
+  } else if (profile === 'patients' && r() < 0.35) {
+    await patientAction(d, r, n, at);
+    return;
   } else if (profile !== 'counter' && r() < 0.2) {
     await rareAction(d, r, n, productId, at);
     return;
@@ -490,6 +493,58 @@ async function everydayAction(
 }
 
 /** Shelves with codes from a shared pool (renames free codes), and goods received notes. */
+const PATIENTS = ['pat-1', 'pat-2', 'pat-3'] as const;
+
+/**
+ * `patients`: records created and edited on several devices, consent given and withdrawn, contacts,
+ * and erasures (ADR-024): the ops whose projections a checkpoint must never bring back.
+ */
+async function patientAction(
+  d: SimDevice,
+  r: () => number,
+  n: () => string,
+  at: () => string,
+): Promise<void> {
+  const patientId = pick(r, PATIENTS);
+  const k = r();
+  if (k < 0.4) {
+    await simDispatch(d, {
+      type: 'patient.upserted',
+      payload: {
+        patientId,
+        createdAt: at(),
+        fields:
+          r() < 0.5
+            ? { name: `Sim Patient ${n()}`, phone: '+256700000003' }
+            : r() < 0.5
+              ? { address: `Sim Road ${n()}` }
+              : { allergiesText: `Sim allergy ${n()}` }, // refused without records consent
+      },
+    });
+  } else if (k < 0.65) {
+    await simDispatch(d, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId,
+        kind: pick(r, ['records', 'contact'] as const),
+        granted: r() < 0.6,
+        how: 'verbal',
+        recordedAt: at(),
+      },
+    });
+  } else if (k < 0.85) {
+    await simDispatch(d, {
+      type: 'patient.contacted',
+      payload: { patientId, channel: 'sms', templateId: 'general', at: at() },
+    });
+  } else {
+    await simDispatch(d, {
+      type: 'patient.erased',
+      payload: { patientId, erasedAt: at(), basis: 'patient_request', scrubbedOps: {} },
+    });
+  }
+}
+
 async function rareAction(
   d: SimDevice,
   r: () => number,

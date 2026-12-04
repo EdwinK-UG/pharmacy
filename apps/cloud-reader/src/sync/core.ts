@@ -5,6 +5,8 @@ import {
   beaconKeyFor,
   formatCursor,
   parseCursor,
+  pairingJoinProof,
+  pairingMac,
   parseEnvelope,
   scrubbedOffsetsOf,
   toB64u,
@@ -62,7 +64,13 @@ const PULL_SCAN = 256;
 /** A WebSocket ticket is good for this long, once. */
 export const TICKET_TTL_MS = 60_000;
 /** A pairing token (in the pairing QR) lets a newly added device fetch its licence this long. */
-export const PAIRING_TTL_MS = 24 * 3600_000;
+export const PAIRING_TTL_MS = 10 * 60_000;
+/**
+ * Once a device has claimed a pairing token (it presented a valid proof for it), the token works
+ * for that device only, for as long as the vendor may take to add it to the licence; it is used up
+ * when the device gets its licence (#88).
+ */
+export const PAIRING_CLAIMED_TTL_MS = 7 * 24 * 3600_000;
 const MAX_PAIRINGS = 5;
 /** An unfinished compaction is abandoned after this long. */
 export const STAGING_TTL_MS = 60 * 60_000;
@@ -128,6 +136,8 @@ interface Meta {
   erased?: boolean;
   /** The last committed compaction: a retried commit (a lost reply) gets the same answer. */
   lastCommit?: { id: string; cursor: string; epoch: string };
+  /** Ids of the last compactions dropped for running out of time (`compaction_expired`). */
+  expired?: string[];
 }
 
 /** The first, bounded form of the erased record (a single row); read and folded into blocks. */
@@ -221,6 +231,36 @@ interface LicenceRow {
   json: string;
 }
 
+interface PairingRow {
+  exp: number;
+  /** The device that claimed it (its first request signed by `pubKey`), once one has. */
+  device?: string;
+  /** That device's public key: only a licence listing the device with this key is handed out. */
+  pubKey?: string;
+  /** The device got its licence: kept a day so its till can see what became of the code. */
+  used?: boolean;
+  /** Other devices that tried the code after it was claimed (a photo of the screen). */
+  refused?: number;
+}
+
+/** What a pairing token became, as its till sees it (`pairingStatus`). */
+export interface PairingState {
+  state: 'waiting' | 'claimed' | 'used' | 'expired';
+  device?: string;
+  refused: number;
+}
+
+/** A used pairing is kept this long so its till can still read what became of it. */
+export const PAIRING_USED_KEEP_MS = 24 * 60 * 60 * 1000;
+
+/** Equal hex strings, compared without an early exit. */
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i += 1) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
 interface ExpiringRow {
   exp: number;
 }
@@ -249,6 +289,9 @@ const fail = (
   ...(high !== undefined ? { high } : {}),
   ...(highHash !== undefined ? { highHash } : {}),
 });
+
+/** The last few expired compaction ids, with `id` added. */
+const expiredWith = (meta: Meta, id: string): string[] => [...(meta.expired ?? []), id].slice(-8);
 
 const rekeyBusy = (): Fail =>
   fail(409, 'rekey_in_progress', "The pharmacy's sync key is being changed. Try again shortly.");
@@ -868,6 +911,8 @@ export class TenantSyncCore {
       }
       // An abandoned staging that wrote nothing leaves nothing to delete.
       if (prior && prior.next > 1) meta.garbage = [...(meta.garbage ?? []), prior.epoch];
+      if (prior && now - prior.startedAt > STAGING_TTL_MS)
+        meta.expired = expiredWith(meta, prior.id);
       const row: StagingRow = {
         id: newEpoch() + newEpoch(),
         epoch: newEpoch(),
@@ -894,10 +939,22 @@ export class TenantSyncCore {
     return r;
   }
 
-  private async staging(tx: SyncStorage, id: string, now: number): Promise<StagingRow | null> {
+  /**
+   * The compaction `id`, or why it is gone: `compaction_expired` when it ran out of time (the
+   * relay drops a compaction an hour after its begin: the line was too slow; retrying on it would
+   * fail again), else `compaction_stale` (another till's compaction replaced it, or a wipe).
+   */
+  private async staging(tx: SyncStorage, id: string, now: number): Promise<StagingRow | Fail> {
     const row = await tx.get<StagingRow>('S');
-    if (!row || row.id !== id || now - row.startedAt > STAGING_TTL_MS) return null;
-    return row;
+    if (row && row.id === id) {
+      if (now - row.startedAt <= STAGING_TTL_MS) return row;
+      return fail(409, 'compaction_expired', 'The compaction ran out of time on this connection.');
+    }
+    const meta = await tx.get<Meta>('m');
+    if (meta?.expired?.includes(id)) {
+      return fail(409, 'compaction_expired', 'The compaction ran out of time on this connection.');
+    }
+    return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
   }
 
   /**
@@ -919,7 +976,7 @@ export class TenantSyncCore {
     if (h.t !== this.tenant) return fail(403, 'wrong_tenant', 'The part is for another pharmacy');
     return this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
-      if (!st) return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
+      if (!('id' in st)) return st;
       if (h.kid !== st.kid) return fail(409, 'wrong_key', 'The part is sealed under another key');
       const meta = await this.meta(now, tx);
       // A base holds only what the relay holds: devices it knows, up to their heads. (So a till
@@ -983,12 +1040,12 @@ export class TenantSyncCore {
     const r = await this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
       const meta = await this.meta(now, tx);
-      if (!st) {
+      if (!('id' in st)) {
         const last = meta.lastCommit;
         if (last?.id === id && last.epoch === meta.epoch) {
           return { ok: true as const, cursor: last.cursor, epoch: last.epoch };
         }
-        return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
+        return st;
       }
       const tailRows = [
         ...(
@@ -1000,6 +1057,14 @@ export class TenantSyncCore {
       ].filter((row) => row.cursor <= meta.head);
       const stale = (msg: string) => fail(409, 'compaction_stale', msg);
       if (st.kid !== meta.kid && meta.kid !== null && tailRows.length > 0) {
+        // Past its longest hold, old-key writes got in: the upload was too slow for the hold.
+        if (now - st.startedAt > STAGING_LEASE_MAX_MS) {
+          return fail(
+            409,
+            'compaction_expired',
+            'The key change took longer than other tills can be held; they wrote meanwhile.',
+          );
+        }
         return stale('New batches arrived under the old key. Start the rekey again.');
       }
       const firstTail = new Map<string, BatchRow>();
@@ -1147,8 +1212,10 @@ export class TenantSyncCore {
     const meta = await this.store.get<Meta>('m');
     if (!meta) return false;
     const garbage = [...(meta.garbage ?? [])];
+    let expired = meta.expired;
     if (st && now - st.startedAt > STAGING_TTL_MS) {
       if (st.next > 1) garbage.push(st.epoch);
+      expired = expiredWith(meta, st.id);
       await this.store.delete('S');
     }
     let deleted = 0;
@@ -1170,13 +1237,17 @@ export class TenantSyncCore {
       if (rest) break;
       garbage.shift();
     }
-    if (garbage.length !== (meta.garbage ?? []).length || deleted > 0) {
+    if (garbage.length !== (meta.garbage ?? []).length || deleted > 0 || expired !== meta.expired) {
       const latest = (await this.store.get<Meta>('m')) ?? meta;
       // Only drop what this run finished: a compaction may have added an epoch meanwhile.
       const finished = (meta.garbage ?? []).filter((e) => !garbage.includes(e));
       const kept = (latest.garbage ?? []).filter((e) => !finished.includes(e));
       const added = garbage.filter((e) => !kept.includes(e));
-      await this.store.put('m', { ...latest, garbage: [...kept, ...added] });
+      await this.store.put('m', {
+        ...latest,
+        garbage: [...kept, ...added],
+        ...(expired ? { expired } : {}),
+      });
     }
     return garbage.length > 0;
   }
@@ -1213,10 +1284,96 @@ export class TenantSyncCore {
     return exp;
   }
 
-  async hasPairing(hash: string, now: number): Promise<boolean> {
-    if (!/^[0-9a-f]{64}$/.test(hash)) return false;
-    const row = await this.store.get<ExpiringRow>(`P:${hash}`);
-    return row !== undefined && row.exp > now;
+  /**
+   * The live pairing whose token the proof was made with (`pairingMac`), or null. Each stored
+   * hash is tried as the key: there are at most five.
+   */
+  async findPairing(
+    mac: string,
+    licenceId: string,
+    deviceId: string,
+    nonce: string,
+    now: number,
+  ): Promise<{ key: string; row: PairingRow } | null> {
+    if (!/^[0-9a-f]{64}$/.test(mac)) return null;
+    const rows = await this.store.list<PairingRow>({ prefix: 'P:' });
+    for (const [key, row] of rows) {
+      if (row.exp <= now) continue;
+      const expect = await pairingMac(key.slice(2), licenceId, deviceId, nonce);
+      if (timingSafeEqualHex(expect, mac)) return { key, row };
+    }
+    return null;
+  }
+
+  /**
+   * Claims the token for this device and key, or refuses it, in ONE storage transaction on the
+   * row as it is now (#88): two devices racing for one code cannot both see it unclaimed, and the
+   * loser is counted. The device's request signature was checked before this is called.
+   * `claimed`: the token is (now) this device's and key's, and not used yet; the row is returned.
+   */
+  async claimOrRefusePairing(
+    key: string,
+    device: string,
+    pubKey: string,
+    now: number,
+  ): Promise<{ claimed: true; row: PairingRow } | { claimed: false; gone: boolean }> {
+    const r = await this.store.transaction(async (tx) => {
+      const row = await tx.get<PairingRow>(key);
+      if (!row || row.exp <= now) return { claimed: false as const, gone: true };
+      const mine = row.device === device && row.pubKey === pubKey;
+      if (row.device === undefined) {
+        const claimedRow: PairingRow = { exp: now + PAIRING_CLAIMED_TTL_MS, device, pubKey };
+        await tx.put<PairingRow>(key, claimedRow);
+        return { claimed: true as const, row: claimedRow };
+      }
+      if (mine && !row.used) return { claimed: true as const, row };
+      // Claimed by another device (or key), or used: counted, so the till that showed the code
+      // can warn, and the vendor's check refuses it.
+      if (!mine) await tx.put<PairingRow>(key, { ...row, refused: (row.refused ?? 0) + 1 });
+      return { claimed: false as const, gone: false };
+    });
+    await this.schedulePurge(now);
+    return r;
+  }
+
+  /** Used up: the device has its licence. Kept a day for `pairingStatus`, then purged. */
+  async consumePairing(key: string, row: PairingRow, now: number): Promise<void> {
+    await this.store.put<PairingRow>(key, { ...row, used: true, exp: now + PAIRING_USED_KEEP_MS });
+    await this.schedulePurge(now);
+  }
+
+  /** What became of the pairing token with this hash (its till asks). */
+  async pairingStatus(hash: string, now: number): Promise<PairingState> {
+    const row = await this.store.get<PairingRow>(`P:${hash}`);
+    if (!row || row.exp <= now) return { state: 'expired', refused: 0 };
+    const refused = row.refused ?? 0;
+    if (row.device === undefined) return { state: 'waiting', refused };
+    return { state: row.used ? 'used' : 'claimed', device: row.device, refused };
+  }
+
+  /**
+   * For the vendor's signing tool: did `deviceId` with `pubKey` claim a live (or just used)
+   * pairing whose token the activation request's join proof was made with?
+   */
+  async checkPairingClaim(
+    join: string,
+    licenceId: string,
+    deviceId: string,
+    pubKey: string,
+    now: number,
+  ): Promise<{ claimed: boolean; used: boolean; refused: number }> {
+    if (!/^[0-9a-f]{64}$/.test(join)) return { claimed: false, used: false, refused: 0 };
+    const rows = await this.store.list<PairingRow>({ prefix: 'P:' });
+    for (const [key, row] of rows) {
+      if (row.exp <= now) continue;
+      const expect = await pairingJoinProof(key.slice(2), licenceId, deviceId, pubKey);
+      if (!timingSafeEqualHex(expect, join)) continue;
+      const mine = row.device === deviceId && row.pubKey === pubKey;
+      // `refused`: other devices tried this code after the claim. The vendor's tool does not sign
+      // a contested code without the owner (MUST-C).
+      return { claimed: mine, used: mine && row.used === true, refused: row.refused ?? 0 };
+    }
+    return { claimed: false, used: false, refused: 0 };
   }
 
   // ------------------------------------------------------------ WebSocket tickets (single use)

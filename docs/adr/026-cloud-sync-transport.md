@@ -165,13 +165,32 @@ makes a pharmacy's tills wait (tested).
 A phone joining (SY3) is added by the vendor in a new licence revision, which the owner installs on a
 PC; the phone itself has no licence file listing it, so it cannot authenticate. The object keeps the
 newest licence revision any authenticated request (or `POST revision`) used. A paired till registers a
-**pairing token** (`createPairingToken()`: 24 random bytes, only its SHA-256 is stored, valid 24 hours,
-at most five live) and puts it in the pairing QR next to the sync key. The phone sends
-`{ licenceId, deviceId, kid, token, nonce }` with a device proof (purpose `dawa-sync-licence-v1`) over
-the exact body. The answer is that licence text only if the token is live, the licence verifies with
-the vendor key and lists `deviceId` with the public key that signed, and the proof is new. Every other
-case is the same 404. The licence is not secret; this keeps the endpoint useless to anyone without the
-QR, and to them it says nothing about which devices exist. Client: `fetchLicenceForDevice(...)`.
+**pairing token** (`createPairingToken()`: 24 random bytes, only its SHA-256 is stored, at most five
+live) and puts it in the pairing QR next to the sync key. It lasts **10 minutes** until a device
+claims it, and is single use (#88): the phone sends `{ licenceId, deviceId, kid, nonce, mac, pubKey }`,
+where `mac = pairingMac(sha256(token), licenceId, deviceId, nonce)` (HMAC-SHA256 keyed with the stored
+hash: the token itself never travels), with a device proof (purpose `dawa-sync-licence-v1`) over the
+exact body. The proof is verified against `pubKey` **before** the token is looked at, and the nonce is
+used once; only then does a matching `mac` claim the token, for that device id and key (it then lasts
+7 days for them, the vendor's turnaround). Another device or key gets 409 `pairing_used`, and the
+refusal is counted on the token. The answer is the licence text only if the licence verifies with the
+vendor key and lists `deviceId` with exactly the claimed `pubKey`; the token is then marked used
+(kept a day for its till to read, then purged). The till that registered the token reads what became
+of it with `POST pairing/status` `{ hash }` (authenticated): `waiting`, `claimed` or `used` with the
+device id, and the number of refused attempts (`pairingStatus(token)`). The vendor's signing tool
+asks `POST pairing/check` `{ licenceId, deviceId, pubKey, join }` (no licence; per-IP and per-pharmacy
+limits): 200 `{ claimed, used, refused }` only when that device and key claimed a live or just-used
+token that `join = pairingJoinProof(sha256(token), licenceId, deviceId, pubKey)` was made with, else
+404 (`checkPairingClaim`); `refused` counts other devices that tried the token after the claim (the
+tool does not sign a contested code without the owner). The claim itself is one storage transaction
+on the token's row (`claimOrRefusePairing`): two devices racing for a code cannot both claim it, and
+the loser is counted. `pairing/status` is a read, open to a read-only (lapsed) licence. A till whose copy is older (the vendor
+re-issued it) sends `{ licenceId, deviceId, kid, nonce, current }` instead, `current` being its own
+vendor-signed copy that lists it, and its proof verifies against that copy; it gets the newest
+revision if that lists it too. Every other case is the same 404. The licence is not secret; this
+keeps the endpoint useless to anyone without the QR or a licensed till's key, and to them it says
+nothing about which devices exist. Client: `fetchLicenceForDevice(...)` with `pairingToken` or
+`currentLicence`.
 
 ### Notifications
 
@@ -364,17 +383,43 @@ device is refused at once), a remaining till runs `rekey(newSyncKey)`: a compact
 sealed under the new key, committed with the new `kid`. **While it runs the relay holds old-key
 writes back** (pushes and blob writes answer `409 rekey_in_progress`, retryable): a lease that runs
 five minutes from the begin or the last part, and **never longer than 20 minutes from the begin**
-however often it is renewed. To keep that hold short, the client **pulls, scrubs and seals the whole
-history before it begins** (nothing is held while it downloads); after the begin it reads only the
-few batches pushed since and uploads the parts. So the hold mainly covers the upload: the reference
-pharmacy's base, about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about
-0.45 Mbit/s. Below that, with other tills pushing all the while, a rekey can go stale and use up the
-day's three. **The app should ask the owner to pause the other tills during a rekey** (SY3/engine
-UI); a paused pharmacy has nothing to make it stale however slow the line. A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
-another during a rekey; the rekey finishes on its first begin). If the lease lapses and old-key
-batches arrive, the commit is stale and the client starts again. From then on the relay accepts
-only the new key id,
-every blob under the old key is deleted, and the removed device, which has only the old key, can
+however often it is renewed. A rekeying till that dies releases the pharmacy by itself, and a till
+that keeps pushing cannot make the base stale (tested: a till pushing one op after another during a
+rekey; the rekey finishes on its first begin).
+
+**Keeping the hold short.** The client **pulls, scrubs and seals the whole history before it
+begins** (nothing is held while it downloads). After the begin it reads only the few batches pushed
+since and streams the parts up, so the hold mainly covers the upload: the reference pharmacy's base,
+about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about 0.45 Mbit/s.
+
+**Where the sealed parts wait.** They are **spooled**, not held in memory: the sealed history can be
+as large as the pharmacy's cloud copy (256 MB at most), too much for a 4 GB till. The transport's
+`spool` option takes `opfsOrMemorySpool` (the Origin Private File System in the web app and the
+desktop webview, else memory) or a spool on the desktop shell's file system. Each run writes to a
+folder of its own, deleted when the run ends, succeeds or fails. **One compaction or rekey runs at a
+time per device** (a Web Lock across tabs, else within the process): a second gets
+`CompactionRunningError` at once, so two runs never share or delete each other's parts. Parts left
+by a run that never ended (the app closed or crashed) are deleted by `sweepOpfsSpool()` at app start
+(skipped while another tab is compacting) and before the next run. A full disk aborts the write and
+ends the run with `SpoolFullError`, whose `ownerMessage` the app shows.
+
+**A line too slow to finish.** The relay answers **`compaction_expired`** when a compaction ran out
+of time, and only then:
+
+- the relay's compaction expiry: any compaction (a rekey too) is dropped an hour after its begin. An
+  upload slower than about 0.15 Mbit/s (66 MB in an hour) cannot finish, even with the other tills
+  closed;
+- a rekey whose 20-minute hold ran out while the other tills kept writing (below about 0.45 Mbit/s):
+  their old-key batches make the base stale at the commit.
+
+The client turns it into **`CompactionTooSlowError`**, with no retry (the same line would fail again
+and use up the day's budget); its `ownerMessage` tells the owner to try on a faster connection and,
+for a key change, to ask staff to close the app on the other tills first (**the app should ask for
+that before every rekey**, SY3/engine UI). Every other `compaction_stale` (another till's compaction
+replaced this one, a wipe, a base that does not meet the tail) is retried as before, however late
+(tested both ways).
+
+From then on, once a rekey commits, the relay accepts only the new key id, every blob under the old key is deleted, and the removed device, which has only the old key, can
 neither read the new base nor anything pushed after (tested). The other tills are re-paired with the
 new key (SY3, QR); until then they are told `wrong_key` ("pair again"). The relay id includes the key
 id, so their sync state starts afresh.
@@ -420,7 +465,7 @@ records), its snapshots, and the integrity of what each till applies.
 | A till restored from an old backup, or two installs claiming one device id | Write a second chain for the same device | Refused as `409 fork` (seq and hash must continue), and an overlap is checked against the relay's copy before carrying on (`conflict: 'fork'`); the till can first pull its own later ops (`own=`). |
 | A relay re-created, or a till moved between servers, pharmacies or keys | A stale cursor would skip batches | Epoch in every cursor and `409 cursor_ahead`; client state keyed by `relayId`; the reader starts over. |
 | Network attacker | See TLS traffic sizes and timing | TLS to Cloudflare; content is end-to-end encrypted regardless. |
-| Someone holding a copy of the licence file (it is not secret: it is in exports' watermark metadata) | Nothing with a licence; may call the licence-less endpoints | Every licensed request needs a fresh proof by a till's private key. Licence-less calls: per-IP limit at the Worker, a separate per-pharmacy bucket, an HMAC ticket checked before routing, a pairing token for `licence`. |
+| Someone holding a copy of the licence file (it is not secret: it is in exports' watermark metadata) | Nothing with a licence; may call the licence-less endpoints | Every licensed request needs a fresh proof by a till's private key. Licence-less calls: per-IP limit at the Worker, a separate per-pharmacy bucket, an HMAC ticket checked before routing, a pairing-token proof for `licence`. |
 | Replay of a captured request | Nothing | Proof is single-use (nonce kept in the pharmacy's object), valid two minutes, bound to method, path, query and body; tickets are single-use. |
 | A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | The vendor (or anyone) posts the new revision to `POST revision`: the old revision is refused at once and sockets close. A `rekey` then puts everything under a new key it does not have. Its old batches stay verifiable. |
 | A legitimate till turned hostile (malware on a pharmacy PC, a stolen till not yet removed) | Write wrong ops under its own name; overwrite its own blobs. With a writable licence also: **wipe** the cloud copy; **rekey** to a key no other till has, locking every till out (`wrong_key`); **commit a forged or garbage base**, which the relay accepts (it cannot read it), after which every reader stops with `bad_signature`/`bad_batch` and a new compaction cannot read the history | Cannot write as another till or overwrite another till's blob (signature, owner binding); its ops are attributed to it and hash-chained (the same trust as a LAN till). **No data is lost from the tills**: the cloud is a relay, every till keeps its full ledger and its backups. **Recovery** (runbook in CLOUDFLARE.md, cloud sync section): the vendor removes the till (new revision, `POST revision`: refused at once); a remaining till wipes with `forgetKey` and the owner re-pairs the others with a new key (SY3 QR); each till pushes its ledger again. Ops of a device that no longer exists come back only if a till that holds them compacts afterwards (their original signatures travel in the base); otherwise they stay on the tills and in their backups, not in the cloud copy. Budgets bound what such a till can cost: 8 compactions (3 of them rekeys) and three bases a day, rate limits. **The bound on holding the pharmacy hostage**: a rekey holds other tills' writes back for at most 20 minutes each, so at most an hour a day; a compaction keeps other tills from compacting (`compaction_busy`) for at most 20 minutes each; a base may hold only devices and ops the relay already holds, so made-up parts cannot keep a staging alive or grow it. A designated "owner till" for wipe and rekey (or an owner confirmation on another till) is a possible later step; not built. |
@@ -428,7 +473,8 @@ records), its snapshots, and the integrity of what each till applies.
 | Erasure of a patient's data (`patient.erased`, ADR-024) | The ledger scrubs earlier payloads in place, keeping their hashes; the relay still holds the original batches until a compaction | A compaction (run by the engine after an erasure syncs) replaces the history with a scrubbed base and the relay deletes the old ciphertext and every blob. Until it runs, only holders of the sync key can read the old copy. Receivers verify scrubbed ops through the chained erase op (core ingest). Cloudflare's point-in-time recovery keeps the old ciphertext 30 days. |
 | A hostile till runs a compaction | Upload garbage, or a base that drops ops | The relay checks every device's chain by seq and hash and that each base reaches the head; readers check the original signatures over each range and the ops' hashes, and refuse what does not verify (and stop: recovery as in the row above). It cannot drop ops silently or forge another till's. |
 | A till that has not ingested an erasure | Upload the erased original again (a re-push after a wipe, a new base, a snapshot) | The relay's record of erased ops refuses batches and parts that do not list them as scrubbed, and snapshots from a till behind the current epoch (`erased_op`); the residual gaps are listed under "Erased data must not come back". |
-| Someone probing `POST licence` | Nothing | Needs a live pairing token from the QR and the private key of a device the newest revision lists; a uniform 404 otherwise; per-IP and per-pharmacy limits that never touch the tills' budget. |
+| Someone probing `POST licence` | Nothing | Needs a proof of a live, unclaimed (or self-claimed) pairing token from the QR and the private key of a device the newest revision lists, or a licensed till's own copy and key; a uniform 404 otherwise; per-IP and per-pharmacy limits that never touch the tills' budget. |
+| Someone who photographed the pairing QR | The sync key, and the token until a device claims it | A claim needs a request signed by the key it names (checked before the claim), so a garbage proof claims nothing. The joining device claims the token as soon as it opens the code (10 minutes at most, single use); a later attempt is refused and counted, and the PC showing the code warns the owner. A photographer who claims first with their own key gets no licence: the vendor's tool signs a further device only when the relay confirms that this device and key claimed the code its activation request proves it scanned (`pairing/check`); the real phone is told to use a new code. They keep the sync key but no seat, so the relay serves them nothing; the owner should rekey (ADR-025 §6). Showing the code is recorded in the audit trail (and is not shown if that record fails). |
 | Another pharmacy | Nothing | Its licence routes to its own object; a header naming another tenant is refused; the key is per tenant (HKDF info includes the licence id). |
 | Test key holders (it is public by design, ADR-016) | Use staging sync with the one test licence | Production never trusts the test key (build check); staging Workers have their own objects, never production's; test tenants are split by sync key id. |
 | Flood / cost attack | Burn the free allowance | Licence signature or ticket HMAC checked before an object wakes; per-IP limit for licence-less calls; per-till and per-pharmacy rate limits; daily upload and storage quotas; no request held open; the optional WAF rule (CLOUDFLARE.md C6). |

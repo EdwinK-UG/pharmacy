@@ -1,11 +1,13 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { openExternalUrl } from '../backup/openExternal.js';
 import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
 import { activationRequestUrl } from './request-link.js';
+import { pendingJoin, setPendingJoin } from '../sync/sync-key.js';
+import { JoinRefusalBanner } from '../sync/JoinRefusal.js';
 
 /**
  * The product's own name (or logo) for screens shown before any licence exists. It never shows the
@@ -76,17 +78,20 @@ export function LicenceInstallForm({ compact = false }: { compact?: boolean }) {
             type="button"
             data-testid="send-activation-request"
             onClick={onSendRequest}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white"
+            // The code is built a moment after the screen opens (it may carry the join proof).
+            disabled={!requestCode}
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
           >
             Send activation request
           </button>
           <button
             type="button"
             data-testid="copy-activation-code"
+            disabled={!requestCode}
             onClick={() => {
               void navigator.clipboard?.writeText(requestCode).then(() => setCopied(true));
             }}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
           >
             {copied ? 'Copied' : 'Copy code'}
           </button>
@@ -233,6 +238,103 @@ function EulaStep() {
   );
 }
 
+/** A device opened from "Add a phone or another computer" on the PC (ADR-025 §6). */
+function JoinBanner({
+  pharmacy,
+  licenceId,
+  onCancel,
+}: {
+  pharmacy: string;
+  licenceId: string;
+  onCancel: () => void;
+}) {
+  const { install, deviceId } = useLicence();
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The code works once and for 10 minutes: this device claims it as soon as it is opened, so a
+  // photo of the same code is of no use to anyone else (#88). The vendor may add it later.
+  useEffect(() => {
+    void getLicence(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the banner appears
+  }, [deviceId]);
+  async function getLicence(quiet = false) {
+    if (!deviceId) return;
+    if (!quiet) setBusy(true);
+    setNote(null);
+    try {
+      const join = pendingJoin();
+      if (!join?.pairing) {
+        setNote(
+          'The code this device was added with cannot fetch the licence (the other computer was offline). Paste the licence below when DawaTill sends it.',
+        );
+        return;
+      }
+      const { fetchJoinLicence } = await import('../sync/cloud-relay.js');
+      const text = await fetchJoinLicence({
+        licenceId,
+        deviceId,
+        pairingToken: join.pairing,
+        syncKey: join.key,
+      });
+      if (!text) {
+        if (!quiet) {
+          setNote(
+            'Not ready yet: DawaTill has not added this device, or the code has expired (it lasts 10 minutes until this device first uses it). Try again in a few minutes, show a new code on the other computer, or paste the licence below.',
+          );
+        }
+        return;
+      }
+      await install(text);
+    } catch (e) {
+      const code = (e as { code?: unknown }).code;
+      setNote(
+        code === 'pairing_used'
+          ? 'This code was already used by another device. Show a new code on the other computer and scan that one. If you did not scan it before, tell the owner: someone may have photographed it.'
+          : e instanceof Error
+            ? `Could not get the licence: ${e.message}`
+            : 'Could not get the licence. Check the internet and try again.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div data-testid="join-banner" className="space-y-2">
+      <h2 className="text-lg font-semibold">Add this device to {pharmacy || 'your pharmacy'}</h2>
+      <p className="text-sm text-slate-700">
+        Send the activation request below: DawaTill adds this device to your licence (one seat).
+        Then press <strong>Get my licence</strong> (or paste the licence they send). This device
+        then downloads the pharmacy&rsquo;s products, stock, sales and users, and everyone signs in
+        with their usual PIN.
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          data-testid="join-get-licence"
+          disabled={busy}
+          onClick={() => void getLicence()}
+          className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          {busy ? 'Checking…' : 'Get my licence'}
+        </button>
+        <button
+          type="button"
+          data-testid="cancel-join-activation"
+          onClick={onCancel}
+          className="text-xs text-slate-500 underline"
+        >
+          Not joining? Use this device on its own
+        </button>
+      </div>
+      {note && (
+        <p role="status" data-testid="join-get-licence-note" className="text-xs text-amber-800">
+          {note}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /**
  * Shown before first-run setup and whenever the licence is missing or this device is not
  * activated. Data export is on this screen too: it works in every licence state.
@@ -240,6 +342,11 @@ function EulaStep() {
 export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
   const { status } = useLicence();
   const [restoring, setRestoring] = useState(false);
+  const [join, setJoinState] = useState(() => pendingJoin());
+  const setJoin = (j: null) => {
+    setPendingJoin(j);
+    setJoinState(j);
+  };
   if (restoring) {
     // A new computer for an existing pharmacy: the backup brings the whole ledger, including the
     // licence record, users and settings. The licence is then re-activated for THIS computer on
@@ -265,10 +372,19 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
         data-level="3"
       >
         <ProductMark />
+        <JoinRefusalBanner />
         {step === 'licence' ? (
           <>
-            <h2 className="text-lg font-semibold">This computer is not activated yet</h2>
-            {status && (
+            {join ? (
+              <JoinBanner
+                pharmacy={join.pharmacy}
+                licenceId={join.licenceId}
+                onCancel={() => setJoin(null)}
+              />
+            ) : (
+              <h2 className="text-lg font-semibold">This computer is not activated yet</h2>
+            )}
+            {status && !join && (
               <p
                 data-testid="licence-state-message"
                 className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"

@@ -1,3 +1,4 @@
+import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
 import {
   CommandBus,
   countOwedErasures,
@@ -31,6 +32,8 @@ export interface AppLedgerHandle {
    * clock and caches are stale; the restore opens a new one to append its own record.
    */
   reopenBus: () => Promise<CommandBus>;
+  /** The licence public keys this build trusts (sync re-verifies older licence revisions). */
+  trustedKeys: readonly string[];
 }
 
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
@@ -184,12 +187,29 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         });
       const bus = await openBus();
 
+      // A join link is followed only on a fresh device, for its own licence (ADR-025 §6).
+      if (pendingJoin()) {
+        const own = await db
+          .selectFrom('ops')
+          .select(['type', 'actor_user_id'])
+          .where('device_id', '=', deviceId)
+          .execute();
+        const readout = await bus.readLicence().catch(() => null);
+        vetPendingJoin({
+          installedLicenceId: readout?.licence?.licenceId ?? null,
+          ownOps: own.map((o) => ({ type: o.type, actor: o.actor_user_id })),
+          canErase: !isTauriRuntime(),
+        });
+      }
+
       const existingGenerics = await db
         .selectFrom('generics')
         .select('id')
         .limit(1)
         .executeTakeFirst();
-      if (!existingGenerics) {
+      // A device joining an existing pharmacy (ADR-025 §6) gets the catalogue from the other
+      // devices: seeding its own copy would add thousands of duplicate ops to the shared ledger.
+      if (!existingGenerics && !pendingJoin()) {
         await seedBaseCatalogue(bus, {
           tenantId: 'ten-local',
           branchId: 'br-main',
@@ -210,6 +230,7 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         db,
         bus,
         deviceId,
+        trustedKeys: trusted,
         reopenBus: async () => {
           handle.bus = await openBus();
           return handle.bus;

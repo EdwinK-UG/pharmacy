@@ -7,6 +7,8 @@ import {
   quickAddProduct,
   searchPatients,
   ROLE_LABELS,
+  dropCheckpoint,
+  takeCheckpoint,
   toKampalaIsoDate,
   verifyLedgerIntegrity,
   type ExpiryBannerTier,
@@ -49,6 +51,9 @@ const AlertsView = lazy(() =>
   import('./alerts/AlertsView.js').then((m) => ({ default: m.AlertsView })),
 );
 const AuditView = lazy(() => import('./auth/AuditView.js').then((m) => ({ default: m.AuditView })));
+const DevicesView = lazy(() =>
+  import('./sync/DevicesView.js').then((m) => ({ default: m.DevicesView })),
+);
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
 );
@@ -97,6 +102,11 @@ import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
+import { SyncProvider } from './sync/SyncProvider.js';
+import { SyncChip } from './sync/SyncChip.js';
+import { refreshContested } from './sync/contested.js';
+import { setDeskActive } from './sync/activity.js';
+import { getSyncService, onRemoteChanges } from './sync/service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -114,7 +124,8 @@ type DeskMode =
   | 'audit'
   | 'reports'
   | 'licence'
-  | 'backup';
+  | 'backup'
+  | 'devices';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -158,11 +169,13 @@ export function App() {
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
-          <BackgroundServices>
-            <AuthProvider>
-              <AppShell />
-            </AuthProvider>
-          </BackgroundServices>
+          <SyncProvider>
+            <BackgroundServices>
+              <AuthProvider>
+                <AppShell />
+              </AuthProvider>
+            </BackgroundServices>
+          </SyncProvider>
         </LicenceGate>
       </LicenceProvider>
     </ToastProvider>
@@ -237,6 +250,8 @@ function AppShell() {
   const [quickAddSeq, setQuickAddSeq] = useState(0);
   const quickAddOnSavedRef = useRef<((saved: QuickAddSaved) => void) | null>(null);
   const [posActive, setPosActive] = useState(false);
+  // A replay of other devices' changes waits while either desk has a sale in progress (ADR-025).
+  useEffect(() => setDeskActive(posActive), [posActive]);
   const [catalogVersion, setCatalogVersion] = useState(0);
   // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
   // work while the till is locked. Alerts follow stock: re-checked when the catalogue changes,
@@ -247,6 +262,25 @@ function AppShell() {
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
+  // Other devices' changes arrived (ADR-025): refresh stock, the catalogue and the till's index.
+  useEffect(
+    () =>
+      onRemoteChanges(() => {
+        setCatalogVersion((v) => v + 1);
+        getPosCatalogue().markStale();
+        onStockChanged();
+      }),
+    [onStockChanged],
+  );
+  // Something changed here: send it to the other devices soon.
+  useEffect(() => {
+    getSyncService()?.nudge();
+  }, [catalogVersion, stockVersion]);
+  // A barcode fixed or moved on this device (or a product removed) can end a clash: the till's
+  // contested list must follow at once, not only when another device sends something (#88).
+  useEffect(() => {
+    void refreshContested();
+  }, [catalogVersion]);
   const [expiryReview, setExpiryReview] = useState<{
     tier: ExpiryBannerTier | null;
     n: number;
@@ -284,6 +318,16 @@ function AppShell() {
       __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
       __DAWA_TEST_OWE_ERASURE__?: (patientName: string) => Promise<void>;
       __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
+      __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
+        ops: number;
+        ms: number;
+        fullMs: number;
+        checkpointMs: number;
+        editsAfter: number;
+        editsOffMs: number;
+        editsMs: number;
+        fromCheckpointMs: number;
+      }>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
@@ -558,6 +602,72 @@ function AppShell() {
     // Performance CI (M14): fills the app's own ledger with the §4.1 reference pharmacy (20,000
     // products with stock; optionally sales history) through the same projections the app uses, then
     // hands back a few stocked products with barcodes for the measurements to scan and search for.
+    // Performance CI (SY4): one deferred sync replay of the whole ledger, as a late op from another
+    // device triggers it (ADR-025 §Consequences), timed in this browser.
+    win.__DAWA_TEST_SYNC_REPLAY__ = async () => {
+      const { db, bus } = await getAppLedger();
+      const ops = await db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirstOrThrow();
+      const markDue = () =>
+        db
+          .insertInto('sync_local')
+          .values({ key: 'replay_due', value: new Date().toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      // A full replay (no checkpoint), then taking a checkpoint, then a replay from it.
+      await db.transaction().execute((trx) => dropCheckpoint(trx));
+      await markDue();
+      let t0 = performance.now();
+      await bus.replayIfDue();
+      const fullMs = Math.round(performance.now() - t0);
+      const products = await db.selectFrom('products').select('id').limit(300).execute();
+      // The edits are made as the owner: once the pharmacy has users, a made-up actor is refused.
+      const owner = await db
+        .selectFrom('users')
+        .select('id')
+        .where('role', '=', 'owner')
+        .where('active', '=', 1)
+        .executeTakeFirst();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: (await getAppLedger()).deviceId,
+        actorUserId: actorIdOr(owner?.id ?? 'usr-e2e-seed'),
+      };
+      const edit = async (vatCode: 'A' | 'B') => {
+        const t = performance.now();
+        for (const p of products) {
+          await bus.dispatch(
+            { type: 'product.upserted', payload: { productId: p.id, fields: { vatCode } } },
+            ctx,
+          );
+        }
+        return Math.round(performance.now() - t);
+      };
+      // The same 300 edits with the journal off (no checkpoint) and on: what journaling costs.
+      const editsOffMs = await edit('A');
+      t0 = performance.now();
+      await takeCheckpoint(db);
+      const checkpointMs = Math.round(performance.now() - t0);
+      // Work after the checkpoint (300 edits, journaled), then a replay that starts from it.
+      const editsMs = await edit('B');
+      await markDue();
+      t0 = performance.now();
+      await bus.replayIfDue();
+      const fromCheckpointMs = Math.round(performance.now() - t0);
+      return {
+        ops: Number(ops.n),
+        ms: fullMs,
+        fullMs,
+        checkpointMs,
+        editsAfter: products.length,
+        editsOffMs,
+        editsMs,
+        fromCheckpointMs,
+      };
+    };
     win.__DAWA_TEST_SEED_20K__ = async (o) => {
       const handle = await getAppLedger();
       await generateDemoCatalogueAndSales(handle.db, {
@@ -949,6 +1059,13 @@ function AppShell() {
           },
         ]
       : []),
+    {
+      id: 'devices',
+      label: 'Devices & sync',
+      testId: 'nav-devices',
+      area: 'admin',
+      icon: 'cloud',
+    },
     { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
     ...(auth.can('audit.view')
       ? [
@@ -1025,6 +1142,7 @@ function AppShell() {
                 {auth.can('backup.manage') && (
                   <BackupChip onOpen={() => setDesk('backup')} refreshKey={stockVersion} />
                 )}
+                <SyncChip onOpen={() => setDesk('devices')} />
                 {offlineReady && (
                   <StatusDot tone="ok" testId="offline-badge" label="Offline-First Ready" />
                 )}
@@ -1200,6 +1318,8 @@ function AppShell() {
                     )
                   ) : desk === 'licence' ? (
                     <LicencePanel />
+                  ) : desk === 'devices' ? (
+                    <DevicesView />
                   ) : desk === 'backup' ? (
                     <BackupView onChanged={onStockChanged} />
                   ) : desk === 'receiving' ? (

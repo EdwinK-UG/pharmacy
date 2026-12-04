@@ -85,6 +85,10 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(screen.getByTestId('brand-wordmark')).toBeVisible();
     await expect(screen.getByTestId('copy-activation-code')).toHaveText('Copy code');
 
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     const code = await page.getByTestId('activation-request-code').inputValue();
     await screen.getByTestId('send-activation-request').click();
     const opened = await page.evaluate(
@@ -104,6 +108,10 @@ test.describe('M11 licensing, activation and branding', () => {
     // Export is offered even before a licence exists.
     await expect(page.getByTestId('export-data')).toBeVisible();
     // The offline activation code is a signed request, not a bare id.
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     expect(await page.getByTestId('activation-request-code').inputValue()).toMatch(/^DAWA-REQ-/);
 
     // Junk and a licence from another vendor key are refused.
@@ -173,6 +181,10 @@ test.describe('M11 licensing, activation and branding', () => {
 
   test('the draft agreement text is marked for legal review', async ({ page }) => {
     await page.goto('/');
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     const requestCode = await page.getByTestId('activation-request-code').inputValue();
     await page.getByTestId('licence-input').fill(JSON.stringify(issueForRequest(requestCode)));
     await page.getByTestId('licence-install').click();
@@ -260,8 +272,16 @@ test.describe('M11 licensing, activation and branding', () => {
     await search.fill('pcm');
     await expect(page.getByTestId('pos-search-results')).toContainText('Panadol');
     await page.keyboard.press('Enter');
-    await page.keyboard.press('F9');
-    await expect(page.getByTestId('pos-safety-alert')).toContainText('read-only');
+    // F9 only once the line is in the cart (otherwise it can land on an empty cart).
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+    // Right after opening the till its shift may still be loading ("try again in a moment"):
+    // press F9 again until the read-only refusal shows (no sale can go through either way).
+    await expect(async () => {
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('pos-safety-alert')).toContainText('read-only', {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 15_000 });
 
     const exp = await downloadExport(page);
     expect(exp.tables.sales).toHaveLength(1);

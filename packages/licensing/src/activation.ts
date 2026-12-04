@@ -62,6 +62,15 @@ export const ActivationRequestSchema = z
     licenceId: z.string().nullable(),
     requestedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/),
     nonce: z.string().regex(/^[0-9a-f]{16}$/),
+    /**
+     * Proof that the device scanned a live pairing code of the pharmacy (`pairingJoinProof` of
+     * @dawa/sync, #88): the vendor's tool asks the relay to check it before signing a device into a
+     * cloud-sync licence. Absent on a device set up without a code (a pharmacy's first computer).
+     */
+    join: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict();
 export type ActivationRequest = z.infer<typeof ActivationRequestSchema>;
@@ -73,7 +82,7 @@ function requestBytes(req: ActivationRequest): Uint8Array {
 /** Builds the code the pharmacy sends to the vendor. Signed with the device's own key. */
 export function createActivationRequestCode(
   device: { deviceId: string; secretKeyHex: string; fingerprintHash: string },
-  opts: { licenceId?: string | null; nowMs: number; nonceHex: string },
+  opts: { licenceId?: string | null; nowMs: number; nonceHex: string; joinProof?: string },
 ): string {
   const req = ActivationRequestSchema.parse({
     v: 1,
@@ -83,6 +92,7 @@ export function createActivationRequestCode(
     licenceId: opts.licenceId ?? null,
     requestedAt: new Date(opts.nowMs).toISOString(),
     nonce: opts.nonceHex,
+    ...(opts.joinProof ? { join: opts.joinProof } : {}),
   });
   const sig = toBase64Url(signBytes(device.secretKeyHex, requestBytes(req)));
   return (
@@ -219,4 +229,34 @@ export function decodeLicenceInput(input: string): string {
     }
   }
   throw new ActivationError('bad_licence', 'Paste the licence file text or the DAWA-LIC code');
+}
+
+/** The licence feature that lets devices sync through the cloud (ADR-025, ADR-026). */
+export const CLOUD_SYNC_LICENCE_FEATURE = 'cloud-sync';
+
+/**
+ * What signing this request would do to the licence, for the vendor's checks (#88):
+ * - `resign`: the device is already listed with this very key (nothing changes hands);
+ * - `first`: the licence lists no device yet (a pharmacy's first computer, set up without a code);
+ * - `replace`: the device id is listed with ANOTHER key. Signing would hand that device's seat to
+ *   whoever holds the new key, and a device id is not secret (it is in every pairing code);
+ * - `new`: a further device.
+ */
+export type ActivationKind = 'resign' | 'first' | 'replace' | 'new';
+
+export function activationKind(licence: Licence, request: ActivationRequest): ActivationKind {
+  const listed = licence.devices.find((d) => d.deviceId === request.deviceId);
+  if (listed) return listed.pubKey === request.pubKey ? 'resign' : 'replace';
+  return licence.devices.length === 0 ? 'first' : 'new';
+}
+
+/**
+ * Whether signing this request needs the relay's pairing check (#88): a further device of a
+ * cloud-sync licence. (A key replacement needs the explicit `--replace-device-key` instead.)
+ */
+export function pairingCheckNeeded(licence: Licence, request: ActivationRequest): boolean {
+  return (
+    licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE) &&
+    activationKind(licence, request) === 'new'
+  );
 }

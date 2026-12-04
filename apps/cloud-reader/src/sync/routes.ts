@@ -35,6 +35,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   ticket: { methods: ['POST'], limit: 0 },
   wait: { methods: ['GET'], limit: 0 },
   pairing: { methods: ['POST'], limit: 256 },
+  'pairing/status': { methods: ['POST'], limit: 256 },
   'compact/begin': { methods: ['POST'], limit: 256 },
   'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
   'compact/commit': { methods: ['POST'], limit: 1024 * 1024 },
@@ -127,7 +128,7 @@ export async function handleSync(
   };
 
   // ---------------------------------------------------------------- calls without a licence
-  if (op === 'ws' || op === 'licence' || op === 'revision') {
+  if (op === 'ws' || op === 'licence' || op === 'pairing/check' || op === 'revision') {
     if (!(await ipAllowed(env, request, deps.now()))) {
       log(429);
       return fail(429, 'rate_limited', 'Too many requests. Wait a minute.');
@@ -147,14 +148,20 @@ export async function handleSync(
       return withCors(res);
     }
     if (request.method !== 'POST') return fail(400, 'invalid_request', 'Unknown address');
-    const limit = op === 'licence' ? 1024 : SYNC_LIMITS.maxLicenceHeaderBytes;
+    // `licence` may carry a till's own (escaped) licence copy (#88): twice the largest licence.
+    const limit =
+      op === 'licence'
+        ? 2 * SYNC_LIMITS.maxLicenceHeaderBytes + 1024
+        : op === 'pairing/check'
+          ? 1024
+          : SYNC_LIMITS.maxLicenceHeaderBytes;
     if (request.headers.get('content-length') === null || declaredOver(request, limit)) {
       log(413);
       return fail(413, 'too_large', 'The request is too large');
     }
     const text = await request.text();
     if (text.length > limit) return fail(413, 'too_large', 'The request is too large');
-    if (op === 'licence') {
+    if (op === 'licence' || op === 'pairing/check') {
       let body: { licenceId?: unknown; kid?: unknown };
       try {
         body = JSON.parse(text) as typeof body;

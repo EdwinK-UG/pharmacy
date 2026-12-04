@@ -1,4 +1,5 @@
 import {
+  dropCheckpoint,
   finishPendingErasures,
   rebuildProjections,
   SYSTEM_PRINCIPAL_ID,
@@ -71,8 +72,15 @@ export async function replaceDatabase(
 ): Promise<ReplaceSummary> {
   const { meta } = snap;
   const redacted = new Map(Object.entries(meta.redactedOps));
-  const stamp = (trx: Transaction<LedgerDatabase>) =>
-    record ? writeRestoreRows(trx, snap.meta, record) : Promise.resolve();
+  const stamp = async (trx: Transaction<LedgerDatabase>) => {
+    // Sync positions describe the ledger that was replaced, not this one (it may be behind what the
+    // relay holds, even of this device's own chain): sync starts over, which is idempotent
+    // (ADR-025 §7). Written after the backup's digest was checked, in the same transaction.
+    await trx.deleteFrom('sync_state').execute();
+    // A projection checkpoint of the replaced ledger must never be a starting point here.
+    await dropCheckpoint(trx);
+    if (record) await writeRestoreRows(trx, snap.meta, record);
+  };
   let summary!: Omit<ReplaceSummary, 'integrity'> & { integrity: LedgerIntegrityReport | null };
 
   await db.transaction().execute(async (trx) => {
@@ -129,7 +137,11 @@ export async function replaceDatabase(
     if (schemaChanged) {
       // The projections cannot be checked yet (they are rebuilt after commit), but the ledger
       // itself can: a tampered or broken chain is refused before anything is committed.
-      const chain = await verifyOpChain(trx, { linkOnlyOps: redacted });
+      // The backup's own device: its ops are never accepted as waiting for an erase (ADR-025 §2).
+      const chain = await verifyOpChain(trx, {
+        linkOnlyOps: redacted,
+        localDeviceId: meta.deviceId,
+      });
       if (!chain.valid) {
         throw new RestoreVerificationError(
           `The backup failed its integrity check (${String(chain.errors.length)} ledger chain error(s), first: ${chain.errors[0]?.reason ?? '?'}). Nothing was changed`,
@@ -146,6 +158,7 @@ export async function replaceDatabase(
         linkOnlyOps: redacted,
         allowUnfinishedRestore: true,
         allowPendingScrubs: true,
+        localDeviceId: meta.deviceId,
       });
       if (!integrity.valid) {
         throw new RestoreVerificationError(
@@ -166,6 +179,7 @@ export async function replaceDatabase(
       linkOnlyOps: redacted,
       allowUnfinishedRestore: true,
       allowPendingScrubs: true,
+      localDeviceId: meta.deviceId,
     });
     if (!integrity.valid) {
       throw new RestoreVerificationError(
