@@ -69,13 +69,31 @@ export async function supplierPriceReport(
   const supplierFilter = params.supplierId ? sql` AND p.supplier_id = ${params.supplierId}` : sql``;
   const productFilter = params.productId ? sql` AND p.product_id = ${params.productId}` : sql``;
 
+  // One row per RECEIPT, at the price paid on that receipt. A batch that was received twice (the
+  // same batch number again, ADR-022) has one batch row but two receipts: the cost on the batch is
+  // their weighted average, so the receipts are read from the goods received note lines instead.
   const base = sql`
     WITH receipts AS (
+      SELECT g.supplier_id AS supplier_id, l.product_id AS product_id, l.batch_id AS batch_id,
+             (2 * l.total + l.qty) / (2 * l.qty) AS cost, g.posted_at AS received_at,
+             substr(datetime(g.posted_at, '+3 hours'), 1, 10) AS day, l.qty AS qty
+      FROM (
+        SELECT grn_id, product_id, batch_id, SUM(qty_base_received) AS qty,
+               SUM(line_total_ugx) AS total
+        FROM grn_lines WHERE qty_base_received > 0
+        GROUP BY grn_id, product_id, batch_id
+      ) l
+      JOIN grns g ON g.id = l.grn_id
+      WHERE g.posted_at >= ${fromIso} AND g.posted_at < ${toExclusiveIso}
+      UNION ALL
       SELECT b.supplier_id AS supplier_id, b.product_id AS product_id, b.id AS batch_id,
              b.cost_per_base_unit AS cost, b.received_at AS received_at,
              substr(datetime(b.received_at, '+3 hours'), 1, 10) AS day, m.qty_base AS qty
       FROM batches b
       JOIN stock_movements m ON m.batch_id = b.id AND m.type = 'receive'
+        AND NOT EXISTS (
+          SELECT 1 FROM grn_lines gl WHERE gl.grn_id = m.ref_id AND gl.batch_id = m.batch_id
+        )
       WHERE b.supplier_id IS NOT NULL
         AND b.received_at >= ${fromIso} AND b.received_at < ${toExclusiveIso}
     ),
@@ -180,14 +198,32 @@ export async function supplierPriceHistory(
     qty: number;
     cost: number;
   }>`
-    SELECT substr(datetime(b.received_at, '+3 hours'), 1, 10) AS day, b.batch_no AS batch_no,
-           g.invoice_no AS invoice_no, m.qty_base AS qty, b.cost_per_base_unit AS cost
-    FROM batches b
-    JOIN stock_movements m ON m.batch_id = b.id AND m.type = 'receive'
-    LEFT JOIN grns g ON m.ref_type = 'grn' AND g.id = m.ref_id
-    WHERE b.supplier_id = ${params.supplierId} AND b.product_id = ${params.productId}
-      AND b.received_at >= ${fromIso} AND b.received_at < ${toExclusiveIso}
-    ORDER BY b.received_at ASC, b.id ASC`.execute(db);
+    SELECT day, batch_no, invoice_no, qty, cost FROM (
+      SELECT substr(datetime(g.posted_at, '+3 hours'), 1, 10) AS day, b.batch_no AS batch_no,
+             g.invoice_no AS invoice_no, l.qty AS qty,
+             (2 * l.total + l.qty) / (2 * l.qty) AS cost, g.posted_at AS at, b.id AS bid
+      FROM (
+        SELECT grn_id, batch_id, SUM(qty_base_received) AS qty, SUM(line_total_ugx) AS total
+        FROM grn_lines
+        WHERE qty_base_received > 0 AND product_id = ${params.productId}
+        GROUP BY grn_id, batch_id
+      ) l
+      JOIN grns g ON g.id = l.grn_id AND g.supplier_id = ${params.supplierId}
+      JOIN batches b ON b.id = l.batch_id
+      WHERE g.posted_at >= ${fromIso} AND g.posted_at < ${toExclusiveIso}
+      UNION ALL
+      SELECT substr(datetime(b.received_at, '+3 hours'), 1, 10) AS day, b.batch_no AS batch_no,
+             NULL AS invoice_no, m.qty_base AS qty, b.cost_per_base_unit AS cost,
+             b.received_at AS at, b.id AS bid
+      FROM batches b
+      JOIN stock_movements m ON m.batch_id = b.id AND m.type = 'receive'
+        AND NOT EXISTS (
+          SELECT 1 FROM grn_lines gl WHERE gl.grn_id = m.ref_id AND gl.batch_id = m.batch_id
+        )
+      WHERE b.supplier_id = ${params.supplierId} AND b.product_id = ${params.productId}
+        AND b.received_at >= ${fromIso} AND b.received_at < ${toExclusiveIso}
+    )
+    ORDER BY at ASC, bid ASC`.execute(db);
   let prev: number | null = null;
   return res.rows.map((r) => {
     const change = prev !== null && prev > 0 ? ratioBps(r.cost - prev, prev) : null;

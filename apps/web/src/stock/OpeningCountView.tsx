@@ -31,7 +31,16 @@ import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
-import { barcodeFromScan } from '../products/scan-code.js';
+import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
+import { usePackPhoto } from '../packscan/use-pack-photo.js';
+import { useReadingFlow } from '../reading/useReadingFlow.js';
+import type { ProductCandidate, ProductSearchDeps } from '../packscan/pack-product.js';
+import {
+  handleGs1Key,
+  mapGroupSeparatorSubstitute,
+  readGroupSeparatorSubstitute,
+} from '../pos/hid-scanner.js';
+import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../products/scan-code.js';
 import { searchNda } from '../reference/nda-client.js';
 import type { QuickAddSaved } from '../receiving/quick-add-prefill.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -39,6 +48,8 @@ import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu } from '../ui/Popover.js';
 import { useToast } from '../ui/toast-context.js';
+import { CountLineFields } from './CountLineFields.js';
+import { PhoneCountLauncher } from './PhoneCountLauncher.js';
 import {
   doubleCountWarning,
   expiryLabel,
@@ -94,6 +105,12 @@ interface FormState {
   noExpiry: boolean;
   batch: string;
   cost: string;
+  /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
+  batchFromPack?: boolean;
+  expiryFromPack?: boolean;
+  /** Typed in by tapping Use on a photo reading: still to be checked against the pack. */
+  batchFromPhoto?: boolean;
+  expiryFromPhoto?: boolean;
 }
 
 export function OpeningCountView({
@@ -134,7 +151,49 @@ export function OpeningCountView({
   const [state, setState] = useState<ProductCountState | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
+  /** Batch / expiry read from the last GS1 scan, waiting for the product to be opened. */
+  const packRef = useRef<PackFields | null>(null);
+  /** A camera scan arrives as the product code only: keep its batch / expiry by that code. */
+  const cameraPackRef = useRef<{ code: string; fields: PackFields } | null>(null);
   const today = toKampalaIsoDate(Date.now());
+  // NDA entries a photo suggestion can open, by registration number.
+  const photoNdaRef = useRef(new Map<string, NdaEntry>());
+  const photoDeps = useMemo<ProductSearchDeps>(
+    () => ({
+      searchCatalogue: async (q, n) => {
+        const hits = await catalogue.search(q, n).catch(() => []);
+        const out: ProductCandidate[] = [];
+        for (const h of hits) {
+          const p = catalogue.snapshot().productsById.get(h.productId);
+          if (p)
+            out.push({
+              kind: 'product',
+              id: p.id,
+              brand: p.brandName,
+              generic: '',
+              strengthText: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '',
+            });
+        }
+        return out;
+      },
+      searchNda: async (q, n) => {
+        const entries = await searchNda(q, n).catch(() => [] as NdaEntry[]);
+        return entries.map((e) => {
+          photoNdaRef.current.set(e.nda, e);
+          return {
+            kind: 'nda' as const,
+            id: e.nda,
+            brand: e.brand,
+            generic: e.generic,
+            strengthText: e.strengthText,
+          };
+        });
+      },
+    }),
+    [catalogue],
+  );
+  const readingFlow = useReadingFlow();
+  const photo = usePackPhoto(photoDeps, readingFlow);
 
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -267,14 +326,18 @@ export function OpeningCountView({
       const p = catalogue.snapshot().productsById.get(productId);
       if (!p) return;
       const top = [...p.units].sort((a, b) => b.baseQty - a.baseQty)[0];
+      const pack = packRef.current;
+      packRef.current = null;
       setForm({
         productId,
         unitLevel: top?.level ?? p.units[0]?.level ?? '',
         qty: '',
-        expiry: '',
+        expiry: pack?.expiryField ?? '',
         noExpiry: false,
-        batch: '',
+        batch: pack?.batchNo ?? '',
         cost: '',
+        ...(pack?.expiryField ? { expiryFromPack: true } : {}),
+        ...(pack?.batchNo ? { batchFromPack: true } : {}),
       });
       setEditingId(null);
       setCountedAt(new Date().toISOString());
@@ -304,8 +367,18 @@ export function OpeningCountView({
     [onNewProduct, catalogue, catalogVersion, startForProduct],
   );
 
+  /** Remember the batch / expiry a GS1 scan in the box carries, for the product about to open. */
+  function capturePack() {
+    const q = query.trim();
+    const fields = packFieldsFromScan(q);
+    const cam = cameraPackRef.current;
+    packRef.current = fields ?? (cam && cam.code === q ? cam.fields : null);
+    cameraPackRef.current = null; // a camera scan counts once; a later plain scan must not reuse it
+  }
+
   function pick(s: Suggestion | undefined) {
     if (!s) return;
+    capturePack();
     if (s.kind === 'product') void startForProduct(s.productId);
     else if (s.kind === 'nda') createFromNda(s.entry);
     else createFromNda(null, '', '', s.item);
@@ -315,6 +388,7 @@ export function OpeningCountView({
   function onSearchEnter() {
     const q = query.trim();
     if (!q) return;
+    capturePack();
     const code = barcodeFromScan(q);
     const byCode = barcodeToProductId.get(code);
     if (byCode) {
@@ -328,6 +402,26 @@ export function OpeningCountView({
     }
     pick(suggestions[highlight]);
   }
+
+  /** Tap on a product the photo suggests: open it (the shop's own) or start it from the register. */
+  function pickFromPhoto(sug: { kind: 'product' | 'nda'; id: string }) {
+    if (sug.kind === 'product') {
+      void startForProduct(sug.id);
+      return;
+    }
+    const entry = photoNdaRef.current.get(sug.id);
+    if (entry) createFromNda(entry);
+  }
+
+  // The photo belongs to one item: it is let go when that item's form closes or another item's form
+  // takes its place (Edit on a counted line). Opening the first form from the search box keeps it:
+  // a photo taken before the item was picked is meant for that item.
+  const formKey = form ? `${form.productId}|${editingId ?? ''}` : null;
+  const prevFormKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevFormKey.current !== null && formKey !== prevFormKey.current) photo.clear();
+    prevFormKey.current = formKey;
+  }, [formKey, photo]);
 
   // ---- sections ----------------------------------------------------------------------------
   function startSection() {
@@ -479,6 +573,7 @@ export function OpeningCountView({
 
   return (
     <div className="space-y-5" data-area="stock" data-testid="opening-count">
+      {readingFlow.dialog}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold">Count opening stock</h2>
@@ -509,6 +604,14 @@ export function OpeningCountView({
         <Banner tone="expired" role="alert" data-testid="oc-error">
           {error}
         </Banner>
+      )}
+
+      {!active && (
+        <PhoneCountLauncher
+          catalogVersion={catalogVersion}
+          onNewProduct={onNewProduct}
+          onCatalogMutated={onCatalogMutated}
+        />
       )}
 
       {!active && (
@@ -617,8 +720,19 @@ export function OpeningCountView({
                       aria-label="Find the item"
                       placeholder="Scan a barcode, or type a brand or generic name"
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      onChange={(e) => {
+                        if (cameraPackRef.current && e.target.value !== cameraPackRef.current.code)
+                          cameraPackRef.current = null;
+                        setQuery(
+                          mapGroupSeparatorSubstitute(
+                            e.target.value,
+                            readGroupSeparatorSubstitute(),
+                          ),
+                        );
+                      }}
                       onKeyDown={(e) => {
+                        // FNC1 from a USB scanner (Ctrl+]) is not typed by the browser: add it.
+                        if (handleGs1Key(e, (c) => setQuery((v) => v + c))) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           onSearchEnter();
@@ -632,9 +746,20 @@ export function OpeningCountView({
                       }}
                     />
                   </div>
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    label="Photo of the pack"
+                    onFile={(f) => void photo.read(f)}
+                  />
                   <CameraScanButton
                     size="lg"
-                    onDetected={(text) => setQuery(barcodeFromScan(text))}
+                    onDetected={(text) => {
+                      const code = barcodeFromScan(text);
+                      const fields = packFieldsFromScan(text);
+                      cameraPackRef.current = fields ? { code, fields } : null;
+                      setQuery(code);
+                    }}
                   />
                 </div>
                 {suggestions.length > 0 && (
@@ -725,6 +850,7 @@ export function OpeningCountView({
                     </Button>
                   </div>
                 )}
+                <PackPhotoPanel photo={photo} testId="oc-photo" onPickProduct={pickFromPhoto} />
               </div>
             )}
 
@@ -769,105 +895,44 @@ export function OpeningCountView({
                     {warning}
                   </Banner>
                 )}
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label htmlFor="oc-qty" className="ds-field-label">
-                      Quantity *
-                    </label>
-                    <Input
-                      id="oc-qty"
-                      ref={qtyRef}
-                      data-testid="oc-qty"
-                      inputMode="numeric"
-                      value={form.qty}
-                      onChange={(e) => setForm({ ...form, qty: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="oc-unit" className="ds-field-label">
-                      Counted in
-                    </label>
-                    <select
-                      id="oc-unit"
-                      data-testid="oc-unit"
-                      value={form.unitLevel}
-                      onChange={(e) => setForm({ ...form, unitLevel: e.target.value })}
-                      className="ds-input"
-                    >
-                      {product.units.map((u) => (
-                        <option key={u.level} value={u.level}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="oc-expiry" className="ds-field-label">
-                      Expiry (MM/YYYY) {nonMedicine ? '' : '*'}
-                    </label>
-                    <Input
-                      id="oc-expiry"
-                      data-testid="oc-expiry"
-                      placeholder={form.noExpiry ? 'No expiry' : '06/2028'}
-                      disabled={form.noExpiry}
-                      value={form.noExpiry ? '' : form.expiry}
-                      onChange={(e) => setForm({ ...form, expiry: e.target.value })}
-                    />
-                    {nonMedicine && (
-                      <label className="mt-1 flex items-center gap-1 text-xs text-fg-3">
-                        <input
-                          type="checkbox"
-                          data-testid="oc-no-expiry"
-                          checked={form.noExpiry}
-                          onChange={(e) => setForm({ ...form, noExpiry: e.target.checked })}
-                        />
-                        No expiry on it
-                      </label>
-                    )}
-                  </div>
-                  <div>
-                    <label htmlFor="oc-batch" className="ds-field-label">
-                      Batch (optional)
-                    </label>
-                    <Input
-                      id="oc-batch"
-                      data-testid="oc-batch"
-                      placeholder={autoBatchAllowed ? 'None on pack: automatic' : 'From the pack'}
-                      value={form.batch}
-                      onChange={(e) => setForm({ ...form, batch: e.target.value })}
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label htmlFor="oc-cost" className="ds-field-label">
-                      Cost per {unit?.name ?? 'unit'} (UGX, optional)
-                    </label>
-                    <Input
-                      id="oc-cost"
-                      data-testid="oc-cost"
-                      inputMode="numeric"
-                      value={form.cost}
-                      onChange={(e) => setForm({ ...form, cost: e.target.value })}
-                    />
-                  </div>
-                  <div className="col-span-2 flex items-end gap-2 text-xs text-fg-3 sm:col-span-3">
-                    {expiry?.expired && (
-                      <span
-                        data-testid="oc-expired-note"
-                        className="text-[color:var(--ds-expired,#b91c1c)]"
-                      >
-                        This date has passed: the stock is counted but blocked from sale. Write it
-                        off from Stock adjust.
-                      </span>
-                    )}
-                    {!form.batch.trim() && autoBatchAllowed && !expiry?.expired && (
-                      <span>
-                        No batch typed: the app makes an automatic batch id and flags it. A recall
-                        cannot find it by number.
-                      </span>
-                    )}
-                  </div>
+                <CountLineFields
+                  values={form}
+                  onChange={(patch) => setForm({ ...form, ...patch })}
+                  units={product.units}
+                  unitName={unit?.name}
+                  nonMedicine={nonMedicine}
+                  autoBatchAllowed={autoBatchAllowed}
+                  expired={Boolean(expiry?.expired)}
+                  qtyRef={qtyRef}
+                />
+                <div>
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    onFile={(f) => void photo.read(f)}
+                  />
+                  <PackPhotoPanel
+                    photo={photo}
+                    testId="oc-photo"
+                    onUseBatch={(v) =>
+                      setForm((f) =>
+                        f ? { ...f, batch: v, batchFromPack: false, batchFromPhoto: true } : f,
+                      )
+                    }
+                    onUseExpiry={(label) =>
+                      setForm((f) =>
+                        f
+                          ? {
+                              ...f,
+                              expiry: label,
+                              noExpiry: false,
+                              expiryFromPack: false,
+                              expiryFromPhoto: true,
+                            }
+                          : f,
+                      )
+                    }
+                  />
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button type="submit" variant="primary" data-testid="oc-save" disabled={busy}>

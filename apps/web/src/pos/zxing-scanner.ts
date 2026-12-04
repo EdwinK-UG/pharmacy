@@ -45,3 +45,17 @@ export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> 
   const first = results[0];
   return first?.text ? first.text : null;
 }
+
+/**
+ * A GS1 DataMatrix in a photo of a pack (fast settings: the one symbol, no exhaustive search). Used by
+ * the "read batch & expiry from a photo" assistant next to the OCR.
+ */
+export async function decodeDataMatrixFromBlob(blob: Blob): Promise<string | null> {
+  prepareOnce();
+  const results = await readBarcodes(blob, {
+    formats: ['DataMatrix'],
+    tryHarder: false,
+    maxNumberOfSymbols: 1,
+  });
+  return results[0]?.text || null;
+}

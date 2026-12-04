@@ -32,6 +32,17 @@ export async function openApp(
       password: cost,
     };
   }, CHEAP);
+  // The browser tests exercise the reader on this computer (the fallback). A spec of cloud reading
+  // sets 'cloud' (or its own value) in its own init script, which runs first and is kept.
+  await page.addInitScript(() => {
+    try {
+      if (!window.localStorage.getItem('dawa.reading.device')) {
+        window.localStorage.setItem('dawa.reading.device', 'offline');
+      }
+    } catch {
+      // No storage: the default applies.
+    }
+  });
   await page.goto(url);
   const installed = await activateThroughScreen(page, licence);
   await page.getByTestId('fr-name').fill(OWNER.name);

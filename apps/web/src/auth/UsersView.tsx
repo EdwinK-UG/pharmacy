@@ -13,6 +13,8 @@ import {
   type SignInUser,
 } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
+import { SetupTemplatePanel } from '../setup/SetupTemplatePanel.js';
+import { ReadingSettings } from '../reading/ReadingSettings.js';
 import { getAppLedger } from '../db/client.js';
 import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
@@ -489,6 +491,15 @@ function Admin() {
           Basis: Cap. 206 s.13 (pharmacist supervision). Off unless you switch it on.
         </p>
       </section>
+
+      <ReadingSettings
+        dispatch={async (cmd) => {
+          await dispatch(cmd);
+          await refresh();
+        }}
+      />
+
+      <SetupTemplatePanel onApplied={() => refresh()} />
     </div>
   );
 }

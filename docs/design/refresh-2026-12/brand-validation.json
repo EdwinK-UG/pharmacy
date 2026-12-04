@@ -1,0 +1,58 @@
+{
+  "sample": [
+    {
+      "raw": "#0e7490",
+      "tokens": {
+        "--brand-primary": "#0e7490",
+        "--brand-primary-rgb": "14 116 144",
+        "--brand-primary-50": "#f1f7f8",
+        "--brand-primary-100": "#ddecef",
+        "--brand-primary-200": "#cce2e8",
+        "--brand-primary-700": "#0d6b85",
+        "--brand-primary-800": "#0b5c73",
+        "--brand-primary-900": "#09485b",
+        "--brand-secondary": "#0b5c73",
+        "--brand-secondary-rgb": "11 92 115",
+        "--brand-selected-dark": "#133029",
+        "--brand-on-primary": "#ffffff"
+      }
+    },
+    {
+      "raw": "#6b4bb1",
+      "tokens": {
+        "--brand-primary": "#6b4bb1",
+        "--brand-primary-rgb": "107 75 177",
+        "--brand-primary-50": "#f6f4fa",
+        "--brand-primary-100": "#eae6f4",
+        "--brand-primary-200": "#e1dbef",
+        "--brand-primary-700": "#6b4bb1",
+        "--brand-primary-800": "#60439e",
+        "--brand-primary-900": "#4b357c",
+        "--brand-secondary": "#60439e",
+        "--brand-secondary-rgb": "96 67 158",
+        "--brand-selected-dark": "#1d2c2d",
+        "--brand-on-primary": "#ffffff"
+      }
+    },
+    {
+      "raw": "#fff3a6",
+      "tokens": {
+        "--brand-primary": "#fff3a6",
+        "--brand-primary-rgb": "255 243 166",
+        "--brand-primary-50": "#fffefa",
+        "--brand-primary-100": "#fffdf3",
+        "--brand-primary-200": "#fffadd",
+        "--brand-primary-700": "#686344",
+        "--brand-primary-800": "#5a553b",
+        "--brand-primary-900": "#46422e",
+        "--brand-secondary": "#5a553b",
+        "--brand-secondary-rgb": "90 85 59",
+        "--brand-selected-dark": "#2c3c2c",
+        "--brand-on-primary": "#ffffff"
+      }
+    }
+  ],
+  "colors": 4096,
+  "checks": 16384,
+  "failures": []
+}

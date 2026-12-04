@@ -5,6 +5,7 @@ mod printing;
 mod savefile;
 mod smtp;
 mod smtp_core;
+mod update;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -54,6 +55,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(db::DbState(Mutex::new(None)))
+        .manage(update::UpdateState::default())
+        .setup(|app| update::register(app))
         .invoke_handler(tauri::generate_handler![
             app_info,
             db::db_open,
@@ -72,7 +75,11 @@ pub fn run() {
             licence::licence_build_id,
             print_commands::print_list_printers,
             print_commands::print_raw,
-            save_download
+            save_download,
+            update::update_status,
+            update::update_check,
+            update::update_install,
+            update::update_progress
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

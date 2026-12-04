@@ -108,3 +108,25 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm test:e2e
+
+      # PLAN §5.6: the invoice reader is measured on every change. The synthetic set is the only one
+      # in git (the real invoices are private); the gate keeps a parser or preprocessing change from
+      # silently dropping accuracy. Two floors: `all` (every improvement on) and `default` (what the app
+      # ships; the synthetic photos are skewed, so preprocessing-off numbers are low by design). Offline: the harness aborts any non-local request.
+      - name: Invoice reader regression gate (synthetic invoices)
+        run: >
+          node scripts/reader-eval.mjs
+          --truth fixtures/synthetic-invoices/truth
+          --images-root fixtures/synthetic-invoices/images
+          --catalogue fixtures/synthetic-invoices/catalogue.csv
+          --variants "default=default;all=all"
+          --out reader-eval-synthetic.json
+          --assert "all/lineRecall>=95,all/linePrecision>=95,all/qty>=95,all/unitPrice>=95,all/amount>=95,all/expiry>=92,all/batch>=85,all/invoiceNo>=85,all/date>=85,all/grandTotal>=85,all/matchTop1>=90,default/lineRecall>=95,default/linePrecision>=95,default/qty>=95,default/unitPrice>=92,default/amount>=94,default/batch>=85,default/expiry>=92,default/invoiceNo>=90,default/date>=90,default/grandTotal>=90,default/arithmeticConsistent>=95"
+
+      - name: Upload the reader evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reader-eval-synthetic
+          path: reader-eval-synthetic.json
+          if-no-files-found: ignore

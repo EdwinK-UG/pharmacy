@@ -1,4 +1,5 @@
-export type ExtractionTier = 'T0_CSV' | 'T0_XLSX' | 'T0_PDF' | 'T1_OCR' | 'MANUAL';
+/** `T3_CLOUD`: read by the DawaTill cloud reader (ADR-022). */
+export type ExtractionTier = 'T0_CSV' | 'T0_XLSX' | 'T0_PDF' | 'T1_OCR' | 'T3_CLOUD' | 'MANUAL';
 
 export type CellFieldName =
   | 'description'
@@ -45,7 +46,27 @@ export interface DraftInvoiceLine {
   matchSource?: 'alias' | 'gtin' | 'fuzzy' | 'manual' | null;
   matchScore?: number;
   discrepancyReason?: 'short' | 'damaged' | 'wrong_item' | 'over' | null;
+  /**
+   * Photo reader only: qty x rate against the amount read on the same row. `mismatch` means one of
+   * the three was probably misread; the cells are amber until the clerk confirms them.
+   */
+  arithmetic?: 'ok' | 'mismatch' | 'unchecked';
+  /** Photo reader only: a pen line crossed the batch cell, so the batch needs checking. */
+  batchStruck?: boolean;
+  /**
+   * Suggestions from the NDA register or the non-drug list for a line the catalogue did not match.
+   * Suggestions only: the clerk picks one (or none); nothing is created from them automatically.
+   */
+  referenceSuggestions?: ReferenceSuggestion[];
   verified: boolean;
+}
+
+export interface ReferenceSuggestion {
+  source: 'nda' | 'non_drug';
+  /** NDA registration number, or the non-drug item id. */
+  refId: string;
+  label: string;
+  score: number; // 0..1
 }
 
 export interface DraftInvoice {

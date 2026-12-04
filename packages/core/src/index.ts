@@ -77,6 +77,14 @@ export {
   type BarcodelessProduct,
   type DigitSource,
 } from './internal-barcode.js';
+export * from './count-transfer.js';
+export {
+  importPhoneCount,
+  isPhoneCountImported,
+  listExistingCountLines,
+  type PhoneImportDecision,
+  type PhoneImportResult,
+} from './phone-count-import.js';
 export {
   finishOpeningSection,
   listOpeningEntries,
@@ -188,6 +196,15 @@ export {
   type ResolvedUnitPrice,
 } from './pricing.js';
 export {
+  decideBatchMerge,
+  guardGrnBatchMerges,
+  mergedCostPerBaseUnit,
+  type BatchMergeCandidate,
+  type BatchMergeDecision,
+} from './batch-merge.js';
+export { batchNoKey, batchNosEqual, normalizeBatchNo } from './batch-no.js';
+export { grnRecordCsv, loadGrnRecord, type GrnRecord, type GrnRecordLine } from './grn-record.js';
+export {
   applySettingValue,
   cloneDefaultSettings,
   compliancePresetChanges,
@@ -199,6 +216,7 @@ export {
   settingsFromRows,
   type AppSettings,
   type CreditLimitMode,
+  type ReadingMode,
   type ReturnExcess,
   type SettingChange,
   type SettingKey,

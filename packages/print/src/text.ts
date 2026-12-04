@@ -136,6 +136,21 @@ export function padLine(left: string, right: string, width: number): string {
   return `${trimmedLeft}${' '.repeat(spaces)}${right}`;
 }
 
+/**
+ * Like `padLine`, but never loses text. When `left` and `right` fit on one line it IS `padLine` (so
+ * the 42-column receipts are unchanged). When they do not (a 58 mm receipt is 32 characters wide),
+ * `left` is wrapped on its own line(s), each after `indent`, and `right` goes on the next line,
+ * right-aligned: a receipt number, a unit price or a mobile-money reference is never cut.
+ */
+export function padLines(left: string, right: string, width: number, indent = ''): string[] {
+  if (indent.length + left.length + 1 + right.length <= width) {
+    return [padLine(`${indent}${left}`, right, width)];
+  }
+  const out = wrapText(left, Math.max(8, width - indent.length)).map((l) => `${indent}${l}`);
+  out.push(right.length >= width ? right : `${' '.repeat(width - right.length)}${right}`);
+  return out;
+}
+
 export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')

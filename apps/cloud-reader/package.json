@@ -1,0 +1,17 @@
+{
+  "name": "@dawa/cloud-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DawaTill cloud reader: a Cloudflare Worker that reads pack photos and supplier invoices for licensed apps (ADR-022). The model key is a Worker secret, never in the repository or the apps.",
+  "scripts": {
+    "build": "node scripts/check-bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.14.0",
+    "@dawa/cloud-reading": "workspace:*",
+    "@dawa/licensing": "workspace:*"
+  }
+}

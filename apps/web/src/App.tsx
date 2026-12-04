@@ -12,38 +12,69 @@ import {
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { QuickAddProductModal, type QuickAddPrefill } from './components/QuickAddProductModal.js';
+import { ScreenBoundary } from './components/ScreenBoundary.js';
+import type { QuickAddPrefill } from './components/QuickAddProductModal.js';
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
 import { TestBuildBanner } from './components/TestBuildBanner.js';
-import { SampleDataPanel } from './components/SampleDataPanel.js';
 import { DemoBootstrap } from './demo/DemoBootstrap.js';
-import { AlertsView } from './alerts/AlertsView.js';
 import { getPosCatalogue } from './pos/catalogue-app.js';
 import { BackgroundServices } from './background/BackgroundServices.js';
 import { useBackground } from './background/context.js';
-import { AuditView } from './auth/AuditView.js';
 import { BackupChip } from './backup/BackupChip.js';
-import { BackupView } from './backup/BackupView.js';
 import { currentContentDigest } from './backup/actions.js';
 import { AuthProvider } from './auth/AuthProvider.js';
 import { useAuth } from './auth/context.js';
 import { DutyControl } from './auth/DutyControl.js';
 import { actorId, actorIdOr } from './auth/session.js';
 import { hashCosts } from './auth/storage.js';
-import { UsersView } from './auth/UsersView.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
-import { useServiceWorker } from './pwa.js';
-import { ReceivingView } from './receiving/ReceivingView.js';
-import { ReportsView } from './reports/ReportsView.js';
+import { isTauriRuntime, useServiceWorker } from './pwa.js';
+import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
 import { AppearanceMenu } from './ui/AppearanceMenu.js';
 import { Button, GlassPanel, ToastProvider, type NavItem } from './ui/components.js';
 import { Icon } from './ui/Icon.js';
-import { ProductsView } from './products/ProductsView.js';
 import { BottomBar, Sidebar, StatusDot } from './ui/Shell.js';
 import { useMedia } from './ui/use-media.js';
 import { LayerContext } from './ui/layer-context.js';
+
+// Start-up (PERF1): only the Sell screen is in the first download. Every other screen, and the Add
+// product form, loads the first time it is opened (a few milliseconds from the local cache), so the
+// sign-in screen does not wait for code nobody is using yet. `prefetchScreens` warms them later.
+const AlertsView = lazy(() =>
+  import('./alerts/AlertsView.js').then((m) => ({ default: m.AlertsView })),
+);
+const AuditView = lazy(() => import('./auth/AuditView.js').then((m) => ({ default: m.AuditView })));
+const BackupView = lazy(() =>
+  import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
+);
+const UsersView = lazy(() => import('./auth/UsersView.js').then((m) => ({ default: m.UsersView })));
+const ReceivingView = lazy(() =>
+  import('./receiving/ReceivingView.js').then((m) => ({ default: m.ReceivingView })),
+);
+const ReportsView = lazy(() =>
+  import('./reports/ReportsView.js').then((m) => ({ default: m.ReportsView })),
+);
+const ProductsView = lazy(() =>
+  import('./products/ProductsView.js').then((m) => ({ default: m.ProductsView })),
+);
+const LicencePanel = lazy(() =>
+  import('./licence/LicencePanel.js').then((m) => ({ default: m.LicencePanel })),
+);
+const WholesaleDesk = lazy(() =>
+  import('./wholesale/WholesaleDesk.js').then((m) => ({ default: m.WholesaleDesk })),
+);
+const QuickAddProductModal = lazy(() =>
+  import('./components/QuickAddProductModal.js').then((m) => ({ default: m.QuickAddProductModal })),
+);
+// Test builds only: a production bundle must not contain this module at all (`pnpm check:dist`), so
+// it is not even declared there.
+const SampleDataPanel = __DAWA_TEST_MODE__
+  ? lazy(() =>
+      import('./components/SampleDataPanel.js').then((m) => ({ default: m.SampleDataPanel })),
+    )
+  : null;
 
 // The opening stock count is used for a few days at onboarding: it loads when first opened.
 const OpeningCountView = lazy(() =>
@@ -54,11 +85,10 @@ const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) :
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
 import { LicenceGate } from './licence/LicenceGate.js';
-import { LicencePanel } from './licence/LicencePanel.js';
+import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
-import { WholesaleDesk } from './wholesale/WholesaleDesk.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -162,6 +192,15 @@ function AppShell() {
   const retailEnabled = hasRetailPos(profile);
   const wholesaleEnabled = hasWholesaleDesk(profile);
   const showSpikeHarness = false;
+  // In-app updates (desktop app, whoever may run backups: the owner by default): one quiet check a little while after
+  // sign-in, behind the first screen. It never blocks selling and stays silent when offline.
+  const appUpdateVersion = useAvailableVersion();
+  const canCheckUpdates = isTauriRuntime() && auth.can('backup.manage');
+  useEffect(() => {
+    if (!canCheckUpdates) return;
+    const t = window.setTimeout(() => void silentUpdateCheck(), 20_000);
+    return () => window.clearTimeout(t);
+  }, [canCheckUpdates]);
 
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
@@ -169,6 +208,15 @@ function AppShell() {
     }
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
+  // Warm the other screens a few seconds after start, when the till is idle (PERF1).
+  useEffect(() => {
+    const stopQuickAdd = prefetchQuickAddSoon();
+    const stopRest = prefetchScreensLater();
+    return () => {
+      stopQuickAdd();
+      stopRest();
+    };
+  }, []);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const quickAddOpenRef = useRef(false);
   useEffect(() => {
@@ -779,6 +827,16 @@ function AppShell() {
             </div>
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               <DutyControl />
+              {canCheckUpdates && appUpdateVersion && (
+                <Button
+                  variant="warm"
+                  size="sm"
+                  data-testid="app-update-available"
+                  onClick={() => setDesk('licence')}
+                >
+                  New version {appUpdateVersion} is ready
+                </Button>
+              )}
               {updateAvailable && isIdle && (
                 <Button variant="warm" size="sm" onClick={applyUpdateIfIdle}>
                   Update Ready (Idle)
@@ -871,94 +929,101 @@ function AppShell() {
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
 
           <main className="ds-main flex-1">
-            {!showSpikeHarness &&
-              (desk === 'retail_pos' ? (
-                <RetailPos
-                  catalogVersion={catalogVersion}
-                  onCartActiveChange={setPosActive}
-                  onAddProduct={(prefill) => openQuickAdd(prefill)}
-                  canAddProduct={auth.can('catalogue.edit')}
-                  onCatalogMutated={() => {
-                    onStockChanged();
-                  }}
-                />
-              ) : desk === 'products' ? (
-                <ProductsView
-                  catalogVersion={catalogVersion}
-                  onAdd={() => openQuickAdd()}
-                  canEdit={auth.can('catalogue.edit')}
-                  canRemove={auth.can('catalogue.remove')}
-                  {...(auth.can('stock.adjust')
-                    ? { onCountOpeningStock: () => setDesk('opening_count') }
-                    : {})}
-                  onCatalogChanged={() => {
-                    getPosCatalogue().markStale();
-                    setCatalogVersion((v) => v + 1);
-                  }}
-                  footer={
-                    // The demo loads its sample data by itself (DemoBootstrap): no button.
-                    __DAWA_TEST_MODE__ && !__DAWA_DEMO__ ? (
-                      <SampleDataPanel
-                        onLoaded={async () => {
-                          setCatalogVersion((v) => v + 1);
-                          getPosCatalogue().markStale();
-                          onStockChanged();
-                        }}
-                      />
-                    ) : null
-                  }
-                />
-              ) : desk === 'opening_count' ? (
-                auth.can('stock.adjust') ? (
-                  <Suspense fallback={null}>
-                    <OpeningCountView
+            <ScreenBoundary
+              key={desk}
+              onBack={() => setDesk(retailEnabled ? 'retail_pos' : 'wholesale_desk')}
+            >
+              <Suspense fallback={null}>
+                {!showSpikeHarness &&
+                  (desk === 'retail_pos' ? (
+                    <RetailPos
+                      catalogVersion={catalogVersion}
+                      onCartActiveChange={setPosActive}
+                      onAddProduct={(prefill) => openQuickAdd(prefill)}
+                      canAddProduct={auth.can('catalogue.edit')}
+                      onCatalogMutated={() => {
+                        onStockChanged();
+                      }}
+                    />
+                  ) : desk === 'products' ? (
+                    <ProductsView
+                      catalogVersion={catalogVersion}
+                      onAdd={() => openQuickAdd()}
+                      canEdit={auth.can('catalogue.edit')}
+                      canRemove={auth.can('catalogue.remove')}
+                      {...(auth.can('stock.adjust')
+                        ? { onCountOpeningStock: () => setDesk('opening_count') }
+                        : {})}
+                      onCatalogChanged={() => {
+                        getPosCatalogue().markStale();
+                        setCatalogVersion((v) => v + 1);
+                      }}
+                      footer={
+                        // The demo loads its sample data by itself (DemoBootstrap): no button.
+                        __DAWA_TEST_MODE__ && !__DAWA_DEMO__ && SampleDataPanel ? (
+                          <SampleDataPanel
+                            onLoaded={async () => {
+                              setCatalogVersion((v) => v + 1);
+                              getPosCatalogue().markStale();
+                              onStockChanged();
+                            }}
+                          />
+                        ) : null
+                      }
+                    />
+                  ) : desk === 'opening_count' ? (
+                    auth.can('stock.adjust') ? (
+                      <Suspense fallback={null}>
+                        <OpeningCountView
+                          catalogVersion={catalogVersion}
+                          onNewProduct={openQuickAdd}
+                          onCatalogMutated={() => {
+                            getPosCatalogue().markStale();
+                            onStockChanged();
+                          }}
+                          onClose={() => setDesk('products')}
+                        />
+                      </Suspense>
+                    ) : (
+                      <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
+                    )
+                  ) : desk === 'alerts' ? (
+                    <AlertsView engine={alerts} />
+                  ) : desk === 'users' ? (
+                    <UsersView />
+                  ) : desk === 'audit' ? (
+                    <AuditView />
+                  ) : desk === 'reports' ? (
+                    auth.can('reports.view') ? (
+                      <ReportsView />
+                    ) : (
+                      <p className="text-sm text-fg-2">You are not allowed to open the reports.</p>
+                    )
+                  ) : desk === 'licence' ? (
+                    <LicencePanel />
+                  ) : desk === 'backup' ? (
+                    <BackupView onChanged={onStockChanged} />
+                  ) : desk === 'receiving' ? (
+                    <ReceivingView
                       catalogVersion={catalogVersion}
                       onNewProduct={openQuickAdd}
+                      onGrnPosted={() => {
+                        setCatalogVersion((v) => v + 1);
+                      }}
+                    />
+                  ) : (
+                    <WholesaleDesk
+                      catalogVersion={catalogVersion}
+                      onActiveChange={setPosActive}
                       onCatalogMutated={() => {
+                        // wholesale and retail share one stock pool: the POS must read it again
                         getPosCatalogue().markStale();
                         onStockChanged();
                       }}
-                      onClose={() => setDesk('products')}
                     />
-                  </Suspense>
-                ) : (
-                  <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
-                )
-              ) : desk === 'alerts' ? (
-                <AlertsView engine={alerts} />
-              ) : desk === 'users' ? (
-                <UsersView />
-              ) : desk === 'audit' ? (
-                <AuditView />
-              ) : desk === 'reports' ? (
-                auth.can('reports.view') ? (
-                  <ReportsView />
-                ) : (
-                  <p className="text-sm text-fg-2">You are not allowed to open the reports.</p>
-                )
-              ) : desk === 'licence' ? (
-                <LicencePanel />
-              ) : desk === 'backup' ? (
-                <BackupView onChanged={onStockChanged} />
-              ) : desk === 'receiving' ? (
-                <ReceivingView
-                  catalogVersion={catalogVersion}
-                  onNewProduct={openQuickAdd}
-                  onGrnPosted={() => {
-                    setCatalogVersion((v) => v + 1);
-                  }}
-                />
-              ) : (
-                <WholesaleDesk
-                  catalogVersion={catalogVersion}
-                  onActiveChange={setPosActive}
-                  onCatalogMutated={() => {
-                    // wholesale and retail share one stock pool: the POS must read it again
-                    getPosCatalogue().markStale();
-                    onStockChanged();
-                  }}
-                />
-              ))}
+                  ))}
+              </Suspense>
+            </ScreenBoundary>
           </main>
 
           <footer className="px-6 py-3">
@@ -974,13 +1039,19 @@ function AppShell() {
           />
         )}
 
-        <QuickAddProductModal
-          key={quickAddSeq}
-          open={quickAddOpen}
-          prefill={quickAddPrefill}
-          onClose={closeQuickAdd}
-          onSave={handleQuickAddSave}
-        />
+        {quickAddOpen && (
+          <ScreenBoundary onBack={closeQuickAdd} backLabel="Close" asDialog>
+            <Suspense fallback={null}>
+              <QuickAddProductModal
+                key={quickAddSeq}
+                open={quickAddOpen}
+                prefill={quickAddPrefill}
+                onClose={closeQuickAdd}
+                onSave={handleQuickAddSave}
+              />
+            </Suspense>
+          </ScreenBoundary>
+        )}
 
         {showSpikeHarness && SpikeHarness && (
           <Suspense fallback={null}>

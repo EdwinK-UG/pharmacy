@@ -6,6 +6,7 @@ import {
   type HashChainError,
   type VerifyChainOptions,
 } from './hash-chain.js';
+import { mergedCostPerBaseUnit } from './batch-merge.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
@@ -1217,6 +1218,38 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             .where('id', '=', line.batchId)
             .executeTakeFirst();
 
+          const alreadyApplied = await trx
+            .selectFrom('stock_movements')
+            .select('id')
+            .where('id', '=', line.movementId)
+            .executeTakeFirst();
+          if (existingBatch && !alreadyApplied) {
+            // More of a batch the product already has (ADR-022): the batch keeps its number and
+            // expiry, and its cost becomes the weighted average of what was in it and this receipt.
+            // Computed here, from the ledger, so a rebuild gives the same number.
+            const prior = await trx
+              .selectFrom('batches')
+              .select('cost_per_base_unit')
+              .where('id', '=', line.batchId)
+              .executeTakeFirst();
+            const basis = await trx
+              .selectFrom('stock_movements')
+              .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('q'))
+              .where('batch_id', '=', line.batchId)
+              .where('qty_base', '>', 0)
+              .executeTakeFirst();
+            const mergedCost = mergedCostPerBaseUnit(
+              Number(prior?.cost_per_base_unit ?? 0),
+              Number(basis?.q ?? 0),
+              line.costPerBaseUnitUgx,
+              line.qtyBaseReceived,
+            );
+            await trx
+              .updateTable('batches')
+              .set({ cost_per_base_unit: mergedCost })
+              .where('id', '=', line.batchId)
+              .execute();
+          }
           if (!existingBatch) {
             await trx
               .insertInto('batches')

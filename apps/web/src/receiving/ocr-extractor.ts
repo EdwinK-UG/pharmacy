@@ -1,73 +1,80 @@
 import {
-  reconstructInvoiceFromPositionedTokens,
-  type CellConfidence,
-  type DraftInvoice,
-  type PositionedTextToken,
+  createPaddleOcrEngine,
+  readPhotoPages,
+  rereadFromTokens,
+  type OcrEngine,
+  type PhotoColumnLayout,
+  type PhotoPageResult,
+  type ReaderFlags,
+  type ReconstructResult,
 } from '@dawa/ingest';
 
-interface PaddleOcrBoxItem {
-  text?: string;
-  confidence?: number;
-  score?: number;
-  poly?: Array<[number, number] | number[]>;
-  box?: Array<[number, number] | number[]>;
+import { resolveOcrMaxSide, resolveReaderFlags } from './reader-flags.js';
+
+let cachedOcr: Promise<OcrEngine> | null = null;
+
+/** The one PaddleOCR engine of this page (PP-OCRv6 tiny models from our own origin, ADR-004). */
+function ocrEngine(): Promise<OcrEngine> {
+  cachedOcr ??= createPaddleOcrEngine().catch((err: unknown) => {
+    cachedOcr = null;
+    throw err;
+  });
+  return cachedOcr;
 }
 
-let cachedOcr: {
-  predict: (input: Blob) => Promise<Array<{ items: PaddleOcrBoxItem[] }>>;
-} | null = null;
+export interface PhotoExtraction {
+  draft: ReconstructResult;
+  /** Per photo: the OCR tokens, so the columns can be changed without running OCR again. */
+  pages: PhotoPageResult[];
+  flags: ReaderFlags;
+}
+
+export interface PhotoExtractionOptions {
+  flags?: ReaderFlags;
+  /** The supplier's saved photo layout (used with the `layoutMemory` flag). */
+  template?: PhotoColumnLayout | null;
+  /** Columns the clerk set by hand: used for every page, this one included. */
+  columnOverride?: PhotoColumnLayout | null;
+  /** Pages of the same invoice read before this one. */
+  previousPages?: readonly PhotoPageResult[];
+}
 
 /**
- * T1 On-Device PaddleOCR Photo Assistant (PLAN §5.2, ADR-004):
- * Lazy-loads PP-OCRv6_tiny ONNX models from our own local origin (/ocr-models/, /ort/)
- * with zero third-party network calls, and reconstructs draft invoice lines + cell confidences.
+ * T1 On-Device PaddleOCR Photo Assistant (PLAN §5.2, ADR-004): the shared reader of
+ * `@dawa/ingest` (the same module `pnpm reader:eval` measures) with the models loaded lazily from
+ * our own local origin (/ocr-models/, /ort/) and zero third-party network calls.
  */
 export async function extractInvoiceFromImageFile(
-  file: File,
-): Promise<DraftInvoice & { confidences: CellConfidence[] }> {
-  if (!cachedOcr) {
-    const { PaddleOCR } = await import('@paddleocr/paddleocr-js');
-    cachedOcr = (await PaddleOCR.create({
-      textDetectionModelName: 'PP-OCRv6_tiny_det',
-      textRecognitionModelName: 'PP-OCRv6_tiny_rec',
-      textDetectionModelAsset: { url: '/ocr-models/PP-OCRv6_tiny_det_onnx_infer.tar' },
-      textRecognitionModelAsset: { url: '/ocr-models/PP-OCRv6_tiny_rec_onnx_infer.tar' },
-      ortOptions: {
-        backend: 'wasm',
-        wasmPaths: '/ort/',
-      },
-    })) as unknown as NonNullable<typeof cachedOcr>;
-  }
+  file: Blob,
+  options: PhotoExtractionOptions = {},
+): Promise<PhotoExtraction> {
+  const flags = options.flags ?? resolveReaderFlags();
+  const engine = await ocrEngine();
+  const maxSide = resolveOcrMaxSide();
+  const newPages = await readPhotoPages([file], engine, {
+    flags,
+    ...(maxSide ? { maxDecodeSide: maxSide } : {}),
+  });
+  const pages = [...(options.previousPages ?? []), ...newPages];
+  return {
+    draft: rereadFromTokens(pages, {
+      flags,
+      template: options.template ?? null,
+      columnOverride: options.columnOverride ?? null,
+    }),
+    pages,
+    flags,
+  };
+}
 
-  const results = await cachedOcr.predict(file);
-  const items = results[0]?.items ?? [];
-
-  const tokens: PositionedTextToken[] = [];
-  for (const item of items) {
-    const text = (item.text ?? '').trim();
-    if (!text) continue;
-    const pts = item.poly ?? item.box ?? [];
-    let minX = 0;
-    let maxX = 40;
-    let minY = 0;
-    let maxY = 14;
-    if (pts.length > 0) {
-      const xs = pts.map((p) => p[0] ?? 0);
-      const ys = pts.map((p) => p[1] ?? 0);
-      minX = Math.min(...xs);
-      maxX = Math.max(...xs);
-      minY = Math.min(...ys);
-      maxY = Math.max(...ys);
-    }
-    tokens.push({
-      text,
-      x: minX,
-      y: minY,
-      width: Math.max(10, maxX - minX),
-      height: Math.max(10, maxY - minY),
-      confidence: item.confidence ?? item.score ?? 0.85,
-    });
-  }
-
-  return reconstructInvoiceFromPositionedTokens(tokens, 'T1_OCR');
+/** Re-reads the table from the OCR tokens already held (the clerk changed the columns). No OCR. */
+export function rereadPhotoPages(
+  pages: readonly PhotoPageResult[],
+  options: {
+    flags: ReaderFlags;
+    template?: PhotoColumnLayout | null;
+    columnOverride?: PhotoColumnLayout | null;
+  },
+): ReconstructResult {
+  return rereadFromTokens(pages, options);
 }

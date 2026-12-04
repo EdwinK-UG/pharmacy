@@ -243,7 +243,7 @@ export function ProductsView({
             {SEED_GENERICS.length} generics known &middot; prices in whole UGX
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {onCountOpeningStock && (
             <Button data-testid="count-opening-stock-btn" onClick={onCountOpeningStock}>
               <Icon name="box" size={16} />

@@ -1,0 +1,247 @@
+{
+  "primary": {
+    "checks": [
+      {
+        "screen": "counter",
+        "width": 1280,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "counter",
+        "width": 1280,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "counter",
+        "width": 390,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "counter",
+        "width": 390,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "receive",
+        "width": 1280,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "receive",
+        "width": 1280,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "receive",
+        "width": 390,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "receive",
+        "width": 390,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "stock",
+        "width": 1280,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "stock",
+        "width": 1280,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "stock",
+        "width": 390,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "stock",
+        "width": 390,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "settings",
+        "width": 1280,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "settings",
+        "width": 1280,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "settings",
+        "width": 390,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "settings",
+        "width": 390,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "home",
+        "width": 1280,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "home",
+        "width": 1280,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "screen": "home",
+        "width": 390,
+        "theme": "light",
+        "overflow": false
+      },
+      {
+        "screen": "home",
+        "width": 390,
+        "theme": "dark",
+        "overflow": false
+      },
+      {
+        "cartAdd": true
+      },
+      {
+        "reducedBlur": "none"
+      },
+      {
+        "invoicePostEnabled": true
+      },
+      {
+        "quarantineRows": 1
+      },
+      {
+        "settingsTheme": "dark"
+      }
+    ],
+    "errors": []
+  },
+  "additional-widths": [
+    {
+      "file": "counter",
+      "width": 320,
+      "overflow": false
+    },
+    {
+      "file": "receive",
+      "width": 320,
+      "overflow": false
+    },
+    {
+      "file": "stock",
+      "width": 320,
+      "overflow": false
+    },
+    {
+      "file": "settings",
+      "width": 320,
+      "overflow": false
+    },
+    {
+      "file": "home",
+      "width": 320,
+      "overflow": false
+    },
+    {
+      "file": "counter",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "file": "receive",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "file": "stock",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "file": "settings",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "file": "home",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "file": "counter",
+      "width": 1024,
+      "overflow": false
+    },
+    {
+      "file": "receive",
+      "width": 1024,
+      "overflow": false
+    },
+    {
+      "file": "stock",
+      "width": 1024,
+      "overflow": false
+    },
+    {
+      "file": "settings",
+      "width": 1024,
+      "overflow": false
+    },
+    {
+      "file": "home",
+      "width": 1024,
+      "overflow": false
+    },
+    {
+      "file": "counter",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "file": "receive",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "file": "stock",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "file": "settings",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "file": "home",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "handoffOverflow": false
+    }
+  ]
+}

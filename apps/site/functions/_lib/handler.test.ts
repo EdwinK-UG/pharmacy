@@ -143,6 +143,36 @@ describe('POST /api/activation-request', () => {
     expect(arr.status).toBe(400);
   });
 
+  it('never lets any response be cached (errors, redirects and successes)', async () => {
+    const { db } = mockDb();
+    const responses = [
+      await handleActivationRequest(
+        new Request('https://x.test/api/activation-request'),
+        { DB: db },
+        deps().d,
+      ),
+      await handleActivationRequest(
+        post({}, { 'content-type': 'text/plain' }),
+        { DB: db },
+        deps().d,
+      ),
+      await handleActivationRequest(post(null, {}, '{nope'), { DB: db }, deps().d),
+      await handleActivationRequest(post({}), { DB: db }, deps().d),
+      await handleActivationRequest(
+        post({ ...GOOD_FORM(code), website: 'x' }),
+        { DB: db },
+        deps().d,
+      ),
+      await handleActivationRequest(
+        post(GOOD_FORM(code), { accept: 'text/html' }),
+        { DB: db },
+        deps().d,
+      ),
+      await handleActivationRequest(post(GOOD_FORM(code)), { DB: db }, deps().d),
+    ];
+    for (const r of responses) expect(r.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('honeypot: looks successful but stores and e-mails nothing', async () => {
     const { db, rows } = mockDb();
     let notified = 0;

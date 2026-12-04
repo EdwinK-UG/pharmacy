@@ -14,9 +14,11 @@ import {
   supplierShortCode,
   toKampalaIsoDate,
   ugx,
+  type BatchMergeCandidate,
 } from '@dawa/core';
 import {
   buildConsentedCaptureBundle,
+  draftFromCloudInvoice,
   extractInvoiceFromTableRows,
   inferColumnMapping,
   matchInvoiceLine,
@@ -25,7 +27,10 @@ import {
   normalizeExpiry,
   normalizePack,
   parseCsvText,
+  parsePhotoLayout,
   parseXlsxBuffer,
+  PHOTO_COLUMN_KEYS,
+  serializePhotoLayout,
   suggestSellingPriceUgx,
   validateDraftGrn,
   type CellConfidence,
@@ -35,13 +40,28 @@ import {
   type DraftInvoiceLine,
   type LearnedSupplierAlias,
   type MatchableProduct,
+  type PhotoColumnKey,
+  type PhotoColumnLayout,
+  type PhotoPageResult,
+  type ReaderFlags,
 } from '@dawa/ingest';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NON_DRUG_ITEMS, type NdaEntry } from '@dawa/core/reference';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
+import { loadAllNdaEntries } from '../reference/nda-client.js';
+import { BatchMergeNote } from './BatchMergeNote.js';
+import { GrnRecordPanel } from './GrnRecordPanel.js';
 import {
-  GS1_FNC1,
-  isGroupSeparatorKey,
+  planGrnBatches,
+  pendingQuestions,
+  choiceKey,
+  type StaffChoice,
+} from './batch-merge-plan.js';
+import { appendPhotoPageLines, newPageConfidences } from './photo-append.js';
+import { resolveReaderFlags } from './reader-flags.js';
+import {
+  handleGs1Key,
   mapGroupSeparatorSubstitute,
   readGroupSeparatorSubstitute,
 } from '../pos/hid-scanner.js';
@@ -51,6 +71,16 @@ import {
   matchPatchForNewProduct,
   type QuickAddSaved,
 } from './quick-add-prefill.js';
+import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
+import { usePackPhoto } from '../packscan/use-pack-photo.js';
+import type { CloudInvoiceResponse } from '@dawa/cloud-reading';
+import { ReadingToggle } from '../reading/ReadingToggle.js';
+import { readInvoiceInCloud } from '../reading/cloud-client.js';
+import { loadCloudIdentity } from '../reading/identity.js';
+import { CloudReadError } from '../reading/policy.js';
+import { newReadSessionId } from '../reading/session-id.js';
+import { useReadingFlow } from '../reading/useReadingFlow.js';
+import { packFieldsFromScan } from '../products/scan-code.js';
 import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
   buildNewBatchLine,
@@ -88,6 +118,22 @@ export interface ReceivingViewProps {
 /** The product select's "create it" choice. Never a product id (those start with `prod-`). */
 const NEW_PRODUCT_OPTION = '__new_product__';
 
+/** Unsettled lines that get register suggestions straight away on import. */
+const EAGER_SUGGESTION_LINES = 10;
+
+const PHOTO_COLUMN_LABELS: Record<PhotoColumnKey, string> = {
+  serial: 'Serial no.',
+  description: 'Description',
+  pack: 'Pack',
+  batchNo: 'Batch',
+  expiryDate: 'Expiry',
+  invoicedQty: 'Quantity',
+  unitCostUgx: 'Rate',
+  lineTotalUgx: 'Amount',
+  tax: 'Tax',
+  ignore: 'Ignore',
+};
+
 function emptyDraft(): DraftInvoice {
   return {
     sourceTier: 'MANUAL',
@@ -113,10 +159,37 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [existingInvoicesBySupplier, setExistingInvoicesBySupplier] = useState<
     Map<string, string[]>
   >(() => new Map());
+  // Batches already in stock, so a receipt of the same batch adds to it (ADR-022).
+  const [existingBatches, setExistingBatches] = useState<BatchMergeCandidate[]>([]);
+  // What staff chose for a line whose batch exists with another expiry, by `choiceKey`.
+  const [batchChoices, setBatchChoices] = useState<Record<string, StaffChoice | undefined>>({});
   const [lastCostByProduct, setLastCostByProduct] = useState<Map<string, number>>(() => new Map());
   const [savedTemplatesBySupplier, setSavedTemplatesBySupplier] = useState<
     Map<string, CsvColumnMap>
   >(() => new Map());
+  // Photo layouts the clerk confirmed, per supplier (supplier.template_saved, sourceKind 'ocr').
+  const [photoLayoutsBySupplier, setPhotoLayoutsBySupplier] = useState<
+    Map<string, PhotoColumnLayout>
+  >(() => new Map());
+  // The photo being read: its OCR tokens (so columns can be changed without OCR again) and the
+  // columns used. Null for any other source.
+  const [photoSession, setPhotoSession] = useState<{
+    pages: PhotoPageResult[];
+    flags: ReaderFlags;
+    layout: PhotoColumnLayout | null;
+    sources: Array<string | null | undefined>;
+  } | null>(null);
+  // An invoice read by the cloud reader: its pages share one id so they count once (ADR-022).
+  const [cloudSession, setCloudSession] = useState<{ sessionId: string; pages: number } | null>(
+    null,
+  );
+  const [photoLayoutDraft, setPhotoLayoutDraft] = useState<PhotoColumnLayout | null>(null);
+  // Columns the clerk applied by hand: every later page of this invoice is read with them too.
+  const [photoOverride, setPhotoOverride] = useState<PhotoColumnLayout | null>(null);
+  const draftRef = useRef<DraftInvoice | null>(null);
+  // The NDA register for "did you mean" suggestions (loaded in the background, offline).
+  const [ndaEntries, setNdaEntries] = useState<readonly NdaEntry[]>([]);
+  const readerFlags = useMemo(() => resolveReaderFlags(), []);
   const [recentGrns, setRecentGrns] = useState<RecentGrnSummary[]>([]);
   // Owner setting (default on): a line with no batch anywhere may get a made-up, flagged batch id.
   const [autoBatchAllowed, setAutoBatchAllowed] = useState(true);
@@ -124,6 +197,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [expiryOptionalIds, setExpiryOptionalIds] = useState<ReadonlySet<string>>(new Set());
 
   const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
+  draftRef.current = draft;
   const [confidences, setConfidences] = useState<CellConfidence[]>([]);
   const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<string, number | null>>({});
   const [markupPct, setMarkupPct] = useState(25);
@@ -147,6 +221,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   } | null>(null);
   const [captureConsent, setCaptureConsent] = useState(false);
 
+  // Lines whose batch / expiry came from a GS1 pack code (by row id), until the person edits them.
+  const [packFilled, setPackFilled] = useState<
+    Record<string, { batch?: boolean; expiry?: boolean } | undefined>
+  >({});
+  // "Read batch & expiry from a photo": one reading at a time, for the line it was taken for.
+  const readingFlow = useReadingFlow();
+  const photo = usePackPhoto(undefined, readingFlow);
+  const [photoRow, setPhotoRow] = useState<string | null>(null);
   // Scan-to-tick input
   const [scanTickInput, setScanTickInput] = useState('');
   // A scan whose batch/expiry disagrees with the line: the user must choose before anything changes.
@@ -163,6 +245,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const csvInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const photoNextPageInputRef = useRef<HTMLInputElement>(null);
 
   const loadReferenceData = useCallback(async () => {
     const { db } = await getAppLedger();
@@ -266,9 +349,25 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       }
     }
     setLastCostByProduct(costMap);
+    setExistingBatches(
+      batchRows.map((b) => ({
+        id: b.id,
+        productId: b.product_id,
+        batchNo: b.batch_no,
+        expiryDate: b.expiry_date,
+        status: b.status as BatchMergeCandidate['status'],
+        batchAuto: b.batch_auto === 1,
+      })),
+    );
 
+    const photoMap = new Map<string, PhotoColumnLayout>();
     const tplMap = new Map<string, CsvColumnMap>();
     for (const t of tplRows) {
+      if (t.source_kind === 'ocr') {
+        const layout = parsePhotoLayout(t.column_map_json);
+        if (layout) photoMap.set(t.supplier_id, layout);
+        continue;
+      }
       try {
         const parsed = JSON.parse(t.column_map_json) as CsvColumnMap;
         tplMap.set(`${t.supplier_id}:${t.source_kind}`, parsed);
@@ -277,7 +376,23 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       }
     }
     setSavedTemplatesBySupplier(tplMap);
+    setPhotoLayoutsBySupplier(photoMap);
   }, []);
+
+  useEffect(() => {
+    if (!readerFlags.reference) return;
+    let live = true;
+    loadAllNdaEntries()
+      .then((entries) => {
+        if (live) setNdaEntries(entries);
+      })
+      .catch(() => {
+        // Suggestions are a convenience: with no register the reader simply offers none.
+      });
+    return () => {
+      live = false;
+    };
+  }, [readerFlags.reference]);
 
   useEffect(() => {
     void loadReferenceData();
@@ -293,6 +408,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   const applyAutoMatching = useCallback(
     (incoming: DraftInvoice, supplierId: string): DraftInvoice => {
+      // Ranking the whole NDA register costs ~8 ms a line (4x that on the pilot PC): only the first
+      // lines the catalogue does not settle get suggestions now; the rest on request ("Suggest").
+      let unsettled = 0;
       const matchedLines = incoming.lines.map((line) => {
         const withId = line.rowId ? line : { ...line, rowId: generateUlid() };
         if (withId.matchedProductId) return withId;
@@ -304,7 +422,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           packBaseQty: withId.packBaseQty,
           catalogue,
           aliases,
+          reference:
+            readerFlags.reference && ndaEntries.length > 0 && unsettled < EAGER_SUGGESTION_LINES
+              ? { ndaEntries }
+              : undefined,
         });
+        if (!m.bestMatch) unsettled++;
         if (m.bestMatch) {
           return {
             ...withId,
@@ -314,12 +437,20 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             matchScore: m.bestMatch.score,
           };
         }
-        return withId;
+        // Suggestions only: the clerk picks one to start a new product from; nothing is created.
+        return m.suggestions.length > 0
+          ? { ...withId, referenceSuggestions: m.suggestions }
+          : withId;
       });
       return { ...incoming, lines: matchedLines };
     },
-    [catalogue, aliases],
+    [catalogue, aliases, readerFlags.reference, ndaEntries],
   );
+
+  // The matcher as of the latest render: a cloud read takes seconds, and the catalogue may finish
+  // loading (or change) while it runs.
+  const applyAutoMatchingRef = useRef(applyAutoMatching);
+  applyAutoMatchingRef.current = applyAutoMatching;
 
   const asOfDateIso = toKampalaIsoDate(Date.now());
   const validation = useMemo(
@@ -343,6 +474,28 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       expiryOptionalIds,
     ],
   );
+
+  // Which lines add to a batch that is already in stock, and which need an answer first.
+  const mergePlan = useMemo(() => {
+    const byId = new Map(catalogue.map((p) => [p.id, p]));
+    return planGrnBatches(
+      draft.lines.map((l, idx) => {
+        const prod = l.matchedProductId ? byId.get(l.matchedProductId) : undefined;
+        const unit = prod?.units.find((u) => u.level === l.matchedUnitLevel) ?? prod?.units[0];
+        const base = unit?.baseQty ?? l.packBaseQty;
+        return {
+          rowKey: l.rowId ?? String(idx),
+          productId: l.matchedProductId ?? null,
+          batchNo: l.batchNo,
+          expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
+          qtyBase: (l.receivedQty + l.freeQty) * base,
+          willBeAuto: l.noBatchOnInvoice === true && !normalizeBatchNo(l.batchNo),
+        };
+      }),
+      existingBatches,
+      batchChoices,
+    );
+  }, [catalogue, draft.lines, existingBatches, batchChoices, asOfDateIso]);
 
   const lowConfKeySet = useMemo(() => {
     const s = new Set<string>();
@@ -389,6 +542,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
+    setPhotoSession(null);
+    setCloudSession(null);
+    setPhotoLayoutDraft(null);
+    setPhotoOverride(null);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const isXlsx = /\.xlsx?$/i.test(file.name);
@@ -466,6 +623,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
+    setPhotoSession(null);
+    setCloudSession(null);
+    setPhotoLayoutDraft(null);
+    setPhotoOverride(null);
     setBusyMessage('Extracting digital PDF text layer (T0)...');
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -488,32 +649,242 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     }
   }
 
-  async function handlePhotoUpload(file: File | null) {
+  /** Reads an invoice photo. `appendPage`: it is the next page of the invoice already on screen. */
+  /**
+   * Reads an invoice photo with the reader this device and shop chose (ADR-022): cloud first, with
+   * the offline / upgrade prompts and the automatic fall back; or the reader on this computer.
+   * `appendPage`: it is the next page of the invoice already on screen.
+   */
+  async function handlePhotoUpload(file: File | null, appendPage = false) {
     if (!file) return;
+    // The next page of an invoice read on this computer is read on this computer.
+    if (appendPage && photoSession !== null) return runOfflinePhoto(file, true);
     setErrorBanner(null);
     setStatusBanner(null);
-    setBusyMessage('Running offline PaddleOCR (T1) on invoice photo...');
+    const append = appendPage && cloudSession !== null;
+    const sessionId = append && cloudSession ? cloudSession.sessionId : newReadSessionId();
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const previewUrl = URL.createObjectURL(file);
-      setAttachedFile({
-        name: file.name,
-        mimeType: file.type || 'image/png',
-        bytes,
-        previewUrl,
+      const outcome = await readingFlow.read<CloudInvoiceResponse, undefined>({
+        cloud: async () => {
+          setBusyMessage('Reading the invoice with cloud reading...');
+          const identity = await loadCloudIdentity();
+          if (!identity) throw new CloudReadError('licence_invalid', 'No licence on this computer');
+          return readInvoiceInCloud([file], sessionId, identity);
+        },
+        offline: async () => {
+          await (append ? runOfflineNextPage(file) : runOfflinePhoto(file, false));
+          return undefined;
+        },
       });
-      const { extractInvoiceFromImageFile } = await import('./ocr-extractor.js');
-      const extracted = await extractInvoiceFromImageFile(file);
-      const matched = applyAutoMatching(extracted, selectedSupplierId);
-      setDraft(matched);
-      setConfidences(extracted.confidences);
-      setStatusBanner(
-        `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
-      );
+      if (outcome.source === 'cancelled') return;
+      if (outcome.source === 'cloud') {
+        await applyCloudInvoice(file, outcome.value, sessionId, append);
+      } else if (outcome.fellBack) {
+        const note = outcome.fellBack.message;
+        setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyMessage(null);
+    }
+  }
+
+  function attachInvoicePhoto(file: File) {
+    return file.arrayBuffer().then((buf) => {
+      setAttachedFile({
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        bytes: new Uint8Array(buf),
+        previewUrl: URL.createObjectURL(file),
+      });
+    });
+  }
+
+  /** Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming. */
+  async function applyCloudInvoice(
+    file: File,
+    resp: CloudInvoiceResponse,
+    sessionId: string,
+    append: boolean,
+  ) {
+    const extracted = draftFromCloudInvoice(resp);
+    const matched = applyAutoMatchingRef.current(extracted, selectedSupplierId);
+    const notes = resp.notes.length > 0 ? ` ${resp.notes.join(' ')}` : '';
+    setCloudSession({ sessionId, pages: (append && cloudSession ? cloudSession.pages : 0) + 1 });
+    if (append) {
+      const base = draftRef.current?.lines.length ?? 0;
+      setDraft((prev) => ({
+        ...appendPhotoPageLines(prev, matched.lines, resp.header.total),
+        invoiceNo: prev.invoiceNo || matched.invoiceNo,
+        invoiceDate: prev.invoiceDate ?? matched.invoiceDate,
+      }));
+      setConfidences((prev) => [...prev, ...newPageConfidences(extracted.confidences, 0, base)]);
+      setStatusBanner(
+        `Cloud reading: page ${String((cloudSession?.pages ?? 0) + 1)} added ${String(matched.lines.length)} line(s). Check amber cells and tick each line.${notes}`,
+      );
+      return;
+    }
+    await attachInvoicePhoto(file);
+    setPhotoSession(null);
+    setPhotoLayoutDraft(null);
+    setPhotoOverride(null);
+    setDraft(matched);
+    setConfidences(extracted.confidences);
+    setStatusBanner(
+      `Cloud reading found ${String(matched.lines.length)} line(s). Amber cells need checking; tick each line when the goods are counted.${notes}`,
+    );
+  }
+
+  /** The next page of a cloud-read invoice, read on this computer (cloud unavailable or declined). */
+  async function runOfflineNextPage(file: File) {
+    setBusyMessage('Reading the next page on this computer...');
+    const { extractInvoiceFromImageFile } = await import('./ocr-extractor.js');
+    const extracted = await extractInvoiceFromImageFile(file, { flags: readerFlags });
+    const matched = applyAutoMatchingRef.current(extracted.draft, selectedSupplierId);
+    const base = draftRef.current?.lines.length ?? 0;
+    setDraft((prev) => appendPhotoPageLines(prev, matched.lines, null));
+    setConfidences((prev) => [
+      ...prev,
+      ...newPageConfidences(extracted.draft.confidences, 0, base),
+    ]);
+    setCloudSession((prev) => (prev ? { ...prev, pages: prev.pages + 1 } : prev));
+    setStatusBanner(
+      `Read on this computer: ${String(matched.lines.length)} more line(s). Review amber cells and tick each line.`,
+    );
+  }
+
+  /** The reader on this computer (PaddleOCR): unchanged from before cloud reading. */
+  async function runOfflinePhoto(file: File, appendPage = false) {
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setBusyMessage(
+      appendPage
+        ? 'Reading the next page with offline PaddleOCR (T1)...'
+        : 'Running offline PaddleOCR (T1) on invoice photo...',
+    );
+    try {
+      const append = appendPage && photoSession !== null;
+      if (!append) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const previewUrl = URL.createObjectURL(file);
+        setAttachedFile({
+          name: file.name,
+          mimeType: file.type || 'image/png',
+          bytes,
+          previewUrl,
+        });
+      }
+      const { extractInvoiceFromImageFile, rereadPhotoPages } = await import('./ocr-extractor.js');
+      const template =
+        readerFlags.layoutMemory && selectedSupplierId
+          ? (photoLayoutsBySupplier.get(selectedSupplierId) ?? null)
+          : null;
+      const previousPages = append && photoSession ? photoSession.pages : [];
+      const extracted = await extractInvoiceFromImageFile(file, {
+        flags: readerFlags,
+        template,
+        previousPages,
+        columnOverride: append ? photoOverride : null,
+      });
+      const matched = applyAutoMatching(extracted.draft, selectedSupplierId);
+      setPhotoSession({
+        pages: extracted.pages,
+        flags: readerFlags,
+        layout: extracted.draft.layout,
+        sources: extracted.draft.pageLayoutSources,
+      });
+      if (!append) setPhotoOverride(null);
+      if (!(append && photoOverride)) setPhotoLayoutDraft(extracted.draft.layout);
+      if (append) {
+        // Only the lines this page added: the earlier pages' lines may have been edited by now, so
+        // the page is applied to the draft as it is NOW, never to the one captured at upload time.
+        const before = rereadPhotoPages(previousPages, {
+          flags: readerFlags,
+          template,
+          columnOverride: photoOverride,
+        }).lines.length;
+        const added = matched.lines.slice(before);
+        const base = draftRef.current?.lines.length ?? 0;
+        const addedConf = newPageConfidences(extracted.draft.confidences, before, base);
+        const declared =
+          extracted.draft.totalUgx !== extracted.draft.subtotalUgx
+            ? extracted.draft.totalUgx
+            : null;
+        setDraft((prev) => appendPhotoPageLines(prev, added, declared));
+        setConfidences((prev) => [...prev, ...addedConf]);
+        setStatusBanner(
+          `Page ${String(extracted.pages.length)}: ${String(added.length)} more line(s) read. Review amber cells and tick each line.`,
+        );
+      } else {
+        setDraft(matched);
+        setConfidences(extracted.draft.confidences);
+        setStatusBanner(
+          extracted.draft.templateRejected
+            ? 'The saved photo layout for this supplier did not fit this page. Open "Photo columns" below, set the columns, and read it again.'
+            : `OCR extracted ${String(matched.lines.length)} line(s). Review amber low-confidence cells and tick each line.`,
+        );
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMessage(null);
+    }
+  }
+
+  /** The clerk changed the photo's columns: read the table again from the same OCR text (no OCR). */
+  async function applyPhotoColumns() {
+    if (!photoSession || !photoLayoutDraft) return;
+    const { rereadPhotoPages } = await import('./ocr-extractor.js');
+    const reread = rereadPhotoPages(photoSession.pages, {
+      flags: photoSession.flags,
+      columnOverride: photoLayoutDraft,
+    });
+    const matched = applyAutoMatching(reread, selectedSupplierId);
+    setPhotoOverride(photoLayoutDraft);
+    setPhotoSession((prev) =>
+      prev ? { ...prev, layout: photoLayoutDraft, sources: reread.pageLayoutSources } : prev,
+    );
+    setDraft((prev) => ({
+      ...matched,
+      // keep the header fields as they are on screen (the clerk may have fixed them)
+      supplierName: prev.supplierName || matched.supplierName,
+      invoiceNo: prev.invoiceNo || matched.invoiceNo,
+      invoiceDate: prev.invoiceDate ?? matched.invoiceDate,
+    }));
+    setConfidences(reread.confidences);
+    setStatusBanner(
+      `Read again with your columns: ${String(matched.lines.length)} line(s). Review amber cells and tick each line.`,
+    );
+  }
+
+  /** Remember this supplier's photo columns (confirmed or corrected) for their next photo. */
+  async function savePhotoLayout() {
+    if (!photoLayoutDraft || !selectedSupplierId) {
+      setErrorBanner('Choose the supplier first: the columns are remembered per supplier.');
+      return;
+    }
+    try {
+      const supplierObj = suppliers.find((s) => s.id === selectedSupplierId);
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'supplier.template_saved',
+          payload: {
+            templateId: `tpl-${selectedSupplierId}-ocr`,
+            supplierId: selectedSupplierId,
+            name: `${supplierObj?.name ?? 'Supplier'} photo layout`,
+            sourceKind: 'ocr',
+            columnMapJson: serializePhotoLayout(photoLayoutDraft),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+      await loadReferenceData();
+      setStatusBanner(`Photo columns remembered for ${supplierObj?.name ?? 'this supplier'}.`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -580,6 +951,48 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
+  /** Register suggestions for one line, on request (an empty list means "looked, found none"). */
+  function suggestForLine(index: number) {
+    const line = draft.lines[index];
+    if (!line) return;
+    const m = matchInvoiceLine({
+      supplierId: selectedSupplierId || null,
+      description: line.description,
+      packBaseQty: line.packBaseQty,
+      catalogue,
+      aliases,
+      reference: { ndaEntries },
+    });
+    updateLine(index, { referenceSuggestions: m.suggestions });
+  }
+
+  /** Start a new product from a register suggestion the clerk picked: the form opens prefilled and is checked. */
+  function startNewProductFromSuggestion(
+    line: DraftInvoiceLine,
+    index: number,
+    suggestion: { source: 'nda' | 'non_drug'; refId: string },
+  ) {
+    if (!onNewProduct) return;
+    const rowId = line.rowId ?? generateUlid();
+    if (!line.rowId) updateLine(index, { rowId });
+    const prefill: QuickAddPrefill = { ...buildQuickAddPrefill(line) };
+    if (suggestion.source === 'nda') {
+      const entry = ndaEntries.find((e) => e.nda === suggestion.refId);
+      if (entry) prefill.nda = entry;
+    } else {
+      const item = NON_DRUG_ITEMS.find((i) => i.id === suggestion.refId);
+      if (item) prefill.nonDrug = item;
+    }
+    onNewProduct(prefill, (saved) => {
+      setDraft((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) =>
+          l.rowId === rowId ? { ...l, ...matchPatchForNewProduct(l, saved) } : l,
+        ),
+      }));
+    });
+  }
+
   function removeLine(index: number) {
     setDraft((prev) => {
       const lines = prev.lines
@@ -595,11 +1008,45 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
+  /**
+   * Apply a scan's patch to a line and remember which of batch / expiry it changed, so the line
+   * says "from the pack code" until the person edits that field.
+   */
+  function applyPackPatch(index: number, patch: Partial<DraftInvoiceLine>) {
+    const line = draft.lines[index];
+    if (!line) return;
+    const rowId = line.rowId ?? generateUlid();
+    const batch = patch.batchNo !== undefined && patch.batchNo !== line.batchNo;
+    const expiry = patch.expiryDate !== undefined && patch.expiryDate !== line.expiryDate;
+    updateLine(index, { ...patch, rowId });
+    if (batch || expiry) {
+      setPackFilled((prev) => ({
+        ...prev,
+        [rowId]: {
+          batch: batch || prev[rowId]?.batch === true,
+          expiry: expiry || prev[rowId]?.expiry === true,
+        },
+      }));
+    }
+  }
+
+  function clearPackFlag(index: number, field: 'batch' | 'expiry') {
+    const rowId = draft.lines[index]?.rowId;
+    if (!rowId || !packFilled[rowId]?.[field]) return;
+    setPackFilled((prev) => ({ ...prev, [rowId]: { ...prev[rowId], [field]: false } }));
+  }
+
   function handleScanToTick(raw: string) {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    const parsed = parseScanInput(trimmed);
     setScanTickInput('');
+    let parsed;
+    try {
+      parsed = parseScanInput(trimmed);
+    } catch {
+      setErrorBanner(`Scan-to-tick: "${trimmed}" is not a GS1 DataMatrix or barcode.`);
+      return;
+    }
 
     const code =
       parsed.kind === 'gs1'
@@ -616,7 +1063,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const scan: ScanTickScan = {
       productId: matchedProd?.id ?? null,
       gtin: parsed.kind === 'gs1' ? parsed.gtin14 : null,
-      batchNo: parsed.kind === 'gs1' ? parsed.batchNo : null,
+      // A serial (AI 21) is never a batch; a batch too long for GS1 means a lost separator.
+      batchNo: packFieldsFromScan(trimmed)?.batchNo ?? null,
       expiryDateIso: parsed.kind === 'gs1' ? parsed.expiryDateIso : null,
     };
     setScanConflict(null);
@@ -632,7 +1080,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setScanConflict({ outcome, scan });
       return;
     }
-    updateLine(outcome.lineIndex, outcome.patch);
+    applyPackPatch(outcome.lineIndex, outcome.patch);
     setErrorBanner(null);
     setStatusBanner(
       outcome.alreadyVerified
@@ -651,7 +1099,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     }
     const { outcome, scan } = pending;
     if (choice === 'use-scanned' && outcome.lineIndex !== null) {
-      updateLine(outcome.lineIndex, buildUseScannedPatch(scan));
+      applyPackPatch(outcome.lineIndex, buildUseScannedPatch(scan));
       setStatusBanner(
         `Scan-to-tick: line ${String(outcome.lineIndex + 1)} now uses the scanned batch and expiry.`,
       );
@@ -662,9 +1110,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         draft.lines[outcome.lineIndex ?? -1] ??
         draft.lines.find((l) => l.matchedProductId === scan.productId);
       if (!ref) return;
+      const newRowId = generateUlid();
       setDraft((prev) => ({
         ...prev,
-        lines: [...prev.lines, buildNewBatchLine(ref, scan, generateUlid(), prev.lines.length)],
+        lines: [...prev.lines, buildNewBatchLine(ref, scan, newRowId, prev.lines.length)],
+      }));
+      setPackFilled((prev) => ({
+        ...prev,
+        [newRowId]: { batch: !!scan.batchNo, expiry: !!scan.expiryDateIso },
       }));
       setStatusBanner(
         'Scan-to-tick: added a new line for the scanned batch. Enter the received quantity.',
@@ -715,6 +1168,33 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           nextSeq += 1;
         }
       });
+      // Lines that add to a batch already in stock reuse its id; a different expiry must have been
+      // answered by now (the screen shows the question under the line).
+      const plan = planGrnBatches(
+        draft.lines.map((l, idx) => {
+          const p = l.matchedProductId ? productById.get(l.matchedProductId) : undefined;
+          const u = p?.units.find((x) => x.level === l.matchedUnitLevel) ?? p?.units[0];
+          return {
+            rowKey: l.rowId ?? String(idx),
+            productId: l.matchedProductId ?? null,
+            batchNo: l.batchNo,
+            expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
+            qtyBase: (l.receivedQty + l.freeQty) * (u?.baseQty ?? l.packBaseQty),
+            willBeAuto: l.noBatchOnInvoice === true && !normalizeBatchNo(l.batchNo),
+          };
+        }),
+        existingBatches,
+        batchChoices,
+      );
+      const open = pendingQuestions(plan);
+      if (open.length > 0) {
+        const first = plan.findIndex((x) => x.action === 'ask');
+        setErrorBanner(
+          `Line ${String(first + 1)}: this batch is already in stock${open.length > 1 ? ` (and ${String(open.length - 1)} more line(s))` : ''}. Choose what to do with it under the line before posting.`,
+        );
+        return;
+      }
+      const batchIdByRow = new Map<string, string>();
       const grnLines = draft.lines.map((l, idx) => {
         const prod = l.matchedProductId ? productById.get(l.matchedProductId) : undefined;
         const unit = prod?.units.find((u) => u.level === l.matchedUnitLevel) ?? prod?.units[0];
@@ -727,11 +1207,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             : 0;
         const rowKey = l.rowId ?? String(idx);
         const acceptedSell = acceptedSellPrices[rowKey];
+        const step = plan[idx];
+        let batchId = `batch-${generateUlid()}`;
+        let lineExpiry = l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso);
+        if (step?.action === 'existing') {
+          batchId = step.existing.id;
+          // The batch's own expiry governs; staff chose it over the invoice's.
+          lineExpiry = step.existing.expiryDate;
+        } else if (step?.action === 'same_note') {
+          batchId = batchIdByRow.get(step.withRow) ?? batchId;
+          // One batch has one expiry: the earlier line's, never the earliest by accident.
+          lineExpiry = step.expiryDate;
+        }
+        batchIdByRow.set(rowKey, batchId);
 
         return {
           lineId: `gl-${generateUlid()}`,
           movementId: `mov-grn-${generateUlid()}`,
-          batchId: `batch-${generateUlid()}`,
+          batchId,
           productId: l.matchedProductId ?? '',
           description: l.description || prod?.brandName || 'Item',
           packText: l.packText,
@@ -746,7 +1239,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           lineTotalUgx: l.lineTotalUgx,
           batchNo: autoNos.get(idx) ?? normalizeBatchNo(l.batchNo),
           ...(autoNos.has(idx) ? { batchAuto: true } : {}),
-          expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
+          expiryDate: lineExpiry,
           gtin: l.gtin ?? null,
           discrepancyReason: l.discrepancyReason ?? null,
           verified: l.verified,
@@ -811,7 +1304,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       );
       setDraft(emptyDraft());
       setConfidences([]);
+      setBatchChoices({});
       setAcceptedSellPrices({});
+      setPhotoSession(null);
+      setCloudSession(null);
+      setPhotoLayoutDraft(null);
+      setPhotoOverride(null);
       await loadReferenceData();
       onGrnPosted?.();
     } catch (err) {
@@ -857,6 +1355,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       data-testid="receiving-view"
       className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-5"
     >
+      {readingFlow.dialog}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Receive stock</h2>
@@ -922,8 +1421,33 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             onClick={() => photoInputRef.current?.click()}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            Photo OCR (T1)
+            Read invoice photo
           </button>
+          <ReadingToggle testId="grn-reading" />
+          {(photoSession || cloudSession) && (
+            <>
+              <input
+                ref={photoNextPageInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                data-testid="grn-photo-next-page-input"
+                className="hidden"
+                onChange={(e) => {
+                  void handlePhotoUpload(e.target.files?.[0] ?? null, true);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                data-testid="grn-photo-next-page"
+                onClick={() => photoNextPageInputRef.current?.click()}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                + Next page (photo)
+              </button>
+            </>
+          )}
 
           {onNewProduct && (
             <button
@@ -940,7 +1464,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             type="button"
             data-testid="grn-add-line-btn"
             onClick={addManualLine}
-            className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
+            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
           >
             + Add Line
           </button>
@@ -968,6 +1492,78 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         >
           {errorBanner}
         </div>
+      )}
+      {photoSession && photoLayoutDraft && (
+        <details
+          data-testid="grn-photo-columns"
+          className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-700"
+        >
+          <summary className="cursor-pointer font-medium">
+            Photo columns{' '}
+            {photoSession.sources[0] === 'template'
+              ? '(this supplier\u2019s remembered layout)'
+              : photoSession.sources[0] === 'override'
+                ? '(set by you)'
+                : '(found in the table header)'}
+            {photoSession.pages.length > 1
+              ? ` \u2022 ${String(photoSession.pages.length)} pages`
+              : ''}
+          </summary>
+          <div className="mt-2 space-y-2">
+            <p className="text-slate-500">
+              Left to right as they appear on the invoice. If a column is wrong, change what it
+              holds, read the invoice again, and remember it for this supplier&rsquo;s next photo.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {photoLayoutDraft.columns.map((col, ci) => (
+                <label key={`${col.key}-${String(ci)}`} className="flex items-center gap-1">
+                  <span className="text-slate-400">{String(ci + 1)}</span>
+                  <select
+                    data-testid={`grn-photo-col-${String(ci)}`}
+                    value={col.key}
+                    onChange={(e) =>
+                      setPhotoLayoutDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              columns: prev.columns.map((c, i) =>
+                                i === ci ? { ...c, key: e.target.value as PhotoColumnKey } : c,
+                              ),
+                            }
+                          : prev,
+                      )
+                    }
+                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5"
+                  >
+                    {PHOTO_COLUMN_KEYS.map((k) => (
+                      <option key={k} value={k}>
+                        {PHOTO_COLUMN_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="grn-photo-columns-apply"
+                onClick={() => void applyPhotoColumns()}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium hover:bg-slate-50"
+              >
+                Read again with these columns
+              </button>
+              <button
+                type="button"
+                data-testid="grn-photo-columns-save"
+                onClick={() => void savePhotoLayout()}
+                className="rounded-md bg-[var(--brand-primary-700)] px-2.5 py-1 font-medium text-white hover:opacity-95"
+              >
+                Columns are right: remember for this supplier
+              </button>
+            </div>
+          </div>
+        </details>
       )}
       {scanConflict && (
         <div
@@ -1107,11 +1703,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               }
               onKeyDown={(e) => {
                 // GS1 group separator from a HID scanner (Ctrl+], keyCode 29, \x1d) => FNC1
-                if (isGroupSeparatorKey(e.nativeEvent, readGroupSeparatorSubstitute())) {
-                  e.preventDefault();
-                  setScanTickInput((v) => v + GS1_FNC1);
-                  return;
-                }
+                if (handleGs1Key(e, (c) => setScanTickInput((v) => v + c))) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   handleScanToTick(scanTickInput);
@@ -1266,275 +1858,408 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   const suggestedSell = suggestSellingPriceUgx(line.unitCostUgx, markupPct, 100);
                   const acceptedSell = acceptedSellPrices[rowKey] ?? null;
                   return (
-                    <tr key={rowKey} data-testid={`grn-line-${String(idx)}`} className="align-top">
-                      <td className="py-2 px-1.5">
-                        <input
-                          type="checkbox"
-                          data-testid={`grn-line-verify-${String(idx)}`}
-                          aria-label={`Verify line ${String(idx + 1)}`}
-                          checked={line.verified}
-                          onChange={(e) => updateLine(idx, { verified: e.target.checked })}
-                        />
-                      </td>
-                      <td className="py-2 px-1.5 space-y-1 min-w-48">
-                        <input
-                          type="text"
-                          value={line.description}
-                          placeholder="Item description"
-                          onChange={(e) => updateLine(idx, { description: e.target.value })}
-                          className={`w-full rounded border px-2 py-1 text-xs ${
-                            isLowConf(idx, 'description')
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        <select
-                          data-testid={`grn-line-product-${String(idx)}`}
-                          value={line.matchedProductId ?? ''}
-                          onChange={(e) => {
-                            if (e.target.value === NEW_PRODUCT_OPTION) {
-                              startNewProduct(line, idx);
-                              return;
-                            }
-                            const prodId = e.target.value || null;
-                            const prod = catalogue.find((p) => p.id === prodId);
-                            const unit =
-                              prod?.units.find((u) => u.baseQty === line.packBaseQty) ??
-                              prod?.units[0];
-                            updateLine(idx, {
-                              matchedProductId: prodId,
-                              matchedUnitLevel: unit?.level ?? null,
-                              matchSource: prodId ? 'manual' : null,
-                              // "No expiry" belongs to a non-medicine: re-matching to anything else drops it.
-                              noExpiry: noExpiryAfterRematch(
-                                line.noExpiry,
-                                prodId,
-                                expiryOptionalIds,
-                              ),
-                            });
-                          }}
-                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                        >
-                          {onNewProduct && (
-                            <option value={NEW_PRODUCT_OPTION}>+ New product…</option>
-                          )}
-                          <option value="">-- Match Catalogue Product --</option>
-                          {catalogue.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.brandName}
-                              {p.strength ? ` ${p.strength}` : ''}
-                              {p.genericName ? ` (${p.genericName})` : ''}
-                            </option>
-                          ))}
-                        </select>
-                        {matchedProd && matchedProd.units.length > 0 && (
+                    <Fragment key={rowKey}>
+                      <tr data-testid={`grn-line-${String(idx)}`} className="align-top">
+                        <td className="py-2 px-1.5">
+                          <input
+                            type="checkbox"
+                            data-testid={`grn-line-verify-${String(idx)}`}
+                            aria-label={`Verify line ${String(idx + 1)}`}
+                            checked={line.verified}
+                            onChange={(e) => updateLine(idx, { verified: e.target.checked })}
+                          />
+                        </td>
+                        <td className="py-2 px-1.5 space-y-1 min-w-48">
+                          <input
+                            type="text"
+                            value={line.description}
+                            placeholder="Item description"
+                            onChange={(e) => updateLine(idx, { description: e.target.value })}
+                            className={`w-full rounded border px-2 py-1 text-xs ${
+                              isLowConf(idx, 'description')
+                                ? 'border-amber-400 bg-amber-50'
+                                : 'border-slate-300'
+                            }`}
+                          />
                           <select
-                            data-testid={`grn-line-unit-${String(idx)}`}
-                            value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
-                            onChange={(e) =>
-                              updateLine(idx, { matchedUnitLevel: e.target.value || null })
-                            }
-                            className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                            data-testid={`grn-line-product-${String(idx)}`}
+                            value={line.matchedProductId ?? ''}
+                            onChange={(e) => {
+                              if (e.target.value === NEW_PRODUCT_OPTION) {
+                                startNewProduct(line, idx);
+                                return;
+                              }
+                              const prodId = e.target.value || null;
+                              const prod = catalogue.find((p) => p.id === prodId);
+                              const unit =
+                                prod?.units.find((u) => u.baseQty === line.packBaseQty) ??
+                                prod?.units[0];
+                              updateLine(idx, {
+                                matchedProductId: prodId,
+                                matchedUnitLevel: unit?.level ?? null,
+                                matchSource: prodId ? 'manual' : null,
+                                // "No expiry" belongs to a non-medicine: re-matching to anything else drops it.
+                                noExpiry: noExpiryAfterRematch(
+                                  line.noExpiry,
+                                  prodId,
+                                  expiryOptionalIds,
+                                ),
+                              });
+                            }}
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                           >
-                            {matchedProd.units.map((u) => (
-                              <option key={u.level} value={u.level}>
-                                Unit: {u.name} ({String(u.baseQty)} base)
+                            {onNewProduct && (
+                              <option value={NEW_PRODUCT_OPTION}>+ New product…</option>
+                            )}
+                            <option value="">-- Match Catalogue Product --</option>
+                            {catalogue.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.brandName}
+                                {p.strength ? ` ${p.strength}` : ''}
+                                {p.genericName ? ` (${p.genericName})` : ''}
                               </option>
                             ))}
                           </select>
-                        )}
-                        {line.matchSource && (
-                          <div className="text-[10px] text-teal-700">
-                            Matched via {line.matchSource}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 w-20">
-                        <input
-                          type="text"
-                          value={line.packText}
-                          onChange={(e) => {
-                            const p = normalizePack(e.target.value);
-                            updateLine(idx, { packText: e.target.value, packBaseQty: p.baseQty });
-                          }}
-                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs"
-                        />
-                        <div className="text-[10px] text-slate-400 mt-0.5">
-                          {String(line.packBaseQty)} base
-                        </div>
-                      </td>
-                      <td className="py-2 px-1.5 w-24">
-                        <input
-                          type="text"
-                          data-testid={`grn-line-batch-${String(idx)}`}
-                          value={line.batchNo}
-                          placeholder={line.noBatchOnInvoice ? 'From the pack' : 'Batch No'}
-                          onChange={(e) => updateLine(idx, { batchNo: e.target.value })}
-                          className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
-                            isLowConf(idx, 'batchNo')
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        <label
-                          className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
-                          title="The invoice shows no batch number. Scan the pack or type the batch from it when you tick the line. If the pack has none either, an automatic batch id is made (when the owner allows it) and flagged. The expiry is still required."
-                        >
+                          {line.referenceSuggestions &&
+                            line.referenceSuggestions.length > 0 &&
+                            !matchedProd && (
+                              <div
+                                data-testid={`grn-line-suggestions-${String(idx)}`}
+                                className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
+                              >
+                                <span>Did you mean:</span>
+                                {line.referenceSuggestions.slice(0, 3).map((sg) => (
+                                  <button
+                                    key={`${sg.source}-${sg.refId}`}
+                                    type="button"
+                                    disabled={!onNewProduct}
+                                    title={`${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 100))}% \u2014 starts a new product from it; you check it first`}
+                                    onClick={() => startNewProductFromSuggestion(line, idx, sg)}
+                                    className="rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                  >
+                                    {sg.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          {readerFlags.reference &&
+                            ndaEntries.length > 0 &&
+                            !matchedProd &&
+                            line.referenceSuggestions === undefined &&
+                            line.description.trim() !== '' && (
+                              <button
+                                type="button"
+                                data-testid={`grn-line-suggest-${String(idx)}`}
+                                onClick={() => suggestForLine(idx)}
+                                className="text-[11px] text-slate-500 underline hover:text-slate-700"
+                              >
+                                Suggest names from the NDA register
+                              </button>
+                            )}
+                          {line.arithmetic === 'mismatch' && (
+                            <p
+                              data-testid={`grn-line-arith-${String(idx)}`}
+                              className="text-[11px] text-amber-700"
+                            >
+                              Quantity &times; rate does not equal the amount: check all three.
+                            </p>
+                          )}
+                          {line.batchStruck && (
+                            <p className="text-[11px] text-amber-700">
+                              The batch was crossed out on the invoice: check it against the pack.
+                            </p>
+                          )}
+                          {matchedProd && matchedProd.units.length > 0 && (
+                            <select
+                              data-testid={`grn-line-unit-${String(idx)}`}
+                              value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
+                              onChange={(e) =>
+                                updateLine(idx, { matchedUnitLevel: e.target.value || null })
+                              }
+                              className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                            >
+                              {matchedProd.units.map((u) => (
+                                <option key={u.level} value={u.level}>
+                                  Unit: {u.name} ({String(u.baseQty)} base)
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {line.matchSource && (
+                            <div className="text-[10px] text-teal-700">
+                              Matched via {line.matchSource}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 w-20">
                           <input
-                            type="checkbox"
-                            data-testid={`grn-line-nobatch-${String(idx)}`}
-                            checked={line.noBatchOnInvoice === true}
-                            onChange={(e) =>
-                              updateLine(idx, { noBatchOnInvoice: e.target.checked })
-                            }
+                            type="text"
+                            value={line.packText}
+                            onChange={(e) => {
+                              const p = normalizePack(e.target.value);
+                              updateLine(idx, { packText: e.target.value, packBaseQty: p.baseQty });
+                            }}
+                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs"
                           />
-                          No batch on invoice
-                        </label>
-                        {line.noBatchOnInvoice === true && !normalizeBatchNo(line.batchNo) && (
-                          <div
-                            data-testid={`grn-line-autobatch-${String(idx)}`}
-                            title="An automatic batch id is made when you post. A recall cannot find it by batch number."
-                            className="mt-0.5 text-[11px] text-amber-800"
-                          >
-                            {autoBatchAllowed
-                              ? 'auto id when posted'
-                              : 'needs a batch from the pack'}
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {String(line.packBaseQty)} base
                           </div>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 w-28">
-                        <input
-                          type="text"
-                          data-testid={`grn-line-expiry-${String(idx)}`}
-                          value={line.noExpiry ? '' : (line.expiryDate ?? '')}
-                          disabled={line.noExpiry === true}
-                          placeholder={line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const norm = normalizeExpiry(raw);
-                            updateLine(idx, { expiryDate: norm ?? (raw || null) });
-                          }}
-                          className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
-                            isLowConf(idx, 'expiryDate')
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        {showNoExpiryTick(line, expiryOptionalIds) && (
+                        </td>
+                        <td className="py-2 px-1.5 w-24">
+                          <input
+                            type="text"
+                            data-testid={`grn-line-batch-${String(idx)}`}
+                            value={line.batchNo}
+                            placeholder={line.noBatchOnInvoice ? 'From the pack' : 'Batch No'}
+                            onChange={(e) => {
+                              clearPackFlag(idx, 'batch');
+                              updateLine(idx, { batchNo: e.target.value });
+                            }}
+                            className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                              isLowConf(idx, 'batchNo')
+                                ? 'border-amber-400 bg-amber-50'
+                                : 'border-slate-300'
+                            }`}
+                          />
+                          {line.rowId && packFilled[line.rowId]?.batch === true && (
+                            <div
+                              data-testid={`grn-line-batch-frompack-${String(idx)}`}
+                              className="mt-0.5 text-[11px] text-slate-500"
+                            >
+                              from the pack code
+                            </div>
+                          )}
                           <label
                             className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
-                            title="Gloves, cannulas and similar items often carry no expiry date. This is only offered for items that are not medicines: a medicine always needs its expiry."
+                            title="The invoice shows no batch number. Scan the pack or type the batch from it when you tick the line. If the pack has none either, an automatic batch id is made (when the owner allows it) and flagged. The expiry is still required."
                           >
                             <input
                               type="checkbox"
-                              data-testid={`grn-line-noexpiry-${String(idx)}`}
-                              checked={line.noExpiry === true}
-                              onChange={(e) => updateLine(idx, { noExpiry: e.target.checked })}
+                              data-testid={`grn-line-nobatch-${String(idx)}`}
+                              checked={line.noBatchOnInvoice === true}
+                              onChange={(e) =>
+                                updateLine(idx, { noBatchOnInvoice: e.target.checked })
+                              }
                             />
-                            No expiry
+                            No batch on invoice
                           </label>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 space-y-1 w-32">
-                        <div className="flex gap-1">
+                          {line.noBatchOnInvoice === true && !normalizeBatchNo(line.batchNo) && (
+                            <div
+                              data-testid={`grn-line-autobatch-${String(idx)}`}
+                              title="An automatic batch id is made when you post. A recall cannot find it by batch number."
+                              className="mt-0.5 text-[11px] text-amber-800"
+                            >
+                              {autoBatchAllowed
+                                ? 'auto id when posted'
+                                : 'needs a batch from the pack'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 w-28">
                           <input
-                            type="number"
-                            min={0}
-                            title="Invoiced qty"
-                            value={line.invoicedQty}
+                            type="text"
+                            data-testid={`grn-line-expiry-${String(idx)}`}
+                            value={line.noExpiry ? '' : (line.expiryDate ?? '')}
+                            disabled={line.noExpiry === true}
+                            placeholder={line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'}
                             onChange={(e) => {
-                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                              updateLine(idx, { invoicedQty: n, receivedQty: n });
+                              const raw = e.target.value;
+                              clearPackFlag(idx, 'expiry');
+                              const norm = normalizeExpiry(raw);
+                              updateLine(idx, { expiryDate: norm ?? (raw || null) });
                             }}
-                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                              isLowConf(idx, 'expiryDate')
+                                ? 'border-amber-400 bg-amber-50'
+                                : 'border-slate-300'
+                            }`}
                           />
-                          <input
-                            type="number"
-                            min={0}
-                            title="Received qty"
-                            value={line.receivedQty}
-                            onChange={(e) => {
-                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                              updateLine(idx, { receivedQty: n });
-                            }}
-                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            title="Free qty"
-                            value={line.freeQty}
-                            onChange={(e) => {
-                              const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                              updateLine(idx, { freeQty: n });
-                            }}
-                            className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
-                          />
-                        </div>
-                        {line.receivedQty !== line.invoicedQty && (
-                          <select
-                            value={line.discrepancyReason ?? ''}
-                            onChange={(e) =>
-                              updateLine(idx, {
-                                discrepancyReason:
-                                  (e.target.value as DraftInvoiceLine['discrepancyReason']) || null,
-                              })
-                            }
-                            className="w-full rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[11px]"
-                          >
-                            <option value="">Discrepancy reason...</option>
-                            <option value="short">Short delivery</option>
-                            <option value="damaged">Damaged</option>
-                            <option value="wrong_item">Wrong item</option>
-                            <option value="over">Over delivery</option>
-                          </select>
-                        )}
-                      </td>
-                      <td className="py-2 px-1.5 w-24">
-                        <input
-                          type="number"
-                          min={0}
-                          value={line.unitCostUgx}
-                          onChange={(e) =>
-                            updateLine(idx, {
-                              unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                            })
-                          }
-                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
-                        />
-                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                          = {formatUgx(ugx(line.lineTotalUgx))}
-                        </div>
-                      </td>
-                      <td className="py-2 px-1.5 w-28">
-                        <div className="font-mono text-slate-700">
-                          {formatUgx(ugx(suggestedSell))}
-                        </div>
-                        <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
-                          <input
-                            type="checkbox"
-                            checked={acceptedSell !== null}
-                            onChange={(e) =>
-                              setAcceptedSellPrices((prev) => ({
+                          <div className="mt-1">
+                            <PackPhotoButton
+                              testId={`grn-photo-${String(idx)}`}
+                              busy={photo.busy}
+                              label="Photo"
+                              reading="chip"
+                              onFile={(f) => {
+                                const id = line.rowId ?? generateUlid();
+                                if (!line.rowId) updateLine(idx, { rowId: id });
+                                setPhotoRow(id);
+                                void photo.read(f);
+                              }}
+                            />
+                          </div>
+                          <BatchMergeNote
+                            step={mergePlan[idx]}
+                            index={idx}
+                            batchNo={line.batchNo}
+                            invoiceExpiry={line.expiryDate ?? ''}
+                            onChoose={(choice) =>
+                              setBatchChoices((prev) => ({
                                 ...prev,
-                                [rowKey]: e.target.checked ? suggestedSell : null,
+                                [choiceKey({
+                                  rowKey: line.rowId ?? String(idx),
+                                  productId: line.matchedProductId ?? null,
+                                  batchNo: line.batchNo,
+                                  expiryDate: line.noExpiry
+                                    ? NO_EXPIRY_DATE
+                                    : (line.expiryDate ?? asOfDateIso),
+                                })]: choice,
                               }))
                             }
+                            onCorrectExpiry={() =>
+                              document
+                                .querySelector<HTMLInputElement>(
+                                  `[data-testid="grn-line-expiry-${String(idx)}"]`,
+                                )
+                                ?.focus()
+                            }
                           />
-                          Update sell price
-                        </label>
-                      </td>
-                      <td className="py-2 px-1">
-                        <button
-                          type="button"
-                          onClick={() => removeLine(idx)}
-                          className="text-slate-400 hover:text-red-600"
-                          title="Remove line"
-                        >
-                          ✕
-                        </button>
-                      </td>
-                    </tr>
+                          {line.rowId && packFilled[line.rowId]?.expiry === true && (
+                            <div
+                              data-testid={`grn-line-expiry-frompack-${String(idx)}`}
+                              className="mt-0.5 text-[11px] text-slate-500"
+                            >
+                              from the pack code
+                            </div>
+                          )}
+                          {showNoExpiryTick(line, expiryOptionalIds) && (
+                            <label
+                              className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
+                              title="Gloves, cannulas and similar items often carry no expiry date. This is only offered for items that are not medicines: a medicine always needs its expiry."
+                            >
+                              <input
+                                type="checkbox"
+                                data-testid={`grn-line-noexpiry-${String(idx)}`}
+                                checked={line.noExpiry === true}
+                                onChange={(e) => updateLine(idx, { noExpiry: e.target.checked })}
+                              />
+                              No expiry
+                            </label>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 space-y-1 w-32">
+                          <div className="flex gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              title="Invoiced qty"
+                              value={line.invoicedQty}
+                              onChange={(e) => {
+                                const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                                updateLine(idx, { invoicedQty: n, receivedQty: n });
+                              }}
+                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              title="Received qty"
+                              value={line.receivedQty}
+                              onChange={(e) => {
+                                const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                                updateLine(idx, { receivedQty: n });
+                              }}
+                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              title="Free qty"
+                              value={line.freeQty}
+                              onChange={(e) => {
+                                const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                                updateLine(idx, { freeQty: n });
+                              }}
+                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                            />
+                          </div>
+                          {line.receivedQty !== line.invoicedQty && (
+                            <select
+                              value={line.discrepancyReason ?? ''}
+                              onChange={(e) =>
+                                updateLine(idx, {
+                                  discrepancyReason:
+                                    (e.target.value as DraftInvoiceLine['discrepancyReason']) ||
+                                    null,
+                                })
+                              }
+                              className="w-full rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[11px]"
+                            >
+                              <option value="">Discrepancy reason...</option>
+                              <option value="short">Short delivery</option>
+                              <option value="damaged">Damaged</option>
+                              <option value="wrong_item">Wrong item</option>
+                              <option value="over">Over delivery</option>
+                            </select>
+                          )}
+                        </td>
+                        <td className="py-2 px-1.5 w-24">
+                          <input
+                            type="number"
+                            min={0}
+                            value={line.unitCostUgx}
+                            onChange={(e) =>
+                              updateLine(idx, {
+                                unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
+                              })
+                            }
+                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
+                          />
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                            = {formatUgx(ugx(line.lineTotalUgx))}
+                          </div>
+                        </td>
+                        <td className="py-2 px-1.5 w-28">
+                          <div className="font-mono text-slate-700">
+                            {formatUgx(ugx(suggestedSell))}
+                          </div>
+                          <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={acceptedSell !== null}
+                              onChange={(e) =>
+                                setAcceptedSellPrices((prev) => ({
+                                  ...prev,
+                                  [rowKey]: e.target.checked ? suggestedSell : null,
+                                }))
+                              }
+                            />
+                            Update sell price
+                          </label>
+                        </td>
+                        <td className="py-2 px-1">
+                          <button
+                            type="button"
+                            onClick={() => removeLine(idx)}
+                            className="text-slate-400 hover:text-red-600"
+                            title="Remove line"
+                          >
+                            ✕
+                          </button>
+                        </td>
+                      </tr>
+                      {photoRow === rowKey && (
+                        <tr>
+                          <td colSpan={9} className="px-2 pb-3">
+                            <PackPhotoPanel
+                              photo={photo}
+                              testId={`grn-photo-${String(idx)}`}
+                              onUseBatch={(v) => {
+                                clearPackFlag(idx, 'batch');
+                                updateLine(idx, { batchNo: v });
+                              }}
+                              onUseExpiry={(label) => {
+                                clearPackFlag(idx, 'expiry');
+                                updateLine(idx, {
+                                  expiryDate: normalizeExpiry(label) ?? label,
+                                  noExpiry: false,
+                                });
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })
               )}
@@ -1613,7 +2338,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           data-testid="grn-post-btn"
           disabled={!validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()}
           onClick={() => void handlePostGrn()}
-          className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
+          className="rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
         >
           Post GRN &amp; Receive Stock
         </button>
@@ -1627,15 +2352,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           </h3>
           <ul data-testid="recent-grns-list" className="divide-y divide-slate-100 text-xs">
             {recentGrns.map((g) => (
-              <li key={g.id} className="py-1.5 flex items-center justify-between">
-                <div>
-                  <span className="font-mono font-semibold text-slate-900">{g.grnNo}</span>
-                  <span className="ml-2 text-slate-600">{g.supplierName}</span>
-                  <span className="ml-2 text-slate-400">Inv: {g.invoiceNo}</span>
+              <li key={g.id} className="py-1.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="font-mono font-semibold text-slate-900">{g.grnNo}</span>
+                    <span className="ml-2 text-slate-600">{g.supplierName}</span>
+                    <span className="ml-2 text-slate-400">Inv: {g.invoiceNo}</span>
+                  </div>
+                  <span className="font-mono font-medium text-slate-800">
+                    {formatUgx(ugx(g.totalUgx))}
+                  </span>
                 </div>
-                <span className="font-mono font-medium text-slate-800">
-                  {formatUgx(ugx(g.totalUgx))}
-                </span>
+                <GrnRecordPanel grnId={g.id} />
               </li>
             ))}
           </ul>

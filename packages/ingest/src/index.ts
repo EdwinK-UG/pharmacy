@@ -1,15 +1,37 @@
 export { buildConsentedCaptureBundle } from './capture-kit.js';
-export { clusterTokensIntoRows, reconstructInvoiceFromPositionedTokens } from './layout.js';
+export { draftFromCloudInvoice, type CloudInvoiceInput } from './cloud-draft.js';
+export {
+  clusterTokensIntoRows,
+  estimateHeaderSlope,
+  estimateRowSlope,
+  NO_RECONSTRUCT_FLAGS,
+  PHOTO_COLUMN_KEYS,
+  parsePhotoLayout,
+  reconstructInvoiceFromPages,
+  reconstructInvoiceFromPositionedTokens,
+  serializePhotoLayout,
+  type PhotoColumn,
+  type PhotoColumnKey,
+  type PhotoColumnLayout,
+  type ReconstructFlags,
+  type ReconstructOptions,
+  type ReconstructResult,
+} from './layout.js';
 export {
   matchInvoiceLine,
   type LearnedSupplierAlias,
   type MatchableProduct,
   type ProductMatchCandidate,
   type ProductMatchResult,
+  type ReferenceData,
 } from './matcher.js';
 export {
   batchNoKey,
   batchNosEqual,
+  cleanBatchCell,
+  expiryNeededRepair,
+  normalizeExpiryYearMonth,
+  type CleanBatchCell,
   normalizeBatchNo,
   normalizeDescriptionKey,
   normalizeExpiry,
@@ -42,6 +64,7 @@ export type {
   Extractor,
   ImageOrPdf,
   PositionedTextToken,
+  ReferenceSuggestion,
 } from './types.js';
 export {
   suggestSellingPriceUgx,
@@ -51,3 +74,48 @@ export {
   type ValidationCode,
   type ValidationSeverity,
 } from './validator.js';
+export {
+  browserRasterCodec,
+  createPaddleOcrEngine,
+  DEFAULT_READER_FLAGS,
+  describeReaderFlags,
+  LOCAL_PADDLE_ASSETS,
+  ocrItemsToTokens,
+  parseOcrMaxSide,
+  parseReaderFlags,
+  preprocessPhoto,
+  READER_FLAG_NAMES,
+  READER_FLAGS_ALL,
+  READER_FLAGS_NONE,
+  readInvoicePhotos,
+  readPhotoPages,
+  rereadFromTokens,
+  type OcrBoxItem,
+  type OcrEngine,
+  type PaddleAssetPaths,
+  type PagePreprocessInfo,
+  type PhotoPageResult,
+  type PhotoReadOptions,
+  type PhotoReadResult,
+  type RasterCodec,
+  type ReaderFlags,
+} from './photo-reader.js';
+export { suppressBlueInk, type BlueInkOptions, type BlueInkResult } from './blue-ink.js';
+export {
+  deskewDocument,
+  homographyFrom4,
+  rotateImage,
+  warpPerspective,
+  type DeskewOptions,
+  type DeskewResult,
+  type Quad,
+} from './deskew.js';
+export { createImage, type RasterImage } from './image.js';
+export {
+  candidateTurns,
+  looksUpright,
+  orientationStats,
+  ROTATION_MARGIN,
+  type OrientationStats,
+} from './orientation.js';
+export { rotateQuarterTurns } from './image.js';

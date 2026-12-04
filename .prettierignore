@@ -1,4 +1,5 @@
 dist/
+dist-eval/
 coverage/
 playwright-report/
 test-results/

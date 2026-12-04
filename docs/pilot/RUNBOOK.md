@@ -29,6 +29,7 @@ designed to work with none.
 | 12 | Troubleshooting | | |
 | 13 | Windows code signing (to remove the warning later) | You | when you buy a certificate |
 | 14 | Onboarding a pharmacy with no records (count the shelves, in-store barcodes, no-batch invoices) | You and staff | 2 to 3 days |
+| 15 | Updating the app (one click, from inside DawaTill) | You | 5 min |
 | A | Demo script (10 minutes) | | |
 
 **Golden rules for the pilot**
@@ -113,12 +114,13 @@ GitHub → **Actions → Windows Desktop Build (Tauri 2) → Run workflow**:
 
 **Version number.** Each build you will install on a PC that already holds data must carry a
 **higher version** than the one installed, or Windows treats it as the same program. The version is
-`0.2.0` today, kept in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`
+`0.3.0` today, kept in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`
 (and its lock file) and `apps/desktop/package.json`. Ask your computer helper to raise all four
 together before a release build; a check (`pnpm test:scripts`) fails when they disagree.
 
 After about 15 minutes, open the finished run and download the artifact
-**`dawa-pos-windows-installer-titanium`**. Inside is one `.exe` file named after the brand: this is
+**`dawa-pos-windows-installer-titanium`**. (This is the **first** install. Once a pharmacy runs a build
+that contains the updater, later versions arrive from inside the app: §15.) Inside is one `.exe` file named after the brand: this is
 the installer. Copy it to a USB stick.
 
 (The logo is still pending: the installer shows the pharmacy name as a text logo. When you have the
@@ -372,6 +374,33 @@ DawaTill prints through the **Windows print dialog** at the exact paper size, or
 background, so printing never holds up the next sale; if a print fails, the POS shows it and
 **Reprint**.
 
+### 7.0 Choose the printer model first
+
+In the POS open **… (More) → Print setup**. At the top, pick the **Receipt printer model** and the
+**Label printer model** from the list. Choosing a model fills in sensible settings for it, and you can
+change any of them afterwards:
+
+| What it sets | For |
+|---|---|
+| Characters per line (58 mm is about 32, 80 mm is 42 to 48), code page | the receipt |
+| At the end of a receipt: cut (partial or full), or **No cutter** (tear off by hand) | the receipt |
+| Cash drawer: opens only on a sale that includes cash (pin 2 is the usual; pin 5 for a few drawers) | the receipt |
+| Receipt footer: a line of your own words above "Thank you" (optional, up to 120 characters) | the receipt |
+| Language (TSPL), resolution (203 dpi, or 300) and label size | the label printer |
+
+- **Receipt (ESC/POS):** Xprinter XP-58, XP-80 / XP-80C, XP-Q80; Epson TM-T20, TM-T82; Rongta RP80,
+  RP58; Gprinter GP-58, GP-80; HPRT TP805; or **Generic 58 mm / Generic 80 mm** for any other. **Generic
+  80 mm** is exactly what the app did before models existed (42 characters, partial cut, no drawer).
+- **Label (TSPL):** Xprinter XP-365B, XP-420B; TSC TE200; Gprinter GP-1324D; or **Generic label printer
+  (TSPL)**. Only 50 x 30 and 60 x 40 mm labels are offered. **Zebra (ZPL) is listed as "not supported
+  yet"** and cannot be chosen.
+- The values are the models' usual ones, not a promise: always press **Test receipt** / **Test label**
+  (§7.3) and fix what is off. The test receipt prints a line of the chosen width, so you can see if the
+  right edge is cut, and it opens the cash drawer if one is set up. A test shows the same thing on every
+  printer: if a model's cut or width is wrong, correct it in the boxes below the picker.
+- This is a setting of **this computer** (kept in the browser or the desktop app); it is not shared
+  with another till.
+
 ### 7.1 Receipt printer (80 mm)
 
 1. Install the printer's Windows driver and make a test page from Windows.
@@ -450,6 +479,22 @@ size chosen in Print setup (50 x 30 mm or 60 x 40 mm). Check, and write down:
 Then make a real sale with a dose typed (`1x3x5`) and check the dispensing label as in §7.2 step 4.
 If a long dose does not fit one label it **continues on a second label** that says so: nothing is
 cut off.
+
+### 7.5 Setup template: configure a new client in one step
+
+**Users → (your password) → Setup template** (owner):
+
+- **Save setup template** writes one small file (`dawatill-setup.json`) with: the printer models and their
+  settings, the receipt footer, the alert levels (global and per-category rules) and the roles you changed.
+  It holds **no people, sales, products, stock, customers, licence, printer names or dispenser initials**,
+  so it can be e-mailed. Check the receipt footer first: it is your own wording (a phone number, for example).
+- **Load a setup template…** on the new install: pick the file, read the summary (printers, number of alert
+  rules, and for every role exactly which permissions it would gain or lose, sensitive ones marked) and press **Load it**. Alert rules and roles go through the normal steps (they appear in the
+  audit trail, and need the signed-in person's permission); the printer part is stored on that computer, which
+  keeps its own Windows printer names. A file from another version of DawaTill, or anything that is not a
+  setup template, is refused with a plain message and changes nothing.
+- Typical order for a new client: install, activate (§1), create the owner, **load the setup template**,
+  choose the Windows printers in Print setup (§7.3), press the two test buttons.
 
 ---
 
@@ -595,6 +640,7 @@ Do these once, with nothing else running, and write the numbers in. Send the pag
 | 2 | Scan to line | Scan 10 packs, one after another | < 100 ms each (line appears as the beep ends) | |
 | 3 | 3-item cash sale | Stopwatch: scan 3 packs, press **F9** (exact cash), receipt starts printing | < 10 s, at most 12 keystrokes/scans | |
 | 4 | Cold start | Close the app. Stopwatch: open it, sign in, search works | < 3 s desktop | |
+|  | (cold start, in the app) | After that start, open **Backups, Speed check**: the line **This start-up** shows the seconds to the sign-in screen and to a ready Sell search on this PC. Send it with the stopwatch time. | sign-in screen < 1.8 s | |
 | 4b | Receipt to next scan | After a sale's receipt starts printing, scan the next pack at once | the line appears at once (< 1 s) | |
 | 5 | **Speed check** | **Backups → Speed check → Run**. Write each row: PIN check, 20,000-product search build and p95, backup passphrase (Argon2id); the report rows are "on your current data" (a small ledger now: note them, do not treat green as proof) | PIN check < 0.5 s; search p95 < 50 ms; Argon2id < 10 s; reports < 5 s | PIN ___ ms · search ___ ms · Argon2id ___ s · sales by day ___ s · by product ___ s · by category ___ s · by staff ___ s · valuation ___ s |
 | 6 | Snapshot time | **Back up now to a file** and read the time and size in the note | note the number | ___ s, ___ MB |
@@ -657,6 +703,10 @@ Notes:
 | Reports page missing for a user | Their role lacks **"Open business reports"** (§5) |
 | PC very slow | Close other programs. Check free disk space (needs at least 2 GB). Run the **Speed check** (§11) and send the numbers |
 | Power cut during a sale | Restart. A sale that was completed is there; a half-built cart is restored |
+| Updates: "Updates from inside the app are not set up in this copy" | This copy was built without the update key (older or test build). Install the newest installer once (§15.2); after that **Update now** works |
+| Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
+| Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
+| Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
 | Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
 
 ---
@@ -698,7 +748,7 @@ and some supplier invoices with **no batch numbers**. Everything below works wit
 1. Day 1, morning: set up as in §2 to §9. Sign in as the **owner**.
 2. Create products by **typing a name** and picking from the drug dictionary (§14.1). Never type a
    whole product by hand if the dictionary has it.
-3. **Count the stock section by section** while you sell (§14.2). **Fast movers first**: the shelf
+3. **Count the stock section by section** while you sell (§14.2; with staff phones and no scanner, §14.2a). **Fast movers first**: the shelf
    behind the counter and the fridge, the 50 or so items sold every day. Those are the ones the
    till needs most.
 4. **The rest over the next two or three days**: one shelf at a time, five to ten minutes at a time
@@ -742,6 +792,11 @@ by itself.
    first, then register entries that are not yet in your catalogue (marked **New · from NDA
    register**). A product that is not in the catalogue is created right there, prefilled from the
    register (§14.1) and with its price set by you.
+   **A pack with a 2D code (GS1 DataMatrix)**: scan the 2D code instead of typing. It finds the
+   product by its barcode and fills the **batch** and **expiry** from the pack; both are marked
+   *from the pack code* and stay editable (editing one removes its mark). The serial number in the
+   code is never used as a batch. The same happens on **Receive**: scan the box in *Scan-to-tick* and
+   a blank batch or expiry on the matching line is filled and marked.
 3. Enter the **quantity** in any unit (boxes, strips, pieces), the **expiry** (required: type
    `06/2028`), the **batch** if the pack shows one, and the **cost** if you know it (both optional).
    **Enter** adds the line. A pack with no batch number gets an **automatic batch id** (§14.5).
@@ -768,6 +823,76 @@ then subtracts it a second time. Counting every place of the same product togeth
 
 **Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
 cannot be sold; write it off from the stock adjustment.
+
+### 14.2a Count with staff phones (no scanners needed)
+
+Use this when several people count at once and you have no barcode scanner. Each person uses their
+**own Android phone** (Chrome) to scan packs with the camera. The phones **do not need the licence,
+the internet (after the first time) or a cable**, and they **cannot sell, print receipts or change a
+price**: they only count. The count travels as a small file that you send to the computer and
+review there. Several phones can count different shelves at the same time.
+
+**On the computer** (owner or pharmacist), **Products → Count opening stock → Count with phones**:
+
+1. **Save count pack.** This makes one small file with your product names, barcodes and pack sizes.
+   It has **no prices, no sales, no customers and no stock numbers**. Send it to each phone by
+   WhatsApp, Bluetooth or a USB cable. (On some Windows PCs a **Share to a nearby phone** button also
+   appears.)
+2. The same screen shows a **QR code** and a web address. On each phone, open Chrome and scan the
+   code with the camera (or type the address), **while the phone has internet, once**. Then use
+   Chrome's menu **Add to Home screen**. After that the page opens with no internet at all.
+
+**On each phone** (the person counting):
+
+1. Open the page, press **Open the count pack file** and pick the file you were sent.
+2. Type **your name** and the **shelf or section** you are counting. **Start counting**.
+3. **Scan** each pack with the camera (**Scan**), or type the name or barcode. Enter the **quantity**,
+   the **expiry** (`06/2028`) and the **batch** if the pack shows one, exactly as on the computer
+   (§14.2). A pack that has a 2D code fills the batch and expiry for you, marked "from the pack code":
+   check them against the printing. A pack already counted on this phone warns you.
+4. A barcode that is **not in your list** is kept as a **new item**: type its name (suggestions from
+   the drug register appear) and the details; the computer will create it later.
+5. Everything is saved on the phone as you go. If the phone restarts or has no signal, nothing is lost.
+6. When the shelf is done press **Send count**. Choose WhatsApp (or Bluetooth, Drive) and send the file
+   to the computer's owner. If no share list appears, the file is saved in the phone's **Downloads**
+   (open the **Files** app, then Downloads): send it from there. A new shelf: **Start a new section**.
+
+**Back on the computer: Products → Count opening stock → Import a phone count**:
+
+1. Open the file. You see **every line**: the product it matched, quantity, expiry and batch. Nothing
+   has changed yet.
+2. Read the notes in red or amber:
+   - **New item: create the product first.** Press **Create this product…**: the name and barcode
+     are filled in; you **set the price** as for any new product. The line then joins the product.
+   - **Same product, expiry, batch and quantity already counted**, or **This product is already
+     counted elsewhere**: another phone, or the computer, counted it. Exact repeats start unticked.
+   - **Expired**: counted, but blocked from sale (write it off from stock adjustment).
+   - **This product has no such unit**: pick the right unit from the list on that line.
+   - **Counted before the count pack was made**: the phone's clock is probably set wrong (for
+     example a day behind). Each line shows its **counted time**. Sales rung up before that time
+     are treated as already gone from the shelf, so a wrong clock can take them off twice. Fix the
+     phone's date and time, or count again.
+   - **Changed on the phone after it was imported**: someone corrected a line after sending it. The
+     computer keeps what it imported; fix the difference with a stock adjustment.
+3. Untick any line you do not want. Press **Import**. The lines become normal opening stock, the same as
+   if you had counted them on the computer, with the **phone's counting time** and the **counter's
+   name** in the audit (Users → Audit). Anything sold between the time the phone counted and now is
+   taken off automatically, exactly as in §14.2.
+
+Good to know:
+
+- **A file can be imported only once.** If you open it again you are told it was already imported. Lines
+  you left unticked are not imported; ask the phone to send its count again if you want them (lines
+  that were already imported are recognised and skipped, not counted twice).
+- If the computer loses power during an import, open the **same file** again: it carries on where it
+  stopped and does not double anything.
+- An imported line cannot be edited, like any finished section: correct it with a stock adjustment.
+- The count file is checked when you open it. A file that was cut short, changed or damaged on the
+  way is refused with a clear message: ask the phone to send it again.
+- Count a product kept in two places (shelf and back store) in the same sitting, whichever phones are
+  used (§14.2).
+- The phone does not know your sales or prices, and the count pack stays on the phone until you
+  clear Chrome's data for the site.
 
 ### 14.3 Products with no barcode: in-store barcodes
 
@@ -902,6 +1027,78 @@ discontinue or reactivate a product** for it there).
   is open leaves what you typed alone.
 
 ---
+
+## 15. Updating the app (one click, from inside DawaTill)
+
+From version 0.3.0 the app can update itself. You do **not** build an installer and carry it on a USB
+stick any more: you press a button.
+
+### 15.1 For the owner: updating a till
+
+1. Open **More → Licence**. At the bottom, under **Updates**, you see the version you are using.
+2. Press **Check for updates**. If a newer version exists you see its number and **What is new**.
+3. Choose a quiet moment with no customer waiting. The update is about 35 MB, so it can take a few minutes on a slow internet line, and when it is ready the app **closes and opens again by itself**. Finish any sale first and do not sell until it is back.
+4. Press **Update now**, then **Yes, back up and update**.
+   - The app first makes an **encrypted backup file** (the same as **Back up now**). If the backup does
+     not work, **nothing is updated** and the screen tells you why. You must have set your backup
+     passphrase first (§9.1).
+   - It then downloads the update, checks that it is genuine (it must be signed with DawaTill's own key,
+     otherwise it is refused), installs it, closes and opens again by itself.
+5. Sign in as usual. Your products, stock, sales, users, settings and licence are all still there:
+   an update never touches your data file. If the new version changes how data is stored, the app
+   upgrades it the first time it starts, as it always does.
+
+Good to know:
+
+- **Nothing updates by itself.** It only happens when you press **Update now**. The app does not check
+  for an open shift or a sale in progress: that is why the screen asks you to pick a quiet moment. (A
+  half-built cart is restored after the restart, as after a power cut.)
+- **A small button "New version … is ready"** appears at the top when an update exists. The app looks
+  quietly a short while after you sign in, only when the computer is online, and says nothing if it
+  cannot reach the internet. It never slows down selling. Untick **Tell me when an update is available**
+  on the same screen if you prefer not to be told.
+- **No going backwards.** The app refuses an older version than the one it has.
+- Only the **owner** sees the Updates section by default, because an update makes a backup first and backups are an owner permission (§5). If you want a pharmacist to update too, give that role the permission "Set up, run and restore encrypted backups".
+- If the screen says *Updates from inside the app are not set up in this copy*, this copy was built
+  before the update key existed (or is a test copy). Install the newest installer once; after that
+  updates work from inside the app.
+
+### 15.2 For you (the vendor): releasing an update
+
+Each brand has its **own** feed, so Titanium only ever receives Titanium builds (with the real
+licence keys), and the generic installer only generic ones:
+
+| Brand | Feed the app checks |
+|---|---|
+| default (public installer) | `https://downloads.dawatill.app/updates/default/latest.json` |
+| titanium | `https://downloads.dawatill.app/updates/titanium/latest.json` |
+| a future brand `<name>` | `https://downloads.dawatill.app/updates/<name>/latest.json` (add `brand/<name>.json`) |
+
+To release:
+
+1. Raise the version in all four places (§1.3; `pnpm test:scripts` checks they agree).
+2. Optional but kind: write what changed, in plain words, in `apps/desktop/updater/notes/<version>.txt`
+   (for example `0.3.1.txt`). The owner sees it under **What is new**. Without a file the screen says
+   "This version has improvements and fixes."
+3. Merge to the default branch. The workflow **Publish public installer** builds **every** brand pack
+   in `brand/`, signs each update with the update key and publishes it to that brand's feed. A version
+   that is already published is never replaced unless you start the run with **republish** ticked, and a
+   feed never moves back to an older version. (To publish only some brands, set the repository variable
+   `UPDATE_BRANDS`, for example `default,titanium`.)
+4. The next time a pharmacy opens **Licence → Updates** (or after its quiet check), it finds the new version.
+
+**One-time setup:** the update signing key (docs/hosting/CLOUDFLARE.md, "In-app updates", U1 to U6).
+Until it is done the workflow builds the update files and **skips publishing them with a warning**; nothing breaks.
+
+**The first time, Titanium still needs one manual install.** A pharmacy can only update itself from a
+build that already contains the updater. So Titanium's till gets one more installer carried on a USB
+stick (run it over the old one; the data is kept, §12 "newer than this app" explains the rule). After
+that, every later version arrives with **Update now**. The same is true for any other pharmacy that
+installed before 0.3.0.
+
+**Never lose the update key.** Apps trust only the matching public key. If the private key (and its
+password) are lost, installed apps can no longer be updated from inside; you would make a new key and
+carry one more installer to each till. Keep it with the licence key on the USB stick (CLOUDFLARE.md U2).
 
 ## A. Demo script (10 minutes)
 

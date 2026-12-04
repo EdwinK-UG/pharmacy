@@ -20,6 +20,12 @@ import { toPrinterAscii } from './text.js';
  */
 
 export const TSPL_DOTS_PER_MM = 8;
+
+/** Printer resolution: 203 dpi (8 dots/mm, nearly all label printers sold here) or 300 dpi (12 dots/mm). */
+export type LabelDpi = 203 | 300;
+export function dotsPerMm(dpi: LabelDpi | undefined): number {
+  return dpi === 300 ? 12 : TSPL_DOTS_PER_MM;
+}
 const FONT = '1';
 const CHAR_W = 8;
 const CHAR_H = 12;
@@ -37,6 +43,8 @@ export interface TsplOptions {
   density?: number;
   /** Copies of each label (default 1). */
   copies?: number;
+  /** 203 (default) or 300 dpi: the label size and line spacing keep their millimetres. */
+  dpi?: LabelDpi;
 }
 
 /** A TSPL string literal: ASCII only, no quotes or backslashes (they would end or escape it). */
@@ -77,13 +85,16 @@ function labelCommands(
   o: TsplOptions,
 ): string[] {
   const { widthMm, cols, lineDots } = LABEL_SPECS[size];
-  const widthDots = widthMm * TSPL_DOTS_PER_MM;
+  const dpm = dotsPerMm(o.dpi);
+  const widthDots = widthMm * dpm;
+  // Line spacing keeps its millimetres at any resolution (20 dots at 203 dpi).
+  const lineStep = Math.round((lineDots * dpm) / TSPL_DOTS_PER_MM);
   // Centre the text block: `cols` characters of 8 dots inside the label width.
   const x = Math.max(0, Math.floor((widthDots - cols * CHAR_W) / 2));
   const out = header(size, o);
   lines.forEach((line, i) => {
     if (line.text === '') return;
-    const y = TOP_MARGIN + i * lineDots;
+    const y = TOP_MARGIN + i * lineStep;
     out.push(textCommand(x, y, line.text));
     if (line.bold) out.push(textCommand(x + 1, y, line.text));
   });
@@ -128,8 +139,8 @@ export function formatTsplLabels(
  */
 export function formatTsplTestLabel(size: LabelSize, opts: TsplOptions = {}): Uint8Array {
   const { widthMm, heightMm } = LABEL_SPECS[size];
-  const w = widthMm * TSPL_DOTS_PER_MM;
-  const h = heightMm * TSPL_DOTS_PER_MM;
+  const w = widthMm * dotsPerMm(opts.dpi);
+  const h = heightMm * dotsPerMm(opts.dpi);
   const commands = [
     ...header(size, opts),
     `BOX 2,2,${String(w - 3)},${String(h - 3)},2`,

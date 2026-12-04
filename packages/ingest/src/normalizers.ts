@@ -14,6 +14,41 @@ const MONTH_ABBR: Record<string, number> = {
   DEC: 12,
 };
 
+/**
+ * Month number of a printed month token: exact (`SEP`), or read through OCR slips: a digit for a
+ * letter (`0CT`, `5EP`, `N0V`), or ONE wrong letter when only one month fits (`OET`, `NOU`).
+ */
+function lookupMonth(token: string): number | null {
+  const t = token.toUpperCase();
+  const exact = MONTH_ABBR[t];
+  if (exact) return exact;
+  const swapped = t.replace(/0/g, 'O').replace(/5/g, 'S').replace(/8/g, 'B');
+  const viaDigits =
+    MONTH_ABBR[swapped] ?? MONTH_ABBR[t.replace(/1/g, 'I')] ?? MONTH_ABBR[t.replace(/1/g, 'L')];
+  if (viaDigits) return viaDigits;
+  // Common letter slips that would otherwise make two months equally close (`JUI` -> JUL not JUN,
+  // `MAV` -> MAY not MAR): try them as exact readings before the one-letter fuzzy match.
+  for (const alt of [
+    swapped.replace(/I/g, 'L'),
+    swapped.replace(/[VU]/g, 'Y'),
+    swapped.replace(/U/g, 'N'),
+    swapped.replace(/[DO]/g, 'C'),
+  ]) {
+    if (alt !== swapped && MONTH_ABBR[alt]) return MONTH_ABBR[alt] ?? null;
+  }
+  if (swapped.length === 3) {
+    const hits = new Set<number>();
+    for (const [name, num] of Object.entries(MONTH_ABBR)) {
+      if (name.length !== 3) continue;
+      let diff = 0;
+      for (let i = 0; i < 3; i++) if (name[i] !== swapped[i]) diff++;
+      if (diff <= 1) hits.add(num);
+    }
+    if (hits.size === 1) return [...hits][0] ?? null;
+  }
+  return null;
+}
+
 function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
@@ -36,6 +71,93 @@ function expandTwoDigitYear(yy: number): number {
  * (including leap years) per PLAN §5.2.
  */
 export function normalizeExpiry(raw: string): string | null {
+  return normalizeExpiryStrict(raw) ?? normalizeExpiryStrict(repairExpiryText(raw));
+}
+
+/**
+ * True when `normalizeExpiry` could read the cell only through its forgiving second pass (an OCR
+ * slip repaired: `0ct`, `SEP27`, stray marks). Such a value is a guess: show it amber.
+ */
+export function expiryNeededRepair(raw: string): boolean {
+  if (normalizeExpiry(raw) === null) return false;
+  if (normalizeExpiryStrict(raw) === null) return true;
+  // Read strictly, but through a guessed month (`0CT`, `OET`): still a guess.
+  const tokens = raw
+    .toUpperCase()
+    .replace(/^\s*(EXP(?:IRY)?|BEST\s+BEFORE|BB|USE\s+BY)[:.\s-]*/i, '')
+    .split(/[-/.\s]+/)
+    .filter((t) => /[A-Z]/.test(t) && t.length >= 3 && t.length <= 4);
+  if (tokens.some((t) => MONTH_ABBR[t] === undefined)) return true;
+  // A printed day past the month's end was clamped to the month's last day: a guess.
+  const dm = /^\s*(\d{1,2})[-/.\s]+([A-Z]{3,4})[-/.\s]+(\d{2,4})\s*$/.exec(
+    raw.toUpperCase().replace(/^\s*(EXP(?:IRY)?|BEST\s+BEFORE|BB|USE\s+BY)[:.\s-]*/i, ''),
+  );
+  const mon = dm?.[2] ? lookupMonth(dm[2]) : null;
+  if (dm?.[1] && dm[3] && mon) {
+    const yy = dm[3].length === 2 ? expandTwoDigitYear(Number(dm[3])) : Number(dm[3]);
+    if (Number(dm[1]) > daysInMonth(yy, mon)) return true;
+  }
+  return false;
+}
+
+const MONTH_NAMES: Record<string, string> = {
+  JANUARY: 'JAN',
+  FEBRUARY: 'FEB',
+  MARCH: 'MAR',
+  APRIL: 'APR',
+  JUNE: 'JUN',
+  JULY: 'JUL',
+  AUGUST: 'AUG',
+  SEPTEMBER: 'SEP',
+  OCTOBER: 'OCT',
+  NOVEMBER: 'NOV',
+  DECEMBER: 'DEC',
+};
+
+/** OCR look-alikes inside a mostly-numeric token ("O9" -> "09", "2O27" -> "2027"). */
+function fixDigitLookalikes(token: string): string {
+  if (!/\d/.test(token) || token.length > 4) return token;
+  const mapped = token.replace(/[OQD]/g, '0').replace(/[IL|]/g, '1').replace(/B/g, '8');
+  return /^\d+$/.test(mapped) ? mapped : token;
+}
+
+/**
+ * A second, more forgiving reading of an expiry cell for text the strict parser refused: a full
+ * month name, an apostrophe year (`Sep'27`), glued month and year (`SEP27`), spaces around the
+ * separators (`30 - Sep - 27`), stray strike-through or tick marks, and O/0 or I/1 slips.
+ */
+function repairExpiryText(raw: string): string {
+  let t = raw
+    .toUpperCase()
+    .replace(/^(EXP(?:IRY)?|BEST\s+BEFORE|BB|USE\s+BY)[:.\s-]*/i, '')
+    .replace(/[\u2010-\u2015_~=*]+/g, '-')
+    .replace(/[’'`´]/g, '')
+    .replace(/[^A-Z0-9/.\-\s|]/g, ' ');
+  t = t
+    .replace(/\s*([-/.])\s*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  t = t.replace(/^[-/.\s]+|[-/.\s]+$/g, '');
+  for (const [full, abbr] of Object.entries(MONTH_NAMES)) t = t.replace(full, abbr);
+  t = t.replace(/\bSEPT\b/g, 'SEP');
+  // Glued month and year: SEP27 / SEP2027.
+  t = t
+    .replace(/^([A-Z]{3})(\d{2,4})$/, '$1-$2')
+    .replace(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/, '$1-$2-$3');
+  t = t
+    .split(/([-/.\s])/)
+    .map((part) => fixDigitLookalikes(part))
+    .join('');
+  return t;
+}
+
+/** `YYYY-MM` of an expiry cell (any format `normalizeExpiry` reads), or null. */
+export function normalizeExpiryYearMonth(raw: string): string | null {
+  const iso = normalizeExpiry(raw);
+  return iso ? iso.slice(0, 7) : null;
+}
+
+function normalizeExpiryStrict(raw: string): string | null {
   const cleaned = raw
     .trim()
     .toUpperCase()
@@ -77,19 +199,22 @@ export function normalizeExpiry(raw: string): string | null {
   }
 
   // 5. DD-MMM-YY / DD MMM YYYY
-  m = /^(\d{1,2})[-/.\s]+([A-Z]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
+  m = /^(\d{1,2})[-/.\s]+((?=[A-Z0-9]*[A-Z])[A-Z0-9]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
   if (m?.[1] && m[2] && m[3]) {
     const day = Number(m[1]);
-    const month = MONTH_ABBR[m[2]];
+    const month = lookupMonth(m[2]);
     if (!month) return null;
     const year = m[3].length === 2 ? expandTwoDigitYear(Number(m[3])) : Number(m[3]);
-    return formatIsoDate(year, month, day);
+    // A printed day past the month's end (`31-Sep-28`) is a slip in the day: the expiry is the
+    // month's last day.
+    const last = year >= 2000 && year <= 2199 ? daysInMonth(year, month) : day;
+    return formatIsoDate(year, month, day > last && day <= 31 ? last : day);
   }
 
   // 6. MMM-YY / MMM-YYYY / MMM YY / MMM.YYYY -> month-end
-  m = /^([A-Z]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
+  m = /^((?=[A-Z0-9]*[A-Z])[A-Z0-9]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
   if (m?.[1] && m[2]) {
-    const month = MONTH_ABBR[m[1]];
+    const month = lookupMonth(m[1]);
     if (!month) return null;
     const year = m[2].length === 2 ? expandTwoDigitYear(Number(m[2])) : Number(m[2]);
     return formatIsoDate(year, month, daysInMonth(year, month));
@@ -126,10 +251,10 @@ export function normalizeInvoiceDate(raw: string): string | null {
     return `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   }
 
-  m = /^(\d{1,2})[-/.\s]+([A-Z]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
+  m = /^(\d{1,2})[-/.\s]+((?=[A-Z0-9]*[A-Z])[A-Z0-9]{3,4})[-/.\s]+(\d{2,4})$/.exec(cleaned);
   if (m?.[1] && m[2] && m[3]) {
     const d = Number(m[1]);
-    const mo = MONTH_ABBR[m[2]];
+    const mo = lookupMonth(m[2]);
     if (!mo) return null;
     const y = m[3].length === 2 ? expandTwoDigitYear(Number(m[3])) : Number(m[3]);
     if (y < 1900 || y > 2199 || d < 1 || d > daysInMonth(y, mo)) return null;
@@ -293,44 +418,10 @@ export function normalizeUgx(raw: string | number): number | null {
   return intPart;
 }
 
-/**
- * Matches an invoice label prefix in front of a batch number. A prefix is stripped only when it
- * is unambiguous, so a real batch that merely starts with the letters (`BN2301`, `LOT42`,
- * `BATCH7`) is never mangled:
- *  - an explicit "No" form (`Batch No`, `Lot No.`, `B.No`, `B No`, `B/N`), or
- *  - a bare `BN` / `Batch` / `Lot` followed by at least one separator (space, `.`, `:`, `#`, `-`).
- */
-const BATCH_PREFIX_RE =
-  /^(?:(?:BATCH|LOT)\s*NO(?![A-Z])|B[.\s]\s*NO(?![A-Z])|B\/N)\.?[\s:#-]*|^(?:BATCH|LOT|BN)[\s.:#-]+/i;
-
-/**
- * Normalises batch / lot numbers: strips an unambiguous invoice label (`B.No`, `Batch No.`, `Lot `,
- * `BN:`, `Batch #`), removes whitespace and upper-cases. A bare leading `BN` / `LOT` / `BATCH`
- * that is part of the real number (`BN2301`) is kept.
- */
-export function normalizeBatchNo(raw: string): string {
-  const trimmed = raw.trim();
-  const stripped = trimmed.replace(BATCH_PREFIX_RE, '');
-  // A label with nothing after it ("BN:") is not a batch number; fall back to the literal text.
-  const base = stripped.trim() === '' ? trimmed : stripped;
-  return base.replace(/\s+/g, '').toUpperCase();
-}
-
-/**
- * Comparison key for batch numbers: `normalizeBatchNo` plus removal of every non-alphanumeric
- * character, so case, spacing and dash/dot/slash differences (`ab-12`, `AB 12`, `AB12`) compare
- * equal. Use this on BOTH sides of every batch comparison (scanned vs. typed vs. stored).
- */
-export function batchNoKey(raw: string | null | undefined): string {
-  if (raw == null) return '';
-  return normalizeBatchNo(raw).replace(/[^A-Z0-9]/g, '');
-}
-
-/** True when both batch numbers are non-empty and equal under `batchNoKey`. */
-export function batchNosEqual(a: string | null | undefined, b: string | null | undefined): boolean {
-  const ka = batchNoKey(a);
-  return ka !== '' && ka === batchNoKey(b);
-}
+// The batch-number rules live in @dawa/core (the receiving guard needs them too); re-exported so
+// every existing import keeps working.
+import { normalizeBatchNo } from '@dawa/core';
+export { batchNoKey, batchNosEqual, normalizeBatchNo } from '@dawa/core';
 
 /**
  * Canonical key for supplier description alias lookups.
@@ -342,4 +433,134 @@ export function normalizeDescriptionKey(raw: string): string {
     .replace(/[^a-z0-9/]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export interface CleanBatchCell {
+  /** The batch as far as it can be read; '' when the cell is only strike-through/tick marks. */
+  value: string;
+  /** A pen line (---, ~~~, ===) crossed the cell: the text is suspect even when something remains. */
+  struck: boolean;
+  /** The cell had no readable batch at all. */
+  empty: boolean;
+  /** An OCR look-alike inside the batch was corrected: a guess, show it amber. */
+  repaired?: boolean;
+}
+
+/**
+ * Cleans a batch cell read from a PHOTO. A ballpoint strike-through or tick across the column comes
+ * out of OCR as runs of `-`, `_`, `~`, `=`, lone `|` `/` `\\` `V` `v` `I`, or as dashes glued to
+ * the real batch (`--B1234--`). Drops those artefacts, keeps a real alphanumeric batch (letters and
+ * digits, at least 3 characters with a digit), and reports `struck` so the clerk is asked to check it.
+ */
+/**
+ * Pack text ("10x10", "100ml", "15gm", "1000s", "10TAB", "30CAP", "1x10x10", "60mlx1") is not a batch.
+ * Only numbers of up to 4 digits: "230045T" is a batch, no pack holds that many units.
+ */
+export function looksLikePackText(t: string): boolean {
+  return (
+    /^\d{1,3}(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
+    /^\d{1,4}(?:\.\d+)?\s*(?:ml|mls|mg|mcg|gm|gms|kg|lt|ltr|ltrs|iu|s|'s|%|tab|tabs|cap|caps|amp|amps|vial|vials)(?:\s*[xX×*]\s*\d+)?$/i.test(
+      t,
+    ) ||
+    // A single-letter unit (g, l, t) only after up to three digits: "1234T" is more likely a batch.
+    /^\d{1,3}(?:\.\d+)?\s*[glt]$/i.test(t)
+  );
+}
+
+export function cleanBatchCell(raw: string): CleanBatchCell {
+  return cleanBatchCellBase(raw);
+}
+
+/**
+ * Repairs OCR look-alikes inside ONE batch token, only where the pattern is clear: a letter that
+ * looks like a digit inside a run of digits (`99O99` -> `99099`). Never touches the ends of the
+ * token, letters in a prefix or suffix, or anything ambiguous.
+ */
+export function repairBatchToken(token: string): { value: string; repaired: boolean } {
+  const chars = [...token.toUpperCase()];
+  let repaired = false;
+  const toDigit: Record<string, string> = {
+    O: '0',
+    Q: '0',
+    D: '0',
+    I: '1',
+    L: '1',
+    S: '5',
+    B: '8',
+    Z: '2',
+  };
+  const isDigit = (c: string | undefined) => c !== undefined && /\d/.test(c);
+  for (let i = 1; i < chars.length - 1; i++) {
+    const c = chars[i] as string;
+    // two digits on each side (a run of digits): a look-alike letter in the middle is a digit
+    if (toDigit[c] && isDigit(chars[i - 1]) && isDigit(chars[i + 1])) {
+      const left = isDigit(chars[i - 2]);
+      const right = isDigit(chars[i + 2]);
+      if (left && right) {
+        chars[i] = toDigit[c] as string;
+        repaired = true;
+      }
+    }
+  }
+  return { value: chars.join(''), repaired };
+}
+
+function cleanBatchCellBase(raw: string): CleanBatchCell {
+  const original = raw.trim();
+  if (!original) return { value: '', struck: false, empty: true };
+  const struck = /[-_~=\u2010-\u2015]{3,}|(?:^|\s)[-_~=]{2,}(?:\s|$)/.test(original);
+  const tokens = original
+    .replace(/[\u2010-\u2015]/g, '-')
+    .split(/\s+/)
+    .map((t) => t.replace(/^[-_~=|/\\.,:;*'"`]+|[-_~=|/\\.,:;*'"`]+$/g, ''))
+    .filter((t) => t.length > 0)
+    // lone tick-like marks
+    .filter((t) => !/^[|/\\IiVvlXx✓✔]$/.test(t));
+  let didRepair = false;
+  const candidates = tokens
+    .map((t) => {
+      const fixed = repairBatchToken(t.toUpperCase().replace(/[^A-Z0-9/-]/g, ''));
+      if (fixed.repaired) didRepair = true;
+      return normalizeBatchNo(fixed.repaired ? fixed.value : t);
+    })
+    .filter(
+      (t) =>
+        /^[A-Z0-9][A-Z0-9/-]*$/.test(t) &&
+        /\d/.test(t) &&
+        t.replace(/[^A-Z0-9]/g, '').length >= 3 &&
+        !looksLikePackText(t),
+    );
+  const value = candidates.sort((a, b) => b.length - a.length)[0] ?? '';
+  return { value, struck, empty: value === '', ...(didRepair && value ? { repaired: true } : {}) };
+}
+
+/**
+ * Amount cell as whole UGX, reading through OCR slips in the separators and digits:
+ * `92,000.00`, `92.000.00`, `92'000.00`, `9O,OOO.OO`. The LAST separator followed by exactly one or
+ * two digits is the decimal point (dropped); every other separator is a thousands separator.
+ * Returns null when the cell is not a clean number after these repairs.
+ */
+export function normalizeUgxCell(raw: string): number | null {
+  let t = raw
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:UGX|USH|SHS?\.?)\s*/, '')
+    .replace(/\/=-?$/, '')
+    .replace(/\s+/g, '');
+  if (!t) return null;
+  // Table borders and tick marks at the ends of the cell are not digits.
+  t = t.replace(/^[|'’`:;]+(?=[\dIL])/, '').replace(/(?<=\d)[|IL.,'’`:;-]+$/, '');
+  // Letters that stand for digits, only in a cell that is otherwise numeric.
+  if (/^[0-9OQDIL|SB.,'’`:;-]+$/.test(t) && /\d/.test(t)) {
+    t = t.replace(/[OQD]/g, '0').replace(/[IL|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
+  }
+  t = t.replace(/[,'’`:;]/g, ',');
+  if (!/^\d[\d.,]*$/.test(t)) return null;
+  const dec = /^(.*\d)[.,](\d{1,2})$/.exec(t);
+  const intText = (dec ? (dec[1] ?? '') : t).replace(/[.,]/g, '');
+  if (!intText) return null;
+  const n = Number.parseInt(intText, 10);
+  if (!Number.isSafeInteger(n)) return null;
+  if (dec?.[2]) return n + Math.round(Number(`0.${dec[2]}`));
+  return n;
 }

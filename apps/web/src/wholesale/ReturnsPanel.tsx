@@ -440,7 +440,7 @@ export function ReturnsPanel({
                 data-testid="ws-ret-submit"
                 disabled={submitting}
                 onClick={() => void submit()}
-                className="rounded-lg bg-[var(--brand-primary)] px-3 py-2 text-sm font-medium text-white"
+                className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-2 text-sm font-medium text-white"
               >
                 Post return to quarantine
               </button>

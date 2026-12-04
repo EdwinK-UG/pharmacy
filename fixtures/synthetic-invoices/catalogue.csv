@@ -1,0 +1,33 @@
+id,brand_name,generic_name,strength,dosage_form
+syn-001,ZEDOCEF 250 TABS,Cefuroxime,250mg,tablet
+syn-002,AMOXIMAX 500 CAPS,Amoxicillin,500mg,capsule
+syn-003,PARAFAST TABS,Paracetamol,500mg,tablet
+syn-004,COFLYN SYRUP,Cough syrup,100ml,syrup
+syn-005,NOVAGYL 400 TABS,Metronidazole,400mg,tablet
+syn-006,MALARIX DS TABS,Artemether/Lumefantrine,80/480mg,tablet
+syn-007,VITAGLOW SYRUP,Multivitamin,200ml,syrup
+syn-008,ORALYTE SACHETS,ORS,20.5g,sachet
+syn-009,BETAFLAM GEL,Diclofenac,30g,gel
+syn-010,DOLOSTOP 50 TABS,Diclofenac,50mg,tablet
+syn-011,CIPROLEX 500 TABS,Ciprofloxacin,500mg,tablet
+syn-012,AZIROX 250 CAPS,Azithromycin,250mg,capsule
+syn-013,FLUNEX CAPS,Cold and flu,,capsule
+syn-014,GASTROCALM SUSP,Antacid,200ml,suspension
+syn-015,SALBUVENT INHALER,Salbutamol,100mcg,inhaler
+syn-016,LYNZOLID 600 TABS,Linezolid,600mg,tablet
+syn-017,ZINCOVIT DROPS,Zinc,15ml,drops
+syn-018,IBUFLEX 400 TABS,Ibuprofen,400mg,tablet
+syn-019,CETRIZON 10 TABS,Cetirizine,10mg,tablet
+syn-020,OMEZOL 20 CAPS,Omeprazole,20mg,capsule
+syn-021,PEDIAGEL NAPPY CREAM,Zinc oxide,50g,cream
+syn-022,FERROMAX TABS,Ferrous fumarate,200mg,tablet
+syn-023,GLUCOSTAT 500 TABS,Metformin,500mg,tablet
+syn-024,RESPIRON SYRUP,Expectorant,100ml,syrup
+syn-d01,Zedocef,Cefuroxime,500mg,tablet
+syn-d02,Amoximax,Amoxicillin,250mg,capsule
+syn-d03,Parafast,Paracetamol,120mg/5ml,syrup
+syn-d04,Novagyl,Metronidazole,200mg,tablet
+syn-d05,Coflex,Cough syrup,100ml,syrup
+syn-d06,Malaril,Artesunate,50mg,tablet
+syn-d07,Betadol,Diclofenac,50mg,tablet
+syn-d08,Vitaplex,Multivitamin,100ml,syrup

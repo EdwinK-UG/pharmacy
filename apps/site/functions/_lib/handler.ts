@@ -59,6 +59,11 @@ export function makeReference(now: Date, random: (n: number) => Uint8Array): str
   return `DT-${d}-${tail}`;
 }
 
+/** A 303 redirect that is never cached (Response.redirect has immutable headers). */
+function redirect303(location: string): Response {
+  return new Response(null, { status: 303, headers: { location, 'cache-control': 'no-store' } });
+}
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -176,7 +181,10 @@ export async function handleActivationRequest(
   deps: HandlerDeps,
 ): Promise<Response> {
   if (request.method !== 'POST') {
-    return new Response('Method not allowed', { status: 405, headers: { allow: 'POST' } });
+    return new Response('Method not allowed', {
+      status: 405,
+      headers: { allow: 'POST', 'cache-control': 'no-store' },
+    });
   }
   const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
   const html = wantsHtml(request, contentType);
@@ -223,7 +231,7 @@ export async function handleActivationRequest(
   if (typeof input['website'] === 'string' && input['website'].trim() !== '') {
     const fake = makeReference(deps.now(), deps.random);
     return html
-      ? Response.redirect(new URL(`/activate/received/?ref=${fake}`, request.url).toString(), 303)
+      ? redirect303(new URL(`/activate/received/?ref=${fake}`, request.url).toString())
       : json(200, { ok: true, reference: fake });
   }
 
@@ -400,12 +408,11 @@ export async function handleActivationRequest(
   }
 
   return html
-    ? Response.redirect(
+    ? redirect303(
         new URL(
           `/activate/received/?ref=${reference}${logoSaved === false ? '&logo=failed' : ''}`,
           request.url,
         ).toString(),
-        303,
       )
     : json(200, { ok: true, reference, ...(logoSaved === undefined ? {} : { logoSaved }) });
 }

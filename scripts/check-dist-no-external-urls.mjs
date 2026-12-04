@@ -46,8 +46,20 @@ const RUNTIME_HOSTS = new Map([
   ['oauth2.googleapis.com', 'Google Drive backup: OAuth token exchange'],
   ['www.googleapis.com', 'Google Drive backup: Drive API (drive.file scope only)'],
   [
+    'reader.dawatill.app',
+    'cloud reading (ADR-022): the app sends a resized invoice or pack photo, the licence and a device signature to the DawaTill cloud reader, only when the shop chose cloud reading and the person pressed a read button',
+  ],
+  [
+    'reader-staging.dawatill.app',
+    'cloud reading in test builds (ADR-022): the same call, to the staging reader that accepts the test licence',
+  ],
+  [
     'dawatill.app',
     'the "Send activation request" button opens the marketing site activation page in the user\'s own browser; the app sends nothing',
+  ],
+  [
+    'app.dawatill.app',
+    'the "Count with phones" screen shows this address as text and a QR code for a staff phone to open (used only when the desktop app makes the pack); the app requests nothing from it',
   ],
   ['wa.me', 'the "send by WhatsApp" link opened by the user; no request from the app'],
   ['127.0.0.1', 'the loopback address used as the OAuth redirect (nothing leaves the PC)'],

@@ -1,0 +1,60 @@
+/** The minimal KV surface the Worker uses (so it can be tested without Cloudflare). */
+export interface KvLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface Env {
+  /** SECRET. Set only in the Cloudflare dashboard. Never read except by the provider. */
+  ANTHROPIC_API_KEY?: string;
+  /** Vendor licence public key(s), 64 hex characters each, comma separated. Public, not secret. */
+  LICENCE_PUBLIC_KEYS?: string;
+  /** "true" only on a staging Worker: the public test licence key is then trusted. */
+  ALLOW_TEST_LICENCE?: string;
+  PACK_MODEL?: string;
+  INVOICE_MODEL?: string;
+  TRIAL_INVOICES_PER_MONTH?: string;
+  TRIAL_PACKS_PER_MONTH?: string;
+  RATE_LIMIT_PER_MINUTE?: string;
+  DAILY_CEILING_PER_LICENCE?: string;
+  TRIAL_GLOBAL_DAILY_CAP?: string;
+  USAGE?: KvLike;
+}
+
+export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
+export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
+
+export interface Settings {
+  packModel: string;
+  invoiceModel: string;
+  trialInvoices: number;
+  trialPacks: number;
+  ratePerMinute: number;
+  dailyCeiling: number;
+  trialGlobalDaily: number;
+  allowTestLicence: boolean;
+  licenceKeys: string[];
+}
+
+function int(v: string | undefined, fallback: number): number {
+  const n = v === undefined ? NaN : Number.parseInt(v, 10);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+export function readSettings(env: Env): Settings {
+  return {
+    packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
+    invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
+    trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
+    trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
+    ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),
+    dailyCeiling: int(env.DAILY_CEILING_PER_LICENCE, 600),
+    trialGlobalDaily: int(env.TRIAL_GLOBAL_DAILY_CAP, 300),
+    allowTestLicence: env.ALLOW_TEST_LICENCE === 'true',
+    licenceKeys: (env.LICENCE_PUBLIC_KEYS ?? '')
+      .split(',')
+      .map((k) => k.trim().toLowerCase())
+      .filter((k) => k !== ''),
+  };
+}

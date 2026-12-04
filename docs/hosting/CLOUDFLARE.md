@@ -387,7 +387,9 @@ label differs slightly, pick the closest one and mention it in your report.
 4. Worker `dawatill-notify` → **Settings** → **Bindings** → **Add** → **Email** (the `send_email`
    binding). Name **`EMAIL`**. Choose **Allowed destination addresses / destination address** and
    pick the verified `<owner's inbox>` (this makes it impossible for the Worker to mail anyone else).
-   **Save/Deploy**.
+   **Save/Deploy**. (If the dashboard's Email binding offers **no** destination restriction, skip that choice: the
+   Worker then relies on `NOTIFY_TO` in step 5 plus the rule that Cloudflare only delivers to **verified**
+   destination addresses, and on `workers.dev` and preview URLs being switched off.)
 5. Same Worker → **Settings** → **Variables and Secrets** → **Add** → type **Text**:
    `NOTIFY_TO` = `<owner's inbox>` (the verified destination; this is where form submissions go);
    `NOTIFY_FROM` = `requests@dawatill.app`, the sender address on the domain (Email Sending requires
@@ -676,6 +678,74 @@ P7. **Run it once and verify.** GitHub → **Actions** → **Publish public inst
 | Upload step fails "bucket not found" | The bucket name must be exactly `dawatill-downloads` (P1), in the same account as the account ID. |
 | `Installer ... does not carry the app version` | The version numbers disagree (`pnpm test:scripts` / `scripts/check-version-sync.mjs`); fix them together. |
 
+## In-app updates (downloads.dawatill.app/updates)
+
+**What this is.** From version 0.3.0 the desktop app can update itself (RUNBOOK §15): **More → Licence → Updates →
+Check for updates → Update now**. It makes a backup first, downloads the new installer from the brand's own feed on
+`downloads.dawatill.app`, **verifies its signature** against the update **public** key built into the app, installs it
+and restarts. The owner's data, licence and settings are kept.
+
+The workflow **Publish public installer** (the same one as above) now also builds **every brand pack** in `brand/`
+(`default`, `titanium`, ...) and publishes each brand's update to its **own** feed in the same R2 bucket:
+
+| File | Cache | What it is |
+|---|---|---|
+| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to |
+| `updates/<brand>/latest.json` | never cached | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
+
+- **Per brand.** An installed Titanium app only asks `updates/titanium/latest.json`, so it only ever receives Titanium-branded
+  builds that trust the real licence keys. The generic public installer asks `updates/default/latest.json`.
+- **Signing happens in the Linux upload job only**, inside the Environment `public-installer`, with the **private** update key
+  (`TAURI_SIGNING_PRIVATE_KEY`, password `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). The Windows build job never sees it. Before
+  anything is uploaded the job checks that the signature matches the **public** key in the repository
+  (`apps/desktop/updater/pubkey.txt`); a wrong key is refused.
+- **A published version is never replaced** unless the run is started with **republish**, and a feed **never moves back** to an older version.
+- Until the secrets exist (U4), the update files are built and kept as run artifacts and the upload is **skipped with a warning**
+  (the run stays green, the public installer upload is unaffected).
+- Optional repository variable `UPDATE_BRANDS` (comma separated, for example `default,titanium`) limits which brands are built and published.
+- A throw-away-key test (`.github/workflows/desktop-update-test.yml`, label `run-update-test` or **Run workflow**) installs version N,
+  updates it to N+1 from a local feed and checks that the data survived and that an older version is refused. It uses no real keys.
+
+**One-time steps for the owner** (U1 to U3 on your Mac, U4 to U6 with the desktop assistant; **never paste the private key
+or its password into chat**).
+
+U1. **Make the update key (once, on your Mac).** Open **Terminal**, go to the DawaTill repository folder, then run:
+
+    pnpm install
+    mkdir -p ~/dawa-vendor-keys
+    pnpm --filter @dawa/desktop exec tauri signer generate -w ~/dawa-vendor-keys/update-signing.key
+
+    It asks for a **password**: choose a long one and **do not leave it empty** (the publishing job refuses an empty password).
+    Two files appear in the `dawa-vendor-keys` folder in your home folder:
+    `update-signing.key` is the **PRIVATE** key (secret, never share) and `update-signing.key.pub` is the **PUBLIC** key (safe to share).
+U2. **Back both up, with the licence key.** Copy the whole `dawa-vendor-keys` folder to the USB stick you keep with the licence signing
+    key, and write the password with it (on paper, not in a file next to the key). If the private key or password is lost, installed apps
+    can no longer be updated from inside; you would make a new key and carry one more installer to each till.
+U3. **Put the PUBLIC key in the repository.** Open `update-signing.key.pub` in TextEdit and copy the single line. Give that line to your
+    computer helper (it is public, so sharing it is fine) to save as `apps/desktop/updater/pubkey.txt` and merge. The build refuses
+    anything that looks like a private key. Builds made after this carry the updater; builds before it do not.
+U4. **Add the two secrets (desktop assistant).** GitHub → `EdwinK-UG/pharmacy` → **Settings** → **Environments** → **`public-installer`**
+    (the same Environment as P6) → **Add environment secret**:
+    1. Name `TAURI_SIGNING_PRIVATE_KEY`, Value = the **whole content** of `update-signing.key` (open it in TextEdit, select all, copy,
+       paste straight into the box) → **Add secret**.
+    2. Name `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, Value = the password from U1 → **Add secret**.
+U5. **Run it and check.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (default branch; tick **republish** only if
+    this app version is already published). When it is green, open
+    `https://downloads.dawatill.app/updates/default/latest.json` and `https://downloads.dawatill.app/updates/titanium/latest.json`:
+    each shows a version, notes and a long `signature`.
+U6. **First time at each pharmacy.** Install one build that contains the updater by hand (RUNBOOK §15.2). After that, updates come from
+    inside the app.
+
+| What you see | Do this |
+|---|---|
+| Run is green but the summary says "In-app updates: not published (no TAURI_SIGNING_PRIVATE_KEY yet)" | Do U4, then **Run workflow** again |
+| "...pubkey.txt is empty" warning | Do U3 first: the apps built in that run have no updater |
+| Error: "The update signing key in the GitHub environment is NOT the key whose public half is in ... pubkey.txt" | The secret in U4 is from a different key pair than the public key in U3. Paste the right private key, or replace `pubkey.txt` with the matching `.pub` |
+| Error: "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty" | Add the password secret (U4 step 2). The key must have a password |
+| "`<brand>` `<version>` not uploaded. ... already published" | By design. Raise the version, or run with **republish** ticked |
+| "...is already published and is NEWER than this build; a feed never goes back" | By design: a feed never moves back. Raise the version above the published one |
+| In the app: "The update did not pass the safety check" | The app's public key differs from the key that signed the file. Rebuild and install one installer with the right `pubkey.txt` (U3, U6) |
+
 ## Demo site (demo.dawatill.app)
 
 **What it is.** A **third** Pages project, `dawatill-demo`, serving a **DEMO build** of the app at
@@ -760,6 +830,117 @@ D8. Optional, to record the marketing video: use a desktop browser at `https://d
 | The page says "This page cannot run here" | A build is on the wrong address. A demo build must only be on `demo.dawatill.app`; the real app never on it. Check which project the custom domain is attached to. |
 | Build log says `environment: production`, and `demo.dawatill.app` says "This page cannot run here" | `DAWA_ENV=demo` is missing (or misspelt) in `dawatill-demo`, so a production build was made: add it (D2), in **both** lists, then **Retry deployment**. |
 | "The demo data could not be loaded" | Press **Try again**; if it repeats, **Reset demo** and reload. The browser may be in a private window with storage blocked. |
+
+## Cloud reader (reader.dawatill.app)
+
+**What this is.** A small Cloudflare **Worker** (`apps/cloud-reader`) that reads a photo of an
+invoice or of a medicine pack for the app (cloud reading, [ADR-022](../adr/022-cloud-reading-and-batch-merge.md)).
+It checks the pharmacy's licence, calls the AI model with **your** model key, and sends back the
+batch, expiry, lines and prices. **The model key lives only in this Worker, as a secret you type into
+the dashboard.** It is never in GitHub, never in an installer, never in the web app, and nobody
+(including Claude) needs to see it. Until the Worker is deployed the app still works: every cloud
+read falls back to reading on the computer, and says so.
+
+There are **two** Workers, like the two kinds of app build: **production**
+(`reader.dawatill.app`, accepts only real licences) and **staging**
+(`reader-staging.dawatill.app`, for the test builds; it accepts the public test licence, so it must
+be small and never hold anything but a low-limit key). Do production first.
+
+You need an **Anthropic API key** (from <https://console.anthropic.com>, **API keys** → **Create
+key**; set a monthly **spend limit** on the account first). The price is per photo read: pack photos
+use the small, cheap model and invoices the larger one, so cost scales with how many photos are read.
+The free trial allowance and the limits below keep a mistake from running up a bill.
+
+### C1. Create the usage counter (KV)
+
+1. **Workers & Pages** → **KV** → **Create a namespace** → name it `dawatill-reader-usage`
+   (staging: `dawatill-reader-usage-staging`).
+
+### C2. Create the Worker from GitHub (production)
+
+1. **Workers & Pages** → **Create application** → **Import a repository** (Workers, not Pages) →
+   `EdwinK-UG/pharmacy` → **Next**.
+2. **Project name:** `dawatill-cloud-reader`. **Production branch:** `claude/nice-rubin-dz8yqk`.
+   **Root directory:** leave empty (the repository root: the Worker uses the licence code in
+   `packages/`).
+3. **Build command:** `pnpm install --frozen-lockfile && pnpm cloud-reader:build`
+   **Deploy command:** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml`
+4. **Build variables** (this screen): `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0`.
+5. **Save and deploy.** The first build may need a **Retry** after step C3.
+
+> If the dashboard's Workers Git integration differs from this (it changes often), the maintainer
+> can deploy from a computer logged in to your Cloudflare account instead:
+> `pnpm install --frozen-lockfile && pnpm cloud-reader:build && pnpm exec wrangler deploy --config apps/cloud-reader/wrangler.toml`.
+
+### C3. Set the variables and the secret (dashboard only)
+
+Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
+
+| Type | Name | Value |
+|---|---|---|
+| **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. |
+| Text | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. |
+| Text (optional) | `PACK_MODEL`, `INVOICE_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices. Never use an older model. |
+| Text (optional) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
+| Text (optional) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
+
+Then **Settings** → **Bindings** → **Add** → **KV namespace**: variable name **`USAGE`**, namespace
+`dawatill-reader-usage`. **Without it every read fails with "not set up"** (on purpose: an uncounted
+free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
+
+### C4. Give it its address
+
+Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain** → `reader.dawatill.app`.
+Cloudflare creates the DNS record and the certificate. Open
+`https://reader.dawatill.app/health` in a browser: it answers `{"ok":true,...}`.
+
+### C5. Staging Worker (for TEST builds)
+
+Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/phase-1`, domain
+`reader-staging.dawatill.app`, KV `dawatill-reader-usage-staging`, and these differences in C3:
+
+- add the Text variable **`ALLOW_TEST_LICENCE`** = `true` (only here);
+- `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
+- **use a separate Anthropic API key with a small spend limit.** The test licence's signing key is
+  public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
+  the one fixed test licence id (`lic_TESTBUILD0001`), and that licence **never counts as paid**: it
+  always takes the free allowance, shared by every test build, under the global daily cap. A licence
+  with any other id, signed with the test key, is refused. The allowance, the global cap and the
+  spend limit together are the brake;
+- `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30`.
+
+TEST builds (staging and preview) already call `reader-staging.dawatill.app`; production and the
+desktop installer call `reader.dawatill.app`. To point a web build somewhere else (for example a
+Worker preview address) set `VITE_CLOUD_READER_URL` in that Pages project.
+
+### C6. Optional: a rate-limit rule in front
+
+**dawatill.app → Security → WAF → Rate limiting rules → Create**: if the URI path starts with
+`/v1/read/`, more than 30 requests per 10 seconds from one IP → **Block** for 10 minutes. (The free
+plan allows one rule.) It protects against floods; the Worker already limits each licence.
+
+### C7. Give a pharmacy DawaTill Plus
+
+Issue the licence with the feature: `dawa-licence issue ... --cloud-reading` (or renew a licence
+with `--features pos,receiving,wholesale,alerts,cloud-reading`). No Worker change is needed: the
+Worker reads the feature from the licence. A licence without it gets the free monthly allowance, then
+the app shows "Cloud reading is part of DawaTill Plus" with your contact details.
+
+### C8. Check it, once
+
+1. Production Worker: `https://reader.dawatill.app/health` shows `ok`.
+2. On a computer with a real activated licence that has the feature (or within the free allowance),
+   in the app: **Receive** → **Read invoice photo** → the first-time notice appears → OK → the lines
+   arrive in a few seconds and the status line says "Cloud reading found N line(s)".
+3. In the Worker → **Logs**: one line per read with counts and times only (no photo, no text, no
+   name). If you see anything else, tell the maintainer.
+4. Turn the computer's internet off and read again: "You're offline ... read on this computer now."
+5. **Settings → Variables**: the secret shows as hidden. If it ever appears in a log, a message or a
+   file, **delete the key in the Anthropic console and make a new one** (Worker → Settings →
+   Variables and Secrets → Edit).
+
+The Worker's code and the safety reasoning are in
+[ADR-022](../adr/022-cloud-reading-and-batch-merge.md).
 
 ## Things to know (and not to switch on)
 

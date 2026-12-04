@@ -9,8 +9,10 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/dist-eval/**',
       '**/coverage/**',
       '**/node_modules/**',
+      'docs/design/refresh-2026-12/**',
       'apps/desktop/src-tauri/target/**',
       'apps/web/public/ort/**',
       'apps/web/public/ocr-models/**',
