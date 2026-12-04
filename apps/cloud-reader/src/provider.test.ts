@@ -37,6 +37,18 @@ const REQ = {
 };
 
 describe('Anthropic provider (mocked; CI never calls the real API)', () => {
+  it('sends the rules as a system prompt, outside the user turn that holds the photo', async () => {
+    const { f, seen } = mockFetch(() => messageJson());
+    await createAnthropicProvider('test-key', f).read({ ...REQ, system: 'RULES' });
+    const body = seen[0]?.body as Record<string, unknown>;
+    expect(body.system).toBe('RULES');
+    const turn = JSON.stringify((body.messages as unknown[])[0]);
+    expect(turn).not.toContain('RULES');
+    const plain = mockFetch(() => messageJson());
+    await createAnthropicProvider('test-key', plain.f).read(REQ);
+    expect(plain.seen[0]?.body).not.toHaveProperty('system');
+  });
+
   it('sends a base64 JPEG + the prompt, effort low, no temperature', async () => {
     const { f, seen } = mockFetch(() => messageJson());
     const r = await createAnthropicProvider('test-key', f).read(REQ);

@@ -9,6 +9,7 @@ import {
   type CloudErrorBody,
   type CloudInvoiceResponse,
   type CloudPackResponse,
+  type CloudPrescriptionResponse,
   type CloudReadKind,
 } from '@dawa/cloud-reading';
 import { createDeviceProof } from '@dawa/licensing';
@@ -53,12 +54,14 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<CloudFailure>([
   'server',
 ]);
 
-async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
+async function post<T extends CloudPackResponse | CloudInvoiceResponse | CloudPrescriptionResponse>(
   kind: CloudReadKind,
   images: readonly Blob[],
   identity: CloudIdentity,
   sessionId: string | null,
   opts: CloudClientOptions,
+  /** Runs after the photos are ready and just before they are sent, and again when the answer is back. */
+  gate?: { beforeSend: () => Promise<void>; afterReceive: () => Promise<void> },
 ): Promise<T> {
   const doFetch = opts.fetch ?? fetch;
   const now = opts.now ?? Date.now;
@@ -83,6 +86,7 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
     nowMs: now(),
     bind,
   });
+  await gate?.beforeSend();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS[kind]);
   let res: Response;
@@ -124,6 +128,7 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
     throw new CloudReadError('bad_response', 'Cloud reading answered something unexpected');
   }
   setLastAllowance((body as T).meta.allowance);
+  await gate?.afterReceive();
   return body as T;
 }
 
@@ -144,4 +149,49 @@ export function readInvoiceInCloud(
   opts: CloudClientOptions = {},
 ): Promise<CloudInvoiceResponse> {
   return post<CloudInvoiceResponse>('invoice', pages, identity, sessionId, opts);
+}
+
+/**
+ * What a prescription read needs to prove before and after it talks to the cloud (ADR-024 section 9):
+ * the patient's consent to online reading, read from the ledger each time. There is no way to call
+ * the prescription read without it.
+ */
+export interface PrescriptionReadGate {
+  patientId: string;
+  /** Reads the consent from the ledger right now (and that the record is not erased). */
+  consentGranted: (patientId: string) => Promise<boolean>;
+}
+
+/**
+ * Reads a prescription (up to 3 photos of one prescription, all counted once), **only with the
+ * patient's consent**: it is re-read from the ledger immediately before the photos are sent
+ * (`consent_required` if it is gone) and again when the answer comes back (`consent_withdrawn`: the
+ * answer is dropped and never reaches the caller). The Worker cannot know consent; this is where it
+ * is enforced. The Worker keeps neither the photos nor the answer.
+ */
+export function readPrescriptionInCloud(
+  photos: readonly Blob[],
+  sessionId: string,
+  identity: CloudIdentity,
+  gate: PrescriptionReadGate,
+  opts: CloudClientOptions = {},
+): Promise<CloudPrescriptionResponse> {
+  return post<CloudPrescriptionResponse>('prescription', photos, identity, sessionId, opts, {
+    beforeSend: async () => {
+      if (!(await gate.consentGranted(gate.patientId))) {
+        throw new CloudReadError(
+          'consent_required',
+          'The patient has not agreed to online reading of their prescriptions',
+        );
+      }
+    },
+    afterReceive: async () => {
+      if (!(await gate.consentGranted(gate.patientId))) {
+        throw new CloudReadError(
+          'consent_withdrawn',
+          'The patient withdrew consent while the prescription was being read: the answer was discarded',
+        );
+      }
+    },
+  });
 }

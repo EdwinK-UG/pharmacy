@@ -1066,7 +1066,7 @@ export const SyncDeviceCodeShownPayloadSchema = z.object({
 /** Health details or purchase history were opened on screen. One op per opening, no values. */
 export const PatientAccessedPayloadSchema = z.object({
   patientId: z.string().min(1),
-  scope: z.enum(['health', 'history', 'export']),
+  scope: z.enum(['health', 'history', 'prescriptions', 'export']),
   at: z.string().min(1),
 });
 
@@ -1091,6 +1091,87 @@ export const PatientErasedPayloadSchema = z.object({
   scrubbedOps: z
     .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
     .refine((r) => Object.keys(r).length <= 100_000, 'too many scrubbed ops'),
+});
+
+// ---------------------------------------------------------------------------------------------
+// PT1 part B: prescriptions (ADR-024)
+// ---------------------------------------------------------------------------------------------
+
+const rxText = z.string().trim().max(200).nullable().optional();
+
+export const PrescriptionItemSchema = z.object({
+  drug: z.string().trim().min(1).max(200),
+  strength: rxText,
+  form: rxText,
+  dose: rxText,
+  frequency: rxText,
+  duration: rxText,
+  /** Total to supply, a whole number as written. */
+  quantity: safeInt.nonnegative().max(100_000).nullable().optional(),
+  repeats: safeInt.nonnegative().max(24).nullable().optional(),
+  /** The catalogue product the pharmacist matched it to, when they did. */
+  productId: z.string().min(1).nullable().optional(),
+});
+
+/**
+ * A prescription the pharmacist confirmed (nothing is saved before that). `source` says whether
+ * the online reader filled the form first; a `cloud` one needs the patient's cloud-reading consent
+ * (checked in the command layer). The photo itself is not in the op: `imageSha256` names a JPEG in
+ * the local image store (a ledger must not carry photos; ADR-024 section 8).
+ */
+export const PrescriptionRecordedPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  patientId: z.string().min(1).nullable().optional(),
+  recordedAt: z.string().min(1),
+  source: z.enum(['cloud', 'manual']),
+  imageSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
+  rxDate: isoDateOrNull().optional(),
+  prescriberName: rxText,
+  prescriberQualification: rxText,
+  prescriberAddress: rxText,
+  /** The patient as written on the prescription (kept for the Prescription Book, s.13(4)(b)). */
+  patientName: rxText,
+  patientAge: safeInt.nonnegative().max(130).nullable().optional(),
+  patientAddress: rxText,
+  signed: z.boolean(),
+  repeatsAllowed: safeInt.nonnegative().max(24),
+  repeatIntervalDays: safeInt.positive().max(365).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  items: z.array(PrescriptionItemSchema).min(1).max(30),
+  /** What the pharmacist ticked on the s.20 checklist when confirming. */
+  checklist: z.object({
+    indelible: z.boolean(),
+    dated: z.boolean(),
+    signed: z.boolean(),
+    prescriber: z.boolean(),
+    patient: z.boolean(),
+    totals: z.boolean(),
+    notFullyDispensed: z.boolean(),
+    repeatsStated: z.boolean(),
+  }),
+});
+
+/** One supply against a prescription (the sale that dispensed it). */
+export const PrescriptionDispensedPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  saleId: z.string().min(1).nullable().optional(),
+  at: z.string().min(1),
+});
+
+/**
+ * The catalogue products the person confirmed for prescription lines (the match step on Sell).
+ * Nothing is matched silently: each entry is a line the person picked a product for.
+ */
+export const PrescriptionItemsMatchedPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  matches: z
+    .array(z.object({ lineNo: safeInt.positive().max(30), productId: z.string().min(1) }))
+    .min(1)
+    .max(30),
 });
 
 export const OP_PAYLOAD_SCHEMAS = {
@@ -1129,6 +1210,9 @@ export const OP_PAYLOAD_SCHEMAS = {
   'sync.device_code_shown': SyncDeviceCodeShownPayloadSchema,
   'patient.contacted': PatientContactedPayloadSchema,
   'patient.erased': PatientErasedPayloadSchema,
+  'prescription.recorded': PrescriptionRecordedPayloadSchema,
+  'prescription.dispensed': PrescriptionDispensedPayloadSchema,
+  'prescription.items_matched': PrescriptionItemsMatchedPayloadSchema,
   'price_list.upserted': PriceListUpsertedPayloadSchema,
   'price_list_item.set': PriceListItemSetPayloadSchema,
   'wholesale.invoice_issued': WholesaleInvoiceIssuedPayloadSchema,

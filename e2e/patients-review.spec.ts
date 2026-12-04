@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { CASHIER, openApp, PHARMACIST, seedUsers, switchTo } from './auth-helpers.js';
+import { CASHIER, openApp, PHARMACIST, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 
 /** PR 82 review fixes: consent withdrawal, lookup is create-only, the picker's keyboard, subject access, search speed. */
@@ -119,6 +119,26 @@ test.describe('PT1 review fixes', () => {
     await expect(box).toHaveValue('Mary Beta');
   });
 
+  test('an erasure a restore left owed is finished the next time the app starts', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await openApp(page);
+    await goTo(page, 'nav-patients');
+    await newPatient(page, 'Jane Owed', '0772 000 111');
+    await newPatient(page, 'Mary Stays', '0701 000 222');
+    await page.evaluate(async () => {
+      const w = window as unknown as { __DAWA_TEST_OWE_ERASURE__?: (n: string) => Promise<void> };
+      await w.__DAWA_TEST_OWE_ERASURE__?.('Jane Owed');
+    });
+    await page.reload();
+    await signInOwner(page);
+    await goTo(page, 'nav-patients');
+    await expect(page.getByTestId('patients-row')).toHaveCount(1, { timeout: 20_000 });
+    await expect(page.getByTestId('patients-row')).toContainText('Mary Stays');
+    await expect(page.getByTestId('owed-erasures')).toHaveCount(0);
+  });
+
   test('searching 20,000 patients in the browser build, main thread throttled 4x', async ({
     page,
   }) => {
@@ -132,16 +152,17 @@ test.describe('PT1 review fixes', () => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     const queries = ['bulk patient 19', 'patient 1999', '0771 000', 'bulk', 'zzz nobody', '4567'];
-    // Two passes, the faster of each query: other tests share this machine, and a noisy neighbour
+    // A warm-up, then five passes, the fastest of each query (the budgets below are unchanged): other tests share this machine, and a noisy neighbour
     // must not fail a budget check (a solo run measures 9 to 20 ms for these six).
     const times = await page.evaluate(async (qs) => {
       const w = window as unknown as {
         __DAWA_TEST_PATIENT_SEARCH_MS__?: (q: string[]) => Promise<number[]>;
       };
       await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(['warm up']);
-      const one = (await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(qs)) ?? [];
-      const two = (await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(qs)) ?? [];
-      return one.map((t, i) => Math.min(t, two[i] ?? t));
+      const passes: number[][] = [];
+      for (let k = 0; k < 5; k += 1)
+        passes.push((await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(qs)) ?? []);
+      return qs.map((_, i) => Math.min(...passes.map((p) => p[i] ?? Infinity)));
     }, queries);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     if (process.env['DAWA_SHOW_TIMES'])

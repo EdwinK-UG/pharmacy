@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { AuthContext, type AuthContextValue } from '../auth/context.js';
 import { ContactPanel } from './ContactPanel.js';
 import { PatientDetailsPanel } from './PatientDetails.js';
+import { PrescriptionFlow } from './PrescriptionFlow.js';
 import { SellPatientBar } from './SellPatientBar.js';
 
 const ROW: PatientListRow = {
@@ -12,6 +13,7 @@ const ROW: PatientListRow = {
   phone: '+256772123456',
   active: true,
   consentContact: true,
+  consentCloudReading: false,
   lastContactedAt: null,
   erased: false,
 };
@@ -125,5 +127,26 @@ describe('SellPatientBar', () => {
       />,
     );
     expect(html).toContain('pos-patient-linked');
+  });
+});
+
+describe('PrescriptionFlow (first screen)', () => {
+  const flow = (patient: { id: string; name: string } | null) =>
+    withAuth(
+      ['patients.edit', 'patients.view', 'patients.lookup'],
+      <PrescriptionFlow patient={patient} onClose={() => undefined} />,
+    );
+
+  it('offers a camera or file, online reading, and entering by hand; saves nothing yet', () => {
+    const html = flow({ id: ROW.id, name: ROW.name });
+    expect(html).toContain('data-testid="rx-capture"');
+    expect(html).toContain('accept="image/*"');
+    expect(html).toContain('capture="environment"');
+    expect(html).toContain('data-testid="rx-read"');
+    expect(html).toContain('data-testid="rx-by-hand"');
+    expect(html).toContain('Nothing is saved until you confirm');
+    // No reading is possible before there is a photo (and the consent check has run).
+    expect(html).toMatch(/data-testid="rx-read"[^>]*disabled/);
+    expect(html).not.toContain('data-testid="rx-review"');
   });
 });

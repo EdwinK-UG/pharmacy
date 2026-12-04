@@ -1,5 +1,12 @@
 import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
-import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
+import {
+  CommandBus,
+  countOwedErasures,
+  finishPendingErasures,
+  sweepOrphanPrescriptionImages,
+  rebuildProjections,
+  seedBaseCatalogue,
+} from '@dawa/core';
 import {
   createDawaDb,
   runLedgerMigrations,
@@ -113,6 +120,32 @@ let ledgerPromise: Promise<AppLedgerHandle> | null = null;
  * Uses native Tauri SQLite (WAL + synchronous=FULL) inside the desktop shell (ADR-002),
  * and SQLite-WASM over OPFS SAH-pool in the browser PWA.
  */
+/** The one erasure run in flight: start-up and "Retry now" share it, so they never run twice at once. */
+let owedRun: Promise<{ failed: string[] }> | null = null;
+
+/**
+ * Finishes erasures a restore left owed. Calls made while a run is going share its result. Never
+ * throws for a failing erasure (it stays owed and shows as a warning); returns the ids still owed.
+ */
+export function runOwedErasures(): Promise<{ failed: string[] }> {
+  if (!owedRun) {
+    owedRun = (async () => {
+      const { db, bus, deviceId } = await getAppLedger();
+      if ((await countOwedErasures(db)) === 0) return { failed: [] };
+      const r = await finishPendingErasures(db, bus, {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        nowMs: Date.now(),
+      });
+      return { failed: r.failed };
+    })().finally(() => {
+      owedRun = null;
+    });
+  }
+  return owedRun;
+}
+
 export function getAppLedger(): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
@@ -186,6 +219,13 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
       }
 
       perfMark('ledger-ready');
+      // Erasures a restore left owed are retried at every start (best effort, off the start-up path).
+      // Off the start-up path, after the ledger is handed out (the run itself asks for it).
+      queueMicrotask(() => {
+        void runOwedErasures().catch(() => undefined);
+        // Photos no prescription refers to (a crash between writing and recording): best effort.
+        void sweepOrphanPrescriptionImages(db).catch(() => undefined);
+      });
       const handle: AppLedgerHandle = {
         db,
         bus,

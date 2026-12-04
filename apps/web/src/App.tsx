@@ -316,6 +316,7 @@ function AppShell() {
         Array<{ batchNo: string; batchAuto: boolean; qtyBase: number; expiryDate: string }>
       >;
       __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
+      __DAWA_TEST_OWE_ERASURE__?: (patientName: string) => Promise<void>;
       __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
       __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
         ops: number;
@@ -379,6 +380,18 @@ function AppShell() {
         });
         await db.insertInto('patients').values(rows).execute();
       }
+    };
+    win.__DAWA_TEST_OWE_ERASURE__ = async (patientName) => {
+      const { db } = await getAppLedger();
+      const row = await db
+        .selectFrom('patients')
+        .select('id')
+        .where('name', '=', patientName)
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('pending_erasures')
+        .values({ patient_id: row.id, restore_id: 'rs-e2e' })
+        .execute();
     };
     win.__DAWA_TEST_PATIENT_SEARCH_MS__ = async (queries) => {
       const { db } = await getAppLedger();
@@ -1030,6 +1043,7 @@ function AppShell() {
       delete win.__DAWA_TEST_SEED_ALERTS__;
       delete win.__DAWA_TEST_SEED_USERS__;
       delete win.__DAWA_TEST_SEED_PATIENTS__;
+      delete win.__DAWA_TEST_OWE_ERASURE__;
       delete win.__DAWA_TEST_PATIENT_SEARCH_MS__;
       delete win.__DAWA_TEST_SEED_20K__;
       delete win.__DAWA_TEST_LEDGER_STATS__;

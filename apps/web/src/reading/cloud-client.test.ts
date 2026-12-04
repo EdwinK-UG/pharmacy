@@ -1,7 +1,12 @@
 import { requestBinding } from '@dawa/cloud-reading';
 import { generateDeviceKeyPair, verifyDeviceProof } from '@dawa/licensing';
 import { describe, expect, it, vi } from 'vitest';
-import { readInvoiceInCloud, readPackInCloud, type CloudIdentity } from './cloud-client.js';
+import {
+  readInvoiceInCloud,
+  readPackInCloud,
+  readPrescriptionInCloud,
+  type CloudIdentity,
+} from './cloud-client.js';
 import { CloudReadError } from './policy.js';
 
 const device = generateDeviceKeyPair();
@@ -192,5 +197,98 @@ describe('cloud client (ADR-022)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('cloud client: prescriptions (ADR-024)', () => {
+  const field = { value: null, confidence: 0, uncertain: false };
+  const granted = { patientId: 'pat-1', consentGranted: () => Promise.resolve(true) };
+  const rxOk = {
+    kind: 'prescription',
+    prescriber: { name: field, qualification: field, address: field },
+    date: field,
+    patient: { name: field, age: field, address: field },
+    items: [],
+    signature: 'unclear',
+    notes: [],
+    meta: {
+      model: 'm',
+      latencyMs: 1,
+      images: 2,
+      promptVersion: 'rx',
+      allowance: { entitled: true },
+    },
+  };
+
+  it('posts up to three photos to the prescription address at 1600 px, with one session id', async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) => Promise.resolve(json(200, rxOk)));
+    resize.mockClear();
+    const r = await readPrescriptionInCloud([blob, blob], 'rd-abc12345', identity, granted, {
+      ...base,
+      fetch: f as typeof fetch,
+    });
+    expect(r.kind).toBe('prescription');
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://reader.test/v1/read/prescription');
+    expect(init.credentials).toBe('omit');
+    const form = init.body as FormData;
+    expect(form.get('session')).toBe('rd-abc12345');
+    expect(form.getAll('image')).toHaveLength(2);
+    expect(resize).toHaveBeenCalledWith(blob, 1600);
+    expect(JSON.stringify([...form.keys()])).not.toMatch(/patient|name|drug/i);
+  });
+
+  it('maps the Worker refusals to the same codes the other reads use', async () => {
+    const f = (status: number, code: string) =>
+      vi.fn(() => Promise.resolve(json(status, { error: { code, message: 'x' } })));
+    await expect(
+      readPrescriptionInCloud([blob], 'rd-abc12345', identity, granted, {
+        ...base,
+        fetch: f(402, 'not_entitled') as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'not_entitled' });
+    await expect(
+      readPrescriptionInCloud([blob], 'rd-abc12345', identity, granted, {
+        ...base,
+        fetch: f(502, 'provider_error') as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(CloudReadError);
+  });
+
+  it('makes no network call at all when the consent is not on file', async () => {
+    const f = vi.fn(() => Promise.resolve(json(200, rxOk)));
+    await expect(
+      readPrescriptionInCloud(
+        [blob],
+        'rd-abc12345',
+        identity,
+        { patientId: 'pat-1', consentGranted: () => Promise.resolve(false) },
+        { ...base, fetch: f as typeof fetch },
+      ),
+    ).rejects.toMatchObject({ code: 'consent_required' });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('drops the answer when consent is withdrawn while the read is running', async () => {
+    const answers = [true, false];
+    const asked: string[] = [];
+    const f = vi.fn(() => Promise.resolve(json(200, rxOk)));
+    await expect(
+      readPrescriptionInCloud(
+        [blob],
+        'rd-abc12345',
+        identity,
+        {
+          patientId: 'pat-9',
+          consentGranted: (id) => {
+            asked.push(id);
+            return Promise.resolve(answers.shift() ?? false);
+          },
+        },
+        { ...base, fetch: f as typeof fetch },
+      ),
+    ).rejects.toMatchObject({ code: 'consent_withdrawn' });
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(asked).toEqual(['pat-9', 'pat-9']);
   });
 });

@@ -88,6 +88,8 @@ const EXPORT_TABLES = [
   'customers',
   'patients',
   'patient_contacts',
+  'prescriptions',
+  'prescription_items',
   'sales',
   'sale_lines',
   'payments',

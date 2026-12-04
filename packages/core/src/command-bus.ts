@@ -217,6 +217,11 @@ export class CommandBus {
   async dispatch<T extends LedgerOpType>(
     cmd: LedgerCommand<T>,
     ctx: CommandContext,
+    /**
+     * Runs inside the dispatch transaction, after the permission check and before the guards, so a
+     * side write (a prescription photo) commits with the op or not at all.
+     */
+    within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
   ): Promise<Op<T>> {
     if (ctx.deviceId !== this.deviceId) {
       throw new Error(
@@ -249,6 +254,7 @@ export class CommandBus {
         approverUserId: ctx.approverUserId ?? null,
         deviceId: this.deviceId,
       });
+      if (within) await within(trx);
       if (cmd.type === 'stock.moved') {
         // "Take the whole batch": the quantity is read here, in this transaction (EX1).
         validatedPayload = (await resolveRemoveAll(
@@ -537,7 +543,7 @@ export class CommandBus {
 
       await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
 
-      if (cmd.type.startsWith('patient.')) {
+      if (cmd.type.startsWith('patient.') || cmd.type.startsWith('prescription.')) {
         validatedPayload = (await guardPatientOp(
           trx,
           cmd.type,

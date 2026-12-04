@@ -4,6 +4,8 @@ import Anthropic from '@anthropic-ai/sdk';
 export interface VisionRequest {
   model: string;
   prompt: string;
+  /** Rules the model must keep whatever the image says (untrusted photos: prescriptions). */
+  system?: string;
   /** Base64 of a JPEG (no data: prefix). */
   imageBase64: string;
   maxTokens: number;
@@ -48,6 +50,7 @@ export function buildMessageParams(req: VisionRequest): Anthropic.MessageCreateP
     model: req.model,
     max_tokens: req.maxTokens,
     output_config: { effort: 'low' },
+    ...(req.system ? { system: req.system } : {}),
     ...(req.disableThinking ? { thinking: thinkingOffFor(req.model) } : {}),
     messages: [
       {

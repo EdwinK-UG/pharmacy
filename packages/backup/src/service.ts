@@ -226,21 +226,19 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
     nowMs: nowMs + 1,
   });
   // A carried erasure that cannot be applied must not stop the owner proving the backup key and
-  // signing in again: it stays recorded as owed, is retried at the next start of the restore step, and
-  // is shown as a warning to resolve.
-  let reappliedErasures: string[] = [];
-  let erasureWarning: string | null = null;
-  try {
-    reappliedErasures = await finishPendingErasures(input.db, bus, {
-      tenantId: input.tenantId ?? 'ten-local',
-      branchId: input.branchId ?? 'br-main',
-      deviceId: input.deviceId,
-      nowMs: nowMs + 2,
-    });
-  } catch {
-    erasureWarning =
-      'Some patients erased on this computer could not be erased again after the restore. Their details are back until it is done: open Patients and erase them again, or restart and the restore will retry.';
-  }
+  // signing in again: it stays recorded as owed and is shown as a warning (and retried each time the
+  // app starts, and from the Patients screen).
+  const erasures = await finishPendingErasures(input.db, bus, {
+    tenantId: input.tenantId ?? 'ten-local',
+    branchId: input.branchId ?? 'br-main',
+    deviceId: input.deviceId,
+    nowMs: nowMs + 2,
+  });
+  const reappliedErasures = erasures.reapplied;
+  const erasureWarning =
+    erasures.failed.length > 0
+      ? `${String(erasures.failed.length)} patient${erasures.failed.length === 1 ? '' : 's'} erased on this computer (${erasures.failed.join(', ')}) could not be erased again, so ${erasures.failed.length === 1 ? 'their' : 'their'} details are back for now. It is retried every time the app starts; you can also retry from the Patients screen.`
+      : null;
   const owners = await sql<{ id: string }>`
     SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY display_name
   `.execute(input.db);

@@ -246,6 +246,62 @@ export interface PatientContactsTable {
   at: string;
 }
 
+/**
+ * Confirmed prescriptions (PT1 part B, ADR-024). Kept for the retention period (5 years by default,
+ * PLAN §11.3) even if the patient is erased: the Prescription Book entries the law requires.
+ */
+export interface PrescriptionsTable {
+  id: string;
+  patient_id: string | null;
+  recorded_at: string;
+  recorded_by: string;
+  /** cloud: the online reader filled the form first; manual: typed. */
+  source: string;
+  image_sha256: string | null;
+  rx_date: string | null;
+  prescriber_name: string | null;
+  prescriber_qualification: string | null;
+  prescriber_address: string | null;
+  patient_name: string | null;
+  patient_age: number | null;
+  patient_address: string | null;
+  signed: number;
+  repeats_allowed: number;
+  repeat_interval_days: number | null;
+  times_dispensed: number;
+  /** active | fully_dispensed */
+  status: string;
+  notes: string | null;
+  /** The pharmacist's s.20 ticks, JSON. */
+  checklist_json: string;
+  retain_until: string;
+}
+
+export interface PrescriptionItemsTable {
+  id: string;
+  prescription_id: string;
+  line_no: number;
+  drug: string;
+  strength: string | null;
+  form: string | null;
+  dose: string | null;
+  frequency: string | null;
+  duration: string | null;
+  quantity: number | null;
+  repeats: number | null;
+  product_id: string | null;
+}
+
+/**
+ * The prescription photo (a resized JPEG, base64) by its SHA-256. NOT a projection: the ledger must
+ * not carry photos, so rebuilding projections leaves it alone. It is in backups like every table.
+ */
+export interface PrescriptionImagesTable {
+  sha256: string;
+  jpeg_b64: string;
+  created_at: string;
+}
+
 export interface SalesTable {
   id: string;
   number: string;
@@ -832,6 +888,9 @@ export interface LedgerDatabase {
   alert_reads: AlertReadsTable;
   expiry_acks: ExpiryAcksTable;
   patients: PatientsTable;
+  prescriptions: PrescriptionsTable;
+  prescription_items: PrescriptionItemsTable;
+  prescription_images: PrescriptionImagesTable;
   patient_contacts: PatientContactsTable;
   pending_erasures: PendingErasuresTable;
   notification_prefs: NotificationPrefsTable;
@@ -1804,6 +1863,64 @@ async function addPatients(trx: Trx): Promise<void> {
   );
 }
 
+/** PT1 part B: prescriptions, their items and the local photo store (ADR-024). New tables only. */
+async function addPrescriptions(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS prescriptions (
+      id TEXT PRIMARY KEY NOT NULL,
+      patient_id TEXT,
+      recorded_at TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      source TEXT NOT NULL,
+      image_sha256 TEXT,
+      rx_date TEXT,
+      prescriber_name TEXT,
+      prescriber_qualification TEXT,
+      prescriber_address TEXT,
+      patient_name TEXT,
+      patient_age INTEGER,
+      patient_address TEXT,
+      signed INTEGER NOT NULL DEFAULT 0,
+      repeats_allowed INTEGER NOT NULL DEFAULT 0,
+      repeat_interval_days INTEGER,
+      times_dispensed INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      notes TEXT,
+      checklist_json TEXT NOT NULL DEFAULT '{}',
+      retain_until TEXT NOT NULL
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_prescriptions_patient ON prescriptions (patient_id, recorded_at)`.execute(
+    trx,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS prescription_items (
+      id TEXT PRIMARY KEY NOT NULL,
+      prescription_id TEXT NOT NULL,
+      line_no INTEGER NOT NULL,
+      drug TEXT NOT NULL,
+      strength TEXT,
+      form TEXT,
+      dose TEXT,
+      frequency TEXT,
+      duration TEXT,
+      quantity INTEGER,
+      repeats INTEGER,
+      product_id TEXT
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_prescription_items_rx ON prescription_items (prescription_id, line_no)`.execute(
+    trx,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS prescription_images (
+      sha256 TEXT PRIMARY KEY NOT NULL,
+      jpeg_b64 TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `.execute(trx);
+}
+
 /**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
@@ -1877,6 +1994,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     // customer's creation time is always an ISO time): rebuild once so this device holds exactly
     // what a device building from the same ops holds.
     rebuildProjections: true,
+  },
+  {
+    id: 11,
+    name: 'prescriptions, prescription_items and prescription_images (PT1 part B)',
+    up: addPrescriptions,
+    // No old op is a prescription op, so the new tables start empty either way.
   },
 ];
 

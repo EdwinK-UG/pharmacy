@@ -355,6 +355,12 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'sync.device_code_shown': () => [need('settings.manage', 'Add a phone or another computer')],
     'patient.contacted': () => [need('patients.lookup', 'Contact a patient')],
     'patient.erased': () => [need('patients.erase', 'Erase a patient record')],
+    // Confirming a prescription is a pharmacist's job (s.20 checks); supplying against it is a sale.
+    'prescription.recorded': () => [need('patients.edit', 'Record a prescription')],
+    'prescription.dispensed': () => [need('sale.create', 'Supply against a prescription')],
+    'prescription.items_matched': () => [
+      need('sale.create', 'Match prescription lines to products'),
+    ],
     'price_list.upserted': () => [need('catalogue.price', 'Edit a price list')],
     'price_list_item.set': () => [need('catalogue.price', 'Change a price list price')],
     'wholesale.invoice_issued': () => {

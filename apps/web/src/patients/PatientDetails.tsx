@@ -6,6 +6,9 @@ import {
   loadPatientContacts,
   openPatientDetails,
   openPatientHistory,
+  openPatientPrescriptions,
+  viewPrescriptionImage,
+  retainedPrescriptionNotice,
   parseUgandaPhone,
   patientRef,
   PATIENT_CONSENT_KINDS,
@@ -16,6 +19,7 @@ import {
   type PatientDetails,
   type PatientListRow,
   type PatientPurchase,
+  type StoredPrescription,
 } from '@dawa/core';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth/context.js';
@@ -23,8 +27,10 @@ import { runWithApproval } from '../auth/with-approval.js';
 import { getAppLedger } from '../db/client.js';
 import { formatUgx, ugx } from '@dawa/core';
 import { deskContext } from '../wholesale/ledger-ctx.js';
+import { Icon } from '../ui/Icon.js';
 import { Banner, Button, FieldLabel, Modal, Pill } from '../ui/components.js';
 import { ContactPanel } from './ContactPanel.js';
+import { PrescriptionFlow } from './PrescriptionFlow.js';
 import {
   downloadPatientRecord,
   erasePatient,
@@ -69,6 +75,11 @@ export function PatientDetailsPanel({
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [consentOpen, setConsentOpen] = useState(false);
   const [eraseOpen, setEraseOpen] = useState(false);
+  const [rxOpen, setRxOpen] = useState(false);
+  const [rxList, setRxList] = useState<StoredPrescription[] | null>(null);
+  /** The stored photo being looked at (a data URL), opened through the audited viewer. */
+  const [rxPhoto, setRxPhoto] = useState<string | null>(null);
+  const [retained, setRetained] = useState<{ count: number; until: string | null } | null>(null);
 
   useEffect(() => {
     setBasicsName(row.name);
@@ -78,6 +89,9 @@ export function PatientDetailsPanel({
     setError(null);
     setConsentOpen(false);
     setEraseOpen(false);
+    setRxOpen(false);
+    setRxList(null);
+    setRxPhoto(null);
   }, [row.id, row.name, row.phone]);
 
   useEffect(() => {
@@ -147,6 +161,37 @@ export function PatientDetailsPanel({
       setError(errorText(err));
     }
   };
+
+  const openRx = async () => {
+    setError(null);
+    try {
+      const { handle, ctx } = await deskContext();
+      setRxList(await openPatientPrescriptions(handle.bus, handle.db, ctx, row.id));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  /** Looks at a stored prescription photo: writes a `patient.accessed` op first (scope prescriptions). */
+  const viewRxPhoto = async (prescriptionId: string) => {
+    setError(null);
+    try {
+      const { handle, ctx } = await deskContext();
+      const b64 = await viewPrescriptionImage(handle.bus, handle.db, ctx, prescriptionId);
+      if (b64) setRxPhoto(`data:image/jpeg;base64,${b64}`);
+      else setError('This prescription has no photo kept.');
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  useEffect(() => {
+    if (!eraseOpen || !canView) return;
+    void (async () => {
+      const { db } = await getAppLedger();
+      setRetained(await retainedPrescriptionNotice(db, auth.user?.id, row.id));
+    })().catch(() => undefined);
+  }, [eraseOpen, canView, auth.user?.id, row.id]);
 
   const nameOf = (id: string | null) => (id ? (names.get(id) ?? id) : '');
 
@@ -333,6 +378,64 @@ export function PatientDetailsPanel({
         </section>
       )}
 
+      {(canEdit || canView) && (
+        <section className="space-y-2" aria-label="Prescriptions" data-testid="pd-prescriptions">
+          <h4 className="font-semibold">Prescriptions</h4>
+          {canEdit && (
+            <Button data-testid="pd-photograph-rx" onClick={() => setRxOpen(true)}>
+              <Icon name="camera" size={16} />
+              Photograph prescription
+            </Button>
+          )}
+          {canView &&
+            (rxList === null ? (
+              <div>
+                <p className="mb-2 text-sm text-fg-3">
+                  Prescriptions name the medicines a person takes, so opening the list is recorded.
+                </p>
+                <Button data-testid="pd-open-rx" onClick={() => void openRx()}>
+                  Show prescriptions
+                </Button>
+              </div>
+            ) : rxList.length === 0 ? (
+              <p className="text-sm text-fg-3" data-testid="pd-rx-empty">
+                No prescriptions kept for this patient yet.
+              </p>
+            ) : (
+              <ul
+                className="divide-y divide-[var(--glass-border,rgba(0,0,0,0.08))] text-sm"
+                data-testid="pd-rx-list"
+              >
+                {rxList.map((r) => (
+                  <li key={r.id} className="py-2">
+                    <div className="font-medium">
+                      {r.rxDate ?? 'undated'} · {r.prescriberName ?? 'prescriber not recorded'}
+                      {r.status === 'fully_dispensed' ? ' · fully dispensed' : ''}
+                    </div>
+                    <div className="text-xs text-fg-3">
+                      {r.items
+                        .map((i) => `${i.drug}${i.strength ? ` ${i.strength}` : ''}`)
+                        .join(', ')}{' '}
+                      · supplied {String(r.timesDispensed)} of {String(1 + r.repeatsAllowed)} · kept
+                      until {r.retainUntil}
+                    </div>
+                    {r.imageSha256 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`pd-rx-photo-${r.id}`}
+                        onClick={() => void viewRxPhoto(r.id)}
+                      >
+                        View photo
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ))}
+        </section>
+      )}
+
       {canView && (
         <section className="space-y-2" aria-label="Copy of the record" data-testid="pd-access">
           <h4 className="font-semibold">Copy of this record</h4>
@@ -373,9 +476,36 @@ export function PatientDetailsPanel({
         </section>
       )}
 
+      {rxPhoto && (
+        <Modal label="Prescription photo" data-testid="pd-rx-photo-modal" className="space-y-3">
+          <img
+            src={rxPhoto}
+            alt="The stored prescription"
+            className="max-h-[75vh] w-full rounded border object-contain"
+          />
+          <Button data-testid="pd-rx-photo-close" onClick={() => setRxPhoto(null)}>
+            Close
+          </Button>
+        </Modal>
+      )}
+      {rxOpen && (
+        <PrescriptionFlow
+          patient={{ id: row.id, name: row.name }}
+          onSaved={() => {
+            setRxList(null);
+            if (details) void reload();
+          }}
+          onClose={() => {
+            setRxOpen(false);
+            setRxList(null);
+          }}
+        />
+      )}
+
       {eraseOpen && (
         <EraseDialog
           row={row}
+          retained={retained}
           onCancel={() => setEraseOpen(false)}
           onDone={() => {
             setEraseOpen(false);
@@ -753,10 +883,12 @@ function ConsentSection({
 
 function EraseDialog({
   row,
+  retained,
   onCancel,
   onDone,
 }: {
   row: PatientListRow;
+  retained: { count: number; until: string | null } | null;
   onCancel: () => void;
   onDone: () => void;
 }) {
@@ -794,6 +926,12 @@ function EraseDialog({
         name. Prescription records the law requires us to keep are kept until the retention period
         ends.
       </p>
+      {retained && retained.count > 0 && (
+        <Banner tone="low" data-testid="erase-retained">
+          {String(retained.count)} prescription record{retained.count === 1 ? '' : 's'} for this
+          patient will be kept until {retained.until}.
+        </Banner>
+      )}
       <div>
         <FieldLabel htmlFor="erase-basis">Why</FieldLabel>
         <select

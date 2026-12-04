@@ -164,6 +164,25 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
     case 'patient.accessed':
     case 'sync.device_code_shown':
       return [];
+    // Prescriptions (ADR-024 part B). Recording creates the prescription row (and its items); it needs
+    // the patient not to be erased yet, so it is ordered against an erase of that patient. A match
+    // sets a product on a line (last one wins, so ordered against another match) and needs both rows.
+    // A supply only adds one to a count, so supplies commute; they need the prescription to exist.
+    case 'prescription.recorded':
+      return [
+        [`rx:${s('prescriptionId')}`, 'create'],
+        ...(p.patientId ? ([[`patient:${s('patientId')}`, 'need']] as Entry[]) : []),
+      ];
+    case 'prescription.items_matched': {
+      const matches = (p.matches ?? []) as Array<{ productId: string }>;
+      return [
+        [`rx:${s('prescriptionId')}`, 'need'],
+        [`rxitems:${s('prescriptionId')}`, 'rw'],
+        ...matches.map((m): Entry => [`product:${m.productId}`, 'need']),
+      ];
+    }
+    case 'prescription.dispensed':
+      return [[`rx:${s('prescriptionId')}`, 'need']];
     case 'setting.changed':
       return [[`setting:${s('key')}`, 'add']];
     case 'location.upserted': {

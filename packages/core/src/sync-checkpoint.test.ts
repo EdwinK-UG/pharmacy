@@ -322,7 +322,15 @@ describe('the journal covers every projection table, and only those can change b
     const d = await newSimDevice('dev0', T0);
     try {
       // Device-local state that no op derives: never replayed, never journaled.
-      const DEVICE_LOCAL = ['ops', 'parked_carts', 'pending_erasures', 'sync_state', 'sync_local'];
+      // prescription_images: photos stay on this computer (ADR-024); not a projection.
+      const DEVICE_LOCAL = [
+        'ops',
+        'parked_carts',
+        'pending_erasures',
+        'sync_state',
+        'sync_local',
+        'prescription_images',
+      ];
       const tables = await sql<{ name: string; sql: string }>`
         SELECT name, sql FROM sqlite_master
         WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 5) <> 'ckpt_'
