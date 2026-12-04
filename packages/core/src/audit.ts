@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import { parseHlc } from './hlc.js';
 import { formatUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
+import { patientRef, healthFieldsIn, CONSENT_LABELS } from './patients.js';
 import { ROLE_LABELS, isRole } from './permissions.js';
 
 /**
@@ -18,6 +19,7 @@ export type AuditCategory =
   | 'stock'
   | 'catalogue'
   | 'wholesale'
+  | 'patients'
   | 'settings'
   | 'users'
   | 'alerts'
@@ -30,6 +32,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   stock: 'Stock and receiving',
   catalogue: 'Catalogue and prices',
   wholesale: 'Wholesale desk',
+  patients: 'Patients (who looked at or changed health details)',
   settings: 'Owner settings',
   users: 'Users and roles',
   alerts: 'Alerts',
@@ -65,6 +68,11 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'shift.opened': 'sales',
   'shift.closed': 'sales',
   'customer.upserted': 'wholesale',
+  'patient.upserted': 'patients',
+  'patient.consent_recorded': 'patients',
+  'patient.accessed': 'patients',
+  'patient.contacted': 'patients',
+  'patient.erased': 'patients',
   'wholesale.invoice_issued': 'wholesale',
   'wholesale.payment_received': 'wholesale',
   'wholesale.return_posted': 'wholesale',
@@ -234,6 +242,29 @@ export function describeOp(type: string, payload: unknown): string {
     case 'eula.accepted': {
       const e = p as LedgerOpPayloadMap['eula.accepted'];
       return `Licence agreement ${e.eulaVersion} accepted by ${e.acceptedByName}`;
+    }
+    // Patient lines name the record by its short reference only, never by name, phone or any value.
+    case 'patient.upserted': {
+      const u = p as LedgerOpPayloadMap['patient.upserted'];
+      const health = healthFieldsIn(u.fields);
+      const created = u.createdAt !== undefined ? 'Added' : 'Edited';
+      return `${created} patient ${patientRef(u.patientId)}${health.length > 0 ? ` (health details changed: ${health.join(', ')})` : ''}`;
+    }
+    case 'patient.consent_recorded': {
+      const c = p as LedgerOpPayloadMap['patient.consent_recorded'];
+      return `${c.granted ? 'Consent given' : 'Consent withdrawn'} by patient ${patientRef(c.patientId)}: "${CONSENT_LABELS[c.kind]}" (${c.how})`;
+    }
+    case 'patient.accessed': {
+      const v = p as LedgerOpPayloadMap['patient.accessed'];
+      return `Opened ${v.scope === 'health' ? 'health details' : 'purchase history'} of patient ${patientRef(v.patientId)}`;
+    }
+    case 'patient.contacted': {
+      const c = p as LedgerOpPayloadMap['patient.contacted'];
+      return `Contacted patient ${patientRef(c.patientId)} via ${c.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} (${c.templateId})`;
+    }
+    case 'patient.erased': {
+      const e = p as LedgerOpPayloadMap['patient.erased'];
+      return `Erased patient ${patientRef(e.patientId)} on request (${String(Object.keys(e.scrubbedOps).length)} earlier records scrubbed)`;
     }
     case 'alert.raised':
       return `Alert: ${(p as LedgerOpPayloadMap['alert.raised']).title}`;

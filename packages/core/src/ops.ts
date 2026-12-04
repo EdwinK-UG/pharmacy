@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
+import { isValidE164Uganda } from './phone.js';
 import { PERMISSIONS, ROLES } from './permissions.js';
 import { PRODUCT_KINDS } from './product-kind.js';
 import { parseSettingValue, ReturnExcessSchema } from './settings.js';
@@ -224,6 +225,8 @@ export const SaleCompletedPayloadSchema = z.object({
   channel: z.enum(['retail', 'wholesale']),
   cashierId: z.string().min(1),
   customerId: z.string().nullable().optional(),
+  /** A retail patient picked on Sell (F2). Kept apart from `customerId` (a wholesale account or a typed label). */
+  patientId: z.string().min(1).nullable().optional(),
   shiftId: z.string().nullable().optional(),
   subtotalUgx: safeInt.nonnegative(),
   discountUgx: safeInt.nonnegative(),
@@ -991,6 +994,93 @@ export const OpeningSectionFinishedPayloadSchema = z.object({
   finishedAt: z.string().min(1),
 });
 
+// ---------------------------------------------------------------------------------------------
+// PT1 patients (retail clients), consent, access log and erasure (ADR-023)
+// ---------------------------------------------------------------------------------------------
+
+export const PATIENT_SEXES = ['female', 'male', 'other'] as const;
+export const PatientSexSchema = z.enum(PATIENT_SEXES);
+
+/** What a person agreed to. Each is its own, separate, opt-in record (DPPA 2019). */
+export const PATIENT_CONSENT_KINDS = ['records', 'contact', 'cloud_reading'] as const;
+export const PatientConsentKindSchema = z.enum(PATIENT_CONSENT_KINDS);
+export type PatientConsentKind = (typeof PATIENT_CONSENT_KINDS)[number];
+
+/** Fields that are DPPA "special personal data" (health). Saving them needs the records consent. */
+export const PATIENT_HEALTH_FIELDS = [
+  'allergiesText',
+  'allergyClasses',
+  'chronicConditions',
+  'notes',
+] as const;
+export type PatientHealthField = (typeof PATIENT_HEALTH_FIELDS)[number];
+
+/** Every field is optional on an update; a name is needed to create. Phone is E.164 or null. */
+export const PatientFieldsSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  phone: z
+    .string()
+    .refine(isValidE164Uganda, 'Phone must be a Uganda number in +256 format')
+    .nullable()
+    .optional(),
+  sex: PatientSexSchema.nullable().optional(),
+  dateOfBirth: isoDateOrNull().optional(),
+  /** True when only an age was known and the date of birth is an estimate. */
+  dobApproximate: z.boolean().optional(),
+  address: z.string().trim().max(200).nullable().optional(),
+  allergiesText: z.string().trim().max(500).nullable().optional(),
+  /** Drug-class tags (free tags; the screen suggests the classes already in the catalogue). */
+  allergyClasses: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  chronicConditions: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  active: z.boolean().optional(),
+});
+
+export const PatientUpsertedPayloadSchema = z.object({
+  patientId: z.string().min(1),
+  createdAt: z.string().min(1).optional(),
+  fields: PatientFieldsSchema,
+});
+
+/** A consent was given or withdrawn. Who and when are the op's actor and `recordedAt`. */
+export const PatientConsentRecordedPayloadSchema = z.object({
+  patientId: z.string().min(1),
+  kind: PatientConsentKindSchema,
+  granted: z.boolean(),
+  how: z.enum(['verbal', 'written', 'on_screen']),
+  recordedAt: z.string().min(1),
+});
+
+/** Health details or purchase history were opened on screen. One op per opening, no values. */
+export const PatientAccessedPayloadSchema = z.object({
+  patientId: z.string().min(1),
+  scope: z.enum(['health', 'history']),
+  at: z.string().min(1),
+});
+
+/** "Contacted via WhatsApp/SMS by user at time". The message text is never stored. */
+export const PatientContactedPayloadSchema = z.object({
+  patientId: z.string().min(1),
+  channel: z.enum(['whatsapp', 'sms']),
+  templateId: z.string().min(1).max(40),
+  at: z.string().min(1),
+});
+
+/**
+ * Erasure on request (DPPA). The patient row is anonymised; every earlier `patient.upserted` op of
+ * this patient has its payload replaced by an empty-field placeholder. `scrubbedOps` maps each such
+ * op to the sha256 of its canonical placeholder payload, so the integrity check can still prove the
+ * chain (link + digest) without the personal data (ADR-023 section 6).
+ */
+export const PatientErasedPayloadSchema = z.object({
+  patientId: z.string().min(1),
+  erasedAt: z.string().min(1),
+  basis: z.enum(['patient_request', 'consent_withdrawn', 'other']),
+  scrubbedOps: z
+    .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
+    .refine((r) => Object.keys(r).length <= 5_000, 'too many scrubbed ops'),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'backup.completed': BackupCompletedPayloadSchema,
   'ledger.restored': LedgerRestoredPayloadSchema,
@@ -1021,6 +1111,11 @@ export const OP_PAYLOAD_SCHEMAS = {
   'supplier.template_saved': SupplierTemplateSavedPayloadSchema,
   'setting.changed': SettingChangedPayloadSchema,
   'customer.upserted': CustomerUpsertedPayloadSchema,
+  'patient.upserted': PatientUpsertedPayloadSchema,
+  'patient.consent_recorded': PatientConsentRecordedPayloadSchema,
+  'patient.accessed': PatientAccessedPayloadSchema,
+  'patient.contacted': PatientContactedPayloadSchema,
+  'patient.erased': PatientErasedPayloadSchema,
   'price_list.upserted': PriceListUpsertedPayloadSchema,
   'price_list_item.set': PriceListItemSetPayloadSchema,
   'wholesale.invoice_issued': WholesaleInvoiceIssuedPayloadSchema,

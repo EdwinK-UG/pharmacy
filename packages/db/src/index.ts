@@ -22,6 +22,8 @@ export {
   type CreditNoteLinesTable,
   type CustomerLedgerTable,
   type CustomersTable,
+  type PatientsTable,
+  type PatientContactsTable,
   type PriceListItemsTable,
   type PriceListsTable,
   type SalesDocumentsTable,

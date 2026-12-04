@@ -86,6 +86,10 @@ export const PERMISSIONS = [
   'wholesale.return',
   'wholesale.credit_override',
   'customer.edit',
+  'patients.lookup',
+  'patients.view',
+  'patients.edit',
+  'patients.erase',
   'alerts.use',
   'alerts.configure',
   'duty.sign_in',
@@ -123,6 +127,10 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'wholesale.return': 'Post customer returns',
   'wholesale.credit_override': 'Approve sales over a credit limit',
   'customer.edit': 'Add and edit customer accounts',
+  'patients.lookup': 'Find a patient and add one by name and phone (no health details)',
+  'patients.view': 'Open patient records, including health details and purchase history',
+  'patients.edit': 'Edit patient records, health details and consents',
+  'patients.erase': 'Erase (anonymise) a patient record on request',
   'alerts.use': 'Use the notification centre',
   'alerts.configure': 'Set alert rules',
   'duty.sign_in': 'Sign in as the pharmacist on duty',
@@ -161,9 +169,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, RolePermissionSet> = {
         p !== 'data.export' &&
         p !== 'backup.manage' &&
         p !== 'settings.manage' &&
-        p !== 'wholesale.credit_override',
+        p !== 'wholesale.credit_override' &&
+        p !== 'patients.erase',
     ),
-    request: ['wholesale.credit_override'],
+    request: ['wholesale.credit_override', 'patients.erase'],
   },
   dispenser: {
     allow: [
@@ -175,12 +184,13 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, RolePermissionSet> = {
       'wholesale.payment',
       'wholesale.return',
       'customer.edit',
+      'patients.lookup',
       'alerts.use',
     ],
     request: [...COUNTER_APPROVALS, 'wholesale.credit_override'],
   },
   cashier: {
-    allow: ['sale.create', 'shift.manage', 'wholesale.payment', 'alerts.use'],
+    allow: ['sale.create', 'shift.manage', 'wholesale.payment', 'patients.lookup', 'alerts.use'],
     request: COUNTER_APPROVALS,
   },
   stock_clerk: {
@@ -325,6 +335,19 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'supplier.template_saved': () => [need('stock.receive', 'Save a supplier import template')],
     'setting.changed': () => [need('settings.manage', 'Change an owner setting')],
     'customer.upserted': () => [need('customer.edit', 'Edit a customer account')],
+    'patient.upserted': () => {
+      const p = payload as LedgerOpPayloadMap['patient.upserted'];
+      // Name and phone are what the counter needs to find and add a patient. Anything else (date of
+      // birth, address, allergies, notes, switching a record off) is an edit of the record.
+      const counterOnly = Object.keys(p.fields).every((k) => k === 'name' || k === 'phone');
+      return counterOnly
+        ? [need('patients.lookup', 'Add or find a patient')]
+        : [need('patients.edit', 'Edit a patient record')];
+    },
+    'patient.consent_recorded': () => [need('patients.edit', "Record a patient's consent")],
+    'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
+    'patient.contacted': () => [need('patients.lookup', 'Contact a patient')],
+    'patient.erased': () => [need('patients.erase', 'Erase a patient record')],
     'price_list.upserted': () => [need('catalogue.price', 'Edit a price list')],
     'price_list_item.set': () => [need('catalogue.price', 'Change a price list price')],
     'wholesale.invoice_issued': () => {
