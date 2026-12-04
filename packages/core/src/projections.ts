@@ -2360,6 +2360,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'sync.device_code_shown': {
+      // The op itself is the record (audit view). No projection holds it.
+      validateOpPayload('sync.device_code_shown', op.payload);
+      return;
+    }
+
     case 'patient.accessed': {
       // The op itself is the record (audit view). No projection holds it.
       validateOpPayload('patient.accessed', op.payload);

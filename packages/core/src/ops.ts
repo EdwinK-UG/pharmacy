@@ -1051,6 +1051,18 @@ export const PatientConsentRecordedPayloadSchema = z.object({
   recordedAt: z.string().min(1),
 });
 
+/**
+ * The "Add a phone or another computer" code was shown (ADR-025 §6, #88): it hands over the means to
+ * read every op, so who showed it, when, and what it issued is on the record. No secret material.
+ */
+export const SyncDeviceCodeShownPayloadSchema = z.object({
+  shownAt: z.string().min(1),
+  /** The pharmacy's sync key was made just now (the first device code on this pharmacy). */
+  keyCreated: z.boolean(),
+  /** A pairing token was registered with the cloud (false when the cloud could not be reached). */
+  pairingIssued: z.boolean(),
+});
+
 /** Health details or purchase history were opened on screen. One op per opening, no values. */
 export const PatientAccessedPayloadSchema = z.object({
   patientId: z.string().min(1),
@@ -1114,6 +1126,7 @@ export const OP_PAYLOAD_SCHEMAS = {
   'patient.upserted': PatientUpsertedPayloadSchema,
   'patient.consent_recorded': PatientConsentRecordedPayloadSchema,
   'patient.accessed': PatientAccessedPayloadSchema,
+  'sync.device_code_shown': SyncDeviceCodeShownPayloadSchema,
   'patient.contacted': PatientContactedPayloadSchema,
   'patient.erased': PatientErasedPayloadSchema,
   'price_list.upserted': PriceListUpsertedPayloadSchema,

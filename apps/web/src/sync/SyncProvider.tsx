@@ -34,6 +34,7 @@ import {
   saveSyncSecret,
   setPendingJoin,
 } from './sync-key.js';
+import { JoinRefusalBanner } from './JoinRefusal.js';
 
 export function SyncProvider({ children }: { children: ReactNode }) {
   const { status, install } = useLicence();
@@ -141,6 +142,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   if (!joining) {
     return (
       <>
+        <JoinRefusalBanner />
         {children}
         {sync.replaying && (
           // The database is busy for a few seconds: nothing can be sold meanwhile, so say so

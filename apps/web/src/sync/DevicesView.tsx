@@ -16,7 +16,8 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
-import { ensureSyncSecret, joinUrl, rememberPairing, type SyncSecret } from './sync-key.js';
+import { ensureSyncSecret, joinUrl, loadSyncSecret, type SyncSecret } from './sync-key.js';
+import { actorId } from '../auth/session.js';
 
 interface DeviceRow {
   deviceId: string;
@@ -69,7 +70,7 @@ async function describeConflicts(): Promise<string[]> {
   for (const c of open) {
     if (c.kind === 'barcode_code') {
       out.push(
-        `Barcode ${c.code} was given to two products. Scanning it finds ${await name(c.winner_product_id)}. Give ${await name(c.loser_product_id)} its own barcode on the Products screen (or move the barcode to it).`,
+        `Barcode ${c.code} was given to two products: ${await name(c.winner_product_id)} keeps it, and the till will not add it by scan until this is fixed. Give ${await name(c.loser_product_id)} its own barcode on the Products screen (or move the barcode to it).`,
       );
     } else {
       out.push(
@@ -210,6 +211,9 @@ export function DevicesView() {
   );
 }
 
+/** How long the add-device code is shown: the cloud's pairing token lasts as long (ADR-026). */
+const PAIRING_SHOW_MS = 10 * 60_000;
+
 function AddDeviceModal({
   licence,
   available,
@@ -224,45 +228,71 @@ function AddDeviceModal({
   const [error, setError] = useState<string | null>(null);
   const [secret, setSecret] = useState<SyncSecret | null>(null);
   // The cloud hands the new device its licence only with a pairing token this PC registered
-  // (ADR-026). Sync starts when the key is first made, so wait a moment for it.
+  // (ADR-026): single-use and short-lived, so the code is hidden again when it expires.
   const [pairing, setPairing] = useState<string | null | 'none'>(null);
+  const [expired, setExpired] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!available) return;
-    let made: SyncSecret;
-    try {
-      made = ensureSyncSecret(licence.licenceId);
-      setSecret(made);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      return;
-    }
     let cancelled = false;
+    setExpired(false);
+    setPairing(null);
     void (async () => {
+      const { bus, deviceId } = await getAppLedger();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorId(),
+      };
+      const shown = (keyCreated: boolean, pairingIssued: boolean) => ({
+        type: 'sync.device_code_shown' as const,
+        payload: { shownAt: new Date().toISOString(), keyCreated, pairingIssued },
+      });
+      // Allowed in the command layer before the key or a token is made (#88), then recorded.
+      try {
+        await bus.assertMayDispatch(shown(false, false), ctx);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      let made: SyncSecret;
+      const keyCreated = !loadSyncSecret(licence.licenceId);
+      try {
+        made = ensureSyncSecret(licence.licenceId);
+        if (!cancelled) setSecret(made);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      // Sync starts when the key is first made, so wait a moment for it.
+      let token: string | null = null;
       const until = Date.now() + 15_000;
-      while (!cancelled && Date.now() < until) {
+      while (!cancelled && !token && Date.now() < until) {
         const service = getSyncService();
         if (service) {
           try {
-            const token = await service.createPairingToken();
-            if (token) {
-              rememberPairing(made.licenceId, token, Date.now());
-              if (!cancelled) setPairing(token);
-              return;
-            }
+            token = await service.createPairingToken();
           } catch {
             // offline or refused: try again until the time is up
           }
         }
-        await new Promise((r) => setTimeout(r, 1_000));
+        if (!token) await new Promise((r) => setTimeout(r, 1_000));
       }
-      if (!cancelled) setPairing('none');
+      await bus.dispatch(shown(keyCreated, token !== null), ctx).catch(() => undefined);
+      if (cancelled) return;
+      setPairing(token ?? 'none');
+      // Hidden again when the token expires: a photo of the screen is no use after that.
+      window.setTimeout(() => {
+        if (!cancelled) setExpired(true);
+      }, PAIRING_SHOW_MS);
     })();
     return () => {
       cancelled = true;
     };
-  }, [available, licence.licenceId]);
+  }, [available, licence.licenceId, attempt]);
   const url = useMemo(() => {
-    if (!secret || pairing === null) return null;
+    if (!secret || pairing === null || expired) return null;
     return joinUrl(
       phoneLinkBase(
         window.location.origin,
@@ -276,8 +306,15 @@ function AddDeviceModal({
         ...(pairing !== 'none' ? { pairing } : {}),
       },
     );
-  }, [secret, pairing, fromDevice]);
-  const qr = useMemo(() => (url ? renderSVG(url, { ecc: 'M', border: 2 }) : null), [url]);
+  }, [secret, pairing, expired, fromDevice]);
+  // The device was added (the licence now lists one more): the code has done its job.
+  const [devicesAtOpen] = useState(() => licence.devices.length);
+  const added = licence.devices.length > devicesAtOpen;
+  const shownUrl = added ? null : url;
+  const qr = useMemo(
+    () => (shownUrl ? renderSVG(shownUrl, { ecc: 'M', border: 2 }) : null),
+    [shownUrl],
+  );
   const seatsFree = licence.seats - licence.devices.length;
 
   return (
@@ -289,10 +326,28 @@ function AddDeviceModal({
           </Banner>
         ) : (
           <>
-            {!url && !error && (
-              <p className="text-sm text-fg-2" data-testid="add-device-preparing">
-                Preparing the code&hellip;
-              </p>
+            {added ? (
+              <Banner tone="brand" data-testid="add-device-added">
+                The new device is on the licence. It downloads the pharmacy&rsquo;s data now; this
+                code is no longer shown.
+              </Banner>
+            ) : expired ? (
+              <div className="space-y-2" data-testid="add-device-expired">
+                <p className="text-sm text-fg-2">
+                  This code has expired (it lasts 10 minutes and works once). Show a new one when
+                  the device is ready to scan it.
+                </p>
+                <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                  Show a new code
+                </Button>
+              </div>
+            ) : (
+              !url &&
+              !error && (
+                <p className="text-sm text-fg-2" data-testid="add-device-preparing">
+                  Preparing the code&hellip;
+                </p>
+              )
             )}
             {pairing === 'none' && (
               <Banner tone="low" data-testid="add-device-offline">
@@ -300,14 +355,16 @@ function AddDeviceModal({
                 licence by itself: paste the licence there when DawaTill sends it.
               </Banner>
             )}
-            <div
-              className="mx-auto w-60 rounded-lg bg-white p-2"
-              role="img"
-              aria-label="QR code to add a device"
-              data-testid="add-device-qr"
-              // uqr renders plain SVG from the address; no user input reaches it unescaped.
-              dangerouslySetInnerHTML={{ __html: qr ?? '' }}
-            />
+            {qr && (
+              <div
+                className="mx-auto w-60 rounded-lg bg-white p-2"
+                role="img"
+                aria-label="QR code to add a device"
+                data-testid="add-device-qr"
+                // uqr renders plain SVG from the address; no user input reaches it unescaped.
+                dangerouslySetInnerHTML={{ __html: qr }}
+              />
+            )}
             <ol className="list-decimal space-y-1 pl-5 text-sm text-fg-2">
               <li>On the new phone or computer, scan this code with the camera.</li>
               <li>
@@ -335,7 +392,7 @@ function AddDeviceModal({
                 readOnly
                 data-testid="add-device-link"
                 aria-label="Link to add a device"
-                value={url ?? ''}
+                value={shownUrl ?? ''}
                 rows={3}
                 onFocus={(e) => e.currentTarget.select()}
                 className="mt-1 w-full rounded-lg border border-border-1 p-2 font-mono text-[11px] break-all"

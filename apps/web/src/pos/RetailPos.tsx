@@ -1,5 +1,5 @@
 import { setCartOpen } from '../sync/activity.js';
-import { isContestedBarcode } from '../sync/contested.js';
+import { isContestedBarcode, isContestedScan } from '../sync/contested.js';
 import {
   calculateTenderSummary,
   checkBatchSellable,
@@ -604,8 +604,9 @@ export function RetailPos({
             (parsed.gtin14 ? barcodeToProductId.get(parsed.gtin14) : undefined) ??
             (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
 
-          const gs1Code = parsed.gtin14 ?? parsed.ean13;
-          if (prodId && gs1Code && isContestedBarcode(gs1Code)) {
+          // Whichever code the lookup matched (GTIN-14 or EAN-13, either form), a contested one
+          // is refused (ADR-025 §6).
+          if (prodId && isContestedScan([parsed.gtin14, parsed.ean13])) {
             setSafetyAlert(
               `Check the product: this barcode was given to two different products on two devices. It now finds ${productsById.get(prodId)?.brandName ?? 'another product'}. Search the product by name to sell it; the owner fixes the barcode on Devices & sync.`,
             );

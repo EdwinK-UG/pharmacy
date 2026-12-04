@@ -7,6 +7,7 @@ import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
 import { activationRequestUrl } from './request-link.js';
 import { pendingJoin, setPendingJoin } from '../sync/sync-key.js';
+import { JoinRefusalBanner } from '../sync/JoinRefusal.js';
 
 /**
  * The product's own name (or logo) for screens shown before any licence exists. It never shows the
@@ -357,6 +358,7 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
         data-level="3"
       >
         <ProductMark />
+        <JoinRefusalBanner />
         {step === 'licence' ? (
           <>
             {join ? (

@@ -656,6 +656,25 @@ export class CommandBus {
     }));
   }
 
+  /**
+   * Throws `PermissionDeniedError` when `ctx` may not write `cmd` now, exactly as `dispatch` would,
+   * without writing anything. For an action that must be allowed before it starts and recorded with
+   * its outcome after (showing the add-device code: the key and token are only made once allowed).
+   */
+  async assertMayDispatch<T extends LedgerOpType>(
+    cmd: LedgerCommand<T>,
+    ctx: CommandContext,
+  ): Promise<void> {
+    const payload = validateOpPayload(cmd.type, cmd.payload);
+    await this.db.transaction().execute(async (trx) => {
+      await authorizeOp(trx, cmd.type, payload, {
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        deviceId: this.deviceId,
+      });
+    });
+  }
+
   /** True when stored ops wait for a projection replay (`ingestRemoteOps` with `replay: 'defer'`). */
   async replayDue(): Promise<boolean> {
     const row = await this.db

@@ -102,6 +102,7 @@ import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
+import { refreshContested } from './sync/contested.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
@@ -270,6 +271,11 @@ function AppShell() {
   useEffect(() => {
     getSyncService()?.nudge();
   }, [catalogVersion, stockVersion]);
+  // A barcode fixed or moved on this device (or a product removed) can end a clash: the till's
+  // contested list must follow at once, not only when another device sends something (#88).
+  useEffect(() => {
+    void refreshContested();
+  }, [catalogVersion]);
   const [expiryReview, setExpiryReview] = useState<{
     tier: ExpiryBannerTier | null;
     n: number;
