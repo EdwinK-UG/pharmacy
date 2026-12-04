@@ -390,8 +390,9 @@ vendor's tool (`dawa-licence sign-activation --relay`) asks the relay (`POST pai
 that device, with that key, claimed a code the proof was made with; otherwise it refuses. It also refuses a
 code that was **contested** (another device tried it after the claim: whoever claimed first may be
 the photographer), printing the device id to confirm with the owner. A request without a proof (a
-device set up without a code), or a contested one the owner confirmed by phone, is signed only with
-`--no-pairing-check`. A request with a **new key for a device id the licence already lists** is
+device set up without a code) is signed only with `--no-pairing-check` (refused for a request that
+carries a code: that one is always checked), and a contested code the owner confirmed by phone only
+with `--accept-contested-code`, followed by a rekey. A request with a **new key for a device id the licence already lists** is
 refused outright unless `--replace-device-key` (with a loud warning): a device id is not secret (it
 is in every code), and signing would hand that device's seat, and the pharmacy's data, to the new
 key. A photo of the code plus a made-up activation request therefore gets no seat.

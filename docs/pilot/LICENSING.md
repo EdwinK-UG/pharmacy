@@ -116,7 +116,7 @@ ledger and still verify on the other devices.
    only after the owner confirmed by phone that they are adding that device. The pharmacy's first
    computer needs neither. If another device also tried the code (the owner's PC warned about it),
    the tool refuses and names the device: confirm that device id with the owner by phone (it is on
-   the new device's activation screen), then use `--no-pairing-check`, and have the owner change the
+   the new device's activation screen), then use `--accept-contested-code`, and have the owner change the
    sync key afterwards.
 
    **A new key for a device already on the licence** (a reinstalled computer) is refused unless you
