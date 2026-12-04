@@ -2292,6 +2292,7 @@ button:hover:not(:disabled):is(
 .ds-expiry-filter[aria-pressed='true'] {
   border-color: var(--fg-1);
   box-shadow: inset 0 0 0 1px var(--fg-1);
+}
 
 /* RX1: receiving grid cells size to their content, so batch, expiry, pack, quantities and cost show
    in full without clicking into them. `--fit` is the value's length in characters (set per input);
