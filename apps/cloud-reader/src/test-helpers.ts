@@ -6,7 +6,7 @@ import {
   signLicence,
   type LicenceBody,
 } from '@dawa/licensing';
-import { DEVICE_PROOF_PURPOSE } from './entitlement.js';
+import { DEVICE_PROOF_PURPOSE } from '@dawa/cloud-reading';
 import type { Deps } from './index.js';
 import type { VisionProvider, VisionRequest, VisionResult } from './provider.js';
 import { memoryUsageStore } from './usage.js';

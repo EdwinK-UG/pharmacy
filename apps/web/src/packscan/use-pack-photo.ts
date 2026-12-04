@@ -35,7 +35,9 @@ export function usePackPhoto(deps?: ProductSearchDeps, flow?: Pick<ReadingFlow, 
     setState({ reading: null, products: [], busy: true, error: null });
     try {
       const f = flowRef.current;
-      const reading = f ? await readPackWithFlow(file, f) : await readPackPhoto(file);
+      const reading = f
+        ? await readPackWithFlow(file, f, { wantProducts: depsRef.current !== undefined })
+        : await readPackPhoto(file);
       if (reading === null) {
         // The clerk cancelled at a prompt: back to idle, nothing read, nothing shown.
         if (guard.current.isCurrent(mine)) {

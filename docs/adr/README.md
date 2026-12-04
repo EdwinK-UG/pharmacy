@@ -31,3 +31,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [019](019-phone-count.md) | Counting with staff phones (file-based, no sync, no licence on the phone) | Accepted | P1d |
 | [020](020-printer-presets-and-setup-template.md) | Printer model presets and the setup template | Accepted | PRINT1 |
 | [021](021-in-app-updates.md) | In-app updates (signed, per-brand feeds, backup first) | Accepted | UPD1 |
+| [022](022-cloud-reading-and-batch-merge.md) | Cloud reading (Worker, entitlement, privacy, fallback) and receiving into an existing batch | Accepted | CR1 |

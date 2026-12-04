@@ -6,6 +6,14 @@
 
 /** Where the app reaches the Worker. Overridable per build (`VITE_CLOUD_READER_URL`). */
 export const CLOUD_READER_DEFAULT_URL = 'https://reader.dawatill.app';
+/**
+ * Test builds (staging, preview, demo) read through a SEPARATE staging Worker: the production
+ * Worker never accepts the public test licence key (ADR-016, ADR-022).
+ */
+export const CLOUD_READER_STAGING_URL = 'https://reader-staging.dawatill.app';
+
+/** What the device signs into its proof (`createDeviceProof`), so a proof is good for this call only. */
+export const DEVICE_PROOF_PURPOSE = 'cloud-read';
 
 export const CLOUD_READ_PATHS = { pack: '/v1/read/pack', invoice: '/v1/read/invoice' } as const;
 

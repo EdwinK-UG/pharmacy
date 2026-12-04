@@ -46,6 +46,14 @@ issue it only deliberately (QUESTIONS Q14). A subscription uses `--type subscrip
 Three seats cover the pilot PC, a spare and the restore-test PC; every activated PC (even a test PC)
 takes a seat until `remove-device` frees it.
 
+**DawaTill Plus (cloud reading).** Add `--cloud-reading` to give the licence the `cloud-reading`
+feature (or `--features pos,receiving,wholesale,alerts,cloud-reading` to list every feature). A
+licence without it still gets a small free monthly allowance of cloud reads, then the app shows
+"Cloud reading is part of DawaTill Plus". The default features are unchanged. A pilot or test
+licence that should read in the cloud without limits needs the flag. See
+[ADR-022](../adr/022-cloud-reading-and-batch-merge.md) and the cloud reader steps in
+[CLOUDFLARE.md](../hosting/CLOUDFLARE.md).
+
 **The secret key is read from a file or the environment, never from the command line.**
 `--key <file>` takes a file holding the key (or set `DAWA_LICENCE_SECRET_KEY`); the tool refuses
 `--key <64 hex characters>` so the key cannot end up in the shell history.

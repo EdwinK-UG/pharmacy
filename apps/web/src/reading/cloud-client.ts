@@ -2,7 +2,9 @@ import {
   CLOUD_IMAGE_LONG_EDGE,
   CLOUD_READ_PATHS,
   CLOUD_READER_DEFAULT_URL,
+  CLOUD_READER_STAGING_URL,
   CLOUD_TIMEOUT_MS,
+  DEVICE_PROOF_PURPOSE,
   type CloudErrorBody,
   type CloudInvoiceResponse,
   type CloudPackResponse,
@@ -11,9 +13,6 @@ import {
 import { createDeviceProof } from '@dawa/licensing';
 import { CloudReadError, type CloudFailure } from './policy.js';
 import { resizeToJpeg } from './resize.js';
-
-/** Must match the Worker's `DEVICE_PROOF_PURPOSE`. */
-const DEVICE_PROOF_PURPOSE = 'cloud-read';
 
 /** What the client needs from this installation. */
 export interface CloudIdentity {
@@ -36,7 +35,8 @@ export function cloudReaderBaseUrl(): string {
   const configured = (import.meta.env as Record<string, string | undefined>)[
     'VITE_CLOUD_READER_URL'
   ];
-  return (configured?.trim() || CLOUD_READER_DEFAULT_URL).replace(/\/+$/, '');
+  const fallback = __DAWA_TEST_MODE__ ? CLOUD_READER_STAGING_URL : CLOUD_READER_DEFAULT_URL;
+  return (configured?.trim() || fallback).replace(/\/+$/, '');
 }
 
 const KNOWN_CODES: ReadonlySet<string> = new Set<CloudFailure>([

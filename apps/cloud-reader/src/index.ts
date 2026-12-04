@@ -11,7 +11,7 @@ import {
   type CloudPackResponse,
   type CloudReadKind,
 } from '@dawa/cloud-reading';
-import { authorize, DEVICE_PROOF_PURPOSE, type Denied, type Granted } from './entitlement.js';
+import { authorize, type Denied, type Granted } from './entitlement.js';
 import { readSettings, type Env, type Settings } from './env.js';
 import { INVOICE_PROMPT, MAX_TOKENS, PACK_PROMPT, PROMPT_VERSION } from './prompts.js';
 import {
@@ -29,8 +29,6 @@ import {
   type PackPhotoRead,
 } from './sanity.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
-
-export { DEVICE_PROOF_PURPOSE };
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
 export interface Deps {

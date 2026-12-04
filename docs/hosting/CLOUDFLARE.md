@@ -831,6 +831,113 @@ D8. Optional, to record the marketing video: use a desktop browser at `https://d
 | Build log says `environment: production`, and `demo.dawatill.app` says "This page cannot run here" | `DAWA_ENV=demo` is missing (or misspelt) in `dawatill-demo`, so a production build was made: add it (D2), in **both** lists, then **Retry deployment**. |
 | "The demo data could not be loaded" | Press **Try again**; if it repeats, **Reset demo** and reload. The browser may be in a private window with storage blocked. |
 
+## Cloud reader (reader.dawatill.app)
+
+**What this is.** A small Cloudflare **Worker** (`apps/cloud-reader`) that reads a photo of an
+invoice or of a medicine pack for the app (cloud reading, [ADR-022](../adr/022-cloud-reading-and-batch-merge.md)).
+It checks the pharmacy's licence, calls the AI model with **your** model key, and sends back the
+batch, expiry, lines and prices. **The model key lives only in this Worker, as a secret you type into
+the dashboard.** It is never in GitHub, never in an installer, never in the web app, and nobody
+(including Claude) needs to see it. Until the Worker is deployed the app still works: every cloud
+read falls back to reading on the computer, and says so.
+
+There are **two** Workers, like the two kinds of app build: **production**
+(`reader.dawatill.app`, accepts only real licences) and **staging**
+(`reader-staging.dawatill.app`, for the test builds; it accepts the public test licence, so it must
+be small and never hold anything but a low-limit key). Do production first.
+
+You need an **Anthropic API key** (from <https://console.anthropic.com>, **API keys** → **Create
+key**; set a monthly **spend limit** on the account first). The price is per photo read: pack photos
+use the small, cheap model and invoices the larger one, so cost scales with how many photos are read.
+The free trial allowance and the limits below keep a mistake from running up a bill.
+
+### C1. Create the usage counter (KV)
+
+1. **Workers & Pages** → **KV** → **Create a namespace** → name it `dawatill-reader-usage`
+   (staging: `dawatill-reader-usage-staging`).
+
+### C2. Create the Worker from GitHub (production)
+
+1. **Workers & Pages** → **Create application** → **Import a repository** (Workers, not Pages) →
+   `EdwinK-UG/pharmacy` → **Next**.
+2. **Project name:** `dawatill-cloud-reader`. **Production branch:** `claude/nice-rubin-dz8yqk`.
+   **Root directory:** leave empty (the repository root: the Worker uses the licence code in
+   `packages/`).
+3. **Build command:** `pnpm install --frozen-lockfile && pnpm cloud-reader:build`
+   **Deploy command:** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml`
+4. **Build variables** (this screen): `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0`.
+5. **Save and deploy.** The first build may need a **Retry** after step C3.
+
+> If the dashboard's Workers Git integration differs from this (it changes often), the maintainer
+> can deploy from a computer logged in to your Cloudflare account instead:
+> `pnpm install --frozen-lockfile && pnpm cloud-reader:build && pnpm exec wrangler deploy --config apps/cloud-reader/wrangler.toml`.
+
+### C3. Set the variables and the secret (dashboard only)
+
+Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
+
+| Type | Name | Value |
+|---|---|---|
+| **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. |
+| Text | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. |
+| Text (optional) | `PACK_MODEL`, `INVOICE_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices. Never use an older model. |
+| Text (optional) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
+| Text (optional) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
+
+Then **Settings** → **Bindings** → **Add** → **KV namespace**: variable name **`USAGE`**, namespace
+`dawatill-reader-usage`. **Without it every read fails with "not set up"** (on purpose: an uncounted
+free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
+
+### C4. Give it its address
+
+Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain** → `reader.dawatill.app`.
+Cloudflare creates the DNS record and the certificate. Open
+`https://reader.dawatill.app/health` in a browser: it answers `{"ok":true,...}`.
+
+### C5. Staging Worker (for TEST builds)
+
+Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/phase-1`, domain
+`reader-staging.dawatill.app`, KV `dawatill-reader-usage-staging`, and these differences in C3:
+
+- add the Text variable **`ALLOW_TEST_LICENCE`** = `true` (only here);
+- `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
+- **use a separate Anthropic API key with a small spend limit** (a test licence's secret is public,
+  so assume anyone can use this Worker; the allowances and the global cap are the only brake);
+- `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30`.
+
+TEST builds (staging and preview) already call `reader-staging.dawatill.app`; production and the
+desktop installer call `reader.dawatill.app`. To point a web build somewhere else (for example a
+Worker preview address) set `VITE_CLOUD_READER_URL` in that Pages project.
+
+### C6. Optional: a rate-limit rule in front
+
+**dawatill.app → Security → WAF → Rate limiting rules → Create**: if the URI path starts with
+`/v1/read/`, more than 30 requests per 10 seconds from one IP → **Block** for 10 minutes. (The free
+plan allows one rule.) It protects against floods; the Worker already limits each licence.
+
+### C7. Give a pharmacy DawaTill Plus
+
+Issue the licence with the feature: `dawa-licence issue ... --cloud-reading` (or renew a licence
+with `--features pos,receiving,wholesale,alerts,cloud-reading`). No Worker change is needed: the
+Worker reads the feature from the licence. A licence without it gets the free monthly allowance, then
+the app shows "Cloud reading is part of DawaTill Plus" with your contact details.
+
+### C8. Check it, once
+
+1. Production Worker: `https://reader.dawatill.app/health` shows `ok`.
+2. On a computer with a real activated licence that has the feature (or within the free allowance),
+   in the app: **Receive** → **Read invoice photo** → the first-time notice appears → OK → the lines
+   arrive in a few seconds and the status line says "Cloud reading found N line(s)".
+3. In the Worker → **Logs**: one line per read with counts and times only (no photo, no text, no
+   name). If you see anything else, tell the maintainer.
+4. Turn the computer's internet off and read again: "You're offline ... read on this computer now."
+5. **Settings → Variables**: the secret shows as hidden. If it ever appears in a log, a message or a
+   file, **delete the key in the Anthropic console and make a new one** (Worker → Settings →
+   Variables and Secrets → Edit).
+
+The Worker's code and the safety reasoning are in
+[ADR-022](../adr/022-cloud-reading-and-batch-merge.md).
+
 ## Things to know (and not to switch on)
 
 - **One tab only.** The app keeps its data in the browser and allows one open tab at a time. A

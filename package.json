@@ -30,6 +30,7 @@
     "pack:synth": "node scripts/pack-synth.mjs",
     "nda:build": "node scripts/build-nda-dictionary.mjs",
     "nda:check": "node scripts/build-nda-dictionary.mjs --check",
+    "cloud-reader:build": "pnpm --filter \"@dawa/cloud-reader...\" build",
     "reader:eval": "node scripts/reader-eval.mjs",
     "fixtures:synthetic-invoices": "node scripts/generate-synthetic-invoices.mjs"
   },

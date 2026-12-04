@@ -1,4 +1,9 @@
-import type { CloudAllowance, CloudErrorCode, CloudReadKind } from '@dawa/cloud-reading';
+import {
+  DEVICE_PROOF_PURPOSE,
+  type CloudAllowance,
+  type CloudErrorCode,
+  type CloudReadKind,
+} from '@dawa/cloud-reading';
 import {
   CLOUD_READING_FEATURE,
   evaluateLicence,
@@ -8,9 +13,6 @@ import {
 } from '@dawa/licensing';
 import type { Settings } from './env.js';
 import type { UsageStore } from './usage.js';
-
-/** The purpose string the app signs into its device proof. */
-export const DEVICE_PROOF_PURPOSE = 'cloud-read';
 
 export interface Denied {
   ok: false;

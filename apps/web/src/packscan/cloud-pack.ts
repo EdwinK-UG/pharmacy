@@ -71,6 +71,12 @@ export function packReadingFromCloud(
 }
 
 export interface CloudPackDeps {
+  /**
+   * The screen also wants the product in the photo (the count screen's "front of the pack"). The
+   * cloud reader reads batch and expiry only, so a photo it finds neither on is read on this
+   * computer as well, for the product suggestion.
+   */
+  wantProducts?: boolean;
   decodeCode?: (img: Blob) => Promise<string | null>;
   cloud?: (file: Blob) => Promise<CloudPackResponse>;
   offline?: (file: Blob) => Promise<PackReading>;
@@ -120,7 +126,20 @@ export async function readPackWithFlow(
   });
   if (outcome.source === 'cancelled') return null;
   const ms = Math.round(performance.now() - t0);
-  if (outcome.source === 'cloud') return packReadingFromCloud(outcome.value, code, ms);
+  if (outcome.source === 'cloud') {
+    const reading = packReadingFromCloud(outcome.value, code, ms);
+    const nothing = reading.fields.batch.length === 0 && reading.fields.expiry.length === 0;
+    if (deps.wantProducts && nothing) {
+      // A front-of-pack photo: the product, not the batch, is what it shows.
+      try {
+        const local = await (deps.offline ?? ((f: Blob) => readPackPhoto(f)))(file);
+        return { ...local, source: 'offline' };
+      } catch {
+        return reading;
+      }
+    }
+    return reading;
+  }
   return {
     ...outcome.value,
     source: 'offline',

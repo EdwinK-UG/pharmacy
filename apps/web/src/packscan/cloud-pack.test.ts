@@ -142,4 +142,33 @@ describe('pack photo, cloud first (ADR-022)', () => {
     });
     expect(r).toBeNull();
   });
+
+  it('a front-of-pack photo (no batch, no expiry) is also read on this computer when the screen wants the product', async () => {
+    const cloud = vi.fn(() =>
+      Promise.resolve(resp({ batch: field(null, 0), expiry: field(null, 0), mfg: field(null, 0) })),
+    );
+    const offline = vi.fn(() =>
+      Promise.resolve({
+        ...offlineReading,
+        lines: [{ text: 'PANADOL', confidence: 0.9, x: 0, y: 0, width: 100, height: 20 }],
+      }),
+    );
+    const r = await readPackWithFlow(photo, flow('cloud'), {
+      decodeCode: noCode,
+      cloud,
+      offline,
+      wantProducts: true,
+    });
+    expect(r?.source).toBe('offline');
+    expect(r?.lines[0]?.text).toBe('PANADOL');
+    expect(cloud).toHaveBeenCalledTimes(1);
+    // Without the wish for a product (a Receive line) the empty cloud answer is shown as it is.
+    const plain = await readPackWithFlow(photo, flow('cloud'), {
+      decodeCode: noCode,
+      cloud,
+      offline,
+    });
+    expect(plain?.source).toBe('cloud');
+    expect(plain?.fields.batch).toEqual([]);
+  });
 });

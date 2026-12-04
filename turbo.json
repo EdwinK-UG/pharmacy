@@ -15,6 +15,7 @@
         "CF_PAGES_BRANCH",
         "CF_PAGES_COMMIT_SHA",
         "LICENCE_PUBLIC_KEYS",
+        "VITE_CLOUD_READER_URL",
         "SITE_*"
       ],
       "passThroughEnv": [
