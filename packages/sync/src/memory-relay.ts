@@ -7,6 +7,7 @@ import type { ChainedSyncOp, OpRelay } from './index.js';
  */
 export class MemoryRelay implements OpRelay {
   readonly kind = 'cloud' as const;
+  readonly id = `memory:${Math.random().toString(36).slice(2)}`;
   readonly log: ChainedSyncOp[] = [];
   private readonly heads = new Map<
     string,
@@ -45,6 +46,7 @@ export class MemoryRelay implements OpRelay {
   view(deviceId: string): OpRelay {
     return {
       kind: this.kind,
+      id: this.id,
       push: (d, ops) => this.push(d, ops),
       pull: (cursor, limit, options) => this.pullAs(deviceId, cursor, limit, options),
     };

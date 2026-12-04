@@ -75,7 +75,10 @@ export async function simDispatch<T extends LedgerOpType>(
   d.clockMs += advanceMs;
   try {
     return await d.bus.dispatch(cmd, simCtx(d));
-  } catch {
+  } catch (err) {
+    if (process.env['SIM_DEBUG_ERR']) {
+      console.log(`refused ${cmd.type}: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return null;
   }
 }
@@ -92,7 +95,7 @@ export async function allOps(db: Kysely<LedgerDatabase>): Promise<Op[]> {
 }
 
 /** Tables that are device-local state, not projections of the ledger. */
-const NOT_PROJECTIONS = new Set(['ops', 'parked_carts', 'sync_state']);
+const NOT_PROJECTIONS = new Set(['ops', 'parked_carts', 'sync_state', 'sync_local']);
 
 /**
  * Every projection table, every row, sorted: two devices that converged give equal snapshots.

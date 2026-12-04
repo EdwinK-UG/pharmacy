@@ -6,8 +6,13 @@ export interface ParsedHlc {
 
 const HLC_REGEX = /^(\d{13})-([0-9a-f]{4})-(.+)$/;
 
+/** The largest wall time an HLC can carry (13 digits, the year 2286). */
+export const MAX_HLC_WALL_MS = 9_999_999_999_999;
+
 export function formatHlc(wallMs: number, counter: number, deviceId: string): string {
-  if (!Number.isSafeInteger(wallMs) || wallMs < 0) {
+  // 13 digits, always: the ledger is ordered by comparing HLC strings, so a 14-digit time (a
+  // device clock set ~280 years ahead) would sort BEFORE every real op (review #84).
+  if (!Number.isSafeInteger(wallMs) || wallMs < 0 || wallMs > MAX_HLC_WALL_MS) {
     throw new RangeError(`Invalid HLC wallMs: ${String(wallMs)}`);
   }
   if (!Number.isSafeInteger(counter) || counter < 0 || counter > 0xffff) {
