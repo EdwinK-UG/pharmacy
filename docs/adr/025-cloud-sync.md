@@ -553,7 +553,12 @@ PR).
     change where a replay starts, never what counts as valid.
   - **Cost on the sale path** (`sync-checkpoint-perf.test.ts`, `[PERF]`): a 3-line cash sale, journal
     off vs on, p50 1.52 vs 1.70 ms and p95 2.26 vs 2.93 ms (Node SQLite); asserted p95 < 50 ms and
-    the median under twice the unjournaled one.
+    the median under twice the unjournaled one. In the browser (this build's SQLite in Chromium,
+    `[PERF_SALE_JOURNAL_X1]` in `e2e/performance.spec.ts`, 100 sales each way in alternating blocks,
+    unthrottled), the dispatch of the same sale on the 20,000-product reference ledger took p50
+    117.5 vs 124.2 ms and p95 162.6 vs 184.5 ms (journal off vs on: +6 % and +13 %); at 2,000
+    products 99.9 vs 109.3 ms and 136.5 vs 143.2 ms. The till's budget is the whole 3-item sale
+    (under 10 s at 4x throttle; 1.2 s measured in the same run).
   - **Progress**: a replay reports how far it is every 500 ops; the "Updating from other
     devices…" overlay shows a bar and a percentage. It starts only with no cart open on either desk.
 - **Documentation:** RUNBOOK §16 (adding a phone, every day, troubleshooting), LICENSING.md
