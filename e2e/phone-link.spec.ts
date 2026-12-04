@@ -405,7 +405,9 @@ test('phone link: a link with no key, or one that was never opened, says to scan
   await expect(phone.getByTestId('link-invalid')).toContainText(
     'Scan the QR code on the computer again',
   );
-  await phone.goto(`/?link=AAAAAAAAAAAAAAAAAAAAAA#${'A'.repeat(43)}`);
-  await expect(phone.getByTestId('link-ended')).toBeVisible({ timeout: 20_000 });
+  // A new page (a changed #fragment alone does not reload): a well-formed link to no session.
+  const other = await ctx.newPage();
+  await other.goto(`/?link=AAAAAAAAAAAAAAAAAAAAAA#${'A'.repeat(43)}`);
+  await expect(other.getByTestId('link-ended')).toBeVisible({ timeout: 20_000 });
   await ctx.close();
 });
