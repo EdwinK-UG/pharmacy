@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import {
   acknowledgeExpiry,
@@ -77,6 +78,7 @@ describe('expiry banner tiers', () => {
       tier,
       action: 'leave_on_shelf' as const,
       by: 'u',
+      byName: null,
       at: 't',
       note: null,
     });
@@ -408,4 +410,41 @@ describe('expiry.acknowledged', () => {
       h.close();
     }
   });
+});
+
+describe('expiry banner performance (PLAN §4.1)', () => {
+  it('reads 20,000 batches with the expiry index in place, well inside a frame budget', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p-big');
+      // 20,000 batches spread over ten years, bulk-written straight into the projections.
+      await h.db.transaction().execute(async (trx) => {
+        for (let i = 0; i < 20_000; i += 1) {
+          const day = new Date(Date.UTC(2025, 0, 1) + (i % 3650) * 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+          await sql`INSERT INTO batches (id, product_id, batch_no, expiry_date, cost_per_base_unit, received_at, status)
+                    VALUES (${`bx-${String(i)}`}, 'p-big', ${`N${String(i)}`}, ${day}, 100, '2025-01-01T00:00:00Z', 'available')`.execute(
+            trx,
+          );
+          await sql`INSERT INTO stock_levels (batch_id, product_id, qty_base) VALUES (${`bx-${String(i)}`}, 'p-big', 10)`.execute(
+            trx,
+          );
+        }
+      });
+      const idx = await sql<{ name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_batches_expiry'`.execute(
+        h.db,
+      );
+      expect(idx.rows).toHaveLength(1);
+      const t0 = performance.now();
+      const s = await loadExpiryBanner(h.db, { asOfDateIso: TEST_ASOF });
+      const ms = performance.now() - t0;
+      expect(s.batches.length).toBeGreaterThan(0);
+      // Node here, with plenty of headroom for a 4x slower PC; the real guard is the cold-start test.
+      expect(ms).toBeLessThan(1500);
+    } finally {
+      h.close();
+    }
+  }, 60_000);
 });

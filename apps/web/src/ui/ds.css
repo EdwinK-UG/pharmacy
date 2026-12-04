@@ -130,6 +130,18 @@
   --st-quarantine: #65459a;
   --st-quarantine-ink: #65459a;
   --st-quarantine-soft: #f1ebfa;
+  --ex-expired-bg: #8a1822;
+  --ex-expired-fg: #ffffff;
+  --ex-expired-edge: #5c0f16;
+  --ex-urgent-bg: #fde4e6;
+  --ex-urgent-fg: #8f1d28;
+  --ex-urgent-edge: #c0343f;
+  --ex-soon-bg: #ffe5c7;
+  --ex-soon-fg: #7a3500;
+  --ex-soon-edge: #d9731a;
+  --ex-watch-bg: #fff4bf;
+  --ex-watch-fg: #5f4a00;
+  --ex-watch-edge: #c99a00;
   --backdrop:
     radial-gradient(ellipse at 0% 0%, rgb(var(--brand-primary-rgb) / 0.12), transparent 60%),
     var(--canvas);
@@ -218,6 +230,18 @@
     --st-quarantine: #d2b9ff;
     --st-quarantine-ink: #d2b9ff;
     --st-quarantine-soft: #3c2e50;
+    --ex-expired-bg: #b3202b;
+    --ex-expired-fg: #ffffff;
+    --ex-expired-edge: #ff9aa3;
+    --ex-urgent-bg: #4c2a31;
+    --ex-urgent-fg: #ffc4c9;
+    --ex-urgent-edge: #ff6b78;
+    --ex-soon-bg: #4b3115;
+    --ex-soon-fg: #ffcf94;
+    --ex-soon-edge: #ff9d3d;
+    --ex-watch-bg: #463d10;
+    --ex-watch-fg: #f5e49a;
+    --ex-watch-edge: #e8c21a;
   }
 }
 @media screen {
@@ -289,6 +313,18 @@
     --st-quarantine: #d2b9ff;
     --st-quarantine-ink: #d2b9ff;
     --st-quarantine-soft: #3c2e50;
+    --ex-expired-bg: #b3202b;
+    --ex-expired-fg: #ffffff;
+    --ex-expired-edge: #ff9aa3;
+    --ex-urgent-bg: #4c2a31;
+    --ex-urgent-fg: #ffc4c9;
+    --ex-urgent-edge: #ff6b78;
+    --ex-soon-bg: #4b3115;
+    --ex-soon-fg: #ffcf94;
+    --ex-soon-edge: #ff9d3d;
+    --ex-watch-bg: #463d10;
+    --ex-watch-fg: #f5e49a;
+    --ex-watch-edge: #e8c21a;
   }
 }
 :root[data-effects='reduced'] {
@@ -2050,4 +2086,210 @@ button:hover:not(:disabled):is(
 .bg-amber-700:not(.ds-dot) {
   background-color: var(--button-warm-bg);
   color: var(--button-warm-fg);
+}
+
+/* Expiry banner (EX1) ------------------------------------------------------------------------
+   Status colours are fixed (never brand-tinted) and every tier pairs its colour with an icon and
+   words. Text/background pairs meet WCAG AA (4.5:1) in light, dark and reduced-effects (the banner
+   is solid, so reduced effects change nothing); `expiry-contrast.test.ts` checks them. */
+:is(
+  .ds-expiry,
+  .ds-expiry-detail,
+  .ds-expiry-detail li,
+  .ds-expiry-row,
+  .ds-expiry-chip,
+  .ds-expiry-filter
+)[data-tier='expired'] {
+  --ex-bg: var(--ex-expired-bg);
+  --ex-fg: var(--ex-expired-fg);
+  --ex-edge: var(--ex-expired-edge);
+}
+:is(
+  .ds-expiry,
+  .ds-expiry-detail,
+  .ds-expiry-detail li,
+  .ds-expiry-row,
+  .ds-expiry-chip,
+  .ds-expiry-filter
+)[data-tier='urgent'] {
+  --ex-bg: var(--ex-urgent-bg);
+  --ex-fg: var(--ex-urgent-fg);
+  --ex-edge: var(--ex-urgent-edge);
+}
+:is(
+  .ds-expiry,
+  .ds-expiry-detail,
+  .ds-expiry-detail li,
+  .ds-expiry-row,
+  .ds-expiry-chip,
+  .ds-expiry-filter
+)[data-tier='soon'] {
+  --ex-bg: var(--ex-soon-bg);
+  --ex-fg: var(--ex-soon-fg);
+  --ex-edge: var(--ex-soon-edge);
+}
+:is(
+  .ds-expiry,
+  .ds-expiry-detail,
+  .ds-expiry-detail li,
+  .ds-expiry-row,
+  .ds-expiry-chip,
+  .ds-expiry-filter
+)[data-tier='watch'] {
+  --ex-bg: var(--ex-watch-bg);
+  --ex-fg: var(--ex-watch-fg);
+  --ex-edge: var(--ex-watch-edge);
+}
+.ds-expiry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--ex-edge);
+  border-left-width: 6px;
+  background: var(--ex-bg);
+  color: var(--ex-fg);
+  font-size: var(--fs-sm);
+}
+.ds-expiry[data-compact='true'] {
+  min-height: 34px;
+  padding: 3px 10px;
+}
+.ds-expiry-icon {
+  flex: none;
+}
+.ds-expiry-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.3;
+}
+.ds-expiry[data-compact='true'] .ds-expiry-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ds-expiry-btn {
+  flex: none;
+  min-height: 28px;
+  padding: 2px 12px;
+  border-radius: var(--r-sm, 8px);
+  border: 1.5px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ds-expiry-btn:hover {
+  background: var(--ex-fg);
+  color: var(--ex-bg);
+}
+.ds-expiry-btn-quiet {
+  border-color: transparent;
+  text-decoration: underline;
+}
+.ds-expiry-btn:focus-visible,
+.ds-expiry-detail button:focus-visible,
+.ds-expiry-act:focus-visible,
+.ds-expiry-filter:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.ds-expiry-detail {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 6px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--ex-edge);
+  background: var(--ex-bg);
+  color: var(--ex-fg);
+  font-size: var(--fs-sm);
+}
+.ds-expiry-detail li {
+  background: transparent;
+  color: var(--ex-fg);
+}
+.ds-expiry-detail button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ds-expiry-batch {
+  flex-basis: 100%;
+}
+.ds-expiry-row {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline-strong);
+  border-left: 5px solid var(--ex-edge);
+  background: var(--glass-solid-1);
+}
+.ds-expiry-row[data-answered='true'] {
+  opacity: 0.85;
+}
+.ds-expiry-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: var(--fs-sm);
+}
+.ds-expiry-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ex-edge);
+  background: var(--ex-bg);
+  color: var(--ex-fg);
+  font-size: var(--fs-xs, 12px);
+  font-weight: 700;
+}
+.ds-expiry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ds-expiry-act,
+.ds-expiry-filter {
+  min-height: 32px;
+  padding: 2px 12px;
+  border-radius: var(--r-sm, 8px);
+  border: 1px solid var(--hairline-strong);
+  background: var(--glass-solid-2);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.ds-expiry-act:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-fg);
+  cursor: not-allowed;
+}
+.ds-expiry-act[data-confirm='true'] {
+  background: var(--ex-urgent-bg);
+  color: var(--ex-urgent-fg);
+  border-color: var(--ex-urgent-edge);
+}
+.ds-expiry-filter[aria-pressed='true'] {
+  border-color: var(--fg-1);
+  box-shadow: inset 0 0 0 1px var(--fg-1);
 }

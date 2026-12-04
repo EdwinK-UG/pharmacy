@@ -94,14 +94,14 @@ function isoToDmy(iso: string): string {
   return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 }
 
-interface UnitRow {
+export interface UnitRow {
   level: string;
   name: string;
   base_qty: number;
 }
 
 /** "3 Box (100) + 4 Tablet": largest units first, never fractional. */
-function qtyLabel(totalBase: number, units: readonly UnitRow[]): string {
+export function qtyLabel(totalBase: number, units: readonly UnitRow[]): string {
   if (totalBase <= 0) return '0';
   const parts = decomposeBaseUnits(
     baseQty(totalBase),
@@ -122,7 +122,7 @@ function productLabel(p: {
     : p.brand_name;
 }
 
-async function unitsByProduct(
+export async function unitsByProduct(
   db: Db,
   productIds: readonly string[],
 ): Promise<Map<string, UnitRow[]>> {

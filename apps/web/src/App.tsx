@@ -8,6 +8,7 @@ import {
   ROLE_LABELS,
   toKampalaIsoDate,
   verifyLedgerIntegrity,
+  type ExpiryBannerTier,
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
@@ -84,6 +85,8 @@ const OpeningCountView = lazy(() =>
 const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
+import { ExpiryBanner } from './expiry/ExpiryBanner.js';
+import { useExpiryBanner } from './expiry/useExpiryBanner.js';
 import { LicenceGate } from './licence/LicenceGate.js';
 import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
@@ -235,6 +238,13 @@ function AppShell() {
   // counter (sale, void, refund, wholesale invoice or return).
   const { alerts, stockVersion, onStockChanged, reportCatalogVersion } = useBackground();
   useEffect(() => reportCatalogVersion(catalogVersion), [catalogVersion, reportCatalogVersion]);
+  // The expiry warning on every screen (EX1): read from the projections when stock or the
+  // catalogue changes and when the date does, never on render.
+  const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
+  const [expiryReview, setExpiryReview] = useState<{
+    tier: ExpiryBannerTier | null;
+    n: number;
+  } | null>(null);
   // E2E builds only: the restore test compares the database's own content digest with the one a
   // backup recorded (credentials excluded, so the two sides are comparable).
   useEffect(() => {
@@ -253,6 +263,7 @@ function AppShell() {
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_NOEXPIRY__?: () => Promise<void>;
+      __DAWA_TEST_SEED_EXPIRY__?: (tiers?: string[]) => Promise<void>;
       __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
       __DAWA_TEST_LEDGER_STATS__?: () => Promise<{
         sales: number;
@@ -601,6 +612,70 @@ function AppShell() {
       }
       setCatalogVersion((v) => v + 1);
     };
+    // EX1: one batch per expiry-banner tier (made-up products), dated from today in Kampala.
+    win.__DAWA_TEST_SEED_EXPIRY__ = async (tiers) => {
+      const { bus, deviceId } = await getAppLedger();
+      const baseNow = Date.now();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: actorIdOr('usr-e2e-seed'),
+      };
+      const today = toKampalaIsoDate(baseNow);
+      const offsets: Record<string, number> = { expired: -10, urgent: 10, soon: 45, watch: 75 };
+      const names: Record<string, string> = {
+        expired: 'Zendol Expired',
+        urgent: 'Zendol Urgent',
+        soon: 'Zendol Soon',
+        watch: 'Zendol Watch',
+      };
+      let i = 0;
+      for (const tier of tiers ?? ['expired', 'urgent', 'soon', 'watch']) {
+        const days = offsets[tier] ?? 10;
+        const expiry = new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000)
+          .toISOString()
+          .slice(0, 10);
+        const productId = `prod-e2e-ex-${tier}`;
+        await quickAddProduct(
+          bus,
+          {
+            productId,
+            brandName: names[tier] ?? tier,
+            regClass: 'OTC',
+            units: [
+              { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+            ],
+          },
+          { ...ctx, nowMs: baseNow + i * 60 },
+        );
+        await bus.dispatch(
+          {
+            type: 'batch.received',
+            payload: {
+              batchId: `batch-ex-${tier}`,
+              productId,
+              batchNo: `EX-${tier.toUpperCase()}`,
+              expiryDate: expiry,
+              costPerBaseUnit: 200,
+              receivedAt: new Date(baseNow).toISOString(),
+              qtyBase: 50,
+              movementId: `mov-rcv-ex-${tier}`,
+            },
+          },
+          // Receiving an expired batch is refused, so it is received "as of" a month before.
+          {
+            ...ctx,
+            nowMs: baseNow + i * 60 + 30,
+            asOfDateIso: new Date(Date.parse(`${today}T00:00:00Z`) - 40 * 86_400_000)
+              .toISOString()
+              .slice(0, 10),
+          },
+        );
+        i += 1;
+      }
+      setCatalogVersion((v) => v + 1);
+    };
     // P1c: a non-medicine (gloves) holding stock with no expiry, to try changing its kind.
     win.__DAWA_TEST_SEED_NOEXPIRY__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -644,6 +719,7 @@ function AppShell() {
     };
     return () => {
       delete win.__DAWA_TEST_SEED_NOEXPIRY__;
+      delete win.__DAWA_TEST_SEED_EXPIRY__;
       delete win.__DAWA_TEST_SEED_POS__;
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
@@ -927,6 +1003,14 @@ function AppShell() {
             </div>
           </GlassPanel>
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
+          <ExpiryBanner
+            expiry={expiry}
+            compact={desk === 'retail_pos'}
+            onReview={(tier) => {
+              setExpiryReview((r) => ({ tier, n: (r?.n ?? 0) + 1 }));
+              setDesk('alerts');
+            }}
+          />
 
           <main className="ds-main flex-1">
             <ScreenBoundary
@@ -988,7 +1072,16 @@ function AppShell() {
                       <p className="text-sm text-fg-2">You are not allowed to count stock.</p>
                     )
                   ) : desk === 'alerts' ? (
-                    <AlertsView engine={alerts} />
+                    <AlertsView
+                      engine={alerts}
+                      expiry={expiry}
+                      reviewRequest={expiryReview}
+                      onStockChanged={() => {
+                        getPosCatalogue().markStale();
+                        onStockChanged();
+                      }}
+                      onGoProducts={() => setDesk('products')}
+                    />
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (

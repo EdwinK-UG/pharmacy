@@ -1,6 +1,6 @@
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely, Transaction } from 'kysely';
-import { loadRules, resolveRule, type ExpiryLead } from './alerts.js';
+import { loadRules, qtyLabel, resolveRule, unitsByProduct, type ExpiryLead } from './alerts.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import { EXPIRY_TIER_RANK, type LedgerOpPayloadMap, type LedgerOpType } from './ops.js';
@@ -87,6 +87,8 @@ export interface ExpiryAck {
   tier: ExpiryBannerTier;
   action: ExpiryAckAction;
   by: string;
+  /** The person's name, when they are still a user. */
+  byName: string | null;
   at: string;
   note: string | null;
 }
@@ -122,6 +124,8 @@ export interface BannerBatch {
   tier: ExpiryBannerTier;
   status: string;
   qtyBase: number;
+  /** "3 Box (100) + 4 Tablet": the stock in the units people count in. */
+  qtyLabel: string;
   supplier: string | null;
   ack: ExpiryAck | null;
   needsResponse: boolean;
@@ -200,6 +204,7 @@ export async function loadExpiryBanner(
     .innerJoin('products as p', 'p.id', 'b.product_id')
     .leftJoin('suppliers as s', 's.id', 'b.supplier_id')
     .leftJoin('expiry_acks as a', 'a.batch_id', 'b.id')
+    .leftJoin('users as u', 'u.id', 'a.ack_by')
     .select([
       'b.id as batch_id',
       'b.batch_no',
@@ -215,6 +220,7 @@ export async function loadExpiryBanner(
       'a.tier as ack_tier',
       'a.action as ack_action',
       'a.ack_by',
+      'u.display_name as ack_by_name',
       'a.ack_at',
       'a.note as ack_note',
     ])
@@ -236,6 +242,7 @@ export async function loadExpiryBanner(
             tier: TIER_BY_RANK[r.ack_tier] ?? 'watch',
             action: r.ack_action as ExpiryAckAction,
             by: r.ack_by,
+            byName: r.ack_by_name,
             at: r.ack_at,
             note: r.ack_note,
           }
@@ -253,11 +260,16 @@ export async function loadExpiryBanner(
       tier,
       status: r.status,
       qtyBase: r.qty_base,
+      qtyLabel: '',
       supplier: r.supplier_name,
       ack,
       needsResponse: needsResponse(tier, ack),
     });
   }
+  const units = await unitsByProduct(db as Kysely<LedgerDatabase>, [
+    ...new Set(batches.map((b) => b.productId)),
+  ]);
+  for (const b of batches) b.qtyLabel = qtyLabel(b.qtyBase, units.get(b.productId) ?? []);
   batches.sort(
     (x, y) =>
       EXPIRY_TIER_RANK[y.tier] - EXPIRY_TIER_RANK[x.tier] ||
