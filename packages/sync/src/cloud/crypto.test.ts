@@ -148,13 +148,39 @@ describe('op batches', () => {
 });
 
 describe('blobs', () => {
-  it('round-trip, and are bound to their name', async () => {
+  it('round-trip, signed by their writer, bound to their name and version', async () => {
     const keys = await deriveSyncKeys(newSyncKey(), TENANT);
     const data = new TextEncoder().encode('made-up snapshot bytes');
-    const sealed = await sealBlob(keys, 'till-A', 'snapshot/till-A', data);
-    expect(await openBlob(keys, 'snapshot/till-A', sealed)).toEqual(data);
-    await expect(openBlob(keys, 'snapshot/till-B', sealed)).rejects.toMatchObject({
-      code: 'bad_batch',
+    const sign = signerFor('till-A', devA.secretKeyHex);
+    const sealed = await sealBlob(keys, 'till-A', 'snapshot/till-A', data, 7, sign);
+    expect(await openBlob(keys, 'snapshot/till-A', sealed, deviceKeysFrom(DEVICES))).toEqual({
+      data,
+      deviceId: 'till-A',
+      version: 7,
     });
+    await expect(
+      openBlob(keys, 'snapshot/till-B', sealed, deviceKeysFrom(DEVICES)),
+    ).rejects.toMatchObject({ code: 'bad_batch' });
+    // Till B holds the sync key but cannot write a blob as till A.
+    const forged = await sealBlob(
+      keys,
+      'till-A',
+      'snapshot/till-A',
+      data,
+      8,
+      signerFor('till-A', devB.secretKeyHex),
+    );
+    await expect(
+      openBlob(keys, 'snapshot/till-A', forged, deviceKeysFrom(DEVICES)),
+    ).rejects.toMatchObject({ code: 'bad_signature' });
+    // An unlisted writer.
+    await expect(
+      openBlob(
+        keys,
+        'snapshot/till-A',
+        sealed,
+        deviceKeysFrom([listed('till-B', devB.publicKeyHex)]),
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_device' });
   });
 });

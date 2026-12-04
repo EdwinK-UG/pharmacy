@@ -15,18 +15,23 @@ import {
   sealBlob,
   type DeviceKeyLookup,
   type DeviceProofSigner,
+  type OpenedBlob,
   type SyncKeys,
 } from './crypto.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
+  KID_RE,
   SYNC_DEVICE_HEADER,
+  SYNC_KID_HEADER,
   SYNC_LICENCE_HEADER,
   SYNC_LICENCE_PURPOSE,
   SYNC_LIMITS,
   SYNC_PATHS,
   SYNC_PROOF_PURPOSE,
+  cursorAfter,
   fromB64u,
+  parseCursor,
   sha256Hex,
   syncRequestBinding,
   toB64u,
@@ -40,8 +45,9 @@ import {
 /**
  * The `cloud` sync transport (PLAN §3.4, ADR-026): this device's ops go up as sealed, signed
  * batches to the tenant's Durable Object; other devices' batches come down by cursor. The server
- * holds ciphertext only. Offline, pushed ops wait in a persisted outbox and are retried with
- * backoff; the pull cursor is persisted only when the caller says the ops are applied.
+ * holds ciphertext only. Unsent ops wait in memory (the ledger is the durable queue) and are
+ * retried with backoff; the pull cursor is saved only when the caller says the ops are applied.
+ * Everything saved is keyed by the relay's identity (`relayId`).
  */
 
 /** Small persistent key-value store (the app backs it with its ledger database or storage). */
@@ -75,7 +81,7 @@ export interface CloudTransportOptions {
   baseUrl: string;
   state: SyncStateStore;
   fetch?: (request: Request) => Promise<Response>;
-  /** Opens a WebSocket; leave out to use long-polling only. */
+  /** Opens a WebSocket; leave out to poll only. */
   webSocket?: (url: string) => WebSocketLike;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -110,11 +116,14 @@ export class SyncHttpError extends Error {
     readonly code: SyncErrorCode | 'network',
     message: string,
     readonly high?: number,
+    /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
+    readonly highHash?: string,
   ) {
     super(message);
     this.name = 'SyncHttpError';
   }
   get retryable(): boolean {
+    if (this.code === 'not_enabled') return false;
     return this.code === 'network' || this.status === 429 || this.status >= 500;
   }
 }
@@ -131,16 +140,14 @@ export class SyncBatchError extends Error {
   }
 }
 
-const K = {
-  cursor: 'cloud.pullCursor.v1',
-  acked: 'cloud.ackedSeq.v1',
-} as const;
-
 /** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
 const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
+/** Polling (no WebSocket): how often to ask when nothing is new. */
+export const POLL_IDLE_MS = 60_000;
 
 interface Ready {
   keys: SyncKeys;
+  relayId: string;
   licenceHeader: string;
   deviceId: string;
   signer: DeviceProofSigner;
@@ -153,6 +160,18 @@ export interface PushResult {
   acceptedUpTo: string;
   /** Ops still waiting in memory (offline, or the server is busy). */
   queued: number;
+}
+
+/** The answer to a one-shot push (`pushOnce`, the engine's relay). */
+export interface RelayPushResult {
+  /** Highest seq of this device the relay holds. */
+  acceptedSeq: number;
+  /**
+   * Set when the relay did not take what was sent: `gap` (it lacks ops before them; push again
+   * from `acceptedSeq + 1`) or `fork` (it holds a different chain for this device). Decide on
+   * this field, never by comparing `acceptedSeq` with what was sent.
+   */
+  conflict?: 'fork' | 'gap';
 }
 
 export interface PullPage {
@@ -172,10 +191,9 @@ export interface PullOptions {
    * older backup gets its later ops back before writing). Left out: own batches are skipped.
    */
   includeOwnAfterSeq?: number;
+  /** Only this device's own batches (with `includeOwnAfterSeq`). */
+  onlyOwn?: boolean;
 }
-
-const isChainEnd = (code: string): boolean =>
-  code === 'seq_gap' || code === 'seq_overlap' || code === 'fork';
 
 export class CloudSyncTransport implements SyncTransport {
   readonly kind = 'cloud' as const;
@@ -210,14 +228,19 @@ export class CloudSyncTransport implements SyncTransport {
     if (!input.licence.devices.some((d) => d.deviceId === input.deviceId)) {
       throw new Error('This device is not listed in the licence');
     }
+    const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
     this.ready = {
-      keys: await deriveSyncKeys(input.syncKey, input.licence.licenceId),
+      keys,
+      relayId: await relayIdOf(this.opts.baseUrl, input.licence.licenceId, keys.kid),
       licenceHeader: toB64u(new TextEncoder().encode(input.licenceJson)),
       deviceId: input.deviceId,
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
     };
+    this.outbox = [];
+    this.acked = null;
+    this.ackedLoaded = false;
     this.closed = false;
   }
 
@@ -226,9 +249,22 @@ export class CloudSyncTransport implements SyncTransport {
     return this.r.deviceId;
   }
 
+  /**
+   * Who this relay is: the server address, the pharmacy and the sync key id. Sync state (cursor,
+   * pushed seq) belongs to one relay; key it by this so a till moved to another server, pharmacy
+   * or key never carries a cursor across.
+   */
+  get relayId(): string {
+    return this.r.relayId;
+  }
+
   private get r(): Ready {
     if (!this.ready) throw new Error('The cloud transport is not initialised');
     return this.ready;
+  }
+
+  private key(name: 'pullCursor' | 'ackedSeq'): string {
+    return `cloud.${this.r.relayId}.${name}.v2`;
   }
 
   /** Runs `fn` after everything queued before it (pushes and flushes never interleave). */
@@ -247,7 +283,7 @@ export class CloudSyncTransport implements SyncTransport {
 
   /** One signed request (a fresh single-use proof per attempt). Throws `SyncHttpError`. */
   private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
-    const { signer, licenceHeader } = this.r;
+    const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
     const proof = await signer(
       SYNC_PROOF_PURPOSE,
@@ -256,6 +292,7 @@ export class CloudSyncTransport implements SyncTransport {
     const headers: Record<string, string> = {
       [SYNC_LICENCE_HEADER]: licenceHeader,
       [SYNC_DEVICE_HEADER]: proof,
+      [SYNC_KID_HEADER]: keys.kid,
     };
     if (body) headers['content-type'] = 'application/octet-stream';
     let res: Response;
@@ -280,6 +317,7 @@ export class CloudSyncTransport implements SyncTransport {
       err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request'),
       err?.message ?? `The sync server answered ${String(res.status)}`,
       err?.high,
+      err?.highHash,
     );
   }
 
@@ -318,32 +356,78 @@ export class CloudSyncTransport implements SyncTransport {
     return res.high;
   }
 
+  /**
+   * Does the relay hold exactly this op of this device? Fetches the device's own batch holding
+   * `op.seq` (one lookup, however long the history) and compares the hash. The chain commits to
+   * every earlier op, so one matching hash proves the whole prefix is the same.
+   */
+  private async holdsSameOp(op: ChainedSyncOp): Promise<boolean> {
+    const res = (await (
+      await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`)
+    ).json()) as { batch: { cursor: string; device: string; data: string } | null };
+    if (!res.batch || res.batch.device !== this.r.deviceId) return false;
+    let opened: { ops: ChainedSyncOp[] };
+    try {
+      opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
+    } catch (e) {
+      if (e instanceof SyncCryptoError) return false;
+      throw e;
+    }
+    const held = opened.ops.find((o) => o.seq === op.seq);
+    return held !== undefined && held.hash === op.hash && held.id === op.id;
+  }
+
+  /**
+   * After `seq_overlap` with the server holding up to `high` (hash `highHash`): the ops not yet
+   * held, if the relay's copy of the overlapping part is this same chain; null if it is a
+   * different chain (a fork). When this push includes the op at `high` the answer is local (its
+   * hash against `highHash`); otherwise the relay's batch holding the last overlapping op is read.
+   */
+  private async afterOverlap(
+    ops: readonly ChainedSyncOp[],
+    high: number,
+    highHash: string | undefined,
+  ): Promise<ChainedSyncOp[] | null> {
+    const rest = ops.filter((o) => o.seq > high);
+    const atHigh = ops.find((o) => o.seq === high);
+    if (atHigh && highHash !== undefined) return atHigh.hash === highHash ? rest : null;
+    const held = ops.filter((o) => o.seq <= high);
+    const probe = held[held.length - 1];
+    if (probe && !(await this.holdsSameOp(probe))) return null;
+    return rest;
+  }
+
   // ---------------------------------------------------------------- push (relay: one shot)
 
   /**
    * Sends `ops` (this device's, seq-contiguous, oldest first) once, as as many batches as needed,
    * with no queue and no retry: the ledger is the queue and the caller tries again next round.
-   * Returns the highest seq of this device the server holds. When the server reports a gap, an
-   * overlap or a fork it stops and returns the server's mark (below what was sent: the caller
-   * decides). Network and server errors throw `SyncHttpError`.
+   * After an overlap (a reply that was lost, then a longer re-send) it checks the relay holds the
+   * same ops and carries on with the rest. A gap or a different chain comes back as `conflict`.
+   * Network and server errors throw `SyncHttpError`.
    */
-  async pushOnce(ops: readonly SyncOpEnvelope[]): Promise<{ acceptedSeq: number }> {
-    const own = this.checkOwn(ops).sort((a, b) => a.seq - b.seq);
-    let high = own.length > 0 ? (own[0] as ChainedSyncOp).seq - 1 : 0;
-    let rest = own;
+  async pushOnce(ops: readonly SyncOpEnvelope[]): Promise<RelayPushResult> {
+    let rest = this.checkOwn(ops).sort((a, b) => a.seq - b.seq);
+    if (rest.length === 0) {
+      return { acceptedSeq: (await this.heads()).devices[this.r.deviceId] ?? 0 };
+    }
+    let high = (rest[0] as ChainedSyncOp).seq - 1;
     while (rest.length > 0) {
       const chunk = this.takeChunk(rest);
       try {
         high = await this.sendChunk(chunk, 1);
+        rest = rest.slice(chunk.length);
       } catch (e) {
-        if (e instanceof SyncHttpError && isChainEnd(e.code) && typeof e.high === 'number') {
-          return { acceptedSeq: e.high };
-        }
-        throw e;
+        if (!(e instanceof SyncHttpError) || typeof e.high !== 'number') throw e;
+        if (e.code === 'seq_gap') return { acceptedSeq: e.high, conflict: 'gap' };
+        if (e.code === 'fork') return { acceptedSeq: e.high, conflict: 'fork' };
+        if (e.code !== 'seq_overlap') throw e;
+        const left = await this.afterOverlap(rest, e.high, e.highHash);
+        if (left === null) return { acceptedSeq: e.high, conflict: 'fork' };
+        high = e.high;
+        rest = left;
       }
-      rest = rest.slice(chunk.length);
     }
-    if (own.length === 0) high = (await this.heads()).devices[this.r.deviceId] ?? 0;
     return { acceptedSeq: high };
   }
 
@@ -351,13 +435,13 @@ export class CloudSyncTransport implements SyncTransport {
 
   private async loadAcked(): Promise<void> {
     if (this.ackedLoaded) return;
-    const raw = await this.opts.state.get(K.acked);
+    const raw = await this.opts.state.get(this.key('ackedSeq'));
     this.acked = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
     this.ackedLoaded = true;
   }
 
   private async saveAcked(): Promise<void> {
-    if (this.acked !== null) await this.opts.state.set(K.acked, String(this.acked));
+    if (this.acked !== null) await this.opts.state.set(this.key('ackedSeq'), String(this.acked));
   }
 
   /**
@@ -410,12 +494,18 @@ export class CloudSyncTransport implements SyncTransport {
         try {
           this.acked = await this.sendChunk(chunk, this.maxAttempts);
         } catch (e) {
-          if (
+          if (e instanceof SyncHttpError && typeof e.high === 'number' && e.code === 'seq_gap') {
+            this.acked = e.high;
+          } else if (
             e instanceof SyncHttpError &&
-            (e.code === 'seq_gap' || e.code === 'seq_overlap') &&
-            typeof e.high === 'number'
+            typeof e.high === 'number' &&
+            e.code === 'seq_overlap'
           ) {
-            // The server knows better what it holds (a reply lost on the way, a reinstall).
+            // The server holds some of these (a reply lost on the way): if it is this chain, carry
+            // on after it; if not, this device's history forked.
+            if ((await this.afterOverlap(chunk, e.high, e.highHash)) === null) {
+              throw new SyncHttpError(409, 'fork', 'The relay holds a different chain', e.high);
+            }
             this.acked = e.high;
           } else {
             throw e;
@@ -490,7 +580,9 @@ export class CloudSyncTransport implements SyncTransport {
 
   /**
    * One page of ops after `cursor`, opened and verified. Other devices' ops only, unless
-   * `includeOwnAfterSeq` asks for this device's own later ops too. Nothing is saved.
+   * `includeOwnAfterSeq` asks for this device's own later ops too. Nothing is saved. A cursor this
+   * relay does not recognise (another epoch, or past its head) throws `SyncHttpError`
+   * `cursor_ahead`: start again from `null`.
    */
   async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
     const after = cursor ?? '0';
@@ -502,6 +594,7 @@ export class CloudSyncTransport implements SyncTransport {
     if (options.includeOwnAfterSeq !== undefined) {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
+    if (options.onlyOwn) q += '&only=own';
     const res = (await (await this.send('GET', q)).json()) as PullResponse;
     const ops: ChainedSyncOp[] = [];
     let before = after;
@@ -524,13 +617,23 @@ export class CloudSyncTransport implements SyncTransport {
   /**
    * Other devices' ops after `cursor`, page by page, oldest first. Each page is opened and
    * verified before it is yielded. The cursor is NOT saved here: call `commitCursor` once the
-   * page's ops are applied, so a crash pulls them again (ingest is idempotent).
+   * page's ops are applied, so a crash pulls them again (ingest is idempotent). A cursor this
+   * relay does not recognise starts over from the beginning (ingest skips what it has).
    */
   async *pull(cursor: string | null): AsyncIterable<{ ops: ChainedSyncOp[]; cursor: string }> {
-    let after = cursor ?? '0';
+    let after: string | null = cursor;
     for (;;) {
-      const page = await this.pullPage(after);
-      if (page.cursor !== after || page.ops.length > 0) {
+      let page: PullPage;
+      try {
+        page = await this.pullPage(after);
+      } catch (e) {
+        if (e instanceof SyncHttpError && e.code === 'cursor_ahead' && after !== null) {
+          after = null;
+          continue;
+        }
+        throw e;
+      }
+      if (page.cursor !== (after ?? '0') || page.ops.length > 0) {
         yield { ops: page.ops, cursor: page.cursor };
       }
       if (!page.more) return;
@@ -539,42 +642,71 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   async savedCursor(): Promise<string | null> {
-    return this.opts.state.get(K.cursor);
+    return this.opts.state.get(this.key('pullCursor'));
   }
 
-  /** Records that everything up to `cursor` is applied locally. Never moves backwards. */
+  /** Records that everything up to `cursor` is applied locally. Never moves back in one epoch. */
   async commitCursor(cursor: string): Promise<void> {
     if (!CURSOR_RE.test(cursor)) throw new Error('Not a sync cursor');
     const prev = await this.savedCursor();
-    if (prev !== null && BigInt(prev) >= BigInt(cursor)) return;
-    await this.opts.state.set(K.cursor, cursor);
+    const p = prev === null ? null : parseCursor(prev);
+    const c = parseCursor(cursor);
+    if (p && c && p.epoch === c.epoch && p.n >= c.n) return;
+    await this.opts.state.set(this.key('pullCursor'), cursor);
   }
 
   async heads(): Promise<HeadsResponse> {
     return (await (await this.send('GET', SYNC_PATHS.heads)).json()) as HeadsResponse;
   }
 
+  // ---------------------------------------------------------------- pairing
+
+  /**
+   * Registers a fresh pairing token (valid 24 hours) and returns it. Put it in the pairing QR: a
+   * device the vendor adds later proves it holds it when it fetches its licence
+   * (`fetchLicenceForDevice`), so that endpoint is useless to anyone without the QR.
+   */
+  async createPairingToken(): Promise<string> {
+    const raw = new Uint8Array(24);
+    crypto.getRandomValues(raw);
+    const token = toB64u(raw);
+    const body = new TextEncoder().encode(JSON.stringify({ hash: await sha256Hex(token) }));
+    await this.send('POST', SYNC_PATHS.pairing, body);
+    return token;
+  }
+
   // ---------------------------------------------------------------- blobs
 
-  async putBlob(key: string, data: Uint8Array): Promise<void> {
+  /**
+   * Stores a blob sealed and signed by this device. `version` (default: now) must not go down for
+   * one name; a snapshot is `snapshot/<this device>`.
+   */
+  async putBlob(key: string, data: Uint8Array, version: number = this.now()): Promise<void> {
     if (!BLOB_KEY_RE.test(key)) throw new Error('Not a valid file name');
-    const sealed = await sealBlob(this.r.keys, this.r.deviceId, key, data);
+    const sealed = await sealBlob(this.r.keys, this.r.deviceId, key, data, version, this.r.signer);
     if (sealed.length > SYNC_LIMITS.maxBlobBytes) throw new Error('The file is too large to sync');
     await this.send('PUT', `${SYNC_PATHS.blob}${key}`, sealed);
   }
 
+  /** The blob's bytes, its writer verified (`getBlobVerified` also says who and which version). */
   async getBlob(key: string): Promise<Uint8Array> {
+    return (await this.getBlobVerified(key)).data;
+  }
+
+  async getBlobVerified(key: string): Promise<OpenedBlob> {
     if (!BLOB_KEY_RE.test(key)) throw new Error('Not a valid file name');
     const res = await this.send('GET', `${SYNC_PATHS.blob}${key}`);
-    return openBlob(this.r.keys, key, new Uint8Array(await res.arrayBuffer()));
+    return openBlob(this.r.keys, key, new Uint8Array(await res.arrayBuffer()), this.r.deviceKey);
   }
 
   // ---------------------------------------------------------------- notifications
 
   /**
-   * Calls `onNew(cursor)` whenever another device pushed. Uses a WebSocket (a single-use ticket
-   * from an authenticated request, since a browser cannot sign a WebSocket); after repeated
-   * failures, or with no WebSocket, it long-polls. The message carries a cursor number only.
+   * Calls `onNew(cursor)` when the relay holds something past the caller's position (`after`,
+   * e.g. the engine's cursor) and past what was already announced. Uses a WebSocket (a short
+   * single-use ticket from an authenticated request, since a browser cannot sign a WebSocket); with
+   * no WebSocket, or after repeated failures, it asks `wait` (which answers at once) every
+   * `POLL_IDLE_MS` while nothing is new. The message carries a cursor only.
    */
   subscribe(
     onNew: (cursor: string) => void,
@@ -586,38 +718,30 @@ export class CloudSyncTransport implements SyncTransport {
     let stopped = false;
     let socket: WebSocketLike | null = null;
     let failures = 0;
-    let last = '0';
+    let last: string | null = null;
     /** The later of what was already announced and what the caller has pulled. */
-    const floor = (): string => {
+    const floor = (): string | null => {
       const a = options.after?.() ?? null;
-      return a !== null && CURSOR_RE.test(a) && BigInt(a) > BigInt(last) ? a : last;
+      if (a !== null && CURSOR_RE.test(a) && (last === null || cursorAfter(a, last))) return a;
+      return last;
     };
     const notify = (cursor: unknown): boolean => {
       if (typeof cursor !== 'string' || !CURSOR_RE.test(cursor)) return false;
-      if (BigInt(cursor) <= BigInt(floor())) return false;
+      if (!cursorAfter(cursor, floor())) return false;
       last = cursor;
       onNew(cursor);
       return true;
     };
-    const longPoll = async () => {
+    const poll = async () => {
       let attempt = 0;
-      let idle = 0;
       while (!stopped && !this.closed) {
         try {
-          const started = this.now();
           const res = (await (
-            await this.once('GET', `${SYNC_PATHS.wait}?after=${floor()}`)
+            await this.once('GET', `${SYNC_PATHS.wait}?after=${floor() ?? '0'}`)
           ).json()) as { head: string };
           attempt = 0;
-          if (notify(res.head)) {
-            idle = 0;
-          } else if (this.now() - started < 5_000) {
-            // Nothing new, and the server did not hold the request (an old server, a proxy that
-            // cuts long requests): never ask again at once. 1 s, 2 s, ... up to 30 s.
-            await this.sleep(Math.min(30_000, 1_000 * 2 ** idle++));
-          } else {
-            idle = 0;
-          }
+          notify(res.head);
+          await this.sleep(POLL_IDLE_MS);
         } catch (e) {
           if (e instanceof SyncHttpError && !e.retryable) return;
           await this.sleep(this.backoffMs(Math.min(attempt++, 6)));
@@ -628,7 +752,7 @@ export class CloudSyncTransport implements SyncTransport {
       if (stopped || this.closed) return;
       const factory = this.opts.webSocket;
       if (!factory || failures >= 3) {
-        void longPoll();
+        void poll();
         return;
       }
       let opened = false;
@@ -639,7 +763,6 @@ export class CloudSyncTransport implements SyncTransport {
         const base = new URL(this.opts.baseUrl);
         base.protocol = base.protocol === 'http:' ? 'ws:' : 'wss:';
         const url = new URL(SYNC_PATHS.ws, base);
-        url.searchParams.set('t', this.r.keys.tenant);
         url.searchParams.set('ticket', ticket);
         socket = factory(url.toString());
         socket.onopen = () => {
@@ -662,9 +785,15 @@ export class CloudSyncTransport implements SyncTransport {
           void this.sleep(this.backoffMs(Math.min(failures, 6))).then(connect);
         };
       } catch (e) {
-        if (e instanceof SyncHttpError && !e.retryable) return;
-        failures++;
-        await this.sleep(this.backoffMs(Math.min(failures, 6)));
+        if (e instanceof SyncHttpError && !e.retryable && e.code !== 'not_enabled') {
+          // No ticket service (e.g. 503 without a ticket key): poll instead.
+          failures = 3;
+        } else if (e instanceof SyncHttpError && !e.retryable) {
+          return;
+        } else {
+          failures++;
+          await this.sleep(this.backoffMs(Math.min(failures, 6)));
+        }
         void connect();
       }
     };
@@ -687,19 +816,29 @@ export class CloudSyncTransport implements SyncTransport {
   }
 }
 
+/** `sha256(origin | licenceId | kid)`, first 16 bytes in hex. */
+export async function relayIdOf(baseUrl: string, licenceId: string, kid: string): Promise<string> {
+  return (await sha256Hex(`${new URL(baseUrl).origin}|${licenceId}|${kid}`)).slice(0, 32);
+}
+
 /**
  * For a device the vendor has just added (a phone joining): fetches the newest licence revision
- * that lists it, proving it holds its device key. Returns the licence JSON text, or null when the
- * server has no revision listing this device yet. Install it only after verifying it as usual.
+ * that lists it, proving it holds its device key AND the pairing token from the pairing QR.
+ * Returns the licence JSON text, or null when the server has none listing this device (or the
+ * token is unknown or expired). Install it only after verifying it as usual.
  */
 export async function fetchLicenceForDevice(input: {
   baseUrl: string;
   licenceId: string;
   deviceId: string;
+  /** From the pairing QR (`createPairingToken` on a paired till). */
+  pairingToken: string;
+  /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`). */
+  kid: string;
   signer: DeviceProofSigner;
   fetch?: (request: Request) => Promise<Response>;
-  now?: () => number;
 }): Promise<string | null> {
+  if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
   const nonceBytes = new Uint8Array(16);
   crypto.getRandomValues(nonceBytes);
   const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -707,8 +846,9 @@ export async function fetchLicenceForDevice(input: {
     JSON.stringify({
       licenceId: input.licenceId,
       deviceId: input.deviceId,
+      kid: input.kid,
+      token: input.pairingToken,
       nonce,
-      at: (input.now ?? Date.now)(),
     }),
   );
   const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
@@ -729,7 +869,7 @@ export async function fetchLicenceForDevice(input: {
   if (!res.ok) {
     throw new SyncHttpError(
       res.status,
-      res.status >= 500 ? 'server' : 'invalid_request',
+      res.status === 503 ? 'not_enabled' : res.status >= 500 ? 'server' : 'invalid_request',
       'The licence could not be fetched',
     );
   }
@@ -742,22 +882,27 @@ export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTran
 
 /**
  * The interface the sync engine (ADR-025) drives. The engine keeps the cursor and the pushed seq in
- * its own ledger table, in the same transaction as the ingest, so this adapter keeps no state.
+ * its own ledger table, keyed by `relayId`, in the same transaction as the ingest, so this adapter
+ * keeps no state of its own beyond the last cursor its `pull` returned (for `subscribe`).
  */
 export interface CloudOpRelay {
-  /**
-   * Calls `onNew(cursor)` when the relay holds something past the cursor this relay last
-   * returned from `pull` (WebSocket, else long-poll with backoff). Returns the unsubscribe.
-   */
-  subscribe(onNew: (cursor: string) => void): () => void;
   readonly kind: 'cloud';
-  /** Highest seq of THIS device the relay now holds (below what was sent on a gap or fork). */
-  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }>;
+  /** Key the engine's sync state by this (see `CloudSyncTransport.relayId`). */
+  readonly relayId: string;
+  /** See `RelayPushResult`: branch on `conflict`. */
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
+  /**
+   * One page after `cursor`. `reset: true` means the relay did not recognise the cursor (it was
+   * re-created, or this is another server) and the page starts from the beginning: keep
+   * ingesting (it is idempotent) and store the new cursor.
+   */
   pull(
     cursor: string | null,
     limit: number,
     options?: { includeOwnAfterSeq?: number },
-  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }>;
+  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean; reset?: true }>;
+  /** Calls `onNew(cursor)` when the relay holds something past the cursor `pull` last returned. */
+  subscribe(onNew: (cursor: string) => void): () => void;
 }
 
 /** Wraps an initialised cloud transport for the engine: one shot, no queue, nothing persisted. */
@@ -765,6 +910,9 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
   let pulledTo: string | null = null;
   return {
     kind: 'cloud',
+    get relayId() {
+      return transport.relayId;
+    },
     subscribe: (onNew) => transport.subscribe(onNew, { after: () => pulledTo }),
     push: (deviceId, ops) => {
       if (deviceId !== transport.deviceId) {
@@ -773,14 +921,28 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
       return transport.pushOnce(ops);
     },
     pull: async (cursor, limit, options = {}) => {
-      const page = await transport.pullPage(cursor, {
+      const opts = {
         limit,
         ...(options.includeOwnAfterSeq !== undefined
           ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
           : {}),
-      });
-      if (pulledTo === null || BigInt(page.cursor) > BigInt(pulledTo)) pulledTo = page.cursor;
-      return { ops: page.ops, cursor: page.cursor, more: page.more };
+      };
+      let reset = false;
+      let page: PullPage;
+      try {
+        page = await transport.pullPage(cursor, opts);
+      } catch (e) {
+        if (!(e instanceof SyncHttpError) || e.code !== 'cursor_ahead' || cursor === null) throw e;
+        reset = true;
+        page = await transport.pullPage(null, opts);
+      }
+      if (pulledTo === null || reset || cursorAfter(page.cursor, pulledTo)) pulledTo = page.cursor;
+      return {
+        ops: page.ops,
+        cursor: page.cursor,
+        more: page.more,
+        ...(reset ? { reset: true as const } : {}),
+      };
     },
   };
 }

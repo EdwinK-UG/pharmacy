@@ -45,7 +45,9 @@ describe('two tills through the Worker, in-process', () => {
     expect(await drain(a)).toEqual(opsB);
     // Nothing new: nothing comes again, and the saved cursors are where they stopped.
     expect(await drain(b)).toEqual([]);
-    expect(await b.savedCursor()).toBe('3');
+    const epoch = ((await a.heads()) as { epoch: string }).epoch;
+    const c = (n: number) => `${epoch}:${String(n)}`;
+    expect(await b.savedCursor()).toBe(c(3));
 
     // The server holds ciphertext only.
     const state = rig.ns.states.get(`tenant:${TENANT}`)!;
@@ -69,13 +71,12 @@ describe('two tills through the Worker, in-process', () => {
     const heard: string[] = [];
     const stop = b.subscribe((c) => heard.push(c));
     await until(() => heard.length > 0);
-    expect(heard).toEqual(['3']); // already past where it started
+    expect(heard).toEqual([c(3)]); // already past where it started
     const more = await chain('dev-1', 8, 2, opsA[6]!.hash);
     await a.push(more);
     await until(() => heard.length >= 2);
-    expect(heard).toEqual(['3', '4']);
+    expect(heard).toEqual([c(3), c(4)]);
     stop();
-    for (const t of rig.ns.timers) t();
     expect(await drain(b)).toEqual(more);
   });
 

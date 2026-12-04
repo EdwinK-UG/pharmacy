@@ -103,11 +103,14 @@ export {
   type BatchPlaintext,
   type DeviceKeyLookup,
   type DeviceProofSigner,
+  type OpenedBlob,
   type SyncCryptoErrorCode,
   type SyncKeys,
 } from './cloud/crypto.js';
 export {
   CloudSyncTransport,
+  POLL_IDLE_MS,
+  relayIdOf,
   SyncBatchError,
   asOpRelay,
   SyncHttpError,
@@ -120,6 +123,7 @@ export {
   type PullOptions,
   type PullPage,
   type PushResult,
+  type RelayPushResult,
   type SyncStateStore,
   type WebSocketLike,
 } from './cloud/transport.js';

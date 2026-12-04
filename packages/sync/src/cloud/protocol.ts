@@ -14,6 +14,8 @@ export const SYNC_PATHS = {
   push: '/v1/sync/push',
   pull: '/v1/sync/pull',
   heads: '/v1/sync/heads',
+  /** `GET held?seq=N`: the caller's own batch holding seq N (checking an overlap). */
+  held: '/v1/sync/held',
   /** `/v1/sync/blob/<key>` */
   blob: '/v1/sync/blob/',
   /** A single-use ticket for the WebSocket (a browser cannot send headers on a WebSocket). */
@@ -24,12 +26,18 @@ export const SYNC_PATHS = {
   wait: '/v1/sync/wait',
   /** A device the vendor just added fetches the newest licence revision (it has none listing it). */
   licence: '/v1/sync/licence',
+  /** An authenticated till registers a pairing token (its hash) for that fetch. */
+  pairing: '/v1/sync/pairing',
+  /** Anyone may hand the relay a newer vendor-signed licence revision (cuts off removed devices). */
+  revision: '/v1/sync/revision',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
 export const SYNC_PROOF_PURPOSE = 'dawa-sync-v1';
 /** The producing device signs each op batch for this purpose (verified by the receiving devices). */
 export const SYNC_BATCH_SIG_PURPOSE = 'dawa-sync-batch-v1';
+/** The writing device signs each blob (snapshot) for this purpose. */
+export const SYNC_BLOB_SIG_PURPOSE = 'dawa-sync-blob-v1';
 /** What a device signs to fetch the newest licence revision that lists it. */
 export const SYNC_LICENCE_PURPOSE = 'dawa-sync-licence-v1';
 /** The licence feature that enables cloud sync (the staging test licence does not need it). */
@@ -37,6 +45,11 @@ export const CLOUD_SYNC_FEATURE = 'cloud-sync';
 
 export const SYNC_LICENCE_HEADER = 'x-dawa-licence';
 export const SYNC_DEVICE_HEADER = 'x-dawa-device';
+/**
+ * The sync key id. The production relay ignores it; for the public test licence (staging) it
+ * picks the object, so testers who paired separately never share (and pin) one test tenant.
+ */
+export const SYNC_KID_HEADER = 'x-dawa-kid';
 
 export const SYNC_LIMITS = {
   /** One sealed op batch (header + ciphertext). */
@@ -102,6 +115,8 @@ export interface BatchHeader extends HeaderBase {
 export interface BlobHeader extends HeaderBase {
   kind: 'blob';
   key: string;
+  /** The writer's version (a snapshot's cursor or time): the server never lets it go down. */
+  ver: number;
 }
 
 export type EnvelopeHeader = BatchHeader | BlobHeader;
@@ -115,7 +130,41 @@ const IV_RE = /^[A-Za-z0-9_-]{16}$/;
 export const BLOB_KEY_RE =
   /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]{1,64}(?:\/[A-Za-z0-9._-]{1,64}){0,2}$/;
 /** A server cursor: a decimal integer (0 = before everything). */
-export const CURSOR_RE = /^(0|[1-9]\d{0,15})$/;
+/**
+ * A server cursor: `0` (before everything) or `<epoch>:<n>`. The epoch is minted by the relay when
+ * it first stores anything, so a cursor from another relay (re-created, or another environment)
+ * is recognised as foreign (`409 cursor_ahead`) instead of silently skipping batches.
+ */
+export const CURSOR_RE = /^(0|[0-9a-f]{16}:(0|[1-9]\d{0,14}))$/;
+
+export interface ParsedCursor {
+  epoch: string | null;
+  n: number;
+}
+
+export function parseCursor(text: string): ParsedCursor | null {
+  if (!CURSOR_RE.test(text)) return null;
+  if (text === '0') return { epoch: null, n: 0 };
+  const [epoch, n] = text.split(':') as [string, string];
+  return { epoch, n: Number(n) };
+}
+
+export function formatCursor(epoch: string, n: number): string {
+  return `${epoch}:${String(n)}`;
+}
+
+/**
+ * True when cursor `a` is news after `b`: further on in the same epoch, or from another epoch
+ * (the relay was re-created; pulling then answers `cursor_ahead` and the reader starts over).
+ */
+export function cursorAfter(a: string, b: string | null): boolean {
+  const pa = parseCursor(a);
+  if (!pa) return false;
+  const pb = b === null ? null : parseCursor(b);
+  if (!pb || pb.epoch === null) return pa.n > 0;
+  if (pa.epoch !== pb.epoch) return true;
+  return pa.n > pb.n;
+}
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 const isSeq = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 1;
@@ -150,7 +199,8 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
   if (o.kind === 'blob') {
     if (typeof o.key !== 'string' || !BLOB_KEY_RE.test(o.key)) return null;
     const keys = Object.keys(o).sort().join(',');
-    if (keys !== 'd,dir,iv,key,kid,kind,t,v') return null;
+    if (!Number.isSafeInteger(o.ver) || (o.ver as number) < 0) return null;
+    if (keys !== 'd,dir,iv,key,kid,kind,t,v,ver') return null;
     return o as unknown as BlobHeader;
   }
   return null;
@@ -273,10 +323,19 @@ export type SyncErrorCode =
   | 'quota_exceeded'
   | 'rate_limited'
   | 'not_found'
+  | 'cursor_ahead'
+  | 'not_enabled'
   | 'server';
 
 export interface SyncErrorBody {
-  error: { code: SyncErrorCode; message: string; high?: number };
+  error: {
+    code: SyncErrorCode;
+    message: string;
+    high?: number;
+    /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
+    highHash?: string;
+    head?: string;
+  };
 }
 
 export interface PushResponse {
@@ -304,6 +363,8 @@ export interface PullResponse {
 
 export interface HeadsResponse {
   head: string;
+  /** The relay's epoch (see `CURSOR_RE`). */
+  epoch: string;
   /** Highest seq held per device. */
   devices: Record<string, number>;
   /** `hash` of that op, per device. */
