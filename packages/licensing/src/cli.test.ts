@@ -63,6 +63,37 @@ describe('licence issuer CLI (offline)', () => {
     expect(r.err).toMatch(/hides "Powered by DawaTill" for this pharmacy only/);
   });
 
+  it('adds the cloud-reading feature only on request, never by default (ADR-022)', () => {
+    const hex = readFileSync(secret, 'utf8').trim();
+    const base = [
+      'issue',
+      '--type',
+      'perpetual',
+      '--legal-name',
+      'A',
+      '--trading-name',
+      'A',
+      '--premises-licence-no',
+      'N',
+      '--address',
+      'K',
+      '--profile',
+      'drug_shop',
+      '--seats',
+      '1',
+    ];
+    const plain = join(dir, 'plain.json');
+    const plus = join(dir, 'plus.json');
+    expect(cli([...base, '--out', plain], { DAWA_LICENCE_SECRET_KEY: hex }).code).toBe(0);
+    expect(
+      cli([...base, '--cloud-reading', '--out', plus], { DAWA_LICENCE_SECRET_KEY: hex }).code,
+    ).toBe(0);
+    const features = (f: string) =>
+      (JSON.parse(readFileSync(f, 'utf8')) as { features: string[] }).features;
+    expect(features(plain)).toEqual(['pos', 'receiving', 'wholesale', 'alerts']);
+    expect(features(plus)).toEqual(['pos', 'receiving', 'wholesale', 'alerts', 'cloud-reading']);
+  });
+
   it('issues a licence without a TIN, verifies it, and activates a device offline', () => {
     const issue = cli([
       'issue',

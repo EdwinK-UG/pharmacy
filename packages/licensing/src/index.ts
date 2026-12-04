@@ -1,5 +1,6 @@
 export * from './activation.js';
 export * from './brand.js';
+export * from './device-proof.js';
 export { canonicalJson } from './canonical.js';
 export * from './eula.js';
 export * from './issue.js';

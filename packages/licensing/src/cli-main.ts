@@ -11,7 +11,7 @@ import {
   reissue,
 } from './activation.js';
 import { brandPackHash, parseBrandPack } from './brand.js';
-import { issueLicence } from './issue.js';
+import { CLOUD_READING_FEATURE, DEFAULT_FEATURES, issueLicence } from './issue.js';
 import { generateKeyPair, isHex32, publicKeyFromSecret } from './keys.js';
 import { LICENCE_PROFILES, verifyLicence, type Licence, type LicenceProfile } from './licence.js';
 import { evaluateLicence } from './status.js';
@@ -37,7 +37,8 @@ const USAGE = `dawa-licence <command> [options]
                    --trading-name <s> --premises-licence-no <s> --address <s> [--tin <s>]
                    --profile <${LICENCE_PROFILES.join('|')}> --seats <n> [--branches <n>]
                    [--maintenance-until YYYY-MM-DD | --valid-until YYYY-MM-DD]
-                   [--brand <brand-pack.json>] [--no-attribution] --out <file>
+                   [--brand <brand-pack.json>] [--no-attribution]
+                   [--features a,b,c] [--cloud-reading] --out <file>
   verify           --pub <public-key-or-file> <licence-file-or-code>
   sign-activation  --key <secret-file> --licence <file> --request <code-or-file> --out <file>
   remove-device    --key <secret-file> --licence <file> --device-id <id> --out <file>
@@ -141,6 +142,8 @@ export function runCli(argv: readonly string[], io: CliIo): number {
             'valid-until': { type: 'string' },
             brand: { type: 'string' },
             'no-attribution': { type: 'boolean' },
+            'cloud-reading': { type: 'boolean' },
+            features: { type: 'string' },
             out: { type: 'string' },
           },
         });
@@ -159,6 +162,16 @@ export function runCli(argv: readonly string[], io: CliIo): number {
         const profile = required(values, 'profile') as LicenceProfile;
         if (!LICENCE_PROFILES.includes(profile)) throw new Error('Unknown --profile');
         const brandPath = values.brand;
+        // Features: the defaults, or an explicit comma list; `--cloud-reading` adds the paid
+        // "DawaTill Plus" cloud reading feature on top of either (ADR-022).
+        const features = (
+          values.features
+            ? values.features
+                .split(',')
+                .map((f) => f.trim())
+                .filter((f) => f !== '')
+            : [...DEFAULT_FEATURES]
+        ).concat(values['cloud-reading'] ? [CLOUD_READING_FEATURE] : []);
         const licence = issueLicence(
           {
             type,
@@ -171,6 +184,7 @@ export function runCli(argv: readonly string[], io: CliIo): number {
               tin: values.tin?.trim() ? values.tin.trim() : null,
             },
             licenceProfile: profile,
+            features: [...new Set(features)],
             seats: Number(required(values, 'seats')),
             ...(values.branches ? { branches: Number(values.branches) } : {}),
             ...(values['maintenance-until']

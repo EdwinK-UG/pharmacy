@@ -1,4 +1,5 @@
-export type ExtractionTier = 'T0_CSV' | 'T0_XLSX' | 'T0_PDF' | 'T1_OCR' | 'MANUAL';
+/** `T3_CLOUD`: read by the DawaTill cloud reader (ADR-022). */
+export type ExtractionTier = 'T0_CSV' | 'T0_XLSX' | 'T0_PDF' | 'T1_OCR' | 'T3_CLOUD' | 'MANUAL';
 
 export type CellFieldName =
   | 'description'

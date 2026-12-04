@@ -34,6 +34,7 @@ import {
   guardOpeningStockCounted,
   guardOpeningStockVoided,
 } from './opening-count.js';
+import { guardGrnBatchMerges } from './batch-merge.js';
 import { guardGrnAutoBatches } from './receiving-guards.js';
 import { guardExpiryForKind } from './product-kind.js';
 import {
@@ -340,6 +341,7 @@ export class CommandBus {
           );
         }
         await guardGrnAutoBatches(trx, grnPayload, await loadSettings(trx));
+        await guardGrnBatchMerges(trx, grnPayload);
         for (const line of grnPayload.lines) {
           if (line.qtyBaseReceived > 0 && line.expiryDate < asOfDate) {
             throw new SafetyBlockError(

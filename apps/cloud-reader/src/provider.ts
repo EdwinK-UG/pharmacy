@@ -1,0 +1,132 @@
+import Anthropic from '@anthropic-ai/sdk';
+
+/** One image + one prompt in, the model's text out. The only place the provider is touched. */
+export interface VisionRequest {
+  model: string;
+  prompt: string;
+  /** Base64 of a JPEG (no data: prefix). */
+  imageBase64: string;
+  maxTokens: number;
+  timeoutMs: number;
+  /** Send `thinking: { type: 'disabled' }`: a pack read needs no reasoning, and it would eat the budget. */
+  disableThinking?: boolean;
+}
+
+export type VisionResult =
+  | { ok: true; text: string; latencyMs: number }
+  | {
+      ok: false;
+      /** `refusal`: the model declined. `timeout`: no answer in time. `error`: anything else. */
+      kind: 'refusal' | 'timeout' | 'error';
+      message: string;
+      latencyMs: number;
+    };
+
+export interface VisionProvider {
+  read(request: VisionRequest): Promise<VisionResult>;
+}
+
+/**
+ * The Anthropic Messages API through the official SDK. `output_config.effort` is "low" (the
+ * measured setting); no temperature is sent. Images and answers are never logged or stored.
+ * `fetchImpl` lets tests prove the request shape without any network.
+ */
+export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch): VisionProvider {
+  const client = new Anthropic({
+    apiKey,
+    maxRetries: 0,
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return {
+    async read(req) {
+      const started = Date.now();
+      const elapsed = () => Date.now() - started;
+      try {
+        const message = await client.messages.create(
+          {
+            model: req.model,
+            max_tokens: req.maxTokens,
+            output_config: { effort: 'low' },
+            ...(req.disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'image',
+                    source: { type: 'base64', media_type: 'image/jpeg', data: req.imageBase64 },
+                  },
+                  { type: 'text', text: req.prompt },
+                ],
+              },
+            ],
+          },
+          { timeout: req.timeoutMs },
+        );
+        if (message.stop_reason === 'refusal') {
+          return {
+            ok: false,
+            kind: 'refusal',
+            message: 'The model declined to read this image',
+            latencyMs: elapsed(),
+          };
+        }
+        if (message.stop_reason === 'max_tokens') {
+          return {
+            ok: false,
+            kind: 'error',
+            message: 'The answer was cut off',
+            latencyMs: elapsed(),
+          };
+        }
+        const text = message.content
+          .map((b) => (b.type === 'text' ? b.text : ''))
+          .join('')
+          .trim();
+        if (!text) {
+          return {
+            ok: false,
+            kind: 'error',
+            message: 'The model returned no text',
+            latencyMs: elapsed(),
+          };
+        }
+        return { ok: true, text, latencyMs: elapsed() };
+      } catch (err) {
+        if (err instanceof Anthropic.APIConnectionTimeoutError) {
+          return {
+            ok: false,
+            kind: 'timeout',
+            message: 'The model took too long',
+            latencyMs: elapsed(),
+          };
+        }
+        // Never pass the provider's error text on: it can name the account or the key's tail.
+        const status = err instanceof Anthropic.APIError ? err.status : undefined;
+        return {
+          ok: false,
+          kind: 'error',
+          message: status
+            ? `The model service answered ${String(status)}`
+            : 'The model service could not be reached',
+          latencyMs: elapsed(),
+        };
+      }
+    },
+  };
+}
+
+/** The first `{ ... }` object in a model answer (it may arrive in a code fence). Null if none. */
+export function extractJsonObject(text: string): Record<string, unknown> | null {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}

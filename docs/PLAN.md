@@ -1442,6 +1442,74 @@ rule("UG.cap206.s24.classified_book", {
 | Insurance/corporate schemes | 4 | Member capture, co-pay split, claim export |
 | Accounting export | 3 | CSV/Excel, QuickBooks-compatible |
 | Supplier e-invoices | 4 | Publish an open JSON invoice schema so wholesalers can send structured invoices (or a QR on paper invoices). Once suppliers adopt it, no OCR is needed. **This is our long-term network effect.** |
+| WhatsApp Business orders | 3 | Meta WhatsApp Business Platform (Cloud API), the pharmacy's own number and Meta account. Messages arrive through our cloud relay into an Orders inbox in the app (§12.1). |
+| Pharmacy web shop on the pharmacy's own domain | 3 | One shared storefront service; each pharmacy publishes its catalogue and connects its own domain. Orders land in the same Orders inbox (§12.2). |
+
+
+### 12.1 Planned: WhatsApp Business orders
+
+Owner request, December 2026. Planned for Phase 3, after the pilot.
+
+- **Connection.**
+  - The pharmacy connects its own WhatsApp Business number through Meta's **WhatsApp Business
+    Platform (Cloud API)**, directly or through a provider such as Twilio or 360dialog.
+  - The normal WhatsApp Business phone app has no API.
+  - Meta's "coexistence" option lets the number stay on the phone app as well.
+    **[VALIDATE]** Check that it is offered in Uganda.
+- **Relay.**
+  - WhatsApp delivers messages to an always-on webhook, which a shop PC cannot be. A small
+    Cloudflare Worker receives each message and keeps it in that pharmacy's inbox.
+  - The desktop app and the browser app fetch new messages whenever they are online, so both
+    shells get the feature with the same code.
+  - Messages wait on the relay while the shop is offline.
+- **Order drafting.**
+  - A cheap AI model matches the free-text order ("20 Panadol, 2 Amoxyl syrup") to the
+    pharmacy's own catalogue. It produces a **draft order** with prices and stock.
+  - Staff can edit the draft. They then **fulfil** it, or decline it with a reply.
+- **Stock.**
+  - Fulfilling posts an ordinary sale through the op ledger, so stock falls exactly as at the
+    till (selling 20 Panadol reduces stock by 20).
+  - A message arriving never changes stock.
+- **Replies.**
+  - Order status ("ready", the total, "out of stock, alternative?") goes back over the same
+    WhatsApp conversation.
+  - Replies within Meta's 24-hour customer-service window are currently free. Messages the
+    business starts use paid templates. **[VALIDATE]** Check the current Meta rate card for
+    Uganda.
+- **Safety and privacy.**
+  - Prescription-only and controlled items cannot be fulfilled in one click. They need a
+    pharmacist check, and a prescription photo where the settings require it.
+  - Customer numbers and photos are personal data under the Data Protection and Privacy Act
+    2019. The feature needs a privacy notice, short retention on the relay and role-based
+    access.
+
+### 12.2 Planned: pharmacy web shop on the pharmacy's own domain
+
+Owner request, December 2026. Planned for Phase 3, together with §12.1.
+
+- **Storefront.**
+  - One multi-tenant storefront service on Cloudflare.
+  - Each pharmacy publishes its catalogue from the app: chosen products, prices and an
+    in-stock / low / out flag. Exact quantities are not shown.
+  - Each pharmacy connects its own domain through Cloudflare custom hostnames.
+- **Orders.**
+  - Web orders land in the same Orders inbox as WhatsApp orders, with the same draft and
+    fulfil flow, so stock moves only on fulfilment.
+- **Staff notification.** The pharmacy chooses one or more of:
+  - an in-app alert plus a desktop or phone browser push (free);
+  - email (free on the client's own SMTP);
+  - a WhatsApp message to the business number or to the staff member on duty (a Meta template
+    message, paid per message).
+- **Cheapest ordering path.**
+  - The web shop can offer **"Send order on WhatsApp"**. It opens the customer's WhatsApp with
+    the order pre-filled to the pharmacy's number.
+  - The customer then starts the conversation, so the pharmacy's replies stay in the free
+    window. The order is also posted to the inbox.
+- **Rules.**
+  - Prescription-only medicines are listed without public promotion, and reserved rather than
+    sold online.
+  - **[VALIDATE]** Check the NDA's position on online sale and advertising of medicines before
+    launch.
 
 ---
 
@@ -1624,7 +1692,7 @@ and it must include a way to collect those fixtures.
 | **0: Spikes** | 1–2 weeks | SQLite-WASM/OPFS + Tauri SQLite behind the shared Kysely layer; search index perf on 20k synthetic products on a low-end PC; PaddleOCR-in-browser spike on **synthetic and public sample invoices** (does not wait for real fixtures); licence-file and brand-pack ADR; confirm regs status | §4.1 perf met in spike; OCR spike runs offline on target hardware |
 | **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer. *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
 | **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customers & credit; **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
-| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
+| **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; **WhatsApp Business orders inbox (§12.1) and pharmacy web shop on own domain (§12.2)**; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
 | **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures; supplier e-invoice network; pill-counting R&D | |
 
 ---

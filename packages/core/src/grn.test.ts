@@ -5,6 +5,8 @@ import { quickAddProduct } from './catalogue-seeds.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
 import { nextDocumentNumber } from './pos-rules.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
+import { grnRecordCsv, loadGrnRecord, type GrnRecordLine } from './grn-record.js';
+import { supplierPriceHistory } from './reports/suppliers.js';
 
 describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative Reconciliation & Aliases', () => {
   it('posts GRNs, reconciles negative-stock sales to earliest-expiring batch (FEFO), blocks duplicates & expired stock, learns aliases/templates, and rebuilds identically', async () => {
@@ -642,6 +644,362 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
         .executeTakeFirstOrThrow();
       expect(rebuiltB.qty_base).toBe(70);
       expect(rebuiltP2.qty_base).toBe(20);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('adds a receipt to the batch the product already has: one batch, summed stock, weighted cost, guarded, rebuilds identically (ADR-022)', async () => {
+    const executor = new NodeSqliteExecutor(':memory:');
+    const db = createDawaDb<LedgerDatabase>(executor);
+    try {
+      await runLedgerMigrations(db);
+      const bus = await CommandBus.open(db, 'dev-rcv-3', 'unenforced');
+      const ctx: CommandContext = {
+        tenantId: 'ten-pilot',
+        branchId: 'br-main',
+        deviceId: 'dev-rcv-3',
+        actorUserId: 'usr-clerk',
+        nowMs: 1_764_268_800_000,
+        asOfDateIso: '2026-11-27',
+      };
+      const at = (n: number): CommandContext => ({ ...ctx, nowMs: (ctx.nowMs ?? 0) + n });
+      for (const [id, name] of [
+        ['prod-m1', 'Amoxyl'],
+        ['prod-m2', 'Brufen'],
+      ] as const) {
+        await quickAddProduct(
+          bus,
+          {
+            productId: id,
+            brandName: name,
+            regClass: 'OTC',
+            units: [
+              { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+            ],
+          },
+          at(1),
+        );
+      }
+      await bus.dispatch(
+        {
+          type: 'supplier.upserted',
+          payload: { supplierId: 'sup-m', fields: { name: 'S1 Distributors', tin: null } },
+        },
+        at(2),
+      );
+
+      const line = (over: {
+        id: string;
+        batchId: string;
+        productId?: string;
+        batchNo: string;
+        expiryDate: string;
+        qty: number;
+        cost: number;
+        auto?: boolean;
+      }) => ({
+        lineId: `gl-${over.id}`,
+        movementId: `mov-${over.id}`,
+        batchId: over.batchId,
+        productId: over.productId ?? 'prod-m1',
+        description: 'Amoxyl',
+        invoicedQty: over.qty,
+        receivedQty: over.qty,
+        freeQty: 0,
+        unitLevel: 'tablet',
+        unitBaseQty: 1,
+        qtyBaseReceived: over.qty,
+        unitCostUgx: over.cost,
+        costPerBaseUnitUgx: over.cost,
+        lineTotalUgx: over.qty * over.cost,
+        batchNo: over.batchNo,
+        expiryDate: over.expiryDate,
+        ...(over.auto ? { batchAuto: true } : {}),
+        verified: true,
+      });
+      const post = (no: number, lines: ReturnType<typeof line>[]) =>
+        bus.dispatch(
+          {
+            type: 'grn.posted',
+            payload: {
+              grnId: `grn-m${String(no)}`,
+              grnNo: `GRN-RCV3-00000${String(no)}`,
+              supplierId: 'sup-m',
+              invoiceNo: `INV-M${String(no)}`,
+              invoiceDate: '2026-11-27',
+              subtotalUgx: lines.reduce((t, l) => t + l.lineTotalUgx, 0),
+              discountUgx: 0,
+              taxUgx: 0,
+              totalUgx: lines.reduce((t, l) => t + l.lineTotalUgx, 0),
+              payableId: `ap-m${String(no)}`,
+              verifiedBy: 'usr-clerk',
+              postedAt: '2026-11-27T09:00:00Z',
+              lines,
+            },
+          },
+          at(10 + no),
+        );
+
+      // 1. First receipt: a new batch.
+      await post(1, [
+        line({
+          id: 'a',
+          batchId: 'batch-m1',
+          batchNo: 'AB-12',
+          expiryDate: '2028-06-30',
+          qty: 100,
+          cost: 100,
+        }),
+      ]);
+      // 2. The same batch again (typed differently), same expiry: it adds to batch-m1.
+      await post(2, [
+        line({
+          id: 'b',
+          batchId: 'batch-m1',
+          batchNo: 'ab 12',
+          expiryDate: '2028-06-30',
+          qty: 50,
+          cost: 160,
+        }),
+      ]);
+      const batches = await db
+        .selectFrom('batches')
+        .selectAll()
+        .where('product_id', '=', 'prod-m1')
+        .execute();
+      expect(batches).toHaveLength(1);
+      expect(batches[0]?.batch_no).toBe('AB-12'); // the batch keeps the number it was created with
+      // Weighted average of 100 @ 100 and 50 @ 160 = 12000 / 150... = (10000 + 8000) / 150 = 120.
+      expect(batches[0]?.cost_per_base_unit).toBe(120);
+      const level = await db
+        .selectFrom('stock_levels')
+        .selectAll()
+        .where('batch_id', '=', 'batch-m1')
+        .executeTakeFirstOrThrow();
+      expect(level.qty_base).toBe(150);
+      // Both receipts are on the record, each with its own invoice, quantity and price.
+      const lines = await db
+        .selectFrom('grn_lines')
+        .selectAll()
+        .where('batch_id', '=', 'batch-m1')
+        .orderBy('id')
+        .execute();
+      expect(lines.map((l) => [l.received_qty, l.unit_cost_ugx, l.batch_no])).toEqual([
+        [100, 100, 'AB-12'],
+        [50, 160, 'ab 12'],
+      ]);
+
+      // The supplier price history still shows each receipt at the price paid on it (not the
+      // batch's averaged cost).
+      const history = await supplierPriceHistory(db, {
+        fromDay: '2026-11-01',
+        toDay: '2026-11-30',
+        supplierId: 'sup-m',
+        productId: 'prod-m1',
+      });
+      expect(history.map((h) => [h.invoiceNo, h.qtyBase, h.costPerBaseUgx])).toEqual([
+        ['INV-M1', 100, 100],
+        ['INV-M2', 50, 160],
+      ]);
+
+      // The record of the second receipt keeps what the regulations ask for: supplier, invoice
+      // number and date, product, batch, expiry, quantity received and free, unit cost, who
+      // received it and when.
+      const rec = await loadGrnRecord(db, 'grn-m2');
+      expect(rec).toMatchObject({
+        grnNo: 'GRN-RCV3-000002',
+        supplier: 'S1 Distributors',
+        invoiceNo: 'INV-M2',
+        invoiceDate: '2026-11-27',
+        receivedBy: 'usr-clerk',
+        receivedAt: '2026-11-27T09:00:00Z',
+      });
+      expect(rec?.lines).toHaveLength(1);
+      expect(rec?.lines[0]).toMatchObject({
+        product: 'Amoxyl',
+        batchNo: 'ab 12',
+        expiryDate: '2028-06-30',
+        receivedQty: 50,
+        freeQty: 0,
+        unitCostUgx: 160,
+        lineTotalUgx: 8000,
+      });
+      const csv = grnRecordCsv(rec as NonNullable<typeof rec>, 'TEST — NOT FOR SALE');
+      expect(csv.split('\n')[0]).toBe('TEST — NOT FOR SALE');
+      expect(csv.split('\n')[1]).toContain('Received by');
+      expect(csv.split('\n')[2]).toContain('INV-M2');
+      expect(await loadGrnRecord(db, 'no-such-grn')).toBeNull();
+      // Text that would run as a spreadsheet formula is defused.
+      const evil = {
+        ...(rec as NonNullable<typeof rec>),
+        lines: [
+          {
+            ...((rec as NonNullable<typeof rec>).lines[0] as GrnRecordLine),
+            description: '=1+1',
+            unitLevel: '-5',
+          },
+        ],
+      };
+      const evilCsv = grnRecordCsv(evil);
+      expect(evilCsv).toContain(",'=1+1,");
+      expect(evilCsv).toContain(",'-5,");
+
+      // 3. A different batch number is a new batch, as before.
+      await post(3, [
+        line({
+          id: 'c',
+          batchId: 'batch-m3',
+          batchNo: 'AB-13',
+          expiryDate: '2028-06-30',
+          qty: 10,
+          cost: 100,
+        }),
+      ]);
+      expect(
+        await db.selectFrom('batches').select('id').where('product_id', '=', 'prod-m1').execute(),
+      ).toHaveLength(2);
+
+      // 4. Two lines of one note for the same new batch make one batch.
+      await post(4, [
+        line({
+          id: 'd1',
+          batchId: 'batch-m4',
+          batchNo: 'LOT-9',
+          expiryDate: '2029-01-31',
+          qty: 20,
+          cost: 50,
+        }),
+        line({
+          id: 'd2',
+          batchId: 'batch-m4',
+          batchNo: 'LOT-9',
+          expiryDate: '2029-01-31',
+          qty: 20,
+          cost: 70,
+        }),
+      ]);
+      const lot9 = await db
+        .selectFrom('batches')
+        .selectAll()
+        .where('id', '=', 'batch-m4')
+        .executeTakeFirstOrThrow();
+      expect(lot9.cost_per_base_unit).toBe(60);
+      expect(
+        (
+          await db
+            .selectFrom('stock_levels')
+            .select('qty_base')
+            .where('batch_id', '=', 'batch-m4')
+            .executeTakeFirstOrThrow()
+        ).qty_base,
+      ).toBe(40);
+
+      // 5. The guard: never a silent merge into a different expiry, product or an automatic batch.
+      await expect(
+        post(5, [
+          line({
+            id: 'e',
+            batchId: 'batch-m1',
+            batchNo: 'AB-12',
+            expiryDate: '2028-07-31',
+            qty: 5,
+            cost: 100,
+          }),
+        ]),
+      ).rejects.toThrow(/already has 2028-06-30/);
+      await expect(
+        post(6, [
+          line({
+            id: 'f',
+            batchId: 'batch-m1',
+            productId: 'prod-m2',
+            batchNo: 'AB-12',
+            expiryDate: '2028-06-30',
+            qty: 5,
+            cost: 100,
+          }),
+        ]),
+      ).rejects.toThrow(/another product/);
+      await expect(
+        post(7, [
+          line({
+            id: 'g',
+            batchId: 'batch-m1',
+            batchNo: 'ZZ-99',
+            expiryDate: '2028-06-30',
+            qty: 5,
+            cost: 100,
+          }),
+        ]),
+      ).rejects.toThrow(/not the same batch number/);
+      expect((await db.selectFrom('grns').select('id').execute()).map((g) => g.id).sort()).toEqual([
+        'grn-m1',
+        'grn-m2',
+        'grn-m3',
+        'grn-m4',
+      ]);
+
+      // 5b. Lines of one note that share a new batch id must agree on the expiry.
+      await expect(
+        post(8, [
+          line({
+            id: 'h1',
+            batchId: 'batch-m8',
+            batchNo: 'LOT-8',
+            expiryDate: '2029-01-31',
+            qty: 5,
+            cost: 50,
+          }),
+          line({
+            id: 'h2',
+            batchId: 'batch-m8',
+            batchNo: 'LOT-8',
+            expiryDate: '2028-09-30',
+            qty: 5,
+            cost: 50,
+          }),
+        ]),
+      ).rejects.toThrow(/One batch has one expiry/);
+      await expect(
+        post(9, [
+          line({
+            id: 'i1',
+            batchId: 'batch-m9',
+            batchNo: 'LOT-9X',
+            expiryDate: '2029-01-31',
+            qty: 5,
+            cost: 50,
+          }),
+          line({
+            id: 'i2',
+            batchId: 'batch-m9',
+            batchNo: 'OTHER',
+            expiryDate: '2029-01-31',
+            qty: 5,
+            cost: 50,
+          }),
+        ]),
+      ).rejects.toThrow(/differ in product, batch number or expiry/);
+      expect(
+        await db
+          .selectFrom('batches')
+          .select('id')
+          .where('id', 'in', ['batch-m8', 'batch-m9'])
+          .execute(),
+      ).toHaveLength(0);
+
+      // 6. Rebuilding from the ledger gives the same batches, stock and cost.
+      const snapshot = async () => ({
+        batches: await db.selectFrom('batches').selectAll().orderBy('id').execute(),
+        levels: await db.selectFrom('stock_levels').selectAll().orderBy('batch_id').execute(),
+        movements: await db.selectFrom('stock_movements').selectAll().orderBy('id').execute(),
+        grnLines: await db.selectFrom('grn_lines').selectAll().orderBy('id').execute(),
+      });
+      const before = await snapshot();
+      expect((await verifyLedgerIntegrity(db)).valid).toBe(true);
+      await rebuildProjections(db);
+      expect(await snapshot()).toEqual(before);
     } finally {
       await db.destroy();
     }

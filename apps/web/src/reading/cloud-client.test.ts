@@ -1,0 +1,196 @@
+import { requestBinding } from '@dawa/cloud-reading';
+import { generateDeviceKeyPair, verifyDeviceProof } from '@dawa/licensing';
+import { describe, expect, it, vi } from 'vitest';
+import { readInvoiceInCloud, readPackInCloud, type CloudIdentity } from './cloud-client.js';
+import { CloudReadError } from './policy.js';
+
+const device = generateDeviceKeyPair();
+const identity: CloudIdentity = {
+  licenceJson: '{"licenceId":"lic_ABCDEF123456"}',
+  licenceId: 'lic_ABCDEF123456',
+  deviceId: 'dev-1',
+  deviceSecretKeyHex: device.secretKeyHex,
+};
+const blob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3])], { type: 'image/jpeg' });
+const resize = vi.fn((b: Blob) => Promise.resolve(b));
+const base = { baseUrl: 'https://reader.test', resize };
+
+const packOk = {
+  kind: 'pack',
+  batch: { value: 'AB1', confidence: 0.95, uncertain: false },
+  expiry: { value: '2028-03', confidence: 0.95, uncertain: false },
+  mfg: { value: null, confidence: 0, uncertain: false },
+  notes: [],
+  meta: { model: 'm', latencyMs: 1, images: 1, promptVersion: 'v', allowance: { entitled: true } },
+};
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('cloud client (ADR-022)', () => {
+  it('posts the licence, the resized photos and a device proof; no cookies', async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(json(200, packOk)),
+    );
+    const now = Date.UTC(2026, 11, 4, 9);
+    const r = await readPackInCloud([blob, blob], identity, {
+      ...base,
+      fetch: f as typeof fetch,
+      now: () => now,
+    });
+    expect(r.kind).toBe('pack');
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://reader.test/v1/read/pack');
+    expect(init.method).toBe('POST');
+    expect(init.credentials).toBe('omit');
+    const form = init.body as FormData;
+    expect(form.get('licence')).toBe(identity.licenceJson);
+    expect(form.getAll('image')).toHaveLength(2);
+    expect(resize).toHaveBeenCalledWith(blob, 1280);
+    const proof = (init.headers as Record<string, string>)['x-dawa-device'] as string;
+    // The Worker verifies this against the device key the vendor signed into the licence.
+    const bind = await requestBinding('pack', [
+      new Uint8Array(await blob.arrayBuffer()),
+      new Uint8Array(await blob.arrayBuffer()),
+    ]);
+    expect(
+      verifyDeviceProof(
+        proof,
+        {
+          licenceId: identity.licenceId,
+          devices: [
+            {
+              deviceId: 'dev-1',
+              pubKey: device.publicKeyHex,
+              fingerprintHash: 'a'.repeat(64),
+              activatedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+        'cloud-read',
+        now,
+        bind,
+      ),
+    ).toMatchObject({ ok: true, deviceId: 'dev-1' });
+    // The secret key is used to sign only: it is never in the request.
+    expect(JSON.stringify([...form.entries()].map(([k]) => k))).not.toContain(device.secretKeyHex);
+    expect(proof).not.toContain(device.secretKeyHex);
+  });
+
+  it('invoices are resized to 1600 px and carry the session id', async () => {
+    const f = vi.fn(() =>
+      Promise.resolve(
+        json(200, {
+          kind: 'invoice',
+          header: {},
+          lines: [],
+          notes: [],
+          failedPages: [],
+          totalMatches: null,
+          meta: {},
+        }),
+      ),
+    );
+    await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+      ...base,
+      fetch: f as unknown as typeof fetch,
+    });
+    expect(resize).toHaveBeenLastCalledWith(blob, 1600);
+    const form = (f.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+    expect(form.get('session')).toBe('rd-abc123456789');
+  });
+
+  it('turns an allowance answer into a typed error with the allowance', async () => {
+    const f = vi.fn(() =>
+      Promise.resolve(
+        json(402, {
+          error: { code: 'allowance_exhausted', message: 'used up' },
+          allowance: { entitled: false, used: 20, limit: 20, resetsOn: '2027-01-01' },
+        }),
+      ),
+    );
+    const err = await readPackInCloud([blob], identity, {
+      ...base,
+      fetch: f as unknown as typeof fetch,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CloudReadError);
+    expect(err).toMatchObject({ code: 'allowance_exhausted', allowance: { used: 20, limit: 20 } });
+  });
+
+  it('maps network failure, an unreadable answer and a wrong shape', async () => {
+    const down = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+    expect(
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: down as unknown as typeof fetch,
+      }).catch((e: unknown) => e),
+    ).toMatchObject({ code: 'network' });
+    const html = vi.fn(() => Promise.resolve(new Response('<html>', { status: 200 })));
+    expect(
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: html as unknown as typeof fetch,
+      }).catch((e: unknown) => e),
+    ).toMatchObject({ code: 'bad_response' });
+    const wrong = vi.fn(() => Promise.resolve(json(200, { kind: 'invoice' })));
+    expect(
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: wrong as unknown as typeof fetch,
+      }).catch((e: unknown) => e),
+    ).toMatchObject({ code: 'bad_response' });
+    const odd = vi.fn(() =>
+      Promise.resolve(json(500, { error: { code: 'something_new', message: 'x' } })),
+    );
+    expect(
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: odd as unknown as typeof fetch,
+      }).catch((e: unknown) => e),
+    ).toMatchObject({ code: 'server' });
+  });
+
+  it('gives up after 15 s for a pack and 45 s for an invoice', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // The photo is read before the request starts (real I/O): wait for the call, not the clock.
+    const started = async (hang: { mock: { calls: unknown[] } }, n: number) => {
+      while (hang.mock.calls.length < n) await new Promise((r) => setImmediate(r));
+    };
+    try {
+      const hang = vi.fn(
+        (_u: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_res, rej) => {
+            init?.signal?.addEventListener('abort', () =>
+              rej(new DOMException('aborted', 'AbortError')),
+            );
+          }),
+      );
+      const pack = readPackInCloud([blob], identity, {
+        ...base,
+        fetch: hang as unknown as typeof fetch,
+      }).catch((e: unknown) => e);
+      await started(hang, 1);
+      await vi.advanceTimersByTimeAsync(14_999);
+      let settled = false;
+      void pack.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(await pack).toMatchObject({ code: 'timeout' });
+
+      const inv = readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+        ...base,
+        fetch: hang as unknown as typeof fetch,
+      }).catch((e: unknown) => e);
+      await started(hang, 2);
+      await vi.advanceTimersByTimeAsync(44_999);
+      let invSettled = false;
+      void inv.then(() => (invSettled = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(await inv).toMatchObject({ code: 'timeout' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

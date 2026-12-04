@@ -14,9 +14,11 @@ import {
   supplierShortCode,
   toKampalaIsoDate,
   ugx,
+  type BatchMergeCandidate,
 } from '@dawa/core';
 import {
   buildConsentedCaptureBundle,
+  draftFromCloudInvoice,
   extractInvoiceFromTableRows,
   inferColumnMapping,
   matchInvoiceLine,
@@ -48,6 +50,14 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { loadAllNdaEntries } from '../reference/nda-client.js';
+import { BatchMergeNote } from './BatchMergeNote.js';
+import { GrnRecordPanel } from './GrnRecordPanel.js';
+import {
+  planGrnBatches,
+  pendingQuestions,
+  choiceKey,
+  type StaffChoice,
+} from './batch-merge-plan.js';
 import { appendPhotoPageLines, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
@@ -63,6 +73,13 @@ import {
 } from './quick-add-prefill.js';
 import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
+import type { CloudInvoiceResponse } from '@dawa/cloud-reading';
+import { ReadingToggle } from '../reading/ReadingToggle.js';
+import { readInvoiceInCloud } from '../reading/cloud-client.js';
+import { loadCloudIdentity } from '../reading/identity.js';
+import { CloudReadError } from '../reading/policy.js';
+import { newReadSessionId } from '../reading/session-id.js';
+import { useReadingFlow } from '../reading/useReadingFlow.js';
 import { packFieldsFromScan } from '../products/scan-code.js';
 import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
@@ -142,6 +159,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [existingInvoicesBySupplier, setExistingInvoicesBySupplier] = useState<
     Map<string, string[]>
   >(() => new Map());
+  // Batches already in stock, so a receipt of the same batch adds to it (ADR-022).
+  const [existingBatches, setExistingBatches] = useState<BatchMergeCandidate[]>([]);
+  // What staff chose for a line whose batch exists with another expiry, by `choiceKey`.
+  const [batchChoices, setBatchChoices] = useState<Record<string, StaffChoice | undefined>>({});
   const [lastCostByProduct, setLastCostByProduct] = useState<Map<string, number>>(() => new Map());
   const [savedTemplatesBySupplier, setSavedTemplatesBySupplier] = useState<
     Map<string, CsvColumnMap>
@@ -158,6 +179,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     layout: PhotoColumnLayout | null;
     sources: Array<string | null | undefined>;
   } | null>(null);
+  // An invoice read by the cloud reader: its pages share one id so they count once (ADR-022).
+  const [cloudSession, setCloudSession] = useState<{ sessionId: string; pages: number } | null>(
+    null,
+  );
   const [photoLayoutDraft, setPhotoLayoutDraft] = useState<PhotoColumnLayout | null>(null);
   // Columns the clerk applied by hand: every later page of this invoice is read with them too.
   const [photoOverride, setPhotoOverride] = useState<PhotoColumnLayout | null>(null);
@@ -201,7 +226,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     Record<string, { batch?: boolean; expiry?: boolean } | undefined>
   >({});
   // "Read batch & expiry from a photo": one reading at a time, for the line it was taken for.
-  const photo = usePackPhoto();
+  const readingFlow = useReadingFlow();
+  const photo = usePackPhoto(undefined, readingFlow);
   const [photoRow, setPhotoRow] = useState<string | null>(null);
   // Scan-to-tick input
   const [scanTickInput, setScanTickInput] = useState('');
@@ -323,6 +349,16 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       }
     }
     setLastCostByProduct(costMap);
+    setExistingBatches(
+      batchRows.map((b) => ({
+        id: b.id,
+        productId: b.product_id,
+        batchNo: b.batch_no,
+        expiryDate: b.expiry_date,
+        status: b.status as BatchMergeCandidate['status'],
+        batchAuto: b.batch_auto === 1,
+      })),
+    );
 
     const photoMap = new Map<string, PhotoColumnLayout>();
     const tplMap = new Map<string, CsvColumnMap>();
@@ -411,6 +447,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     [catalogue, aliases, readerFlags.reference, ndaEntries],
   );
 
+  // The matcher as of the latest render: a cloud read takes seconds, and the catalogue may finish
+  // loading (or change) while it runs.
+  const applyAutoMatchingRef = useRef(applyAutoMatching);
+  applyAutoMatchingRef.current = applyAutoMatching;
+
   const asOfDateIso = toKampalaIsoDate(Date.now());
   const validation = useMemo(
     () =>
@@ -433,6 +474,28 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       expiryOptionalIds,
     ],
   );
+
+  // Which lines add to a batch that is already in stock, and which need an answer first.
+  const mergePlan = useMemo(() => {
+    const byId = new Map(catalogue.map((p) => [p.id, p]));
+    return planGrnBatches(
+      draft.lines.map((l, idx) => {
+        const prod = l.matchedProductId ? byId.get(l.matchedProductId) : undefined;
+        const unit = prod?.units.find((u) => u.level === l.matchedUnitLevel) ?? prod?.units[0];
+        const base = unit?.baseQty ?? l.packBaseQty;
+        return {
+          rowKey: l.rowId ?? String(idx),
+          productId: l.matchedProductId ?? null,
+          batchNo: l.batchNo,
+          expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
+          qtyBase: (l.receivedQty + l.freeQty) * base,
+          willBeAuto: l.noBatchOnInvoice === true && !normalizeBatchNo(l.batchNo),
+        };
+      }),
+      existingBatches,
+      batchChoices,
+    );
+  }, [catalogue, draft.lines, existingBatches, batchChoices, asOfDateIso]);
 
   const lowConfKeySet = useMemo(() => {
     const s = new Set<string>();
@@ -480,6 +543,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setErrorBanner(null);
     setStatusBanner(null);
     setPhotoSession(null);
+    setCloudSession(null);
     setPhotoLayoutDraft(null);
     setPhotoOverride(null);
     try {
@@ -560,6 +624,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setErrorBanner(null);
     setStatusBanner(null);
     setPhotoSession(null);
+    setCloudSession(null);
     setPhotoLayoutDraft(null);
     setPhotoOverride(null);
     setBusyMessage('Extracting digital PDF text layer (T0)...');
@@ -585,8 +650,112 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   }
 
   /** Reads an invoice photo. `appendPage`: it is the next page of the invoice already on screen. */
+  /**
+   * Reads an invoice photo with the reader this device and shop chose (ADR-022): cloud first, with
+   * the offline / upgrade prompts and the automatic fall back; or the reader on this computer.
+   * `appendPage`: it is the next page of the invoice already on screen.
+   */
   async function handlePhotoUpload(file: File | null, appendPage = false) {
     if (!file) return;
+    // The next page of an invoice read on this computer is read on this computer.
+    if (appendPage && photoSession !== null) return runOfflinePhoto(file, true);
+    setErrorBanner(null);
+    setStatusBanner(null);
+    const append = appendPage && cloudSession !== null;
+    const sessionId = append && cloudSession ? cloudSession.sessionId : newReadSessionId();
+    try {
+      const outcome = await readingFlow.read<CloudInvoiceResponse, undefined>({
+        cloud: async () => {
+          setBusyMessage('Reading the invoice with cloud reading...');
+          const identity = await loadCloudIdentity();
+          if (!identity) throw new CloudReadError('licence_invalid', 'No licence on this computer');
+          return readInvoiceInCloud([file], sessionId, identity);
+        },
+        offline: async () => {
+          await (append ? runOfflineNextPage(file) : runOfflinePhoto(file, false));
+          return undefined;
+        },
+      });
+      if (outcome.source === 'cancelled') return;
+      if (outcome.source === 'cloud') {
+        await applyCloudInvoice(file, outcome.value, sessionId, append);
+      } else if (outcome.fellBack) {
+        const note = outcome.fellBack.message;
+        setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMessage(null);
+    }
+  }
+
+  function attachInvoicePhoto(file: File) {
+    return file.arrayBuffer().then((buf) => {
+      setAttachedFile({
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        bytes: new Uint8Array(buf),
+        previewUrl: URL.createObjectURL(file),
+      });
+    });
+  }
+
+  /** Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming. */
+  async function applyCloudInvoice(
+    file: File,
+    resp: CloudInvoiceResponse,
+    sessionId: string,
+    append: boolean,
+  ) {
+    const extracted = draftFromCloudInvoice(resp);
+    const matched = applyAutoMatchingRef.current(extracted, selectedSupplierId);
+    const notes = resp.notes.length > 0 ? ` ${resp.notes.join(' ')}` : '';
+    setCloudSession({ sessionId, pages: (append && cloudSession ? cloudSession.pages : 0) + 1 });
+    if (append) {
+      const base = draftRef.current?.lines.length ?? 0;
+      setDraft((prev) => ({
+        ...appendPhotoPageLines(prev, matched.lines, resp.header.total),
+        invoiceNo: prev.invoiceNo || matched.invoiceNo,
+        invoiceDate: prev.invoiceDate ?? matched.invoiceDate,
+      }));
+      setConfidences((prev) => [...prev, ...newPageConfidences(extracted.confidences, 0, base)]);
+      setStatusBanner(
+        `Cloud reading: page ${String((cloudSession?.pages ?? 0) + 1)} added ${String(matched.lines.length)} line(s). Check amber cells and tick each line.${notes}`,
+      );
+      return;
+    }
+    await attachInvoicePhoto(file);
+    setPhotoSession(null);
+    setPhotoLayoutDraft(null);
+    setPhotoOverride(null);
+    setDraft(matched);
+    setConfidences(extracted.confidences);
+    setStatusBanner(
+      `Cloud reading found ${String(matched.lines.length)} line(s). Amber cells need checking; tick each line when the goods are counted.${notes}`,
+    );
+  }
+
+  /** The next page of a cloud-read invoice, read on this computer (cloud unavailable or declined). */
+  async function runOfflineNextPage(file: File) {
+    setBusyMessage('Reading the next page on this computer...');
+    const { extractInvoiceFromImageFile } = await import('./ocr-extractor.js');
+    const extracted = await extractInvoiceFromImageFile(file, { flags: readerFlags });
+    const matched = applyAutoMatchingRef.current(extracted.draft, selectedSupplierId);
+    const base = draftRef.current?.lines.length ?? 0;
+    setDraft((prev) => appendPhotoPageLines(prev, matched.lines, null));
+    setConfidences((prev) => [
+      ...prev,
+      ...newPageConfidences(extracted.draft.confidences, 0, base),
+    ]);
+    setCloudSession((prev) => (prev ? { ...prev, pages: prev.pages + 1 } : prev));
+    setStatusBanner(
+      `Read on this computer: ${String(matched.lines.length)} more line(s). Review amber cells and tick each line.`,
+    );
+  }
+
+  /** The reader on this computer (PaddleOCR): unchanged from before cloud reading. */
+  async function runOfflinePhoto(file: File, appendPage = false) {
     setErrorBanner(null);
     setStatusBanner(null);
     setBusyMessage(
@@ -999,6 +1168,33 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           nextSeq += 1;
         }
       });
+      // Lines that add to a batch already in stock reuse its id; a different expiry must have been
+      // answered by now (the screen shows the question under the line).
+      const plan = planGrnBatches(
+        draft.lines.map((l, idx) => {
+          const p = l.matchedProductId ? productById.get(l.matchedProductId) : undefined;
+          const u = p?.units.find((x) => x.level === l.matchedUnitLevel) ?? p?.units[0];
+          return {
+            rowKey: l.rowId ?? String(idx),
+            productId: l.matchedProductId ?? null,
+            batchNo: l.batchNo,
+            expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
+            qtyBase: (l.receivedQty + l.freeQty) * (u?.baseQty ?? l.packBaseQty),
+            willBeAuto: l.noBatchOnInvoice === true && !normalizeBatchNo(l.batchNo),
+          };
+        }),
+        existingBatches,
+        batchChoices,
+      );
+      const open = pendingQuestions(plan);
+      if (open.length > 0) {
+        const first = plan.findIndex((x) => x.action === 'ask');
+        setErrorBanner(
+          `Line ${String(first + 1)}: this batch is already in stock${open.length > 1 ? ` (and ${String(open.length - 1)} more line(s))` : ''}. Choose what to do with it under the line before posting.`,
+        );
+        return;
+      }
+      const batchIdByRow = new Map<string, string>();
       const grnLines = draft.lines.map((l, idx) => {
         const prod = l.matchedProductId ? productById.get(l.matchedProductId) : undefined;
         const unit = prod?.units.find((u) => u.level === l.matchedUnitLevel) ?? prod?.units[0];
@@ -1011,11 +1207,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             : 0;
         const rowKey = l.rowId ?? String(idx);
         const acceptedSell = acceptedSellPrices[rowKey];
+        const step = plan[idx];
+        let batchId = `batch-${generateUlid()}`;
+        let lineExpiry = l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso);
+        if (step?.action === 'existing') {
+          batchId = step.existing.id;
+          // The batch's own expiry governs; staff chose it over the invoice's.
+          lineExpiry = step.existing.expiryDate;
+        } else if (step?.action === 'same_note') {
+          batchId = batchIdByRow.get(step.withRow) ?? batchId;
+          // One batch has one expiry: the earlier line's, never the earliest by accident.
+          lineExpiry = step.expiryDate;
+        }
+        batchIdByRow.set(rowKey, batchId);
 
         return {
           lineId: `gl-${generateUlid()}`,
           movementId: `mov-grn-${generateUlid()}`,
-          batchId: `batch-${generateUlid()}`,
+          batchId,
           productId: l.matchedProductId ?? '',
           description: l.description || prod?.brandName || 'Item',
           packText: l.packText,
@@ -1030,7 +1239,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           lineTotalUgx: l.lineTotalUgx,
           batchNo: autoNos.get(idx) ?? normalizeBatchNo(l.batchNo),
           ...(autoNos.has(idx) ? { batchAuto: true } : {}),
-          expiryDate: l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso),
+          expiryDate: lineExpiry,
           gtin: l.gtin ?? null,
           discrepancyReason: l.discrepancyReason ?? null,
           verified: l.verified,
@@ -1095,8 +1304,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       );
       setDraft(emptyDraft());
       setConfidences([]);
+      setBatchChoices({});
       setAcceptedSellPrices({});
       setPhotoSession(null);
+      setCloudSession(null);
       setPhotoLayoutDraft(null);
       setPhotoOverride(null);
       await loadReferenceData();
@@ -1144,6 +1355,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       data-testid="receiving-view"
       className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-5"
     >
+      {readingFlow.dialog}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Receive stock</h2>
@@ -1209,9 +1421,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             onClick={() => photoInputRef.current?.click()}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            Photo OCR (T1)
+            Read invoice photo
           </button>
-          {photoSession && (
+          <ReadingToggle testId="grn-reading" />
+          {(photoSession || cloudSession) && (
             <>
               <input
                 ref={photoNextPageInputRef}
@@ -1866,6 +2079,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               testId={`grn-photo-${String(idx)}`}
                               busy={photo.busy}
                               label="Photo"
+                              reading="chip"
                               onFile={(f) => {
                                 const id = line.rowId ?? generateUlid();
                                 if (!line.rowId) updateLine(idx, { rowId: id });
@@ -1874,6 +2088,32 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               }}
                             />
                           </div>
+                          <BatchMergeNote
+                            step={mergePlan[idx]}
+                            index={idx}
+                            batchNo={line.batchNo}
+                            invoiceExpiry={line.expiryDate ?? ''}
+                            onChoose={(choice) =>
+                              setBatchChoices((prev) => ({
+                                ...prev,
+                                [choiceKey({
+                                  rowKey: line.rowId ?? String(idx),
+                                  productId: line.matchedProductId ?? null,
+                                  batchNo: line.batchNo,
+                                  expiryDate: line.noExpiry
+                                    ? NO_EXPIRY_DATE
+                                    : (line.expiryDate ?? asOfDateIso),
+                                })]: choice,
+                              }))
+                            }
+                            onCorrectExpiry={() =>
+                              document
+                                .querySelector<HTMLInputElement>(
+                                  `[data-testid="grn-line-expiry-${String(idx)}"]`,
+                                )
+                                ?.focus()
+                            }
+                          />
                           {line.rowId && packFilled[line.rowId]?.expiry === true && (
                             <div
                               data-testid={`grn-line-expiry-frompack-${String(idx)}`}
@@ -2112,15 +2352,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           </h3>
           <ul data-testid="recent-grns-list" className="divide-y divide-slate-100 text-xs">
             {recentGrns.map((g) => (
-              <li key={g.id} className="py-1.5 flex items-center justify-between">
-                <div>
-                  <span className="font-mono font-semibold text-slate-900">{g.grnNo}</span>
-                  <span className="ml-2 text-slate-600">{g.supplierName}</span>
-                  <span className="ml-2 text-slate-400">Inv: {g.invoiceNo}</span>
+              <li key={g.id} className="py-1.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="font-mono font-semibold text-slate-900">{g.grnNo}</span>
+                    <span className="ml-2 text-slate-600">{g.supplierName}</span>
+                    <span className="ml-2 text-slate-400">Inv: {g.invoiceNo}</span>
+                  </div>
+                  <span className="font-mono font-medium text-slate-800">
+                    {formatUgx(ugx(g.totalUgx))}
+                  </span>
                 </div>
-                <span className="font-mono font-medium text-slate-800">
-                  {formatUgx(ugx(g.totalUgx))}
-                </span>
+                <GrnRecordPanel grnId={g.id} />
               </li>
             ))}
           </ul>
