@@ -42,7 +42,8 @@ export function kvUsageStore(kv: KvLike): UsageStore {
     },
     async raiseMax(key, value) {
       const prev = await read(key);
-      // Only ever written higher than it was read, so a racing request cannot lower it.
+      // Only ever written higher than it was read, so the Worker never lowers a mark it has read;
+      // two racing requests can still leave the lower one (KV has no compare-and-set).
       if (value > prev) await kv.put(key, String(value));
       return prev;
     },

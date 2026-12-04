@@ -61,7 +61,16 @@ current file has been used once. To cut it off at once, after you re-issue (`rem
 or a licence without `--cloud-reading`): in the Cloudflare dashboard open the Worker's KV namespace
 (`dawatill-reader-usage`) → **KV Pairs** → **Add entry**, key `rev:<licenceId>` (for example
 `rev:lic_0123456789abcdef0123`), value the **new `revision` number** from the re-issued file. The
-mark never expires and only goes up. (Test licences are not marked.)
+mark never expires, and the Worker only ever raises it. (Test licences are not marked.)
+
+Two cautions:
+
+1. **Send the new licence file to the pharmacy first, then write the mark.** Once the mark is
+   written, any till of that pharmacy that has not yet loaded the re-issued file gets "old copy of
+   the licence" for cloud reading (selling is not affected).
+2. **The dashboard is not bound by "only goes up":** **Add entry** overwrites whatever is there. A
+   number typed too high locks that pharmacy out of cloud reading until it is corrected. If you make
+   a mistake, delete the key (the mark goes back to unset) or write the right number.
 
 **The secret key is read from a file or the environment, never from the command line.**
 `--key <file>` takes a file holding the key (or set `DAWA_LICENCE_SECRET_KEY`); the tool refuses
