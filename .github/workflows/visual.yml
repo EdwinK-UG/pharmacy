@@ -1,0 +1,83 @@
+name: Visual snapshots
+
+# Manual only. The pixel baselines in e2e/visual.spec.ts-snapshots/ depend on the fonts and the
+# Chromium build, so they are written and checked on this runner, not on a developer's machine.
+#
+#   Run it with "update" off: compares against the committed baselines. On a difference the job fails
+#   and the artifact `visual-diffs` holds the expected, actual and diff images.
+#   Run it with "update" on: rewrites the baselines and uploads them as the artifact
+#   `visual-baselines`. Download it, copy the images into e2e/visual.spec.ts-snapshots/ and commit
+#   them. (The workflow never pushes.)
+on:
+  workflow_dispatch:
+    inputs:
+      update:
+        description: 'Rewrite the baselines (uploaded as an artifact) instead of comparing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    name: Visual snapshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build workspace packages (with spikes enabled for E2E)
+        env:
+          VITE_ENABLE_SPIKES: 'true'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Compare with the baselines
+        if: ${{ !inputs.update }}
+        env:
+          DAWA_VISUAL: '1'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm test:e2e e2e/visual.spec.ts --project=chromium --retries=0 --trace off
+
+      - name: Rewrite the baselines
+        if: ${{ inputs.update }}
+        env:
+          DAWA_VISUAL: '1'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm test:e2e e2e/visual.spec.ts --project=chromium --retries=0 --trace off --update-snapshots
+
+      - name: Upload the diff images
+        if: ${{ always() && !inputs.update }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-diffs
+          path: test-results/
+          if-no-files-found: ignore
+
+      - name: Upload the new baselines
+        if: ${{ inputs.update }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-baselines
+          path: e2e/visual.spec.ts-snapshots/
+          if-no-files-found: error

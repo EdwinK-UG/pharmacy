@@ -2630,3 +2630,18 @@ button:hover:not(:disabled):is(
     line-height: 1.25;
   }
 }
+
+/* Sub-tabs (Alerts, Wholesale ...) on a phone: the pills wrap inside a rounded card instead of
+   squeezing into one long pill, and each is a full-size touch target. */
+@media (max-width: 639px) {
+  .ds-main nav.border-b {
+    width: 100%;
+    flex-wrap: wrap;
+    overflow: visible;
+    border-radius: var(--r-lg);
+  }
+  .ds-main nav.border-b button {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+}
