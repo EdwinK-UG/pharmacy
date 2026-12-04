@@ -978,8 +978,9 @@ never sees**.
 
 **Production keeps it switched off.** `SYNC_ENABLED = "false"` in `wrangler.toml` makes every
 `/v1/sync/` request answer "not switched on" before anything is stored, and the build refuses a
-`wrangler.toml` where production says anything else. It stays off until the relay can purge erased
-patient data, wipe a pharmacy and rotate keys (ADR-026, "Before production"). **Do not change it in
+`wrangler.toml` where production says anything else. The relay can now purge erased patient data,
+wipe a pharmacy and rotate keys (ADR-026, "Relay lifecycle"); it stays off until its own, separately
+labelled switch commit is merged. **Do not change it in
 the dashboard.** Staging has it on (`"true"`) for testing with the test licence.
 
 What the deploy does by itself (no dashboard step):
@@ -1004,12 +1005,33 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
   sync does **not** need the staging usage counter: its single-use checks live in the pharmacy's own
   Durable Object.
 - Never edit the migration tag `v2-tenant-sync` once deployed; a later change needs a new tag.
+- **Keeping the relay clean is done from the tills, not here** (ADR-026, "Relay lifecycle"): after a
+  patient's data is erased, a till compacts the relay (within minutes the old copy is no longer
+  served and is deleted from current storage); when a till is removed, the vendor hands the new
+  licence revision to the relay and a till re-keys; an owner can wipe the pharmacy's cloud copy.
+  Nothing to set up in the dashboard for these.
+- **What Cloudflare still keeps after a purge** (for the DPPA record): SQLite-backed Durable Objects
+  have **point-in-time recovery for 30 days**, so the old ciphertext can be restored for 30 days
+  after a compaction or wipe; deleted rows may also linger in free pages of the object's storage
+  until reused (the platform compacts it; there is no `VACUUM` to call). Both are ciphertext under
+  the pharmacy's key, which Cloudflare and we do not have. Do not restore a pharmacy's object to a
+  point before a compaction: that would bring erased data back into service.
+- **If a till turns hostile** (it can wipe the cloud copy, re-key the others out, or commit a forged
+  base that makes every till stop with a signature error; ADR-026 threat model): the data is safe on
+  the tills and in their backups. Recovery: the vendor issues a licence revision without that till
+  and hands it to the relay (`POST /v1/sync/revision`: refused at once); on a remaining till, wipe
+  the cloud copy with "forget the key"; re-pair the other tills with a new key (pairing QR); each
+  till then pushes its ledger again. Ops of a till that no longer exists return to the cloud only if
+  a till that holds them compacts afterwards.
 - A pharmacy will need the licence feature `cloud-sync` (C7). A lapsed subscription can still **read
   back** its data, but not add to it.
 - Quotas per pharmacy, set as plain variables in `wrangler.toml` (production / staging):
-  `SYNC_TENANT_MAX_MB` (256 / 64) stored, `SYNC_DAILY_UPLOAD_MB` (64 / 32) uploaded per day,
+  `SYNC_TENANT_MAX_MB` (256 / 64) stored, `SYNC_DAILY_UPLOAD_MB` (128 / 32) uploaded per day,
   `SYNC_RATE_PER_DEVICE_MINUTE` (60) and `SYNC_RATE_PER_TENANT_MINUTE` (240) requests. A batch is at
-  most 1 MB, a snapshot at most 32 MB, 16 snapshots per pharmacy.
+  most 1 MB, a snapshot at most 32 MB, 64 files (snapshots and beacons) per pharmacy. A compaction
+  has its own budget: a base of at most what the pharmacy stores plus a quarter plus 16 MB, three
+  bases and 8 compactions a day. The reference pharmacy (20,000 products, 2 years, 98,163 ops) is
+  about 66 MB: its first full upload and a compaction each fit in one day.
 - **Free-plan cost (once switched on).** Every sync request is one Worker request and one Durable
   Object request, and writes about two storage rows (the single-use check, and later its clean-up; a
   push writes a few more). The free plan allows 100,000 rows written a day, 13,000 GB-seconds of
