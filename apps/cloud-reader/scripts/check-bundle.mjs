@@ -79,6 +79,13 @@ for (const id of prodPart.match(/\bid\s*=\s*"([0-9a-f]{32})"/g) ?? []) {
     process.exit(1);
   }
 }
+// Cloud sync stays off in production until relay purge and key rotation exist (ADR-026).
+if (!/^SYNC_ENABLED\s*=\s*"false"/m.test(prodPart)) {
+  console.error(
+    '[cloud-reader] FAILED: production must set SYNC_ENABLED = "false" until relay purge exists (ADR-026)',
+  );
+  process.exit(1);
+}
 if (/pattern\s*=\s*"reader\.dawatill\.app"/.test(stagingPart)) {
   console.error('[cloud-reader] FAILED: staging claims the production address');
   process.exit(1);

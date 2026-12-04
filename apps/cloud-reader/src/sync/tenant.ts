@@ -13,14 +13,23 @@ import {
   syncRequestBinding,
   type SyncErrorCode,
 } from '@dawa/sync';
-import { verifyDeviceProof, verifyLicence } from '@dawa/licensing';
+import { TEST_KEY_ID, verifyDeviceProof, verifyLicence } from '@dawa/licensing';
 import { authenticate } from '../entitlement.js';
 import { readSettings, type Env } from '../env.js';
 import { kvUsageStore } from '../usage.js';
-import { TenantSyncCore, type Fail, type SyncQuotas, type SyncStorage } from './core.js';
+import {
+  TICKET_TTL_MS,
+  TenantSyncCore,
+  type Fail,
+  type SyncQuotas,
+  type SyncStorage,
+} from './core.js';
+import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
 
 /** Set by the Worker on the way in (a Durable Object is reachable only through the Worker). */
 export const TENANT_HEADER = 'x-dawa-sync-tenant';
+/** The object name the Worker routed to (also set by the Worker). */
+export const ROUTE_HEADER = 'x-dawa-sync-route';
 
 /** The slice of a Durable Object's `ctx` this class uses (typed here: no Cloudflare types package). */
 export interface SyncSocketLike {
@@ -37,6 +46,7 @@ export interface SyncDurableObjectState {
     list<T>(options: { prefix: string; start?: string; limit?: number }): Promise<Map<string, T>>;
     setAlarm(scheduledTime: number): Promise<void>;
     getAlarm(): Promise<number | null>;
+    transaction<T>(closure: (txn: SyncDurableObjectState['storage']) => Promise<T>): Promise<T>;
   };
   acceptWebSocket(ws: SyncSocketLike): void;
   getWebSockets(): SyncSocketLike[];
@@ -70,9 +80,14 @@ function reply(status: number, body: unknown): Response {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
 }
-const failure = (f: Pick<Fail, 'status' | 'code' | 'message' | 'high'>): Response =>
+const failure = (f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'head'>): Response =>
   reply(f.status, {
-    error: { code: f.code, message: f.message, ...(f.high !== undefined ? { high: f.high } : {}) },
+    error: {
+      code: f.code,
+      message: f.message,
+      ...(f.high !== undefined ? { high: f.high } : {}),
+      ...(f.head !== undefined ? { head: f.head } : {}),
+    },
   });
 const refuse = (status: number, code: SyncErrorCode, message: string): Response =>
   failure({ status, code, message });
@@ -115,6 +130,25 @@ interface Attachment {
   d: string;
 }
 
+/** The Durable Object name for a tenant (test-licence tenants are split by sync key id). */
+export function routeName(licenceId: string, testKid: string | null): string {
+  return testKid === null ? `tenant:${licenceId}` : `tenant:${licenceId}:${testKid}`;
+}
+
+function wrapStorage(s: SyncDurableObjectState['storage']): SyncStorage {
+  return {
+    get: (k) => s.get(k),
+    put: (k, v) => s.put(k, v),
+    delete: async (k) => {
+      await s.delete(k);
+    },
+    list: (o) => s.list(o),
+    setAlarm: (t) => s.setAlarm(t),
+    getAlarm: () => s.getAlarm(),
+    transaction: (fn) => s.transaction((txn) => fn(wrapStorage(txn))),
+  };
+}
+
 /**
  * One pharmacy's cloud sync (ADR-026): one SQLite-backed Durable Object per licence id. Every
  * request is authenticated HERE, not only in the Worker, so the single-use nonce and the licence
@@ -123,35 +157,18 @@ interface Attachment {
  */
 export class TenantSync {
   private core: TenantSyncCore | null = null;
-  private readonly waiters = new Set<() => void>();
 
   constructor(
     private readonly ctx: SyncDurableObjectState,
     private readonly env: Env = {},
     private readonly now: () => number = Date.now,
-    private readonly timer: (ms: number) => Promise<void> = (ms) =>
-      new Promise((r) => setTimeout(r, ms)),
     /** The 101 answer (Node's `Response` cannot make one, so tests replace it). */
     private readonly switching: (client: SyncSocketLike) => Response = (client) =>
       new Response(null, { status: 101, webSocket: client } as ResponseInit),
   ) {}
 
-  private store(): SyncStorage {
-    const s = this.ctx.storage;
-    return {
-      get: (k) => s.get(k),
-      put: (k, v) => s.put(k, v),
-      delete: async (k) => {
-        await s.delete(k);
-      },
-      list: (o) => s.list(o),
-      setAlarm: (t) => s.setAlarm(t),
-      getAlarm: () => s.getAlarm(),
-    };
-  }
-
   private coreFor(tenant: string): TenantSyncCore {
-    this.core ??= new TenantSyncCore(this.store(), tenant, readQuotas(this.env));
+    this.core ??= new TenantSyncCore(wrapStorage(this.ctx.storage), tenant, readQuotas(this.env));
     return this.core;
   }
 
@@ -165,10 +182,17 @@ export class TenantSync {
     try {
       if (op === 'ws' && request.method === 'GET') return await this.upgrade(request, url, core);
       if (op === 'licence' && request.method === 'POST') return await this.licence(request, core);
+      if (op === 'revision' && request.method === 'POST') return await this.revision(request, core);
       return await this.authed(request, url, op, core);
     } catch {
       return refuse(500, 'server', 'Sync failed. It will try again.');
     }
+  }
+
+  private usage(core: TenantSyncCore) {
+    return core.usageStore(this.now, this.env.USAGE ? kvUsageStore(this.env.USAGE) : null, () =>
+      this.closeSockets(1008, 'licence changed'),
+    );
   }
 
   private async authed(
@@ -184,20 +208,16 @@ export class TenantSync {
     // must then hash to exactly that.
     const claimed = proof?.split('.').at(-2) ?? '';
     const settings = readSettings(this.env);
-    const usage = core.usageStore(
-      this.now,
-      this.env.USAGE ? kvUsageStore(this.env.USAGE) : null,
-      () => this.closeSockets(1008, 'licence changed'),
-    );
     const now = this.now();
+    const licenceText = decodeLicence(request.headers.get(SYNC_LICENCE_HEADER));
     const who = await authenticate({
-      licenceJson: decodeLicence(request.headers.get(SYNC_LICENCE_HEADER)),
+      licenceJson: licenceText,
       deviceProof: proof,
       purpose: SYNC_PROOF_PURPOSE,
       bind: /^[0-9a-f]{64}$/.test(claimed) ? claimed : '-',
       nowMs: now,
       settings,
-      usage,
+      usage: this.usage(core),
       allowReadOnly: !writes,
       mismatchMessage: 'The device signature does not match this request',
     });
@@ -205,7 +225,6 @@ export class TenantSync {
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
-    const licenceText = decodeLicence(request.headers.get(SYNC_LICENCE_HEADER));
     if (licenceText) await core.rememberLicence(licenceText, who.licence.revision);
     if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
@@ -215,7 +234,13 @@ export class TenantSync {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
     const limit =
-      op === 'push' ? SYNC_LIMITS.maxBatchBytes : isBlob && writes ? SYNC_LIMITS.maxBlobBytes : 0;
+      op === 'push'
+        ? SYNC_LIMITS.maxBatchBytes
+        : isBlob && writes
+          ? SYNC_LIMITS.maxBlobBytes
+          : op === 'pairing'
+            ? 256
+            : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
@@ -233,29 +258,53 @@ export class TenantSync {
       const after = url.searchParams.get('after') ?? '0';
       const limit = url.searchParams.get('limit');
       const own = url.searchParams.get('own');
+      const only = url.searchParams.get('only');
       if (
         !CURSOR_RE.test(after) ||
         (limit !== null && !/^[1-9]\d{0,4}$/.test(limit)) ||
-        (own !== null && !/^\d{1,15}$/.test(own))
+        (own !== null && !/^\d{1,15}$/.test(own)) ||
+        (only !== null && only !== 'own')
       ) {
         return refuse(400, 'invalid_request', 'Bad cursor');
       }
-      return reply(
-        200,
-        await core.pull(device, Number(after), now, {
-          ...(limit !== null ? { limit: Math.min(Number(limit), SYNC_LIMITS.maxPullOps) } : {}),
-          ...(own !== null ? { ownAfter: Number(own) } : {}),
-        }),
-      );
+      const r = await core.pull(device, after, now, {
+        ...(limit !== null ? { limit: Math.min(Number(limit), SYNC_LIMITS.maxPullOps) } : {}),
+        ...(own !== null ? { ownAfter: Number(own) } : {}),
+        ...(only === 'own' ? { onlyOwn: true } : {}),
+      });
+      return 'ok' in r ? failure(r) : reply(200, r);
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
-    if (op === 'ticket' && request.method === 'POST') {
-      return reply(200, { ticket: await core.createTicket(device, now) });
-    }
     if (op === 'wait' && request.method === 'GET') {
-      const after = url.searchParams.get('after') ?? '0';
-      if (!CURSOR_RE.test(after)) return refuse(400, 'invalid_request', 'Bad cursor');
-      return reply(200, { head: String(await this.waitPast(core, Number(after))) });
+      // Answers at once (a held request would keep this object awake and billed): tills that
+      // cannot use a WebSocket ask about once a minute.
+      return reply(200, { head: await core.head(now) });
+    }
+    if (op === 'ticket' && request.method === 'POST') {
+      const secret = ticketSecret(this.env.SYNC_TICKET_SECRET);
+      if (!secret) return refuse(404, 'not_found', 'WebSocket notices are not set up here');
+      const n = new Uint8Array(16);
+      crypto.getRandomValues(n);
+      const ticket = await signTicket(secret, {
+        r: request.headers.get(ROUTE_HEADER) ?? routeName(core.tenant, null),
+        t: core.tenant,
+        d: device,
+        exp: now + TICKET_TTL_MS,
+        n: Array.from(n, (b) => b.toString(16).padStart(2, '0')).join(''),
+      });
+      return reply(200, { ticket });
+    }
+    if (op === 'pairing' && request.method === 'POST') {
+      let hash: unknown;
+      try {
+        hash = (JSON.parse(new TextDecoder().decode(body)) as { hash?: unknown }).hash;
+      } catch {
+        hash = null;
+      }
+      if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) {
+        return refuse(400, 'invalid_request', 'The request is not valid');
+      }
+      return reply(200, { expiresAt: await core.addPairing(hash, now) });
     }
     if (isBlob) {
       const key = op.slice('blob/'.length);
@@ -277,18 +326,21 @@ export class TenantSync {
 
   /**
    * A device the vendor has just added (a phone joining, SY3) has no licence file that lists it, so
-   * it cannot authenticate the normal way. It proves it holds its device key, over the exact body;
-   * the answer is the newest licence revision this pharmacy has used, and only if that revision
-   * lists the device with the key that signed. Anything else is the same 404, so the endpoint says
-   * nothing about which devices or pharmacies exist. The licence is not secret; this only keeps it
-   * to devices the vendor really added.
+   * it cannot authenticate the normal way. It must present a pairing token from the pairing QR (a
+   * paired till registered its hash) and prove it holds its device key, over the exact body. The
+   * answer is the newest licence revision this pharmacy has used, and only if that revision lists
+   * the device with the key that signed. Anything else is the same 404. These calls have their own
+   * small rate bucket, counted before any storage is read, so they never use up the tills' budget.
    */
   private async licence(request: Request, core: TenantSyncCore): Promise<Response> {
     const notFound = () => refuse(404, 'not_found', 'No licence for this device yet');
     const now = this.now();
+    if (!core.hitUnauthenticated(now)) {
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    }
     const body = await readLimited(request, 1024);
     if (!body) return refuse(413, 'too_large', 'The request is too large');
-    let req: { licenceId?: unknown; deviceId?: unknown; nonce?: unknown; at?: unknown };
+    let req: { licenceId?: unknown; deviceId?: unknown; nonce?: unknown; token?: unknown };
     try {
       req = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as typeof req;
     } catch {
@@ -299,13 +351,12 @@ export class TenantSync {
       typeof req.deviceId !== 'string' ||
       typeof req.nonce !== 'string' ||
       !/^[0-9a-f]{16,64}$/.test(req.nonce) ||
-      typeof req.at !== 'number'
+      typeof req.token !== 'string' ||
+      !/^[A-Za-z0-9_-]{32}$/.test(req.token)
     ) {
       return refuse(400, 'invalid_request', 'The request is not valid');
     }
-    if (!core.hit(`licence:${req.deviceId}`, now)) {
-      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
-    }
+    if (!(await core.hasPairing(await sha256Hex(req.token), now))) return notFound();
     const json = await core.newestLicence();
     if (!json) return notFound();
     const settings = readSettings(this.env);
@@ -326,26 +377,36 @@ export class TenantSync {
     return reply(200, { licence: json });
   }
 
-  /** Long-poll: answers as soon as the cursor passes `after`, or after the wait. */
-  private async waitPast(core: TenantSyncCore, after: number): Promise<number> {
-    const head = await core.head(this.now());
-    if (head > after) return head;
-    let wake: () => void = () => undefined;
-    const woke = new Promise<void>((r) => {
-      wake = r;
-    });
-    this.waiters.add(wake);
-    try {
-      await Promise.race([woke, this.timer(SYNC_LIMITS.waitMs)]);
-    } finally {
-      this.waiters.delete(wake);
+  /**
+   * Anyone (the vendor, the licensing service, a till) may hand over a newer vendor-signed licence
+   * revision; the Worker has verified the signature. The revision mark rises at once, so a device
+   * the vendor removed is refused from now on, without waiting for a till to sync, and open
+   * sockets are closed. Own rate bucket, like `licence`.
+   */
+  private async revision(request: Request, core: TenantSyncCore): Promise<Response> {
+    const now = this.now();
+    if (!core.hitUnauthenticated(now)) {
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
     }
-    return core.head(this.now());
+    const body = await readLimited(request, SYNC_LIMITS.maxLicenceHeaderBytes);
+    if (!body) return refuse(413, 'too_large', 'The request is too large');
+    const json = new TextDecoder().decode(body);
+    const settings = readSettings(this.env);
+    const v = verifyLicence(json, settings.licenceKeys, {
+      allowTestLicence: settings.allowTestLicence,
+    });
+    if (!v.ok || v.licence.licenceId !== core.tenant) {
+      return refuse(400, 'invalid_request', 'Not a licence for this pharmacy');
+    }
+    if (v.keyId !== TEST_KEY_ID) {
+      await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
+    }
+    await core.rememberLicence(json, v.licence.revision);
+    return reply(200, { revision: v.licence.revision });
   }
 
-  /** Tells every other device's socket, and every long-poll, that there is something new. */
+  /** Tells every other device's socket that there is something new (a cursor, nothing else). */
   private announce(cursor: string, from: string): void {
-    for (const w of this.waiters) w();
     const text = JSON.stringify({ op: 'new', cursor });
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment() as Attachment | null;
@@ -368,14 +429,27 @@ export class TenantSync {
     }
   }
 
-  /** A WebSocket signs in with a single-use ticket from an authenticated `POST /ticket`. */
+  /**
+   * A WebSocket signs in with a ticket: the Worker already checked its HMAC and expiry before
+   * waking this object; here it is checked again and made single-use. Sockets hibernate while
+   * idle, so a connected till costs almost nothing.
+   */
   private async upgrade(request: Request, url: URL, core: TenantSyncCore): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return refuse(400, 'invalid_request', 'Expected a WebSocket');
     }
     const now = this.now();
-    const device = await core.useTicket(url.searchParams.get('ticket') ?? '', now);
-    if (!device) return refuse(401, 'licence_invalid', 'The ticket is not valid');
+    const secret = ticketSecret(this.env.SYNC_TICKET_SECRET);
+    const claims = secret
+      ? await verifyTicket(secret, url.searchParams.get('ticket') ?? '', now)
+      : null;
+    if (
+      !claims ||
+      claims.t !== core.tenant ||
+      !(await core.useTicketNonce(claims.n, claims.exp, now))
+    ) {
+      return refuse(401, 'licence_invalid', 'The ticket is not valid');
+    }
     const open = this.ctx.getWebSockets();
     if (open.length >= MAX_SOCKETS) {
       try {
@@ -387,8 +461,8 @@ export class TenantSync {
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ d: device } satisfies Attachment);
-    server.send(JSON.stringify({ op: 'ready', cursor: String(await core.head(now)) }));
+    server.serializeAttachment({ d: claims.d } satisfies Attachment);
+    server.send(JSON.stringify({ op: 'ready', cursor: await core.head(now) }));
     return this.switching(pair[0]);
   }
 
@@ -406,8 +480,9 @@ export class TenantSync {
   }
 
   async alarm(): Promise<void> {
-    // Only counters and tickets expire, and purging them does not need to know the tenant.
-    const core = this.core ?? new TenantSyncCore(this.store(), '', readQuotas(this.env));
+    // Only counters, tickets and pairings expire; purging them does not need to know the tenant.
+    const core =
+      this.core ?? new TenantSyncCore(wrapStorage(this.ctx.storage), '', readQuotas(this.env));
     const next = await core.purge(this.now());
     if (next !== null) await this.ctx.storage.setAlarm(next);
   }

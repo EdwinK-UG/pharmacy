@@ -29,6 +29,9 @@ const LICENCE = {
 };
 const LICENCE_JSON = JSON.stringify({ licenceId: TEST_TENANT, note: 'made-up licence file' });
 const SYNC_KEY = newSyncKey();
+const E = 'e0e0e0e0e0e0e0e0';
+/** A cursor of the fake relay's epoch. */
+const c = (n: number) => `${E}:${String(n)}`;
 
 async function client(
   server: FakeSyncServer,
@@ -112,7 +115,7 @@ describe('cloud transport against an in-memory server', () => {
     expect(server.requests.every((r) => r.device === 'till-A')).toBe(true);
     const pulled = await pullAll(b.t, null);
     expect(pulled.ops).toEqual(ops);
-    expect(pulled.cursor).toBe('2');
+    expect(pulled.cursor).toBe(c(2));
     // The puller's own batches are not sent back.
     expect((await pullAll(a.t, null)).ops).toEqual([]);
   });
@@ -150,7 +153,7 @@ describe('cloud transport against an in-memory server', () => {
     expect(a.sleeps[1]).toBeGreaterThan(a.sleeps[0] ?? 0);
     // Nothing of the ops is kept outside the ledger: the state holds the acked seq only.
     expect([...state.data.values()].join(' ')).not.toContain('Paracetamol');
-    expect([...state.data.keys()]).toEqual(['cloud.ackedSeq.v1']);
+    expect([...state.data.keys()]).toEqual([`cloud.${a.t.relayId}.ackedSeq.v2`]);
     // Back online in the same run: a flush sends the queue.
     server.offline = false;
     expect(await a.t.flush()).toEqual({ acceptedUpTo: '6', queued: 0 });
@@ -190,6 +193,17 @@ describe('cloud transport against an in-memory server', () => {
     expect(server.batches).toHaveLength(2);
   });
 
+  it('refuses to carry on over a different chain the relay holds (a fork below the mark)', async () => {
+    const server = new FakeSyncServer();
+    const first = await client(server, 'till-A');
+    await first.t.push(await chain('till-A', 1, 3));
+    // The same device restored from an old backup wrote other ops 1-4.
+    const restored = await client(server, 'till-A');
+    await expect(
+      restored.t.push(await chain('till-A', 1, 4, 'b'.repeat(64))),
+    ).rejects.toMatchObject({ code: 'fork', high: 3 });
+  });
+
   it('fills a gap the server reports from the ledger, or says exactly where to resume', async () => {
     const server = new FakeSyncServer();
     const ops = await chain('till-A', 1, 6);
@@ -215,10 +229,33 @@ describe('cloud transport against an in-memory server', () => {
     expect(pulled.pages).toBe(3);
     expect(pulled.ops.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(await b.t.savedCursor()).toBeNull();
-    await b.t.commitCursor('7');
-    await b.t.commitCursor('3');
-    expect(await b.t.savedCursor()).toBe('7');
-    expect((await pullAll(b.t, '5')).ops.map((o) => o.seq)).toEqual([6, 7]);
+    await b.t.commitCursor(c(7));
+    await b.t.commitCursor(c(3));
+    expect(await b.t.savedCursor()).toBe(c(7));
+    expect((await pullAll(b.t, c(5))).ops.map((o) => o.seq)).toEqual([6, 7]);
+  });
+
+  it('keys saved state by relay, and starts over when the relay does not know the cursor', async () => {
+    const server = new FakeSyncServer();
+    const a = await client(server, 'till-A');
+    await a.t.push(await chain('till-A', 1, 3));
+    const state = memoryStateStore();
+    const b = await client(server, 'till-B', { state });
+    await b.t.commitCursor(c(1));
+    // The same till against another server, or with another key, is another relay.
+    const otherKey = await client(server, 'till-B', { state, syncKey: newSyncKey() });
+    expect(otherKey.t.relayId).not.toBe(b.t.relayId);
+    expect(await otherKey.t.savedCursor()).toBeNull();
+    // A cursor past the head, or from another epoch (the relay was re-created): cursor_ahead.
+    await expect(b.t.pullPage(c(9))).rejects.toMatchObject({ code: 'cursor_ahead' });
+    await expect(b.t.pullPage('f'.repeat(16) + ':1')).rejects.toMatchObject({
+      code: 'cursor_ahead',
+    });
+    // The iterator starts over by itself; a new epoch's cursor replaces the saved one.
+    expect((await pullAll(b.t, c(9))).ops.map((o) => o.seq)).toEqual([1, 2, 3]);
+    server.wipe('f1f1f1f1f1f1f1f1');
+    await b.t.commitCursor('f1f1f1f1f1f1f1f1:0');
+    expect(await b.t.savedCursor()).toBe('f1f1f1f1f1f1f1f1:0');
   });
 
   it('stops at a batch it cannot open and says which one', async () => {
@@ -238,22 +275,26 @@ describe('cloud transport against an in-memory server', () => {
     } catch (e) {
       expect(e).toBeInstanceOf(SyncBatchError);
       expect((e as SyncBatchError).reason.code).toBe('corrupt');
-      expect((e as SyncBatchError).cursor).toBe('2');
-      expect((e as SyncBatchError).before).toBe('1');
+      expect((e as SyncBatchError).cursor).toBe(c(2));
+      expect((e as SyncBatchError).before).toBe(c(1));
     }
     // A device with another sync key is told so, not "damaged".
     const wrong = await client(server, 'till-B', { syncKey: newSyncKey() });
     await expect(pullAll(wrong.t, null)).rejects.toMatchObject({ reason: { code: 'wrong_key' } });
   });
 
-  it('stores and fetches encrypted blobs', async () => {
+  it('stores and fetches encrypted blobs, signed by their writer with a version', async () => {
     const server = new FakeSyncServer();
     const a = await client(server, 'till-A');
     const b = await client(server, 'till-B');
     const data = new TextEncoder().encode('made-up snapshot for a new till');
-    await a.t.putBlob('snapshot/till-A', data);
+    await a.t.putBlob('snapshot/till-A', data, 42);
     expect(new TextDecoder().decode(server.blobs.get('snapshot/till-A'))).not.toContain('made-up');
     expect(await b.t.getBlob('snapshot/till-A')).toEqual(data);
+    expect(await b.t.getBlobVerified('snapshot/till-A')).toMatchObject({
+      deviceId: 'till-A',
+      version: 42,
+    });
     await expect(b.t.getBlob('snapshot/none')).rejects.toMatchObject({ status: 404 });
     await expect(b.t.putBlob('../x', data)).rejects.toThrow('Not a valid file name');
   });
@@ -272,21 +313,22 @@ describe('cloud transport against an in-memory server', () => {
 });
 
 describe('engine relay adapter', () => {
-  it('pushes once with no queue, reports gaps and forks as the server mark, throws offline', async () => {
+  it('pushes once with no queue; gaps and forks are an explicit conflict; throws offline', async () => {
     const server = new FakeSyncServer();
     const a = await client(server, 'till-A');
     const relay = asOpRelay(a.t);
+    expect(relay.relayId).toBe(a.t.relayId);
     const ops = await chain('till-A', 1, 6);
     expect(await relay.push('till-A', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
     // A gap: the server says where it is.
-    expect(await relay.push('till-A', ops.slice(4))).toEqual({ acceptedSeq: 3 });
+    expect(await relay.push('till-A', ops.slice(4))).toEqual({ acceptedSeq: 3, conflict: 'gap' });
     // A different chain continuing seq 3 (a restored till that wrote other ops): a fork.
     const other = await chain('till-A', 4, 1, 'e'.repeat(64));
-    expect(await relay.push('till-A', other)).toEqual({ acceptedSeq: 3 });
+    expect(await relay.push('till-A', other)).toEqual({ acceptedSeq: 3, conflict: 'fork' });
     expect(server.batches).toHaveLength(1);
     // The same range with other content is a fork too, not a duplicate.
     const forked = await chain('till-A', 1, 3, 'd'.repeat(64));
-    expect(await relay.push('till-A', forked)).toEqual({ acceptedSeq: 3 });
+    expect(await relay.push('till-A', forked)).toEqual({ acceptedSeq: 3, conflict: 'fork' });
     expect(await relay.push('till-A', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
     expect(await relay.push('till-A', ops.slice(3))).toEqual({ acceptedSeq: 6 });
     server.offline = true;
@@ -297,6 +339,51 @@ describe('engine relay adapter', () => {
     });
     expect(a.sleeps).toEqual([]); // no retry loop: the engine retries next round
     await expect(relay.push('till-B', ops)).rejects.toThrow('own device');
+  });
+
+  it('a lost reply then a longer re-send delivers everything (review repro 1)', async () => {
+    const server = new FakeSyncServer();
+    const a = await client(server, 'till-A');
+    const relay = asOpRelay(a.t);
+    const ops = await chain('till-A', 1, 6);
+    server.loseNextReply = true;
+    await expect(relay.push('till-A', ops.slice(0, 3))).rejects.toMatchObject({ code: 'network' });
+    expect(server.heads.get('till-A')).toBe(3); // stored, but the till never heard
+    expect(await relay.push('till-A', ops)).toEqual({ acceptedSeq: 6 });
+    expect(server.heads.get('till-A')).toBe(6);
+    expect(server.batches.map((x) => [x.f, x.to])).toEqual([
+      [1, 3],
+      [4, 6],
+    ]);
+  });
+
+  it('a different chain below the mark is a fork, not success (review repro 2)', async () => {
+    const server = new FakeSyncServer();
+    const first = asOpRelay((await client(server, 'till-A')).t);
+    expect(await first.push('till-A', await chain('till-A', 1, 3))).toEqual({ acceptedSeq: 3 });
+    // A till restored from an old backup re-wrote seq 1-2 differently and pushes them.
+    const restored = asOpRelay((await client(server, 'till-A')).t);
+    const other = await chain('till-A', 1, 2, 'c'.repeat(64));
+    expect(await restored.push('till-A', other)).toEqual({ acceptedSeq: 3, conflict: 'fork' });
+    // Its own, matching copy below the mark is fine (nothing to send, no conflict).
+    const same = (await chain('till-A', 1, 3)).slice(0, 2);
+    expect(await restored.push('till-A', same)).toEqual({ acceptedSeq: 3 });
+  });
+
+  it('restarts from the beginning when the relay does not know the cursor', async () => {
+    const server = new FakeSyncServer();
+    const a = await client(server, 'till-A');
+    await a.t.push(await chain('till-A', 1, 2));
+    const relay = asOpRelay((await client(server, 'till-B')).t);
+    const p = await relay.pull(null, 100);
+    expect(p).toMatchObject({ cursor: c(1), more: false });
+    expect(p.reset).toBeUndefined();
+    // The relay object was re-created (its storage wiped) and filled again.
+    server.wipe('f1f1f1f1f1f1f1f1');
+    await (await client(server, 'till-A')).t.push(await chain('till-A', 1, 1)); // a fresh till
+    const again = await relay.pull(p.cursor, 100);
+    expect(again).toMatchObject({ reset: true, cursor: 'f1f1f1f1f1f1f1f1:1' });
+    expect(again.ops.map((o) => o.seq)).toEqual([1]);
   });
 
   it('pulls one page per call with a limit, and own ops only when asked', async () => {
@@ -313,7 +400,7 @@ describe('engine relay adapter', () => {
     const p2 = await relay.pull(p1.cursor, 3);
     expect(p2.ops.map((o) => o.seq)).toEqual([5, 6]);
     // Its own batch (cursor 4) is passed over in the same page.
-    expect(p2).toMatchObject({ more: false, cursor: '4' });
+    expect(p2).toMatchObject({ more: false, cursor: c(4) });
     // A till restored from an older backup asks for its own later ops back.
     const own = await relay.pull(null, 100, { includeOwnAfterSeq: 0 });
     expect(own.ops.filter((o) => o.deviceId === 'till-B').map((o) => o.seq)).toEqual([1]);
@@ -357,18 +444,19 @@ describe('subscribe', () => {
     await until(() => made.length > 0);
     const ws = made[0];
     if (!ws) throw new Error('no socket');
-    expect(ws.url).toMatch(/^wss:\/\/sync\.test\/v1\/sync\/ws\?t=lic_SYNCTEST0001&ticket=/);
+    expect(ws.url).toMatch(/^wss:\/\/sync\.test\/v1\/sync\/ws\?ticket=/);
+    expect(ws.url).not.toContain(TEST_TENANT);
     ws.onopen?.({});
-    ws.onmessage?.({ data: JSON.stringify({ op: 'ready', cursor: '0' }) });
-    ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: '3' }) });
-    ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: '3' }) });
+    ws.onmessage?.({ data: JSON.stringify({ op: 'ready', cursor: c(0) }) });
+    ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: c(3) }) });
+    ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: c(3) }) });
     ws.onmessage?.({ data: 'garbage' });
-    ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: '4' }) });
-    expect(got).toEqual(['3', '4']);
+    ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: c(4) }) });
+    expect(got).toEqual([c(3), c(4)]);
     stop();
   });
 
-  it('long-polls after the caller cursor and backs off when nothing is new', async () => {
+  it('polls after the caller cursor once a minute when nothing is new', async () => {
     const server = new FakeSyncServer(); // its `wait` never holds: the worst case
     const b = await client(server, 'till-B');
     await b.t.push(await chain('till-B', 1, 2));
@@ -376,20 +464,20 @@ describe('subscribe', () => {
     const a = await client(server, 'till-A', { sleepsAllowed: 4 });
     const relay = asOpRelay(a.t);
     const page = await relay.pull(null, 100);
-    expect(page.cursor).toBe('2');
+    expect(page.cursor).toBe(c(2));
     const got: string[] = [];
     const stop = relay.subscribe((c) => got.push(c));
     await until(() => a.sleeps.length >= 5);
     // Already pulled to the head: nothing to announce, and no tight loop.
     expect(got).toEqual([]);
-    expect(a.sleeps).toEqual([1000, 2000, 4000, 8000, 16000]);
+    expect(a.sleeps).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
     const waits = server.requests.filter((r) => r.path.startsWith('/v1/sync/wait'));
     expect(waits).toHaveLength(5);
-    expect(waits.every((r) => r.path === '/v1/sync/wait?after=2')).toBe(true);
+    expect(waits.every((r) => r.path === `/v1/sync/wait?after=${c(2)}`)).toBe(true);
     stop();
   });
 
-  it('falls back to long-polling after the socket keeps failing', async () => {
+  it('falls back to polling after the socket keeps failing', async () => {
     const server = new FakeSyncServer();
     const { made, factory } = fakeSockets();
     const a = await client(server, 'till-A', { webSocket: factory });
@@ -406,7 +494,7 @@ describe('subscribe', () => {
     }
     await until(() => got.length > 0);
     expect(made).toHaveLength(3);
-    expect(got).toEqual(['1']);
+    expect(got).toEqual([c(1)]);
     expect(server.requests.some((r) => r.path.startsWith('/v1/sync/wait?after=0'))).toBe(true);
   });
 });

@@ -2,6 +2,8 @@ import { verifyDeviceProof, type LicenceDevice } from '@dawa/licensing';
 import type { ChainedSyncOp } from '../index.js';
 import {
   SYNC_BATCH_SIG_PURPOSE,
+  SYNC_BLOB_SIG_PURPOSE,
+  sha256Hex,
   SYNC_LIMITS,
   batchSignatureBinding,
   encodeEnvelope,
@@ -116,6 +118,7 @@ export async function seal(
           t: keys.tenant,
           d: header.d,
           key: header.key,
+          ver: header.ver,
           dir: 'up',
           kid: keys.kid,
           iv: toB64u(iv),
@@ -289,41 +292,106 @@ export async function openBatch(
     );
   }
   const bind = await batchSignatureBinding({ tenant: keys.tenant, deviceId: header.d, ...link });
-  // The signature is checked at the time it states: a batch is verified long after it was made.
-  const ts = Number(body.sig.split('.').slice(-4)[0]);
-  const proof = verifyDeviceProof(
-    body.sig,
-    {
-      licenceId: keys.tenant,
-      devices: [{ deviceId: header.d, pubKey, fingerprintHash: '0'.repeat(64), activatedAt: '' }],
-    },
-    SYNC_BATCH_SIG_PURPOSE,
-    Number.isSafeInteger(ts) ? ts : 0,
-    bind,
-  );
-  if (!proof.ok || proof.deviceId !== header.d) {
+  if (!signedBy(keys, header.d, pubKey, SYNC_BATCH_SIG_PURPOSE, body.sig, bind)) {
     throw new SyncCryptoError('bad_signature', 'A batch signature does not verify');
   }
   return { header, ops: body.ops };
 }
 
+/** A device proof checked at the time it states: batches and blobs are read long after. */
+function signedBy(
+  keys: SyncKeys,
+  deviceId: string,
+  pubKey: string,
+  purpose: string,
+  sig: string,
+  bind: string,
+): boolean {
+  const ts = Number(sig.split('.').slice(-4)[0]);
+  const proof = verifyDeviceProof(
+    sig,
+    {
+      licenceId: keys.tenant,
+      devices: [{ deviceId, pubKey, fingerprintHash: '0'.repeat(64), activatedAt: '' }],
+    },
+    purpose,
+    Number.isSafeInteger(ts) ? ts : 0,
+    bind,
+  );
+  return proof.ok && proof.deviceId === deviceId;
+}
+
+async function blobBinding(
+  tenant: string,
+  deviceId: string,
+  key: string,
+  version: number,
+  data: Uint8Array,
+): Promise<string> {
+  return sha256Hex(
+    ['dawa-sync-blob-v1', tenant, deviceId, key, String(version), await sha256Hex(data)].join('\n'),
+  );
+}
+
+/**
+ * Seals a blob (a snapshot for a new till). Its plaintext carries the writing device's signature
+ * over the tenant, device, name, version and content, so a reader knows who wrote it and which
+ * version it is (AES-GCM alone proves only "someone with the sync key").
+ */
 export async function sealBlob(
   keys: SyncKeys,
   deviceId: string,
   key: string,
   data: Uint8Array,
+  version: number,
+  sign: DeviceProofSigner,
 ): Promise<Uint8Array> {
-  return seal(keys, { kind: 'blob', d: deviceId, key }, data);
+  if (!Number.isSafeInteger(version) || version < 0) throw new Error('Bad blob version');
+  const sig = new TextEncoder().encode(
+    await sign(SYNC_BLOB_SIG_PURPOSE, await blobBinding(keys.tenant, deviceId, key, version, data)),
+  );
+  const plain = new Uint8Array(4 + sig.length + data.length);
+  new DataView(plain.buffer).setUint32(0, sig.length);
+  plain.set(sig, 4);
+  plain.set(data, 4 + sig.length);
+  return seal(keys, { kind: 'blob', d: deviceId, key, ver: version }, plain);
+}
+
+export interface OpenedBlob {
+  data: Uint8Array;
+  /** The device that wrote it (its signature verified). */
+  deviceId: string;
+  /** The writer's version: compare with what you expect, the server could serve an older one. */
+  version: number;
 }
 
 export async function openBlob(
   keys: SyncKeys,
   key: string,
   bytes: Uint8Array,
-): Promise<Uint8Array> {
+  deviceKey: DeviceKeyLookup,
+): Promise<OpenedBlob> {
   const { header, plaintext } = await open(keys, bytes);
   if (header.kind !== 'blob' || header.key !== key) {
     throw new SyncCryptoError('bad_batch', 'The stored file is not the one asked for');
   }
-  return plaintext;
+  if (plaintext.length < 4) throw new SyncCryptoError('bad_batch', 'The stored file is damaged');
+  const sigLen = new DataView(plaintext.buffer, plaintext.byteOffset).getUint32(0);
+  if (sigLen > 1024 || 4 + sigLen > plaintext.length) {
+    throw new SyncCryptoError('bad_batch', 'The stored file is damaged');
+  }
+  const sig = new TextDecoder().decode(plaintext.subarray(4, 4 + sigLen));
+  const data = plaintext.slice(4 + sigLen);
+  const pubKey = deviceKey(header.d);
+  if (!pubKey) {
+    throw new SyncCryptoError(
+      'unknown_device',
+      'The file comes from a device this licence does not list.',
+    );
+  }
+  const bind = await blobBinding(keys.tenant, header.d, key, header.ver, data);
+  if (!signedBy(keys, header.d, pubKey, SYNC_BLOB_SIG_PURPOSE, sig, bind)) {
+    throw new SyncCryptoError('bad_signature', 'The file signature does not verify');
+  }
+  return { data, deviceId: header.d, version: header.ver };
 }
