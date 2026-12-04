@@ -1088,6 +1088,21 @@ describe('licence fetch for a newly added device', () => {
     expect((await postRevision(rig, removing(4, [bound(5, ops[4]!.hash)]))).status).toBe(200);
   });
 
+  it('the same revision number with a DIFFERENT licence is a conflict, never a no-op (MUST #105 r3)', async () => {
+    const rig = syncRig();
+    const relay = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 3, undefined, TENANT);
+    expect(await relay.push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+    const right = removing(2, [bound(3, ops[2]!.hash)]);
+    expect((await postRevision(rig, right)).status).toBe(200);
+    // A vendor working from a stale file signs revision 2 again with an unchecked bound.
+    const other = await postRevision(rig, removing(2, [bound(0, '')]));
+    expect(other.status).toBe(409);
+    expect(await other.json()).toMatchObject({ error: { code: 'revision_conflict', revision: 2 } });
+    // The very licence the relay holds, again: a no-op.
+    expect((await postRevision(rig, right)).status).toBe(200);
+  });
+
   it('an old revision re-posted is refused before any bound check: no freeze (MUST #105 r2)', async () => {
     const rig = syncRig();
     const relay = asOpRelay(await rig.client('dev-2', KEY));

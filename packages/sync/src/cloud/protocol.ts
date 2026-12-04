@@ -464,6 +464,8 @@ export type SyncErrorCode =
   | 'device_paused'
   /** `POST revision` with a revision older than the one the relay holds. */
   | 'stale_revision'
+  /** `POST revision` with the relay's revision number but a different licence (409). */
+  | 'revision_conflict'
   /** The removed device's stated last op is not the relay's head of it (409, with the head). */
   | 'removal_bound'
   | 'not_enabled'

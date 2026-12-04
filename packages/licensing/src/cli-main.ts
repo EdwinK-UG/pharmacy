@@ -540,9 +540,20 @@ async function removeDeviceWithBound(argv: readonly string[], io: CliIo): Promis
         return 0;
       }
       const body = (await res.json().catch(() => null)) as {
-        error?: { code?: unknown; device?: unknown; seq?: unknown; hash?: unknown };
+        error?: {
+          code?: unknown;
+          device?: unknown;
+          seq?: unknown;
+          hash?: unknown;
+          revision?: unknown;
+        };
       } | null;
       const e = body?.error;
+      if (res.status === 409 && (e?.code === 'revision_conflict' || e?.code === 'stale_revision')) {
+        throw new Error(
+          `The relay already holds revision ${String(e.revision)} of this licence, newer than or different from the file given here. Start from the current licence (the owner's PC has it: Licence page), then run this again. Nothing was written.`,
+        );
+      }
       if (
         res.status === 409 &&
         e?.code === 'removal_bound' &&

@@ -648,10 +648,25 @@ export class TenantSync {
     // same revision again is a no-op.
     const held = await core.newestRevision();
     if (held !== null && v.licence.revision < held) {
-      return refuse(409, 'stale_revision', 'A newer licence revision is already here');
+      return reply(409, {
+        error: {
+          code: 'stale_revision',
+          message: 'A newer licence revision is already here',
+          revision: held,
+        },
+      });
     }
     if (held !== null && v.licence.revision === held) {
-      return reply(200, { revision: held });
+      // A no-op only for the very licence the relay holds: another licence signed with the same
+      // revision number (a vendor working from a stale file) would skip the bound check.
+      if (json === (await core.newestLicence())) return reply(200, { revision: held });
+      return reply(409, {
+        error: {
+          code: 'revision_conflict',
+          message: 'The relay holds a different licence with this revision: start from that one',
+          revision: held,
+        },
+      });
     }
     // A device newly removed with a bound (ADR-026): the bound must be the head this relay holds
     // of that device, or the tills would refuse ops it already took (or take ops beyond). When it
