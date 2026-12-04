@@ -129,6 +129,14 @@ so the endpoint does not reveal which pharmacies or devices exist. The licence i
 only keeps it to devices the vendor actually added. The phone verifies it as usual before installing
 it, then syncs normally. Client: `fetchLicenceForDevice(...)`.
 
+### Notifications
+
+`subscribe(onNew, { after })` announces cursors past the caller's own position (`after`, the
+engine's cursor; the relay adapter's `subscribe` uses the cursor its last `pull` returned). The
+WebSocket carries a cursor number only. Long-polling asks `wait?after=<that position>`; when the
+answer comes back at once with nothing new (a proxy that cuts held requests, an older server) it waits
+1 s, 2 s, 4 s ... up to 30 s before asking again, so it can never spin.
+
 ### Ordering, cursors and offline
 
 - Each accepted batch gets the next **cursor**, a per-pharmacy integer that only goes up.
