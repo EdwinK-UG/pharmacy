@@ -20,7 +20,7 @@ import {
   finishPendingErasures,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { ChainedSyncOp, OpRelay } from './index.js';
 
 export type SyncBlockReason =
@@ -198,26 +198,32 @@ export class SyncEngine {
       .select('patient_id')
       .executeTakeFirst();
     if (!owed) return;
-    // The pharmacy and branch this device writes under: from its own newest op, else any op.
-    const ref =
-      (await this.db
+    // Each follow-up erase is written under the pharmacy and branch of the patient's own ops:
+    // its erase if this device holds one, else its record.
+    const scopeOf = async (patientId: string) => {
+      const row = await this.db
         .selectFrom('ops')
         .select(['tenant_id', 'branch_id'])
-        .where('device_id', '=', this.deviceId)
-        .orderBy('seq', 'desc')
+        .where('type', 'in', ['patient.erased', 'patient.upserted'])
+        .where(sql<boolean>`json_extract(payload, '$.patientId') = ${patientId}`)
+        .orderBy(sql`type = 'patient.erased'`, 'desc')
+        .orderBy('hlc', 'asc')
         .limit(1)
-        .executeTakeFirst()) ??
-      (await this.db
-        .selectFrom('ops')
-        .select(['tenant_id', 'branch_id'])
-        .limit(1)
-        .executeTakeFirst());
-    if (!ref) return;
+        .executeTakeFirst();
+      return row ? { tenantId: row.tenant_id, branchId: row.branch_id } : null;
+    };
+    const fallback = await this.db
+      .selectFrom('ops')
+      .select(['tenant_id', 'branch_id'])
+      .limit(1)
+      .executeTakeFirst();
+    if (!fallback) return;
     await finishPendingErasures(this.db, this.bus, {
-      tenantId: ref.tenant_id,
-      branchId: ref.branch_id,
+      tenantId: fallback.tenant_id,
+      branchId: fallback.branch_id,
       deviceId: this.deviceId,
       nowMs: this.now(),
+      scopeOf,
     });
   }
 

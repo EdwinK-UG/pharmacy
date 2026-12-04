@@ -6,6 +6,7 @@ import {
   hashSecret,
   LOCKED_CREDENTIAL_HASH,
   rebuildProjections,
+  scrubbedUpsertPayload,
   verifyLedgerIntegrity,
 } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
@@ -152,6 +153,41 @@ describe('restore on a fresh install', () => {
     // the one op the source wrote after the snapshot is the backup.completed record of the backup itself
     expect(opsB.length).toBe(opsA.length - 1);
     expect(opsA.filter((o) => !opsB.some((x) => x.id === o.id))).toHaveLength(1);
+  });
+
+  it('a backup holding its own emptied patient record and a forged waiting row is refused (ADR-025 §2)', async () => {
+    const { l, keys } = await source();
+    const op = await l.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: {
+          patientId: 'pat-1',
+          createdAt: new Date().toISOString(),
+          fields: { name: 'Sim Patient Nakato' },
+        },
+      },
+      l.ctx(),
+    );
+    // Emptied in the file, with a row claiming it only waits for another device's erase.
+    await l.db
+      .updateTable('ops')
+      .set({ payload: canonicalJson(scrubbedUpsertPayload('pat-1', op.payload.createdAt)) })
+      .where('id', '=', op.id)
+      .execute();
+    await l.db
+      .insertInto('sync_local')
+      .values({
+        key: `scrub_pending:${op.id}`,
+        value: JSON.stringify({ deviceId: l.deviceId, hash: op.hash }),
+      })
+      .execute();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await expect(restoreInto(target, taken.bytes, { passphrase: PASS })).rejects.toBeInstanceOf(
+      RestoreVerificationError,
+    );
+    // The fresh install is left as it was.
+    expect(await target.db.selectFrom('ops').select('id').execute()).toEqual([]);
   });
 
   it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {
