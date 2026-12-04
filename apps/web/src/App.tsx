@@ -610,11 +610,18 @@ function AppShell() {
       await bus.replayIfDue();
       const fullMs = Math.round(performance.now() - t0);
       const products = await db.selectFrom('products').select('id').limit(300).execute();
+      // The edits are made as the owner: once the pharmacy has users, a made-up actor is refused.
+      const owner = await db
+        .selectFrom('users')
+        .select('id')
+        .where('role', '=', 'owner')
+        .where('active', '=', 1)
+        .executeTakeFirst();
       const ctx = {
         tenantId: 'ten-local',
         branchId: 'br-main',
         deviceId: (await getAppLedger()).deviceId,
-        actorUserId: actorIdOr('usr-e2e-seed'),
+        actorUserId: actorIdOr(owner?.id ?? 'usr-e2e-seed'),
       };
       const edit = async (vatCode: 'A' | 'B') => {
         const t = performance.now();
