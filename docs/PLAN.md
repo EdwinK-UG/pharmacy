@@ -1574,7 +1574,8 @@ Planned after cloud sync (phone + PC) and LAN/no-internet sync are in place.
 
 - **Delivery.**
   - Each module is sold as a licence feature (§14.4) and unlocked per pharmacy by a `features`
-    flag (for example `finance_lite`, `hr_lite`), the same way as `cloud_sync`.
+    flag (proposed names `finance_lite` and `hr_lite`), the same way as the `cloud-reading`
+    feature (granted with `--cloud-reading`, docs/pilot/LICENSING.md).
   - There is no separate installer. The module's screens and reports appear when the flag is set.
 - **Finance Lite.**
   - Expenses with categories and a receipt photo.
@@ -1582,9 +1583,12 @@ Planned after cloud sync (phone + PC) and LAN/no-internet sync are in place.
   - Money in and out by tender (cash, MoMo, bank), built on the shift/Z-report tender totals.
   - Payables (suppliers) and receivables (customer and wholesale credit, §10) summaries.
 - **Statement matching.**
-  - Import bank and MoMo statements as CSV/XLSX. PDF statements are read in the cloud by Sonnet,
-    only under the same opt-in cloud-reading consent and privacy rules as hard invoices (§5.4, §13).
-    This is a third-party model, unlike T3, so the consent screen and the DPPA notice must say so.
+  - Import bank and MoMo statements as CSV/XLSX. PDF statements are read by the existing cloud
+    reader (Cloudflare Worker, Sonnet), under ADR-022's privacy rules: only the document and the
+    licence are sent, nothing is stored or logged by us, the model key stays on the Worker, and
+    the shop can switch to offline reading. The model is Anthropic's, so the one-time notice and
+    the DPPA notice must say so, and statements need the owner's confirmation of Anthropic's
+    retention terms (ADR-022 open item) because they hold more sensitive data than invoices.
   - Auto-match deposits to shift/day takings and supplier payments. Flag unmatched items and
     shortfalls for a person to resolve. Nothing is posted without a person's confirmation.
 - **Live bank sync.** Later, **[VALIDATE]**. Few Ugandan banks offer open APIs to SMEs, and each
