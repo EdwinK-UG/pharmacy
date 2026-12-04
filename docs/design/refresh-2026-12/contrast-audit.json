@@ -1,0 +1,2498 @@
+[
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 10.292078865018038,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.327623879399692,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 5.2340824323750486,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "ok ink / soft",
+    "ratio": 6.338964853938811,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "ok icon / neutral",
+    "ratio": 5.135786872429712,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "low ink / soft",
+    "ratio": 5.839042785747202,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "low icon / neutral",
+    "ratio": 4.633277779277785,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "near ink / soft",
+    "ratio": 5.552163037807051,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "near icon / neutral",
+    "ratio": 4.396527437596508,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "expired ink / soft",
+    "ratio": 5.9727090219745005,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "expired icon / neutral",
+    "ratio": 4.884758921981829,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "quarantine ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "quarantine icon / neutral",
+    "ratio": 5.197066960617978,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-sales ink / soft",
+    "ratio": 6.946781763059025,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-stock ink / soft",
+    "ratio": 6.167100014164631,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 6.386746505517911,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-reports ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-alerts ink / soft",
+    "ratio": 5.839043613968346,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-admin ink / soft",
+    "ratio": 6.538742733322402,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "accent-ink / glass",
+    "ratio": 5.343263703271106,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0713256608540025,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "field boundary / field + glass",
+    "ratio": 3.498594891939884,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "full",
+    "pair": "focus / neutral",
+    "ratio": 4.314069905162197,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 11.650504259256502,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 7.162790911803809,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 5.924915701817085,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "ok ink / soft",
+    "ratio": 6.338964853938811,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "ok icon / neutral",
+    "ratio": 6.55185230592719,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "low ink / soft",
+    "ratio": 5.839042785747202,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "low icon / neutral",
+    "ratio": 5.9107888345453965,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "near ink / soft",
+    "ratio": 5.552163037807051,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "near icon / neutral",
+    "ratio": 5.608760477332886,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "expired ink / soft",
+    "ratio": 5.9727090219745005,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "expired icon / neutral",
+    "ratio": 6.231609644608177,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "quarantine ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "quarantine icon / neutral",
+    "ratio": 6.630028853567642,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-sales ink / soft",
+    "ratio": 6.946781763059025,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-stock ink / soft",
+    "ratio": 6.167100014164631,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 6.386746505517911,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-reports ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-alerts ink / soft",
+    "ratio": 5.839043613968346,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-admin ink / soft",
+    "ratio": 6.538742733322402,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "accent-ink / glass",
+    "ratio": 6.816535710114394,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0713256608540025,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.463245375954827,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "focus / neutral",
+    "ratio": 5.5035673321653915,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 8.223977409081517,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.023278580020871,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 4.880463349898694,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "ok ink / soft",
+    "ratio": 7.18447362583809,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "ok icon / neutral",
+    "ratio": 7.6755646013865,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "low ink / soft",
+    "ratio": 7.383971275922608,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "low icon / neutral",
+    "ratio": 8.20979203448971,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "near ink / soft",
+    "ratio": 7.540432980759855,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "near icon / neutral",
+    "ratio": 8.587165391945176,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "expired ink / soft",
+    "ratio": 7.746873416037234,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "expired icon / neutral",
+    "ratio": 7.43131701647947,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "quarantine ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "quarantine icon / neutral",
+    "ratio": 6.9109914531713175,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-sales ink / soft",
+    "ratio": 10.530432658274211,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-stock ink / soft",
+    "ratio": 7.311166787840927,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 7.004224530350656,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-reports ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-alerts ink / soft",
+    "ratio": 7.648825083759523,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-admin ink / soft",
+    "ratio": 7.32855942922346,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "accent-ink / glass",
+    "ratio": 8.898880960367235,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0713256608540025,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.006341653113601,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "focus / neutral",
+    "ratio": 8.898880960367235,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 8.223977409081517,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.023278580020871,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 4.880463349898694,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "ok ink / soft",
+    "ratio": 7.18447362583809,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "ok icon / neutral",
+    "ratio": 8.148952942293773,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "low ink / soft",
+    "ratio": 7.383971275922608,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "low icon / neutral",
+    "ratio": 8.716128705761918,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "near ink / soft",
+    "ratio": 7.540432980759855,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "near icon / neutral",
+    "ratio": 9.11677646150154,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "expired ink / soft",
+    "ratio": 7.746873416037234,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "expired icon / neutral",
+    "ratio": 7.889641454599857,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "quarantine ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "quarantine icon / neutral",
+    "ratio": 7.3372249549322355,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-sales ink / soft",
+    "ratio": 10.530432658274211,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-stock ink / soft",
+    "ratio": 7.311166787840927,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 7.004224530350656,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-reports ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-alerts ink / soft",
+    "ratio": 7.648825083759523,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-admin ink / soft",
+    "ratio": 7.32855942922346,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "accent-ink / glass",
+    "ratio": 9.447717002083124,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0713256608540025,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.253431675381482,
+    "required": 3
+  },
+  {
+    "brand": "#0e7490",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "focus / neutral",
+    "ratio": 9.447717002083124,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 10.292078865018038,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.327623879399692,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 5.2340824323750486,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "ok ink / soft",
+    "ratio": 6.338964853938811,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "ok icon / neutral",
+    "ratio": 5.135786872429712,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "low ink / soft",
+    "ratio": 5.839042785747202,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "low icon / neutral",
+    "ratio": 4.633277779277785,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "near ink / soft",
+    "ratio": 5.552163037807051,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "near icon / neutral",
+    "ratio": 4.396527437596508,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "expired ink / soft",
+    "ratio": 5.9727090219745005,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "expired icon / neutral",
+    "ratio": 4.884758921981829,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "quarantine ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "quarantine icon / neutral",
+    "ratio": 5.197066960617978,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-sales ink / soft",
+    "ratio": 6.886055620813534,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-stock ink / soft",
+    "ratio": 6.167100014164631,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 6.386746505517911,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-reports ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-alerts ink / soft",
+    "ratio": 5.839043613968346,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-admin ink / soft",
+    "ratio": 6.538742733322402,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "accent-ink / glass",
+    "ratio": 5.340783749523349,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "white / primary endpoints",
+    "ratio": 6.42898661314717,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "field boundary / field + glass",
+    "ratio": 3.498594891939884,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "full",
+    "pair": "focus / neutral",
+    "ratio": 4.314069905162197,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 11.650504259256502,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 7.162790911803809,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 5.924915701817085,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "ok ink / soft",
+    "ratio": 6.338964853938811,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "ok icon / neutral",
+    "ratio": 6.55185230592719,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "low ink / soft",
+    "ratio": 5.839042785747202,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "low icon / neutral",
+    "ratio": 5.9107888345453965,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "near ink / soft",
+    "ratio": 5.552163037807051,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "near icon / neutral",
+    "ratio": 5.608760477332886,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "expired ink / soft",
+    "ratio": 5.9727090219745005,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "expired icon / neutral",
+    "ratio": 6.231609644608177,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "quarantine ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "quarantine icon / neutral",
+    "ratio": 6.630028853567642,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-sales ink / soft",
+    "ratio": 6.886055620813534,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-stock ink / soft",
+    "ratio": 6.167100014164631,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 6.386746505517911,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-reports ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-alerts ink / soft",
+    "ratio": 5.839043613968346,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-admin ink / soft",
+    "ratio": 6.538742733322402,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "accent-ink / glass",
+    "ratio": 6.81337197083073,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "white / primary endpoints",
+    "ratio": 6.42898661314717,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.463245375954827,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "focus / neutral",
+    "ratio": 5.5035673321653915,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 8.223977409081517,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.023278580020871,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 4.880463349898694,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "ok ink / soft",
+    "ratio": 7.18447362583809,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "ok icon / neutral",
+    "ratio": 7.6755646013865,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "low ink / soft",
+    "ratio": 7.383971275922608,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "low icon / neutral",
+    "ratio": 8.20979203448971,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "near ink / soft",
+    "ratio": 7.540432980759855,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "near icon / neutral",
+    "ratio": 8.587165391945176,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "expired ink / soft",
+    "ratio": 7.746873416037234,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "expired icon / neutral",
+    "ratio": 7.43131701647947,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "quarantine ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "quarantine icon / neutral",
+    "ratio": 6.9109914531713175,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-sales ink / soft",
+    "ratio": 10.742166243697286,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-stock ink / soft",
+    "ratio": 7.311166787840927,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 7.004224530350656,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-reports ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-alerts ink / soft",
+    "ratio": 7.648825083759523,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-admin ink / soft",
+    "ratio": 7.32855942922346,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "accent-ink / glass",
+    "ratio": 8.88135884696774,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "white / primary endpoints",
+    "ratio": 6.42898661314717,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.006341653113601,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "focus / neutral",
+    "ratio": 8.898880960367235,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 8.223977409081517,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.023278580020871,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 4.880463349898694,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "ok ink / soft",
+    "ratio": 7.18447362583809,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "ok icon / neutral",
+    "ratio": 8.148952942293773,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "low ink / soft",
+    "ratio": 7.383971275922608,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "low icon / neutral",
+    "ratio": 8.716128705761918,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "near ink / soft",
+    "ratio": 7.540432980759855,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "near icon / neutral",
+    "ratio": 9.11677646150154,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "expired ink / soft",
+    "ratio": 7.746873416037234,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "expired icon / neutral",
+    "ratio": 7.889641454599857,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "quarantine ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "quarantine icon / neutral",
+    "ratio": 7.3372249549322355,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-sales ink / soft",
+    "ratio": 10.742166243697286,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-stock ink / soft",
+    "ratio": 7.311166787840927,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 7.004224530350656,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-reports ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-alerts ink / soft",
+    "ratio": 7.648825083759523,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-admin ink / soft",
+    "ratio": 7.32855942922346,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "accent-ink / glass",
+    "ratio": 9.429114217147117,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "white / primary endpoints",
+    "ratio": 6.42898661314717,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.253431675381482,
+    "required": 3
+  },
+  {
+    "brand": "#6b4bb1",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "focus / neutral",
+    "ratio": 9.447717002083124,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 10.292078865018038,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.327623879399692,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 5.2340824323750486,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "ok ink / soft",
+    "ratio": 6.338964853938811,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "ok icon / neutral",
+    "ratio": 5.135786872429712,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "low ink / soft",
+    "ratio": 5.839042785747202,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "low icon / neutral",
+    "ratio": 4.633277779277785,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "near ink / soft",
+    "ratio": 5.552163037807051,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "near icon / neutral",
+    "ratio": 4.396527437596508,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "expired ink / soft",
+    "ratio": 5.9727090219745005,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "expired icon / neutral",
+    "ratio": 4.884758921981829,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "quarantine ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "quarantine icon / neutral",
+    "ratio": 5.197066960617978,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-sales ink / soft",
+    "ratio": 7.439052299844491,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-stock ink / soft",
+    "ratio": 6.167100014164631,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 6.386746505517911,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-reports ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-alerts ink / soft",
+    "ratio": 5.839043613968346,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "area-admin ink / soft",
+    "ratio": 6.538742733322402,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "accent-ink / glass",
+    "ratio": 5.334407848101066,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0749504005648935,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "field boundary / field + glass",
+    "ratio": 3.498594891939884,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "full",
+    "pair": "focus / neutral",
+    "ratio": 4.314069905162197,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 11.650504259256502,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 7.162790911803809,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 5.924915701817085,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "ok ink / soft",
+    "ratio": 6.338964853938811,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "ok icon / neutral",
+    "ratio": 6.55185230592719,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "low ink / soft",
+    "ratio": 5.839042785747202,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "low icon / neutral",
+    "ratio": 5.9107888345453965,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "near ink / soft",
+    "ratio": 5.552163037807051,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "near icon / neutral",
+    "ratio": 5.608760477332886,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "expired ink / soft",
+    "ratio": 5.9727090219745005,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "expired icon / neutral",
+    "ratio": 6.231609644608177,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "quarantine ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "quarantine icon / neutral",
+    "ratio": 6.630028853567642,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-sales ink / soft",
+    "ratio": 7.439052299844491,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-stock ink / soft",
+    "ratio": 6.167100014164631,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 6.386746505517911,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-reports ink / soft",
+    "ratio": 6.270501214885925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-alerts ink / soft",
+    "ratio": 5.839043613968346,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "area-admin ink / soft",
+    "ratio": 6.538742733322402,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "accent-ink / glass",
+    "ratio": 6.8052380732462705,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0749504005648935,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.463245375954827,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "light",
+    "effects": "reduced",
+    "pair": "focus / neutral",
+    "ratio": 5.5035673321653915,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 8.223977409081517,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.023278580020871,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 4.880463349898694,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "ok ink / soft",
+    "ratio": 7.18447362583809,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "ok icon / neutral",
+    "ratio": 7.6755646013865,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "low ink / soft",
+    "ratio": 7.383971275922608,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "low icon / neutral",
+    "ratio": 8.20979203448971,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "near ink / soft",
+    "ratio": 7.540432980759855,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "near icon / neutral",
+    "ratio": 8.587165391945176,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "expired ink / soft",
+    "ratio": 7.746873416037234,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "expired icon / neutral",
+    "ratio": 7.43131701647947,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "quarantine ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "quarantine icon / neutral",
+    "ratio": 6.9109914531713175,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-sales ink / soft",
+    "ratio": 11.15780936266896,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-stock ink / soft",
+    "ratio": 7.311166787840927,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 7.004224530350656,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-reports ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-alerts ink / soft",
+    "ratio": 7.648825083759523,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "area-admin ink / soft",
+    "ratio": 7.32855942922346,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "accent-ink / glass",
+    "ratio": 11.383685952224157,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0749504005648935,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.006341653113601,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "full",
+    "pair": "focus / neutral",
+    "ratio": 8.898880960367235,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-1 / allowed neutral + area surfaces",
+    "ratio": 8.223977409081517,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-2 / allowed neutral + area surfaces",
+    "ratio": 6.023278580020871,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "fg-3 / allowed neutral + area surfaces",
+    "ratio": 4.880463349898694,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "ok ink / soft",
+    "ratio": 7.18447362583809,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "ok icon / neutral",
+    "ratio": 8.148952942293773,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "low ink / soft",
+    "ratio": 7.383971275922608,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "low icon / neutral",
+    "ratio": 8.716128705761918,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "near ink / soft",
+    "ratio": 7.540432980759855,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "near icon / neutral",
+    "ratio": 9.11677646150154,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "expired ink / soft",
+    "ratio": 7.746873416037234,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "expired icon / neutral",
+    "ratio": 7.889641454599857,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "quarantine ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "quarantine icon / neutral",
+    "ratio": 7.3372249549322355,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-sales ink / soft",
+    "ratio": 11.15780936266896,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-stock ink / soft",
+    "ratio": 7.311166787840927,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-wholesale ink / soft",
+    "ratio": 7.004224530350656,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-reports ink / soft",
+    "ratio": 7.1368886694973925,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-alerts ink / soft",
+    "ratio": 7.648825083759523,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "area-admin ink / soft",
+    "ratio": 7.32855942922346,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "accent-ink / glass",
+    "ratio": 12.085771660076759,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "white / primary endpoints",
+    "ratio": 6.0749504005648935,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "warm button",
+    "ratio": 8.736549746155353,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "success button",
+    "ratio": 7.2277536787126575,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "danger button",
+    "ratio": 6.874474183792532,
+    "required": 4.5
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "field boundary / field + glass",
+    "ratio": 4.253431675381482,
+    "required": 3
+  },
+  {
+    "brand": "#fff3a6",
+    "theme": "dark",
+    "effects": "reduced",
+    "pair": "focus / neutral",
+    "ratio": 9.447717002083124,
+    "required": 3
+  }
+]

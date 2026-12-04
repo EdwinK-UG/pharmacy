@@ -1,0 +1,55 @@
+
+/* UI refresh: append after existing component / compatibility CSS. */
+html, .ds-fullscreen { background:var(--backdrop); }
+:root[data-effects='reduced'], :root[data-effects='reduced'] .ds-fullscreen { background:var(--backdrop); }
+:focus-visible { outline:var(--focus-width) solid var(--focus-ring); outline-offset:var(--focus-offset); }
+.ds-input:focus, input:focus, select:focus, textarea:focus { border-color:var(--focus-ring); box-shadow:0 0 0 2px var(--focus-gap),0 0 0 5px var(--focus-ring); }
+.ds-input::placeholder, input::placeholder, textarea::placeholder { color:var(--fg-3); }
+.ds-glass { border-color:var(--hairline); }
+.ds-glass[data-area] { border-top:1px solid var(--hairline); }
+.ds-btn { --btn-border:var(--field-border); border-radius:var(--r-sm); box-shadow:var(--shadow-1); text-shadow:none; }
+.ds-btn:hover:not(:disabled), button:hover:not(:disabled) { transform:none; filter:none; }
+.ds-btn:active:not(:disabled), button:active:not(:disabled), .ds-row:active { transform:none; }
+.ds-btn[data-variant='primary'] { background:var(--grad-brand); color:var(--fg-on-brand); text-shadow:none; }
+.ds-btn[data-variant='primary']:hover:not(:disabled) { background:var(--brand-primary-800); filter:none; }
+.ds-btn[data-variant='success'] { background:var(--button-success-bg); color:var(--button-success-fg); text-shadow:none; }
+.ds-btn[data-variant='success']:hover:not(:disabled) { filter:none; }
+.ds-btn[data-variant='danger'] { background:var(--button-danger-bg); color:var(--button-danger-fg); text-shadow:none; }
+.ds-btn[data-variant='warm'] { background:var(--button-warm-bg); color:var(--button-warm-fg); border-color:var(--button-warm-border); }
+.ds-btn:disabled { opacity:1; background:var(--disabled-bg); color:var(--disabled-fg); border-color:var(--hairline-strong); }
+.ds-avatar, .ds-logo-tile { color:var(--fg-on-brand); }
+.ds-pill[data-tone='solid-ok'] { color:var(--button-success-fg); background:var(--button-success-bg); }
+.ds-pill[data-tone='solid-alert'], .ds-bell-badge { color:var(--button-danger-fg); background:var(--button-danger-bg); }
+.ds-dot[data-tone='ok'] { background:var(--st-ok); }
+.ds-dot[data-tone='low'] { background:var(--st-low); }
+.ds-dot[data-tone='expired'] { background:var(--st-expired); }
+.ds-pill[data-tone='near'], .ds-banner[data-tone='near'] { --tone:var(--st-near-ink); --tone-soft:var(--st-near-soft); }
+.ds-pill[data-tone='quarantine'], .ds-banner[data-tone='quarantine'] { --tone:var(--st-quarantine-ink); --tone-soft:var(--st-quarantine-soft); }
+.ds-pill[data-tone='admin'] { --tone:var(--area-admin-ink); --tone-soft:var(--area-admin-soft); }
+.ds-pill[data-dot]::before { box-shadow:none; }
+.ds-seg, .ds-seg-item { border-radius:var(--r-sm); }
+.ds-seg-item:active, button.ds-pill:active { transform:none; }
+.ds-seg-item svg { color:var(--area-ink); }
+.ds-stat::before { display:none; }
+.ds-stat-icon { color:var(--area-ink); }
+.ds-table th, .ds-main table:not(.ds-table) thead th { font-size:var(--fs-sm); font-weight:var(--fw-semibold); text-transform:none; letter-spacing:0; background:var(--glass-solid-2); }
+.ds-table td { padding:var(--sp-2) var(--sp-3); height:var(--row-h); }
+.ds-field-label { font-size:var(--fs-sm); font-weight:var(--fw-medium); text-transform:none; letter-spacing:0; color:var(--fg-2); }
+.ds-row[data-selected='true'] { border-color:var(--accent); }
+.ds-scrim { -webkit-backdrop-filter:none; backdrop-filter:none; }
+.ds-dot[data-pulse='true'] { animation:none; }
+.ds-modal, .ds-toast { animation:ds-fade var(--dur-med) var(--ease-out) both; }
+.ds-nav-item svg, .ds-dot { color:var(--fg-2); }
+.ds-logo-tile,.ds-avatar { text-shadow:none; }
+.ds-dot { animation:none; }
+.ds-nav-item[aria-current='page'] svg { color:var(--area-ink); }
+/* Legacy primary/success/warm buttons: use the same semantic pairs as new components. */
+.bg-\[var\(--brand-primary\)\]:not(.ds-dot),.bg-teal-700:not(.ds-dot),.bg-teal-600:not(.ds-dot),.bg-slate-900:not(.ds-dot):not(.fixed),.bg-slate-800:not(.ds-dot) { background:var(--grad-brand); color:var(--fg-on-brand); }
+.bg-emerald-600:not(.ds-dot),.bg-emerald-700:not(.ds-dot) { background:var(--button-success-bg); color:var(--button-success-fg); }
+.bg-red-600:not(.ds-dot),.bg-red-700:not(.ds-dot) { background:var(--button-danger-bg); color:var(--button-danger-fg); }
+.bg-amber-600:not(.ds-dot),.bg-amber-500:not(.ds-dot),.bg-amber-400:not(.ds-dot) { background:var(--button-warm-bg); color:var(--button-warm-fg); border-color:var(--button-warm-border); }
+button:hover:not(:disabled):is(.bg-\[var\(--brand-primary\)\],.bg-teal-700,.bg-emerald-600,.bg-slate-900) { filter:none; }
+@media (pointer:coarse) { .ds-btn,.ds-seg-item,.ds-input { min-height:var(--touch-target); } }
+:root[data-effects='reduced'] *, :root[data-effects='reduced'] *::before, :root[data-effects='reduced'] *::after { animation:none !important; transition-duration:0ms !important; scroll-behavior:auto !important; }
+@media (prefers-reduced-motion:reduce), (prefers-reduced-transparency:reduce), (prefers-contrast:more) { *,*::before,*::after { animation:none !important; transition-duration:0ms !important; } }
+@media print { html,.ds-fullscreen { background:var(--field-bg); } .ds-glass { backdrop-filter:none; box-shadow:none; } }
