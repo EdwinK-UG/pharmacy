@@ -7,6 +7,7 @@
  */
 const SCREENS: ReadonlyArray<() => Promise<unknown>> = [
   () => import('./products/ProductsView.js'),
+  () => import('./patients/PatientsView.js'),
   () => import('./receiving/ReceivingView.js'),
   () => import('./components/QuickAddProductModal.js'),
   () => import('./wholesale/WholesaleDesk.js'),

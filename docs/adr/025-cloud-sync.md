@@ -121,7 +121,7 @@ To make more ops commutative, three projection rules became maxima, with tie-bre
 than on arrival: two raises of one alert keep the highest tier, then the **earliest** HLC (on one
 device the earliest raise was also the first, so nothing changes there); expiry answers break a tie
 on the op id; backups on the backup id. A customer's creation time is the earliest, always as an
-ISO time. Migration 9 rebuilds the projections once, so an updated PC holds exactly what a phone
+ISO time. Migration 10 rebuilds the projections once, so an updated PC holds exactly what a phone
 building from the same ops holds.
 
 **How it is tested.**
@@ -233,7 +233,7 @@ credential ops with the placeholder payload from a backup, ADR-011 §4, which no
 verify; such a device is set up again from the cloud instead, SY3/SY4). Network errors are thrown
 (offline is not a block). Concurrent `syncOnce()` calls share the round in progress.
 
-Position per device and **relay** is in the new **`sync_state`** table (migration 9: `device_id`,
+Position per device and **relay** is in the new **`sync_state`** table (migration 10: `device_id`,
 `relay_id`, `transport`, `pull_cursor`, `pushed_seq`, `synced_at`). A cursor is a position in ONE
 relay's log, so it is keyed by the relay's identity (`OpRelay.id`: `cloud:<url>:<licenceId>`, a
 hub's id), never by transport kind: two hubs, or a recreated cloud log, never share a position. It

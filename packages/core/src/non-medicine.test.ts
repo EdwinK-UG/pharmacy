@@ -119,7 +119,7 @@ describe('product kind', () => {
         await import('@dawa/db');
       await sql`ALTER TABLE products DROP COLUMN kind`.execute(h.db);
       await sql`PRAGMA user_version = 5`.execute(h.db);
-      // Up to migration 8: this checks step 6's own effect (migration 9 rebuilds from the ops).
+      // Up to migration 8: this checks step 6's own effect (migration 10 rebuilds from the ops).
       const r = await runLedgerMigrations(h.db, { migrations: LEDGER_MIGRATIONS.slice(0, 8) });
       expect(r.applied).toHaveLength(3);
       expect(await readSchemaVersion(h.db)).toBe(8);

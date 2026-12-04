@@ -169,7 +169,7 @@ export function AuditView() {
           {integrity.valid
             ? `Intact: ${String(integrity.checkedOps)} records checked, none altered.${
                 integrity.linkOnlyOps > 0
-                  ? ` (${String(integrity.linkOnlyOps)} sign-in records restored from a backup are checked by their place in the chain only: backups never hold PINs or passwords.)`
+                  ? ` (${String(integrity.linkOnlyOps)} records are checked by their place in the chain only: sign-in records restored from a backup, which never hold PINs or passwords, and patient records erased on request, which no longer hold personal data.)`
                   : ''
               }`
             : `PROBLEM: ${String(integrity.hashChainErrors.length)} record(s) failed the hash check and ${String(integrity.stockMismatches.length)} stock level(s) do not match their movements.`}

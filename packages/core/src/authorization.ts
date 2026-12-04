@@ -164,7 +164,7 @@ export async function authorizeOp(
     if (ctx.approverUserId || !SYSTEM_PRINCIPAL_OPS.includes(type)) {
       throw new PermissionDeniedError(
         'denied',
-        'The system principal may only raise and resolve alerts and queue or update notifications',
+        'The system principal may only do background upkeep: alerts, notifications, backup records and re-applying carried erasures',
       );
     }
     return { bootstrap: false, actor: null, approver: null, table, holds: () => false };
