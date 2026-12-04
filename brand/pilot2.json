@@ -1,0 +1,12 @@
+{
+  "id": "pilot2",
+  "appName": "DawaTill",
+  "shortName": "DawaTill",
+  "description": "Offline-first pharmacy POS and inventory management system",
+  "colors": { "primary": "#4b5320", "accent": "#c8a24a", "background": "#f7f8f3" },
+  "logo": null,
+  "receiptFooter": null,
+  "contact": { "phone": null, "email": null, "website": null },
+  "homeScreen": "retail_pos",
+  "separateWholesalePool": false
+}
