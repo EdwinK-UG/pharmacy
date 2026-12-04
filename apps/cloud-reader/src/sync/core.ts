@@ -135,7 +135,30 @@ interface LegacyErasedRow {
   list: [string, number][];
 }
 
-/** Erased seqs of one device in one block, ascending. Rows `E:<device>\0<block>`. */
+/**
+ * Erased seqs of one device in one block, as sorted, disjoint ranges. Rows `E:<device>\0<block>`.
+ * (The form before was a plain list of seqs; it is still read.)
+ */
+type ErasedBlock = { r: [number, number][] } | number[];
+
+function rangesOf(row: ErasedBlock | undefined): [number, number][] {
+  if (!row) return [];
+  if (Array.isArray(row)) return mergeRanges(row.map((q) => [q, q] as [number, number]));
+  return row.r;
+}
+
+/** Sorted, merged (overlapping or adjacent ranges joined). */
+function mergeRanges(list: readonly (readonly [number, number])[]): [number, number][] {
+  const sorted = [...list].sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [x, y] of sorted) {
+    const last = out[out.length - 1];
+    if (last && x <= last[1] + 1) last[1] = Math.max(last[1], y);
+    else out.push([x, y]);
+  }
+  return out;
+}
+
 const erasedKey = (d: string, block: number): string =>
   `E:${d}\u0000${String(block).padStart(10, '0')}`;
 
@@ -349,50 +372,60 @@ export class TenantSyncCore {
     return meta.erased === true || ((await tx.get<LegacyErasedRow>('E'))?.list.length ?? 0) > 0;
   }
 
-  /** The recorded erased seqs of `device` between `f` and `to`. */
+  /** The recorded erased ranges of `device`, clipped to `f..to`. */
   private async erasedBetween(
     tx: SyncStorage,
     device: string,
     f: number,
     to: number,
-  ): Promise<number[]> {
-    const out: number[] = [];
+  ): Promise<[number, number][]> {
+    const out: [number, number][] = [];
     for (let b = Math.floor(f / ERASED_BLOCK); b <= Math.floor(to / ERASED_BLOCK); b++) {
-      for (const seq of (await tx.get<number[]>(erasedKey(device, b))) ?? []) {
-        if (seq >= f && seq <= to) out.push(seq);
+      for (const [x, y] of rangesOf(await tx.get<ErasedBlock>(erasedKey(device, b)))) {
+        if (y >= f && x <= to) out.push([Math.max(x, f), Math.min(y, to)]);
       }
     }
     for (const [d, seq] of (await tx.get<LegacyErasedRow>('E'))?.list ?? []) {
-      if (d === device && seq >= f && seq <= to) out.push(seq);
+      if (d === device && seq >= f && seq <= to) out.push([seq, seq]);
     }
     return out;
   }
 
-  /** Adds erased ranges `[device, from, to]` to the record (never drops any). */
+  /**
+   * Adds erased ranges `[device, from, to]` to the record (never drops any). Ranges are merged
+   * first and stored as ranges per block, so the work is per range and block, never per seq.
+   */
   private async recordErased(
     tx: SyncStorage,
     ranges: readonly (readonly [string, number, number])[],
   ): Promise<void> {
-    const blocks = new Map<string, Set<number>>();
-    const add = (d: string, seq: number) => {
-      const k = erasedKey(d, Math.floor(seq / ERASED_BLOCK));
-      let set = blocks.get(k);
-      if (!set) blocks.set(k, (set = new Set()));
-      set.add(seq);
+    const perDevice = new Map<string, [number, number][]>();
+    const add = (d: string, x: number, y: number) => {
+      let list = perDevice.get(d);
+      if (!list) perDevice.set(d, (list = []));
+      list.push([x, y]);
     };
-    for (const [d, f, t] of ranges) for (let q = f; q <= t; q++) add(d, q);
+    for (const [d, f, t] of ranges) add(d, f, t);
     // The first, single-row form is folded in once.
     const legacy = await tx.get<LegacyErasedRow>('E');
     if (legacy) {
-      for (const [d, q] of legacy.list) add(d, q);
+      for (const [d, q] of legacy.list) add(d, q, q);
       await tx.delete('E');
     }
-    for (const [k, set] of blocks) {
-      for (const q of (await tx.get<number[]>(k)) ?? []) set.add(q);
-      await tx.put<number[]>(
-        k,
-        [...set].sort((a, b) => a - b),
-      );
+    const blocks = new Map<string, [number, number][]>();
+    for (const [d, list] of perDevice) {
+      for (const [x, y] of mergeRanges(list)) {
+        for (let b = Math.floor(x / ERASED_BLOCK); b <= Math.floor(y / ERASED_BLOCK); b++) {
+          const k = erasedKey(d, b);
+          const lo = Math.max(x, b * ERASED_BLOCK);
+          const hi = Math.min(y, (b + 1) * ERASED_BLOCK - 1);
+          blocks.set(k, [...(blocks.get(k) ?? []), [lo, hi]]);
+        }
+      }
+    }
+    for (const [k, list] of blocks) {
+      const merged = mergeRanges([...rangesOf(await tx.get<ErasedBlock>(k)), ...list]);
+      await tx.put<ErasedBlock>(k, { r: merged });
     }
   }
 
@@ -409,14 +442,17 @@ export class TenantSyncCore {
     sc: readonly number[] | undefined,
   ): Promise<Fail | null> {
     const listed = new Set((sc ?? []).map((i) => f + i));
-    for (const seq of await this.erasedBetween(tx, device, f, to)) {
-      if (!listed.has(seq)) {
-        return fail(
-          409,
-          'erased_op',
-          'This batch holds data that was erased. Sync the erasure into this till first.',
-        );
-      }
+    // Clipped to the batch: at most its (500) ops are looked at.
+    const missing = (await this.erasedBetween(tx, device, f, to)).some(([x, y]) => {
+      for (let q = x; q <= y; q++) if (!listed.has(q)) return true;
+      return false;
+    });
+    if (missing) {
+      return fail(
+        409,
+        'erased_op',
+        'This batch holds data that was erased. Sync the erasure into this till first.',
+      );
     }
     return null;
   }

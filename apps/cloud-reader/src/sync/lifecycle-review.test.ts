@@ -279,7 +279,9 @@ describe('erased data does not come back (review SHOULD 5)', () => {
 
   it('records the scrubbed ops; after a wipe the original is refused, the scrubbed copy accepted', async () => {
     const { rig, key, ops, scrubbed, a } = await erasedRig();
-    expect(rig.ns.states.get(NAME)!.map.get(`E:dev-1\u0000${'0'.repeat(10)}`)).toEqual([2]);
+    expect(rig.ns.states.get(NAME)!.map.get(`E:dev-1\u0000${'0'.repeat(10)}`)).toEqual({
+      r: [[2, 2]],
+    });
     await a.wipe();
     // A till that never ingested the erasure re-pushes its ledger: refused.
     const lagging = await rig.client('dev-1', key);

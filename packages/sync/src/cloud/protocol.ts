@@ -324,7 +324,8 @@ function validScrubbed(sc: unknown, n: number): number[] | null {
     } catch {
       return null;
     }
-    if (bytes.length !== Math.ceil(n / 8)) return null;
+    // Canonical: exactly this many bytes, and the same text they encode to (no stray padding bits).
+    if (bytes.length !== Math.ceil(n / 8) || toB64u(bytes) !== sc) return null;
     for (let i = 0; i < bytes.length * 8; i++) {
       if (((bytes[i >> 3] ?? 0) >> (i & 7)) & 1) {
         if (i >= n) return null;

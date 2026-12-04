@@ -119,15 +119,18 @@ describe('the erased record is never trimmed', () => {
     const map = rig.ns.states.get(NAME)!.map;
     const rows = [...map.entries()].filter(([k]) => k.startsWith('E:'));
     expect(rows).toHaveLength(Math.ceil((N + 1) / ERASED_BLOCK));
-    expect(rows.reduce((n, [, v]) => n + (v as number[]).length, 0)).toBe(10_800);
+    const count = (v: unknown) =>
+      (v as { r: [number, number][] }).r.reduce((n, [x, y]) => n + y - x + 1, 0);
+    expect(rows.reduce((n, [, v]) => n + count(v), 0)).toBe(10_800);
     await a.wipe();
     // The oldest erased op (seq 1) is still refused from a till that has not ingested it.
     const lagging = await rig.client('dev-1', key);
     expect(await codeOf(lagging.pushOnce(ops.slice(0, 5)))).toBe('erased_op');
     // As is the newest.
-    expect(
-      map.get(`E:dev-1\u0000${String(Math.floor((N - 1) / ERASED_BLOCK)).padStart(10, '0')}`),
-    ).toContain(N - 1);
+    const last = map.get(
+      `E:dev-1\u0000${String(Math.floor((N - 1) / ERASED_BLOCK)).padStart(10, '0')}`,
+    ) as { r: [number, number][] };
+    expect(last.r.some(([x, y]) => x <= N - 1 && N - 1 <= y)).toBe(true);
     // A till whose ledger holds them scrubbed gets them in (split to 32 listed per batch).
     const ok = await rig.client('dev-1', key);
     (ok as unknown as { ready: { isScrubbed: (o: ChainedSyncOp) => boolean } }).ready.isScrubbed =
@@ -162,5 +165,65 @@ describe('snapshots after an erasure', () => {
     await expect(
       b.putBlob('snapshot/dev-2', snap, 1, { ingestedCursor: done.cursor }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('review of #95: ranges, and the history read before the begin', () => {
+  it('records erased ranges as ranges: huge overlapping ranges cost nothing per seq', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key);
+    const ops = await chain('dev-1', 1, 10);
+    await a.push(ops);
+    const keys = await deriveSyncKeys(key, TENANT);
+    const t = raw(rig, keys.kid);
+    const { id } = (await t.begin()).body;
+    const part = await sealSegment(keys, 'dev-1', ops, []);
+    expect((await t.part(id!, part)).status).toBe(200);
+    // 20,000 ranges over the whole chain: merged first, stored as one range.
+    const erased = Array.from({ length: 20_000 }, () => ['dev-1', 1, 10]);
+    const started = Date.now();
+    const res = await rig.send(
+      await rig.req({
+        method: 'POST',
+        path: `/v1/sync/compact/commit?id=${id!}`,
+        body: json({ erased }),
+        kid: keys.kid,
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(rig.ns.states.get(NAME)!.map.get(`E:dev-1\u0000${'0'.repeat(10)}`)).toEqual({
+      r: [[1, 10]],
+    });
+  });
+
+  it('reads a block row in the earlier form (a list of seqs)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key);
+    const ops = await chain('dev-1', 1, 3);
+    await a.push(ops.slice(0, 1));
+    const map = rig.ns.states.get(NAME)!.map;
+    map.set(`E:dev-1\u0000${'0'.repeat(10)}`, [2]);
+    (map.get('m') as { erased?: boolean }).erased = true;
+    expect(await codeOf(a.pushOnce(ops.slice(1)))).toBe('erased_op');
+  });
+
+  it('pulls and seals the history before the compaction begins (the hold covers the upload)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key);
+    await a.push(await chain('dev-1', 1, 600));
+    const b = await rig.client('dev-2', key);
+    await b.push(await chain('dev-2', 1, 600));
+    rig.h.logs.length = 0;
+    await a.rekey(newSyncKey());
+    const ops = rig.h.logs.map((l) => l.sync);
+    const begin = ops.indexOf('compact-begin');
+    expect(begin).toBeGreaterThan(0);
+    // Every pull came before the begin (nothing was pushed in between); after it only parts.
+    expect(ops.slice(0, begin).filter((o) => o === 'pull').length).toBeGreaterThan(0);
+    expect(ops.slice(begin).filter((o) => o === 'pull')).toEqual([]);
   });
 });
