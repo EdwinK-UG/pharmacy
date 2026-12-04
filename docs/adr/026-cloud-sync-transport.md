@@ -248,10 +248,11 @@ use** is far below: a busy pharmacy's few hundred sales and stock changes a day 
 **Compaction budget** (a compaction re-uploads the whole history as a base, outside the daily upload
 count, so it has its own): one base may hold at most what the pharmacy stores now plus a quarter
 plus 16 MB (capped at the 256 MB store); a pharmacy may upload **three such bases a day** (a
-compaction and two retries) and **begin 8 compactions a day**. For the reference pharmacy that is a
-base of at most about 99 MB and 297 MB a day: a first-time compaction and a rekey on the same day
-both fit. Past the budget the relay answers `429` (`rate_limited` for begins, `quota_exceeded` for
-parts) and the engine tries again the next day. Request counters are kept in the
+compaction and two retries) and **begin 8 compactions a day, of which at most 3 rekeys**. For the
+reference pharmacy that is a base of at most about 99 MB and 297 MB a day: a first-time compaction
+and a rekey on the same day both fit. A base may hold only what the relay holds: devices in its
+heads, up to their heads. Past the budget the relay answers `429` (`rate_limited` for begins,
+`quota_exceeded` for parts) and the engine tries again the next day. Request counters are kept in the
 object's memory (they reset if the object is evicted; the daily upload count and the storage total
 are stored). Bodies are read as a stream and abandoned past the limit; a declared length over the
 limit is refused before reading.
@@ -269,10 +270,11 @@ but the relay still held the original ciphertext. A **compaction** replaces the 
    copy of that op, scrubbed if erased; the transport refuses a scrub that changes anything but the
    payload). `POST compact/begin { kid }` opens a staging area under a **new epoch**, invisible to
    readers, and answers `upTo`: the relay's head at that moment, where the base will end. Another
-   till's compaction that is still alive (a part within five minutes) is left alone:
-   `409 compaction_busy`, retryable. Begins count against the compaction budget (above).
-2. The till pulls every batch up to `upTo` (all devices, its own included), passes each op through
-   `scrub`, and re-seals them as **base segments**: whole original batches of one device packed
+   till's compaction that is still alive (a part within five minutes, and begun less than 20 minutes
+   ago) is left alone: `409 compaction_busy`, retryable. Begins count against the compaction budget (above).
+2. The till pulls every batch (all devices, its own included; most of them **before** the begin,
+   the rest up to `upTo` after it), passes each op through `scrub`, and re-seals them as **base
+   segments**: whole original batches of one device packed
    together (≤ 1 MB, ≤ 500 ops), each carrying the **original batch signatures** as attestations
    `{f, to, p, h, sig}`. `POST compact/part` stores each; per device the parts must continue the
    chain from genesis by seq and hash, exactly like batches. Parts count against the budget.
@@ -312,19 +314,27 @@ A compaction purges what the relay held at that moment. A till that has not yet 
 op still holds the original, and could upload it again. The relay cannot read either copy, so the
 sender says what it holds:
 
-- **The record.** The commit lists the ops the scrub changed (`erased`: device and seq; never
-  content). The relay keeps the list (at most 10,000 entries, the oldest dropped first) across later
-  compactions and wipes.
-- **Batches and base parts** carry `sc`, the offsets of the ops the sender holds scrubbed (in the
-  header, so the AEAD binds it; at most 32 a batch, the sender splits). The transport fills it from
+- **The record.** The commit lists the ops the scrub changed (`erased`: ranges `[device, from, to]`;
+  never content). The relay keeps them across later compactions and wipes and **never drops any**:
+  one storage row per device and block of 4,096 seqs, holding that block's erased seqs as merged
+  ranges (the commit's ranges are merged first and handled per range and block, never per seq, so
+  huge or overlapping ranges cost nothing), so the record has no size limit and a batch (at most 500 ops) reads at most two rows (tested with 12,000
+  ops of which 10,800 erased, the oldest still refused).
+- **Batches and base parts** carry `sc`, a bitmap of the ops the sender holds scrubbed (one bit an
+  op, 63 bytes for a full batch, in the header, so the AEAD binds it; canonical: exactly the bytes
+  needed, no bit past the last op, no stray padding bits). The transport fills it from
   the engine's `isScrubbed(op)` hook (the ledger knows), and in a compaction also from the pulled
   batches' own `sc` and from what the scrub changed. The relay refuses a batch or part that covers a
-  recorded seq without listing it: `409 erased_op` ("sync the erasure into this till first"). So
+  recorded seq without marking it: `409 erased_op` ("sync the erasure into this till first"). So
   after a wipe a lagging till cannot re-push the original, and a later compaction cannot put it back.
-- **Snapshots** state the epoch the till has ingested through (`PUT blob/snapshot/…?epoch=`; the
-  engine passes its cursor). Once anything is recorded as erased, the relay refuses a snapshot from a
-  till that has not ingested the current epoch (`erased_op`): the epoch after the compaction holds
-  the erase op.
+  **`sc` is self-declared by the sending till**: the relay cannot check that a marked op really is
+  scrubbed. It stops an honest till that has not yet ingested the erasure (the case that matters
+  for the record of processing); a hostile till holding the original can mark it and upload it
+  anyway, as it could hand the data out by any other means.
+- **Snapshots** state the cursor the till has ingested through (`PUT blob/snapshot/…?ingested=`;
+  the engine passes its cursor). Once anything is recorded as erased, the relay refuses a snapshot
+  unless that cursor is in the current epoch and at or after the last compaction's commit
+  (`erased_op`): the base up to that commit holds the erase op.
 - **The engine's rule** (SY1): after ingesting an erase op, compact; no snapshot upload until the pull
   has reached the head of the current epoch.
 
@@ -361,8 +371,14 @@ After the vendor removes a device (new revision, handed to the relay with `POST 
 device is refused at once), a remaining till runs `rekey(newSyncKey)`: a compaction whose base is
 sealed under the new key, committed with the new `kid`. **While it runs the relay holds old-key
 writes back** (pushes and blob writes answer `409 rekey_in_progress`, retryable): a lease that runs
-five minutes from the begin or the last part, so a rekeying till that dies releases the pharmacy by
-itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
+five minutes from the begin or the last part, and **never longer than 20 minutes from the begin**
+however often it is renewed. To keep that hold short, the client **pulls, scrubs and seals the whole
+history before it begins** (nothing is held while it downloads); after the begin it reads only the
+few batches pushed since and uploads the parts. So the hold mainly covers the upload: the reference
+pharmacy's base, about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about
+0.45 Mbit/s. Below that, with other tills pushing all the while, a rekey can go stale and use up the
+day's three. **The app should ask the owner to pause the other tills during a rekey** (SY3/engine
+UI); a paused pharmacy has nothing to make it stale however slow the line. A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
 another during a rekey; the rekey finishes on its first begin). If the lease lapses and old-key
 batches arrive, the commit is stale and the client starts again. From then on the relay accepts
 only the new key id,
@@ -415,7 +431,7 @@ records), its snapshots, and the integrity of what each till applies.
 | Someone holding a copy of the licence file (it is not secret: it is in exports' watermark metadata) | Nothing with a licence; may call the licence-less endpoints | Every licensed request needs a fresh proof by a till's private key. Licence-less calls: per-IP limit at the Worker, a separate per-pharmacy bucket, an HMAC ticket checked before routing, a pairing-token proof for `licence`. |
 | Replay of a captured request | Nothing | Proof is single-use (nonce kept in the pharmacy's object), valid two minutes, bound to method, path, query and body; tickets are single-use. |
 | A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | The vendor (or anyone) posts the new revision to `POST revision`: the old revision is refused at once and sockets close. A `rekey` then puts everything under a new key it does not have. Its old batches stay verifiable. |
-| A legitimate till turned hostile (malware on a pharmacy PC, a stolen till not yet removed) | Write wrong ops under its own name; overwrite its own blobs. With a writable licence also: **wipe** the cloud copy; **rekey** to a key no other till has, locking every till out (`wrong_key`); **commit a forged or garbage base**, which the relay accepts (it cannot read it), after which every reader stops with `bad_signature`/`bad_batch` and a new compaction cannot read the history | Cannot write as another till or overwrite another till's blob (signature, owner binding); its ops are attributed to it and hash-chained (the same trust as a LAN till). **No data is lost from the tills**: the cloud is a relay, every till keeps its full ledger and its backups. **Recovery** (runbook in CLOUDFLARE.md, cloud sync section): the vendor removes the till (new revision, `POST revision`: refused at once); a remaining till wipes with `forgetKey` and the owner re-pairs the others with a new key (SY3 QR); each till pushes its ledger again. Ops of a device that no longer exists come back only if a till that holds them compacts afterwards (their original signatures travel in the base); otherwise they stay on the tills and in their backups, not in the cloud copy. Budgets bound what such a till can cost: 8 compactions and three bases a day, rate limits. A designated "owner till" for wipe and rekey (or an owner confirmation on another till) is a possible later step; not built. |
+| A legitimate till turned hostile (malware on a pharmacy PC, a stolen till not yet removed) | Write wrong ops under its own name; overwrite its own blobs. With a writable licence also: **wipe** the cloud copy; **rekey** to a key no other till has, locking every till out (`wrong_key`); **commit a forged or garbage base**, which the relay accepts (it cannot read it), after which every reader stops with `bad_signature`/`bad_batch` and a new compaction cannot read the history | Cannot write as another till or overwrite another till's blob (signature, owner binding); its ops are attributed to it and hash-chained (the same trust as a LAN till). **No data is lost from the tills**: the cloud is a relay, every till keeps its full ledger and its backups. **Recovery** (runbook in CLOUDFLARE.md, cloud sync section): the vendor removes the till (new revision, `POST revision`: refused at once); a remaining till wipes with `forgetKey` and the owner re-pairs the others with a new key (SY3 QR); each till pushes its ledger again. Ops of a device that no longer exists come back only if a till that holds them compacts afterwards (their original signatures travel in the base); otherwise they stay on the tills and in their backups, not in the cloud copy. Budgets bound what such a till can cost: 8 compactions (3 of them rekeys) and three bases a day, rate limits. **The bound on holding the pharmacy hostage**: a rekey holds other tills' writes back for at most 20 minutes each, so at most an hour a day; a compaction keeps other tills from compacting (`compaction_busy`) for at most 20 minutes each; a base may hold only devices and ops the relay already holds, so made-up parts cannot keep a staging alive or grow it. A designated "owner till" for wipe and rekey (or an owner confirmation on another till) is a possible later step; not built. |
 | A mis-paired till (wrong key) | Fill the stream with unreadable batches | Refused by key id; told to pair again. |
 | Erasure of a patient's data (`patient.erased`, ADR-024) | The ledger scrubs earlier payloads in place, keeping their hashes; the relay still holds the original batches until a compaction | A compaction (run by the engine after an erasure syncs) replaces the history with a scrubbed base and the relay deletes the old ciphertext and every blob. Until it runs, only holders of the sync key can read the old copy. Receivers verify scrubbed ops through the chained erase op (core ingest). Cloudflare's point-in-time recovery keeps the old ciphertext 30 days. |
 | A hostile till runs a compaction | Upload garbage, or a base that drops ops | The relay checks every device's chain by seq and hash and that each base reaches the head; readers check the original signatures over each range and the ops' hashes, and refuse what does not verify (and stop: recovery as in the row above). It cannot drop ops silently or forge another till's. |

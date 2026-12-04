@@ -13,7 +13,14 @@ import {
   sealSegment,
   type DeviceProofSigner,
 } from './crypto.js';
-import { SYNC_LIMITS, encodeEnvelope, parseEnvelope, validateHeader } from './protocol.js';
+import {
+  SYNC_LIMITS,
+  encodeEnvelope,
+  parseEnvelope,
+  scrubbedOffsetsOf,
+  validateHeader,
+  type BatchHeader,
+} from './protocol.js';
 import { TEST_TENANT as TENANT, chain } from './testkit.js';
 
 const NOW = Date.UTC(2026, 11, 4, 9, 0, 0);
@@ -195,7 +202,7 @@ describe('base segments (compaction)', () => {
 });
 
 describe('scrubbed ops in the header (sc)', () => {
-  it('lists the scrubbed ops as offsets, and a validator refuses a malformed list', async () => {
+  it('marks the scrubbed ops in a bitmap, and a validator refuses a malformed one', async () => {
     const keys = await deriveSyncKeys(newSyncKey(), TENANT);
     const ops = await chain('till-A', 5, 4);
     const sealed = await sealBatch(
@@ -206,18 +213,33 @@ describe('scrubbed ops in the header (sc)', () => {
       (op) => op.seq === 6 || op.seq === 8,
     );
     const header = parseEnvelope(sealed)!.header;
-    expect(header).toMatchObject({ f: 5, sc: [1, 3] });
+    expect(header).toMatchObject({ f: 5 });
+    expect(scrubbedOffsetsOf(header as BatchHeader)).toEqual([1, 3]);
     // None scrubbed: no field at all (the header is as before).
     const plain = await sealBatch(keys, 'till-A', ops, signerFor('till-A', devA.secretKeyHex));
     expect('sc' in parseEnvelope(plain)!.header).toBe(false);
-    for (const sc of [[], [4], [2, 1], [1, 1], [-1], ['1']]) {
+    // Malformed: wrong length, no bit set, a bit past the last op, bad lists.
+    // ('AR' decodes to the same byte as 'AQ' but sets stray padding bits: not canonical.)
+    expect(validateHeader({ ...header, sc: 'AQ' })).not.toBeNull();
+    for (const sc of ['', 'AA', 'AAA', 'EA', 'Eg', 'AR', [], [4], [2, 1], [1, 1], [-1], ['1'], 3]) {
       expect(validateHeader({ ...header, sc })).toBeNull();
     }
-    const tooMany = Array.from({ length: SYNC_LIMITS.maxScrubbedPerBatch + 1 }, () => true);
-    const many = await chain('till-A', 1, tooMany.length);
-    await expect(
-      sealBatch(keys, 'till-A', many, signerFor('till-A', devA.secretKeyHex), () => true),
-    ).rejects.toMatchObject({ code: 'bad_batch' });
+    // The first form (a list of offsets) is still read.
+    expect(scrubbedOffsetsOf(validateHeader({ ...header, sc: [0, 2] }) as BatchHeader)).toEqual([
+      0, 2,
+    ]);
+    // A full batch with every op scrubbed fits the header (a bitmap: 63 bytes for 500 ops).
+    const many = await chain('till-A', 1, SYNC_LIMITS.maxOpsPerBatch);
+    const all = await sealBatch(
+      keys,
+      'till-A',
+      many,
+      signerFor('till-A', devA.secretKeyHex),
+      () => true,
+    );
+    expect(scrubbedOffsetsOf(parseEnvelope(all)!.header as BatchHeader)).toHaveLength(
+      SYNC_LIMITS.maxOpsPerBatch,
+    );
   });
 
   it('a null attestation is a bad batch, not a crash', async () => {
