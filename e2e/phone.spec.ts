@@ -326,6 +326,10 @@ test('phone: lock screen, sign-in, expiry banner and toasts fit', async ({ page 
   // expiry banner: thumb-sized buttons, no sideways scroll, nothing wider than the screen
   const banner = page.getByTestId('expiry-banner');
   await expect(banner).toBeVisible({ timeout: 20_000 });
+  // the whole message shows: the text is not cut off to one line with an ellipsis
+  const text = banner.locator('.ds-expiry-text');
+  expect(await text.evaluate((n) => n.scrollHeight <= n.clientHeight + 1)).toBe(true);
+  expect(await text.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   await page.getByTestId('expiry-banner-toggle').click();
   await expect(page.getByTestId('expiry-banner-detail')).toBeVisible();
   await expectTouchTargets(
