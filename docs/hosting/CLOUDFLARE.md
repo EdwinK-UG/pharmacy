@@ -928,11 +928,55 @@ TEST builds (staging and preview) already call `reader-staging.dawatill.app`; pr
 desktop installer call `reader.dawatill.app`. To point a web build somewhere else (for example a
 Worker preview address) set `VITE_CLOUD_READER_URL` in that Pages project.
 
+### C5a. The phone link's Durable Object (nothing to do)
+
+The **phone link** ([ADR-023](../adr/023-phone-link.md)) is part of the same Worker. It uses one
+**Durable Object** class, `LinkSession`, to hold a photo or barcode for a moment between a phone and
+the computer. **You do not create it.** The Durable Object binding (`LINKS`) and its migration
+(`new_sqlite_classes = ["LinkSession"]`) are declared in `apps/cloud-reader/wrangler.toml`, for
+production **and** under `[env.staging]`, so the normal deploy (C2 and C5) creates the class. There is
+no dashboard step, no extra variable and no extra secret. SQLite-backed Durable Objects are available
+on the free plan.
+
+- After the first deploy, **Workers & Pages → your Worker → Bindings** shows `LINKS` as a Durable
+  Object. If it is missing the deploy used an old `wrangler.toml`: redeploy from the branch.
+- **Staging** has its own, separate Durable Objects (a link made on a TEST build never reaches
+  production). Staging needs no new Durable Object step: the `[env.staging]` section already declares
+  the same binding and migration. A link on staging works only with the public test licence (the same
+  rule as reading). **It also needs the staging usage counter (C5):** until the ID of
+  `dawatill-reader-usage-staging` is filled in (`kv_namespaces = []`), creating a link on staging fails
+  closed, exactly like a cloud read ("not set up"), because the licence check counts proofs in KV.
+- Never edit the migration tag (`v1-phone-link`) once it has been deployed; a later change to the
+  class needs a new migration entry (a new tag).
+- Photos and barcodes are scrambled on the phone and only opened on the computer; the Worker cannot
+  read them, deletes each one when the computer has taken it, and in any case after 15 minutes. A
+  link ends after 12 hours or when the computer chooses **Disconnect phone**.
+- Free-plan allowances (check Cloudflare's pricing pages before relying on a number): 100,000 Worker
+  requests a day, and for Durable Objects 100,000 requests and 13,000 GB-seconds of duration a day and
+  5 GB of storage. **These are shared by every pharmacy and by cloud reading.** What a link costs:
+  - the computer listens on a WebSocket that sleeps while nothing happens: an idle linked computer
+    costs almost nothing, and an item is a few requests;
+  - a phone with the link page open and visible checks its status every 30 seconds (every 4 seconds
+    while an item waits to be acknowledged), and not at all while the page is hidden: about 1,440
+    requests per phone per 12 hours when left open and visible, each one a Worker request and a Durable
+    Object request;
+  - only if a network blocks the WebSocket, the computer polls instead: every 3 seconds while things
+    happen or the panel was just opened, every 10 seconds when idle: up to about 4,300 requests per 12
+    hours.
+  So a worst case is roughly 7,000 requests per pharmacy per day, and about 15 such pharmacies would
+  use the whole free allowance. Keep an eye on **Workers & Pages → Metrics**; the Workers Paid plan
+  removes the limit.
+- Limits in the code: 12 links per licence per hour, 120 items a minute and 40 items (32 MB) waiting
+  per link, 8 MB per item.
+
 ### C6. Optional: a rate-limit rule in front
 
 **dawatill.app → Security → WAF → Rate limiting rules → Create**: if the URI path starts with
-`/v1/read/`, more than 30 requests per 10 seconds from one IP → **Block** for 10 minutes. (The free
-plan allows one rule.) It protects against floods; the Worker already limits each licence.
+`/v1/` (this covers reading **and** the phone link), more than 30 requests per 10 seconds from one IP
+→ **Block** for 10 minutes. (The free plan allows one rule.) It protects against floods, including
+floods of `/v1/link/<made-up id>/status`, each of which would otherwise wake a Durable Object; the
+Worker already limits each licence. One shop's computer and phones behind one connection stay far
+below 30 requests in 10 seconds.
 
 ### C7. Give a pharmacy DawaTill Plus
 

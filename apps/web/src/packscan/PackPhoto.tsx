@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { ReadingToggle } from '../reading/ReadingToggle.js';
+import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Button } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { confidenceBand, type DateSuggestion, type OcrLine } from './pack-extract.js';
@@ -20,6 +21,7 @@ export function PackPhotoButton({
   testId = 'pp',
   label = 'Read batch & expiry from a photo',
   reading = 'full',
+  onUsePhone,
 }: {
   onFile: (file: File) => void;
   busy: boolean;
@@ -27,6 +29,8 @@ export function PackPhotoButton({
   label?: string;
   /** The reading choice beside the button: the full control, only its status, or none. */
   reading?: 'full' | 'chip' | 'none';
+  /** Offers "Use my phone"; called when it is opened, so the screen knows what the photos are for. */
+  onUsePhone?: () => void;
 }) {
   const camera = useRef<HTMLInputElement>(null);
   const pick = useRef<HTMLInputElement>(null);
@@ -54,6 +58,14 @@ export function PackPhotoButton({
       >
         or choose a picture file
       </button>
+      {onUsePhone && (
+        <PhoneLinkButton
+          size="sm"
+          label="Use my phone"
+          testId={`${testId}-phone`}
+          onOpen={onUsePhone}
+        />
+      )}
       {reading !== 'none' && (
         <ReadingToggle testId={`${testId}-reading`} chipOnly={reading === 'chip'} />
       )}

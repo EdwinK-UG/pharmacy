@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPrintQueue, printScanBook } from '../print/queue.js';
 import { loadPrintSettings } from '../print/print-settings.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { EditProductModal } from '../components/EditProductModal.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
@@ -62,6 +64,16 @@ export function ProductsView({
   const tenant = useTenantIdentity();
   const licence = useLicenceStatus();
   const [query, setQuery] = useState('');
+  // Phone link (ADR-023): a barcode scanned on the phone fills the search, like the camera does.
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (text) => {
+          setQuery(barcodeFromScan(text));
+        },
+      }),
+    [],
+  );
   const [items, setItems] = useState<ProductListItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -356,6 +368,7 @@ export function ProductsView({
             />
           </div>
           <CameraScanButton size="lg" onDetected={(text) => setQuery(barcodeFromScan(text))} />
+          <PhoneLinkButton size="lg" testId="products-phone-link" label="Scan with my phone" />
         </div>
 
         <label className="flex items-center gap-2 text-sm text-fg-2">
