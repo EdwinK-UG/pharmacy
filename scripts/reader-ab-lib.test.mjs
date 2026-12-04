@@ -13,7 +13,9 @@ import {
   descSimilarity,
   headerCounts,
   pageHeaderStates,
+  parseTruthDate,
   placebo,
+  supplierMatches,
   truthHeader,
   withHeader,
   loadTruthDir,
@@ -744,4 +746,81 @@ test('an arm whose pack column is empty on >90% of lines that have a pack is fla
   assert.deepEqual(res.arms.A.warnings, []);
   assert.match(res.arms.B.warnings[0], /pack column empty on 100% of lines/);
   assert.equal(res.arms.B.vs_reference.verdict, 'FAIL');
+});
+
+test('truth dates as printed are read to ISO, day-first, 2-digit years as 20YY', () => {
+  for (const [printed, iso] of [
+    ['05-Mar-24', '2024-03-05'],
+    ['5-MARCH-2024', '2024-03-05'],
+    ['05-mar-2024', '2024-03-05'],
+    ['05-03-2024', '2024-03-05'],
+    ['5-03-2024', '2024-03-05'],
+    ['05.03.2024', '2024-03-05'],
+    ['5/3/24', '2024-03-05'],
+    ['5 Sept 2024', '2024-09-05'],
+    ['15 September 2024', '2024-09-15'],
+    ['1st Dec 2026', '2026-12-01'],
+    ['2024-03-05', '2024-03-05'],
+    ['12-11-2026', '2026-11-12'],
+    ['29-02-2024', '2024-02-29'],
+  ]) {
+    assert.equal(parseTruthDate(printed), iso, printed);
+  }
+});
+
+test('truth dates that cannot be read are null, never guessed', () => {
+  for (const bad of [
+    '',
+    null,
+    undefined,
+    'Mar 2024',
+    '31-02-2024',
+    '29-02-2023',
+    '32-01-2024',
+    '05-Foo-2024',
+    '05-13-2024',
+    '5-3',
+    '05-03-20245',
+    'yesterday',
+    '05-03-202',
+  ]) {
+    assert.equal(parseTruthDate(bad), null, String(bad));
+  }
+});
+
+test('an unreadable truth date leaves the date field unscored; a readable one is compared as ISO', () => {
+  assert.equal(truthHeader({ invoice_date: 'sometime in March' }).invoice_date, undefined);
+  const th = truthHeader({ invoice_date: '05-Mar-24' });
+  assert.equal(th.invoice_date, '2024-03-05');
+  assert.equal(pageHeaderStates(th, { invoiceDate: '2024-03-05' }).invoice_date, 'match');
+  assert.equal(pageHeaderStates(th, { invoiceDate: '2024-05-03' }).invoice_date, 'mismatch');
+  assert.deepEqual(headerCounts(truthHeader({ invoice_date: 'n/a' }), [{}]).invoice_date, {
+    e: 0,
+    n: 0,
+  });
+});
+
+test('supplier: token containment, legal suffixes dropped, 80% of the shorter inside the longer', () => {
+  // The truth often has a suffix or an address the model leaves out.
+  assert.ok(supplierMatches('ABC Pharma Ltd, Plot 5 Kampala Road', 'ABC Pharma Limited'));
+  assert.ok(supplierMatches('ABC Pharma (U) Ltd', 'ABC Pharma'));
+  assert.ok(supplierMatches('abc pharma co. uganda', 'ABC PHARMA'));
+  assert.ok(supplierMatches('ABC Pharma', 'ABC Pharma Company Ltd, P.O. Box 12'));
+  // Different suppliers fail; so does a mostly-different name.
+  assert.ok(!supplierMatches('XYZ Medics Ltd', 'ABC Pharma Ltd'));
+  assert.ok(
+    !supplierMatches('ABC Pharma Wholesale Distributors', 'ABC Surgical Wholesale Traders'),
+  );
+  // 4 of 5 shorter tokens inside = 80%: passes; 3 of 5: fails.
+  assert.ok(supplierMatches('one two three four five', 'one two three four six seven'));
+  assert.ok(!supplierMatches('one two three four five', 'one two three six seven'));
+  // A name that is only suffixes still compares (on all its tokens); empty never matches.
+  assert.ok(supplierMatches('Uganda Ltd', 'Uganda Ltd'));
+  assert.ok(!supplierMatches('', 'ABC Pharma'));
+});
+
+test('supplier in the header states uses containment, not description similarity', () => {
+  const th = truthHeader({ supplier: 'ABC Pharma Ltd, Plot 5 Kampala Road' });
+  assert.equal(pageHeaderStates(th, { supplier: 'ABC Pharma Limited' }).supplier, 'match');
+  assert.equal(pageHeaderStates(th, { supplier: 'Other Co' }).supplier, 'mismatch');
 });

@@ -56,8 +56,8 @@
  * model did not give (unmatched, or the call was truncated / unparsable / refused) is an error in
  * every field, so failing on hard pages can never look better. Per line: description, pack, qty,
  * free_qty, batch (exact, and a case/space-insensitive score), expiry, unit_price, amount. Per
- * invoice, merged across pages as the app does: supplier (similarity), invoice_number (exact after
- * trim), invoice_date, total (numeric).
+ * invoice, merged across pages as the app does: supplier (token containment, legal suffixes dropped, threshold 0.8), invoice_number (exact after
+ * trim), invoice_date (the truth's printed date, day-first, read to ISO), total (numeric).
  *
  * Infrastructure failures (errored/expired/canceled batch requests, network errors) are retried
  * (batch, batch again, then sync, bounded) and are never scored as a model miss. If any call is
@@ -97,6 +97,7 @@ import {
   DEFAULT_DESCRIPTION_THRESHOLD,
   NON_INFERIORITY_MARGIN_PP,
   RATES,
+  SUPPLIER_CONTAINMENT_THRESHOLD,
   analyse,
   callCost,
   callCounts,
@@ -645,6 +646,7 @@ async function main() {
         bootstrap_seed: BOOTSTRAP_SEED,
         non_inferiority_margin_pp: NON_INFERIORITY_MARGIN_PP,
         description_similarity_threshold: args.descThreshold,
+        supplier_containment_threshold: SUPPLIER_CONTAINMENT_THRESHOLD,
         image_long_edge: longEdge,
         jpeg_quality: 0.85,
         rates_usd_per_million: {
