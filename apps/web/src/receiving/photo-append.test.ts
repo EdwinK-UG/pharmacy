@@ -62,6 +62,29 @@ describe('appendPhotoPageLines', () => {
   });
 });
 
+describe('dropLineConfidences edges', () => {
+  const conf = (lineIndex: number): CellConfidence => ({
+    lineIndex,
+    field: 'batchNo',
+    confidence: 0.5,
+    rawText: `r${String(lineIndex)}`,
+  });
+  const all = [conf(0), conf(1), conf(2), conf(3)];
+  const ids = (c: CellConfidence[]): string[] =>
+    c.map((x) => `${String(x.lineIndex)}:${x.rawText}`);
+
+  it('a delete at the start moves everything up', () => {
+    expect(ids(dropLineConfidences(all, 0))).toEqual(['0:r1', '1:r2', '2:r3']);
+  });
+  it('a delete at the end changes nothing else', () => {
+    expect(ids(dropLineConfidences(all, 3))).toEqual(['0:r0', '1:r1', '2:r2']);
+  });
+  it('two deletes in a row keep the marks on their own lines', () => {
+    // delete line 1, then (the old line 3, now at index 2)
+    expect(ids(dropLineConfidences(dropLineConfidences(all, 1), 2))).toEqual(['0:r0', '1:r2']);
+  });
+});
+
 describe('dropLineConfidences', () => {
   it('drops the removed line and moves the amber marks of the lines below up', () => {
     const conf = (lineIndex: number, field: CellConfidence['field']): CellConfidence => ({

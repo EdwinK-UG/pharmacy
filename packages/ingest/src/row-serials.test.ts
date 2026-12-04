@@ -139,6 +139,21 @@ describe('stripRowSerials', () => {
     expect(stripRowSerials(names)).toEqual(names);
   });
 
+  it.each([
+    ['ch', ['14 Ch Tube', '16 Ch Tube', '18 Ch Tube']],
+    ['ft', ['6 ft Rope', '8 ft Rope', '10 ft Rope']],
+    ['week(s)', ['1 Week Course', '2 Weeks Course', '3 Weeks Course']],
+    ['pcs', ['10 Pcs Gloves', '20 Pcs Gloves', '30 Pc Gloves']],
+  ])('keeps the number before a unit word: %s (more)', (_group, names) => {
+    expect(stripRowSerials(names)).toEqual(names);
+  });
+
+  it('still strips a real row-number list after the unit words were added', () => {
+    expect(
+      stripRowSerials(['12 Amoxicillin Caps 500mg', '13 Zedomol Tabs', '14 Quillex Syrup 100ml']),
+    ).toEqual(['Amoxicillin Caps 500mg', 'Zedomol Tabs', 'Quillex Syrup 100ml']);
+  });
+
   it('exposes what was removed, and only while the name is unedited', () => {
     expect(rowNumberRemovedFrom('13 Curamol Tabs', 'Curamol Tabs')).toBe('13 Curamol Tabs');
     expect(rowNumberRemovedFrom('13 Curamol Tabs', 'Curamol Tabs 2')).toBeNull();
