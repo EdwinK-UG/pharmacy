@@ -1998,8 +1998,16 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
   {
     id: 11,
     name: 'prescriptions, prescription_items and prescription_images (PT1 part B)',
-    up: addPrescriptions,
-    // No old op is a prescription op, so the new tables start empty either way.
+    // A PT1 preview build numbered this step 10 and never ran sync's step: such a database is at
+    // version 10 with the prescription tables but no sync tables, so this step makes sure of those
+    // too (every statement of both is repeatable), and rebuilds once like sync's own step does.
+    up: async (trx) => {
+      await addPrescriptions(trx);
+      await addSyncState(trx);
+    },
+    // No old op is a prescription op, so those tables start empty either way; the rebuild is for the
+    // order-free projection rules sync's step introduced (a no-op rebuild when step 10 just ran).
+    rebuildProjections: true,
   },
 ];
 
