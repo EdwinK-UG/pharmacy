@@ -65,17 +65,36 @@ export interface AuthorizeInput {
 
 const NONCE_TTL = 10 * 60;
 
+export interface AuthenticateInput {
+  licenceJson: string | null;
+  deviceProof: string | null;
+  /** What the device signed this request for (`DEVICE_PROOF_PURPOSE`, `LINK_PROOF_PURPOSE`). */
+  purpose: string;
+  /** Hash of what the request carries; the proof must be bound to it. */
+  bind: string;
+  nowMs: number;
+  settings: Settings;
+  usage: UsageStore;
+  /** Wording of the "bound to different content" refusal. */
+  mismatchMessage?: string;
+}
+
+export interface Authenticated {
+  ok: true;
+  licence: Licence;
+  /** True for a licence signed by the public test key (never paid; staging only). */
+  viaTestKey: boolean;
+}
+
 /**
- * Who may read, and how much (ADR-022). In order: the signed licence verifies (vendor key; the
- * test key only on a staging Worker, and then only the one fixed test licence, which is never
- * "paid"); it is not lapsed and not an older revision than one already seen (so a licence that
- * lost the feature, or a removed till, cannot keep reading on an old file); the request is signed
- * by a device the licence lists, for THESE photos, once; per-minute and per-day limits (the day
- * counts model calls); then either the `cloud-reading` feature or the free trial per licence id
- * per month, under a global daily cap.
+ * Who is asking (shared by reading and the phone link). In order: the signed licence verifies
+ * (vendor key; the test key only on a staging Worker, and then only the one fixed test licence,
+ * which is never "paid"); it is not lapsed and not an older revision than one already seen (so a
+ * licence that lost the feature, or a removed till, cannot keep going on an old file); the request
+ * is signed by a device the licence lists, for THIS content, once.
  */
-export async function authorize(input: AuthorizeInput): Promise<Granted | Denied> {
-  const { settings, usage, nowMs, kind, pages } = input;
+export async function authenticate(input: AuthenticateInput): Promise<Authenticated | Denied> {
+  const { settings, usage, nowMs } = input;
   const bad = (message: string): Denied => ({
     ok: false,
     status: 401,
@@ -100,13 +119,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
   if (!status.canWrite) return bad(status.message);
 
   if (!input.deviceProof) return bad('The request is not signed by a device');
-  const proof = verifyDeviceProof(
-    input.deviceProof,
-    licence,
-    DEVICE_PROOF_PURPOSE,
-    nowMs,
-    input.bind,
-  );
+  const proof = verifyDeviceProof(input.deviceProof, licence, input.purpose, nowMs, input.bind);
   if (!proof.ok) {
     return bad(
       proof.reason === 'unknown_device'
@@ -114,7 +127,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
         : proof.reason === 'stale'
           ? 'The computer clock is wrong (more than 2 minutes out)'
           : proof.reason === 'payload_mismatch'
-            ? 'The device signature does not match the photos sent'
+            ? (input.mismatchMessage ?? 'The device signature does not match what was sent')
             : 'The device signature is not valid',
     );
   }
@@ -133,6 +146,29 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
       return bad('This computer has an old copy of the licence. Load the current licence file.');
     }
   }
+  return { ok: true, licence, viaTestKey };
+}
+
+/**
+ * Who may read, and how much (ADR-022): the caller is authenticated (above), then per-minute and
+ * per-day limits (the day counts model calls); then either the `cloud-reading` feature or the free
+ * trial per licence id per month, under a global daily cap.
+ */
+export async function authorize(input: AuthorizeInput): Promise<Granted | Denied> {
+  const { settings, usage, nowMs, kind, pages } = input;
+  const who = await authenticate({
+    licenceJson: input.licenceJson,
+    deviceProof: input.deviceProof,
+    purpose: DEVICE_PROOF_PURPOSE,
+    bind: input.bind,
+    nowMs,
+    settings,
+    usage,
+    mismatchMessage: 'The device signature does not match the photos sent',
+  });
+  if (!who.ok) return who;
+  const { licence, viaTestKey } = who;
+  const id = licence.licenceId;
 
   const minute = Math.floor(nowMs / 60_000);
   const perMinute = await usage.incr(`rl:${id}:${String(minute)}`, 120);

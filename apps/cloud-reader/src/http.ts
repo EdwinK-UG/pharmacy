@@ -1,0 +1,18 @@
+export const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'POST, GET, OPTIONS',
+  'access-control-allow-headers':
+    'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item, x-dawa-link-join',
+  'access-control-max-age': '86400',
+} as const;
+
+export function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...CORS,
+    },
+  });
+}

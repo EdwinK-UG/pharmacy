@@ -61,6 +61,10 @@ const RUNTIME_HOSTS = new Map([
     'app.dawatill.app',
     'the "Count with phones" screen shows this address as text and a QR code for a staff phone to open (used only when the desktop app makes the pack); the app requests nothing from it',
   ],
+  [
+    'staging.dawatill.app',
+    'phone link in desktop TEST builds (ADR-023): the address shown as a QR code for a phone to open (the staging app); the app requests nothing from it',
+  ],
   ['wa.me', 'the "send by WhatsApp" link opened by the user; no request from the app'],
   ['127.0.0.1', 'the loopback address used as the OAuth redirect (nothing leaves the PC)'],
   ['localhost', 'loopback'],

@@ -1,6 +1,7 @@
 import {
   CLOUD_READ_PATHS,
   CLOUD_TIMEOUT_MS,
+  LINK_PATHS,
   MAX_IMAGE_BYTES,
   MAX_INVOICE_PAGES,
   MAX_PACK_PHOTOS,
@@ -29,6 +30,8 @@ import {
   type InvoicePage,
   type PackPhotoRead,
 } from './sanity.js';
+import { CORS, json } from './http.js';
+import { handleLink } from './link/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
@@ -37,24 +40,6 @@ export interface Deps {
   usage: UsageStore;
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
-}
-
-const CORS = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'POST, GET, OPTIONS',
-  'access-control-allow-headers': 'content-type, x-dawa-device',
-  'access-control-max-age': '86400',
-} as const;
-
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      ...CORS,
-    },
-  });
 }
 
 function fail(
@@ -293,6 +278,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   }
   const settings = readSettings(env);
   try {
+    if (url.pathname.startsWith(LINK_PATHS.prefix)) {
+      return await handleLink(request, env, settings, deps);
+    }
     if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.pack) {
       return await handleRead(request, 'pack', settings, deps);
     }
@@ -319,3 +307,6 @@ export default {
     return handleRequest(request, env, deps);
   },
 };
+
+/** The phone link's Durable Object class must be exported from the Worker's entry module. */
+export { LinkSession } from './link/session.js';
