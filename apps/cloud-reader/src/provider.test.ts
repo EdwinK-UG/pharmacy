@@ -59,6 +59,15 @@ describe('Anthropic provider (mocked; CI never calls the real API)', () => {
     expect(content[1]).toEqual({ type: 'text', text: 'PROMPT' });
   });
 
+  it('sends thinking disabled only when asked (the pack call)', async () => {
+    const on = mockFetch(() => messageJson());
+    await createAnthropicProvider('k', on.f).read({ ...REQ, disableThinking: true });
+    expect(on.seen[0]?.body.thinking).toEqual({ type: 'disabled' });
+    const off = mockFetch(() => messageJson());
+    await createAnthropicProvider('k', off.f).read(REQ);
+    expect(off.seen[0]?.body).not.toHaveProperty('thinking');
+  });
+
   it('maps stop_reason refusal and max_tokens', async () => {
     const refusal = mockFetch(() => messageJson({ stop_reason: 'refusal', content: [] }));
     expect(await createAnthropicProvider('k', refusal.f).read(REQ)).toMatchObject({

@@ -901,8 +901,12 @@ Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/p
 
 - add the Text variable **`ALLOW_TEST_LICENCE`** = `true` (only here);
 - `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
-- **use a separate Anthropic API key with a small spend limit** (a test licence's secret is public,
-  so assume anyone can use this Worker; the allowances and the global cap are the only brake);
+- **use a separate Anthropic API key with a small spend limit.** The test licence's signing key is
+  public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
+  the one fixed test licence id (`lic_TESTBUILD0001`), and that licence **never counts as paid**: it
+  always takes the free allowance, shared by every test build, under the global daily cap. A licence
+  with any other id, signed with the test key, is refused. The allowance, the global cap and the
+  spend limit together are the brake;
 - `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30`.
 
 TEST builds (staging and preview) already call `reader-staging.dawatill.app`; production and the

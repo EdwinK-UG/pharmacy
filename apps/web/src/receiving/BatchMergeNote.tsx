@@ -37,7 +37,11 @@ export function BatchMergeNote({
   if (step.action === 'same_note') {
     return (
       <div data-testid={`grn-line-merge-${id}`} className="mt-1 text-[11px] text-emerald-800">
-        Same batch as an earlier line on this note: received as one batch.
+        Same batch as an earlier line on this note: received as one batch
+        {step.expiryChanged
+          ? `, under that line's expiry ${step.expiryDate} (this line's ${invoiceExpiry} is not used)`
+          : ''}
+        .
       </div>
     );
   }

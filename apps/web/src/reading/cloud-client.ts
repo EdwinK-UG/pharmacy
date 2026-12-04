@@ -5,6 +5,7 @@ import {
   CLOUD_READER_STAGING_URL,
   CLOUD_TIMEOUT_MS,
   DEVICE_PROOF_PURPOSE,
+  requestBinding,
   type CloudErrorBody,
   type CloudInvoiceResponse,
   type CloudPackResponse,
@@ -66,15 +67,21 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
   const form = new FormData();
   form.set('licence', identity.licenceJson);
   if (sessionId) form.set('session', sessionId);
-  for (const img of images) {
-    form.append('image', await resize(img, longEdge), 'photo.jpg');
-  }
+  const sent: Blob[] = [];
+  for (const img of images) sent.push(await resize(img, longEdge));
+  for (const img of sent) form.append('image', img, 'photo.jpg');
+  // The device signature covers THESE photos (and a fresh nonce): it is good for this call only.
+  const bind = await requestBinding(
+    kind,
+    await Promise.all(sent.map(async (b) => new Uint8Array(await b.arrayBuffer()))),
+  );
   const proof = createDeviceProof({
     deviceId: identity.deviceId,
     secretKeyHex: identity.deviceSecretKeyHex,
     licenceId: identity.licenceId,
     purpose: DEVICE_PROOF_PURPOSE,
     nowMs: now(),
+    bind,
   });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS[kind]);

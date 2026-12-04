@@ -129,4 +129,19 @@ describe('readWithPolicy (ADR-022)', () => {
     });
     await expect(readWithPolicy(p)).rejects.toThrow('no models');
   });
+
+  it('a wrong computer clock is named, not blamed on the licence', async () => {
+    const { p } = plan({
+      cloud: vi.fn(() =>
+        Promise.reject(
+          new CloudReadError(
+            'licence_invalid',
+            'The computer clock is wrong (more than 2 minutes out)',
+          ),
+        ),
+      ),
+    });
+    const out = await readWithPolicy(p);
+    expect(out.source === 'offline' && out.fellBack?.message).toMatch(/clock/);
+  });
 });

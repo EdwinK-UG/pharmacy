@@ -112,11 +112,18 @@ export async function readWithPolicy<C, O>(plan: ReadPlan<C, O>): Promise<ReadOu
       if (choice === 'cancel') return { source: 'cancelled' };
       return { source: 'offline', value: await plan.offline() };
     }
-    // Every other failure: read on this computer at once, and say so.
+    // Every other failure: read on this computer at once, and say so. A wrong PC clock is common
+    // and fixable, so it is named.
+    const clock = failure.code === 'licence_invalid' && /clock/i.test(failure.message);
     return {
       source: 'offline',
       value: await plan.offline(),
-      fellBack: { code: failure.code, message: fallbackMessage(failure.code) },
+      fellBack: {
+        code: failure.code,
+        message: clock
+          ? "Cloud reading needs this computer's clock to be right (it is more than 2 minutes out). Check the date and time; this was read on this computer instead."
+          : fallbackMessage(failure.code),
+      },
     };
   }
 }

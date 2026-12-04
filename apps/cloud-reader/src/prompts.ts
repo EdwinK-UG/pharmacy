@@ -11,5 +11,9 @@ export const PACK_PROMPT =
 export const INVOICE_PROMPT =
   'This is one page of a pharmaceutical supplier invoice from Uganda (amounts in UGX). Read the table of items. Reply with ONLY one JSON object: {"supplier": string, "invoice_number": string, "invoice_date": "YYYY-MM-DD" or null, "total": number or null, "lines": [{"description": string, "pack": string or null, "qty": number, "free_qty": number or null, "batch": string or null, "expiry": "YYYY-MM" or null, "unit_price": number, "amount": number}]}. One entry per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. If a value is not on this page, use null.';
 
-/** Output budget: a pack answer is a few tokens; a long invoice page can carry 40+ rows. */
-export const MAX_TOKENS = { pack: 400, invoice: 8000 } as const;
+/**
+ * Output budget: a pack answer is a few tokens, but the cap also has to cover any reasoning the
+ * model does, so it is generous (the pack call also turns thinking off); a long invoice page can
+ * carry 40+ rows.
+ */
+export const MAX_TOKENS = { pack: 2000, invoice: 8000 } as const;

@@ -26,7 +26,6 @@ export const CreditLimitModeSchema = z.enum(['block', 'warn', 'pin']);
 export type CreditLimitMode = z.infer<typeof CreditLimitModeSchema>;
 export const ComplianceRuleModeSchema = z.enum(['off', 'warn', 'block']);
 export const PharmacistDutyScopeSchema = z.enum(['classes_a_b', 'classes_a_b_c']);
-/** Q23: `pay_back` (default) returns the excess in cash or the original method; `account_credit` keeps it on the account. */
 /**
  * How invoice and pack photos are read (ADR-022). `cloud` (default): the DawaTill cloud reader,
  * online, most accurate. `offline`: the reader on this computer. One device can override it
@@ -34,6 +33,7 @@ export const PharmacistDutyScopeSchema = z.enum(['classes_a_b', 'classes_a_b_c']
  */
 export const ReadingModeSchema = z.enum(['cloud', 'offline']);
 export type ReadingMode = z.infer<typeof ReadingModeSchema>;
+/** Q23: `pay_back` (default) returns the excess in cash or the original method; `account_credit` keeps it on the account. */
 export const ReturnExcessSchema = z.enum(['pay_back', 'account_credit']);
 export type ReturnExcess = z.infer<typeof ReturnExcessSchema>;
 /** Minutes of inactivity before a till locks (PLAN §13). */

@@ -32,7 +32,15 @@ export type PlanLine =
   /** Adds to a batch that is already in stock. */
   | { rowKey: string; action: 'existing'; existing: BatchMergeCandidate; expiryChanged: boolean }
   /** The same batch appears twice on this note: the second adds to the first. */
-  | { rowKey: string; action: 'same_note'; withRow: string }
+  | {
+      rowKey: string;
+      action: 'same_note';
+      withRow: string;
+      /** The batch's expiry: the earlier line's, which this line is received under. */
+      expiryDate: string;
+      /** This line's own expiry differed: the earlier line's is kept, and the screen says so. */
+      expiryChanged: boolean;
+    }
   /** Staff must choose before this can be posted. */
   | {
       rowKey: string;
@@ -88,8 +96,15 @@ export function planGrnBatches(
       out.push(makeNew());
     } else if (decision.kind === 'merge') {
       const withRow = rowOfVirtual.get(decision.batchId);
-      if (withRow) out.push({ rowKey: l.rowKey, action: 'same_note', withRow });
-      else {
+      if (withRow) {
+        out.push({
+          rowKey: l.rowKey,
+          action: 'same_note',
+          withRow,
+          expiryDate: l.expiryDate,
+          expiryChanged: false,
+        });
+      } else {
         const hit = known.find((b) => b.id === decision.batchId) as BatchMergeCandidate;
         out.push({ rowKey: l.rowKey, action: 'existing', existing: hit, expiryChanged: false });
       }
@@ -98,8 +113,15 @@ export function planGrnBatches(
       if (choice === 'separate') out.push(makeNew());
       else if (choice === 'existing' && decision.kind === 'expiry_conflict') {
         const withRow = rowOfVirtual.get(decision.existing.id);
-        if (withRow) out.push({ rowKey: l.rowKey, action: 'same_note', withRow });
-        else {
+        if (withRow) {
+          out.push({
+            rowKey: l.rowKey,
+            action: 'same_note',
+            withRow,
+            expiryDate: decision.existing.expiryDate,
+            expiryChanged: true,
+          });
+        } else {
           out.push({
             rowKey: l.rowKey,
             action: 'existing',

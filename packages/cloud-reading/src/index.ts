@@ -139,3 +139,28 @@ export interface CloudInvoiceResponse {
 }
 
 export type CloudReadResponse = CloudPackResponse | CloudInvoiceResponse;
+
+/**
+ * What a device proof is bound to: a SHA-256 over the kind and every image's length and bytes, in
+ * order (hex). The app computes it over the photos it sends, the Worker over the photos it got, so
+ * a captured proof is useless with any other photos.
+ */
+export async function requestBinding(
+  kind: CloudReadKind,
+  images: readonly Uint8Array[],
+): Promise<string> {
+  const head = new TextEncoder().encode(`dawa-cloud-read-v1\n${kind}\n${String(images.length)}\n`);
+  const parts: Uint8Array[] = [head];
+  for (const img of images) {
+    parts.push(new TextEncoder().encode(`${String(img.length)}\n`), img);
+  }
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.length;
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', all));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}

@@ -114,8 +114,14 @@ export async function loadGrnRecord(
   };
 }
 
+/**
+ * A CSV cell. Text that starts with `=`, `+`, `-` or `@` would run as a formula in a spreadsheet,
+ * and descriptions now come from invoices read by a model, so such text gets a leading apostrophe.
+ * Numbers are written as numbers.
+ */
 const cell = (v: string | number): string => {
-  const s = String(v);
+  let s = String(v);
+  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

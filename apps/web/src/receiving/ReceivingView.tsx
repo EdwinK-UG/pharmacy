@@ -1216,6 +1216,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           lineExpiry = step.existing.expiryDate;
         } else if (step?.action === 'same_note') {
           batchId = batchIdByRow.get(step.withRow) ?? batchId;
+          // One batch has one expiry: the earlier line's, never the earliest by accident.
+          lineExpiry = step.expiryDate;
         }
         batchIdByRow.set(rowKey, batchId);
 

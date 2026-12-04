@@ -83,6 +83,27 @@ export async function guardGrnBatchMerges(
   trx: Transaction<LedgerDatabase>,
   grn: LedgerOpPayloadMap['grn.posted'],
 ): Promise<void> {
+  // Lines of this note that share a batch id (a batch made by the note itself, or one it adds to)
+  // are ONE batch: they must agree on product, number and expiry, or the projection would give the
+  // batch the earliest expiry and the lines would disagree with it.
+  const firstOfBatch = new Map<string, LedgerOpPayloadMap['grn.posted']['lines'][number]>();
+  for (const line of grn.lines) {
+    if (line.qtyBaseReceived <= 0) continue;
+    const first = firstOfBatch.get(line.batchId);
+    if (!first) {
+      firstOfBatch.set(line.batchId, line);
+      continue;
+    }
+    if (
+      first.productId !== line.productId ||
+      batchNoKey(first.batchNo) !== batchNoKey(line.batchNo) ||
+      first.expiryDate !== line.expiryDate
+    ) {
+      throw new Error(
+        `Line "${line.description}": two lines of this note share batch ${line.batchNo} but differ in product, batch number or expiry (${first.expiryDate} and ${line.expiryDate}). One batch has one expiry.`,
+      );
+    }
+  }
   for (const line of grn.lines) {
     if (line.qtyBaseReceived <= 0) continue;
     const existing = await trx

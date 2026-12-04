@@ -93,7 +93,13 @@ describe('planGrnBatches (ADR-022)', () => {
     );
     expect(plan).toEqual([
       { rowKey: 'r1', action: 'new' },
-      { rowKey: 'r2', action: 'same_note', withRow: 'r1' },
+      {
+        rowKey: 'r2',
+        action: 'same_note',
+        withRow: 'r1',
+        expiryDate: '2028-06-30',
+        expiryChanged: false,
+      },
     ]);
   });
 
@@ -118,5 +124,20 @@ describe('planGrnBatches (ADR-022)', () => {
       {},
     );
     expect(plan[0]?.action).toBe('new');
+  });
+
+  it('two lines for one new batch with different expiries: the answer "existing" keeps the first line\'s expiry and says so', () => {
+    const a = line({ rowKey: 'r1', expiryDate: '2028-06-30' });
+    const b = line({ rowKey: 'r2', expiryDate: '2028-09-30' });
+    const asked = planGrnBatches([a, b], [], {});
+    expect(asked[1]).toMatchObject({ action: 'ask', reason: 'expiry' });
+    const plan = planGrnBatches([a, b], [], { [choiceKey(b)]: 'existing' });
+    expect(plan[1]).toEqual({
+      rowKey: 'r2',
+      action: 'same_note',
+      withRow: 'r1',
+      expiryDate: '2028-06-30',
+      expiryChanged: true,
+    });
   });
 });

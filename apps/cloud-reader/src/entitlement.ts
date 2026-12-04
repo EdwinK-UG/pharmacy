@@ -7,6 +7,8 @@ import {
 import {
   CLOUD_READING_FEATURE,
   evaluateLicence,
+  TEST_KEY_ID,
+  TEST_LICENCE_ID,
   verifyDeviceProof,
   verifyLicence,
   type Licence,
@@ -52,19 +54,29 @@ export interface AuthorizeInput {
   kind: CloudReadKind;
   /** Pages of one invoice share this id, so the whole invoice counts once against the allowance. */
   sessionId: string | null;
+  /** Model calls this request will make (one per image): what the cost limits count. */
+  pages: number;
+  /** `requestBinding` over the images actually received. */
+  bind: string;
   nowMs: number;
   settings: Settings;
   usage: UsageStore;
 }
 
+const REVISION_TTL = 400 * 24 * 3600;
+const NONCE_TTL = 10 * 60;
+
 /**
- * Who may read, and how much (ADR-022). In order: the signed licence verifies (vendor key only;
- * the test key only on a staging Worker) and is not lapsed; the request is signed by a device the
- * licence lists; a per-minute and a per-day limit per licence; then either the `cloud-reading`
- * feature (paid, no monthly cap) or the free-trial allowance per licence id per month.
+ * Who may read, and how much (ADR-022). In order: the signed licence verifies (vendor key; the
+ * test key only on a staging Worker, and then only the one fixed test licence, which is never
+ * "paid"); it is not lapsed and not an older revision than one already seen (so a licence that
+ * lost the feature, or a removed till, cannot keep reading on an old file); the request is signed
+ * by a device the licence lists, for THESE photos, once; per-minute and per-day limits (the day
+ * counts model calls); then either the `cloud-reading` feature or the free trial per licence id
+ * per month, under a global daily cap.
  */
 export async function authorize(input: AuthorizeInput): Promise<Granted | Denied> {
-  const { settings, usage, nowMs, kind } = input;
+  const { settings, usage, nowMs, kind, pages } = input;
   const bad = (message: string): Denied => ({
     ok: false,
     status: 401,
@@ -79,22 +91,46 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
   });
   if (!verification.ok) return bad(verification.detail);
   const licence = verification.licence;
+  // The test key is public in effect (ADR-016): anyone can sign with it. So a test-key licence is
+  // good only as THE test licence (one id, so one shared allowance) and never counts as paid.
+  const viaTestKey = verification.keyId === TEST_KEY_ID;
+  if (viaTestKey && licence.licenceId !== TEST_LICENCE_ID) {
+    return bad('Only the built-in test licence is accepted from the test key');
+  }
   const status = evaluateLicence({ verification, nowMs });
   if (!status.canWrite) return bad(status.message);
 
   if (!input.deviceProof) return bad('The request is not signed by a device');
-  const proof = verifyDeviceProof(input.deviceProof, licence, DEVICE_PROOF_PURPOSE, nowMs);
+  const proof = verifyDeviceProof(
+    input.deviceProof,
+    licence,
+    DEVICE_PROOF_PURPOSE,
+    nowMs,
+    input.bind,
+  );
   if (!proof.ok) {
     return bad(
       proof.reason === 'unknown_device'
         ? 'This computer is not activated for this licence'
         : proof.reason === 'stale'
-          ? 'The computer clock is wrong (more than 10 minutes out)'
-          : 'The device signature is not valid',
+          ? 'The computer clock is wrong (more than 2 minutes out)'
+          : proof.reason === 'payload_mismatch'
+            ? 'The device signature does not match the photos sent'
+            : 'The device signature is not valid',
     );
   }
-
   const id = licence.licenceId;
+  // A signature is good once.
+  if ((await usage.incr(`nonce:${id}:${proof.nonce}`, NONCE_TTL)) > 1) {
+    return bad('This request was already used');
+  }
+  // An older revision than one already seen: a licence the vendor has since re-issued (feature
+  // removed, device removed). Revisions only go up, so the mark only goes up.
+  const seenRevision = await usage.raiseMax(`rev:${id}`, licence.revision, REVISION_TTL);
+  if (licence.revision < seenRevision) {
+    return bad('This computer has an old copy of the licence. Load the current licence file.');
+  }
+
   const minute = Math.floor(nowMs / 60_000);
   const perMinute = await usage.incr(`rl:${id}:${String(minute)}`, 120);
   if (perMinute > settings.ratePerMinute) {
@@ -105,7 +141,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
       message: 'Too many reads at once. Wait a minute.',
     };
   }
-  const dayCount = await usage.incr(`day:${id}:${dayKey(nowMs)}`, DAY_TTL);
+  const dayCount = await usage.incr(`day:${id}:${dayKey(nowMs)}`, DAY_TTL, pages);
   if (dayCount > settings.dailyCeiling) {
     return {
       ok: false,
@@ -115,7 +151,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
     };
   }
 
-  if (licence.features.includes(CLOUD_READING_FEATURE)) {
+  if (!viaTestKey && licence.features.includes(CLOUD_READING_FEATURE)) {
     return { ok: true, licence, allowance: { entitled: true }, refund: async () => undefined };
   }
 
@@ -134,47 +170,53 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
         : 'The free cloud reading for this month is used up. It is part of DawaTill Plus.',
     allowance: { entitled: false, used, limit, resetsOn },
   });
+  const globalKey = `glob:${dayKey(nowMs)}`;
+  const busy: Denied = {
+    ok: false,
+    status: 429,
+    code: 'rate_limited',
+    message: 'Free cloud reading is busy today. Try again tomorrow, or use DawaTill Plus.',
+  };
 
-  // The pages of an invoice already counted are free to continue.
-  let sessionKey: string | null = null;
+  // The pages of an invoice already counted are free against the allowance (not against the
+  // global cap, which counts every model call).
   if (kind === 'invoice' && input.sessionId) {
-    sessionKey = `sess:${id}:${input.sessionId}`;
-    const pages = await usage.get(sessionKey);
-    if (pages > 0) {
-      if (pages >= MAX_PAGES_PER_SESSION) return denied(await usage.get(countKey));
-      await usage.incr(sessionKey, SESSION_TTL);
+    const sessionKey = `sess:${id}:${input.sessionId}`;
+    const sofar = await usage.get(sessionKey);
+    if (sofar > 0) {
+      if (sofar + pages > MAX_PAGES_PER_SESSION) return denied(await usage.get(countKey));
+      if ((await usage.get(globalKey)) + pages > settings.trialGlobalDaily) return busy;
+      await usage.incr(sessionKey, SESSION_TTL, pages);
+      await usage.incr(globalKey, DAY_TTL, pages);
       const used = await usage.get(countKey);
       return {
         ok: true,
         licence,
         allowance: { entitled: false, used, limit, resetsOn },
-        refund: async () => usage.decr(sessionKey as string, SESSION_TTL),
+        refund: async () => {
+          await usage.decr(sessionKey, SESSION_TTL, pages);
+          await usage.decr(globalKey, DAY_TTL, pages);
+        },
       };
     }
   }
 
   const used = await usage.get(countKey);
   if (used >= limit) return denied(used);
-  const globalKey = `glob:${dayKey(nowMs)}`;
-  if ((await usage.get(globalKey)) >= settings.trialGlobalDaily) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'rate_limited',
-      message: 'Free cloud reading is busy today. Try again tomorrow, or use DawaTill Plus.',
-    };
-  }
+  if (kind === 'invoice' && pages > MAX_PAGES_PER_SESSION) return denied(used);
+  if ((await usage.get(globalKey)) + pages > settings.trialGlobalDaily) return busy;
   const nowUsed = await usage.incr(countKey, MONTH_TTL);
-  await usage.incr(globalKey, DAY_TTL);
-  if (sessionKey) await usage.incr(sessionKey, SESSION_TTL);
+  await usage.incr(globalKey, DAY_TTL, pages);
+  const sessionKey = kind === 'invoice' && input.sessionId ? `sess:${id}:${input.sessionId}` : null;
+  if (sessionKey) await usage.incr(sessionKey, SESSION_TTL, pages);
   return {
     ok: true,
     licence,
     allowance: { entitled: false, used: nowUsed, limit, resetsOn },
     refund: async () => {
       await usage.decr(countKey, MONTH_TTL);
-      await usage.decr(globalKey, DAY_TTL);
-      if (sessionKey) await usage.decr(sessionKey, SESSION_TTL);
+      await usage.decr(globalKey, DAY_TTL, pages);
+      if (sessionKey) await usage.decr(sessionKey, SESSION_TTL, pages);
     },
   };
 }

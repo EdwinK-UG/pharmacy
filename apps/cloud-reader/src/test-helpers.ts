@@ -6,7 +6,7 @@ import {
   signLicence,
   type LicenceBody,
 } from '@dawa/licensing';
-import { DEVICE_PROOF_PURPOSE } from '@dawa/cloud-reading';
+import { DEVICE_PROOF_PURPOSE, requestBinding, type CloudReadKind } from '@dawa/cloud-reading';
 import type { Deps } from './index.js';
 import type { VisionProvider, VisionRequest, VisionResult } from './provider.js';
 import { memoryUsageStore } from './usage.js';
@@ -54,17 +54,28 @@ export function signed(over: Partial<LicenceBody> = {}): string {
   return JSON.stringify(signLicence(licenceBody(over), vendor.secretKeyHex));
 }
 
-export function proofFor(licenceId = 'lic_PILOTONE0001', nowMs = NOW, deviceId = 'dev-1'): string {
+/** A proof bound to `images` (default: the one test JPEG) for a read of `kind`. */
+export async function proofFor(
+  licenceId = 'lic_PILOTONE0001',
+  nowMs = NOW,
+  deviceId = 'dev-1',
+  images: Uint8Array[] = [JPEG],
+  kind: CloudReadKind = 'pack',
+  nonce?: string,
+): Promise<string> {
   return createDeviceProof({
     deviceId,
     secretKeyHex: device.secretKeyHex,
     licenceId,
     purpose: DEVICE_PROOF_PURPOSE,
     nowMs,
+    bind: await requestBinding(kind, images),
+    ...(nonce ? { nonce } : {}),
   });
 }
 
 /** A minimal JPEG (the magic bytes are all the Worker checks before the provider sees it). */
+const FORM_IMAGES = new WeakMap<FormData, Uint8Array[]>();
 export const JPEG = new Uint8Array([
   0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9,
 ]);
@@ -86,12 +97,19 @@ export function form(opts: {
     );
   }
   if (opts.session) f.set('session', opts.session);
+  FORM_IMAGES.set(f, opts.images ?? [JPEG]);
   return f;
 }
 
-export function post(path: string, body: FormData, proof: string | null = proofFor()): Request {
+/** `proof`: undefined = a good proof for these images; null = none; a string = as given. */
+export async function post(path: string, body: FormData, proof?: string | null): Promise<Request> {
+  const kind: CloudReadKind = path.endsWith('/invoice') ? 'invoice' : 'pack';
+  const given =
+    proof === undefined
+      ? await proofFor('lic_PILOTONE0001', NOW, 'dev-1', FORM_IMAGES.get(body) ?? [JPEG], kind)
+      : proof;
   const headers: Record<string, string> = {};
-  if (proof) headers['x-dawa-device'] = proof;
+  if (given) headers['x-dawa-device'] = given;
   return new Request(`https://reader.test${path}`, { method: 'POST', body, headers });
 }
 

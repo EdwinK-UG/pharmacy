@@ -5,7 +5,7 @@ import { quickAddProduct } from './catalogue-seeds.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
 import { nextDocumentNumber } from './pos-rules.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
-import { grnRecordCsv, loadGrnRecord } from './grn-record.js';
+import { grnRecordCsv, loadGrnRecord, type GrnRecordLine } from './grn-record.js';
 import { supplierPriceHistory } from './reports/suppliers.js';
 
 describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative Reconciliation & Aliases', () => {
@@ -830,6 +830,20 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
       expect(csv.split('\n')[1]).toContain('Received by');
       expect(csv.split('\n')[2]).toContain('INV-M2');
       expect(await loadGrnRecord(db, 'no-such-grn')).toBeNull();
+      // Text that would run as a spreadsheet formula is defused.
+      const evil = {
+        ...(rec as NonNullable<typeof rec>),
+        lines: [
+          {
+            ...((rec as NonNullable<typeof rec>).lines[0] as GrnRecordLine),
+            description: '=1+1',
+            unitLevel: '-5',
+          },
+        ],
+      };
+      const evilCsv = grnRecordCsv(evil);
+      expect(evilCsv).toContain(",'=1+1,");
+      expect(evilCsv).toContain(",'-5,");
 
       // 3. A different batch number is a new batch, as before.
       await post(3, [
@@ -925,6 +939,55 @@ describe('@dawa/core M06 GRN Receiving, Duplicate/Expiry Guards, FEFO Negative R
         'grn-m3',
         'grn-m4',
       ]);
+
+      // 5b. Lines of one note that share a new batch id must agree on the expiry.
+      await expect(
+        post(8, [
+          line({
+            id: 'h1',
+            batchId: 'batch-m8',
+            batchNo: 'LOT-8',
+            expiryDate: '2029-01-31',
+            qty: 5,
+            cost: 50,
+          }),
+          line({
+            id: 'h2',
+            batchId: 'batch-m8',
+            batchNo: 'LOT-8',
+            expiryDate: '2028-09-30',
+            qty: 5,
+            cost: 50,
+          }),
+        ]),
+      ).rejects.toThrow(/One batch has one expiry/);
+      await expect(
+        post(9, [
+          line({
+            id: 'i1',
+            batchId: 'batch-m9',
+            batchNo: 'LOT-9X',
+            expiryDate: '2029-01-31',
+            qty: 5,
+            cost: 50,
+          }),
+          line({
+            id: 'i2',
+            batchId: 'batch-m9',
+            batchNo: 'OTHER',
+            expiryDate: '2029-01-31',
+            qty: 5,
+            cost: 50,
+          }),
+        ]),
+      ).rejects.toThrow(/differ in product, batch number or expiry/);
+      expect(
+        await db
+          .selectFrom('batches')
+          .select('id')
+          .where('id', 'in', ['batch-m8', 'batch-m9'])
+          .execute(),
+      ).toHaveLength(0);
 
       // 6. Rebuilding from the ledger gives the same batches, stock and cost.
       const snapshot = async () => ({

@@ -10,6 +10,7 @@ import {
   type CloudMeta,
   type CloudPackResponse,
   type CloudReadKind,
+  requestBinding,
 } from '@dawa/cloud-reading';
 import { authorize, type Denied, type Granted } from './entitlement.js';
 import { readSettings, type Env, type Settings } from './env.js';
@@ -151,13 +152,21 @@ async function readAll(
   maxTokens: number,
   timeoutMs: number,
   parallel: number,
+  disableThinking: boolean,
 ): Promise<VisionResult[]> {
   const out: VisionResult[] = new Array<VisionResult>(images.length);
   for (let i = 0; i < images.length; i += parallel) {
     const slice = images.slice(i, i + parallel);
     const results = await Promise.all(
       slice.map((img) =>
-        provider.read({ model, prompt, imageBase64: base64(img), maxTokens, timeoutMs }),
+        provider.read({
+          model,
+          prompt,
+          imageBase64: base64(img),
+          maxTokens,
+          timeoutMs,
+          disableThinking,
+        }),
       ),
     );
     results.forEach((r, j) => {
@@ -192,6 +201,8 @@ async function handleRead(
     deviceProof: request.headers.get('x-dawa-device'),
     kind,
     sessionId: parsed.sessionId,
+    pages: parsed.images.length,
+    bind: await requestBinding(kind, parsed.images),
     nowMs,
     settings,
     usage: deps.usage,
@@ -213,6 +224,7 @@ async function handleRead(
     kind === 'pack' ? MAX_TOKENS.pack : MAX_TOKENS.invoice,
     timeoutMs,
     kind === 'pack' ? 3 : 4,
+    kind === 'pack',
   );
   const answers = results.map((r) => (r.ok ? extractJsonObject(r.text) : null));
   const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
@@ -229,7 +241,9 @@ async function handleRead(
     });
 
   if (usable.length === 0) {
-    await granted.refund();
+    // Hand the free read back only when the model never ran (error, timeout, refusal). When it
+    // answered something unusable, the call was paid for, so it stays counted.
+    if (results.every((r) => !r.ok)) await granted.refund();
     log(results.some((r) => !r.ok && r.kind === 'refusal') ? 422 : 502, {
       outcome: results.map((r) => (r.ok ? 'unparsable' : r.kind)).join(','),
     });

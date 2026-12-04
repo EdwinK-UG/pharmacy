@@ -8,6 +8,8 @@ export interface VisionRequest {
   imageBase64: string;
   maxTokens: number;
   timeoutMs: number;
+  /** Send `thinking: { type: 'disabled' }`: a pack read needs no reasoning, and it would eat the budget. */
+  disableThinking?: boolean;
 }
 
 export type VisionResult =
@@ -45,6 +47,7 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
             model: req.model,
             max_tokens: req.maxTokens,
             output_config: { effort: 'low' },
+            ...(req.disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
             messages: [
               {
                 role: 'user',

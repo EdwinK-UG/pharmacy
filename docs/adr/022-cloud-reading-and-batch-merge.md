@@ -53,7 +53,8 @@ showed as two batches.
 - Official SDK `@anthropic-ai/sdk` (pinned, 1.14.0: the Messages API with a base64 JPEG image block
   and the text prompt), `output_config: { effort: 'low' }`, **no temperature**, `maxRetries: 0` (the
   app times out and falls back, so a hidden retry would only make it later). `stop_reason: "refusal"`,
-  `max_tokens`, HTTP errors and timeouts are separate outcomes; the provider's error text is never
+  `max_tokens`, HTTP errors and timeouts are separate outcomes (the pack call sends
+  `thinking: { type: "disabled" }` and a 2,000-token budget so reasoning cannot end it early); the provider's error text is never
   passed on. **CI and the tests never call the real API**: the provider is an interface and the
   SDK's own `fetch` is replaced in the one test that checks the request shape.
 - Models come from Worker variables `PACK_MODEL` and `INVOICE_MODEL`, defaulting to
@@ -76,13 +77,23 @@ showed as two batches.
   **never trusts the public test key unless `ALLOW_TEST_LICENCE=true`, which only the staging Worker
   sets** (ADR-016: the test key is not secret, so a production Worker that trusted it would let
   anyone mint "paid" licences).
+- **The test key can mint nothing** (review of PR #65): a licence verified by the test key is
+  accepted only as the one fixed test licence id and is **never treated as paid**, whatever features
+  it claims; it always takes the trial path under the global cap. A licence with any other id signed
+  with the test key is refused, so a fresh id cannot reset any counter.
+- **Old licence files cannot be replayed.** The Worker keeps a high-water mark of each licence id's
+  `revision` in KV and refuses a lower one ("load the current licence file"). A licence that lost
+  `cloud-reading`, or a till removed with `remove-device`, therefore stops working with its old file
+  as soon as the newer revision has been seen once.
 - **A licence file is not a secret** (it is emailed and sits on every till), so it cannot authorise a
   paid online service by itself. Every request therefore carries a **device proof**
   (`createDeviceProof` / `verifyDeviceProof` in `@dawa/licensing`): an Ed25519 signature, made with
   the device key that never leaves the device, over the licence id, the purpose `cloud-read`, the
-  device id and the time. The Worker checks it against the device public key the vendor signed into
-  `licence.devices` (so an unactivated computer or a copied licence file cannot read) and accepts a
-  clock error of at most ten minutes.
+  device id, the time, **a random nonce and a SHA-256 of the kind and the exact photo bytes**. The
+  Worker checks it against the device public key the vendor signed into `licence.devices` (so an
+  unactivated computer or a copied licence file cannot read), accepts a clock error of at most **two
+  minutes**, refuses a nonce it has seen, and refuses a proof made for other photos. A captured
+  header is therefore useless: not with other photos, and not twice.
 - **Paid tier:** `licence.features` includes **`cloud-reading`** ("DawaTill Plus"). The feature is
   added at issue time (`dawa-licence issue ... --cloud-reading`, or `--features a,b,c`). **It is not
   in `DEFAULT_FEATURES`, which is unchanged**: no existing or default licence gains it.
@@ -92,8 +103,11 @@ showed as two batches.
   A read that fails at the model is handed back. Over the allowance the Worker answers
   **HTTP 402** with `allowance_exhausted` (or `not_entitled` when the allowance is 0) and the usage;
   the app turns it into the "Cloud reading is part of DawaTill Plus" prompt.
-- Limits for every licence, paid or trial: `RATE_LIMIT_PER_MINUTE` (20) and
-  `DAILY_CEILING_PER_LICENCE` (600), and a `TRIAL_GLOBAL_DAILY_CAP` (300) on all free reads together,
+- Limits for every licence, paid or trial: `RATE_LIMIT_PER_MINUTE` (20) requests, and
+  `DAILY_CEILING_PER_LICENCE` (600) **model calls (pages)**, and a `TRIAL_GLOBAL_DAILY_CAP` (300
+  model calls, continuation pages included) on all free reads together; the invoice session limit
+  is 12 pages. A free read is handed back only when the model never ran (error, timeout, refusal);
+  an answer that could not be used was still paid for, so it stays counted,
   so a pile of trial licences cannot spend the model budget. Counters are in Workers KV (`USAGE`).
   **KV has no atomic increment**, so a burst of parallel requests can overshoot a limit by a few
   reads; the daily ceilings bound the cost, and the owner can add a Cloudflare rate-limiting rule in
@@ -152,7 +166,10 @@ showed as two batches.
   is quarantined, recalled, damaged or expired can only be left alone (a separate batch). Choices
   are tied to the line, number, expiry and product, so a changed line asks again. Posting waits for
   every answer.
-- Two lines of one note for the same batch make one batch.
+- Two lines of one note for the same batch make one batch, under the **earlier line's expiry**: if
+  the second line's expiry differs, the screen asks first (as for stock) and then says that the
+  earlier expiry is used. The core guard also refuses a note whose lines share a batch id but differ
+  in product, number or expiry.
 - **The core refuses a wrong merge too** (`guardGrnBatchMerges`, in the command bus): an existing
   batch id must belong to the same product, carry the same number and expiry, be available and not
   be automatic. The browser logic and the guard agree, and a bug in the screen cannot post into the
@@ -232,6 +249,10 @@ single GRN's lines, receiver and date in the app) and an *export of one GRN*.
   receipt) so merged batches do not distort them; old data gives the same numbers (tests unchanged).
 - Because the default is cloud, a first use shows the notice before anything is sent, and a test
   build reads through the staging Worker.
+
+Known carry-over: the Receive screen's "last cost" check reads `batches.cost_per_base_unit`, which
+after a merge is the weighted average, not the last price paid. The price actually paid is on the
+GRN lines; moving that check to them is a follow-up.
 
 ## Not verified here (to check at the first deploy)
 

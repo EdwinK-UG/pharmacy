@@ -10,8 +10,10 @@ export interface UsageStore {
   get(key: string): Promise<number>;
   /** Adds `by` (default 1) and returns the new value. The key expires after `ttlSeconds`. */
   incr(key: string, ttlSeconds: number, by?: number): Promise<number>;
-  /** Hands back a count (never below zero). */
-  decr(key: string, ttlSeconds: number): Promise<void>;
+  /** Hands back `by` counts (never below zero). */
+  decr(key: string, ttlSeconds: number, by?: number): Promise<void>;
+  /** Raises a stored high-water mark to `value`; returns what it was before (0 when unset). */
+  raiseMax(key: string, value: number, ttlSeconds: number): Promise<number>;
 }
 
 export function kvUsageStore(kv: KvLike): UsageStore {
@@ -27,9 +29,19 @@ export function kvUsageStore(kv: KvLike): UsageStore {
       await kv.put(key, String(next), { expirationTtl: Math.max(60, ttlSeconds) });
       return next;
     },
-    async decr(key, ttlSeconds) {
+    async decr(key, ttlSeconds, by = 1) {
       const cur = await read(key);
-      if (cur > 0) await kv.put(key, String(cur - 1), { expirationTtl: Math.max(60, ttlSeconds) });
+      if (cur > 0) {
+        await kv.put(key, String(Math.max(0, cur - by)), {
+          expirationTtl: Math.max(60, ttlSeconds),
+        });
+      }
+    },
+    async raiseMax(key, value, ttlSeconds) {
+      const prev = await read(key);
+      if (value > prev)
+        await kv.put(key, String(value), { expirationTtl: Math.max(60, ttlSeconds) });
+      return prev;
     },
   };
 }
@@ -44,10 +56,15 @@ export function memoryUsageStore(): UsageStore & { dump(): Record<string, number
       m.set(k, n);
       return Promise.resolve(n);
     },
-    decr(k) {
+    decr(k, _ttl, by = 1) {
       const n = m.get(k) ?? 0;
-      if (n > 0) m.set(k, n - 1);
+      if (n > 0) m.set(k, Math.max(0, n - by));
       return Promise.resolve();
+    },
+    raiseMax(k, value) {
+      const prev = m.get(k) ?? 0;
+      if (value > prev) m.set(k, value);
+      return Promise.resolve(prev);
     },
     dump: () => Object.fromEntries(m),
   };
@@ -58,5 +75,5 @@ export function unboundUsageStore(): UsageStore {
   const refuse = (): never => {
     throw new Error('USAGE KV namespace is not bound');
   };
-  return { get: refuse, incr: refuse, decr: refuse };
+  return { get: refuse, incr: refuse, decr: refuse, raiseMax: refuse };
 }

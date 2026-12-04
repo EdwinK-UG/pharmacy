@@ -1,3 +1,4 @@
+import { requestBinding } from '@dawa/cloud-reading';
 import { generateDeviceKeyPair, verifyDeviceProof } from '@dawa/licensing';
 import { describe, expect, it, vi } from 'vitest';
 import { readInvoiceInCloud, readPackInCloud, type CloudIdentity } from './cloud-client.js';
@@ -47,6 +48,10 @@ describe('cloud client (ADR-022)', () => {
     expect(resize).toHaveBeenCalledWith(blob, 1280);
     const proof = (init.headers as Record<string, string>)['x-dawa-device'] as string;
     // The Worker verifies this against the device key the vendor signed into the licence.
+    const bind = await requestBinding('pack', [
+      new Uint8Array(await blob.arrayBuffer()),
+      new Uint8Array(await blob.arrayBuffer()),
+    ]);
     expect(
       verifyDeviceProof(
         proof,
@@ -63,8 +68,9 @@ describe('cloud client (ADR-022)', () => {
         },
         'cloud-read',
         now,
+        bind,
       ),
-    ).toEqual({ ok: true, deviceId: 'dev-1' });
+    ).toMatchObject({ ok: true, deviceId: 'dev-1' });
     // The secret key is used to sign only: it is never in the request.
     expect(JSON.stringify([...form.entries()].map(([k]) => k))).not.toContain(device.secretKeyHex);
     expect(proof).not.toContain(device.secretKeyHex);
@@ -144,7 +150,11 @@ describe('cloud client (ADR-022)', () => {
   });
 
   it('gives up after 15 s for a pack and 45 s for an invoice', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // The photo is read before the request starts (real I/O): wait for the call, not the clock.
+    const started = async (hang: { mock: { calls: unknown[] } }, n: number) => {
+      while (hang.mock.calls.length < n) await new Promise((r) => setImmediate(r));
+    };
     try {
       const hang = vi.fn(
         (_u: RequestInfo | URL, init?: RequestInit) =>
@@ -158,6 +168,7 @@ describe('cloud client (ADR-022)', () => {
         ...base,
         fetch: hang as unknown as typeof fetch,
       }).catch((e: unknown) => e);
+      await started(hang, 1);
       await vi.advanceTimersByTimeAsync(14_999);
       let settled = false;
       void pack.then(() => (settled = true));
@@ -170,6 +181,7 @@ describe('cloud client (ADR-022)', () => {
         ...base,
         fetch: hang as unknown as typeof fetch,
       }).catch((e: unknown) => e);
+      await started(hang, 2);
       await vi.advanceTimersByTimeAsync(44_999);
       let invSettled = false;
       void inv.then(() => (invSettled = true));

@@ -17,7 +17,7 @@ describe('POST /v1/read/pack', () => {
   it('reads a pack photo with the Haiku default and the tested prompt', async () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
-    const res = await handleRequest(post('/v1/read/pack', form({})), env(), h.deps);
+    const res = await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
     expect(res.status).toBe(200);
     const body = (await res.json()) as CloudPackResponse;
     expect(body.kind).toBe('pack');
@@ -35,7 +35,7 @@ describe('POST /v1/read/pack', () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
     await handleRequest(
-      post('/v1/read/pack', form({})),
+      await post('/v1/read/pack', form({})),
       env({ PACK_MODEL: 'claude-haiku-9-9' }),
       h.deps,
     );
@@ -48,7 +48,7 @@ describe('POST /v1/read/pack', () => {
       ok({ batch: n === 0 ? 'AB12345' : 'AB12346', expiry: '2028-03', mfg: null }),
     );
     const res = await handleRequest(
-      post('/v1/read/pack', form({ images: [JPEG, JPEG] })),
+      await post('/v1/read/pack', form({ images: [JPEG, JPEG] })),
       env(),
       h.deps,
     );
@@ -64,7 +64,7 @@ describe('POST /v1/read/pack', () => {
   it('flags a serial/GTIN-like batch, an implausible expiry and mfg after expiry', async () => {
     const h = harness();
     h.script(() => ok({ batch: '08901234567890', expiry: '2031-01', mfg: '2031-06' }));
-    const res = await handleRequest(post('/v1/read/pack', form({})), env(), h.deps);
+    const res = await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
     const body = (await res.json()) as CloudPackResponse;
     expect(body.batch.uncertain).toBe(true);
     expect(body.expiry.uncertain).toBe(true);
@@ -75,7 +75,7 @@ describe('POST /v1/read/pack', () => {
     const h = harness();
     h.script(() => ok({ batch: null, expiry: null, mfg: null }));
     const body = (await (
-      await handleRequest(post('/v1/read/pack', form({})), env(), h.deps)
+      await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps)
     ).json()) as CloudPackResponse;
     expect(body.batch.value).toBeNull();
     expect(body.expiry.value).toBeNull();
@@ -84,18 +84,25 @@ describe('POST /v1/read/pack', () => {
   it('rejects a fourth photo, a non-JPEG and a missing image', async () => {
     const h = harness();
     const four = await handleRequest(
-      post('/v1/read/pack', form({ images: [JPEG, JPEG, JPEG, JPEG] })),
+      await post('/v1/read/pack', form({ images: [JPEG, JPEG, JPEG, JPEG] })),
       env(),
       h.deps,
     );
     expect(four.status).toBe(400);
     const png = await handleRequest(
-      post('/v1/read/pack', form({ images: [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2])] })),
+      await post(
+        '/v1/read/pack',
+        form({ images: [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2])] }),
+      ),
       env(),
       h.deps,
     );
     expect(png.status).toBe(400);
-    const none = await handleRequest(post('/v1/read/pack', form({ images: [] })), env(), h.deps);
+    const none = await handleRequest(
+      await post('/v1/read/pack', form({ images: [] })),
+      env(),
+      h.deps,
+    );
     expect(none.status).toBe(400);
     expect(h.calls).toHaveLength(0);
   });
@@ -105,7 +112,7 @@ describe('POST /v1/read/pack', () => {
     const noFeature = signed({ features: ['pos'] });
     h.script(() => ({ ok: false, kind: 'refusal', message: 'x', latencyMs: 1 }));
     const r1 = await handleRequest(
-      post('/v1/read/pack', form({ licence: noFeature })),
+      await post('/v1/read/pack', form({ licence: noFeature })),
       env(),
       h.deps,
     );
@@ -113,7 +120,7 @@ describe('POST /v1/read/pack', () => {
     expect(((await r1.json()) as CloudErrorBody).error.code).toBe('refused');
     h.script(() => ({ ok: false, kind: 'timeout', message: 'x', latencyMs: 1 }));
     const r2 = await handleRequest(
-      post('/v1/read/pack', form({ licence: noFeature })),
+      await post('/v1/read/pack', form({ licence: noFeature })),
       env(),
       h.deps,
     );
@@ -124,7 +131,7 @@ describe('POST /v1/read/pack', () => {
   it('unparsable model text is a provider error', async () => {
     const h = harness();
     h.script(() => ({ ok: true, text: 'I cannot help', latencyMs: 1 }));
-    const res = await handleRequest(post('/v1/read/pack', form({})), env(), h.deps);
+    const res = await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
     expect(res.status).toBe(502);
   });
 });
@@ -181,7 +188,7 @@ describe('POST /v1/read/invoice', () => {
     const h = harness();
     h.script((_r, n) => ok(n === 0 ? page1 : page2));
     const res = await handleRequest(
-      post('/v1/read/invoice', form({ images: [JPEG, JPEG], session: 'sess-abcdef123' })),
+      await post('/v1/read/invoice', form({ images: [JPEG, JPEG], session: 'sess-abcdef123' })),
       env(),
       h.deps,
     );
@@ -226,7 +233,7 @@ describe('POST /v1/read/invoice', () => {
     const h = harness();
     h.script(() => ok({ ...page2, total: 999999 }));
     const body = (await (
-      await handleRequest(post('/v1/read/invoice', form({})), env(), h.deps)
+      await handleRequest(await post('/v1/read/invoice', form({})), env(), h.deps)
     ).json()) as CloudInvoiceResponse;
     expect(body.totalMatches).toBe(false);
     expect(body.notes.join(' ')).toMatch(/lines add up/);
@@ -238,7 +245,11 @@ describe('POST /v1/read/invoice', () => {
       n === 1 ? { ok: false, kind: 'timeout', message: 't', latencyMs: 1 } : ok(page1),
     );
     const body = (await (
-      await handleRequest(post('/v1/read/invoice', form({ images: [JPEG, JPEG] })), env(), h.deps)
+      await handleRequest(
+        await post('/v1/read/invoice', form({ images: [JPEG, JPEG] })),
+        env(),
+        h.deps,
+      )
     ).json()) as CloudInvoiceResponse;
     expect(body.failedPages).toEqual([1]);
     expect(body.lines).toHaveLength(2);
@@ -248,22 +259,22 @@ describe('POST /v1/read/invoice', () => {
 
 describe('who may read (ADR-022)', () => {
   const trial = () => signed({ features: ['pos'] });
-  const reqPack = (licence: string, proof: string | null = proofFor()) =>
+  const reqPack = (licence: string, proof?: string | null) =>
     post('/v1/read/pack', form({ licence }), proof);
 
   it('a licence without cloud-reading gets the monthly free allowance, then a 402', async () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
     const e = env({ TRIAL_PACKS_PER_MONTH: '2' });
-    const r1 = await handleRequest(reqPack(trial()), e, h.deps);
+    const r1 = await handleRequest(await reqPack(trial()), e, h.deps);
     expect(((await r1.json()) as CloudPackResponse).meta.allowance).toMatchObject({
       entitled: false,
       used: 1,
       limit: 2,
       resetsOn: '2027-01-01',
     });
-    expect((await handleRequest(reqPack(trial()), e, h.deps)).status).toBe(200);
-    const r3 = await handleRequest(reqPack(trial()), e, h.deps);
+    expect((await handleRequest(await reqPack(trial()), e, h.deps)).status).toBe(200);
+    const r3 = await handleRequest(await reqPack(trial()), e, h.deps);
     expect(r3.status).toBe(402);
     const body = (await r3.json()) as CloudErrorBody;
     expect(body.error.code).toBe('allowance_exhausted');
@@ -273,7 +284,11 @@ describe('who may read (ADR-022)', () => {
 
   it('allowance 0 means not entitled', async () => {
     const h = harness();
-    const res = await handleRequest(reqPack(trial()), env({ TRIAL_PACKS_PER_MONTH: '0' }), h.deps);
+    const res = await handleRequest(
+      await reqPack(trial()),
+      env({ TRIAL_PACKS_PER_MONTH: '0' }),
+      h.deps,
+    );
     expect(res.status).toBe(402);
     expect(((await res.json()) as CloudErrorBody).error.code).toBe('not_entitled');
   });
@@ -283,7 +298,9 @@ describe('who may read (ADR-022)', () => {
     h.script(() => ok(PACK_OK));
     const e = env({ TRIAL_PACKS_PER_MONTH: '1' });
     for (let i = 0; i < 4; i++) {
-      expect((await handleRequest(post('/v1/read/pack', form({})), e, h.deps)).status).toBe(200);
+      expect((await handleRequest(await post('/v1/read/pack', form({})), e, h.deps)).status).toBe(
+        200,
+      );
     }
   });
 
@@ -293,13 +310,16 @@ describe('who may read (ADR-022)', () => {
       ok({ supplier: 's', invoice_number: '1', invoice_date: null, total: null, lines: [] }),
     );
     const e = env({ TRIAL_INVOICES_PER_MONTH: '1' });
-    const page = () =>
+    const page = async () =>
       post('/v1/read/invoice', form({ licence: trial(), session: 'inv-session-0001' }));
-    expect((await handleRequest(page(), e, h.deps)).status).toBe(200);
-    expect((await handleRequest(page(), e, h.deps)).status).toBe(200);
+    expect((await handleRequest(await page(), e, h.deps)).status).toBe(200);
+    expect((await handleRequest(await page(), e, h.deps)).status).toBe(200);
     expect(h.usage.dump()['trial:lic_PILOTONE0001:202612:invoice']).toBe(1);
     // A second invoice is over the allowance.
-    const other = post('/v1/read/invoice', form({ licence: trial(), session: 'inv-session-0002' }));
+    const other = await post(
+      '/v1/read/invoice',
+      form({ licence: trial(), session: 'inv-session-0002' }),
+    );
     expect((await handleRequest(other, e, h.deps)).status).toBe(402);
   });
 
@@ -307,8 +327,8 @@ describe('who may read (ADR-022)', () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
     const e = env({ TRIAL_GLOBAL_DAILY_CAP: '1' });
-    expect((await handleRequest(reqPack(trial()), e, h.deps)).status).toBe(200);
-    const res = await handleRequest(reqPack(trial()), e, h.deps);
+    expect((await handleRequest(await reqPack(trial()), e, h.deps)).status).toBe(200);
+    const res = await handleRequest(await reqPack(trial()), e, h.deps);
     expect(res.status).toBe(429);
   });
 
@@ -316,7 +336,7 @@ describe('who may read (ADR-022)', () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
     const e = env({ RATE_LIMIT_PER_MINUTE: '2' });
-    const go = () => handleRequest(post('/v1/read/pack', form({})), e, h.deps);
+    const go = async () => handleRequest(await post('/v1/read/pack', form({})), e, h.deps);
     expect((await go()).status).toBe(200);
     expect((await go()).status).toBe(200);
     expect((await go()).status).toBe(429);
@@ -326,16 +346,17 @@ describe('who may read (ADR-022)', () => {
     const h = harness();
     const e = env();
     expect(
-      (await handleRequest(post('/v1/read/pack', form({ licence: null })), e, h.deps)).status,
+      (await handleRequest(await post('/v1/read/pack', form({ licence: null })), e, h.deps)).status,
     ).toBe(401);
     const edited = JSON.stringify({ ...JSON.parse(signed()), seats: 99 });
     expect(
-      (await handleRequest(post('/v1/read/pack', form({ licence: edited })), e, h.deps)).status,
+      (await handleRequest(await post('/v1/read/pack', form({ licence: edited })), e, h.deps))
+        .status,
     ).toBe(401);
     expect(
       (
         await handleRequest(
-          post('/v1/read/pack', form({})),
+          await post('/v1/read/pack', form({})),
           env({ LICENCE_PUBLIC_KEYS: '' }),
           h.deps,
         )
@@ -347,13 +368,13 @@ describe('who may read (ADR-022)', () => {
   it('refuses a request not signed by a listed device, or signed long ago', async () => {
     const h = harness();
     const e = env();
-    expect((await handleRequest(post('/v1/read/pack', form({}), null), e, h.deps)).status).toBe(
-      401,
-    );
+    expect(
+      (await handleRequest(await post('/v1/read/pack', form({}), null), e, h.deps)).status,
+    ).toBe(401);
     expect(
       (
         await handleRequest(
-          post('/v1/read/pack', form({}), proofFor('lic_PILOTONE0001', NOW, 'dev-9')),
+          await post('/v1/read/pack', form({}), await proofFor('lic_PILOTONE0001', NOW, 'dev-9')),
           e,
           h.deps,
         )
@@ -362,7 +383,11 @@ describe('who may read (ADR-022)', () => {
     expect(
       (
         await handleRequest(
-          post('/v1/read/pack', form({}), proofFor('lic_PILOTONE0001', NOW - 3_600_000)),
+          await post(
+            '/v1/read/pack',
+            form({}),
+            await proofFor('lic_PILOTONE0001', NOW - 3_600_000),
+          ),
           e,
           h.deps,
         )
@@ -371,7 +396,7 @@ describe('who may read (ADR-022)', () => {
     expect(
       (
         await handleRequest(
-          post('/v1/read/pack', form({}), proofFor('lic_OTHER0000001')),
+          await post('/v1/read/pack', form({}), await proofFor('lic_OTHER0000001')),
           e,
           h.deps,
         )
@@ -387,7 +412,8 @@ describe('who may read (ADR-022)', () => {
       features: ['cloud-reading'],
     });
     expect(
-      (await handleRequest(post('/v1/read/pack', form({ licence: lapsed })), env(), h.deps)).status,
+      (await handleRequest(await post('/v1/read/pack', form({ licence: lapsed })), env(), h.deps))
+        .status,
     ).toBe(401);
   });
 
@@ -412,7 +438,7 @@ describe('who may read (ADR-022)', () => {
     const h = harness();
     const e = env({ LICENCE_PUBLIC_KEYS: kp.publicKeyHex });
     const res = await handleRequest(
-      post('/v1/read/pack', form({ licence: lic }), proofFor('lic_TESTBUILD0001')),
+      await post('/v1/read/pack', form({ licence: lic }), await proofFor('lic_TESTBUILD0001')),
       e,
       h.deps,
     );
@@ -425,7 +451,7 @@ describe('privacy and secrets', () => {
   it('logs counts and timings only, never images, text or the key', async () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
-    const res = await handleRequest(post('/v1/read/pack', form({})), env(), h.deps);
+    const res = await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
     const text = JSON.stringify(h.logs) + (await res.clone().text());
     expect(text).not.toContain('sk-ant');
     expect(h.logs.length).toBeGreaterThan(0);
@@ -445,7 +471,7 @@ describe('privacy and secrets', () => {
     const h = harness();
     h.deps.provider = null;
     const res = await handleRequest(
-      post('/v1/read/pack', form({})),
+      await post('/v1/read/pack', form({})),
       env({ ANTHROPIC_API_KEY: '' }),
       h.deps,
     );
