@@ -1,4 +1,4 @@
-# ADR-023: Patients, consent, access log, erasure, and contacting a patient
+# ADR-024: Patients, consent, access log, erasure, and contacting a patient
 
 - **Status:** Accepted (patients, consent, contact: PT1 part A). Prescription reading (part B) is
   added to this ADR by its own PR.

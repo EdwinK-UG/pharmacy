@@ -16,7 +16,7 @@ import { Icon } from '../ui/Icon.js';
 import { recordContact } from './data.js';
 
 /**
- * WhatsApp and SMS from the staff's OWN phone or app (ADR-023 section 4). The text is prepared
+ * WhatsApp and SMS from the staff's OWN phone or app (ADR-024 section 4). The text is prepared
  * here and can be edited; the link opens `wa.me` or the `sms:` app. Nothing is sent by DawaTill or
  * its servers, there is no paid API and no credit. We log "contacted via X by user at time" and
  * never the message. The stock wording names no medicine or condition (shared phones).

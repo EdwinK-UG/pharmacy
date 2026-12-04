@@ -9,7 +9,7 @@ import { phoneSearchDigits } from './phone.js';
 type Db = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
 /**
- * Reading patients (PT1, ADR-023). Reads do not go through the command bus, so each reader here
+ * Reading patients (PT1, ADR-024). Reads do not go through the command bus, so each reader here
  * checks the permission itself: who may look at what is decided in the core, not by the screen.
  *
  * - `patients.lookup` (cashier, dispenser): name and phone only. `searchPatients` never selects a

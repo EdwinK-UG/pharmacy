@@ -187,7 +187,7 @@ export interface UnallocatedStockMovementsTable {
 }
 
 /**
- * Retail patients (PT1, ADR-023). Health fields (allergies, conditions, notes) are DPPA special
+ * Retail patients (PT1, ADR-024). Health fields (allergies, conditions, notes) are DPPA special
  * personal data: they are only written with `consent_records = 1`, only shown to people holding
  * `patients.view`, and every opening of them is a `patient.accessed` op.
  */
@@ -1634,7 +1634,7 @@ async function addShiftCashEvents(trx: Trx): Promise<void> {
 }
 
 /**
- * PT1: retail patients, their contact log and `sales.patient_id` (ADR-023). New tables and one new
+ * PT1: retail patients, their contact log and `sales.patient_id` (ADR-024). New tables and one new
  * nullable column, so every step is repeatable. No old op is a patient op, so nothing to backfill.
  */
 async function addPatients(trx: Trx): Promise<void> {

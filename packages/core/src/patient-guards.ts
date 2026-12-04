@@ -33,7 +33,7 @@ function hasValue(v: unknown): boolean {
 
 /**
  * Validates the patient ops against the stored record, inside the dispatch transaction (PT1,
- * ADR-023). This is the command layer, so the rules hold whatever the UI does:
+ * ADR-024). This is the command layer, so the rules hold whatever the UI does:
  *
  * - a new patient needs a name;
  * - an erased patient takes nothing further (no data, consent, contact or access);

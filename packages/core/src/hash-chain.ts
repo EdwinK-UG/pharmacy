@@ -37,7 +37,7 @@ export const REDACTABLE_OP_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Ops whose payload an erasure on request may replace with a placeholder (ADR-023 section 6).
+ * Ops whose payload an erasure on request may replace with a placeholder (ADR-024 section 6).
  * Kept apart from `REDACTABLE_OP_TYPES` on purpose: a backup's restore record can vouch only for
  * credential ops, and only a chained `patient.erased` op can vouch for these.
  */

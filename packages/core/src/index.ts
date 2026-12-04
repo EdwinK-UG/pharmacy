@@ -498,7 +498,7 @@ export { SaleValidationError } from './sale-guards.js';
 
 export * from './product-lifecycle.js';
 
-// PT1 patients (ADR-023)
+// PT1 patients (ADR-024)
 export * from './phone.js';
 export * from './patients.js';
 export { PatientStateError } from './patient-guards.js';

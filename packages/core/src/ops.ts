@@ -995,7 +995,7 @@ export const OpeningSectionFinishedPayloadSchema = z.object({
 });
 
 // ---------------------------------------------------------------------------------------------
-// PT1 patients (retail clients), consent, access log and erasure (ADR-023)
+// PT1 patients (retail clients), consent, access log and erasure (ADR-024)
 // ---------------------------------------------------------------------------------------------
 
 export const PATIENT_SEXES = ['female', 'male', 'other'] as const;
@@ -1070,7 +1070,7 @@ export const PatientContactedPayloadSchema = z.object({
  * Erasure on request (DPPA). The patient row is anonymised; every earlier `patient.upserted` op of
  * this patient has its payload replaced by an empty-field placeholder. `scrubbedOps` maps each such
  * op to the sha256 of its canonical placeholder payload, so the integrity check can still prove the
- * chain (link + digest) without the personal data (ADR-023 section 6).
+ * chain (link + digest) without the personal data (ADR-024 section 6).
  */
 export const PatientErasedPayloadSchema = z.object({
   patientId: z.string().min(1),

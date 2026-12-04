@@ -73,7 +73,7 @@ async function shouldApplyField(
 }
 
 /**
- * Erasure is the ONE place an op's payload is rewritten after the fact (ADR-023 section 6). Every
+ * Erasure is the ONE place an op's payload is rewritten after the fact (ADR-024 section 6). Every
  * earlier `patient.upserted` op of the erased patient listed in `scrubbedOps` has its personal data
  * replaced by the empty-field placeholder. It runs when the erase is first applied, when a
  * rebuild replays it (already scrubbed: nothing to do) and when an erase arrives from elsewhere
@@ -2803,7 +2803,7 @@ export async function verifyOpChain(
     for (const [id, digest] of Object.entries(redacted)) linkOnlyOps.set(id, digest);
   }
   // Scrubbed patient ops (erasure on request): vouched for by the chained `patient.erased` op that
-  // names them, for the same reason (ADR-023 section 6).
+  // names them, for the same reason (ADR-024 section 6).
   const scrubbedOps = new Map<string, string>();
   for (const op of chainedOps) {
     if (op.type !== 'patient.erased') continue;

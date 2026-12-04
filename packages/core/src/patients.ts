@@ -7,7 +7,7 @@ import {
 } from './ops.js';
 
 /**
- * Patients (retail clients), PT1 (ADR-023). Pure helpers: no database, no UI.
+ * Patients (retail clients), PT1 (ADR-024). Pure helpers: no database, no UI.
  *
  * Health details are DPPA 2019 "special personal data". The rules that live here and in the
  * command layer (`patient-guards.ts`):
@@ -58,7 +58,7 @@ export function approximateDobFromAge(age: number, todayIso: string): string | n
 }
 
 // ---------------------------------------------------------------------------------------------
-// Contact: the staff's own WhatsApp or SMS app, nothing sent by our servers (ADR-023 section 4)
+// Contact: the staff's own WhatsApp or SMS app, nothing sent by our servers (ADR-024 section 4)
 // ---------------------------------------------------------------------------------------------
 
 export type ContactChannel = 'whatsapp' | 'sms';
