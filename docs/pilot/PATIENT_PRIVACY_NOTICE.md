@@ -29,8 +29,7 @@ Record each answer on the patient screen (Consents), with how you were asked.
    ready?"** The message comes from a staff member's own phone, will not name your medicine or your
    illness, and you can ask us to stop at any time.
 3. **"May we send a photo of your prescription to an online reading service to type it up for us?"**
-   *[Part B: applies only once the prescription reader is switched on.]* The photo goes over the
-   internet to a computer service run by Anthropic, through the DawaTill reader, only to be read. It is
+   The photo goes over the internet to a computer service run by Anthropic, through the DawaTill reader, only to be read. It is
    **not kept** by DawaTill or by the reading service's account for this purpose, and nobody looks at
    it. This service is outside Uganda. **[VALIDATE with counsel: the legal basis for sending
    personal data out of Uganda, and the wording to use.]** If you say no, the pharmacist types the

@@ -23,12 +23,15 @@ export function SellPatientBar({
   inputRef,
   onChange,
   onClose,
+  onPrescription,
 }: {
   label: string;
   patientId: string | null;
   inputRef: RefObject<HTMLInputElement | null>;
   onChange: (label: string, patientId: string | null) => void;
   onClose: () => void;
+  /** Opens "Photograph prescription" (shown to people who may record prescriptions). */
+  onPrescription?: () => void;
 }) {
   const { user, can } = useAuth();
   const enabled = can('patients.lookup') || can('patients.view');
@@ -138,7 +141,17 @@ export function SellPatientBar({
             Patient linked
           </Pill>
         )}
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        {onPrescription && can('patients.edit') && (
+          <Button
+            size="sm"
+            className="max-sm:!min-h-11"
+            data-testid="pos-photograph-rx"
+            onClick={onPrescription}
+          >
+            Photograph prescription
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" className="max-sm:!min-h-11" onClick={onClose}>
           Done
         </Button>
       </div>
@@ -158,7 +171,7 @@ export function SellPatientBar({
               aria-selected={i === active}
               data-testid="pos-patient-hit"
               data-active={i === active ? 'true' : undefined}
-              className="flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--st-ok-soft,rgba(0,0,0,0.05))] data-[active=true]:bg-[var(--st-ok-soft,rgba(0,0,0,0.08))] data-[active=true]:font-semibold"
+              className="flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 max-sm:min-h-11 max-sm:py-2 max-sm:text-base text-left hover:bg-[var(--st-ok-soft,rgba(0,0,0,0.05))] data-[active=true]:bg-[var(--st-ok-soft,rgba(0,0,0,0.08))] data-[active=true]:font-semibold"
               onMouseDown={(e) => {
                 e.preventDefault();
                 onChange(h.name, h.id);
@@ -172,7 +185,12 @@ export function SellPatientBar({
         </ul>
       )}
       {enabled && !patientId && typed.length >= 2 && !adding && (
-        <Button size="sm" data-testid="pos-patient-new" onClick={startAdd}>
+        <Button
+          size="sm"
+          className="max-sm:!min-h-11"
+          data-testid="pos-patient-new"
+          onClick={startAdd}
+        >
           + Add “{typed}” as a new patient
         </Button>
       )}
@@ -192,7 +210,7 @@ export function SellPatientBar({
             <input
               id="pos-np-name"
               data-testid="pos-np-name"
-              className="ds-input !min-h-9 !text-xs"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !text-xs max-sm:!text-base"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
@@ -204,16 +222,27 @@ export function SellPatientBar({
             <input
               id="pos-np-phone"
               data-testid="pos-np-phone"
-              className="ds-input !min-h-9 !text-xs"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !text-xs max-sm:!text-base"
               inputMode="tel"
               value={newPhone}
               onChange={(e) => setNewPhone(e.target.value)}
             />
           </div>
-          <Button type="submit" size="sm" variant="primary" data-testid="pos-np-save">
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            className="max-sm:!min-h-11"
+            data-testid="pos-np-save"
+          >
             Save patient
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="max-sm:!min-h-11"
+            onClick={() => setAdding(false)}
+          >
             Cancel
           </Button>
           {(error ?? (phoneCheck && !phoneCheck.ok ? phoneCheck.reason : null)) && (

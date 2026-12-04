@@ -25,6 +25,12 @@ export function patientRef(patientId: string): string {
   return `P-${tail.toUpperCase()}`;
 }
 
+/** A short reference for a prescription, safe in logs: no name, no drug. */
+export function rxRef(prescriptionId: string): string {
+  const tail = prescriptionId.replace(/[^0-9A-Za-z]/g, '').slice(-5);
+  return `RX-${tail.toUpperCase()}`;
+}
+
 export const CONSENT_LABELS: Record<PatientConsentKind, string> = {
   records: 'Keep my records',
   contact: 'Contact me by WhatsApp or SMS',

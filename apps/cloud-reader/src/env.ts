@@ -23,6 +23,9 @@ export interface Env {
   ALLOW_TEST_LICENCE?: string;
   PACK_MODEL?: string;
   INVOICE_MODEL?: string;
+  /** Prescriptions (PT1 part B). Defaults to Sonnet 5.5, like invoices. */
+  RX_MODEL?: string;
+  TRIAL_PRESCRIPTIONS_PER_MONTH?: string;
   TRIAL_INVOICES_PER_MONTH?: string;
   TRIAL_PACKS_PER_MONTH?: string;
   RATE_LIMIT_PER_MINUTE?: string;
@@ -35,12 +38,15 @@ export interface Env {
 
 export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
+export const DEFAULT_RX_MODEL = 'claude-sonnet-5-5';
 
 export interface Settings {
   packModel: string;
   invoiceModel: string;
+  rxModel: string;
   trialInvoices: number;
   trialPacks: number;
+  trialPrescriptions: number;
   ratePerMinute: number;
   dailyCeiling: number;
   trialGlobalDaily: number;
@@ -57,8 +63,10 @@ export function readSettings(env: Env): Settings {
   return {
     packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
     invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
+    rxModel: env.RX_MODEL?.trim() || DEFAULT_RX_MODEL,
     trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
     trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
+    trialPrescriptions: int(env.TRIAL_PRESCRIPTIONS_PER_MONTH, 20),
     ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),
     dailyCeiling: int(env.DAILY_CEILING_PER_LICENCE, 600),
     trialGlobalDaily: int(env.TRIAL_GLOBAL_DAILY_CAP, 300),

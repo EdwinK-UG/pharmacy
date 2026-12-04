@@ -41,6 +41,8 @@ export const PRODUCT_HISTORY_TABLES = [
   'grn_lines',
   'credit_note_lines',
   'opening_count_entries',
+  // A prescription line the pharmacist matched to this product (PT1 part B).
+  'prescription_items',
 ] as const;
 
 /** `product_id` tables that are catalogue set-up, not history (they go with the product). */

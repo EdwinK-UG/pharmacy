@@ -4,8 +4,10 @@ import {
   CommandBus,
   hasUsableCredentialHash,
   hashSecret,
+  loadPrescriptionImage,
   LOCKED_CREDENTIAL_HASH,
   rebuildProjections,
+  storePrescriptionImage,
   verifyLedgerIntegrity,
 } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
@@ -1065,5 +1067,52 @@ describe('a carried erasure that keeps failing does not block the restore (PR 82
       'Erased patient',
     );
     expect(await l.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+  });
+});
+
+describe('prescriptions in a backup (PT1 part B)', () => {
+  it('restores the prescription, its items and its photo exactly', async () => {
+    const { l, keys } = await source();
+    const now = new Date().toISOString();
+    const jpeg =
+      '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/';
+    const sha = await storePrescriptionImage(l.db, 'usr-owner', jpeg);
+    await l.bus.dispatch(
+      {
+        type: 'prescription.recorded',
+        payload: {
+          prescriptionId: 'rx-1',
+          patientId: null,
+          recordedAt: now,
+          source: 'manual',
+          imageSha256: sha,
+          signed: true,
+          repeatsAllowed: 0,
+          items: [{ drug: 'Made-up drug', quantity: 10 }],
+          checklist: {
+            indelible: true,
+            dated: false,
+            signed: true,
+            prescriber: false,
+            patient: false,
+            totals: false,
+            notFullyDispensed: true,
+            repeatsStated: true,
+          },
+        },
+      },
+      l.ctx(),
+    );
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+    for (const table of ['prescriptions', 'prescription_items', 'prescription_images'] as const) {
+      const a = await sql`SELECT * FROM ${sql.table(table)} ORDER BY 1`.execute(l.db);
+      const b = await sql`SELECT * FROM ${sql.table(table)} ORDER BY 1`.execute(target.db);
+      expect(b.rows).toEqual(a.rows);
+      expect(b.rows).toHaveLength(1);
+    }
+    expect(await loadPrescriptionImage(target.db, 'usr-owner', sha)).toBe(jpeg);
   });
 });

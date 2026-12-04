@@ -1,4 +1,10 @@
-import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
+import {
+  CommandBus,
+  countOwedErasures,
+  finishPendingErasures,
+  rebuildProjections,
+  seedBaseCatalogue,
+} from '@dawa/core';
 import {
   createDawaDb,
   runLedgerMigrations,
@@ -106,6 +112,25 @@ let ledgerPromise: Promise<AppLedgerHandle> | null = null;
  * Uses native Tauri SQLite (WAL + synchronous=FULL) inside the desktop shell (ADR-002),
  * and SQLite-WASM over OPFS SAH-pool in the browser PWA.
  */
+/** Finishes erasures a restore left owed. Never throws: a failure stays owed and shows as a warning. */
+async function retryOwedErasures(
+  db: DawaLedgerDb,
+  bus: CommandBus,
+  deviceId: string,
+): Promise<void> {
+  try {
+    if ((await countOwedErasures(db)) === 0) return;
+    await finishPendingErasures(db, bus, {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId,
+      nowMs: Date.now(),
+    });
+  } catch {
+    // Stays owed; the warning on the Patients and Backups screens says so.
+  }
+}
+
 export function getAppLedger(): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
@@ -162,6 +187,8 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
       }
 
       perfMark('ledger-ready');
+      // Erasures a restore left owed are retried at every start (best effort, off the start-up path).
+      void retryOwedErasures(db, bus, deviceId);
       const handle: AppLedgerHandle = {
         db,
         bus,

@@ -10,6 +10,7 @@ import {
   type PatientDetails,
   type PatientPurchase,
 } from './patient-queries.js';
+import { openPatientPrescriptions, type StoredPrescription } from './prescription-queries.js';
 import { SYSTEM_PRINCIPAL_ID } from './permissions.js';
 
 type Db = Kysely<LedgerDatabase>;
@@ -56,48 +57,69 @@ export async function readErasedPatientIds(db: Db): Promise<string[]> {
  * (`pending_erasures`), so an interrupted restore finishes this at the next call. Returns the short
  * references of the patients it erased again (never a name) for the restore screen.
  */
+export interface PendingErasureResult {
+  /** Short references of the patients erased again. */
+  reapplied: string[];
+  /** Short references of the ones that could not be erased this time: they stay owed. */
+  failed: string[];
+}
+
 export async function finishPendingErasures(
   db: Db,
   bus: CommandBus,
   ids: { tenantId: string; branchId: string; deviceId: string; nowMs: number },
-): Promise<string[]> {
+): Promise<PendingErasureResult> {
   const pending = await db
     .selectFrom('pending_erasures')
     .select('patient_id')
     .orderBy('patient_id')
     .execute();
-  const reapplied: string[] = [];
+  const result: PendingErasureResult = { reapplied: [], failed: [] };
   for (const { patient_id } of pending) {
-    const row = await db
-      .selectFrom('patients')
-      .select('erased_at')
-      .where('id', '=', patient_id)
-      .executeTakeFirst();
-    if (row && row.erased_at === null) {
-      await bus.dispatch(
-        {
-          type: 'patient.erased',
-          payload: {
-            patientId: patient_id,
-            erasedAt: new Date(ids.nowMs).toISOString(),
-            basis: 'other',
-            scrubbedOps: {},
+    // One failing id must not stall the others: it stays owed and is reported; the rest go on.
+    try {
+      const row = await db
+        .selectFrom('patients')
+        .select('erased_at')
+        .where('id', '=', patient_id)
+        .executeTakeFirst();
+      if (row && row.erased_at === null) {
+        await bus.dispatch(
+          {
+            type: 'patient.erased',
+            payload: {
+              patientId: patient_id,
+              erasedAt: new Date(ids.nowMs).toISOString(),
+              basis: 'other',
+              scrubbedOps: {},
+            },
           },
-        },
-        {
-          tenantId: ids.tenantId,
-          branchId: ids.branchId,
-          deviceId: ids.deviceId,
-          actorUserId: SYSTEM_PRINCIPAL_ID,
-          nowMs: ids.nowMs,
-        },
-      );
-      reapplied.push(patientRef(patient_id));
+          {
+            tenantId: ids.tenantId,
+            branchId: ids.branchId,
+            deviceId: ids.deviceId,
+            actorUserId: SYSTEM_PRINCIPAL_ID,
+            nowMs: ids.nowMs,
+          },
+        );
+        result.reapplied.push(patientRef(patient_id));
+      }
+      await db.deleteFrom('pending_erasures').where('patient_id', '=', patient_id).execute();
+    } catch {
+      result.failed.push(patientRef(patient_id));
     }
-    await db.deleteFrom('pending_erasures').where('patient_id', '=', patient_id).execute();
   }
-  if (pending.length > 0) await checkpointAfterErasure(db);
-  return reapplied;
+  if (result.reapplied.length > 0) await checkpointAfterErasure(db);
+  return result;
+}
+
+/** How many erasures a restore left owed (for the lasting warning). */
+export async function countOwedErasures(db: Db): Promise<number> {
+  const r = await db
+    .selectFrom('pending_erasures')
+    .select((eb) => eb.fn.countAll<number>().as('n'))
+    .executeTakeFirst();
+  return Number(r?.n ?? 0);
 }
 
 export interface PatientRecordExport {
@@ -105,13 +127,14 @@ export interface PatientRecordExport {
   patient: PatientDetails;
   contacts: Array<{ channel: string; templateId: string; byUserId: string; at: string }>;
   purchases: PatientPurchase[];
+  prescriptions: StoredPrescription[];
 }
 
 /**
  * Subject access: everything held about one patient, as one file for the pharmacist to give or print
  * on request (DPPA; `docs/pilot/PATIENT_PRIVACY_NOTICE.md`). Needs `patients.view` and writes one
  * `patient.accessed` op (scope `export`) first, like every opening of this data. The health details,
- * purchases are read through their own recorded openers.
+ * purchases and prescriptions are read through their own recorded openers.
  */
 export async function exportPatientRecord(
   bus: CommandBus,
@@ -131,11 +154,17 @@ export async function exportPatientRecord(
   const patient = await openPatientDetails(bus, db, { ...ctx, nowMs: nowMs + 1 }, patientId);
   if (!patient) return null;
   const purchases = await openPatientHistory(bus, db, { ...ctx, nowMs: nowMs + 2 }, patientId, 200);
+  const prescriptions = await openPatientPrescriptions(
+    bus,
+    db,
+    { ...ctx, nowMs: nowMs + 3 },
+    patientId,
+  );
   const contacts = await loadPatientContacts(db, ctx.actorUserId, patientId);
   const meta = await exportMetadata(db, 'patient-record', patientRef(patientId), {
     deviceId: ctx.deviceId,
     nowMs,
     actorUserId: ctx.actorUserId,
   });
-  return { meta, patient, contacts, purchases };
+  return { meta, patient, contacts, purchases, prescriptions };
 }

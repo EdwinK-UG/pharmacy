@@ -3,7 +3,7 @@ import type { Kysely } from 'kysely';
 import { parseHlc } from './hlc.js';
 import { formatUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
-import { patientRef, healthFieldsIn, CONSENT_LABELS } from './patients.js';
+import { patientRef, healthFieldsIn, CONSENT_LABELS, rxRef } from './patients.js';
 import { ROLE_LABELS, isRole } from './permissions.js';
 
 /**
@@ -73,6 +73,8 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'patient.accessed': 'patients',
   'patient.contacted': 'patients',
   'patient.erased': 'patients',
+  'prescription.recorded': 'patients',
+  'prescription.dispensed': 'patients',
   'wholesale.invoice_issued': 'wholesale',
   'wholesale.payment_received': 'wholesale',
   'wholesale.return_posted': 'wholesale',
@@ -256,11 +258,19 @@ export function describeOp(type: string, payload: unknown): string {
     }
     case 'patient.accessed': {
       const v = p as LedgerOpPayloadMap['patient.accessed'];
-      return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'export' ? 'the exported record' : 'purchase history'} of patient ${patientRef(v.patientId)}`;
+      return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'history' ? 'purchase history' : v.scope === 'export' ? 'the exported record' : 'prescriptions'} of patient ${patientRef(v.patientId)}`;
     }
     case 'patient.contacted': {
       const c = p as LedgerOpPayloadMap['patient.contacted'];
       return `Contacted patient ${patientRef(c.patientId)} via ${c.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} (${c.templateId})`;
+    }
+    case 'prescription.recorded': {
+      const r = p as LedgerOpPayloadMap['prescription.recorded'];
+      return `Recorded prescription ${rxRef(r.prescriptionId)} (${r.source === 'cloud' ? 'read online, checked by hand' : 'entered by hand'}, ${String(r.items.length)} item${r.items.length === 1 ? '' : 's'})${r.patientId ? ` for patient ${patientRef(r.patientId)}` : ''}`;
+    }
+    case 'prescription.dispensed': {
+      const r = p as LedgerOpPayloadMap['prescription.dispensed'];
+      return `Supplied against prescription ${rxRef(r.prescriptionId)}`;
     }
     case 'patient.erased': {
       const e = p as LedgerOpPayloadMap['patient.erased'];

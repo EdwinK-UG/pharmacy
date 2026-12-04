@@ -59,6 +59,7 @@ import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Icon } from '../ui/Icon.js';
 import { SellPatientBar } from '../patients/SellPatientBar.js';
+import { PrescriptionFlow, type RxCartRequest } from '../patients/PrescriptionFlow.js';
 import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
@@ -208,6 +209,9 @@ export function RetailPos({
   const [customerLabel, setCustomerLabel] = useState('');
   // The retail patient picked on the customer bar (PT1); null for an anonymous or typed-label sale.
   const [patientId, setPatientId] = useState<string | null>(null);
+  // "Photograph prescription" (PT1 part B), and the prescription whose items are in this cart.
+  const [rxOpen, setRxOpen] = useState(false);
+  const [rxId, setRxId] = useState<string | null>(null);
 
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
   // A scanned pack whose batch is not on record: it may be a recalled or never-received batch, so
@@ -862,6 +866,27 @@ export function RetailPos({
         }
         cartApproverRef.current = null;
 
+        // Supplied against a prescription: count it (best effort: the sale is already committed).
+        if (rxId) {
+          try {
+            await bus.dispatch(
+              {
+                type: 'prescription.dispensed',
+                payload: { prescriptionId: rxId, saleId, at: createdAt },
+              },
+              {
+                tenantId: 'ten-local',
+                branchId: 'br-main',
+                deviceId,
+                actorUserId: cashier.id,
+                nowMs,
+              },
+            );
+          } catch {
+            // Already fully dispensed, or the prescription is gone: the pharmacist saw the checklist.
+          }
+        }
+
         // The sale is committed. Printing is best effort: a printer problem is shown in the
         // status line with a retry and can never undo, delay or fail the sale.
         let printNote = '';
@@ -912,6 +937,7 @@ export function RetailPos({
         setPayments([]);
         setCustomerLabel('');
         setPatientId(null);
+        setRxId(null);
         setCustomerOpen(false);
         setTenderOpen(false);
         setStatusBanner(
@@ -974,6 +1000,7 @@ export function RetailPos({
       roundingStep,
       customerLabel,
       patientId,
+      rxId,
       activeShiftId,
       signedInUser?.id,
       tenant,
@@ -1261,6 +1288,33 @@ export function RetailPos({
       if (top) {
         addProductToCart(top.productId, qty);
       }
+    }
+  };
+
+  // An emptied cart no longer belongs to the prescription it was filled from.
+  useEffect(() => {
+    if (cart.length === 0) setRxId(null);
+  }, [cart.length]);
+
+  /** "Add items to cart" from a confirmed prescription: the best catalogue match for each line, in the smallest unit. */
+  const addRxItems = async (requests: RxCartRequest[], prescriptionId: string) => {
+    const missing: string[] = [];
+    for (const r of requests) {
+      const top = (await catalogue.search(r.query, 1))[0];
+      const prod = top ? productsById.get(top.productId) : undefined;
+      if (!top || !prod) {
+        missing.push(r.label);
+        continue;
+      }
+      const smallest = prod.units.reduce(
+        (a, u) => (u.baseQty < a.baseQty ? u : a),
+        prod.units[0] ?? { level: 'unit', baseQty: 1 },
+      );
+      addProductToCart(top.productId, r.qty, undefined, { targetUnitLevel: smallest.level });
+    }
+    setRxId(prescriptionId);
+    if (missing.length > 0) {
+      setSafetyAlert(`Not found in your products: ${missing.join(', ')}. Add them by hand.`);
     }
   };
 
@@ -1704,6 +1758,14 @@ export function RetailPos({
             setPatientId(id);
           }}
           onClose={() => setCustomerOpen(false)}
+          onPrescription={() => setRxOpen(true)}
+        />
+      )}
+      {rxOpen && (
+        <PrescriptionFlow
+          patient={patientId ? { id: patientId, name: customerLabel } : null}
+          onClose={() => setRxOpen(false)}
+          onAddToCart={(reqs, id) => void addRxItems(reqs, id)}
         />
       )}
 

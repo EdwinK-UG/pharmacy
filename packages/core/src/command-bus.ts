@@ -476,7 +476,7 @@ export class CommandBus {
 
       await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
 
-      if (cmd.type.startsWith('patient.')) {
+      if (cmd.type.startsWith('patient.') || cmd.type.startsWith('prescription.')) {
         validatedPayload = (await guardPatientOp(
           trx,
           cmd.type,

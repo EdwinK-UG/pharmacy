@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { CASHIER, openApp, PHARMACIST, seedUsers, switchTo } from './auth-helpers.js';
+import { CASHIER, openApp, PHARMACIST, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 
 /** PR 82 review fixes: consent withdrawal, lookup is create-only, the picker's keyboard, subject access, search speed. */
@@ -117,6 +117,26 @@ test.describe('PT1 review fixes', () => {
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('pos-patient-linked')).toBeVisible();
     await expect(box).toHaveValue('Mary Beta');
+  });
+
+  test('an erasure a restore left owed is finished the next time the app starts', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await openApp(page);
+    await goTo(page, 'nav-patients');
+    await newPatient(page, 'Jane Owed', '0772 000 111');
+    await newPatient(page, 'Mary Stays', '0701 000 222');
+    await page.evaluate(async () => {
+      const w = window as unknown as { __DAWA_TEST_OWE_ERASURE__?: (n: string) => Promise<void> };
+      await w.__DAWA_TEST_OWE_ERASURE__?.('Jane Owed');
+    });
+    await page.reload();
+    await signInOwner(page);
+    await goTo(page, 'nav-patients');
+    await expect(page.getByTestId('patients-row')).toHaveCount(1, { timeout: 20_000 });
+    await expect(page.getByTestId('patients-row')).toContainText('Mary Stays');
+    await expect(page.getByTestId('owed-erasures')).toHaveCount(0);
   });
 
   test('searching 20,000 patients in the browser build, main thread throttled 4x', async ({

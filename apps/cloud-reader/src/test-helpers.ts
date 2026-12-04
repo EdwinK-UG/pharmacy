@@ -103,7 +103,11 @@ export function form(opts: {
 
 /** `proof`: undefined = a good proof for these images; null = none; a string = as given. */
 export async function post(path: string, body: FormData, proof?: string | null): Promise<Request> {
-  const kind: CloudReadKind = path.endsWith('/invoice') ? 'invoice' : 'pack';
+  const kind: CloudReadKind = path.endsWith('/invoice')
+    ? 'invoice'
+    : path.endsWith('/prescription')
+      ? 'prescription'
+      : 'pack';
   const given =
     proof === undefined
       ? await proofFor('lic_PILOTONE0001', NOW, 'dev-1', FORM_IMAGES.get(body) ?? [JPEG], kind)

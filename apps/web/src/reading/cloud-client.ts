@@ -9,6 +9,7 @@ import {
   type CloudErrorBody,
   type CloudInvoiceResponse,
   type CloudPackResponse,
+  type CloudPrescriptionResponse,
   type CloudReadKind,
 } from '@dawa/cloud-reading';
 import { createDeviceProof } from '@dawa/licensing';
@@ -53,7 +54,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<CloudFailure>([
   'server',
 ]);
 
-async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
+async function post<T extends CloudPackResponse | CloudInvoiceResponse | CloudPrescriptionResponse>(
   kind: CloudReadKind,
   images: readonly Blob[],
   identity: CloudIdentity,
@@ -144,4 +145,18 @@ export function readInvoiceInCloud(
   opts: CloudClientOptions = {},
 ): Promise<CloudInvoiceResponse> {
   return post<CloudInvoiceResponse>('invoice', pages, identity, sessionId, opts);
+}
+
+/**
+ * Reads a prescription (up to 3 photos of one prescription, all counted once). The caller has
+ * already checked the patient's consent to online reading (ADR-024): this only sends. The Worker
+ * keeps neither the photos nor the answer.
+ */
+export function readPrescriptionInCloud(
+  photos: readonly Blob[],
+  sessionId: string,
+  identity: CloudIdentity,
+  opts: CloudClientOptions = {},
+): Promise<CloudPrescriptionResponse> {
+  return post<CloudPrescriptionResponse>('prescription', photos, identity, sessionId, opts);
 }

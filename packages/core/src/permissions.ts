@@ -354,6 +354,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
     'patient.contacted': () => [need('patients.lookup', 'Contact a patient')],
     'patient.erased': () => [need('patients.erase', 'Erase a patient record')],
+    // Confirming a prescription is a pharmacist's job (s.20 checks); supplying against it is a sale.
+    'prescription.recorded': () => [need('patients.edit', 'Record a prescription')],
+    'prescription.dispensed': () => [need('sale.create', 'Supply against a prescription')],
     'price_list.upserted': () => [need('catalogue.price', 'Edit a price list')],
     'price_list_item.set': () => [need('catalogue.price', 'Change a price list price')],
     'wholesale.invoice_issued': () => {

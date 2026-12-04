@@ -20,6 +20,10 @@ export class PatientStateError extends Error {
       | 'consent_required'
       | 'contact_consent_required'
       | 'no_phone'
+      | 'cloud_consent_required'
+      | 'image_missing'
+      | 'unknown_prescription'
+      | 'fully_dispensed'
       | 'already_exists',
   ) {
     super(message);
@@ -135,6 +139,53 @@ export async function guardPatientOp<T extends LedgerOpType>(
       }
       return { ...p, scrubbedOps } as LedgerOpPayloadMap[T];
     }
+    case 'prescription.recorded': {
+      const p = payload as LedgerOpPayloadMap['prescription.recorded'];
+      if (p.patientId) {
+        const patient = await requireLivePatient(trx, p.patientId);
+        if (p.source === 'cloud' && patient.consent_cloud_reading !== 1) {
+          throw new PatientStateError(
+            "This prescription was read online, but the patient's consent to online reading is not on file.",
+            'cloud_consent_required',
+          );
+        }
+      } else if (p.source === 'cloud') {
+        throw new PatientStateError(
+          'A prescription read online must be linked to a patient who agreed to online reading.',
+          'cloud_consent_required',
+        );
+      }
+      if (p.imageSha256) {
+        const img = await trx
+          .selectFrom('prescription_images')
+          .select('sha256')
+          .where('sha256', '=', p.imageSha256)
+          .executeTakeFirst();
+        if (!img) {
+          throw new PatientStateError(
+            'The prescription photo is not in the image store.',
+            'image_missing',
+          );
+        }
+      }
+      return payload;
+    }
+    case 'prescription.dispensed': {
+      const p = payload as LedgerOpPayloadMap['prescription.dispensed'];
+      const rx = await trx
+        .selectFrom('prescriptions')
+        .select(['status'])
+        .where('id', '=', p.prescriptionId)
+        .executeTakeFirst();
+      if (!rx) throw new PatientStateError('Unknown prescription.', 'unknown_prescription');
+      if (rx.status === 'fully_dispensed') {
+        throw new PatientStateError(
+          'This prescription has already been fully dispensed.',
+          'fully_dispensed',
+        );
+      }
+      return payload;
+    }
     default:
       return payload;
   }
@@ -143,10 +194,10 @@ export async function guardPatientOp<T extends LedgerOpType>(
 async function requireLivePatient(
   trx: Trx,
   patientId: string,
-): Promise<{ consent_contact: number; phone: string | null }> {
+): Promise<{ consent_contact: number; phone: string | null; consent_cloud_reading: number }> {
   const row = await trx
     .selectFrom('patients')
-    .select(['erased_at', 'consent_contact', 'phone'])
+    .select(['erased_at', 'consent_contact', 'phone', 'consent_cloud_reading'])
     .where('id', '=', patientId)
     .executeTakeFirst();
   if (!row) throw new PatientStateError('Unknown patient.', 'unknown_patient');

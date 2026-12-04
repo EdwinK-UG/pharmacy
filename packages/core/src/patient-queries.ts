@@ -26,6 +26,8 @@ export interface PatientListRow {
   phone: string | null;
   active: boolean;
   consentContact: boolean;
+  /** Whether the patient agreed to online reading of their prescriptions (a consent flag, not health data). */
+  consentCloudReading: boolean;
   lastContactedAt: string | null;
   erased: boolean;
 }
@@ -71,7 +73,14 @@ async function requirePermission(
 function toListRow(
   r: Pick<
     PatientsTable,
-    'id' | 'name' | 'phone' | 'active' | 'consent_contact' | 'last_contacted_at' | 'erased_at'
+    | 'id'
+    | 'name'
+    | 'phone'
+    | 'active'
+    | 'consent_contact'
+    | 'consent_cloud_reading'
+    | 'last_contacted_at'
+    | 'erased_at'
   >,
 ): PatientListRow {
   return {
@@ -80,6 +89,7 @@ function toListRow(
     phone: r.phone,
     active: r.active === 1,
     consentContact: r.consent_contact === 1,
+    consentCloudReading: r.consent_cloud_reading === 1,
     lastContactedAt: r.last_contacted_at,
     erased: r.erased_at !== null,
   };
@@ -174,7 +184,16 @@ export async function loadPatientRow(
   await requirePermission(db, actorUserId, ['patients.lookup', 'patients.view']);
   const r = await db
     .selectFrom('patients')
-    .select(['id', 'name', 'phone', 'active', 'consent_contact', 'last_contacted_at', 'erased_at'])
+    .select([
+      'id',
+      'name',
+      'phone',
+      'active',
+      'consent_contact',
+      'consent_cloud_reading',
+      'last_contacted_at',
+      'erased_at',
+    ])
     .where('id', '=', patientId)
     .executeTakeFirst();
   return r ? toListRow(r) : null;
@@ -189,7 +208,16 @@ export async function findPatientsByPhone(
   await requirePermission(db, actorUserId, ['patients.lookup', 'patients.view']);
   const rows = await db
     .selectFrom('patients')
-    .select(['id', 'name', 'phone', 'active', 'consent_contact', 'last_contacted_at', 'erased_at'])
+    .select([
+      'id',
+      'name',
+      'phone',
+      'active',
+      'consent_contact',
+      'consent_cloud_reading',
+      'last_contacted_at',
+      'erased_at',
+    ])
     .where('phone', '=', e164)
     .where('erased_at', 'is', null)
     .execute();

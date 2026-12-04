@@ -10,6 +10,7 @@ import {
 import { mergedCostPerBaseUnit } from './batch-merge.js';
 import { canonicalJson } from './canonical.js';
 import { ERASED_NAME, normaliseSearchName, scrubbedUpsertPayload } from './patients.js';
+import { retainUntil } from './rx-checklist.js';
 import {
   EXPIRY_TIER_RANK,
   validateOpPayload,
@@ -2302,6 +2303,73 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'prescription.recorded': {
+      const p = validateOpPayload('prescription.recorded', op.payload);
+      await trx
+        .insertInto('prescriptions')
+        .values({
+          id: p.prescriptionId,
+          patient_id: p.patientId ?? null,
+          recorded_at: p.recordedAt,
+          recorded_by: op.actorUserId,
+          source: p.source,
+          image_sha256: p.imageSha256 ?? null,
+          rx_date: p.rxDate ?? null,
+          prescriber_name: p.prescriberName ?? null,
+          prescriber_qualification: p.prescriberQualification ?? null,
+          prescriber_address: p.prescriberAddress ?? null,
+          patient_name: p.patientName ?? null,
+          patient_age: p.patientAge ?? null,
+          patient_address: p.patientAddress ?? null,
+          signed: p.signed ? 1 : 0,
+          repeats_allowed: p.repeatsAllowed,
+          repeat_interval_days: p.repeatIntervalDays ?? null,
+          times_dispensed: 0,
+          status: 'active',
+          notes: p.notes ?? null,
+          checklist_json: JSON.stringify(p.checklist),
+          retain_until: retainUntil(p.recordedAt.slice(0, 10)),
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      let lineNo = 0;
+      for (const item of p.items) {
+        lineNo += 1;
+        await trx
+          .insertInto('prescription_items')
+          .values({
+            id: `${p.prescriptionId}:${String(lineNo)}`,
+            prescription_id: p.prescriptionId,
+            line_no: lineNo,
+            drug: item.drug,
+            strength: item.strength ?? null,
+            form: item.form ?? null,
+            dose: item.dose ?? null,
+            frequency: item.frequency ?? null,
+            duration: item.duration ?? null,
+            quantity: item.quantity ?? null,
+            repeats: item.repeats ?? null,
+            product_id: item.productId ?? null,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      }
+      return;
+    }
+
+    case 'prescription.dispensed': {
+      const p = validateOpPayload('prescription.dispensed', op.payload);
+      // One supply per op; a rebuild adds them up the same way (never "set to", so replay order
+      // cannot lose one).
+      await sql`
+        UPDATE prescriptions
+        SET times_dispensed = times_dispensed + 1,
+            status = CASE WHEN times_dispensed + 1 >= 1 + repeats_allowed THEN 'fully_dispensed' ELSE status END
+        WHERE id = ${p.prescriptionId}
+      `.execute(trx);
+      return;
+    }
+
     case 'expiry.acknowledged': {
       const p = validateOpPayload('expiry.acknowledged', op.payload);
       const tier = EXPIRY_TIER_RANK[p.tier];
@@ -2697,6 +2765,9 @@ export async function rebuildProjections(
     await trx.deleteFrom('expiry_acks').execute();
     await trx.deleteFrom('patient_contacts').execute();
     await trx.deleteFrom('patients').execute();
+    // The photo store is not a projection (a ledger carries no photos): it is left alone.
+    await trx.deleteFrom('prescription_items').execute();
+    await trx.deleteFrom('prescriptions').execute();
     await trx.deleteFrom('alerts').execute();
     await trx.deleteFrom('alert_rules').execute();
     await trx.deleteFrom('shift_cash_events').execute();

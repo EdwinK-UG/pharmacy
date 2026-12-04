@@ -37,7 +37,13 @@ import {
 } from './phone.js';
 import { canonicalJson } from './canonical.js';
 import { computeOpHash, sha256Hex } from './hash-chain.js';
-import { checkpointAfterErasure, exportPatientRecord } from './patient-maintenance.js';
+import {
+  checkpointAfterErasure,
+  countOwedErasures,
+  exportPatientRecord,
+  finishPendingErasures,
+} from './patient-maintenance.js';
+import type { CommandBus } from './command-bus.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { DEFAULT_ROLE_PERMISSIONS, requiredPermissions, roleDecision } from './permissions.js';
@@ -438,7 +444,16 @@ describe('reading patients', () => {
     const h = await seeded();
     const rows = await searchPatients(h.db, CASH, 'jane');
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual(
-      ['active', 'consentContact', 'erased', 'id', 'lastContactedAt', 'name', 'phone'].sort(),
+      [
+        'active',
+        'consentCloudReading',
+        'consentContact',
+        'erased',
+        'id',
+        'lastContactedAt',
+        'name',
+        'phone',
+      ].sort(),
     );
     expect(JSON.stringify(rows)).not.toContain('penicillin');
     const ctx = h.ctx({ actorUserId: CASH });
@@ -1137,6 +1152,58 @@ describe('the system principal and erasure (PR 82 review)', () => {
         h.ctx({ actorUserId: SYSTEM_PRINCIPAL_ID }),
       ),
     ).rejects.toThrow(/backup records and re-applying carried erasures/);
+    h.close();
+  });
+});
+
+describe('owed erasures keep going and stay visible (PR 82 carry-over)', () => {
+  it('one failing id does not stall the others; it stays owed and is reported', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-a', { name: 'Ann Aaa' });
+    await addPatient(h, 'pat-b', { name: 'Bea Bbb' });
+    await addPatient(h, 'pat-c', { name: 'Cy Ccc' });
+    for (const id of ['pat-a', 'pat-b', 'pat-c']) {
+      await h.db
+        .insertInto('pending_erasures')
+        .values({ patient_id: id, restore_id: 'rs-1' })
+        .execute();
+    }
+    const flaky = new Proxy(h.bus, {
+      get(target, prop) {
+        if (prop === 'dispatch') {
+          return (cmd: { type: string; payload: { patientId?: string } }, ctx: never) =>
+            cmd.type === 'patient.erased' && cmd.payload.patientId === 'pat-a'
+              ? Promise.reject(new Error('disk is full'))
+              : (target.dispatch as (c: unknown, x: unknown) => Promise<unknown>)(cmd, ctx);
+        }
+        const v = (target as never as Record<string | symbol, unknown>)[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as CommandBus;
+    const ids = {
+      tenantId: 'ten-pilot',
+      branchId: 'br-main',
+      deviceId: 'dev-t-1',
+      nowMs: TEST_NOW + 99,
+    };
+    const r = await finishPendingErasures(h.db, flaky, ids);
+    expect(r.reapplied).toEqual([patientRef('pat-b'), patientRef('pat-c')]);
+    expect(r.failed).toEqual([patientRef('pat-a')]);
+    expect(await countOwedErasures(h.db)).toBe(1);
+    const rows = await h.db
+      .selectFrom('patients')
+      .select(['id', 'erased_at'])
+      .orderBy('id')
+      .execute();
+    expect(rows.map((x) => [x.id, x.erased_at !== null])).toEqual([
+      ['pat-a', false],
+      ['pat-b', true],
+      ['pat-c', true],
+    ]);
+    // The next attempt (every app start) finishes it.
+    const again = await finishPendingErasures(h.db, h.bus, { ...ids, nowMs: ids.nowMs + 5 });
+    expect(again).toEqual({ reapplied: [patientRef('pat-a')], failed: [] });
+    expect(await countOwedErasures(h.db)).toBe(0);
     h.close();
   });
 });

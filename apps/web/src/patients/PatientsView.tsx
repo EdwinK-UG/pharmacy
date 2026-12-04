@@ -12,6 +12,7 @@ import { getAppLedger } from '../db/client.js';
 import { Banner, Button, FieldLabel, GlassPanel, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { addPatientBasics } from './data.js';
+import { OwedErasuresBanner } from './OwedErasuresBanner.js';
 import { PatientDetailsPanel } from './PatientDetails.js';
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -79,6 +80,8 @@ export function PatientsView() {
           Add patient
         </Button>
       </div>
+
+      <OwedErasuresBanner />
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,22rem)_1fr]">
         <GlassPanel className="space-y-3 p-4">

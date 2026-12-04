@@ -18,9 +18,12 @@ keep_vars = true
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
+# Prescriptions (ADR-024): Sonnet 5.5 as well.
+RX_MODEL = "claude-sonnet-5-5"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
 TRIAL_PACKS_PER_MONTH = "100"
+TRIAL_PRESCRIPTIONS_PER_MONTH = "20"
 # Requests per licence per minute, and a daily ceiling per licence (paid or trial).
 RATE_LIMIT_PER_MINUTE = "20"
 DAILY_CEILING_PER_LICENCE = "600"
@@ -75,8 +78,10 @@ new_sqlite_classes = ["LinkSession"]
 [env.staging.vars]
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
+RX_MODEL = "claude-sonnet-5-5"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
+TRIAL_PRESCRIPTIONS_PER_MONTH = "5"
 RATE_LIMIT_PER_MINUTE = "20"
 DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"

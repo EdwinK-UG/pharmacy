@@ -195,7 +195,14 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
   }
 
   // Free trial: counted per licence id, per calendar month, per kind.
-  const limit = kind === 'pack' ? settings.trialPacks : settings.trialInvoices;
+  const limit =
+    kind === 'pack'
+      ? settings.trialPacks
+      : kind === 'prescription'
+        ? settings.trialPrescriptions
+        : settings.trialInvoices;
+  // The photos of one invoice or one prescription share a session and count once.
+  const multiPage = kind === 'invoice' || kind === 'prescription';
   const month = monthKey(nowMs);
   const countKey = `trial:${id}:${month}:${kind}`;
   const resetsOn = nextMonthStart(nowMs);
@@ -219,7 +226,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
 
   // The pages of an invoice already counted are free against the allowance (not against the
   // global cap, which counts every model call).
-  if (kind === 'invoice' && input.sessionId) {
+  if (multiPage && input.sessionId) {
     const sessionKey = `sess:${id}:${input.sessionId}`;
     const sofar = await usage.get(sessionKey);
     if (sofar > 0) {
@@ -242,11 +249,11 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
 
   const used = await usage.get(countKey);
   if (used >= limit) return denied(used);
-  if (kind === 'invoice' && pages > MAX_PAGES_PER_SESSION) return denied(used);
+  if (multiPage && pages > MAX_PAGES_PER_SESSION) return denied(used);
   if ((await usage.get(globalKey)) + pages > settings.trialGlobalDaily) return busy;
   const nowUsed = await usage.incr(countKey, MONTH_TTL);
   await usage.incr(globalKey, DAY_TTL, pages);
-  const sessionKey = kind === 'invoice' && input.sessionId ? `sess:${id}:${input.sessionId}` : null;
+  const sessionKey = multiPage && input.sessionId ? `sess:${id}:${input.sessionId}` : null;
   if (sessionKey) await usage.incr(sessionKey, SESSION_TTL, pages);
   return {
     ok: true,
