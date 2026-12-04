@@ -9,6 +9,8 @@ import {
   checkpointPosition,
   checkpointStats,
   PROJECTION_TABLES,
+  REPLAY_PROGRESS_EVERY,
+  replayProjections,
   takeCheckpoint,
 } from './projections.js';
 import { expectConverged, runScenario } from './sync-random.testkit.js';
@@ -391,6 +393,34 @@ describe('the journal covers every projection table, and only those can change b
       void other;
     } finally {
       await Promise.all([d.db.destroy(), other.db.destroy()]);
+    }
+  });
+});
+
+describe('replay progress', () => {
+  it('reports 0, every REPLAY_PROGRESS_EVERY ops, and the end', async () => {
+    const d = await newSimDevice('dev0', T0);
+    try {
+      for (let i = 0; i < 3; i++) {
+        await simDispatch(d, {
+          type: 'patient.upserted',
+          payload: {
+            patientId: `pat-${i}`,
+            createdAt: new Date(T0).toISOString(),
+            fields: { name: `Sim Patient ${i}` },
+          },
+        });
+      }
+      const total = (await allOps(d.db)).length;
+      const seen: Array<[number, number]> = [];
+      await d.db.transaction().execute((trx) =>
+        replayProjections(trx, { onProgress: (done, all) => seen.push([done, all]) }),
+      );
+      expect(seen[0]).toEqual([0, total]);
+      expect(seen.at(-1)).toEqual([total, total]);
+      for (const [done] of seen.slice(1, -1)) expect(done % REPLAY_PROGRESS_EVERY).toBe(0);
+    } finally {
+      await d.db.destroy();
     }
   });
 });

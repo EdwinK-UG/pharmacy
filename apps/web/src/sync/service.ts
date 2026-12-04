@@ -41,6 +41,8 @@ export interface SyncStatus {
   replayPending: boolean;
   /** Showing them now (the database is busy for a few seconds). */
   replaying: boolean;
+  /** How far the replay in progress is: ops applied of ops to apply (null when none runs). */
+  replayProgress: { done: number; total: number } | null;
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -60,6 +62,7 @@ const OFF: SyncStatus = {
   received: 0,
   replayPending: false,
   replaying: false,
+  replayProgress: null,
 };
 
 const INTERVAL_MS = 20_000;
@@ -279,16 +282,18 @@ export class SyncService {
     // whatever `isIdle` (the 30 s quiet test) says.
     const idle = asked || stale ? () => !cartIsOpen() : (this.deps.isIdle ?? tillIsIdle);
     if (!idle()) return false;
-    publish({ replaying: true });
+    publish({ replaying: true, replayProgress: null });
     let ran = false;
     try {
-      ran = await this.deps.bus.replayIfDue();
+      ran = await this.deps.bus.replayIfDue((done, total) =>
+        publish({ replayProgress: { done, total } }),
+      );
       if (ran) for (const l of changeListeners) l();
       return ran;
     } finally {
       // Still pending if it did not run (another caller ran it meanwhile, or it failed).
       const pending = ran ? false : await this.deps.bus.replayDue().catch(() => due);
-      publish({ replaying: false, replayPending: pending });
+      publish({ replaying: false, replayPending: pending, replayProgress: null });
     }
   }
 

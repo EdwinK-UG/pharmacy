@@ -699,11 +699,13 @@ export class CommandBus {
    * Runs the deferred replay, if one is due: one transaction, so the till waits for it. Callers
    * run it at an idle moment (no open cart). Returns true when it replayed.
    */
-  async replayIfDue(): Promise<boolean> {
+  async replayIfDue(
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<boolean> {
     return this.db.transaction().execute(async (trx) => {
       if (!(await isReplayDue(trx))) return false;
       const pendingRestore = await readPendingRestoreRows(trx);
-      await replayProjections(trx, { fromCheckpoint: true });
+      await replayProjections(trx, { fromCheckpoint: true, ...(onProgress ? { onProgress } : {}) });
       if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
       return true;
     });

@@ -2838,6 +2838,9 @@ export async function rebuildProjections(
   });
 }
 
+/** How often (in ops) a replay reports its progress. */
+export const REPLAY_PROGRESS_EVERY = 500;
+
 /**
  * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
  * caller's transaction. `rebuildProjections` and the sync ingest (when ops arrive out of order,
@@ -2851,6 +2854,11 @@ export async function replayProjections(
      * instead of from op 1. A full rebuild never does.
      */
     fromCheckpoint?: boolean;
+    /**
+     * Called with (ops applied, ops to apply) before the first op, then every `PROGRESS_EVERY`
+     * ops and at the end, so a long replay can show how far it is.
+     */
+    onProgress?: (done: number, total: number) => void;
   } = {},
 ): Promise<number> {
   const from = options.fromCheckpoint ? await restoreCheckpoint(trx) : null;
@@ -2866,9 +2874,13 @@ export async function replayProjections(
     );
   }
   const rows = await q.orderBy('hlc', 'asc').orderBy('id', 'asc').execute();
-  for (const row of rows) {
-    await applyOpToProjections(trx, rowToOp(row));
+  const report = options.onProgress;
+  report?.(0, rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    await applyOpToProjections(trx, rowToOp(rows[i]!));
+    if (report && (i + 1) % REPLAY_PROGRESS_EVERY === 0) report(i + 1, rows.length);
   }
+  if (report && rows.length % REPLAY_PROGRESS_EVERY !== 0) report(rows.length, rows.length);
   // Every stored op is now shown: a replay sync deferred is no longer due.
   await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
   return rows.length;

@@ -83,6 +83,7 @@ describe('sync status words', () => {
     received: 0,
     replayPending: false,
     replaying: false,
+    replayProgress: null,
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
@@ -342,7 +343,19 @@ describe('deferred replay at idle moments', () => {
       expect(getSyncStatus().replayPending).toBe(true);
       expect(await pcSync.replayIfIdle()).toBe(false); // a cart is open
       idle = true;
+      // The overlay shows how far the replay is: the service publishes each step it reports.
+      const seen: Array<{ done: number; total: number } | null> = [];
+      const replay = pc.bus.replayIfDue.bind(pc.bus);
+      pc.bus.replayIfDue = (onProgress) =>
+        replay((done, total) => {
+          onProgress?.(done, total);
+          seen.push(getSyncStatus().replayProgress);
+        });
       expect(await pcSync.replayIfIdle()).toBe(true);
+      expect(seen.length).toBeGreaterThanOrEqual(2);
+      expect(seen[0]).toMatchObject({ done: 0 });
+      expect(seen.at(-1)!.done).toBe(seen.at(-1)!.total);
+      expect(getSyncStatus().replayProgress).toBeNull();
       const p = await pc.db
         .selectFrom('products')
         .select('lifecycle')

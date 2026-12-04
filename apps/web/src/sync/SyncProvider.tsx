@@ -167,8 +167,24 @@ export function SyncProvider({ children }: { children: ReactNode }) {
             data-testid="sync-replaying"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
           >
-            <div className="ds-glass rounded-xl p-5 text-sm font-medium text-fg-1" data-level="3">
-              Updating from other devices&hellip;
+            <div
+              className="ds-glass w-64 space-y-3 rounded-xl p-5 text-sm font-medium text-fg-1"
+              data-level="3"
+            >
+              <p>Updating from other devices&hellip;</p>
+              {sync.replayProgress && sync.replayProgress.total > 0 && (
+                <>
+                  <progress
+                    className="h-2 w-full"
+                    data-testid="sync-replay-progress"
+                    max={sync.replayProgress.total}
+                    value={sync.replayProgress.done}
+                  />
+                  <p className="text-xs font-normal text-fg-2">
+                    {Math.floor((100 * sync.replayProgress.done) / sync.replayProgress.total)}%
+                  </p>
+                </>
+              )}
             </div>
           </div>
         )}
