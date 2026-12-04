@@ -11,6 +11,7 @@
  * `add`, or dropping a key) makes that test fail.
  */
 import { expect } from 'vitest';
+import { buildUserCreatedPayload } from './auth.js';
 import type { Op } from './ops.js';
 import type { Footprint } from './sync-order.js';
 import { listSyncConflicts, rebuildProjections } from './projections.js';
@@ -784,5 +785,265 @@ it('an alert resolved on one device while another escalated it: one status every
     ).toBeNull();
   } finally {
     await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});
+
+it('a wholesale payment that arrives before the invoice it pays (another device relayed it first)', async () => {
+  const [pc, phone, tab] = await setup(3);
+  if (!pc || !phone || !tab) throw new Error('setup');
+  try {
+    await product(pc);
+    await simDispatch(pc, {
+      type: 'product_unit.upserted',
+      payload: {
+        productId: 'prod-x',
+        level: 'tab',
+        name: 'Tablet',
+        baseQty: 1,
+        sellPriceUgx: 700,
+        splittable: false,
+      },
+    });
+    await receive(pc, 'b1', 50);
+    await simDispatch(pc, {
+      type: 'customer.upserted',
+      payload: { customerId: 'cus-ws', fields: { name: 'Sim Clinic', creditLimitUgx: null } },
+    });
+    for (const d of [phone, tab]) await simIngest(d, await missing(d, pc), d.clockMs);
+    phone.shiftId = 'shift-phone';
+    await shift(phone);
+    phone.clockMs += 10_000;
+    expect(
+      await simDispatch(phone, {
+        type: 'wholesale.invoice_issued',
+        payload: {
+          documentId: 'doc-1',
+          saleId: 'ws-1',
+          number: 'INV-1',
+          deliveryNoteNo: 'DN-1',
+          customerId: 'cus-ws',
+          customerName: 'Sim Clinic',
+          cashierId: 'usr-sim',
+          shiftId: phone.shiftId,
+          subtotalUgx: 1400,
+          discountUgx: 0,
+          taxUgx: 0,
+          totalUgx: 1400,
+          createdAt: new Date(phone.clockMs).toISOString(),
+          lines: [
+            {
+              lineId: 'wl-1',
+              productId: 'prod-x',
+              batchId: 'b1',
+              batchNo: 'BN-b1',
+              expiryDate: '2029-06-30',
+              movementId: 'wm-1',
+              unitLevel: 'tab',
+              qty: 2,
+              qtyBase: 2,
+              unitPriceUgx: 700,
+              discountUgx: 0,
+              costBaseUgx: 100,
+            },
+          ],
+          payments: [],
+          creditUgx: 1400,
+          dueDate: '2026-12-31',
+        },
+      }),
+    ).not.toBeNull();
+    await simIngest(tab, await missing(tab, phone), tab.clockMs);
+    tab.clockMs = phone.clockMs + 20_000;
+    expect(
+      await simDispatch(tab, {
+        type: 'wholesale.payment_received',
+        payload: {
+          paymentId: 'wp-1',
+          customerId: 'cus-ws',
+          method: 'momo_mtn',
+          amountUgx: 1400,
+          receivedAt: new Date(tab.clockMs).toISOString(),
+          allocations: [{ documentId: 'doc-1', amountUgx: 1400 }],
+        },
+      }),
+    ).not.toBeNull();
+    // The PC gets the tablet's payment before the phone's invoice.
+    await simIngest(
+      pc,
+      (await missing(pc, tab)).filter((o) => o.deviceId === 'dev2'),
+      pc.clockMs,
+    );
+    const res = await simIngest(pc, await missing(pc, phone), pc.clockMs);
+    expect(res.replayed).toBe(true);
+    await expectEqualsRebuild(pc);
+    const doc = await pc.db
+      .selectFrom('sales_documents')
+      .select('paid_ugx')
+      .where('id', '=', 'doc-1')
+      .executeTakeFirstOrThrow();
+    expect(doc.paid_ugx).toBe(1400); // the payment is never lost
+  } finally {
+    await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
+  }
+});
+
+it('two devices queue the same message (one dedupe key): the earlier one is kept everywhere', async () => {
+  const [pc, phone, tab] = await setup(3);
+  if (!pc || !phone || !tab) throw new Error('setup');
+  try {
+    const queue = (d: SimDevice, id: string) =>
+      simDispatch(d, {
+        type: 'outbox.queued',
+        payload: {
+          outboxId: id,
+          userId: 'usr-sim',
+          channel: 'sms',
+          toAddress: '+256700000000',
+          kind: 'alert',
+          dedupeKey: 'alert:low_stock:prod-x:sms',
+          alertIds: ['al-1'],
+          notBefore: new Date(d.clockMs).toISOString(),
+          createdAt: new Date(d.clockMs).toISOString(),
+        },
+      });
+    phone.clockMs += 10_000;
+    expect(await queue(phone, 'ob-phone')).not.toBeNull();
+    tab.clockMs += 20_000;
+    expect(await queue(tab, 'ob-tab')).not.toBeNull();
+    await simIngest(pc, await missing(pc, tab), pc.clockMs);
+    const res = await simIngest(pc, await missing(pc, phone), pc.clockMs);
+    expect(res.replayed).toBe(true);
+    await expectEqualsRebuild(pc);
+    const kept = await pc.db.selectFrom('notification_outbox').select('id').execute();
+    expect(kept).toEqual([{ id: 'ob-phone' }]);
+  } finally {
+    await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
+  }
+});
+
+for (const twice of [false, true]) {
+  it(`a pharmacist's duty ended on another device${twice ? ' twice' : ''}, arriving before its start`, async () => {
+    const [pc, phone, tab] = await setup(3);
+    if (!pc || !phone || !tab) throw new Error('setup');
+    try {
+      const ends = new Map<SimDevice, string>();
+      const end = (d: SimDevice) => {
+        ends.set(d, new Date(d.clockMs).toISOString());
+        return simDispatch(d, {
+          type: 'duty.ended',
+          payload: { dutyId: 'duty-1', endedAt: ends.get(d) as string },
+        });
+      };
+      const fast = { N: 2 ** 10, r: 8, p: 1 };
+      // An owner (the first user), who adds the pharmacist and switches duty tracking on.
+      for (const [userId, role] of [
+        ['usr-owner', 'owner'],
+        ['usr-pharm', 'pharmacist'],
+      ] as const) {
+        expect(
+          await simDispatch(pc, {
+            type: 'user.created',
+            payload: await buildUserCreatedPayload(
+              {
+                userId,
+                displayName: `Sim ${role}`,
+                role,
+                pin: '1234',
+                password: 'password-123',
+                createdAt: new Date(pc.clockMs).toISOString(),
+              },
+              { pin: fast, password: fast },
+            ),
+          }),
+        ).not.toBeNull();
+        pc.actorUserId = 'usr-owner';
+      }
+      expect(
+        await simDispatch(pc, {
+          type: 'setting.changed',
+          payload: { key: 'compliance.pharmacistOnDuty', value: 'warn' },
+        }),
+      ).not.toBeNull();
+      for (const d of [pc, phone, tab]) d.actorUserId = 'usr-pharm';
+      for (const d of [phone, tab]) await simIngest(d, await missing(d, pc), d.clockMs);
+      phone.clockMs += 10_000;
+      await simDispatch(phone, {
+        type: 'duty.started',
+        payload: {
+          dutyId: 'duty-1',
+          userId: 'usr-pharm',
+          startedAt: new Date(phone.clockMs).toISOString(),
+        },
+      });
+      await simIngest(tab, await missing(tab, phone), tab.clockMs);
+      if (twice) {
+        await simIngest(pc, await missing(pc, phone), pc.clockMs);
+        pc.clockMs = phone.clockMs + 30_000;
+        expect(await end(pc)).not.toBeNull();
+      }
+      tab.clockMs = phone.clockMs + 60_000;
+      expect(await end(tab)).not.toBeNull();
+      const target = twice ? phone : pc;
+      // The other device hears of the tablet's end before the start (or before the PC's end).
+      await simIngest(
+        target,
+        (await missing(target, tab)).filter((o) => o.deviceId === 'dev2'),
+        target.clockMs,
+      );
+      for (const from of [phone, pc]) {
+        if (from !== target) await simIngest(target, await missing(target, from), target.clockMs);
+      }
+      await expectEqualsRebuild(target);
+      const row = await target.db
+        .selectFrom('duty_sessions')
+        .select('ended_at')
+        .where('id', '=', 'duty-1')
+        .executeTakeFirstOrThrow();
+      expect(row.ended_at).toBe(ends.get(twice ? pc : tab)); // the earlier end wins
+    } finally {
+      await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
+    }
+  });
+}
+
+it('a patient edit that arrives before the patient was created (another device relayed it first)', async () => {
+  const [pc, phone, tab] = await setup(3);
+  if (!pc || !phone || !tab) throw new Error('setup');
+  try {
+    expect(
+      await simDispatch(pc, {
+        type: 'patient.upserted',
+        payload: {
+          patientId: 'pat-1',
+          createdAt: new Date(pc.clockMs).toISOString(),
+          fields: { name: 'Sim Patient Auma', phone: '+256700000002' },
+        },
+      }),
+    ).not.toBeNull();
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    phone.clockMs += 30_000;
+    expect(
+      await simDispatch(phone, {
+        type: 'patient.upserted',
+        payload: { patientId: 'pat-1', fields: { address: 'Sim Road 2' } },
+      }),
+    ).not.toBeNull();
+    // The tablet hears from the phone before the PC.
+    await simIngest(
+      tab,
+      (await missing(tab, phone)).filter((o) => o.deviceId === 'dev1'),
+      tab.clockMs,
+    );
+    const res = await simIngest(tab, await missing(tab, pc), tab.clockMs);
+    expect(res.replayed).toBe(true);
+    await expectEqualsRebuild(tab);
+    const row = await tab.db
+      .selectFrom('patients')
+      .select(['name', 'address', 'created_by'])
+      .where('id', '=', 'pat-1')
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ name: 'Sim Patient Auma', address: 'Sim Road 2', created_by: 'usr-sim' });
+  } finally {
+    await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
   }
 });

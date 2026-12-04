@@ -2,8 +2,12 @@
  * SyncEngine over the in-memory relay (ADR-025). Made-up data only.
  */
 import {
+  canonicalJson,
   CommandBus,
+  computeOpHash,
+  patientScrubDigest,
   rebuildProjections,
+  scrubbedUpsertPayload,
   verifyLedgerIntegrity,
   type CommandContext,
   type LedgerCommand,
@@ -484,5 +488,248 @@ describe('SyncEngine (ADR-025)', () => {
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
     expect(relay.log).toHaveLength(4);
+  });
+});
+
+describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
+  const NAME = 'Sim Patient Nakato';
+
+  async function addPatient(d: Device, id: string, name: string): Promise<void> {
+    await run(d, {
+      type: 'patient.upserted',
+      payload: {
+        patientId: id,
+        createdAt: new Date(d.clockMs).toISOString(),
+        fields: { name, phone: '+256700000001' },
+      },
+    });
+    await run(d, {
+      type: 'patient.upserted',
+      payload: { patientId: id, fields: { address: 'Sim Road 1' } },
+    });
+  }
+
+  async function erase(d: Device, id: string): Promise<void> {
+    await run(d, {
+      type: 'patient.erased',
+      payload: {
+        patientId: id,
+        erasedAt: new Date(d.clockMs).toISOString(),
+        basis: 'patient_request',
+        scrubbedOps: {},
+      },
+    });
+  }
+
+  async function opsText(d: Device): Promise<string> {
+    const rows = await d.db.selectFrom('ops').select('payload').execute();
+    return rows.map((r) => r.payload).join('\n');
+  }
+
+  it('a patient erased while offline reaches the phone scrubbed, vouched by the erase in a later page', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc); // 4 ops, so the patient ops and the erase fall on different pages of 7
+    await addPatient(pc, 'pat-1', NAME);
+    for (let i = 0; i < 6; i += 1) {
+      await run(pc, {
+        type: 'product.upserted',
+        payload: { productId: `prod-x${String(i)}`, fields: { brandName: `Sim X${String(i)}` } },
+      });
+    }
+    await erase(pc, 'pat-1');
+    expect(await opsText(pc)).not.toContain('Nakato');
+    expect((await pc.engine.syncOnce()).blocked).toBeNull();
+    // Only the scrubbed payloads ever left the PC.
+    expect(JSON.stringify(relay.log)).not.toContain('Nakato');
+
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(relay.log.length);
+    expect(await opsText(phone)).not.toContain('Nakato');
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+    const before = await snapshot(phone.db);
+    await rebuildProjections(phone.db);
+    expect(await snapshot(phone.db)).toEqual(before);
+    // The eraser, a device that only saw the scrubbed ops, and a rebuild all agree.
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+    const pcBefore = await snapshot(pc.db);
+    await rebuildProjections(pc.db);
+    expect(await snapshot(pc.db)).toEqual(pcBefore);
+  });
+
+  it('a phone that holds the original scrubs it when the erase arrives', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    expect(await opsText(phone)).toContain('Nakato');
+    await erase(pc, 'pat-1');
+    await pc.engine.syncOnce();
+    expect((await phone.engine.syncOnce()).blocked).toBeNull();
+    expect(await opsText(phone)).not.toContain('Nakato');
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+  });
+
+  it('a scrubbed op with no erase at all is refused as tampering once everything is pulled', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    // Someone empties the patient's record on the relay without an erase.
+    const first = relay.log.find((o) => o.type === 'patient.upserted') as ChainedSyncOp;
+    const p = first.payload as { createdAt?: string };
+    first.payload = scrubbedUpsertPayload('pat-1', p.createdAt);
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'chain', opId: first.id, deviceId: 'dev-pc' });
+    // Stored as a placeholder (it holds no data) while waiting; the block stays every round.
+    expect((await phone.engine.syncOnce()).blocked).toMatchObject({ reason: 'chain' });
+  });
+
+  it('an erase that arrives in a later round clears a scrub that waited for it', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await erase(pc, 'pat-1');
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    // The relay hands out the PC's chain only up to before the erase (as a relay mid-compaction).
+    const at = relay.log.findIndex((o) => o.type === 'patient.erased');
+    const tail = relay.log.splice(at);
+    expect((await phone.engine.syncOnce()).blocked).toMatchObject({ reason: 'chain' });
+    expect(await phone.bus.pendingScrubs()).toHaveLength(2); // both upserts of the patient
+    // A device stopped mid-download is not reported as tampered: the wait is recorded.
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+    relay.log.push(...tail);
+    expect((await phone.engine.syncOnce()).blocked).toBeNull();
+    expect(await phone.bus.pendingScrubs()).toEqual([]);
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it('a forged erase cannot empty another patient: it vouches only for its own patient', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await addPatient(pc, 'pat-2', 'Sim Patient Okello');
+    await erase(pc, 'pat-1');
+    await pc.engine.syncOnce();
+    // Forge: the erase of pat-1 also names pat-2's record, which is emptied; the erase and every
+    // later op are re-hashed so each op's own hash and every link are consistent.
+    const log = relay.log;
+    const victim = log.find(
+      (o) =>
+        o.type === 'patient.upserted' &&
+        (o.payload as { patientId: string; createdAt?: string }).patientId === 'pat-2' &&
+        (o.payload as { createdAt?: string }).createdAt,
+    ) as ChainedSyncOp;
+    const createdAt = (victim.payload as { createdAt?: string }).createdAt;
+    victim.payload = scrubbedUpsertPayload('pat-2', createdAt);
+    const at = log.findIndex((o) => o.type === 'patient.erased');
+    const forged = log[at] as ChainedSyncOp;
+    const fp = forged.payload as { scrubbedOps: Record<string, string> };
+    fp.scrubbedOps[victim.id] = await patientScrubDigest('pat-2', createdAt);
+    for (let i = at; i < log.length; i += 1) {
+      const op = log[i] as ChainedSyncOp;
+      if (i > at) op.prevHash = (log[i - 1] as ChainedSyncOp).hash;
+      op.hash = await computeOpHash(op);
+    }
+    expect(canonicalJson(victim.payload)).not.toContain('Okello');
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'chain', opId: victim.id });
+  });
+
+  it('a forged erase cannot empty a record a device already holds', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await addPatient(pc, 'pat-2', 'Sim Patient Okello');
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await erase(pc, 'pat-1');
+    await pc.engine.syncOnce();
+    const log = relay.log;
+    const victim = log.find(
+      (o) =>
+        o.type === 'patient.upserted' && (o.payload as { patientId: string }).patientId === 'pat-2',
+    ) as ChainedSyncOp;
+    const at = log.findIndex((o) => o.type === 'patient.erased');
+    const forged = log[at] as ChainedSyncOp;
+    (forged.payload as { scrubbedOps: Record<string, string> }).scrubbedOps[victim.id] =
+      await patientScrubDigest('pat-2', (victim.payload as { createdAt?: string }).createdAt);
+    forged.hash = await computeOpHash(forged);
+    await phone.engine.syncOnce();
+    const kept = await phone.db
+      .selectFrom('patients')
+      .select('name')
+      .where('id', '=', 'pat-2')
+      .executeTakeFirstOrThrow();
+    expect(kept.name).toBe('Sim Patient Okello');
+    expect(
+      (
+        await phone.db
+          .selectFrom('ops')
+          .select('payload')
+          .where('id', '=', victim.id)
+          .executeTakeFirstOrThrow()
+      ).payload,
+    ).toContain('Okello');
+  });
+
+  it('withdrawing consent clears health data on every device, whatever order edits arrive in', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await run(pc, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId: 'pat-1',
+        kind: 'records',
+        granted: true,
+        how: 'verbal',
+        recordedAt: new Date(pc.clockMs).toISOString(),
+      },
+    });
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    // Offline: the phone notes an allergy, then (later) the PC records the withdrawal.
+    await run(phone, {
+      type: 'patient.upserted',
+      payload: { patientId: 'pat-1', fields: { allergiesText: 'Sim penicillin' } },
+    });
+    pc.clockMs = phone.clockMs + 60_000;
+    await run(pc, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId: 'pat-1',
+        kind: 'records',
+        granted: false,
+        how: 'verbal',
+        recordedAt: new Date(pc.clockMs).toISOString(),
+      },
+    });
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+    for (const d of [pc, phone]) {
+      const row = await d.db
+        .selectFrom('patients')
+        .select('allergies_text')
+        .where('id', '=', 'pat-1')
+        .executeTakeFirstOrThrow();
+      expect(row.allergies_text).toBeNull();
+    }
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
   });
 });

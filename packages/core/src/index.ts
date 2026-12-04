@@ -506,6 +506,8 @@ export {
   footprintsCommute,
   OP_SCHEMA_VERSION,
   opFootprint,
+  SCRUB_PENDING_PREFIX,
+  UnvouchedScrubError,
   type AccessMode,
   type Footprint,
   type OrderKey,

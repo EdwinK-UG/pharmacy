@@ -111,7 +111,10 @@ one always replays. The listed ones, and why:
 | `eula.accepted` | nothing (its own row) |
 | `duty.started` / `duty.ended` | `create` / `need duty:D` (+ `rw dutyend:D`) |
 | `shift.opened` / `shift.closed` | `create` / `need shift:H` |
-| everything else (wholesale returns, users, roles, licence, restores, counts, patients, ...) | `global` |
+| `patient.upserted` / `patient.consent_recorded` / `patient.erased` | `rw patient:P` (the first upsert creates the row; an erase wipes it and blocks later data) |
+| `patient.contacted` | `add patient:P` (its own contact row, a maximum of the last contact) |
+| `patient.accessed` | nothing (audit only) |
+| everything else (wholesale returns, users, roles, licence, restores, counts, ...) | `global` |
 
 **Unique codes take one coarse key per domain** (`barcode-codes`, `loccodes`): an op can free a code
 its payload does not name (a barcode row re-pointed, a shelf renamed, a product removed), so a
@@ -136,14 +139,17 @@ building from the same ops holds.
   Profiles: `mixed`, `counter` (only commuting ops, for the in-place path), `skewed` (clocks hours
   apart) and `day` (a trading day). 100 scenarios; every device must equal every other AND a rebuild.
 - `sync-conflicts.test.ts` (scenarios in `sync-scenarios.testkit.ts`): one test per known conflict,
-  including the review's barcode re-point, shelf rename and three-device removal, and an alert
-  escalated on one device while resolved on another.
+  including the review's barcode re-point, shelf rename and three-device removal, an alert
+  escalated on one device while resolved on another, a wholesale payment arriving before its
+  invoice, one outbox dedupe key queued on two devices, a duty end arriving before its start (and
+  two ends), and a patient edit arriving before the patient's creation.
 - **`sync-controls.test.ts`: the negative controls, automated.** Each control weakens one footprint
   entry (an `rw` or `need` made `add`, or a key dropped), runs every scenario and 24 random runs with
   that table, and fails unless at least one of them diverges. Covered: delivery `rw unalloc`, sale
   reversal `rw reversal` and `need sale`, the no-stock line's `unalloc`, removal's order keys,
   discontinue's `need product`, GRN `rw inflow`, `rw barcode-codes`, `rw loccodes`, alert status
-  `rw`. Kept without a control because they are covered twice: removal's `rw lifecycle` alone (also
+  `rw`, a payment's `need doc`, `rw outbox-dedupe`, a duty end's `need duty` and `rw dutyend`, and
+  `rw patient`. Kept without a control because they are covered twice: removal's `rw lifecycle` alone (also
   protected by `need product`) and removal's `rw barcode-codes` alone (claims are `rw` themselves);
   `need batch` on a status change and `need shift` on a close cannot be reached (a status change and
   a close always follow what they update on the same device's chain, which arrives in order).
@@ -163,8 +169,10 @@ building from the same ops holds.
 - **Unique codes**: the earliest claim in ledger order keeps a barcode or shelf code; the later
   claim stays in the ledger, is not applied, and is recorded in the **`sync_conflicts`** projection
   (kind, code, winner, loser), derived from the ops like any projection. `listSyncConflicts` returns
-  the ones still open (the losing product has not been given another code; the losing shelf still
-  carries its id); SY3b lists them under Devices & sync and the till warns when a contested code is
+  the ones still open, keyed by the losing **product** (its losing barcode never got a row): open
+  until that product holds a barcode written after the clash (a new one, the losing barcode
+  re-pointed, or the winner's moved to it) or is removed; a losing shelf stays open while it still
+  carries its id as its code; SY3b lists them under Devices & sync and the till warns when a contested code is
   scanned, because scanning it now finds the OTHER product. No ingest or rebuild can throw on a
   clash any more.
 - **Shifts**: a shift is closed only by its own till (`guardShiftClosed`, new). All ops on a shift
@@ -173,19 +181,32 @@ building from the same ops holds.
 - **Erasure on request** (ADR-024, patients): `patient.erased` scrubs the payloads of earlier
   `patient.upserted` ops in place, keeping their stored hashes, and lists them with the digest of
   the placeholder; only a chained erase op vouches for a scrubbed op. Under sync:
-  - a device pushes ops as stored, so a scrubbed op can reach another device. The receiving ingest
-    must verify it by chain link and digest when a `patient.erased` op in the same delivery or
-    already in its ledger vouches for it, as the integrity check does, and a forged "erase" that
-    lists a non-patient op must vouch for nothing;
-  - an erase arriving from another device re-applies the scrub on the receiving device (it is
-    `global`, so a late one replays), so every copy converges to the scrubbed state;
+  - a device pushes ops as stored, so a scrubbed op can reach another device. The ingest
+    (`ingestRemoteOps`) verifies it by chain link and the placeholder digest when a `patient.erased`
+    op, stored or in the same delivery, names it AND it is a `patient.upserted` of that erase's own
+    patient. An erase naming anything else (a sale, another patient's record: forged or damaged)
+    vouches for nothing;
+  - an op that is exactly the placeholder but has no voucher yet (its erase is later in another
+    device's chain, in a later page, or in a compacted relay's base, ADR-026) is stored, checked by
+    link, and recorded as **scrub pending** (`sync_local`); the erase that names it clears it. Once
+    a round has pulled everything the relay holds, any pending one stops sync with a `chain` block
+    naming the op. A placeholder carries no personal data, and a device that already holds the
+    original skips the placeholder as the same op (same id and hash), so a forged erase or a
+    blanked op can never empty a record a device holds. The integrity check accepts a recorded
+    pending scrub by link, so a download interrupted mid-way is not reported as tampering;
+    restores (no `pendingScrubs` option) refuse it;
+  - an erase arriving from another device re-applies the scrub on the receiving device, and an
+    original that arrives after its erase is scrubbed on arrival, before any projection reads it.
+    The erase also drops the patient's field times, so the eraser, every other device and a
+    rebuild hold the same rows;
+  - withdrawing the "keep records" consent clears each health field as a last-writer-wins write of
+    that field (ADR-024 §3): an older edit from another device cannot bring the data back;
+  - tests: `packages/sync/src/engine.test.ts` (offline erase across pages, erase in a later round,
+    no erase, two forged erases, consent withdrawal against an offline edit);
   - the cloud relay still holds the original ops in ciphertext; only the pharmacy's devices hold the
     key.
-  - **Blocking: cloud sync is not switched on for any pharmacy until both ship:** the scrubbed-op
-    verification in the ingest (with tests), and the relay re-upload of erased ranges (ADR-026).
-    Until then an erased op would stop every other device with a `chain` block, and the relay
-    would keep erased personal data. Whichever of the patients change and this one merges second
-    adds the verification.
+  - **Blocking: cloud sync is not switched on for any pharmacy until** the relay re-uploads or
+    compacts erased ranges (ADR-026, SY2b). The scrubbed-op verification has shipped here.
 - **Document numbers**: still `<TYPE>-<4 chars of the device id>-<seq>`. When the ledger shows
   another device whose id ends in the same 4 characters, the device switches to its last 8
   (`documentPrefix`). Device ids are now 8 base-36 characters from the crypto generator; the odds of
