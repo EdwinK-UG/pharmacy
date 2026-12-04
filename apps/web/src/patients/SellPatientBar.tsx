@@ -38,7 +38,15 @@ export function SellPatientBar({
   const [newPhone, setNewPhone] = useState('');
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
+  // The highlighted result (arrow keys) and whether Escape closed the list for what is typed now.
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
   const typed = patientId === null ? label.trim() : '';
+
+  useEffect(() => {
+    setActive(0);
+    setDismissed(false);
+  }, [typed]);
 
   useEffect(() => {
     if (!enabled || typed.length < 2) {
@@ -56,6 +64,7 @@ export function SellPatientBar({
     return () => window.clearTimeout(id);
   }, [typed, enabled, user?.id]);
 
+  const listOpen = enabled && !patientId && hits.length > 0 && !dismissed;
   const phoneCheck = newPhone.trim() === '' ? null : parseUgandaPhone(newPhone);
 
   const startAdd = () => {
@@ -94,11 +103,33 @@ export function SellPatientBar({
           type="text"
           value={label}
           onChange={(e) => onChange(e.target.value, null)}
-          placeholder={
-            enabled
-              ? 'Name or phone (leave blank for anonymous sale)'
-              : 'Name or phone (leave blank for anonymous sale)'
-          }
+          role="combobox"
+          aria-label="Customer"
+          aria-autocomplete="list"
+          aria-expanded={listOpen}
+          aria-controls="pos-patient-listbox"
+          aria-activedescendant={listOpen ? `pos-patient-opt-${String(active)}` : undefined}
+          onKeyDown={(e) => {
+            if (!listOpen) return;
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setActive((i) => Math.min(i + 1, hits.length - 1));
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActive((i) => Math.max(i - 1, 0));
+            } else if (e.key === 'Enter') {
+              const hit = hits[active];
+              if (hit) {
+                e.preventDefault();
+                onChange(hit.name, hit.id);
+              }
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              setDismissed(true);
+            }
+          }}
+          placeholder="Name or phone (leave blank for anonymous sale)"
           autoComplete="off"
           className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
         />
@@ -111,28 +142,31 @@ export function SellPatientBar({
           Done
         </Button>
       </div>
-      {enabled && !patientId && hits.length > 0 && (
+      {listOpen && (
         <ul
           role="listbox"
+          id="pos-patient-listbox"
           aria-label="Matching patients"
           className="space-y-1"
           data-testid="pos-patient-hits"
         >
-          {hits.map((h) => (
-            <li key={h.id}>
-              <button
-                type="button"
-                role="option"
-                aria-selected={false}
-                data-testid="pos-patient-hit"
-                className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--st-ok-soft,rgba(0,0,0,0.05))]"
-                onClick={() => onChange(h.name, h.id)}
-              >
-                <span>{h.name}</span>
-                <span className="text-fg-3">
-                  {h.phone ? formatUgandaPhone(h.phone) : 'no phone'}
-                </span>
-              </button>
+          {hits.map((h, i) => (
+            <li
+              key={h.id}
+              id={`pos-patient-opt-${String(i)}`}
+              role="option"
+              aria-selected={i === active}
+              data-testid="pos-patient-hit"
+              data-active={i === active ? 'true' : undefined}
+              className="flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--st-ok-soft,rgba(0,0,0,0.05))] data-[active=true]:bg-[var(--st-ok-soft,rgba(0,0,0,0.08))] data-[active=true]:font-semibold"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onChange(h.name, h.id);
+              }}
+              onMouseEnter={() => setActive(i)}
+            >
+              <span>{h.name}</span>
+              <span className="text-fg-3">{h.phone ? formatUgandaPhone(h.phone) : 'no phone'}</span>
             </li>
           ))}
         </ul>

@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { canonicalJson } from './canonical.js';
 import { sha256Hex } from './hash-chain.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
@@ -17,7 +17,8 @@ export class PatientStateError extends Error {
       | 'name_required'
       | 'consent_required'
       | 'contact_consent_required'
-      | 'no_phone',
+      | 'no_phone'
+      | 'already_exists',
   ) {
     super(message);
     this.name = 'PatientStateError';
@@ -60,6 +61,11 @@ export async function guardPatientOp<T extends LedgerOpType>(
       if (row?.erased_at) {
         throw new PatientStateError('This patient record was erased and cannot change.', 'erased');
       }
+      if (row && p.createdAt !== undefined) {
+        // `createdAt` marks a create, which is all `patients.lookup` allows: it may not be used to
+        // rewrite a patient that already exists.
+        throw new PatientStateError('This patient already exists.', 'already_exists');
+      }
       if (!row && (p.fields.name === undefined || p.fields.name.trim() === '')) {
         throw new PatientStateError('A patient needs a name.', 'name_required');
       }
@@ -99,6 +105,7 @@ export async function guardPatientOp<T extends LedgerOpType>(
         .selectFrom('ops')
         .select(['id', 'payload'])
         .where('type', '=', 'patient.upserted')
+        .where(sql<boolean>`json_extract(payload, '$.patientId') = ${p.patientId}`)
         .execute();
       const scrubbedOps: Record<string, string> = {};
       for (const o of ops) {

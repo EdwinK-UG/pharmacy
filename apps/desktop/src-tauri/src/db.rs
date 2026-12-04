@@ -66,7 +66,8 @@ pub fn open_connection(path: &Path) -> Result<(Connection, PragmaStatus), String
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
-         PRAGMA foreign_keys = ON;",
+         PRAGMA foreign_keys = ON;
+         PRAGMA secure_delete = ON;",
     )
     .map_err(|e| format!("failed to apply pragmas: {e}"))?;
     let status = read_pragma_status(&conn)?;
@@ -242,6 +243,11 @@ mod tests {
         assert_eq!(status.journal_mode, "wal");
         assert_eq!(status.synchronous, 2); // FULL
         assert_eq!(status.foreign_keys, 1);
+        // Erased patient data must not linger in free pages (ADR-024 section 6).
+        let secure_delete: i64 = conn
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+            .expect("secure_delete");
+        assert!(secure_delete > 0);
 
         run_execute(
             &conn,

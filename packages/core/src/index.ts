@@ -511,3 +511,4 @@ export {
 } from './ops.js';
 export { patientScrubDigest } from './projections.js';
 export * from './patient-queries.js';
+export * from './patient-maintenance.js';

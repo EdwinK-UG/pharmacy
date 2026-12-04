@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { buildUserCreatedPayload } from './auth.js';
 import { listAuditEntries } from './audit.js';
@@ -25,6 +26,7 @@ import {
   normaliseSearchName,
   patientRef,
   renderContactMessage,
+  scrubbedUpsertPayload,
 } from './patients.js';
 import {
   formatUgandaPhone,
@@ -33,7 +35,11 @@ import {
   phoneDigits,
   phoneSearchDigits,
 } from './phone.js';
+import { canonicalJson } from './canonical.js';
+import { computeOpHash, sha256Hex } from './hash-chain.js';
+import { checkpointAfterErasure, exportPatientRecord } from './patient-maintenance.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
+import { generateUlid } from './ulid.js';
 import { DEFAULT_ROLE_PERMISSIONS, requiredPermissions, roleDecision } from './permissions.js';
 import type { Role } from './permissions.js';
 import {
@@ -239,11 +245,17 @@ describe('who may do what', () => {
     }
   });
 
-  it('asks for the edit permission as soon as anything beyond name and phone is touched', () => {
-    const need = (fields: object) =>
-      requiredPermissions('patient.upserted', { patientId: 'p', fields }).map((r) => r.permission);
-    expect(need({ name: 'A', phone: '+256772123456' })).toEqual(['patients.lookup']);
-    expect(need({ name: 'A', address: 'x' })).toEqual(['patients.edit']);
+  it('lookup only creates: any change to an existing patient, even name or phone, needs patients.edit', () => {
+    const need = (fields: object, createdAt?: string) =>
+      requiredPermissions('patient.upserted', {
+        patientId: 'p',
+        ...(createdAt ? { createdAt } : {}),
+        fields,
+      }).map((r) => r.permission);
+    expect(need({ name: 'A', phone: '+256772123456' }, NOW)).toEqual(['patients.lookup']);
+    expect(need({ name: 'A', phone: '+256772123456' })).toEqual(['patients.edit']); // a change
+    expect(need({ phone: '+256772123456' })).toEqual(['patients.edit']);
+    expect(need({ name: 'A', address: 'x' }, NOW)).toEqual(['patients.edit']);
     expect(need({ active: false })).toEqual(['patients.edit']);
     expect(need({ notes: 'x' })).toEqual(['patients.edit']);
   });
@@ -809,3 +821,275 @@ describe('exports and backups include patients', () => {
     h.close();
   });
 });
+
+describe('review fixes (PR 82)', () => {
+  const rename = (h: TestHarness, fields: object, actor: string, createdAt?: string) =>
+    h.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: { patientId: 'pat-1', ...(createdAt ? { createdAt } : {}), fields },
+      },
+      h.ctx({ actorUserId: actor }),
+    );
+
+  it('a cashier cannot rename or re-number an existing patient, nor pass a create over one', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test', phone: '+256772123456' });
+    await consent(h, 'pat-1', 'contact');
+    await expect(rename(h, { phone: '+256701000999' }, CASH)).rejects.toBeInstanceOf(
+      PermissionDeniedError,
+    );
+    await expect(rename(h, { name: 'Someone Else' }, CASH)).rejects.toBeInstanceOf(
+      PermissionDeniedError,
+    );
+    // A "create" of an id that exists is refused, so `createdAt` cannot be used to rewrite a record.
+    await expect(
+      rename(h, { name: 'Someone Else', phone: '+256701000999' }, CASH, NOW),
+    ).rejects.toMatchObject({ code: 'already_exists' });
+    const row = await h.db.selectFrom('patients').selectAll().executeTakeFirstOrThrow();
+    expect([row.name, row.phone]).toEqual(['Jane Test', '+256772123456']);
+    // A pharmacist can.
+    await rename(h, { phone: '+256701000999' }, PHARM);
+    h.close();
+  });
+
+  it('withdrawing the records consent clears the health fields, and a rebuild agrees', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test', phone: '+256772123456' });
+    await consent(h, 'pat-1', 'records');
+    await rename(
+      h,
+      {
+        address: 'Plot 1',
+        allergiesText: 'penicillin',
+        allergyClasses: ['Antibiotics'],
+        chronicConditions: 'asthma',
+        notes: 'private',
+      },
+      PHARM,
+    );
+    await consent(h, 'pat-1', 'records', false);
+    const health = () =>
+      h.db
+        .selectFrom('patients')
+        .select([
+          'allergies_text',
+          'allergy_classes',
+          'chronic_conditions',
+          'notes',
+          'address',
+          'consent_records',
+        ])
+        .executeTakeFirstOrThrow();
+    expect(await health()).toEqual({
+      allergies_text: null,
+      allergy_classes: '[]',
+      chronic_conditions: null,
+      notes: null,
+      address: 'Plot 1', // not health data: kept
+      consent_records: 0,
+    });
+    await rebuildProjections(h.db);
+    expect((await health()).allergies_text).toBeNull();
+    expect((await health()).notes).toBeNull();
+    // Withdrawing a different consent leaves health data alone.
+    await consent(h, 'pat-1', 'records');
+    await rename(h, { notes: 'again' }, PHARM);
+    await consent(h, 'pat-1', 'contact', false);
+    expect((await health()).notes).toBe('again');
+    h.close();
+  });
+
+  /** Appends an op the guard never saw (what a rebuild, a restore or a future sync delivers). */
+  async function forge(h: TestHarness, type: string, payload: unknown): Promise<void> {
+    const last = await h.db
+      .selectFrom('ops')
+      .selectAll()
+      .where('device_id', '=', 'dev-t-1')
+      .orderBy('seq', 'desc')
+      .executeTakeFirstOrThrow();
+    const wall = Number(last.hlc.slice(0, 13)) + 1;
+    const op = {
+      id: generateUlid(wall),
+      tenantId: last.tenant_id,
+      branchId: last.branch_id,
+      deviceId: 'dev-t-1',
+      seq: last.seq + 1,
+      hlc: `${String(wall).padStart(13, '0')}-0000-dev-t-1`,
+      actorUserId: OWNER,
+      type,
+      payload,
+      schemaVersion: 1,
+      prevHash: last.hash,
+    };
+    await h.db
+      .insertInto('ops')
+      .values({
+        id: op.id,
+        tenant_id: op.tenantId,
+        branch_id: op.branchId,
+        device_id: op.deviceId,
+        seq: op.seq,
+        hlc: op.hlc,
+        actor_user_id: op.actorUserId,
+        approver_user_id: null,
+        type: op.type,
+        payload: JSON.stringify(op.payload),
+        schema_version: 1,
+        prev_hash: op.prevHash,
+        hash: await computeOpHash(op),
+      })
+      .execute();
+  }
+
+  it('a forged erase can never scrub, or excuse from the hash check, a sale, a stock op or another patient’s op (rebuild, restore, sync path)', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test', phone: '+256772123456' });
+    await addPatient(h, 'pat-2', { name: 'Mary Keep', phone: '+256701234567' });
+    await h.bus.dispatch(
+      {
+        type: 'sale.completed',
+        payload: {
+          saleId: 'sale-1',
+          number: 'RCP-1',
+          channel: 'retail',
+          cashierId: CASH,
+          patientId: 'pat-1',
+          shiftId: 'shift-t',
+          subtotalUgx: 400,
+          discountUgx: 0,
+          taxUgx: 0,
+          totalUgx: 400,
+          roundingUgx: 0,
+          createdAt: NOW,
+          lines: [
+            {
+              lineId: 'ln-1',
+              productId: 'p-1',
+              batchId: 'b-1',
+              movementId: 'mov-1',
+              unitLevel: 'tablet',
+              qty: 1,
+              qtyBase: 1,
+              unitPriceUgx: 400,
+              discountUgx: 0,
+              costBaseUgx: 200,
+            },
+          ],
+          payments: [{ paymentId: 'pay-1', method: 'cash', amountUgx: 400 }],
+        },
+      },
+      h.ctx({ actorUserId: CASH }),
+    );
+    const ops = await h.db.selectFrom('ops').select(['id', 'type', 'payload']).execute();
+    const idOf = (type: string, needle = '') =>
+      ops.find((o) => o.type === type && o.payload.includes(needle))?.id as string;
+    const sale = idOf('sale.completed');
+    const stock = idOf('batch.received');
+    const other = idOf('patient.upserted', 'pat-2');
+    const sha = await sha256Of(scrubbedFor('pat-2'));
+    const before = Object.fromEntries(ops.map((o) => [o.id, o.payload]));
+
+    await forge(h, 'patient.erased', {
+      patientId: 'pat-1',
+      erasedAt: NOW,
+      basis: 'other',
+      // The forger names a sale, a stock op, another patient's op (with that patient's own
+      // placeholder digest) and, to look real, the patient's own op.
+      scrubbedOps: { [sale]: sha, [stock]: sha, [other]: sha },
+    });
+    await rebuildProjections(h.db);
+
+    const after = Object.fromEntries(
+      (await h.db.selectFrom('ops').select(['id', 'payload']).execute()).map((o) => [
+        o.id,
+        o.payload,
+      ]),
+    );
+    expect(after[sale]).toBe(before[sale]);
+    expect(after[stock]).toBe(before[stock]);
+    expect(after[other]).toBe(before[other]);
+    expect(after[other]).toContain('Mary Keep');
+    expect(
+      (
+        await h.db
+          .selectFrom('patients')
+          .select('name')
+          .where('id', '=', 'pat-2')
+          .executeTakeFirstOrThrow()
+      ).name,
+    ).toBe('Mary Keep');
+    // The sale and stock ops keep their full content-hash check, so the ledger still verifies; the
+    // forged names did not make any of them "link only".
+    const report = await verifyLedgerIntegrity(h.db);
+    expect(report.hashChainErrors).toEqual([]);
+    expect(report.valid).toBe(true);
+    expect(report.linkOnlyOps).toBe(0);
+    h.close();
+  });
+
+  it('turns secure_delete on and can checkpoint after an erasure', async () => {
+    const h = await staffed();
+    const r = await sql<{ secure_delete: number }>`PRAGMA secure_delete`.execute(h.db);
+    expect(Number(r.rows[0]?.secure_delete)).toBeGreaterThan(0);
+    await expect(checkpointAfterErasure(h.db)).resolves.toBeUndefined();
+    h.close();
+  });
+
+  it('search uses the indexes for the name and phone prefix, and treats * ? [ as plain characters', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test', phone: '+256772123456' });
+    await addPatient(h, 'pat-2', { name: 'Ann [x] Star*', phone: '+256701234567' });
+    const plan = async (where: string) =>
+      (
+        await sql<{
+          detail: string;
+        }>`EXPLAIN QUERY PLAN SELECT id FROM patients WHERE ${sql.raw(where)}`.execute(h.db)
+      ).rows
+        .map((r) => r.detail)
+        .join(' | ');
+    expect(await plan("name_search GLOB 'jan*'")).toMatch(
+      /SEARCH patients USING (COVERING )?INDEX idx_patients_name/,
+    );
+    expect(await plan("phone_search GLOB '772*'")).toMatch(
+      /SEARCH patients USING (COVERING )?INDEX idx_patients_phone/,
+    );
+    const names = async (q: string) => (await searchPatients(h.db, CASH, q)).map((r) => r.name);
+    expect(await names('[x]')).toEqual(['Ann [x] Star*']);
+    expect(await names('star*')).toEqual(['Ann [x] Star*']);
+    expect(await names('*')).toEqual([]);
+    expect(await names('?')).toEqual([]);
+    h.close();
+  });
+
+  it('exports one patient’s record for a subject access request, recorded and permission-checked', async () => {
+    const h = await staffed();
+    await addPatient(h, 'pat-1', { name: 'Jane Test', phone: '+256772123456' });
+    await consent(h, 'pat-1', 'records');
+    await rename(h, { allergiesText: 'penicillin' }, PHARM);
+    await expect(
+      exportPatientRecord(h.bus, h.db, h.ctx({ actorUserId: CASH }), 'pat-1'),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+    const out = await exportPatientRecord(h.bus, h.db, h.ctx({ actorUserId: PHARM }), 'pat-1');
+    expect(out?.patient.allergiesText).toBe('penicillin');
+    expect(out?.patient.name).toBe('Jane Test');
+    expect(out?.meta.format).toBe('dawa-export');
+    const scopes = (
+      await h.db
+        .selectFrom('ops')
+        .select('payload')
+        .where('type', '=', 'patient.accessed')
+        .execute()
+    ).map((o) => (JSON.parse(o.payload) as { scope: string }).scope);
+    expect(scopes).toContain('export');
+    expect(scopes).toContain('health');
+    h.close();
+  });
+});
+
+function scrubbedFor(id: string) {
+  return scrubbedUpsertPayload(id, NOW);
+}
+async function sha256Of(v: unknown): Promise<string> {
+  return sha256Hex(canonicalJson(v));
+}

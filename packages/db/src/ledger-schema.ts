@@ -226,6 +226,16 @@ export interface PatientsTable {
   last_contacted_at: string | null;
 }
 
+/**
+ * Erasures a restore must re-apply (PT1, ADR-024 section 6): patient ids (no personal data) that this
+ * PC had erased before a backup older than the erasure replaced its database. Written in the same
+ * transaction as the restore record, emptied once the erasures are re-dispatched.
+ */
+export interface PendingErasuresTable {
+  patient_id: string;
+  restore_id: string;
+}
+
 /** "Contacted via X by user at time" (never the message text). */
 export interface PatientContactsTable {
   id: string;
@@ -764,6 +774,7 @@ export interface LedgerDatabase {
   expiry_acks: ExpiryAcksTable;
   patients: PatientsTable;
   patient_contacts: PatientContactsTable;
+  pending_erasures: PendingErasuresTable;
   notification_prefs: NotificationPrefsTable;
   notification_outbox: NotificationOutboxTable;
   notification_outbox_alerts: NotificationOutboxAlertsTable;
@@ -1684,6 +1695,12 @@ async function addPatients(trx: Trx): Promise<void> {
   await sql`CREATE INDEX IF NOT EXISTS idx_patient_contacts_patient ON patient_contacts (patient_id, at)`.execute(
     trx,
   );
+  await sql`
+    CREATE TABLE IF NOT EXISTS pending_erasures (
+      patient_id TEXT PRIMARY KEY NOT NULL,
+      restore_id TEXT NOT NULL
+    )
+  `.execute(trx);
   const cols = await sql<{ name: string }>`PRAGMA table_info(sales)`.execute(trx);
   if (!cols.rows.some((c) => c.name === 'patient_id')) {
     await sql`ALTER TABLE sales ADD COLUMN patient_id TEXT`.execute(trx);

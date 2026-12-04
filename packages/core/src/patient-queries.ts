@@ -99,30 +99,70 @@ export async function searchPatients(
   const limit = Math.min(Math.max(opts.limit ?? 25, 1), 200);
   const q = normaliseSearchName(query);
   const digits = query.replace(/\D/g, '');
-  let sel = db
-    .selectFrom('patients')
-    .select(['id', 'name', 'phone', 'active', 'consent_contact', 'last_contacted_at', 'erased_at'])
-    .where('erased_at', 'is', null);
-  if (!opts.includeInactive) sel = sel.where('active', '=', 1);
-  if (q !== '') {
-    const escaped = q.replace(/[\\%_]/g, (c) => `\\${c}`);
-    const phoneDigits = digits.length >= 3 ? phoneSearchDigits(query) : '';
-    sel = sel.where((eb) => {
-      const parts = [
-        sql<boolean>`name_search LIKE ${`${escaped}%`} ESCAPE '\\'`,
-        sql<boolean>`name_search LIKE ${`% ${escaped}%`} ESCAPE '\\'`,
-      ];
-      if (phoneDigits !== '') {
-        parts.push(sql<boolean>`phone_search LIKE ${`${phoneDigits}%`}`);
-        // Typing the END of a number is how people read a phone out ("...456").
-        if (phoneDigits.length >= 4)
-          parts.push(sql<boolean>`phone_search LIKE ${`%${phoneDigits}`}`);
-      }
-      return eb.or(parts);
-    });
+  const cols = [
+    'id',
+    'name',
+    'phone',
+    'active',
+    'consent_contact',
+    'consent_cloud_reading',
+    'last_contacted_at',
+    'erased_at',
+  ] as const;
+  const base = () => {
+    let sel = db.selectFrom('patients').select(cols).where('erased_at', 'is', null);
+    if (!opts.includeInactive) sel = sel.where('active', '=', 1);
+    return sel;
+  };
+  if (q === '') {
+    return (await base().orderBy('name_search', 'asc').limit(limit).execute()).map(toListRow);
   }
-  const rows = await sel.orderBy('name_search', 'asc').limit(limit).execute();
-  return rows.map(toListRow);
+  // GLOB is case-sensitive, so it can use the BINARY indexes (`name_search` is already lower case,
+  // `phone_search` is digits). Its special characters are made literal with a one-character class.
+  const lit = q.replace(/[*?[\]]/g, (c) => `[${c}]`);
+  const phoneDigits = digits.length >= 3 ? phoneSearchDigits(query) : '';
+  const found = new Map<string, PatientListRow>();
+  const add = (rows: Parameters<typeof toListRow>[0][]) => {
+    for (const r of rows) if (!found.has(r.id)) found.set(r.id, toListRow(r));
+  };
+  // 1. Fast arms, index range scans: the start of the name, the start of the phone number.
+  add(
+    await base()
+      .where(sql<boolean>`name_search GLOB ${`${lit}*`}`)
+      .orderBy('name_search', 'asc')
+      .limit(limit)
+      .execute(),
+  );
+  if (phoneDigits !== '' && found.size < limit) {
+    add(
+      await base()
+        .where(sql<boolean>`phone_search GLOB ${`${phoneDigits}*`}`)
+        .orderBy('phone_search', 'asc')
+        .limit(limit)
+        .execute(),
+    );
+  }
+  // 2. Slower arms (any later word; the END of a number), only if the fast ones did not fill the list.
+  if (found.size < limit) {
+    add(
+      await base()
+        .where(sql<boolean>`name_search GLOB ${`* ${lit}*`}`)
+        .orderBy('name_search', 'asc')
+        .limit(limit)
+        .execute(),
+    );
+  }
+  if (phoneDigits.length >= 4 && found.size < limit) {
+    add(
+      await base()
+        .where(sql<boolean>`phone_search GLOB ${`*${phoneDigits}`}`)
+        .limit(limit)
+        .execute(),
+    );
+  }
+  return [...found.values()]
+    .sort((x, y) => normaliseSearchName(x.name).localeCompare(normaliseSearchName(y.name)))
+    .slice(0, limit);
 }
 
 /** Name and phone for one patient (the Sell customer bar). */

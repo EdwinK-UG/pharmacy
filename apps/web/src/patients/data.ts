@@ -1,10 +1,14 @@
 import {
+  checkpointAfterErasure,
+  exportPatientRecord,
   generateUlid,
   type LedgerOpPayloadMap,
   PATIENT_ID_PREFIX,
+  patientRef,
   type PatientConsentKind,
   type PatientDetails,
 } from '@dawa/core';
+import { saveFile } from '../files/save-file.js';
 import { deskContext } from '../wholesale/ledger-ctx.js';
 
 /**
@@ -96,6 +100,18 @@ export async function erasePatient(
     },
     ctx,
   );
+  // Fold the log into the file so the erased bytes do not linger (secure_delete is always on).
+  await checkpointAfterErasure(handle.db);
+}
+
+/** One patient's whole record as a file (subject access request). Recorded as an access first. */
+export async function downloadPatientRecord(patientId: string): Promise<string> {
+  const { handle, ctx } = await deskContext();
+  const record = await exportPatientRecord(handle.bus, handle.db, ctx, patientId);
+  if (!record) throw new Error('This patient was not found.');
+  const fileName = `dawa-patient-record-${patientRef(patientId)}-${record.meta.exportedAt.slice(0, 10)}.json`;
+  const saved = await saveFile(fileName, JSON.stringify(record, null, 1), 'application/json');
+  return saved.savedTo ?? saved.fileName;
 }
 
 /** "12/03/2026 14:05" in Kampala time. */

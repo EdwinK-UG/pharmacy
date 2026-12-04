@@ -2222,6 +2222,22 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .where('id', '=', p.patientId)
         .where('erased_at', 'is', null)
         .execute();
+      if (p.kind === 'records' && !p.granted) {
+        // Withdrawing "keep my records" stops the processing of health data: the four health
+        // fields are cleared in the same step (deterministic on replay). The earlier ops still
+        // hold them; erasure on request removes that history too (ADR-024 sections 3 and 6).
+        await trx
+          .updateTable('patients')
+          .set({
+            allergies_text: null,
+            allergy_classes: '[]',
+            chronic_conditions: null,
+            notes: null,
+          })
+          .where('id', '=', p.patientId)
+          .where('erased_at', 'is', null)
+          .execute();
+      }
       return;
     }
 
@@ -2804,11 +2820,21 @@ export async function verifyOpChain(
   }
   // Scrubbed patient ops (erasure on request): vouched for by the chained `patient.erased` op that
   // names them, for the same reason (ADR-024 section 6).
+  // An erase vouches only for `patient.upserted` ops of ITS OWN patient. Anything else it names (a
+  // sale, a stock op, another patient's op: a forged or damaged erase) is ignored here, so that op
+  // keeps its full content-hash check and the ledger reports it if it was changed.
   const scrubbedOps = new Map<string, string>();
+  const byId = new Map(chainedOps.map((o) => [o.id, o]));
   for (const op of chainedOps) {
     if (op.type !== 'patient.erased') continue;
-    const scrubbed = (op.payload as { scrubbedOps?: Record<string, string> }).scrubbedOps ?? {};
-    for (const [id, digest] of Object.entries(scrubbed)) scrubbedOps.set(id, digest);
+    const erased = op.payload as { patientId?: string; scrubbedOps?: Record<string, string> };
+    for (const [id, digest] of Object.entries(erased.scrubbedOps ?? {})) {
+      const named = byId.get(id);
+      const ownUpsert =
+        named?.type === 'patient.upserted' &&
+        (named.payload as { patientId?: string }).patientId === erased.patientId;
+      if (ownUpsert) scrubbedOps.set(id, digest);
+    }
   }
   for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
   return verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });

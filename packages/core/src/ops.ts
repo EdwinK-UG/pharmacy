@@ -1054,7 +1054,7 @@ export const PatientConsentRecordedPayloadSchema = z.object({
 /** Health details or purchase history were opened on screen. One op per opening, no values. */
 export const PatientAccessedPayloadSchema = z.object({
   patientId: z.string().min(1),
-  scope: z.enum(['health', 'history']),
+  scope: z.enum(['health', 'history', 'export']),
   at: z.string().min(1),
 });
 
@@ -1078,7 +1078,7 @@ export const PatientErasedPayloadSchema = z.object({
   basis: z.enum(['patient_request', 'consent_withdrawn', 'other']),
   scrubbedOps: z
     .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
-    .refine((r) => Object.keys(r).length <= 5_000, 'too many scrubbed ops'),
+    .refine((r) => Object.keys(r).length <= 100_000, 'too many scrubbed ops'),
 });
 
 export const OP_PAYLOAD_SCHEMAS = {

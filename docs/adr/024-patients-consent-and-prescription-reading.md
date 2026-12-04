@@ -25,7 +25,7 @@ Five ops (`packages/core/src/ops.ts`), all through the command bus, all in the a
 
 | Op | Who may | Notes |
 |---|---|---|
-| `patient.upserted` | name and phone only: `patients.lookup`; anything else: `patients.edit` | Per-field last-writer-wins like `customer.upserted`. Phone is stored **E.164** (`+256…`); the payload schema refuses anything else. |
+| `patient.upserted` | **creating** a patient with name and phone only: `patients.lookup`; every change to an existing patient, and anything beyond name and phone: `patients.edit` | Per-field last-writer-wins like `customer.upserted`. Phone is stored **E.164** (`+256…`); the payload schema refuses anything else. |
 | `patient.consent_recorded` | `patients.edit` | One consent per op: `records`, `contact`, `cloud_reading`. Who is the op's actor, when is `recordedAt`, how is verbal / written / on screen. |
 | `patient.accessed` | `patients.view` | Written **before** health details or purchase history are shown. No values. |
 | `patient.contacted` | `patients.lookup` | Channel, template id, time. **Never the message.** Refused without the contact consent. |
@@ -43,7 +43,11 @@ and `sales.patient_id` (migration 9). Rebuilding the projections from the ops gi
 | Dispenser, Cashier | yes | | | |
 | Others | | | | |
 
-- `patients.lookup` is **name and phone only**. The brief asked for `patients.view` and
+- `patients.lookup` is **find a patient and add a new one by name and phone, nothing else**. It cannot
+  change an existing patient, not even the name or the number (the next WhatsApp or SMS would go to
+  someone else): a create carries `createdAt`, the command layer refuses `createdAt` on an existing
+  patient, and any other `patient.upserted` needs `patients.edit`. The screen shows the name and phone
+  read-only to lookup users. The brief asked for `patients.view` and
   `patients.edit`; the cashier's "view-limited to name and phone" needs a permission of its own, or
   one flag would give a cashier the health details. So there are two more: `patients.lookup` and
   `patients.erase`.
@@ -60,8 +64,11 @@ Three separate, opt-in consents, none implied by another:
 
 1. **Keep my records.** Required to save health fields (allergies, drug-class tags, long-term
    conditions, notes). Enforced in the command layer (`patient-guards.ts`), not only in the form.
-   Name, phone, sex, date of birth and address can be saved without it. **Clearing** a health field
-   is always allowed, so a withdrawal can remove what was kept.
+   Name, phone, sex, date of birth and address can be saved without it. **Withdrawing it clears the
+   four health fields** (allergies, drug-class tags, conditions, notes) in the projection, in the same
+   step and deterministically on replay, because processing special data has to stop when consent is
+   withdrawn. The earlier ops still hold the old values; **erasure removes that history too** (§6), and
+   the screen says so when the consent is withdrawn.
 2. **Contact me by WhatsApp or SMS.** The buttons exist only with it; the bus refuses
    `patient.contacted` without it, and without a number.
 3. **Read my prescriptions with the online reader.** Recorded here; used by part B.
@@ -80,9 +87,13 @@ others; a test fails if one does). We log "contacted via X by user at time", not
 
 ### 5. Search, history and the Sell screen
 
-`patients.name_search` and `patients.phone_search` (the last nine digits) are indexed. Name matches
-the start of the name or of any word; phone matches typed digits from the start or the end of the
-number. A test searches 20,000 patients inside the 50 ms budget (PLAN §4.1). On Sell, F2 searches as
+`patients.name_search` (lower case) and `patients.phone_search` (the last nine digits) have BINARY
+indexes. Search runs the **fast arms first**, as index range scans with `GLOB 'x*'` (`GLOB` is case
+sensitive, so it can use them; its special characters are made literal): the start of the name, the
+start of the phone number. Only if those do not fill the list does it run the slower arms: a later
+word in the name, and the END of a number (a scan). A test proves the plan uses the indexes
+(`EXPLAIN QUERY PLAN`) and searches 20,000 patients in Node; **a Playwright test measures it in the
+browser build** (SQLite WASM on OPFS) with the main thread throttled 4x. On Sell, F2 searches as
 you type and can add a patient by name and phone without leaving the till. A picked patient is linked
 as `sale.completed.patientId` (**not** copied into `customerId`, which until now held a typed label:
 the name no longer lands in the sales record). Purchase history reads `sales.patient_id`.
@@ -114,15 +125,50 @@ that rule collide with the DPPA. The decision, kept as small as possible:
   record that the person was once here.
 - Needs `patients.erase` (owner; a pharmacist with the owner's PIN). The screen asks for the typed
   word ERASE and a reason.
-- **Backups made before an erasure still hold the data.** Restoring one brings the erased person
-  back until the erase is replayed; the restore screen's wording and the owner's backup deletion
-  are the remedy (`[VALIDATE]` with the owner and counsel: how long old backups may be kept).
+- **Erasures survive a restore.** A restore replaces the whole database, so a backup made before an
+  erasure would bring the person back. Before it replaces the data, the restore reads the ids of the
+  patients this PC has erased (ids only, no personal data) and writes them in the **same transaction
+  as the restore record** (`pending_erasures`). After the restore record is appended it dispatches
+  `patient.erased` again for each one that is live in the restored data, as the system principal
+  (the one op besides backup and alert upkeep it may issue), then empties the table; an interrupted
+  restore finishes this in `repairRestoreRecords`. The restore screen lists the patients it erased
+  again by their short reference (never a name). Tested: back up, erase, restore the old backup, and
+  the patient is still erased with no personal data in the ops. An erasure made on **another**
+  computer cannot be known by this one (see the sync requirement below), and **backup files made
+  before an erasure still hold the data** until the owner deletes them (`[VALIDATE]` with the owner
+  and counsel: how long old backups may be kept).
+- **Scrubbed bytes must not linger on disk.** `PRAGMA secure_delete = ON` is part of the required
+  pragmas in every SQLite build (WASM, native desktop, Node), so freed pages are zeroed, and an erasure
+  folds the log into the file (`wal_checkpoint(TRUNCATE)`; the browser's rollback journal has no log
+  to fold). Cost: deletes and updates write a little more; accepted.
+- **The verifier trusts an erase only for its own patient's `patient.upserted` ops.** A `patient.erased`
+  that names a sale, a stock op, or another patient's op is ignored for those ops: they keep their
+  full content-hash check, and the projection never rewrites them. A forged erase on the path that
+  skips the guard (rebuild, restore, a future sync) therefore cannot scrub or excuse anything but the
+  erased patient's own personal data (tested).
+- **Requirement for Phase 2 sync (ADR-025).** The erase lists only the `patient.upserted` ops the
+  erasing device holds, and the guard recomputes that list from its own ledger. When ops arrive from
+  another device, sync **must**: (a) scrub on arrival any `patient.upserted` for a patient that is
+  already erased (the projection already ignores its data, but the payload would otherwise keep the
+  personal data), including when the erase arrives before the original ops; (b) extend the verifier
+  rule above to the arrival path so that a scrubbed op still verifies by link plus digest; and (c)
+  carry erasures to every device (ids only). This ADR does not implement that; it is specified here for
+  the sync design.
+- A scrubbed op is verified by chain link and payload digest only, so its header fields (actor, time,
+  approver) are not covered by a content hash. That is the same limitation as credentials restored from
+  a backup (ADR-011 §4). Recording a digest of each scrubbed op's header in the erase op would close it;
+  not done here.
 
 ### 7. Export and backup
 
 `patients` and `patient_contacts` are in the whole-data export (behind `data.export`, ADR-012) and
 the backup dumps every table, so they are covered without a list. Op payloads in an export carry
 whatever the ledger carries, so an erased patient is empty there too.
+
+**Subject access.** A per-patient file ("Save this patient's record", `patients.view`) holds the
+details, consents, contact log and purchases, with the export watermark. Saving it writes a
+`patient.accessed` op (scope `export`), as do the openers it uses. The whole-data export is a separate
+owner action and does not record an access per patient.
 
 ## Deviations from PLAN.md
 

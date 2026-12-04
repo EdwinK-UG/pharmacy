@@ -256,7 +256,7 @@ export function describeOp(type: string, payload: unknown): string {
     }
     case 'patient.accessed': {
       const v = p as LedgerOpPayloadMap['patient.accessed'];
-      return `Opened ${v.scope === 'health' ? 'health details' : 'purchase history'} of patient ${patientRef(v.patientId)}`;
+      return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'export' ? 'the exported record' : 'purchase history'} of patient ${patientRef(v.patientId)}`;
     }
     case 'patient.contacted': {
       const c = p as LedgerOpPayloadMap['patient.contacted'];

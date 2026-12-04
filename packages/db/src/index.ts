@@ -24,6 +24,7 @@ export {
   type CustomersTable,
   type PatientsTable,
   type PatientContactsTable,
+  type PendingErasuresTable,
   type PriceListItemsTable,
   type PriceListsTable,
   type SalesDocumentsTable,

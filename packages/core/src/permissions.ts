@@ -30,6 +30,8 @@ export const SYSTEM_PRINCIPAL_OPS: readonly LedgerOpType[] = [
   // sign-in (ADR-011 §5). Neither can sign anyone in or approve anything.
   'backup.completed',
   'ledger.restored',
+  // A restore re-applies the erasures this PC had made before it (ADR-024 section 6).
+  'patient.erased',
 ];
 
 export function isSystemPrincipal(userId: string): boolean {
@@ -127,7 +129,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'wholesale.return': 'Post customer returns',
   'wholesale.credit_override': 'Approve sales over a credit limit',
   'customer.edit': 'Add and edit customer accounts',
-  'patients.lookup': 'Find a patient and add one by name and phone (no health details)',
+  'patients.lookup':
+    'Find a patient and add a new one by name and phone (no health details, no changes to existing records)',
   'patients.view': 'Open patient records, including health details and purchase history',
   'patients.edit': 'Edit patient records, health details and consents',
   'patients.erase': 'Erase (anonymise) a patient record on request',
@@ -337,11 +340,14 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'customer.upserted': () => [need('customer.edit', 'Edit a customer account')],
     'patient.upserted': () => {
       const p = payload as LedgerOpPayloadMap['patient.upserted'];
-      // Name and phone are what the counter needs to find and add a patient. Anything else (date of
-      // birth, address, allergies, notes, switching a record off) is an edit of the record.
-      const counterOnly = Object.keys(p.fields).every((k) => k === 'name' || k === 'phone');
+      // The counter may ADD a patient by name and phone (a create carries `createdAt`). Changing an
+      // existing patient (even only the name or the number: the next WhatsApp or SMS would go to
+      // someone else) is an edit of the record, as is anything beyond name and phone.
+      const counterOnly =
+        p.createdAt !== undefined &&
+        Object.keys(p.fields).every((k) => k === 'name' || k === 'phone');
       return counterOnly
-        ? [need('patients.lookup', 'Add or find a patient')]
+        ? [need('patients.lookup', 'Add a patient')]
         : [need('patients.edit', 'Edit a patient record')];
     },
     'patient.consent_recorded': () => [need('patients.edit', "Record a patient's consent")],

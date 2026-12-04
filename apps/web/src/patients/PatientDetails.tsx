@@ -26,6 +26,7 @@ import { deskContext } from '../wholesale/ledger-ctx.js';
 import { Banner, Button, FieldLabel, Modal, Pill } from '../ui/components.js';
 import { ContactPanel } from './ContactPanel.js';
 import {
+  downloadPatientRecord,
   erasePatient,
   formatWhen,
   recordConsent,
@@ -59,6 +60,8 @@ export function PatientDetailsPanel({
   const [basicsName, setBasicsName] = useState(row.name);
   const [basicsPhone, setBasicsPhone] = useState(row.phone ? formatUgandaPhone(row.phone) : '');
   const [details, setDetails] = useState<PatientDetails | null>(null);
+  // Bumped on every reload so the form below starts again from what is stored.
+  const [detailsVersion, setDetailsVersion] = useState(0);
   const [history, setHistory] = useState<PatientPurchase[] | null>(null);
   const [contacts, setContacts] = useState<
     Array<{ channel: string; templateId: string; byUserId: string; at: string }>
@@ -121,8 +124,19 @@ export function PatientDetailsPanel({
   const reload = useCallback(async () => {
     const { db } = await getAppLedger();
     setDetails(await reloadPatientDetails(db, auth.user?.id, row.id));
+    setDetailsVersion((v) => v + 1);
     onChanged();
   }, [auth.user?.id, onChanged, row.id]);
+
+  const [savedTo, setSavedTo] = useState<string | null>(null);
+  const download = async () => {
+    setError(null);
+    try {
+      setSavedTo(await downloadPatientRecord(row.id));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
 
   const openHistory = async () => {
     setError(null);
@@ -160,6 +174,7 @@ export function PatientDetailsPanel({
               data-testid="pd-name"
               className="ds-input w-full"
               value={basicsName}
+              readOnly={!canEdit}
               onChange={(e) => setBasicsName(e.target.value)}
             />
           </div>
@@ -172,6 +187,7 @@ export function PatientDetailsPanel({
               inputMode="tel"
               placeholder="0772 123 456"
               value={basicsPhone}
+              readOnly={!canEdit}
               onChange={(e) => setBasicsPhone(e.target.value)}
               aria-invalid={phoneCheck !== null && !phoneCheck.ok}
             />
@@ -183,7 +199,12 @@ export function PatientDetailsPanel({
             {phoneCheck?.ok && <p className="mt-1 text-xs text-fg-3">Saved as {phoneCheck.e164}</p>}
           </div>
         </div>
-        {basicsDirty && (
+        {!canEdit && (
+          <p className="text-xs text-fg-3" data-testid="pd-basics-locked">
+            Changing a patient’s name or number is for the pharmacist.
+          </p>
+        )}
+        {canEdit && basicsDirty && (
           <Button
             variant="primary"
             size="sm"
@@ -249,6 +270,7 @@ export function PatientDetailsPanel({
 
       {canView && details && (
         <DetailsForm
+          key={detailsVersion}
           details={details}
           canEdit={canEdit}
           todayIso={todayIsoKampala()}
@@ -307,6 +329,24 @@ export function PatientDetailsPanel({
                 </li>
               ))}
             </ul>
+          )}
+        </section>
+      )}
+
+      {canView && (
+        <section className="space-y-2" aria-label="Copy of the record" data-testid="pd-access">
+          <h4 className="font-semibold">Copy of this record</h4>
+          <p className="text-sm text-fg-3">
+            If the patient asks to see what we hold, save their record as a file to print or hand
+            over. Saving it is recorded.
+          </p>
+          <Button data-testid="pd-download" onClick={() => void download()}>
+            Save this patient’s record
+          </Button>
+          {savedTo && (
+            <p className="text-xs text-fg-3" data-testid="pd-download-done">
+              Saved: {savedTo}
+            </p>
           )}
         </section>
       )}
@@ -608,10 +648,13 @@ function ConsentSection({
   onError: (msg: string | null) => void;
 }) {
   const [how, setHow] = useState<'verbal' | 'written' | 'on_screen'>('verbal');
+  const [clearedNote, setClearedNote] = useState(false);
   const set = async (kind: PatientConsentKind, granted: boolean) => {
     onError(null);
+    setClearedNote(false);
     try {
       await recordConsent(details.id, kind, granted, how);
+      if (kind === 'records' && !granted) setClearedNote(true);
       onChanged();
     } catch (err) {
       onError(errorText(err));
@@ -653,6 +696,12 @@ function ConsentSection({
             <option value="on_screen">on this screen</option>
           </select>
         </div>
+      )}
+      {clearedNote && (
+        <Banner tone="low" data-testid="consent-cleared-note">
+          Consent withdrawn: the allergies, drug classes, conditions and notes were cleared from
+          this record. To also remove them from the saved history, erase the patient below.
+        </Banner>
       )}
       <ul className="space-y-3">
         {PATIENT_CONSENT_KINDS.map((kind) => {

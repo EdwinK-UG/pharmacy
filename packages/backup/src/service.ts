@@ -1,4 +1,11 @@
-import { generateUlid, rebuildProjections, SYSTEM_PRINCIPAL_ID, type CommandBus } from '@dawa/core';
+import {
+  finishPendingErasures,
+  generateUlid,
+  readErasedPatientIds,
+  rebuildProjections,
+  SYSTEM_PRINCIPAL_ID,
+  type CommandBus,
+} from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import {
@@ -159,6 +166,8 @@ export interface RestoreResult {
   keyset: BackupKeyset;
   /** Owners who now need a new PIN and password (credentials are never in a backup). */
   ownerIds: string[];
+  /** Short references (P-XXXXX, never names) of the patients erased again because the backup was older than their erasure. */
+  reappliedErasures: string[];
 }
 
 export async function restoreFromBackup(input: RestoreInput): Promise<RestoreResult> {
@@ -173,12 +182,15 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
   const restoreId = `rs-${generateUlid(nowMs)}`;
   const keyring = keyringOf(opened.header);
   const keyCheck = dataKeyCheck(opened.dataKey);
+  // Erasures made on this PC must survive a backup that is older than them (ADR-024 section 6).
+  const carriedErasures = await readErasedPatientIds(input.db);
   const summary = await replaceDatabase(input.db, snap, {
     restoreId,
     restoredAtMs: nowMs,
     destination: input.destination,
     keyCheck,
     keyring,
+    carriedErasures,
   });
   const bus = await input.makeBus();
   const segs = input.segmentsFor ? await input.segmentsFor(snap.meta, opened.dataKey) : [];
@@ -193,6 +205,7 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
       destination: input.destination,
       keyCheck,
       keyring,
+      carriedErasures,
     };
     await rebuildProjections(input.db, (trx) =>
       writeRestoreRows(trx, snap.meta, stamp, segmentReport.redactedOps),
@@ -210,6 +223,12 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
     deviceId: input.deviceId,
     nowMs: nowMs + 1,
   });
+  const reappliedErasures = await finishPendingErasures(input.db, bus, {
+    tenantId: input.tenantId ?? 'ten-local',
+    branchId: input.branchId ?? 'br-main',
+    deviceId: input.deviceId,
+    nowMs: nowMs + 2,
+  });
   const owners = await sql<{ id: string }>`
     SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY display_name
   `.execute(input.db);
@@ -220,6 +239,7 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
     segments: segmentReport,
     keyset: keysetFromOpened(opened, nowMs),
     ownerIds: owners.rows.map((r) => r.id),
+    reappliedErasures,
   };
 }
 
