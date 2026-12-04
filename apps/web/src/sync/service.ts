@@ -271,7 +271,22 @@ export class SyncService {
         return;
       }
       const refusal = httpRefusal(err);
-      if (refusal && (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)) {
+      if (refusal?.status === 423) {
+        // The vendor is removing (or re-signing) this device's place on the licence (ADR-026):
+        // its requests wait; the next rounds try again by themselves.
+        publish({
+          state: 'idle',
+          offline: false,
+          block: {
+            reason: 'licence',
+            message:
+              'Sync is paused: DawaTill is updating the licence for this device. It starts again by itself; if it has not within an hour, contact DawaTill.',
+          },
+        });
+      } else if (
+        refusal &&
+        (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)
+      ) {
         // The newer revision lists this device too: install it, and the provider restarts sync.
         const oldCopy = /old copy of the licence/i.test(refusal.message);
         if (oldCopy && (await this.tryNewerLicence())) return;

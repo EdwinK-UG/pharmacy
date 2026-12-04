@@ -1318,6 +1318,11 @@ export class TenantSyncCore {
     return row !== undefined && row.exp > now;
   }
 
+  /** The revision number of the newest licence this relay remembers, or null. */
+  async newestRevision(): Promise<number | null> {
+    return (await this.store.get<LicenceRow>('L'))?.rev ?? null;
+  }
+
   async newestLicence(): Promise<string | null> {
     return (await this.store.get<LicenceRow>('L'))?.json ?? null;
   }

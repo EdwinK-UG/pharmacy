@@ -460,6 +460,12 @@ export type SyncErrorCode =
   | 'erased_op'
   /** The pairing code was already claimed by another device (it works for one device only). */
   | 'pairing_used'
+  /** This device is being removed: its requests wait while the vendor settles its bound (423). */
+  | 'device_paused'
+  /** `POST revision` with a revision older than the one the relay holds. */
+  | 'stale_revision'
+  /** The removed device's stated last op is not the relay's head of it (409, with the head). */
+  | 'removal_bound'
   | 'not_enabled'
   | 'server';
 

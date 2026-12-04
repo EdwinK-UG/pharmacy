@@ -412,6 +412,38 @@ describe('removal bound (ADR-026)', () => {
   });
 });
 
+describe('a device paused while the vendor updates the licence', () => {
+  it('says so and does not call it removed', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const paused = (): never => {
+        const err = new Error(
+          'This device is paused while the vendor updates the licence',
+        ) as Error & {
+          status: number;
+        };
+        err.name = 'SyncHttpError';
+        err.status = 423;
+        throw err;
+      };
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: { relayId: 'cloud:test', kind: 'cloud', push: paused, pull: paused },
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      const block = getSyncStatus().block;
+      expect(block?.message).toMatch(/Sync is paused: DawaTill is updating the licence/);
+      expect(block?.message).not.toMatch(/no longer on the pharmacy's licence/);
+      sync.stop();
+    } finally {
+      await pc.db.destroy();
+    }
+  });
+});
+
 describe('changes already held beyond a removal bound (ADR-026)', () => {
   it('are counted, flagged as a warning, never changed', async () => {
     const ph = await ledger('dev-web-ph000002');

@@ -263,7 +263,11 @@ export class TenantSync {
     const device = who.deviceId;
     // Being removed from the licence: the vendor's tool is settling its bound (`revision`).
     if (await core.isFrozen(device, now)) {
-      return refuse(401, 'licence_invalid', 'This device is being removed from the licence');
+      return refuse(
+        423,
+        'device_paused',
+        'This device is paused while the vendor updates the licence',
+      );
     }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
@@ -638,6 +642,16 @@ export class TenantSync {
     });
     if (!v.ok || v.licence.licenceId !== core.tenant) {
       return refuse(400, 'invalid_request', 'Not a licence for this pharmacy');
+    }
+    // Only a revision NEWER than the one this relay holds can change anything (a licence file is
+    // not secret: re-posting an old one must not freeze a device that was added back since). The
+    // same revision again is a no-op.
+    const held = await core.newestRevision();
+    if (held !== null && v.licence.revision < held) {
+      return refuse(409, 'stale_revision', 'A newer licence revision is already here');
+    }
+    if (held !== null && v.licence.revision === held) {
+      return reply(200, { revision: held });
     }
     // A device newly removed with a bound (ADR-026): the bound must be the head this relay holds
     // of that device, or the tills would refuse ops it already took (or take ops beyond). When it

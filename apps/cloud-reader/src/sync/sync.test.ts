@@ -1058,7 +1058,7 @@ describe('licence fetch for a newly added device', () => {
     });
     await expect(
       relay.push('dev-2', await chain('dev-2', 4, 1, ops[2]!.hash, TENANT)),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ status: 423, code: 'device_paused' });
     // The other tills keep syncing on the revision they have (the mark did not move).
     expect((await rig.send(await rig.req({ path: '/v1/sync/heads' }))).status).toBe(200);
     // Re-signed with that head: taken, and now the old revision is refused.
@@ -1086,6 +1086,28 @@ describe('licence fetch for a newly added device', () => {
       expect(await res.json()).toMatchObject({ error: { seq: 5, hash: ops[4]!.hash } });
     }
     expect((await postRevision(rig, removing(4, [bound(5, ops[4]!.hash)]))).status).toBe(200);
+  });
+
+  it('an old revision re-posted is refused before any bound check: no freeze (MUST #105 r2)', async () => {
+    const rig = syncRig();
+    const relay = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await relay.push('dev-2', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    const removal = removing(2, [bound(3, ops[2]!.hash)]);
+    expect((await postRevision(rig, removal)).status).toBe(200);
+    // Added back; it pushes on.
+    const back = syncLicence({ revision: 3 });
+    expect((await postRevision(rig, back)).status).toBe(200);
+    const again = asOpRelay(await rig.client('dev-2', KEY, back));
+    expect(await again.push('dev-2', ops.slice(0, 4))).toEqual({ acceptedSeq: 4 });
+    // Anyone re-posts the old removal (licence files are not secret): refused, nothing frozen.
+    const replay = await postRevision(rig, removal);
+    expect(replay.status).toBe(409);
+    expect(await replay.json()).toMatchObject({ error: { code: 'stale_revision' } });
+    expect(await again.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    // The current revision posted again: a no-op.
+    expect((await postRevision(rig, back)).status).toBe(200);
+    expect(await again.push('dev-2', [])).toEqual({ acceptedSeq: 5 });
   });
 
   it('revision hand-overs never use up the licence fetches (separate buckets)', async () => {
