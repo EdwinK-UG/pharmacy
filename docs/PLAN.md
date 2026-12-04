@@ -650,7 +650,7 @@ citation). It never nags.
    prices from markup rules (the owner accepts all or edits), records the supplier payable, and
    archives the original document.
 7. **Learn.** Corrections update supplier templates and item aliases. With consent, the image
-   plus the verified JSON are stored as training data (§5.5).
+   plus the verified JSON are stored as training data (§5.5, §5.5.1).
 
 **Target [VALIDATE in Phase 0]:** A 20-line invoice from a *known* supplier is verified and
 posted in **under 2 minutes**, vs an estimated 15–20 minutes of manual typing.
@@ -740,6 +740,102 @@ interface Extractor {
   collect these examples.
 - Phase 4: run a LoRA fine-tune of the chosen small VLM on Ugandan pharmacy invoices and pack
   photos, then ship it as a model update. This costs little compared with training from scratch.
+- Collection is planned ahead of training, in §5.5.1.
+
+#### 5.5.1 Planned: invoice training-data collection
+
+**Status:** planned. It brings forward the *collection* half of §5.5, for about one week of
+work, so the data starts accumulating early. It is scheduled straight after the cloud sync
+work for phones (ADR-025/026), which is being built ahead of the §15 phase order.
+Training itself stays in Phase 4.
+
+**Context.**
+- Today, invoice photos that the on-device tiers cannot read go to the **online reader** when
+  the pharmacy has the `cloud-reading` feature. The online reader is a Cloudflare Worker that
+  calls a third-party AI provider (ADR-022). That is a deliberate, opt-in exception to §5.2
+  T3's "own inference server".
+- This section is how we get *to* T3: the collected data trains the open-weight model that T3
+  will host.
+
+**What is collected.** One *page record* per confirmed invoice page that has an image:
+- photos read by any tier (T1, T2 or the online reader);
+- rendered pages of a digital PDF.
+
+CSV/XLSX imports have no image and are not collected. Each page record holds:
+- the page image, at a 1600 px long edge in JPEG;
+- the lines the pharmacist confirmed on the GRN;
+- which fields the pharmacist corrected;
+- the supplier template id.
+
+The app adds no user names. **Prescriptions and anything linked to a patient are never
+collected.**
+
+**What a photo may still show, and the safeguards.**
+- An invoice photo can show signatures, stamps, staff phone numbers or handwritten notes. The
+  confirmed lines carry the pharmacy's supplier prices, which are commercially sensitive.
+- **Safeguards:**
+  - The review screen has an **"Exclude this page from training"** switch.
+  - Page records are only ever used to train and test the reader. They are never shown to
+    another pharmacy and never used for price comparison.
+  - Access is limited to the Worker and to the training job.
+
+**Consent.**
+- Two separate things must both be true:
+  - the licence carries the `training-data` feature (§14.4), meaning the vendor offers it to
+    this pharmacy;
+  - the pharmacy **owner** has switched collection on in the app, which is audited and named
+    in the DPPA privacy notice.
+- It is off by default, and it is unavailable in zero-knowledge mode (§3.4), because it sends
+  readable images.
+- **Withdrawing consent:**
+  - All of that pharmacy's page records are deleted within 30 days, including any in the
+    held-out test set. They are stored under one prefix per licence. The bucket keeps no
+    backups or versions.
+  - Models already trained are not recalled. The next monthly retraining excludes the
+    withdrawn data.
+  - The consent text says both of these.
+
+**Where it is stored: Cloudflare R2, not Google Drive.**
+- **R2** is a private bucket in our existing Cloudflare account, written only by the reader
+  Worker.
+  - Free tier **[VALIDATE before build]**: 10 GB of storage per account, no download fees, then
+    about US$0.015 per GB a month. 10 GB is about 20,000–30,000 pages.
+  - The free tier is shared with R2 attachments (§3.3). The Worker therefore stops collecting
+    when the **whole account** reaches 9 GB and raises an alert, so nothing is billed without
+    a decision.
+  - **[VALIDATE before build]** Cloudflare may ask for a card on file to switch R2 on.
+  - **[VALIDATE before build]** Choose the bucket location, and confirm the DPPA position on
+    cross-border storage, as for the online reader.
+- **Google Drive was rejected.**
+  - The server would need a standing login to the owner's personal Drive, which is broad access
+    to personal files. The free 15 GB is shared with Gmail. Other pharmacies' records would sit
+    in a personal account.
+  - A Workspace or service account avoids the personal login. It still adds a second storage
+    processor and a second set of credentials to guard, and gives nothing R2 does not.
+  - The pharmacy's *own* backups to its *own* Drive (Phase 1) are a different case and stay as
+    they are.
+
+**Test set.**
+- Before any training, a held-out set of page records is frozen and never trained on.
+- Every new model is accepted only if it passes a pre-registered "no worse than the current
+  reader" test on that set. That test pairs the same pages across models, uses an
+  invoice-clustered bootstrap confidence interval, and has a small fixed non-inferiority
+  margin.
+- The A/B evaluation script being added for the online reader's reply format does exactly
+  this, and it is reused.
+
+**Training plan (Phase 4).**
+- The first LoRA fine-tune of a small open-weight vision model starts at about 1,000 confirmed
+  pages **[VALIDATE in Phase 4]**. After that it is retrained monthly, or when data has grown by
+  about 20%.
+- It is deployed as a hybrid:
+  - our model reads first;
+  - the online reader is the fallback when arithmetic checks fail or confidence is low.
+- Hosting a GPU model costs more than the online reader until volume is high, roughly 50–100+
+  busy pharmacies **[VALIDATE in Phase 4]**. So the switch is a cost decision made on measured
+  numbers.
+- **[VALIDATE in Phase 4]** Check the AI provider's terms on training with its outputs.
+  Pharmacist-corrected labels are the pharmacy's own.
 
 ### 5.6 Phase-0 evaluation harness (must exist before choosing models)
 
@@ -1818,6 +1914,9 @@ patients and our reputation, and it is consistent with the Data Protection and P
   branded-build trigger. It also has an internal admin console for us.
 - **Phase 1** only needs a CLI that issues and signs licences offline. The service comes in
   Phase 3, before selling at scale.
+- **Planned feature `training-data`** (§5.5.1). It offers invoice training-data collection to
+  a pharmacy. The owner must still switch collection on in the app. It needs an issue-time
+  option like `--cloud-reading`, and `DEFAULT_FEATURES` stays unchanged.
 
 ---
 
