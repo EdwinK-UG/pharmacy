@@ -413,9 +413,11 @@ describe('replay progress', () => {
       }
       const total = (await allOps(d.db)).length;
       const seen: Array<[number, number]> = [];
-      await d.db.transaction().execute((trx) =>
-        replayProjections(trx, { onProgress: (done, all) => seen.push([done, all]) }),
-      );
+      await d.db
+        .transaction()
+        .execute((trx) =>
+          replayProjections(trx, { onProgress: (done, all) => seen.push([done, all]) }),
+        );
       expect(seen[0]).toEqual([0, total]);
       expect(seen.at(-1)).toEqual([total, total]);
       for (const [done] of seen.slice(1, -1)) expect(done % REPLAY_PROGRESS_EVERY).toBe(0);
