@@ -170,6 +170,19 @@ export class SyncEngine {
     }
     report.blocked = await this.pull(report);
     if (report.blocked) return report;
+    // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
+    // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
+    const unvouched = (await this.bus.pendingScrubs())[0];
+    if (unvouched) {
+      report.blocked = {
+        reason: 'chain',
+        message:
+          'A patient record from another device was emptied without an erase that allows it. Contact support.',
+        opId: unvouched.opId,
+        deviceId: unvouched.deviceId,
+      };
+      return report;
+    }
     report.blocked = await this.push(report);
     if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
     return report;
@@ -206,6 +219,7 @@ export class SyncEngine {
           const res = await this.bus.ingestRemoteOps(accept.map(toOp), this.now(), {
             replay: this.replay,
             maxAheadMs: MAX_AHEAD_MS,
+            pendingScrubs: true,
             ...(block
               ? {}
               : {

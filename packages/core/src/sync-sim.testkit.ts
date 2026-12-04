@@ -39,6 +39,8 @@ export interface SimDevice {
   clockMs: number;
   shiftId: string;
   seqCounter: number;
+  /** Who acts on this device (default `usr-sim`). */
+  actorUserId?: string;
 }
 
 export const SIM_TENANT = 'ten-sim';
@@ -61,7 +63,7 @@ export function simCtx(d: SimDevice): CommandContext {
     tenantId: SIM_TENANT,
     branchId: SIM_BRANCH,
     deviceId: d.id,
-    actorUserId: 'usr-sim',
+    actorUserId: d.actorUserId ?? 'usr-sim',
     nowMs: d.clockMs,
   };
 }
