@@ -10,12 +10,14 @@ import {
   bootstrapDiff,
   callCost,
   callCounts,
+  damerauLevenshtein,
   descSimilarity,
   headerCounts,
   pageHeaderStates,
   parseTruthDate,
   placebo,
   supplierMatches,
+  supplierTokensMatch,
   truthDateIssues,
   truthHeader,
   withHeader,
@@ -883,4 +885,58 @@ test('loading truth counts unscorable and suspicious dates and totals, without t
   assert.deepEqual(r.headerUnscorable, { invoice_date: 1, total: 1 });
   assert.deepEqual(r.headerWarnings, { date_year_out_of_range: 2, date_yymmdd_like: 1 });
   assert.ok(!JSON.stringify(r.headerUnscorable).includes('scrawl'));
+});
+
+test('Damerau-Levenshtein: insert, delete, substitute and a swap of neighbours are 1 each', () => {
+  assert.equal(damerauLevenshtein('pharmacy', 'pharmacy'), 0);
+  assert.equal(damerauLevenshtein('phamracy', 'pharmacy'), 1); // swap
+  assert.equal(damerauLevenshtein('pharmcy', 'pharmacy'), 1); // delete
+  assert.equal(damerauLevenshtein('pharmmacy', 'pharmacy'), 1); // insert
+  assert.equal(damerauLevenshtein('pharnacy', 'pharmacy'), 1); // substitute
+  assert.equal(damerauLevenshtein('', 'abc'), 3);
+  assert.equal(damerauLevenshtein('zorbex', 'quillon'), 7);
+});
+
+test('supplier tokens: 1 edit, or 2 when both are at least 7 characters long', () => {
+  assert.ok(supplierTokensMatch('pharmacy', 'phamracy')); // 1 (swap)
+  assert.ok(supplierTokensMatch('zorbex', 'zorbxx')); // 1 (substitute)
+  // Two edits are too many for a short token ...
+  assert.equal(damerauLevenshtein('kitoro', 'kitaru'), 2);
+  assert.ok(!supplierTokensMatch('kitoro', 'kitaru'));
+  // ... but allowed when both tokens have 7 or more characters.
+  assert.equal(damerauLevenshtein('wholesalers', 'wholesalxxs'), 2);
+  assert.ok(supplierTokensMatch('wholesalers', 'wholesalxxs'));
+  assert.ok(supplierTokensMatch('distributor', 'distrubutor')); // 1
+  // One short token keeps the strict limit.
+  assert.equal(damerauLevenshtein('zorbexx', 'zorbxxx'), 1);
+  assert.equal(damerauLevenshtein('zorbexx', 'zxrbxxx'), 2);
+  assert.ok(!supplierTokensMatch('zorbexx', 'zxrb'));
+  assert.ok(!supplierTokensMatch('distributor', 'distillery'));
+  assert.ok(!supplierTokensMatch('zorbex', 'quillon'));
+});
+
+test('supplier: a misprint copied from the invoice still matches the corrected truth (made-up names)', () => {
+  assert.ok(supplierMatches('Zorbex Pharmacy', 'Zorbex Phamracy'));
+  assert.ok(supplierMatches('Zorbex Pharmacy Ltd, Plot 9 Kitoro Road', 'ZORBEX PHAMRACY LIMITED'));
+  assert.ok(supplierMatches('Zorbex Wholesale Distributors', 'Zorbex Wholesale Distrubutors'));
+  // Different names stay different.
+  assert.ok(!supplierMatches('Zorbex', 'Quillon'));
+  assert.ok(!supplierMatches('Zorbex Pharmacy', 'Quillon Pharmacy'));
+  // The earlier rules still hold: one shared word does not match a longer name.
+  assert.ok(!supplierMatches('Medical', 'Zorbex Medical Supplies Kitoro'));
+  assert.ok(!supplierMatches('Zorbex Pharmacy', 'Zorbex Supplies Kitoro Quillon'));
+  // A token of the longer name is not matched twice.
+  assert.ok(!supplierMatches('Zorbex Zorbes Quillon', 'Zorbex Medical Supplies Kitoro'));
+});
+
+test('supplier tokens shorter than 4 characters must match exactly', () => {
+  assert.equal(damerauLevenshtein('abc', 'abd'), 1);
+  assert.ok(!supplierTokensMatch('abc', 'abd'));
+  assert.ok(!supplierTokensMatch('abc', 'abcd')); // one edit, but one side is short
+  assert.ok(supplierTokensMatch('abc', 'abc'));
+  // From 4 characters the one-edit tolerance applies again.
+  assert.ok(supplierTokensMatch('abcd', 'abce'));
+  // So a short name differing by a letter is a different supplier (made-up).
+  assert.ok(!supplierMatches('Zob Pharmacy', 'Zod Pharmacy'));
+  assert.ok(supplierMatches('Zorbex Pharmacy', 'Zorbex Phamracy'));
 });

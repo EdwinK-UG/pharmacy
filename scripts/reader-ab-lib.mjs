@@ -451,28 +451,74 @@ export function parseTruthDate(raw) {
 
 const SUPPLIER_SUFFIXES = new Set(['ltd', 'limited', 'co', 'company', 'u', 'uganda']);
 
+/** Damerau-Levenshtein distance (insert, delete, substitute, swap two neighbours, each 1). */
+export function damerauLevenshtein(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const d = Array.from({ length: n + 1 }, (_, i) => {
+    const row = new Array(m + 1).fill(0);
+    row[0] = i;
+    return row;
+  });
+  for (let j = 0; j <= m; j++) d[0][j] = j;
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return d[n][m];
+}
+
 /**
- * Supplier names match by token containment: case and punctuation ignored, common legal suffixes
- * (ltd, limited, co, company, (u), uganda) dropped, and the shorter token set must be at least
+ * Two supplier tokens match when they are within 1 edit, or 2 when both are 7+ characters long;
+ * a token shorter than 4 characters must match exactly.
+ */
+export function supplierTokensMatch(x, y) {
+  if (x === y) return true;
+  // A token shorter than 4 characters ("abc" vs "abd") must match exactly: one edit changes too much.
+  if (x.length < 4 || y.length < 4) return false;
+  const allowed = Math.min(x.length, y.length) >= 7 ? 2 : 1;
+  return damerauLevenshtein(x, y) <= allowed;
+}
+
+/**
+ * Supplier names match by fuzzy token containment: case and punctuation ignored, common legal
+ * suffixes (ltd, limited, co, company, (u), uganda) dropped, tokens compared by
+ * supplierTokensMatch (a misprint on the invoice, copied faithfully, differs from the truth's
+ * corrected spelling by a letter or a swap), and the shorter token set must be at least
  * SUPPLIER_CONTAINMENT_THRESHOLD inside the longer (the truth often adds an address or a suffix).
- * When the longer name has several tokens, at least 2 must be shared, or half of the longer's.
+ * Each token of the longer name is matched at most once. When the longer name has several tokens,
+ * at least 2 must be shared, or half of the longer's.
  */
 export function supplierMatches(truth, pred) {
   const tokens = (s) => {
     const all = descTokens(s);
     const kept = all.filter((t) => !SUPPLIER_SUFFIXES.has(t));
-    return new Set(kept.length > 0 ? kept : all);
+    return [...new Set(kept.length > 0 ? kept : all)];
   };
   const a = tokens(truth);
   const b = tokens(pred);
-  if (a.size === 0 || b.size === 0) return false;
-  const [short, long] = a.size <= b.size ? [a, b] : [b, a];
+  if (a.length === 0 || b.length === 0) return false;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  const used = new Set();
   let inside = 0;
-  for (const t of short) if (long.has(t)) inside++;
-  if (inside / short.size < SUPPLIER_CONTAINMENT_THRESHOLD) return false;
+  for (const t of short) {
+    // An exact token wins over a near one, so a name is not matched twice to a lookalike.
+    let at = long.findIndex((u, i) => !used.has(i) && u === t);
+    if (at < 0) at = long.findIndex((u, i) => !used.has(i) && supplierTokensMatch(t, u));
+    if (at >= 0) {
+      used.add(at);
+      inside++;
+    }
+  }
+  if (inside / short.length < SUPPLIER_CONTAINMENT_THRESHOLD) return false;
   // One shared word is not a match for a longer name ("Medical" is inside many names): with more
   // than one token in the longer name, the shared tokens must be 2 or more, or half of the longer.
-  return long.size === 1 || inside >= 2 || inside / long.size >= 0.5;
+  return long.length === 1 || inside >= 2 || inside / long.length >= 0.5;
 }
 
 /** The plausible range for an invoice year; a date outside it is more likely misread than real. */
