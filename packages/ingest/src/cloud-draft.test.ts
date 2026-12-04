@@ -71,3 +71,30 @@ describe('draftFromCloudInvoice (ADR-022)', () => {
     expect(d.lines).toEqual([]);
   });
 });
+
+describe('draftFromCloudInvoice row numbers', () => {
+  const line = (description: string) => ({
+    description,
+    packText: '',
+    qty: 1,
+    freeQty: 0,
+    batchNo: 'B1',
+    expiryDate: null,
+    unitCost: 1000,
+    lineTotal: 1000,
+    arithmetic: 'ok' as const,
+    uncertain: [],
+  });
+  it('strips serials like the offline reader', () => {
+    const d = draftFromCloudInvoice({
+      header: { supplier: 'S1', invoiceNo: 'I1', invoiceDate: null, total: null },
+      lines: [line('1 Zedomol Tabs'), line('2 Quillex Syrup'), line('4 Brantil 5 x 10')],
+    });
+    expect(d.lines.map((l) => l.description)).toEqual([
+      'Zedomol Tabs',
+      'Quillex Syrup',
+      'Brantil 5 x 10',
+    ]);
+    expect(d.confidences.find((c) => c.field === 'description')?.rawText).toBe('Zedomol Tabs');
+  });
+});

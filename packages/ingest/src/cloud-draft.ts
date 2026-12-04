@@ -1,5 +1,5 @@
 import type { CloudInvoiceHeader, CloudInvoiceLine, CloudLineField } from '@dawa/cloud-reading';
-import { normalizeExpiry, normalizePack } from './normalizers.js';
+import { normalizeExpiry, normalizePack, stripRowSerials } from './normalizers.js';
 import type { CellConfidence, CellFieldName, DraftInvoice, DraftInvoiceLine } from './types.js';
 
 /**
@@ -32,7 +32,9 @@ export function draftFromCloudInvoice(
   input: CloudInvoiceInput,
 ): DraftInvoice & { confidences: CellConfidence[] } {
   const confidences: CellConfidence[] = [];
-  const lines: DraftInvoiceLine[] = input.lines.map((l, lineIndex) => {
+  const names = stripRowSerials(input.lines.map((l) => l.description));
+  const lines: DraftInvoiceLine[] = input.lines.map((line, lineIndex) => {
+    const l = { ...line, description: names[lineIndex] ?? line.description };
     const pack = normalizePack(l.packText);
     const expiryDate = l.expiryDate ? normalizeExpiry(l.expiryDate) : null;
     const unsure = new Set<CellFieldName>(l.uncertain.map((f) => FIELD_OF[f]));

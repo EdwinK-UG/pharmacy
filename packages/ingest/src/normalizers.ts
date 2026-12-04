@@ -564,3 +564,59 @@ export function normalizeUgxCell(raw: string): number | null {
   if (dec?.[2]) return n + Math.round(Number(`0.${dec[2]}`));
   return n;
 }
+
+// A row number the reader left at the front of the description: 1-3 digits, optionally followed by
+// '.', ')' or '-', then a space and the name.
+const LEADING_SERIAL = /^(\d{1,3})[.)-]?\s+(\S.*)$/;
+// What follows the number when it is a strength or a pack ("500 mg", "10 x 10", "5 % Dextrose",
+// "2 in 1 ..."), never a row number.
+const SERIAL_NOT_ROW =
+  /^(?:(?:mg|mcg|µg|ug|g|gm|gms|kg|ml|l|iu|x|tabs?|caps?|nos|pcs|s)(?![a-z])|%|×|in\s+\d)/i;
+
+function leadingSerial(description: string): { n: number; rest: string } | null {
+  const m = LEADING_SERIAL.exec(description.trim());
+  if (!m?.[1] || !m[2]) return null;
+  if (SERIAL_NOT_ROW.test(m[2])) return null;
+  return { n: Number(m[1]), rest: m[2].trim() };
+}
+
+/**
+ * Removes invoice row numbers ("13 Curamol Tabs" -> "Curamol Tabs") from the descriptions of ONE
+ * invoice. A leading number is stripped only with evidence it is a serial: the numbers across the
+ * lines form an increasing sequence (gaps allowed for missed rows) covering at least 60 % of the
+ * lines, or the number equals the line's position. A single line is never changed.
+ */
+export function stripRowSerials(descriptions: readonly string[]): string[] {
+  const cand = descriptions.map(leadingSerial);
+  const idx: number[] = [];
+  cand.forEach((c, i) => {
+    if (c) idx.push(i);
+  });
+  if (idx.length < 2) return [...descriptions];
+  // longest strictly increasing run of the candidates, in line order
+  const nums = idx.map((i) => cand[i]?.n ?? 0);
+  const len: number[] = [];
+  const prev: number[] = [];
+  let best = 0;
+  for (let a = 0; a < nums.length; a++) {
+    len[a] = 1;
+    prev[a] = -1;
+    for (let b = 0; b < a; b++) {
+      if ((nums[b] ?? 0) < (nums[a] ?? 0) && (len[b] ?? 0) + 1 > (len[a] ?? 0)) {
+        len[a] = (len[b] ?? 0) + 1;
+        prev[a] = b;
+      }
+    }
+    if ((len[a] ?? 0) > (len[best] ?? 0)) best = a;
+  }
+  const inSeq = new Set<number>();
+  const named = descriptions.filter((d) => d.trim() !== '').length;
+  if ((len[best] ?? 0) >= Math.max(2, Math.ceil(named * 0.6))) {
+    for (let a = best; a >= 0; a = prev[a] ?? -1) inSeq.add(idx[a] ?? -1);
+  }
+  return descriptions.map((d, i) => {
+    const c = cand[i];
+    if (!c) return d;
+    return inSeq.has(i) || c.n === i + 1 ? c.rest : d;
+  });
+}
