@@ -1,8 +1,8 @@
 /**
- * The concrete conflicts behind ADR-024's order rules, one test each. Each delivers ops in an order
+ * The concrete conflicts behind ADR-025's order rules, one test each. Each delivers ops in an order
  * that differs from the canonical (hlc, id) order and checks the result equals a rebuild.
  *
- * Negative controls, checked by hand when the footprints in sync-order.ts were written (ADR-024
+ * Negative controls, checked by hand when the footprints in sync-order.ts were written (ADR-025
  * lists them): weakening a footprint that a test here relies on (an `rw` to `add`, a `need` to
  * `add`, or dropping a key) makes that test fail.
  */
@@ -155,7 +155,7 @@ async function setup(n: number): Promise<SimDevice[]> {
   return ds;
 }
 
-describe('sync conflicts converge (ADR-024)', () => {
+describe('sync conflicts converge (ADR-025)', () => {
   it('a no-stock sale and two concurrent deliveries: the earlier delivery covers it everywhere', async () => {
     const [pc, phone, tab] = await setup(3);
     if (!pc || !phone || !tab) throw new Error('setup');
@@ -435,7 +435,7 @@ describe('sync conflicts converge (ADR-024)', () => {
   });
 });
 
-describe('document numbers across devices (ADR-024)', () => {
+describe('document numbers across devices (ADR-025)', () => {
   it('two devices whose ids end alike get separate receipt series once they have synced', async () => {
     const { nextDocumentNumber } = await import('./pos-rules.js');
     const a = await newSimDevice('dev-web-aaaa1234', T0);

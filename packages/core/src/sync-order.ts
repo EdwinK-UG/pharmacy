@@ -1,5 +1,5 @@
 /**
- * The canonical order of the ledger and when ops may be applied out of it (ADR-024).
+ * The canonical order of the ledger and when ops may be applied out of it (ADR-025).
  *
  * Projections are defined as "every op applied in (hlc, id) order" (`rebuildProjections`). A device
  * that receives ops from others applies them incrementally only when that gives the same result:

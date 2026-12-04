@@ -1,5 +1,5 @@
 /**
- * Convergence under sync (ADR-024): devices that write concurrently while offline and then
+ * Convergence under sync (ADR-025): devices that write concurrently while offline and then
  * exchange ops in ANY order (each device's own chain in order) end with identical projections,
  * equal to a rebuild from the ops in (hlc, id) order. Randomised with a fixed seed list, so a
  * failure names the seed that reproduces it.
@@ -427,7 +427,7 @@ const SEEDS = process.env.SIM_SEED
   ? [Number(process.env.SIM_SEED)]
   : Array.from({ length: 20 }, (_, i) => 1000 + i * 7919);
 
-describe('sync convergence (ADR-024)', () => {
+describe('sync convergence (ADR-025)', () => {
   for (const [deviceCount, profile] of [
     [2, 'mixed'],
     [3, 'mixed'],

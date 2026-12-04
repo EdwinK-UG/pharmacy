@@ -312,7 +312,7 @@ const shortPrefix = (deviceId: string, len: number): string =>
 
 /**
  * This device's part of a document number: the last 4 letters and digits of its id. Devices of one
- * pharmacy sync (ADR-024), so two of them could share those 4 characters and print the same
+ * pharmacy sync (ADR-025), so two of them could share those 4 characters and print the same
  * receipt number. When this ledger shows another device with the same 4, this device uses the
  * last 8 instead (its whole random part), so the series stay apart from then on.
  */

@@ -36,7 +36,7 @@ export async function requireOpenShift(
 }
 
 /**
- * A shift is closed by its own till, once (ADR-024). Closing another device's shift from here would
+ * A shift is closed by its own till, once (ADR-025). Closing another device's shift from here would
  * cut that till off mid-sale; and keeping every op on a shift on its own device's chain is what
  * lets sync apply shift ops in any order (a device's chain always arrives in order).
  */

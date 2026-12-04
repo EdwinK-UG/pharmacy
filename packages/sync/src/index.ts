@@ -47,7 +47,7 @@ export interface SyncTransport {
 
 /**
  * A relay: a store-and-forward service every device of a pharmacy pushes its own chain to and
- * pulls everyone's ops from, in one total order (ADR-024). The cloud Durable Object and the LAN
+ * pulls everyone's ops from, in one total order (ADR-025). The cloud Durable Object and the LAN
  * hub implement it. The order is the order ops were accepted, which keeps causality: a device
  * pushes an op only after it pulled whatever that op depends on.
  */
@@ -60,10 +60,15 @@ export interface OpRelay {
    * at the next position.
    */
   push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }>;
-  /** Ops after `cursor` (null: from the start), at most `limit`, in relay order. */
+  /**
+   * Other devices' ops after `cursor` (null: from the start), about `limit`, in relay order. The
+   * caller's own ops are left out, except those after `includeOwnAfterSeq` when it is given (a
+   * reinstalled or restored device getting its own chain back).
+   */
   pull(
     cursor: string | null,
     limit: number,
+    options?: { includeOwnAfterSeq?: number },
   ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }>;
 }
 

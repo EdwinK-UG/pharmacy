@@ -1,4 +1,4 @@
-# ADR-024: Cloud sync (one pharmacy on the PC and the owner's phone)
+# ADR-025: Cloud sync (one pharmacy on the PC and the owner's phone)
 
 - **Status:** Accepted (SY1: the sync engine). The SY3, SY4 and LAN sections are the plan they implement.
 - **Date:** 2026-12-04
@@ -6,7 +6,7 @@
 - **PLAN references:** §3.1 (principles 1, 4), §3.3 (Cloudflare Durable Objects), §3.4 (op record,
   merge rules, transports, encryption), §4.1 (performance), §13 (security), §14.3–§14.4 (seats,
   device activation); ADR-002, ADR-011 (backup, redaction), ADR-013 (migrations), ADR-016 and
-  ADR-022 (Worker, device proof, staging), ADR-023 (phone link relay), ADR-025 (cloud transport)
+  ADR-022 (Worker, device proof, staging), ADR-023 (phone link relay), ADR-024 (patients: erasure), ADR-026 (cloud transport)
 
 ## Context
 
@@ -127,6 +127,18 @@ a refund into a batch that a concurrent delivery adds to, and late ops of `globa
   op stays in the ledger and is not applied. No ingest or rebuild can throw on it any more.
 - **Shifts**: a shift is closed only by its own till (`guardShiftClosed`, new). All ops on a shift
   then sit on one device's chain, which always arrives in order.
+- **Erasure on request** (ADR-024, patients): `patient.erased` scrubs the payloads of earlier
+  `patient.upserted` ops in place, keeping their stored hashes, and lists them with the digest of
+  the placeholder; only a chained erase op vouches for a scrubbed op. Under sync:
+  - a device pushes ops as stored, so a scrubbed op can reach another device. The receiving ingest
+    verifies it by chain link and digest when a `patient.erased` op in the same delivery or already
+    in its ledger vouches for it, as the integrity check does (built when the patients change and
+    this one are both merged, whichever lands second);
+  - an erase arriving from another device re-applies the scrub on the receiving device (it is
+    `global`, so a late one replays), so every copy converges to the scrubbed state;
+  - the cloud relay still holds the original ops in ciphertext; only the pharmacy's devices hold the
+    key. Removing those copies from the relay (re-uploading the scrubbed range) is a follow-up
+    (ADR-026).
 - **Document numbers**: still `<TYPE>-<4 chars of the device id>-<seq>`. When the ledger shows
   another device whose id ends in the same 4 characters, the device switches to its last 8
   (`documentPrefix`). The odds of two of a pharmacy's devices sharing 4 base-36 characters are
@@ -176,15 +188,17 @@ conformance tests use it.
 ### 4. Cloud relay (SY2)
 
 Designed and built in SY2; the transport, encryption and threat model are in
-[ADR-025](025-cloud-sync-transport.md). What this ADR requires of it:
+[ADR-026](026-cloud-sync-transport.md). What this ADR requires of it:
 
-- It implements `OpRelay` (directly or through an adapter): pull pages after an opaque cursor in
-  acceptance order, push a device's own chain, ack the highest seq held for the device.
+- It implements `OpRelay` through `asOpRelay(transport)`: pull pages after an opaque cursor in
+  acceptance order, push a device's own chain once (no second queue), ack the highest seq held for
+  the device (also on a gap, an overlap or a fork, so the engine decides).
 - It continues a device's chain only by seq **and** `prevHash` (the hashes travel in the clear
   header; they reveal nothing about content), so a second history for one device is refused at the
   relay (fork), not discovered later by every receiver.
-- A device can get its own ops back (a reinstalled or restored device must catch up with its own
-  chain before writing).
+- A device can get its own ops back (`includeOwnAfterSeq`): a reinstalled or restored device must
+  catch up with its own chain before writing. Other pulls leave own ops out.
+- The first op of a device chain must link to the genesis hash.
 - The ledger is the push queue: no second copy of ops outside the ledger.
 - Zero knowledge: ops are encrypted on the device with the pharmacy's sync key (AES-256-GCM, AAD
   binding licence, device, seq range and key id); the server never sees the key or payloads.
@@ -294,7 +308,7 @@ Implements PLAN §3.4 as written, with these refinements:
 - The two numbering edge cases above (numbers printed before two look-alike devices first synced).
 
 ### Follow-up / Validation
-- SY2 (ADR-025): cloud relay and encryption; conformance tests run the engine against it as
+- SY2 (ADR-026): cloud relay and encryption; conformance tests run the engine against it as
   against `MemoryRelay`.
 - LAN: after SY4; the [VALIDATE] items in §5 first, on a real hotspot with no data, with an Android
   phone and an iPhone.

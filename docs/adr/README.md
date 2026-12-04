@@ -33,4 +33,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [021](021-in-app-updates.md) | In-app updates (signed, per-brand feeds, backup first) | Accepted | UPD1 |
 | [022](022-cloud-reading-and-batch-merge.md) | Cloud reading (Worker, entitlement, privacy, fallback) and receiving into an existing batch | Accepted | CR1 |
 | [023](023-phone-link.md) | Phone link: the phone as the PC's camera and barcode scanner (end-to-end encrypted relay, Durable Object) | Accepted | PL1 |
-| [024](024-cloud-sync.md) | Cloud sync: canonical order, op footprints, sync engine and relay; cloud relay, adding a device (planned) | Accepted (SY1) | SY1–SY4 |
+| [025](025-cloud-sync.md) | Cloud sync: canonical order, op footprints, sync engine and relay; cloud relay, adding a device (planned) | Accepted (SY1) | SY1–SY4 |

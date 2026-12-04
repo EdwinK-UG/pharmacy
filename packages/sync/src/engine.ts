@@ -1,5 +1,5 @@
 /**
- * The sync engine (ADR-024): moves ops between this device's ledger and a relay (the cloud Durable
+ * The sync engine (ADR-025): moves ops between this device's ledger and a relay (the cloud Durable
  * Object, later a LAN hub), and applies other devices' ops through the command bus's verified
  * ingest. Transport-agnostic: encryption and authentication belong to the relay implementation.
  *
@@ -153,11 +153,21 @@ export class SyncEngine {
   private async pull(report: SyncReport): Promise<SyncBlock | null> {
     for (;;) {
       const { pullCursor } = await this.position();
-      const page = await this.relay.pull(pullCursor, this.pageSize);
+      // Own ops come back only past what this ledger holds (normally none).
+      const ownRow = await this.db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.max<number>('seq').as('seq'))
+        .where('device_id', '=', this.deviceId)
+        .executeTakeFirst();
+      const page = await this.relay.pull(pullCursor, this.pageSize, {
+        includeOwnAfterSeq: Number(ownRow?.seq ?? 0),
+      });
       report.pulled += page.ops.length;
       if (page.ops.length === 0) {
+        // A page of only this device's own ops (left out by the relay) still moves the cursor.
         if (page.cursor !== pullCursor) await this.savePosition({ pullCursor: page.cursor });
-        return null;
+        if (!page.more) return null;
+        continue;
       }
       const { accept, block } = await this.admit(page.ops);
       // Own ops coming back from the relay are already there: no need to send them again.
@@ -187,7 +197,16 @@ export class SyncEngine {
           // Nothing new to insert means the ingest returned before `afterApply`.
           if (res.inserted === 0 && !block) await this.savePosition({ pullCursor: page.cursor });
         } catch (err) {
-          return classifyIngestError(err);
+          const blocked = classifyIngestError(err);
+          // This device's own chain on the relay does not continue the one here: a second history.
+          if (blocked.reason === 'chain' && accept.some((o) => o.deviceId === this.deviceId)) {
+            return {
+              reason: 'fork',
+              message: 'Two different histories exist for this device. Contact support.',
+              deviceId: this.deviceId,
+            };
+          }
+          return blocked;
         }
       } else if (!block) {
         await this.savePosition({ pullCursor: page.cursor });

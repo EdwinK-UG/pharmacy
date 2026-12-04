@@ -1,5 +1,5 @@
 /**
- * SyncEngine over the in-memory relay (ADR-024). Made-up data only.
+ * SyncEngine over the in-memory relay (ADR-025). Made-up data only.
  */
 import {
   CommandBus,
@@ -45,7 +45,11 @@ async function device(id: string, relay: MemoryRelay, clockMs = T0): Promise<Dev
     clockMs,
     shiftId: `shift-${id}`,
     n: 0,
-    engine: new SyncEngine(db, bus, id, relay, { pageSize: 7, pushBatch: 5, now: () => d.clockMs }),
+    engine: new SyncEngine(db, bus, id, relay.view(id), {
+      pageSize: 7,
+      pushBatch: 5,
+      now: () => d.clockMs,
+    }),
   };
   open.push(d);
   return d;
@@ -170,7 +174,7 @@ async function expectSame(a: Device, b: Device): Promise<void> {
   expect(await snapshot(b.db)).toEqual(await snapshot(a.db));
 }
 
-describe('SyncEngine (ADR-024)', () => {
+describe('SyncEngine (ADR-025)', () => {
   it('a phone joins, both sell offline, both sync: identical stock and sales, nothing waiting', async () => {
     const relay = new MemoryRelay();
     const pc = await device('dev-pc', relay);

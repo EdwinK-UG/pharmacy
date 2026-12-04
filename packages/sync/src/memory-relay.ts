@@ -1,7 +1,7 @@
 import type { ChainedSyncOp, OpRelay } from './index.js';
 
 /**
- * An in-memory relay with the same rules as the cloud one (ADR-024): it appends a device's ops
+ * An in-memory relay with the same rules as the cloud one (ADR-025): it appends a device's ops
  * only if they continue the chain it holds for that device, and serves everything in acceptance
  * order. For tests, and as the reference the real relays are checked against.
  */
@@ -38,14 +38,41 @@ export class MemoryRelay implements OpRelay {
     return Promise.resolve({ acceptedSeq: head.seq });
   }
 
+  /**
+   * The relay as one device sees it: the cloud relay knows the caller from its device proof, so a
+   * pull leaves that device's own ops out unless asked.
+   */
+  view(deviceId: string): OpRelay {
+    return {
+      kind: this.kind,
+      push: (d, ops) => this.push(d, ops),
+      pull: (cursor, limit, options) => this.pullAs(deviceId, cursor, limit, options),
+    };
+  }
+
+  /** Everything, own ops included (a caller that is no device: tests, tools). */
   pull(
     cursor: string | null,
     limit: number,
   ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }> {
+    return this.pullAs(null, cursor, limit);
+  }
+
+  private pullAs(
+    own: string | null,
+    cursor: string | null,
+    limit: number,
+    options: { includeOwnAfterSeq?: number } = {},
+  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }> {
     if (this.offline) return Promise.reject(new Error('offline'));
     const from = cursor === null ? 0 : Number(cursor);
-    const ops = this.log.slice(from, from + limit);
-    const next = from + ops.length;
+    const slice = this.log.slice(from, from + limit);
+    const next = from + slice.length;
+    const ops = slice.filter(
+      (o) =>
+        o.deviceId !== own ||
+        (options.includeOwnAfterSeq !== undefined && o.seq > options.includeOwnAfterSeq),
+    );
     return Promise.resolve({ ops, cursor: String(next), more: next < this.log.length });
   }
 }

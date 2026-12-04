@@ -567,7 +567,7 @@ export class CommandBus {
    * skips already-stored identical ops idempotently, advances the local HLC,
    * and applies projections so all devices converge to identical state (PLAN §3.4).
    *
-   * Projections are defined by the (hlc, id) order (ADR-024). New ops are applied in that order.
+   * Projections are defined by the (hlc, id) order (ADR-025). New ops are applied in that order.
    * When one sorts before an op already applied here ("late": written concurrently elsewhere) and
    * does not commute with every op applied after it (`opFootprint`), the projections are replayed
    * from all ops instead, in the same transaction, so the result always equals `rebuildProjections`. The rows of a restore that
@@ -737,7 +737,7 @@ async function writePendingRestoreRows(
 }
 
 /**
- * True when every late op commutes with every op already applied after it (ADR-024), so applying
+ * True when every late op commutes with every op already applied after it (ADR-025), so applying
  * it in place gives the same projections as the canonical (hlc, id) order. `lateOps` is sorted.
  */
 async function lateOpsCommute(

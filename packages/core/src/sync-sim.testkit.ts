@@ -1,5 +1,5 @@
 /**
- * A small multi-device simulator for sync tests (ADR-024). Each simulated device is a real
+ * A small multi-device simulator for sync tests (ADR-025). Each simulated device is a real
  * in-memory ledger with its own CommandBus; devices write ops with real commands (guards and all)
  * and exchange them the way a relay would, in any interleaving that keeps each device's own chain
  * in order. Test-only: it is not exported from the package.

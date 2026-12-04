@@ -663,7 +663,7 @@ export interface RedactedOpsTable {
 }
 
 /**
- * Where this device stands with one sync transport (ADR-024). Device-local state, NOT a projection:
+ * Where this device stands with one sync transport (ADR-025). Device-local state, NOT a projection:
  * a rebuild leaves it alone. Keyed by device as well, because a backup copies every table: a
  * ledger restored onto another device must not inherit the first device's push position.
  */
@@ -1597,7 +1597,7 @@ async function addShiftCashEvents(trx: Trx): Promise<void> {
   );
 }
 
-/** Sync position per device and transport (ADR-024). Device-local; nothing to rebuild. */
+/** Sync position per device and transport (ADR-025). Device-local; nothing to rebuild. */
 async function addSyncState(trx: Trx): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS sync_state (
@@ -1667,7 +1667,7 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
   },
   {
     id: 9,
-    name: 'sync_state: per-device sync cursor and push position (SY1, ADR-024)',
+    name: 'sync_state: per-device sync cursor and push position (SY1, ADR-025)',
     up: addSyncState,
     // Device-local state, not a projection: nothing to rebuild.
   },

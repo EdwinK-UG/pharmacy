@@ -695,7 +695,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       if (!win) return;
 
       // Codes are unique across the catalogue. Two devices can give one code to two products while
-      // offline; the first claim in ledger order keeps it everywhere (ADR-024), the later one is
+      // offline; the first claim in ledger order keeps it everywhere (ADR-025), the later one is
       // not applied (it is still in the ledger and shows in the audit).
       const holder = await trx
         .selectFrom('product_barcodes')
@@ -837,7 +837,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         }
       }
       // A code is unique per branch: if another location already holds it (two devices named two
-      // shelves alike while offline), the first in ledger order keeps it (ADR-024).
+      // shelves alike while offline), the first in ledger order keeps it (ADR-025).
       if (updates.code !== undefined) {
         const cur = await trx
           .selectFrom('locations')
@@ -1496,7 +1496,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .onConflict((oc) => oc.column('id').doNothing())
           .execute();
       } else {
-        // The earliest creation time wins, so ops arriving in any order give the same row (ADR-024).
+        // The earliest creation time wins, so ops arriving in any order give the same row (ADR-025).
         const createdAt = p.createdAt ?? op.hlc;
         await trx
           .updateTable('customers')
@@ -2506,7 +2506,7 @@ export async function rebuildProjections(
 /**
  * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
  * caller's transaction. `rebuildProjections` and the sync ingest (when ops arrive out of order,
- * ADR-024) share it, so there is exactly one canonical order.
+ * ADR-025) share it, so there is exactly one canonical order.
  */
 export async function replayProjections(trx: Transaction<LedgerDatabase>): Promise<number> {
   {
