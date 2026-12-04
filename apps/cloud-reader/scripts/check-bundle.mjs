@@ -79,10 +79,11 @@ for (const id of prodPart.match(/\bid\s*=\s*"([0-9a-f]{32})"/g) ?? []) {
     process.exit(1);
   }
 }
-// Cloud sync stays off in production until the separate production-switch commit (ADR-026).
-if (!/^SYNC_ENABLED\s*=\s*"false"/m.test(prodPart)) {
+// Cloud sync's production switch must be set explicitly (ADR-026): "true" or "false", never left
+// to a dashboard variable.
+if (!/^SYNC_ENABLED\s*=\s*"(true|false)"/m.test(prodPart)) {
   console.error(
-    '[cloud-reader] FAILED: production must set SYNC_ENABLED = "false" until the separate production-switch commit (ADR-026)',
+    '[cloud-reader] FAILED: production must set SYNC_ENABLED = "true" or "false" (ADR-026)',
   );
   process.exit(1);
 }

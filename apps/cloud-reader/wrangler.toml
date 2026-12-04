@@ -28,10 +28,10 @@ DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 # Production never accepts the public test licence key. Only a staging Worker sets this to "true".
 ALLOW_TEST_LICENCE = "false"
-# Cloud sync stays OFF in production until the separate, labelled production-switch commit
-# (ADR-026, "Relay lifecycle"). check-bundle.mjs refuses a build where this is not "false". While
-# off, every /v1/sync/ request answers 503 before any Durable Object is touched.
-SYNC_ENABLED = "false"
+# Cloud sync in production (ADR-026). Switched on by its own commit ("PRODUCTION SWITCH"), after
+# the relay lifecycle (purge of erased data, wipe, rekey, head beacons) was built. To switch it off
+# again, set "false": every /v1/sync/ request then answers 503 before any Durable Object is touched.
+SYNC_ENABLED = "true"
 # Cloud sync quotas per pharmacy (ADR-026): stored MB, uploaded MB per UTC day, requests per minute.
 # The reference pharmacy (20,000 products, 2 years: 98,163 ops) is about 66 MB of sealed batches,
 # so its first full upload fits in one day.
