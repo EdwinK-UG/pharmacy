@@ -66,6 +66,13 @@ export interface PredInvoice {
     orderRefused?: string;
     fragmentsMerged?: number;
     rowsMoved?: number;
+    header?: {
+      status: string;
+      bestKeys: number;
+      twoLineCandidate: boolean;
+      missing: string[];
+      extraWords?: string[];
+    };
     fitRejected: boolean;
     lines: number;
   }>;
@@ -478,6 +485,14 @@ export function evaluateInvoice(
     for (const [shape, n] of Object.entries(ps.qtyBatchRestShapes ?? {}))
       bump(`diag.rows.qtyBatchCellRest.${shape}`, n);
     bump('diag.rows.fragmentsMerged', ps.fragmentsMerged ?? 0);
+    if (ps.header) {
+      bump(`diag.header.status.${ps.header.status}`);
+      if (ps.header.status === 'none')
+        bump(`diag.header.none.bestKeys${Math.min(ps.header.bestKeys, 2)}`);
+      if (ps.header.twoLineCandidate) bump('diag.header.twoLineCandidate');
+      for (const k of ps.header.missing) bump(`diag.header.missing.${k}`);
+      for (const g of ps.header.extraWords ?? []) bump(`diag.header.extraWord.${g}`);
+    }
     if (ps.orderRefused) bump(`diag.rows.orderRefused.${ps.orderRefused}`);
     bump('diag.rows.qtyEmptyNameEndsInNumber', ps.qtyEmptyNameEndsInNumber ?? 0);
     bump('diag.rows.qtyEmptyBatchStartsWithNumber', ps.qtyEmptyBatchStartsWithNumber ?? 0);

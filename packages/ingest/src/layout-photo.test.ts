@@ -346,6 +346,164 @@ describe('qty at the front of the batch cell', () => {
   });
 });
 
+describe('header detection on unseen layouts', () => {
+  const t = (text: string, x: number, y: number): PositionedTextToken => ({
+    text,
+    x,
+    y,
+    width: Math.max(10, text.length * 10),
+    height: 24,
+    confidence: 0.9,
+  });
+  const dataRows = (y0: number): PositionedTextToken[] =>
+    [0, 1, 2].flatMap((i) => {
+      const y = y0 + 42 * i;
+      return [
+        t(`PRODUCT ${String(i)}`, 140, y),
+        t(`BT${String(i)}A`, 420, y),
+        t('28-Feb-27', 540, y),
+        t(String(i + 2), 680, y),
+        t('1,000.00', 760, y),
+        t(`${String(1000 * (i + 2))}.00`, 900, y),
+      ];
+    });
+  const read = (tokens: PositionedTextToken[]) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR');
+  const readWith = (tokens: PositionedTextToken[], flags: Record<string, boolean> = {}) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR', { flags });
+  it('other column words, one flag per group: Goods / Expiration / Quan / PTR', () => {
+    const header = [
+      t('Goods', 140, 100),
+      t('Batch', 420, 100),
+      t('Expiration', 540, 100),
+      t('Quan', 680, 100),
+      t('PTR', 760, 100),
+      t('Amount', 900, 100),
+    ];
+    const tokens = [...header, ...dataRows(150)];
+    // all off (the default): only Batch and Amount are named
+    const off = readWith(tokens);
+    expect(off.pageStats[0]?.header.status).toBe('none');
+    expect(off.pageStats[0]?.header.extraWords).toEqual([]);
+    // each group on its own names its column and says so
+    const one = (flag: string, group: string, keys: number) => {
+      // the header line alone: a page of three or four such lines would also feed the row slope estimate
+      const d = readWith(header, { [flag]: true });
+      expect(d.pageStats[0]?.header.extraWords).toEqual([group]);
+      expect(d.pageStats[0]?.header.bestKeys).toBeGreaterThanOrEqual(keys);
+    };
+    one('hdrName', 'name', 3);
+    one('hdrExpiry', 'expiry', 3);
+    one('hdrQty', 'qty', 3);
+    one('hdrRate', 'rate', 3);
+    const all = readWith(tokens, { hdrName: true, hdrExpiry: true, hdrQty: true, hdrRate: true });
+    expect(all.pageStats[0]?.header.status).toBe('used');
+    expect(all.pageStats[0]?.header.extraWords.sort()).toEqual(['expiry', 'name', 'qty', 'rate']);
+    expect(all.lines.map((l) => l.invoicedQty)).toEqual([2, 3, 4]);
+  });
+  it('MRP left of PTR: MRP stays the rate column (left-most wins), PTR names nothing', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Qty', 680, 100),
+      t('MRP', 760, 100),
+      t('PTR', 840, 100),
+      t('Amount', 900, 100),
+    ];
+    const d = readWith([...header, ...dataRows(150)], { hdrRate: true });
+    expect(d.pageStats[0]?.header.extraWords).toEqual([]);
+  });
+  it('a header split over two lines is only reported, not used', () => {
+    const split = [t('Item', 140, 100), t('Batch', 420, 100), t('Qty', 680, 130)];
+    const d = read([...split, ...dataRows(190)]);
+    expect(d.pageStats[0]?.header.twoLineCandidate).toBe(true);
+    expect(d.pageStats[0]?.header.status).toBe('none');
+  });
+  it('a four-column two-line header (a tilt to the slope estimate) is not mangled: no header, no junk lines', () => {
+    const split = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Qty', 680, 130),
+      t('Amount', 900, 130),
+    ];
+    const d = read([...split, ...dataRows(190)]);
+    expect(d.pageStats[0]?.header.twoLineCandidate).toBe(true);
+    expect(d.lines).toHaveLength(0);
+  });
+  it('a footer read as a two-line header does not override the carried columns', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Exp', 540, 100),
+      t('Qty', 680, 100),
+      t('Rate', 760, 100),
+      t('Amount', 900, 100),
+    ];
+    const page2 = [
+      ...dataRows(100),
+      t('Received the above goods in good condition', 140, 300),
+      t('VAT', 860, 300),
+      t('Total Qty', 140, 340),
+      t('9', 400, 340),
+      t('Total Amount', 560, 340),
+      t('9,000.00', 900, 340),
+    ];
+    const d = reconstructInvoiceFromPages(
+      [
+        { tokens: [...header, ...dataRows(150)], width: 1240 },
+        { tokens: page2, width: 1240 },
+      ],
+      'T1_OCR',
+    );
+    expect(d.pageLayoutSources).toEqual(['header', 'carry']);
+    expect(d.lines).toHaveLength(6);
+  });
+  it('a footer read as a two-line header does not hide the rows of a page with hand-set columns', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Exp', 540, 100),
+      t('Qty', 680, 100),
+      t('Rate', 760, 100),
+      t('Amount', 900, 100),
+    ];
+    const first = reconstructInvoiceFromPages(
+      [{ tokens: [...header, ...dataRows(150)], width: 1240 }],
+      'T1_OCR',
+    );
+    const page2 = [
+      ...dataRows(100),
+      t('Received the above goods in good condition', 140, 300),
+      t('VAT', 860, 300),
+      t('Total Qty', 140, 340),
+      t('9', 400, 340),
+      t('Total Amount', 560, 340),
+      t('9,000.00', 900, 340),
+    ];
+    const d = reconstructInvoiceFromPages([{ tokens: page2, width: 1240 }], 'T1_OCR', {
+      columnOverride: first.layout,
+    });
+    expect(d.pageLayoutSources).toEqual(['override']);
+    expect(d.lines).toHaveLength(3);
+  });
+  it('counts what is missing: a header naming no rate column', () => {
+    const header = [
+      t('Item', 140, 100),
+      t('Batch', 420, 100),
+      t('Exp', 540, 100),
+      t('Qty', 680, 100),
+      t('Value', 900, 100),
+    ];
+    const d = read([...header, ...dataRows(150)]);
+    expect(d.pageStats[0]?.header.missing).toEqual(['unitCostUgx']);
+  });
+  it('no header at all: status none and the best line named at most two columns', () => {
+    const d = read([t('INVOICE 1234', 140, 100), t('Qty', 680, 100), ...dataRows(150)]);
+    expect(d.pageStats[0]?.header.status).toBe('none');
+    expect(d.pageStats[0]?.header.bestKeys).toBeLessThan(3);
+  });
+});
+
 describe('the drift alignment never shifts a flat table by one line', () => {
   const header = (): PositionedTextToken[] => [
     tok('Description', 140, 100),

@@ -34,6 +34,10 @@ export const READER_FLAGS_NONE: ReaderFlags = {
   layoutMemory: false,
   rowCheck: false,
   cleanup: false,
+  hdrName: false,
+  hdrExpiry: false,
+  hdrQty: false,
+  hdrRate: false,
 };
 
 export const READER_FLAGS_ALL: ReaderFlags = {
@@ -43,6 +47,10 @@ export const READER_FLAGS_ALL: ReaderFlags = {
   layoutMemory: true,
   rowCheck: true,
   cleanup: true,
+  hdrName: true,
+  hdrExpiry: true,
+  hdrQty: true,
+  hdrRate: true,
 };
 
 /**
@@ -65,6 +73,11 @@ export const READER_FLAG_NAMES = {
   'layout-memory': 'layoutMemory',
   'row-check': 'rowCheck',
   cleanup: 'cleanup',
+  // extra header words, one flag per group; off by default until the private set shows each is safe
+  'hdr-name': 'hdrName',
+  'hdr-expiry': 'hdrExpiry',
+  'hdr-qty': 'hdrQty',
+  'hdr-rate': 'hdrRate',
 } as const satisfies Record<string, keyof ReaderFlags>;
 
 /**
