@@ -11,6 +11,7 @@ import {
   type CloudReadKind,
 } from '@dawa/cloud-reading';
 import { createDeviceProof } from '@dawa/licensing';
+import { setLastAllowance } from './choice.js';
 import { CloudReadError, type CloudFailure } from './policy.js';
 import { resizeToJpeg } from './resize.js';
 
@@ -103,6 +104,7 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
   }
   if (!res.ok) {
     const e = body as Partial<CloudErrorBody> | null;
+    if (e?.allowance) setLastAllowance(e.allowance);
     const code = e?.error?.code;
     throw new CloudReadError(
       code && KNOWN_CODES.has(code) ? code : 'server',
@@ -114,6 +116,7 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse>(
   if (!ok || ok.kind !== kind) {
     throw new CloudReadError('bad_response', 'Cloud reading answered something unexpected');
   }
+  setLastAllowance((body as T).meta.allowance);
   return body as T;
 }
 

@@ -3,6 +3,7 @@ import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { getLicenceStatus } from '../licence/store.js';
 import type { CloudIdentity } from './cloud-client.js';
+import { getSessionChoice } from './choice.js';
 import { effectiveReadingMode, getDeviceReadingOverride } from './mode.js';
 
 /** The reading mode this device uses right now: its own override, else the shop setting. */
@@ -10,10 +11,10 @@ export async function currentReadingMode(): Promise<ReadingMode> {
   try {
     const { db } = await getAppLedger();
     const shop = (await loadSettings(db)).reading.mode;
-    return effectiveReadingMode(shop, getDeviceReadingOverride());
+    return getSessionChoice() ?? effectiveReadingMode(shop, getDeviceReadingOverride());
   } catch {
     // The ledger is unreadable: the device's own choice, else the default (cloud).
-    return effectiveReadingMode('cloud', getDeviceReadingOverride());
+    return getSessionChoice() ?? effectiveReadingMode('cloud', getDeviceReadingOverride());
   }
 }
 

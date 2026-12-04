@@ -236,6 +236,8 @@ test('cloud reading asked for, but the computer is offline: asks, and reads on t
   await expect(page.getByTestId('reading-offline-prompt')).toContainText(
     "You're offline. Connect to the internet for cloud reading, or read on this computer now.",
   );
+  // The offline models load from the network on first use in this test, so reconnect first.
+  await context.setOffline(false);
   await page.getByTestId('reading-use-offline').click();
   await expect(page.getByTestId('grn-photo-0-batch-0-value')).toHaveText('ZT5012', {
     timeout: 120_000,
@@ -359,4 +361,31 @@ test('receiving the same batch again adds to it; a different expiry asks first; 
   await expect(page.getByTestId('grn-record-lines')).toContainText('PCM-881');
   await expect(page.getByTestId('grn-record-lines')).toContainText('2028-08-31');
   await expect(page.getByTestId('grn-record-by')).not.toBeEmpty();
+});
+
+test('the reading choice sits beside the capture buttons, applies to that capture, and can become the default', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000);
+  const seen = await mockReader(context, () => ({ status: 200, body: PACK_OK }));
+  await seed(page);
+  await page.getByTestId('nav-receiving').click();
+  await expect(page.getByTestId('grn-reading-mode-cloud')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('grn-reading-status')).toContainText('Cloud reading');
+  await page.screenshot({ path: 'docs/screenshots/cr1-receive-reading-light.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: 'docs/screenshots/cr1-receive-reading-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  // Offline for this capture only: nothing is sent, and the offer to keep it appears.
+  await page.getByTestId('grn-reading-mode-offline').click();
+  await expect(page.getByTestId('grn-reading-status')).toContainText('Offline reading');
+  await expect(page.getByTestId('grn-reading-make-default')).toBeVisible();
+  await page.getByTestId('grn-reading-mode-cloud').click();
+  await expect(page.getByTestId('grn-reading-make-default')).toHaveCount(0);
+  await page.getByTestId('grn-reading-mode-offline').click();
+  await page.getByTestId('grn-reading-make-default').click();
+  expect(await page.evaluate(() => localStorage.getItem('dawa.reading.device'))).toBe('offline');
+  expect(seen.count).toBe(0);
 });

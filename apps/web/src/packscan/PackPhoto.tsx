@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { ReadingToggle } from '../reading/ReadingToggle.js';
 import { Button } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { confidenceBand, type DateSuggestion, type OcrLine } from './pack-extract.js';
@@ -18,11 +19,14 @@ export function PackPhotoButton({
   busy,
   testId = 'pp',
   label = 'Read batch & expiry from a photo',
+  reading = 'full',
 }: {
   onFile: (file: File) => void;
   busy: boolean;
   testId?: string;
   label?: string;
+  /** The reading choice beside the button: the full control, only its status, or none. */
+  reading?: 'full' | 'chip' | 'none';
 }) {
   const camera = useRef<HTMLInputElement>(null);
   const pick = useRef<HTMLInputElement>(null);
@@ -50,6 +54,9 @@ export function PackPhotoButton({
       >
         or choose a picture file
       </button>
+      {reading !== 'none' && (
+        <ReadingToggle testId={`${testId}-reading`} chipOnly={reading === 'chip'} />
+      )}
       <input
         ref={camera}
         type="file"

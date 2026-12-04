@@ -74,6 +74,7 @@ import {
 import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
 import type { CloudInvoiceResponse } from '@dawa/cloud-reading';
+import { ReadingToggle } from '../reading/ReadingToggle.js';
 import { readInvoiceInCloud } from '../reading/cloud-client.js';
 import { loadCloudIdentity } from '../reading/identity.js';
 import { CloudReadError } from '../reading/policy.js';
@@ -1420,6 +1421,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Read invoice photo
           </button>
+          <ReadingToggle testId="grn-reading" />
           {(photoSession || cloudSession) && (
             <>
               <input
@@ -2075,6 +2077,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               testId={`grn-photo-${String(idx)}`}
                               busy={photo.busy}
                               label="Photo"
+                              reading="chip"
                               onFile={(f) => {
                                 const id = line.rowId ?? generateUlid();
                                 if (!line.rowId) updateLine(idx, { rowId: id });
