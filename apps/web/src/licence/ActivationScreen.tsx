@@ -252,8 +252,20 @@ function JoinBanner({
     setBusy(true);
     setNote(null);
     try {
+      const join = pendingJoin();
+      if (!join?.pairing) {
+        setNote(
+          'The code this device was added with cannot fetch the licence (the other computer was offline). Paste the licence below when DawaTill sends it.',
+        );
+        return;
+      }
       const { fetchJoinLicence } = await import('../sync/cloud-relay.js');
-      const text = await fetchJoinLicence(licenceId, deviceId);
+      const text = await fetchJoinLicence({
+        licenceId,
+        deviceId,
+        pairingToken: join.pairing,
+        syncKey: join.key,
+      });
       if (!text) {
         setNote(
           'Not ready yet: DawaTill has not added this device, or the other computer has not synced since. Try again in a few minutes, or paste the licence below.',

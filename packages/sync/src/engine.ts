@@ -117,7 +117,7 @@ export class SyncEngine {
       .selectFrom('sync_state')
       .selectAll()
       .where('device_id', '=', this.deviceId)
-      .where('relay_id', '=', this.relay.id)
+      .where('relay_id', '=', this.relay.relayId)
       .executeTakeFirst();
     return {
       pullCursor: row?.pull_cursor ?? null,
@@ -304,6 +304,7 @@ export class SyncEngine {
   }
 
   private async push(report: SyncReport): Promise<SyncBlock | null> {
+    let gapRetries = 0;
     for (;;) {
       const { pushedSeq } = await this.position();
       const rows = await this.db
@@ -336,10 +337,32 @@ export class SyncEngine {
         };
       }
       const ops = rows.map(rowToChained);
-      const { acceptedSeq } = await this.relay.push(this.deviceId, ops);
+      const { acceptedSeq, conflict } = await this.relay.push(this.deviceId, ops);
       const last = rows[rows.length - 1]?.seq ?? pushedSeq;
       if (!Number.isSafeInteger(acceptedSeq) || acceptedSeq < 0) {
         throw new Error(`The relay acknowledged an invalid position (${String(acceptedSeq)})`);
+      }
+      if (conflict === 'fork') {
+        return {
+          reason: 'fork',
+          message:
+            'The cloud has different changes from this device than this device has. Contact support before selling on it.',
+          deviceId: this.deviceId,
+        };
+      }
+      if (conflict === 'gap') {
+        // The relay holds less of this chain than it acknowledged before (it lost data, or was
+        // rebuilt): send again from what it holds. Only ever downwards, so this ends.
+        if (acceptedSeq >= pushedSeq || gapRetries >= 3) {
+          return {
+            reason: 'invalid',
+            message: "The cloud did not take this device's changes. Sync will try again.",
+            deviceId: this.deviceId,
+          };
+        }
+        gapRetries += 1;
+        await this.savePosition({ pushedSeq: acceptedSeq });
+        continue;
       }
       if (acceptedSeq > last) {
         // The relay already held more of this chain (sent before a restore, or by this device's
@@ -361,15 +384,13 @@ export class SyncEngine {
       if (acceptedSeq > pushedSeq) {
         report.pushed += acceptedSeq - pushedSeq;
         await this.savePosition({ pushedSeq: acceptedSeq });
+        continue; // the rest, if the relay took only part (a size cap)
       }
       if (acceptedSeq < last) {
-        // Fewer accepted than sent. If the relay took some (a size cap), send the rest; if it took
-        // none, it holds a different op at the next position: two writers on one chain.
-        if (acceptedSeq > pushedSeq) continue;
+        // Nothing taken and no conflict named: try again next round rather than loop.
         return {
-          reason: 'fork',
-          message:
-            'The cloud has different changes from this device than this device has. Contact support before selling on it.',
+          reason: 'invalid',
+          message: "The cloud did not take this device's changes. Sync will try again.",
           deviceId: this.deviceId,
         };
       }
@@ -389,14 +410,14 @@ export class SyncEngine {
 async function upsertPosition(
   db: Kysely<LedgerDatabase>,
   deviceId: string,
-  relay: Pick<OpRelay, 'id' | 'kind'>,
+  relay: Pick<OpRelay, 'relayId' | 'kind'>,
   p: Partial<SyncPosition>,
 ): Promise<void> {
   await db
     .insertInto('sync_state')
     .values({
       device_id: deviceId,
-      relay_id: relay.id,
+      relay_id: relay.relayId,
       transport: relay.kind,
       pull_cursor: p.pullCursor ?? null,
       pushed_seq: p.pushedSeq ?? 0,

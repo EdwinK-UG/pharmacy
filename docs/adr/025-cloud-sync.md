@@ -335,8 +335,14 @@ with the time of each one's newest change, this device's sync status, and **Add 
 computer**. That shows a QR code for
 
 ```
-https://app.dawatill.app/?join=<licenceId>&from=<deviceId>&name=<trading name>#k=<sync key>
+https://app.dawatill.app/?join=<licenceId>&from=<deviceId>&name=<trading name>#k=<sync key>&p=<pairing token>
 ```
+
+The **pairing token** is registered with the cloud by this device when the code is shown (valid
+for a day, stored hashed, ADR-026); the cloud hands the new device its licence only with it. If
+this device cannot reach the cloud within 15 s the code is shown without one, and the new device's
+licence has to be pasted. This device keeps its last token for a day: after the vendor re-issues the
+licence for the new device, it uses that token to fetch the newer revision itself.
 
 The first time, it makes the pharmacy's **sync key** (32 random bytes, `sync/sync-key.ts`), kept in
 this device's storage like the device key (never in the ledger, a backup or the cloud), and sync
@@ -349,8 +355,9 @@ full sync:
   ledger);
 - the activation screen says it is joining which pharmacy, and the request code names that licence.
   The vendor adds the device's key to the licence as today (a seat, ADR-010). **Get my licence**
-  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only if that revision
-  lists this device's key, proven by a device proof), or the licence can be pasted. A licence of
+  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only with the
+  pairing token and the sync key's id, and only if that revision lists this device's key, proven
+  by a device proof), or the licence can be pasted. A licence of
   another pharmacy is refused while joining;
 - after the licence (and the agreement), **Getting <pharmacy>'s data** shows the changes received
   until the first round finishes. Only then does the app start, so there is no first-run setup: the
@@ -372,7 +379,9 @@ index.
 `replay_due` mark; the round never replays itself. The service runs the replay at most once per
 round, only when no cart is open and there has been no keyboard or touch input for 30 s
 (`sync/activity.ts`), with "Updating from other devices…" over the app while it holds the database.
-Until then the status reads "Changes from other devices show when the till is free". **Sync now**
+Until then the status reads "Changes from other devices show when the till is free". A till that
+is never quiet for 30 s still catches up: once a replay has waited 15 minutes, the next moment with
+no open cart runs it, and every shift close runs it. **Sync now**
 on Devices & sync replays at once unless a cart is open (the person asked and is waiting). A device
 that is still joining has no till to protect and replays at once.
 
@@ -381,6 +390,13 @@ appears under **Needs attention** on Devices & sync, naming both products and th
 contested barcode at the till does not add either product: it warns that the barcode was given to
 two products and asks the cashier to search the product by name, so a wrongly labelled pack is never
 sold as the other item.
+
+**The relay's answers** (ADR-026). The position is kept per relay id (32 hex from the server,
+licence and key id: a new key or server starts from the beginning). Cursors are opaque. A pull
+whose cursor belongs to an older log (the relay was compacted or rebuilt) comes back from the start
+marked `reset`; the engine keeps ingesting (it skips what it holds). A push decides only on the
+relay's `conflict`: `fork` stops with a fork block; `gap` (the relay holds less of this chain than
+it acknowledged) moves this device's pushed position back to what the relay holds and sends again.
 
 **Keeping the data.** The PWA asks `navigator.storage.persist()`; Devices & sync warns when the
 browser may clear the data, and on an iPhone in Safari (not added to the Home Screen) that Safari

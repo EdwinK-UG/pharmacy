@@ -491,6 +491,62 @@ describe('SyncEngine (ADR-025)', () => {
   });
 });
 
+describe('relay rebuilt or lost data (ADR-026 reset and gap)', () => {
+  it('a relay rebuilt in a new epoch: the pull starts again and nothing is lost or doubled', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    const before = await snapshot(phone.db);
+    relay.rebuild();
+    await run(pc, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-n', fields: { brandName: 'Sim N' } },
+    });
+    expect((await pc.engine.syncOnce()).blocked).toBeNull();
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(1); // the rest was already here
+    expect(await snapshot(phone.db)).not.toEqual(before);
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it("a relay that lost the end of this device's chain gets it sent again (push gap)", async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    expect((await pc.engine.position()).pushedSeq).toBe(4);
+    // The relay comes back from its own backup holding only the PC's first two ops.
+    relay.rebuild((o) => o.seq <= 2);
+    await run(pc, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-n', fields: { brandName: 'Sim N' } },
+    });
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(relay.log.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect((await phone.engine.syncOnce()).blocked).toBeNull();
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it("a relay holding a different op at this device's next position is a fork", async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const twin = await device('dev-pc', relay, pc.clockMs + 5_000);
+    await run(twin, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-z', fields: { brandName: 'Sim Z' } },
+    });
+    expect((await twin.engine.syncOnce()).blocked?.reason).toBe('fork');
+  });
+});
+
 describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
   const NAME = 'Sim Patient Nakato';
 

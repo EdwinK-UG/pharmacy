@@ -16,7 +16,7 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
-import { ensureSyncSecret, joinUrl } from './sync-key.js';
+import { ensureSyncSecret, joinUrl, rememberPairing, type SyncSecret } from './sync-key.js';
 
 interface DeviceRow {
   deviceId: string;
@@ -222,27 +222,61 @@ function AddDeviceModal({
   onClose: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const url = useMemo(() => {
-    if (!available) return null;
+  const [secret, setSecret] = useState<SyncSecret | null>(null);
+  // The cloud hands the new device its licence only with a pairing token this PC registered
+  // (ADR-026). Sync starts when the key is first made, so wait a moment for it.
+  const [pairing, setPairing] = useState<string | null | 'none'>(null);
+  useEffect(() => {
+    if (!available) return;
+    let made: SyncSecret;
     try {
-      const secret = ensureSyncSecret(licence.licenceId);
-      return joinUrl(
-        phoneLinkBase(
-          window.location.origin,
-          isTauriRuntime(),
-          __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
-        ),
-        {
-          ...secret,
-          fromDevice,
-          pharmacy: getActiveTenantIdentity().tradingName,
-        },
-      );
+      made = ensureSyncSecret(licence.licenceId);
+      setSecret(made);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      return null;
+      return;
     }
-  }, [available, licence.licenceId, fromDevice]);
+    let cancelled = false;
+    void (async () => {
+      const until = Date.now() + 15_000;
+      while (!cancelled && Date.now() < until) {
+        const service = getSyncService();
+        if (service) {
+          try {
+            const token = await service.createPairingToken();
+            if (token) {
+              rememberPairing(made.licenceId, token, Date.now());
+              if (!cancelled) setPairing(token);
+              return;
+            }
+          } catch {
+            // offline or refused: try again until the time is up
+          }
+        }
+        await new Promise((r) => setTimeout(r, 1_000));
+      }
+      if (!cancelled) setPairing('none');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [available, licence.licenceId]);
+  const url = useMemo(() => {
+    if (!secret || pairing === null) return null;
+    return joinUrl(
+      phoneLinkBase(
+        window.location.origin,
+        isTauriRuntime(),
+        __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
+      ),
+      {
+        ...secret,
+        fromDevice,
+        pharmacy: getActiveTenantIdentity().tradingName,
+        ...(pairing !== 'none' ? { pairing } : {}),
+      },
+    );
+  }, [secret, pairing, fromDevice]);
   const qr = useMemo(() => (url ? renderSVG(url, { ecc: 'M', border: 2 }) : null), [url]);
   const seatsFree = licence.seats - licence.devices.length;
 
@@ -255,6 +289,17 @@ function AddDeviceModal({
           </Banner>
         ) : (
           <>
+            {!url && !error && (
+              <p className="text-sm text-fg-2" data-testid="add-device-preparing">
+                Preparing the code&hellip;
+              </p>
+            )}
+            {pairing === 'none' && (
+              <Banner tone="low" data-testid="add-device-offline">
+                This computer could not reach the DawaTill cloud, so the new device cannot fetch its
+                licence by itself: paste the licence there when DawaTill sends it.
+              </Banner>
+            )}
             <div
               className="mx-auto w-60 rounded-lg bg-white p-2"
               role="img"

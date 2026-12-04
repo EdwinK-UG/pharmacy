@@ -41,6 +41,8 @@ export interface SyncStatus {
 /** A relay plus the optional "something new" signal (WebSocket). */
 export interface LiveRelay extends OpRelay {
   subscribe?(onNew: () => void): () => void;
+  /** Registers a one-day pairing token for a device joining with the QR code (ADR-026). */
+  createPairingToken?(): Promise<string>;
 }
 
 const OFF: SyncStatus = {
@@ -56,6 +58,8 @@ const OFF: SyncStatus = {
 };
 
 const INTERVAL_MS = 20_000;
+/** A deferred replay older than this runs at the next moment with no open cart. */
+export const STALE_REPLAY_MS = 15 * 60_000;
 const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
@@ -252,7 +256,10 @@ export class SyncService {
     const due = await this.deps.bus.replayDue().catch(() => false);
     publish({ replayPending: due });
     if (!due) return false;
-    const idle = this.deps.isIdle ?? (asked ? () => !cartIsOpen() : tillIsIdle);
+    // A till that is never idle for 30 s still catches up: once a replay has waited a quarter of
+    // an hour, the next moment with no open cart is enough (ADR-025 §6).
+    const stale = !asked && (await this.replayWaitedMs()) >= STALE_REPLAY_MS;
+    const idle = this.deps.isIdle ?? (asked || stale ? () => !cartIsOpen() : tillIsIdle);
     if (!idle()) return false;
     publish({ replaying: true });
     try {
@@ -262,6 +269,23 @@ export class SyncService {
     } finally {
       publish({ replaying: false, replayPending: false });
     }
+  }
+
+  /** How long the deferred replay has been due (0 when none is). */
+  private async replayWaitedMs(): Promise<number> {
+    const row = await this.deps.db
+      .selectFrom('sync_local')
+      .select('value')
+      .where('key', '=', 'replay_due')
+      .executeTakeFirst();
+    const since = row ? Date.parse(row.value) : NaN;
+    return Number.isFinite(since) ? Math.max(0, (this.deps.now ?? Date.now)() - since) : 0;
+  }
+
+  /** A pairing token for the "Add a device" QR code, or null when the relay cannot make one. */
+  async createPairingToken(): Promise<string | null> {
+    if (this.stopped || !this.deps.relay.createPairingToken) return null;
+    return this.deps.relay.createPairingToken();
   }
 
   /** Sync now: a round, then the deferred replay at once unless a cart is open. */
