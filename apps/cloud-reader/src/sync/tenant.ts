@@ -261,6 +261,10 @@ export class TenantSync {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
     }
     const device = who.deviceId;
+    // Being removed from the licence: the vendor's tool is settling its bound (`revision`).
+    if (await core.isFrozen(device, now)) {
+      return refuse(401, 'licence_invalid', 'This device is being removed from the licence');
+    }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
@@ -635,15 +639,14 @@ export class TenantSync {
     if (!v.ok || v.licence.licenceId !== core.tenant) {
       return refuse(400, 'invalid_request', 'Not a licence for this pharmacy');
     }
-    if (v.keyId !== TEST_KEY_ID) {
-      await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
-    }
     // A device newly removed with a bound (ADR-026): the bound must be the head this relay holds
-    // of that device, or the tills would refuse ops it already took (or take ops beyond). The mark
-    // is raised above either way, so the removed device can push no more: the vendor's tool
-    // re-signs with the head answered here and posts again.
+    // of that device, or the tills would refuse ops it already took (or take ops beyond). When it
+    // is not, only THAT device is frozen (its pushes refused for an hour) and the head is answered:
+    // the vendor's tool re-signs with it and posts again. The other tills keep syncing on the
+    // revision they have; the revision mark rises only once a revision is taken.
     const moved = await core.removalBoundMismatch(v.licence.removed ?? [], now);
     if (moved) {
+      await core.freezeDevice(moved.device, now);
       return reply(409, {
         error: {
           code: 'removal_bound',
@@ -651,6 +654,9 @@ export class TenantSync {
           ...moved,
         },
       });
+    }
+    if (v.keyId !== TEST_KEY_ID) {
+      await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
     }
     await core.rememberLicence(json, v.licence.revision);
     return reply(200, { revision: v.licence.revision });

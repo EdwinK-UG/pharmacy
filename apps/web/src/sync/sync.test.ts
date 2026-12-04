@@ -17,7 +17,7 @@ import {
   unsyncableDeviceId,
   type SyncStatus,
 } from './service.js';
-import { describeHeadFindings, ledgerHeads } from './heads.js';
+import { describeHeadFindings, heldBeyondRemoval, ledgerHeads } from './heads.js';
 import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
 
 describe('join link', () => {
@@ -87,6 +87,7 @@ describe('sync status words', () => {
     replaying: false,
     replayProgress: null,
     headWarning: null,
+    removalWarning: null,
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
@@ -407,6 +408,61 @@ describe('removal bound (ADR-026)', () => {
       sync.stop();
     } finally {
       await pc.db.destroy();
+    }
+  });
+});
+
+describe('changes already held beyond a removal bound (ADR-026)', () => {
+  it('are counted, flagged as a warning, never changed', async () => {
+    const ph = await ledger('dev-web-ph000002');
+    try {
+      for (const b of ['Sim A', 'Sim B', 'Sim C']) {
+        await ph.bus.dispatch(
+          { type: 'product.upserted', payload: { productId: 'p1', fields: { brandName: b } } },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId: 'dev-web-ph000002',
+            actorUserId: 'usr-1',
+          },
+        );
+      }
+      const ops = await ph.db.selectFrom('ops').select(['seq', 'hash']).orderBy('seq').execute();
+      const [h1] = ops.map((o) => o.hash);
+      const removed = (lastSeq: number, lastHash: string) => ({
+        devices: [] as Array<{ deviceId: string }>,
+        removed: [{ deviceId: 'dev-web-ph000002', lastSeq, lastHash }],
+      });
+      expect(await heldBeyondRemoval(ph.db, removed(1, h1 ?? ''))).toEqual([
+        { deviceId: 'dev-web-ph000002', count: 2 },
+      ]);
+      // Another op at the bound counts too; the right bound counts nothing.
+      expect(await heldBeyondRemoval(ph.db, removed(3, 'f'.repeat(64)))).toEqual([
+        { deviceId: 'dev-web-ph000002', count: 1 },
+      ]);
+      expect(await heldBeyondRemoval(ph.db, removed(3, ops[2]?.hash ?? ''))).toEqual([]);
+      // Listed again (added back): not checked.
+      expect(
+        await heldBeyondRemoval(ph.db, {
+          ...removed(1, h1 ?? ''),
+          devices: [{ deviceId: 'dev-web-ph000002' }],
+        }),
+      ).toEqual([]);
+      // The service shows it at start, and the ledger is untouched.
+      const sync = new SyncService({
+        ...ph,
+        deviceId: 'dev-web-ph000002',
+        relay: new MemoryRelay().view('dev-web-ph000002'),
+        manual: true,
+        licence: removed(1, h1 ?? ''),
+      });
+      sync.start();
+      await sync.checkHeldBeyondRemoval();
+      expect(getSyncStatus().removalWarning).toMatch(/holds 2 changes from dev-web-ph000002/);
+      expect(await ph.db.selectFrom('ops').select('id').execute()).toHaveLength(3);
+      sync.stop();
+    } finally {
+      await ph.db.destroy();
     }
   });
 });

@@ -346,14 +346,13 @@ describe('cloud transport against an in-memory server', () => {
     expect(
       await pullUntilRefused(await afterRemoval(formerB, [{ lastSeq: 3, lastHash }])),
     ).toMatchObject({ refused: 'beyond_removal', before: c(1) });
-    // A different op at the bound (another chain for that device) is refused too.
+    // A different op at the bound (another chain for that device) is refused too, and already in
+    // the FIRST batch (the one holding seq 3), not only once seq 4 comes.
     expect(
-      (
-        await pullUntilRefused(
-          await afterRemoval(formerB, [{ lastSeq: 3, lastHash: 'f'.repeat(64) }]),
-        )
-      ).refused,
-    ).toBe('beyond_removal');
+      await pullUntilRefused(
+        await afterRemoval(formerB, [{ lastSeq: 3, lastHash: 'f'.repeat(64) }]),
+      ),
+    ).toEqual({ seen: [], refused: 'beyond_removal', before: '0' });
     // A revision with no bound (removed offline, --no-relay-bound): any seq, as before.
     expect((await pullUntilRefused(await afterRemoval(formerB, []))).seen).toEqual([
       1, 2, 3, 4, 5, 6,

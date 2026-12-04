@@ -69,3 +69,35 @@ export function describeHeadFindings(findings: readonly HeadFinding[]): string |
   }
   return null;
 }
+
+/**
+ * Ops this ledger ALREADY holds that the current licence's removal bounds refuse (ADR-026): a
+ * removed key's ops above its `lastSeq`, or another op at it. They came in before this revision
+ * (a relay that ignored the revision mark, or reported a lower head to the vendor). Ops are never
+ * changed or deleted here: the till warns, and the owner contacts support. A device the licence
+ * lists again (any key) is skipped: its later ops may be signed by its new key.
+ */
+export async function heldBeyondRemoval(
+  db: LedgerDb,
+  licence: {
+    devices: ReadonlyArray<{ deviceId: string }>;
+    removed?: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }>;
+  },
+): Promise<Array<{ deviceId: string; count: number }>> {
+  const out: Array<{ deviceId: string; count: number }> = [];
+  for (const r of licence.removed ?? []) {
+    if (licence.devices.some((d) => d.deviceId === r.deviceId)) continue;
+    const rows = await db
+      .selectFrom('ops')
+      .select(['seq', 'hash'])
+      .where('device_id', '=', r.deviceId)
+      .where('seq', '>=', r.lastSeq)
+      .execute();
+    const count = rows.filter(
+      (o) =>
+        o.seq > r.lastSeq || (o.seq === r.lastSeq && r.lastHash !== '' && o.hash !== r.lastHash),
+    ).length;
+    if (count > 0) out.push({ deviceId: r.deviceId, count });
+  }
+  return out;
+}

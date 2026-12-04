@@ -110,6 +110,9 @@ const GC_BATCH = 512;
 /** Keys per storage delete call (the KV API's limit). */
 const DELETE_BATCH = 128;
 const GC_STEP_MS = 1_000;
+/** A device being removed is frozen this long while the vendor's tool settles its bound. */
+export const REMOVAL_FREEZE_MS = 60 * 60 * 1000;
+
 /** Housekeeping (expired counters, nonces, tickets, pairings) runs at most this often. */
 const PURGE_EVERY_MS = 15 * 60_000;
 /** The shared KV revision mark is read at most this often per object. */
@@ -1276,24 +1279,43 @@ export class TenantSyncCore {
     now: number,
   ): Promise<{ device: string; seq: number; hash: string } | null> {
     if (removed.length === 0) return null;
+    // Only a bound IDENTICAL to one the remembered revision carries is taken as already checked:
+    // a device removed, added back and removed again gets a new bound, checked like any other.
     const known = new Set<string>();
     const prev = await this.newestLicence();
     if (prev) {
       try {
-        const p = JSON.parse(prev) as { removed?: Array<{ deviceId: string; pubKey: string }> };
-        for (const r of p.removed ?? []) known.add(`${r.deviceId}|${r.pubKey}`);
+        const p = JSON.parse(prev) as {
+          removed?: Array<{ deviceId: string; pubKey: string; lastSeq: number; lastHash: string }>;
+        };
+        for (const r of p.removed ?? []) {
+          known.add(`${r.deviceId}|${r.pubKey}|${String(r.lastSeq)}|${r.lastHash}`);
+        }
       } catch {
         // An unreadable stored licence: check every bound.
       }
     }
     const meta = await this.meta(now);
     for (const r of removed) {
-      if (known.has(`${r.deviceId}|${r.pubKey}`)) continue;
+      if (known.has(`${r.deviceId}|${r.pubKey}|${String(r.lastSeq)}|${r.lastHash}`)) continue;
       const seq = meta.heads[r.deviceId] ?? 0;
       const hash = seq > 0 ? (meta.hashes?.[r.deviceId] ?? '') : '';
       if (r.lastSeq !== seq || r.lastHash !== hash) return { device: r.deviceId, seq, hash };
     }
     return null;
+  }
+
+  /**
+   * Refuses a device's requests for a while (`FREEZE_MS`): the vendor is removing it and settling
+   * its bound (ADR-026). Only that device: the other tills keep syncing.
+   */
+  async freezeDevice(device: string, now: number): Promise<void> {
+    await this.store.put<ExpiringRow>(`Z:${device}`, { exp: now + REMOVAL_FREEZE_MS });
+  }
+
+  async isFrozen(device: string, now: number): Promise<boolean> {
+    const row = await this.store.get<ExpiringRow>(`Z:${device}`);
+    return row !== undefined && row.exp > now;
   }
 
   async newestLicence(): Promise<string | null> {

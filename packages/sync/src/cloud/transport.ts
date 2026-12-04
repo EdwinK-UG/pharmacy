@@ -381,6 +381,8 @@ export class CloudSyncTransport implements SyncTransport {
    * may sign (ADR-026), so a relay that kept taking that device cannot get more of it into a
    * ledger. A key the current licence lists (a device added back) is not bounded.
    */
+  // Per batch: one that straddles the bound is refused whole, its earlier ops too. A relay frozen
+  // at the bound never makes one (the vendor's bound is its head when the device was cut off).
   private checkRemovalBounds(ops: readonly ChainedSyncOp[]): void {
     if (this.r.bounds.size === 0) return;
     for (const op of ops) {

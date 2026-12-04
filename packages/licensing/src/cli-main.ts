@@ -534,6 +534,9 @@ async function removeDeviceWithBound(argv: readonly string[], io: CliIo): Promis
         io.err(
           `WARNING: ${deviceId} still holds the pharmacy's sync key. Have the owner change the pharmacy's sync key (rekey) — always for a lost, stolen or replaced device.`,
         );
+        io.err(
+          'NOTE: this licence carries a removal bound. App builds older than the one that added it refuse such a licence (they stop syncing with "no longer on the licence"): every till must be updated before it installs this revision.',
+        );
         return 0;
       }
       const body = (await res.json().catch(() => null)) as {
@@ -551,11 +554,11 @@ async function removeDeviceWithBound(argv: readonly string[], io: CliIo): Promis
         continue;
       }
       throw new Error(
-        `The relay refused the revision (HTTP ${String(res.status)}). Nothing was written.`,
+        `The relay refused the revision (HTTP ${String(res.status)}). Nothing was written.${bound.lastSeq > 0 || attempt > 0 ? ` ${deviceId} stays paused on the relay for up to an hour: run this again now.` : ''}`,
       );
     }
     throw new Error(
-      `${deviceId} kept moving on the relay; try again in a minute (nothing was written).`,
+      `${deviceId} kept moving on the relay (nothing was written). It is paused on the relay for up to an hour: run this again now. The other devices keep syncing.`,
     );
   } catch (e) {
     io.err(e instanceof Error ? `Error: ${e.message}` : 'Unknown error');

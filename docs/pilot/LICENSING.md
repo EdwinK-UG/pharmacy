@@ -131,7 +131,15 @@ change from the relay, records it in the new revision (every till then refuses t
 changes beyond it), posts the revision to the relay (the device is cut off at once) and only then
 writes the file. Without internet, `--no-relay-bound` signs it without that bound (warned). Either
 way the removed device still holds the pharmacy's sync key: have the owner **change the sync key
-(rekey)** — always after removing a lost, stolen or replaced device. The tool prints this warning. Renew with
+(rekey)** — always after removing a lost, stolen or replaced device. The tool prints this warning.
+
+**Before the first removal with a bound, update every till.** A licence carrying a removal bound
+is refused by app builds older than the one that introduced it: such a till stops syncing with
+"no longer on the licence" and cannot install the licence code. Update the installed Windows
+app on each PC first (Licence page → Updates); phones and browsers take the new version when they
+are opened online (have each one opened once). The tool prints this reminder. If the relay answers that the device moved
+(it re-signs by itself) and the tool still gives up, that device stays paused on the relay for up
+to an hour; run the command again at once. The other devices keep syncing meanwhile. Renew with
 `renew --maintenance-until D` (perpetual) or `renew --valid-until D` (subscription), then send the
 new file: the owner installs it on the **Licence** page (works even when read-only).
 

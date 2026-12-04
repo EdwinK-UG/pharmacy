@@ -163,13 +163,23 @@ export function activateDevice(
     );
   }
   const existing = licence.devices.find((d) => d.deviceId === request.deviceId);
+  // A device added back with the key it was removed with: its old removal bound no longer
+  // applies (a new removal records a new one). A bound for another key of that id stays.
+  const removed = licence.removed?.filter(
+    (r) => !(r.deviceId === request.deviceId && r.pubKey === request.pubKey),
+  );
   const device = {
     deviceId: request.deviceId,
     pubKey: request.pubKey,
     fingerprintHash: request.fingerprintHash,
     activatedAt: existing?.activatedAt ?? new Date(opts.nowMs).toISOString(),
   };
-  return reissue(licence, { devices: [...others, device] }, secretKeyHex, opts.nowMs);
+  return reissue(
+    licence,
+    { devices: [...others, device], ...(removed ? { removed } : {}) },
+    secretKeyHex,
+    opts.nowMs,
+  );
 }
 
 /** Issuer side: frees a seat (a retired PC). */
