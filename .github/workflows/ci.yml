@@ -67,6 +67,10 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+      # Timing gates run alone, after the parallel suites, so a busy runner cannot fail the 50 ms target.
+      - name: Performance gates (serial)
+        run: DAWA_PERF=1 pnpm --filter @dawa/core exec vitest run src/patients.test.ts -t "perf:"
+
   e2e:
     name: Playwright E2E
     runs-on: ubuntu-24.04
