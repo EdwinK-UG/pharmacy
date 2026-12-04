@@ -222,7 +222,7 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
 | Batches and stock ledger (FEFO) | ✅ | Serial-level tracking |
 | POS / sales / tender / receipts | ✅ | Line-busting, MoMo API |
 | Receiving (GRN): manual smart grid, CSV/Excel, digital PDF | ✅ | Photo/OCR, templates, VLM |
-| Expiry and stock alerts with user-set levels; in-app + email | ✅ | SMS plugin, server-side alerts (cloud) |
+| Expiry and stock alerts with user-set levels; in-app + email | ✅ | App-wide expiry banner with acknowledgement (in progress); SMS plugin, server-side alerts (cloud); phone alerts without bought SMS credits (§8.2.1, Phase 3) |
 | Users, roles, PIN, audit log | ✅ | |
 | Basic reports (sales, profit, stock value, expiry) | ✅ | ABC/VED |
 | Demand forecasting & reorder suggestions (§8.3) | Phase 2 | Global model (Phase 4) |
@@ -902,8 +902,8 @@ in **under 3 hours without closing**. The pharmacy does mostly cycle counts afte
 | In-app notification centre | Always on | None |
 | Desktop/PWA push | OS notification | None (local) |
 | **Email** | Detailed messages: tables of near-expiry batches (product, batch, expiry, qty, value) and low-stock items with suggested order quantities, plus an Excel/PDF attachment | **Option A:** the client's own SMTP account (e.g. their Gmail with an app password, or their domain mailbox), which needs **no service from us**. **Option B:** our cloud mail relay for subscribers. |
-| **SMS** | Short summaries ("7 items low, 3 batches expire in 30 days — check email/app"). The urgent ones are a controlled drug running out, a fridge out of range, or a recall. | An SMS gateway is unavoidable, built as a plugin with the client's own account or credits we resell. Candidates: Africa's Talking and local aggregators. **[VALIDATE]** Check pricing and sender-ID rules. |
-| WhatsApp digest | The owner's daily summary is opened in WhatsApp through the share sheet, so the owner taps Send | None |
+| **SMS** | Short summaries ("7 items low, 3 batches expire in 30 days — check email/app"). The urgent ones are a controlled drug running out, a fridge out of range, or a recall. | An SMS gateway is unavoidable, built as a plugin with the client's own account or credits we resell. Candidates: Africa's Talking and local aggregators. **[VALIDATE]** Check pricing and sender-ID rules. A second route to plain SMS, the pharmacy's own Android phone, is planned in §8.2.1. |
+| WhatsApp digest | The owner's daily summary is opened in WhatsApp through the share sheet, so the owner taps Send | None. Sent alerts through the official WhatsApp platform are planned in §8.2.1. |
 
 - **Preferences are per user and per alert type.** Each user picks:
   - a channel
@@ -921,6 +921,43 @@ in **under 3 hours without closing**. The pharmacy does mostly cycle counts afte
   - Messages wait in a local `notification_outbox` and are sent when the device is online.
   - With a cloud subscription (not zero-knowledge mode), the **cloud evaluates alerts and sends
     them even when the shop PC is off**. This lets an owner who is travelling still get them.
+
+#### 8.2.1 Planned: phone alerts without buying SMS credits
+
+**Status: planned, not started. Target: Phase 3** (items 2 and 3 need the cloud relay). Agreed with
+the owner on 2026-12-04, to follow the app-wide expiry banner (roadmap table, alerts row). Running
+our own SMS network is not considered realistic: it would need a licence from the Uganda
+Communications Commission and contracts with MTN and Airtel **[VALIDATE]**. These channels reach
+the owner's phone free or nearly free instead, cheapest first:
+
+1. **In-app and OS notifications while the app is open (free, no server).** Background push when
+   the app is closed needs a push service and subscription server, so it belongs with the cloud
+   relay.
+2. **Telegram bot (free; opt-in; cloud relay).** An official bot: the owner taps a link once to
+   connect. It is sent from our Cloudflare Worker, so it works from the PWA and the desktop app. The
+   bot token is a Worker secret, never in the app.
+3. **Official WhatsApp alerts (opt-in; cloud relay).** Utility template messages from the WhatsApp
+   Business Platform, sent to the owner and staff about their own stock. Expected cost about
+   US$0.004 (roughly UGX 15) per message on Meta's rate card **[VALIDATE]** at build time. They are
+   not sales, so Meta's commerce ban on medicines should not apply **[VALIDATE]** against Meta's
+   messaging policies before building. Unofficial WhatsApp libraries are never used, because they
+   risk getting the number banned.
+4. **Plain SMS through the pharmacy's own Android phone (SIM bundle cost only).** An open-source
+   SMS-gateway app on a cheap Android phone with an MTN or Airtel SIM sends DawaTill's message as a
+   normal SMS. The app is to be chosen **[VALIDATE]**. DawaTill reaches the phone over the shop LAN
+   when both are on the same network, and through the cloud relay otherwise; with neither, the
+   message waits in the outbox. It is for low volume only (owner and staff alerts, not bulk), the
+   phone must stay on, and the SIM bundle's terms may limit automated sending **[VALIDATE]**.
+5. **Bought SMS credits** (Africa's Talking or a local aggregator, through the `SmsGateway` plugin
+   seam in `packages/notify/src/sms.ts`). Only for clients who ask for it.
+
+- **Cloud and privacy.** Items 2 and 3 send the alert text from our Worker to Telegram or Meta.
+  They are opt-in and unavailable in zero-knowledge mode, unless the message is composed on the
+  device and the Worker only relays it.
+- **Message content.** Every channel reuses the existing preferences, quiet hours, minimum severity
+  and outbox. Messages carry only product, batch, quantities and dates. They never carry patient
+  data, the "who bought this batch" list (§8.1), or customer, prescriber or buyer names. Telegram,
+  WhatsApp and SMS are not private to us.
 
 ### 8.3 Demand forecasting & stock recommendations ("the more you use it, the smarter it gets")
 

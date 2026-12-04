@@ -564,3 +564,75 @@ export function normalizeUgxCell(raw: string): number | null {
   if (dec?.[2]) return n + Math.round(Number(`0.${dec[2]}`));
   return n;
 }
+
+// A row number the reader left at the front of the description: 1-3 digits, optionally followed by
+// '.', ')' or '-', then a space and the name.
+const LEADING_SERIAL = /^(\d{1,3})([.)-]?)\s+(\S.*)$/;
+// What follows the number when it is a strength or a pack ("500 mg", "10 x 10", "5 % Dextrose",
+// "2 in 1 ..."), never a row number.
+const SERIAL_NOT_ROW =
+  /^(?:(?:mg|mcg|µg|ug|g|gm|gms|kg|ml|l|iu|x|tabs?|caps?|nos|pcs|s)(?![a-z])|%|×|in\s+\d)/i;
+
+function leadingSerial(description: string): { n: number; rest: string; punct: boolean } | null {
+  const m = LEADING_SERIAL.exec(description.trim());
+  if (!m?.[1] || !m[3]) return null;
+  if (SERIAL_NOT_ROW.test(m[3])) return null;
+  return { n: Number(m[1]), rest: m[3].trim(), punct: m[2] !== '' };
+}
+
+/**
+ * Removes invoice row numbers ("13 Curamol Tabs" -> "Curamol Tabs") from the descriptions of ONE
+ * invoice. A leading number is stripped only with evidence the invoice numbers its rows: the
+ * numbers across the lines form an increasing run (gaps allowed for missed rows) of at least 3
+ * lines (2 when every leading number has a '.', ')' or '-' after it) covering at least 60 % of
+ * the lines. Only then is a line whose number equals its position stripped as well (a misread
+ * number inside a numbered invoice). Without such a run nothing changes ("2 Way Foley Catheter").
+ */
+export function stripRowSerials(descriptions: readonly string[]): string[] {
+  return stripRowSerialsDetailed(descriptions).map((r) => r.text);
+}
+
+/** Like `stripRowSerials`, saying which lines were changed (they are shown for confirmation). */
+export function stripRowSerialsDetailed(
+  descriptions: readonly string[],
+): Array<{ text: string; stripped: boolean }> {
+  const keep = descriptions.map((d) => ({ text: d, stripped: false }));
+  const cand = descriptions.map(leadingSerial);
+  const idx: number[] = [];
+  cand.forEach((c, i) => {
+    if (c) idx.push(i);
+  });
+  if (idx.length < 2) return keep;
+  // longest strictly increasing run of the candidates, in line order
+  const nums = idx.map((i) => cand[i]?.n ?? 0);
+  const len: number[] = [];
+  const prev: number[] = [];
+  let best = 0;
+  for (let a = 0; a < nums.length; a++) {
+    len[a] = 1;
+    prev[a] = -1;
+    for (let b = 0; b < a; b++) {
+      if ((nums[b] ?? 0) < (nums[a] ?? 0) && (len[b] ?? 0) + 1 > (len[a] ?? 0)) {
+        len[a] = (len[b] ?? 0) + 1;
+        prev[a] = b;
+      }
+    }
+    if ((len[a] ?? 0) > (len[best] ?? 0)) best = a;
+  }
+  const inSeq = new Set<number>();
+  const named = descriptions.filter((d) => d.trim() !== '').length;
+  const runLen = len[best] ?? 0;
+  if (runLen >= Math.max(2, Math.ceil(named * 0.6))) {
+    for (let a = best; a >= 0; a = prev[a] ?? -1) inSeq.add(idx[a] ?? -1);
+    const allPunct = [...inSeq].every((i) => cand[i]?.punct === true);
+    if (runLen < 3 && !allPunct) inSeq.clear();
+  }
+  if (inSeq.size === 0) return keep;
+  return descriptions.map((d, i) => {
+    const c = cand[i];
+    if (!c) return { text: d, stripped: false };
+    return inSeq.has(i) || c.n === i + 1
+      ? { text: c.rest, stripped: true }
+      : { text: d, stripped: false };
+  });
+}
