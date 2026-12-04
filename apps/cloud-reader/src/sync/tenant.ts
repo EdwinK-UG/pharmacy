@@ -638,6 +638,20 @@ export class TenantSync {
     if (v.keyId !== TEST_KEY_ID) {
       await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
     }
+    // A device newly removed with a bound (ADR-026): the bound must be the head this relay holds
+    // of that device, or the tills would refuse ops it already took (or take ops beyond). The mark
+    // is raised above either way, so the removed device can push no more: the vendor's tool
+    // re-signs with the head answered here and posts again.
+    const moved = await core.removalBoundMismatch(v.licence.removed ?? [], now);
+    if (moved) {
+      return reply(409, {
+        error: {
+          code: 'removal_bound',
+          message: 'The removed device holds a different last op on the relay',
+          ...moved,
+        },
+      });
+    }
     await core.rememberLicence(json, v.licence.revision);
     return reply(200, { revision: v.licence.revision });
   }

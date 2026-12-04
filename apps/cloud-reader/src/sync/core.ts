@@ -1265,6 +1265,37 @@ export class TenantSyncCore {
     return true;
   }
 
+  /**
+   * The first removal bound (a device newly removed in a licence revision) that is not the head
+   * this relay holds of that device, with that head; null when every new bound matches. A bound
+   * the newest remembered revision already carries is not checked again (a wipe or compaction may
+   * have moved the relay's copy since; the tills hold the ops).
+   */
+  async removalBoundMismatch(
+    removed: ReadonlyArray<{ deviceId: string; pubKey: string; lastSeq: number; lastHash: string }>,
+    now: number,
+  ): Promise<{ device: string; seq: number; hash: string } | null> {
+    if (removed.length === 0) return null;
+    const known = new Set<string>();
+    const prev = await this.newestLicence();
+    if (prev) {
+      try {
+        const p = JSON.parse(prev) as { removed?: Array<{ deviceId: string; pubKey: string }> };
+        for (const r of p.removed ?? []) known.add(`${r.deviceId}|${r.pubKey}`);
+      } catch {
+        // An unreadable stored licence: check every bound.
+      }
+    }
+    const meta = await this.meta(now);
+    for (const r of removed) {
+      if (known.has(`${r.deviceId}|${r.pubKey}`)) continue;
+      const seq = meta.heads[r.deviceId] ?? 0;
+      const hash = seq > 0 ? (meta.hashes?.[r.deviceId] ?? '') : '';
+      if (r.lastSeq !== seq || r.lastHash !== hash) return { device: r.deviceId, seq, hash };
+    }
+    return null;
+  }
+
   async newestLicence(): Promise<string | null> {
     return (await this.store.get<LicenceRow>('L'))?.json ?? null;
   }

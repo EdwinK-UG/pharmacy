@@ -37,6 +37,7 @@ import { TenantSyncCore, type SyncStorage } from './core.js';
 import { readQuotas } from './tenant.js';
 import {
   TENANT,
+  device2,
   SECRETS,
   installWebSocketPair,
   syncLicence,
@@ -1023,6 +1024,54 @@ describe('licence fetch for a newly added device', () => {
     expect(answers.filter((s) => s === 429).length).toBeGreaterThan(20);
     // The pharmacy's tills are untouched.
     expect((await push(rig, await batch(rig, 'dev-1', 1, 1))).status).toBe(200);
+  });
+
+  it("a removal bound must be the relay's head of that device: 409 with the head, and the device is frozen", async () => {
+    const rig = syncRig();
+    const t = await rig.client('dev-2', KEY);
+    const relay = asOpRelay(t);
+    const ops = await chain('dev-2', 1, 3, undefined, TENANT);
+    expect(await relay.push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+    const post = (text: string) =>
+      rig.send(
+        new Request('https://reader.test/v1/sync/revision', {
+          method: 'POST',
+          headers: { 'content-length': String(new TextEncoder().encode(text).length) },
+          body: text,
+        }),
+      );
+    const removing = (lastSeq: number, lastHash: string) =>
+      syncLicence({
+        revision: 2,
+        devices: licenceBody().devices,
+        removed: [
+          {
+            deviceId: 'dev-2',
+            pubKey: device2.publicKeyHex,
+            lastSeq,
+            lastHash,
+            removedAt: '2026-12-04T20:00:00Z',
+          },
+        ],
+      });
+    // The vendor's first guess is wrong: answered with the head, and dev-2 can push no more.
+    const first = await post(removing(0, ''));
+    expect(first.status).toBe(409);
+    expect(await first.json()).toMatchObject({
+      error: { code: 'removal_bound', device: 'dev-2', seq: 3, hash: ops[2]!.hash },
+    });
+    await expect(
+      relay.push('dev-2', await chain('dev-2', 4, 1, ops[2]!.hash, TENANT)),
+    ).rejects.toThrow();
+    // Re-signed with that head: taken.
+    expect((await post(removing(3, ops[2]!.hash))).status).toBe(200);
+    // A later revision carrying the same bound is not checked again.
+    const later = syncLicence({
+      revision: 3,
+      devices: licenceBody().devices,
+      removed: JSON.parse(removing(3, ops[2]!.hash)).removed,
+    });
+    expect((await post(later)).status).toBe(200);
   });
 
   it('revision hand-overs never use up the licence fetches (separate buckets)', async () => {

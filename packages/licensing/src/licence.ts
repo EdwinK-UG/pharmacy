@@ -53,6 +53,23 @@ export const LicenceDeviceSchema = z
   .strict();
 export type LicenceDevice = z.infer<typeof LicenceDeviceSchema>;
 
+/**
+ * A device taken off the licence while the pharmacy syncs through the cloud (ADR-026, threat
+ * model): its key may still verify its earlier ops, but only up to `lastSeq`, whose op hash is
+ * `lastHash` ('' when the relay held none of its ops). Every till reads the same bound from the
+ * same signed revision, so they all refuse the same ops.
+ */
+export const LicenceRemovedDeviceSchema = z
+  .object({
+    deviceId: z.string().min(1).max(100),
+    pubKey: hex32,
+    lastSeq: z.number().int().min(0),
+    lastHash: z.union([hex32, z.literal('')]),
+    removedAt: isoDateTime,
+  })
+  .strict();
+export type LicenceRemovedDevice = z.infer<typeof LicenceRemovedDeviceSchema>;
+
 export const LicenceBodySchema = z
   .object({
     v: z.literal(LICENCE_FORMAT_VERSION),
@@ -83,6 +100,8 @@ export const LicenceBodySchema = z
     /** Q14: whether "Powered by" attribution is shown. Removal is a licence term. */
     showAttribution: z.boolean(),
     devices: z.array(LicenceDeviceSchema).max(1000),
+    /** Devices removed from a cloud-sync licence, each with the last op its key may sign. */
+    removed: z.array(LicenceRemovedDeviceSchema).max(1000).optional(),
     issuedAt: isoDateTime,
     /** Grows with every re-issue (renewal, activation). The app never installs an older one. */
     revision: z.number().int().min(1),

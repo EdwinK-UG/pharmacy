@@ -253,7 +253,9 @@ export class SyncService {
             message:
               batch.code === 'unknown_device'
                 ? 'Changes came from a device this licence does not list yet. Install the newest licence (Licence page) or ask DawaTill.'
-                : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
+                : batch.code === 'beyond_removal'
+                  ? "The cloud sent changes from a device after it was removed from the licence. They were refused. Change the pharmacy's sync key and contact support."
+                  : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
           },
         });
         await this.refreshPending();

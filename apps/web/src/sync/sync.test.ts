@@ -375,6 +375,42 @@ describe('deferred replay at idle moments', () => {
   });
 });
 
+describe('removal bound (ADR-026)', () => {
+  it('changes from a device beyond its removal bound stop sync with plain words', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const beyond = (): never => {
+        const err = new Error('A change from dev-web-ph000002 after it was removed') as Error & {
+          reason: { code: string };
+        };
+        err.name = 'SyncBatchError';
+        err.reason = { code: 'beyond_removal' };
+        throw err;
+      };
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: () => Promise.resolve({ acceptedSeq: 0 }),
+          pull: beyond,
+        },
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toMatchObject({
+        reason: 'licence',
+        message: expect.stringMatching(/after it was removed from the licence/),
+      });
+      sync.stop();
+    } finally {
+      await pc.db.destroy();
+    }
+  });
+});
+
 describe('licence cut-off', () => {
   it('a device removed from the licence stops with plain words and keeps its unsent changes', async () => {
     const phone = await ledger('dev-web-ph000003');
