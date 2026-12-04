@@ -1,8 +1,10 @@
 import {
   CLOUD_SYNC_FEATURE,
   CURSOR_RE,
+  DEVICE_ID_RE,
   LICENCE_ID_RE,
   SYNC_DEVICE_HEADER,
+  SYNC_KID_HEADER,
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
@@ -74,7 +76,7 @@ function int(v: string | undefined, fallback: number): number {
 export function readQuotas(env: Env): SyncQuotas {
   return {
     tenantMaxBytes: int(env.SYNC_TENANT_MAX_MB, 256) * 1024 * 1024,
-    dailyUploadBytes: int(env.SYNC_DAILY_UPLOAD_MB, 64) * 1024 * 1024,
+    dailyUploadBytes: int(env.SYNC_DAILY_UPLOAD_MB, 128) * 1024 * 1024,
     perDeviceMinute: int(env.SYNC_RATE_PER_DEVICE_MINUTE, 60),
     perTenantMinute: int(env.SYNC_RATE_PER_TENANT_MINUTE, 240),
   };
@@ -124,6 +126,14 @@ export async function readLimited(request: Request, limit: number): Promise<Uint
     at += p.length;
   }
   return out;
+}
+
+function jsonOf(body: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 function decodeLicence(header: string | null): string | null {
@@ -212,7 +222,12 @@ export class TenantSync {
   ): Promise<Response> {
     const isBlob = op.startsWith('blob/');
     // Registering a pairing token adds a device's way in: a write, like a push.
-    const writes = op === 'push' || op === 'pairing' || (isBlob && request.method === 'PUT');
+    const writes =
+      op === 'push' ||
+      op === 'pairing' ||
+      (isBlob && request.method === 'PUT') ||
+      op.startsWith('compact/') ||
+      op === 'wipe';
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -228,7 +243,8 @@ export class TenantSync {
       nowMs: now,
       settings,
       usage: this.usage(core),
-      allowReadOnly: !writes,
+      // `held` serves only a push's overlap check, which a read-only licence cannot make.
+      allowReadOnly: !writes && op !== 'held',
       mismatchMessage: 'The device signature does not match this request',
     });
     if (!who.ok) return refuse(401, 'licence_invalid', who.message);
@@ -244,13 +260,15 @@ export class TenantSync {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
     const limit =
-      op === 'push'
+      op === 'push' || op === 'compact/part'
         ? SYNC_LIMITS.maxBatchBytes
         : isBlob && writes
           ? SYNC_LIMITS.maxBlobBytes
-          : op === 'pairing'
+          : op === 'pairing' || op === 'compact/begin' || op === 'wipe'
             ? 256
-            : 0;
+            : op === 'compact/commit'
+              ? 64 * 1024
+              : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
@@ -321,10 +339,92 @@ export class TenantSync {
       }
       return reply(200, { expiresAt: await core.addPairing(hash, now) });
     }
+    if ((op.startsWith('compact/') || op === 'wipe') && request.method === 'POST') {
+      // Only a till on the pharmacy's current key may compact, rekey or wipe: a mis-paired or
+      // stale till cannot (the relay cannot check it holds the key, only that it says so).
+      const current = await core.kid(now);
+      if (current !== null && request.headers.get(SYNC_KID_HEADER) !== current) {
+        return refuse(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
+      }
+    }
+    if (op.startsWith('compact/') && request.method === 'POST') {
+      const id = url.searchParams.get('id') ?? '';
+      if (op === 'compact/begin') {
+        const req = jsonOf(body) as { kid?: unknown } | null;
+        if (!req || typeof req.kid !== 'string') {
+          return refuse(400, 'invalid_request', 'The request is not valid');
+        }
+        const current = await core.kid(now);
+        const route = request.headers.get(ROUTE_HEADER);
+        if (
+          current !== null &&
+          req.kid !== current &&
+          route !== null &&
+          route !== routeName(core.tenant, null)
+        ) {
+          // A test-licence pharmacy is found by its key id: a new key would be another relay.
+          return refuse(
+            400,
+            'invalid_request',
+            'A test licence cannot change its sync key. Pair again with a new key.',
+          );
+        }
+        const r = await core.beginCompaction(device, req.kid, now);
+        return r.ok ? reply(200, { id: r.id, upTo: r.upTo }) : failure(r);
+      }
+      if (op === 'compact/part') {
+        const r = await core.compactionPart(id, body, now);
+        return r.ok ? reply(200, { n: r.n }) : failure(r);
+      }
+      if (op === 'compact/commit') {
+        const req = body.length === 0 ? {} : (jsonOf(body) as { erased?: unknown } | null);
+        const erased = req?.erased ?? [];
+        if (
+          !Array.isArray(erased) ||
+          erased.length > 2000 ||
+          !erased.every(
+            (e: unknown) =>
+              typeof e === 'object' &&
+              e !== null &&
+              typeof (e as { d?: unknown }).d === 'string' &&
+              DEVICE_ID_RE.test((e as { d: string }).d) &&
+              Number.isSafeInteger((e as { s?: unknown }).s) &&
+              (e as { s: number }).s >= 1,
+          )
+        ) {
+          return refuse(400, 'invalid_request', 'The request is not valid');
+        }
+        const r = await core.commitCompaction(id, erased as { d: string; s: number }[], now);
+        if (!r.ok) return failure(r);
+        // Every till (the compacting one too) hears of a new epoch and starts over.
+        this.announce(r.cursor, null);
+        return reply(200, { cursor: r.cursor, epoch: r.epoch });
+      }
+    }
+    if (op === 'wipe' && request.method === 'POST') {
+      const req = jsonOf(body) as { confirm?: unknown; forgetKey?: unknown } | null;
+      if (!req || req.confirm !== core.tenant) {
+        return refuse(400, 'invalid_request', 'Confirm with the licence id');
+      }
+      const { epoch } = await core.wipe(now, req.forgetKey === true);
+      this.announce(`${epoch}:0`, null);
+      return reply(200, { epoch });
+    }
+    if (op === 'blobs' && request.method === 'GET') {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      if (!/^[A-Za-z0-9._/-]{0,64}$/.test(prefix)) {
+        return refuse(400, 'invalid_request', 'Bad prefix');
+      }
+      return reply(200, { blobs: await core.listBlobs(prefix) });
+    }
     if (isBlob) {
       const key = op.slice('blob/'.length);
       if (request.method === 'PUT') {
-        const r = await core.putBlob(device, key, body, now);
+        const epoch = url.searchParams.get('epoch');
+        if (epoch !== null && !/^[0-9a-f]{16}$/.test(epoch)) {
+          return refuse(400, 'invalid_request', 'Bad epoch');
+        }
+        const r = await core.putBlob(device, key, body, now, epoch);
         return r.ok ? reply(200, { size: r.size }) : failure(r);
       }
       if (request.method === 'GET') {
@@ -421,7 +521,7 @@ export class TenantSync {
   }
 
   /** Tells every other device's socket that there is something new (a cursor, nothing else). */
-  private announce(cursor: string, from: string): void {
+  private announce(cursor: string, from: string | null): void {
     const text = JSON.stringify({ op: 'new', cursor });
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment() as Attachment | null;

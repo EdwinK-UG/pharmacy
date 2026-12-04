@@ -1,8 +1,9 @@
 # ADR-026: Cloud sync transport (end-to-end encrypted, one Durable Object per pharmacy)
 
-- **Status:** Proposed (SY2; the sync engine and its merge rules are ADR-025, owned by SY1).
-  **Off in production** (`SYNC_ENABLED = "false"`) until the preconditions in "Before production"
-  are met; on in staging for testing.
+- **Status:** Proposed (SY2, SY2b; the sync engine and its merge rules are ADR-025, owned by SY1).
+  SY2b adds the relay lifecycle that production needs (compaction and purge, wipe, rekey, head
+  beacons). Production is switched on (`SYNC_ENABLED = "true"`) only by its own, separately
+  labelled commit, so the product owner decides when.
 - **Date:** 2026-12-04
 - **Milestone:** SY2
 - **PLAN references:** §3.3 (Cloudflare Durable Objects per tenant), §3.4 (op record, hash chain,
@@ -41,8 +42,10 @@ till must keep working offline and catch up later; no third-party runtime servic
   `GET pull?after=<cursor>[&limit][&own][&only=own]` (paged), `GET heads`, `PUT|GET blob/<key>`
   (sealed, signed snapshots for a new till; photos later), `POST ticket` (a WebSocket ticket),
   `GET wait?after=<cursor>` (answers at once: the polling fallback), `GET held?seq=` (the caller's
-  own batch holding a seq), `POST pairing` (registers a pairing token; a write, so a read-only
-  licence cannot). Without a licence: `GET ws?ticket=…`, `POST licence`, `POST revision` (below).
+  own batch holding a seq; not for a read-only licence, which cannot push), `POST pairing` (registers a pairing token; a write, so a read-only
+  licence cannot), `GET blobs?prefix=` (names, writers, versions), `POST compact/begin|part|commit`
+  and `POST wipe` (relay lifecycle, below). Without a licence: `GET ws?ticket=…`, `POST licence`,
+  `POST revision` (below).
 - Client: `CloudSyncTransport` in `@dawa/sync` (`createCloudTransport`, then
   `init({ syncKey, licenceJson, licence, deviceId, signer })`, `push`, `pull`, `commitCursor`,
   `subscribe`, `putBlob`, `getBlob`/`getBlobVerified`, `heads`, `createPairingToken`, `relayId`). It
@@ -109,11 +112,8 @@ header = { v:1, kind:"ops", t:<licenceId>, d:<deviceId>, f:<fromSeq>, to:<toSeq>
   is in every header. The server remembers the first `kid` it saw for a pharmacy and refuses others
   (`409 wrong_key`), so a mis-paired till is told plainly and cannot fill the pharmacy's stream with
   batches nobody can read; a till that pulls with the wrong key gets "pair again", not "damaged".
-- **Rotation (a precondition for production, below):** on removing a device, the owner re-pairs the
-  remaining tills with a new sync key. The relay must then accept the new `kid` and start a new epoch:
-  an authenticated, device-signed "rekey" from a till that holds the new key, which wipes the old
-  batches and blobs (they are under the old key) and is followed by a fresh snapshot plus tail. Not
-  built in SY2.
+- **Rotation:** on removing a device, a remaining till runs `rekey(newSyncKey)` and the other tills
+  are re-paired with the new key ("Rekey" below).
 
 ### Who may call: authentication
 
@@ -227,29 +227,170 @@ GB-s a day against the free plan's 13,000 for the whole account.
 
 ### Limits and quotas (free plan)
 
-1 MB per batch, 500 ops per batch, 32 MB per snapshot, 16 snapshots, per pharmacy 256 MB stored and 64
-MB uploaded a day, 60 requests a minute per till and 240 per pharmacy, 10 unauthenticated calls a
-minute per pharmacy and 20 per IP (staging: 64 MB and 32 MB). Request counters are kept in the
+1 MB per batch, 500 ops per batch, 32 MB per blob, 64 blobs (snapshots and beacons), per pharmacy
+256 MB stored and 128 MB uploaded a day, 60 requests a minute per till and 240 per pharmacy, 10
+unauthenticated calls a minute per pharmacy and 20 per IP (staging: 64 MB and 32 MB).
+
+**Sized from the reference pharmacy** (20,000 products with stock, 2 years of sales: the demo
+generator's ledger of **98,163 ops**, measured: 65.6 MB as JSON, 701 bytes an op on average, 1.5 KB
+at most). Sealed, that is about 66 MB of batches. Its **first full upload** (a till pushing its whole
+ledger) fits in one day's 128 MB, and in the 256 MB store with room for snapshots. **Normal daily
+use** is far below: a busy pharmacy's few hundred sales and stock changes a day are well under 1 MB.
+
+**Compaction budget** (a compaction re-uploads the whole history as a base, outside the daily upload
+count, so it has its own): one base may hold at most what the pharmacy stores now plus a quarter
+plus 16 MB (capped at the 256 MB store); a pharmacy may upload **three such bases a day** (a
+compaction and two retries) and **begin 8 compactions a day**. For the reference pharmacy that is a
+base of at most about 99 MB and 297 MB a day: a first-time compaction and a rekey on the same day
+both fit. Past the budget the relay answers `429` (`rate_limited` for begins, `quota_exceeded` for
+parts) and the engine tries again the next day. Request counters are kept in the
 object's memory (they reset if the object is evicted; the daily upload count and the storage total
 are stored). Bodies are read as a stream and abandoned past the limit; a declared length over the
 limit is refused before reading.
 
-## Before production (preconditions for `SYNC_ENABLED = "true"`)
+## Relay lifecycle (SY2b): purge, wipe, rekey, head comparison
 
-Chosen for this PR: **listed as preconditions**, not implemented. Production stays off until each
-exists, with tests:
+These were the preconditions for production (SY2 review); all four are built.
 
-1. **Purge of erased personal data from the relay.** A device-signed compaction that replaces the
-   batches up to a cursor with a fresh sealed snapshot plus the tail after it, and deletes every batch
-   holding an op that a `patient.erased` op scrubbed (ADR-024). Until then erased data would stay on
-   the server as ciphertext indefinitely.
-2. **Tenant wipe** when a licence ends or the owner asks (all batches, blobs, marks), and the storage
-   it frees counted back (today `usedBytes` only grows and a full quota stops pushes for good).
-3. **Key rotation** on device removal (re-pair with a new sync key; device-signed rekey that starts a
-   new epoch and wipes data under the old key), so a removed or lost till's copy of the key protects
-   nothing new.
-4. **Cross-till head comparison** (detecting a relay that withholds batches from one till), in the
-   engine (ADR-025).
+### Compaction: purging erased data from the relay
+
+Erasure (ADR-024) scrubs earlier `patient.upserted` payloads in each ledger, keeping ids and hashes,
+but the relay still held the original ciphertext. A **compaction** replaces the relay's history:
+
+1. A writable till calls `compact({ scrub })` (the engine passes `scrub(op)` = the ledger's stored
+   copy of that op, scrubbed if erased; the transport refuses a scrub that changes anything but the
+   payload). `POST compact/begin { kid }` opens a staging area under a **new epoch**, invisible to
+   readers, and answers `upTo`: the relay's head at that moment, where the base will end. Another
+   till's compaction that is still alive (a part within five minutes) is left alone:
+   `409 compaction_busy`, retryable. Begins count against the compaction budget (above).
+2. The till pulls every batch up to `upTo` (all devices, its own included), passes each op through
+   `scrub`, and re-seals them as **base segments**: whole original batches of one device packed
+   together (≤ 1 MB, ≤ 500 ops), each carrying the **original batch signatures** as attestations
+   `{f, to, p, h, sig}`. `POST compact/part` stores each; per device the parts must continue the
+   chain from genesis by seq and hash, exactly like batches. Parts count against the budget.
+3. `POST compact/commit { erased }` checks, in one storage transaction, that for every device the base ends
+   exactly where the chain continues: into the first batch pushed since `upTo` (its `p` is the base's
+   last `h`), or at the device's head. It copies the batches pushed meanwhile (the tail) after the
+   base, **deletes every blob** (they may hold erased data, or be under an old key), records the
+   ops the scrub changed (`erased`: device and seq, below), and flips the meta to the new epoch. If
+   the base is stale it answers `409 compaction_stale` and the client starts again (up to three
+   times). A retried commit of the same id (its reply was lost) gets the same answer.
+4. The old epoch's rows (batches, chunks, range rows) are then deleted by the object's alarm, 512
+   rows a second (several small epochs in one run). An unfinished compaction is abandoned after an
+   hour the same way; one that wrote nothing leaves nothing to delete.
+5. Every till hears the new head (WebSocket) or sees it on its next pull: its cursor is from the old
+   epoch, so it gets `cursor_ahead` and starts over (`reset` for the engine); ingest skips what it has.
+
+**How a device's chain stays verifiable after compaction.** Scrubbing changes no id, seq, prevHash or
+hash, so the original signature of every original batch, over
+`(tenant, device, from, to, firstPrevHash, lastHash)`, still verifies, and the reader checks that the
+attestations cover the segment end to end at real chain ends. The compacting till cannot forge another
+device's ops (it has no other device's key), cannot drop or reorder them (the relay checks the chain
+by seq and hash and that each base reaches the device's head), and cannot hide a change of content
+(the reader's ingest recomputes each op's hash; a scrubbed op's content hash cannot match, and is
+accepted only when a chained `patient.erased` op lists it with the placeholder's digest; ADR-024, in
+the core ingest owned by SY1). The base is served as ordinary pull pages, so the scrubbed upsert can
+arrive before the erase op from another device that vouches for it: the ingest stores it as *scrub
+pending* (links to the previous and next op still checked, the stored hash kept; a till that holds
+the original skips it as already stored, a placeholder never overwrites), across ingest calls, and
+the erase op clears it when it arrives. If a pull reaches the head with anything still pending, the
+engine stops with a `chain` block naming the op. A hostile till could upload garbage under a valid
+header; readers refuse it (`bad_signature` or `bad_batch`) and the owner is told. What that costs and
+how to recover is in the threat model ("a writable till turned hostile").
+
+### Erased data must not come back
+
+A compaction purges what the relay held at that moment. A till that has not yet ingested the erase
+op still holds the original, and could upload it again. The relay cannot read either copy, so the
+sender says what it holds:
+
+- **The record.** The commit lists the ops the scrub changed (`erased`: device and seq; never
+  content). The relay keeps the list (at most 10,000 entries, the oldest dropped first) across later
+  compactions and wipes.
+- **Batches and base parts** carry `sc`, the offsets of the ops the sender holds scrubbed (in the
+  header, so the AEAD binds it; at most 32 a batch, the sender splits). The transport fills it from
+  the engine's `isScrubbed(op)` hook (the ledger knows), and in a compaction also from the pulled
+  batches' own `sc` and from what the scrub changed. The relay refuses a batch or part that covers a
+  recorded seq without listing it: `409 erased_op` ("sync the erasure into this till first"). So
+  after a wipe a lagging till cannot re-push the original, and a later compaction cannot put it back.
+- **Snapshots** state the epoch the till has ingested through (`PUT blob/snapshot/…?epoch=`; the
+  engine passes its cursor). Once anything is recorded as erased, the relay refuses a snapshot from a
+  till that has not ingested the current epoch (`erased_op`): the epoch after the compaction holds
+  the erase op.
+- **The engine's rule** (SY1): after ingesting an erase op, compact; no snapshot upload until the pull
+  has reached the head of the current epoch.
+
+**What stays, and is not in our hands** (for the DPPA record; CLOUDFLARE.md says the same):
+
+- **Cloudflare's point-in-time recovery** keeps every SQLite-backed Durable Object's history for
+  **30 days**, so erased ciphertext can be restored by Cloudflare (or by us, with the account) for 30
+  days after the compaction. It is ciphertext under the pharmacy's key.
+- **Deleted rows** may linger in free pages of the object's SQLite file until reused. The KV API
+  offers no `VACUUM`; storage is compacted by the platform. Again ciphertext only.
+- **A snapshot uploaded after a wipe** by a till that never ingested the erasure: the wipe leaves no
+  epoch with the erase op to ingest, so the snapshot rule cannot tell. The record still refuses that
+  till's ops; the engine's rule (no snapshot before the erasure is ingested) covers the snapshot, and
+  a compaction after the erasure re-syncs deletes every blob again.
+
+"Deleted within minutes" therefore means: no longer served, and deleted from current storage; gone
+from Cloudflare's recovery history after 30 days.
+
+### Wipe
+
+`POST wipe { confirm: <licenceId> }` (a writable till on the pharmacy's current key) deletes the
+pharmacy's whole cloud copy: batches, blobs, pairing tokens and any compaction in progress, under a
+new epoch; the storage is counted back at once and freed by the alarm. The licence revision mark and
+the newest licence stay, so a removed device stays out. The **sync key id stays** too: a till still
+on an old key cannot pin its key by pushing first after the wipe. `forgetKey: true` clears it, when
+the owner is re-pairing every till with a new key. The record of erased ops stays. Tills start over (`cursor_ahead`), and pushing again from their ledgers
+rebuilds the copy (a till pushes only its own ops; ops of a device no longer present come back only
+through a compaction from a till that holds them). The vendor's runbook: when a licence ends for good,
+the owner (or the vendor on the owner's till) wipes; data stays on the tills and in their backups.
+
+### Rekey: key rotation on device removal
+
+After the vendor removes a device (new revision, handed to the relay with `POST revision` so the
+device is refused at once), a remaining till runs `rekey(newSyncKey)`: a compaction whose base is
+sealed under the new key, committed with the new `kid`. **While it runs the relay holds old-key
+writes back** (pushes and blob writes answer `409 rekey_in_progress`, retryable): a lease that runs
+five minutes from the begin or the last part, so a rekeying till that dies releases the pharmacy by
+itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
+another during a rekey; the rekey finishes on its first begin). If the lease lapses and old-key
+batches arrive, the commit is stale and the client starts again. From then on the relay accepts
+only the new key id,
+every blob under the old key is deleted, and the removed device, which has only the old key, can
+neither read the new base nor anything pushed after (tested). The other tills are re-paired with the
+new key (SY3, QR); until then they are told `wrong_key` ("pair again"). The relay id includes the key
+id, so their sync state starts afresh.
+
+Only a till on the pharmacy's current key id (the `x-dawa-kid` header) may begin a compaction or a
+rekey, or wipe: that stops a mis-paired or stale till (the relay cannot check that it holds the key).
+
+**Test licences cannot rekey.** On staging, pharmacies on the public test licence are told apart by
+their sync key id (ADR-016): a new key would route to a new, empty object and leave the rekeyed base
+where nobody can reach it. The client refuses `rekey` on the test licence, and the relay refuses a
+begin under another key on a test route; testers pair again with a new key instead.
+
+### Head beacons: a relay withholding batches from one till
+
+Each till publishes a **beacon**, `beacon/<sha256(deviceId)>`: its view of every device's head
+`{ seq, hash }` and the time, sealed and signed like a snapshot, writable only by that till, whose
+version never goes down. `compareBeacons(local)` reads every till's beacon and reports:
+
+- `fork`: another till saw a device's op at some seq with a different hash than this ledger has;
+- `behind`: another till saw a device further than this till has, for longer than ten minutes,
+  **and the relay's own heads say it holds that device that far**: the relay may be withholding
+  batches from this till. A beacon past the relay's head is a producer that has not pushed yet
+  (offline, over quota): nothing is withheld, nothing is reported;
+- `rollback`: the relay serves this till's own beacon older than it last wrote;
+- `missing`: this till's own beacon is gone although it wrote one in the current epoch (a
+  compaction or wipe deletes every blob on purpose, so a beacon from an earlier epoch is not owed).
+
+The time and epoch of the last beacon are kept in the till's state store, so `rollback` and
+`missing` survive a restart. The engine publishes after each round, compares, and shows the owner
+what it finds. A relay that serves this till no beacons at all reports `missing`; one that hides
+only other tills' beacons is not detected (the transport does not know which tills should have
+one).
 
 ## Threat model
 
@@ -259,16 +400,18 @@ records), its snapshots, and the integrity of what each till applies.
 | Adversary / event | What they can do | Why it is contained |
 |---|---|---|
 | Someone who reads the Durable Object storage or the Worker (a Cloudflare insider, a leaked account token, us) | See per pharmacy: device ids, seq ranges, the chain-end hashes of each batch, sizes, arrival times, key id, number of tills, blob names and versions. Cloudflare request logs may record a WebSocket ticket (it names the tenant) | **Cannot read any op or snapshot** (AES-256-GCM, key only on tills). Metadata is the accepted leak (PLAN §3.4 "the server sees only metadata"). |
-| The same, actively | Drop, delay, reorder or replay stored batches; serve one till an old view or an older snapshot; refuse service | **Cannot forge or alter a batch or blob** (AEAD over header and body, plus the producing till's signature). Reordering within a device is caught by `seq`/`prevHash`; a replayed batch is an idempotent duplicate at ingest; a blob carries its signed version. Withholding (a "fork" view) is detectable only by comparing heads between tills (precondition 4). |
+| The same, actively | Drop, delay, reorder or replay stored batches; serve one till an old view or an older snapshot; refuse service | **Cannot forge or alter a batch or blob** (AEAD over header and body, plus the producing till's signature). Reordering within a device is caught by `seq`/`prevHash`; a replayed batch is an idempotent duplicate at ingest; a blob carries its signed version. Withholding from one till is reported by the head beacons (`behind`, `rollback`). |
 | A till restored from an old backup, or two installs claiming one device id | Write a second chain for the same device | Refused as `409 fork` (seq and hash must continue), and an overlap is checked against the relay's copy before carrying on (`conflict: 'fork'`); the till can first pull its own later ops (`own=`). |
 | A relay re-created, or a till moved between servers, pharmacies or keys | A stale cursor would skip batches | Epoch in every cursor and `409 cursor_ahead`; client state keyed by `relayId`; the reader starts over. |
 | Network attacker | See TLS traffic sizes and timing | TLS to Cloudflare; content is end-to-end encrypted regardless. |
 | Someone holding a copy of the licence file (it is not secret: it is in exports' watermark metadata) | Nothing with a licence; may call the licence-less endpoints | Every licensed request needs a fresh proof by a till's private key. Licence-less calls: per-IP limit at the Worker, a separate per-pharmacy bucket, an HMAC ticket checked before routing, a pairing token for `licence`. |
 | Replay of a captured request | Nothing | Proof is single-use (nonce kept in the pharmacy's object), valid two minutes, bound to method, path, query and body; tickets are single-use. |
-| A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | The vendor (or anyone) posts the new revision to `POST revision`: the old revision is refused at once and sockets close. **It keeps the sync key** until rotation (precondition 3). Its old batches stay verifiable. |
-| A legitimate till turned hostile (malware on a pharmacy PC) | Write wrong ops under its own name; overwrite its own blobs | Cannot write as another till or overwrite another till's blob (signature, owner binding). Its ops are attributed to it and hash-chained; this is the same trust as a LAN till. |
+| A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | The vendor (or anyone) posts the new revision to `POST revision`: the old revision is refused at once and sockets close. A `rekey` then puts everything under a new key it does not have. Its old batches stay verifiable. |
+| A legitimate till turned hostile (malware on a pharmacy PC, a stolen till not yet removed) | Write wrong ops under its own name; overwrite its own blobs. With a writable licence also: **wipe** the cloud copy; **rekey** to a key no other till has, locking every till out (`wrong_key`); **commit a forged or garbage base**, which the relay accepts (it cannot read it), after which every reader stops with `bad_signature`/`bad_batch` and a new compaction cannot read the history | Cannot write as another till or overwrite another till's blob (signature, owner binding); its ops are attributed to it and hash-chained (the same trust as a LAN till). **No data is lost from the tills**: the cloud is a relay, every till keeps its full ledger and its backups. **Recovery** (runbook in CLOUDFLARE.md, cloud sync section): the vendor removes the till (new revision, `POST revision`: refused at once); a remaining till wipes with `forgetKey` and the owner re-pairs the others with a new key (SY3 QR); each till pushes its ledger again. Ops of a device that no longer exists come back only if a till that holds them compacts afterwards (their original signatures travel in the base); otherwise they stay on the tills and in their backups, not in the cloud copy. Budgets bound what such a till can cost: 8 compactions and three bases a day, rate limits. A designated "owner till" for wipe and rekey (or an owner confirmation on another till) is a possible later step; not built. |
 | A mis-paired till (wrong key) | Fill the stream with unreadable batches | Refused by key id; told to pair again. |
-| Erasure of a patient's data (`patient.erased`, ADR-024) | The ledger scrubs earlier payloads in place, keeping their hashes; the server still holds the original batches | **Erased personal data would stay on the server as ciphertext** until compaction (precondition 1), which is why production is off. Only holders of the sync key can read it. Receivers verify scrubbed ops through the erase op (core ingest), which needs batches to stay seq-contiguous, as they are. |
+| Erasure of a patient's data (`patient.erased`, ADR-024) | The ledger scrubs earlier payloads in place, keeping their hashes; the relay still holds the original batches until a compaction | A compaction (run by the engine after an erasure syncs) replaces the history with a scrubbed base and the relay deletes the old ciphertext and every blob. Until it runs, only holders of the sync key can read the old copy. Receivers verify scrubbed ops through the chained erase op (core ingest). Cloudflare's point-in-time recovery keeps the old ciphertext 30 days. |
+| A hostile till runs a compaction | Upload garbage, or a base that drops ops | The relay checks every device's chain by seq and hash and that each base reaches the head; readers check the original signatures over each range and the ops' hashes, and refuse what does not verify (and stop: recovery as in the row above). It cannot drop ops silently or forge another till's. |
+| A till that has not ingested an erasure | Upload the erased original again (a re-push after a wipe, a new base, a snapshot) | The relay's record of erased ops refuses batches and parts that do not list them as scrubbed, and snapshots from a till behind the current epoch (`erased_op`); the residual gaps are listed under "Erased data must not come back". |
 | Someone probing `POST licence` | Nothing | Needs a live pairing token from the QR and the private key of a device the newest revision lists; a uniform 404 otherwise; per-IP and per-pharmacy limits that never touch the tills' budget. |
 | Another pharmacy | Nothing | Its licence routes to its own object; a header naming another tenant is refused; the key is per tenant (HKDF info includes the licence id). |
 | Test key holders (it is public by design, ADR-016) | Use staging sync with the one test licence | Production never trusts the test key (build check); staging Workers have their own objects, never production's; test tenants are split by sync key id. |
@@ -288,5 +431,7 @@ records), its snapshots, and the integrity of what each till applies.
   namespace or address.
 - Free-plan headroom (once enabled) is roughly 15 to 30 pharmacies (CLOUDFLARE.md C5b); the Workers
   Paid plan lifts it.
+- Compaction rewrites every row once (rows written against the free plan's daily allowance): run it
+  after an erasure, not routinely.
 - Desktop TEST builds must not point sync at staging unless the desktop CSP lists
   `reader-staging.dawatill.app` (it does not today).

@@ -18,6 +18,11 @@ keep_vars = true
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
+# How an invoice page is asked for and read back (output tokens are ~90% of the cost). "json" +
+# "adaptive" is the measured default; "compact" / "disabled" are switched on only after the A/B eval
+# (scripts/reader-ab-eval.mjs) passes.
+INVOICE_FORMAT = "json"
+INVOICE_THINKING = "adaptive"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
 TRIAL_PACKS_PER_MONTH = "100"
@@ -28,13 +33,15 @@ DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 # Production never accepts the public test licence key. Only a staging Worker sets this to "true".
 ALLOW_TEST_LICENCE = "false"
-# Cloud sync stays OFF in production until relay purge (erasure, compaction, tenant wipe) and key
-# rotation exist (ADR-026 "Before production"). check-bundle.mjs refuses a build where this is not
-# "false". While off, every /v1/sync/ request answers 503 before any Durable Object is touched.
+# Cloud sync stays OFF in production until the separate, labelled production-switch commit
+# (ADR-026, "Relay lifecycle"). check-bundle.mjs refuses a build where this is not "false". While
+# off, every /v1/sync/ request answers 503 before any Durable Object is touched.
 SYNC_ENABLED = "false"
 # Cloud sync quotas per pharmacy (ADR-026): stored MB, uploaded MB per UTC day, requests per minute.
+# The reference pharmacy (20,000 products, 2 years: 98,163 ops) is about 66 MB of sealed batches,
+# so its first full upload fits in one day.
 SYNC_TENANT_MAX_MB = "256"
-SYNC_DAILY_UPLOAD_MB = "64"
+SYNC_DAILY_UPLOAD_MB = "128"
 SYNC_RATE_PER_DEVICE_MINUTE = "60"
 SYNC_RATE_PER_TENANT_MINUTE = "240"
 
@@ -118,6 +125,8 @@ simple = { limit = 20, period = 60 }
 [env.staging.vars]
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
+INVOICE_FORMAT = "json"
+INVOICE_THINKING = "adaptive"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
 RATE_LIMIT_PER_MINUTE = "20"

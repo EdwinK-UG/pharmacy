@@ -10,9 +10,10 @@ import {
   openBlob,
   sealBatch,
   sealBlob,
+  sealSegment,
   type DeviceProofSigner,
 } from './crypto.js';
-import { encodeEnvelope, parseEnvelope } from './protocol.js';
+import { SYNC_LIMITS, encodeEnvelope, parseEnvelope, validateHeader } from './protocol.js';
 import { TEST_TENANT as TENANT, chain } from './testkit.js';
 
 const NOW = Date.UTC(2026, 11, 4, 9, 0, 0);
@@ -144,6 +145,88 @@ describe('op batches', () => {
     expect(parseEnvelope(sealed)?.header.t).toBe(TENANT);
     const opened = await openBatch(keys, sealed, deviceKeysFrom(DEVICES));
     expect(opened.ops.every((o) => o.tenantId === 'ten-local')).toBe(true);
+  });
+});
+
+describe('base segments (compaction)', () => {
+  it('carry the original batch signatures; a scrubbed payload still verifies', async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const sign = signerFor('till-A', devA.secretKeyHex);
+    const ops = await chain('till-A', 1, 5);
+    // Two original batches, 1-2 and 3-5, each signed by till A.
+    const b1 = await openBatch(
+      keys,
+      await sealBatch(keys, 'till-A', ops.slice(0, 2), sign),
+      deviceKeysFrom(DEVICES),
+    );
+    const b2 = await openBatch(
+      keys,
+      await sealBatch(keys, 'till-A', ops.slice(2), sign),
+      deviceKeysFrom(DEVICES),
+    );
+    const scrubbed = ops.map((o) => (o.seq === 2 ? { ...o, payload: { erased: true } } : o));
+    const seg = await sealSegment(keys, 'till-A', scrubbed, [...b1.atts, ...b2.atts]);
+    const opened = await openBatch(keys, seg, deviceKeysFrom(DEVICES));
+    expect(opened.ops).toEqual(scrubbed);
+    expect(opened.atts).toHaveLength(2);
+    // Attestations that leave a hole, or one made by another till, are refused.
+    await expect(
+      openBatch(
+        keys,
+        await sealSegment(keys, 'till-A', scrubbed, [...b2.atts]),
+        deviceKeysFrom(DEVICES),
+      ),
+    ).rejects.toMatchObject({ code: 'bad_batch' });
+    const byB = await openBatch(
+      keys,
+      await sealBatch(keys, 'till-A', ops.slice(0, 2), signerFor('till-A', devB.secretKeyHex)),
+      deviceKeysFrom(DEVICES),
+    ).catch((e: unknown) => e);
+    expect(byB).toMatchObject({ code: 'bad_signature' });
+    const forgedAtt = { ...b1.atts[0]!, sig: b2.atts[0]!.sig };
+    await expect(
+      openBatch(
+        keys,
+        await sealSegment(keys, 'till-A', scrubbed, [forgedAtt, ...b2.atts]),
+        deviceKeysFrom(DEVICES),
+      ),
+    ).rejects.toMatchObject({ code: 'bad_signature' });
+  });
+});
+
+describe('scrubbed ops in the header (sc)', () => {
+  it('lists the scrubbed ops as offsets, and a validator refuses a malformed list', async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const ops = await chain('till-A', 5, 4);
+    const sealed = await sealBatch(
+      keys,
+      'till-A',
+      ops,
+      signerFor('till-A', devA.secretKeyHex),
+      (op) => op.seq === 6 || op.seq === 8,
+    );
+    const header = parseEnvelope(sealed)!.header;
+    expect(header).toMatchObject({ f: 5, sc: [1, 3] });
+    // None scrubbed: no field at all (the header is as before).
+    const plain = await sealBatch(keys, 'till-A', ops, signerFor('till-A', devA.secretKeyHex));
+    expect('sc' in parseEnvelope(plain)!.header).toBe(false);
+    for (const sc of [[], [4], [2, 1], [1, 1], [-1], ['1']]) {
+      expect(validateHeader({ ...header, sc })).toBeNull();
+    }
+    const tooMany = Array.from({ length: SYNC_LIMITS.maxScrubbedPerBatch + 1 }, () => true);
+    const many = await chain('till-A', 1, tooMany.length);
+    await expect(
+      sealBatch(keys, 'till-A', many, signerFor('till-A', devA.secretKeyHex), () => true),
+    ).rejects.toMatchObject({ code: 'bad_batch' });
+  });
+
+  it('a null attestation is a bad batch, not a crash', async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const ops = await chain('till-A', 1, 2);
+    const sealed = await sealSegment(keys, 'till-A', ops, [null as never]);
+    await expect(openBatch(keys, sealed, deviceKeysFrom(DEVICES))).rejects.toMatchObject({
+      code: 'bad_batch',
+    });
   });
 });
 

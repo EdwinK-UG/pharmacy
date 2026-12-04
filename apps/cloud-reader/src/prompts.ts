@@ -12,6 +12,24 @@ export const INVOICE_PROMPT =
   'This is one page of a pharmaceutical supplier invoice from Uganda (amounts in UGX). Read the table of items. Reply with ONLY one JSON object: {"supplier": string, "invoice_number": string, "invoice_date": "YYYY-MM-DD" or null, "total": number or null, "lines": [{"description": string, "pack": string or null, "qty": number, "free_qty": number or null, "batch": string or null, "expiry": "YYYY-MM" or null, "unit_price": number, "amount": number}]}. One entry per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. If a value is not on this page, use null.';
 
 /**
+ * The compact invoice reply (selected by the Worker's INVOICE_FORMAT). The instructions are the
+ * JSON prompt's, word for word in meaning; only the shape of the reply differs: a four-line header
+ * and one pipe-separated row per item, so the keys are not repeated on every line (output tokens
+ * are about 90% of the cost of an invoice read). Parsed back into the SAME shape by
+ * invoice-compact.ts. Column order and the `-` null token are part of the contract.
+ */
+export const INVOICE_PROMPT_COMPACT =
+  'This is one page of a pharmaceutical supplier invoice from Uganda (amounts in UGX). Read the table of items. Reply with ONLY this block of plain text, with no code fence and nothing before or after it:\n' +
+  'supplier: <text>\n' +
+  'invoice_number: <text>\n' +
+  'invoice_date: <YYYY-MM-DD or ->\n' +
+  'total: <number or ->\n' +
+  'rows:\n' +
+  '<one line per item row>\n' +
+  'end\n' +
+  'Each item line has exactly 8 fields separated by the | character, in this order: description|pack|qty|free_qty|batch|expiry|unit_price|amount. pack, free_qty, batch and expiry may be missing; qty, unit_price and amount are numbers. expiry is YYYY-MM. Write a single - for any value that is not on this page (never leave a field empty). The | character separates fields, so if a value itself contains one, write / in its place. One line per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. Finish with the line end.';
+
+/**
  * Output budget: a pack answer is a few tokens, but the cap also has to cover any reasoning the
  * model does, so it is generous (the pack call also turns thinking off); a long invoice page can
  * carry 40+ rows.
