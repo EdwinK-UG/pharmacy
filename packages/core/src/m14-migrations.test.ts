@@ -259,4 +259,31 @@ describe('M14 carry-over: sale_lines.movement_id ALTER and backfill are one atom
       h.close();
     }
   });
+
+  it('a PT1 preview database at version 10 (prescriptions, no sync tables) still gets the sync tables', async () => {
+    const h = await setupHarness();
+    try {
+      await addProduct(h, 'p1', { brandName: 'Keep me' });
+      // What a preview build left: step 10 was the prescriptions step, so no sync tables exist.
+      for (const t of ['sync_state', 'sync_local', 'sync_conflicts']) {
+        await sql.raw(`DROP TABLE ${t}`).execute(h.db);
+      }
+      await setVersion(h, 10);
+      const r = await runLedgerMigrations(h.db, {
+        rebuild: async (d) => void (await rebuildProjections(d)),
+      });
+      expect(r.from).toBe(10);
+      expect(r.to).toBe(LATEST_SCHEMA_VERSION);
+      for (const t of ['sync_state', 'sync_local', 'sync_conflicts', 'prescriptions']) {
+        expect(await hasTable(h, t)).toBe(true);
+      }
+      expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
+      const kept = await sql<{ n: number }>`SELECT COUNT(*) AS n FROM products`.execute(h.db);
+      expect(kept.rows[0]?.n).toBe(1);
+      // And a second start applies nothing.
+      expect((await runLedgerMigrations(h.db)).applied).toEqual([]);
+    } finally {
+      h.close();
+    }
+  });
 });
