@@ -300,7 +300,7 @@ function SmtpCard() {
           type="button"
           data-testid="smtp-save"
           onClick={() => void save()}
-          className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 font-medium text-white"
+          className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 font-medium text-white"
         >
           Save mail server
         </button>
@@ -464,7 +464,7 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
             type="button"
             data-testid="prefs-save"
             onClick={() => void save()}
-            className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-sm font-medium text-white"
+            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-sm font-medium text-white"
           >
             Save preferences
           </button>

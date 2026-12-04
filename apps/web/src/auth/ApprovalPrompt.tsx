@@ -228,7 +228,7 @@ export function ApprovalPrompt({
             type="submit"
             data-testid="approval-submit"
             disabled={busy || (!selfHolds && approvers.length === 0)}
-            className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
           >
             {request.confirmLabel ?? (selfHolds ? 'Confirm' : 'Approve')}
           </button>

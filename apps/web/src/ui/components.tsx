@@ -20,7 +20,7 @@ import { ToastContext } from './toast-context.js';
 /** The colour-coded parts of the product. Each has a solid, a soft tint and an ink (text) colour. */
 export type Area = 'sales' | 'stock' | 'wholesale' | 'reports' | 'alerts' | 'admin';
 /** Stock status colours: never used alone, always with a word or icon. */
-export type StatusTone = 'expired' | 'low' | 'ok';
+export type StatusTone = 'expired' | 'low' | 'ok' | 'near' | 'quarantine';
 export type PillTone = 'neutral' | 'brand' | Area | StatusTone | 'solid-alert' | 'solid-ok';
 
 /* GlassPanel ---------------------------------------------------------------------------------- */
@@ -170,7 +170,15 @@ export function Pill({
 
 /** Expired / low / OK, always with its word. */
 export function StatusPill({ status, label }: { status: StatusTone; label?: string }) {
-  const text = label ?? { expired: 'Expired', low: 'Low stock', ok: 'In stock' }[status];
+  const text =
+    label ??
+    {
+      expired: 'Expired',
+      low: 'Low stock',
+      ok: 'In stock',
+      near: 'Near expiry',
+      quarantine: 'Quarantine',
+    }[status];
   return (
     <Pill tone={status} dot data-status={status}>
       {text}

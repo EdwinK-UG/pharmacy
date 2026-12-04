@@ -283,7 +283,7 @@ export function CustomersPanel({
             type="button"
             data-testid="ws-cust-save"
             onClick={() => void save()}
-            className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-medium text-white"
+            className="rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-medium text-white"
           >
             Save customer
           </button>
