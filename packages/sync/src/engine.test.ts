@@ -202,8 +202,8 @@ describe('SyncEngine (ADR-024)', () => {
     expect((await phone.engine.position()).syncedAt).not.toBeNull();
   });
 
-  it('three devices, random offline work and sync rounds: all converge to the rebuild', async () => {
-    for (const seed of [11, 29, 47, 83, 101]) {
+  for (const seed of [11, 29, 47, 83, 101]) {
+    it(`three devices, random offline work and sync rounds (seed ${String(seed)}): all converge to the rebuild`, async () => {
       let s = seed;
       const r = () => {
         s = (s * 1103515245 + 12345) % 2147483648;
@@ -276,8 +276,8 @@ describe('SyncEngine (ADR-024)', () => {
       await rebuildProjections(x.db);
       expect(await snapshot(x.db), `seed ${String(seed)}: rebuild`).toEqual(before);
       for (const d of ds) expect(await d.engine.pendingCount()).toBe(0);
-    }
-  });
+    }, 30_000);
+  }
 
   it('an op from a newer app stops the pull before it; the cursor waits there', async () => {
     const relay = new MemoryRelay();

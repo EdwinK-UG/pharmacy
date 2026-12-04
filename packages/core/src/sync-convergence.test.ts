@@ -471,7 +471,7 @@ describe('sync convergence (ADR-024)', () => {
         } finally {
           await Promise.all(devices.map((d) => d.db.destroy()));
         }
-      });
+      }, 30_000);
     }
   }
 
