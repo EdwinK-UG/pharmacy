@@ -28,6 +28,11 @@ DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 # Production never accepts the public test licence key. Only a staging Worker sets this to "true".
 ALLOW_TEST_LICENCE = "false"
+# Cloud sync quotas per pharmacy (ADR-026): stored MB, uploaded MB per UTC day, requests per minute.
+SYNC_TENANT_MAX_MB = "256"
+SYNC_DAILY_UPLOAD_MB = "64"
+SYNC_RATE_PER_DEVICE_MINUTE = "60"
+SYNC_RATE_PER_TENANT_MINUTE = "240"
 
 # The usage counters: the PRODUCTION namespace "dawatill-reader-usage" (the id is not a secret).
 # A deploy replaces the Worker's bindings with what this file declares, so the binding lives here.
@@ -45,6 +50,17 @@ class_name = "LinkSession"
 [[migrations]]
 tag = "v1-phone-link"
 new_sqlite_classes = ["LinkSession"]
+
+# Cloud sync (ADR-026): one SQLite-backed Durable Object per pharmacy (licence id) holding its
+# encrypted op batches and snapshots. Created by the deploy from the migration below (no dashboard
+# step). Free plan: 5 GB of Durable Object storage per account, so the quotas below are per tenant.
+[[durable_objects.bindings]]
+name = "SYNC"
+class_name = "TenantSync"
+
+[[migrations]]
+tag = "v2-tenant-sync"
+new_sqlite_classes = ["TenantSync"]
 
 # The production address. A deploy attaches it (Cloudflare creates the DNS record and certificate).
 [[routes]]
@@ -72,6 +88,16 @@ class_name = "LinkSession"
 tag = "v1-phone-link"
 new_sqlite_classes = ["LinkSession"]
 
+# Cloud sync's Durable Object (as above). The staging Worker's objects are its own: a staging
+# deploy can never read or write production tenants' data.
+[[env.staging.durable_objects.bindings]]
+name = "SYNC"
+class_name = "TenantSync"
+
+[[env.staging.migrations]]
+tag = "v2-tenant-sync"
+new_sqlite_classes = ["TenantSync"]
+
 [env.staging.vars]
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
@@ -81,3 +107,7 @@ RATE_LIMIT_PER_MINUTE = "20"
 DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 ALLOW_TEST_LICENCE = "true"
+SYNC_TENANT_MAX_MB = "64"
+SYNC_DAILY_UPLOAD_MB = "32"
+SYNC_RATE_PER_DEVICE_MINUTE = "60"
+SYNC_RATE_PER_TENANT_MINUTE = "240"

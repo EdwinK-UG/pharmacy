@@ -969,10 +969,44 @@ on the free plan.
 - Limits in the code: 12 links per licence per hour, 120 items a minute and 40 items (32 MB) waiting
   per link, 8 MB per item.
 
+### C5b. Cloud sync's Durable Object (nothing to do)
+
+**Cloud sync** ([ADR-026](../adr/026-cloud-sync-transport.md)) is part of the same Worker, under
+`/v1/sync/`. It keeps one **Durable Object** per pharmacy (per licence id), class `TenantSync`, holding
+that pharmacy's synced ledger changes and snapshots, **encrypted on the tills with a key the Worker
+never sees**. **You do not create it.** The binding (`SYNC`) and its migration (tag `v2-tenant-sync`,
+`new_sqlite_classes = ["TenantSync"]`) are in `apps/cloud-reader/wrangler.toml` for production **and**
+under `[env.staging]`, so the normal deploy (C2 and C5) creates the class. No dashboard step, no
+secret.
+
+- After the deploy, **Workers & Pages → your Worker → Bindings** shows `SYNC` next to `LINKS`.
+- **Staging** has its own, separate objects: a TEST build's data never reaches production, and
+  production's never reaches staging. On staging only the public test licence is accepted (the same
+  rule as reading); production never accepts it (`ALLOW_TEST_LICENCE = "false"`, which the build
+  checks). Unlike the phone link, sync does **not** need the staging usage counter: its single-use
+  checks live in the pharmacy's own Durable Object.
+- Never edit the migration tag `v2-tenant-sync` once deployed; a later change needs a new tag.
+- A pharmacy needs the licence feature `cloud-sync` (C7). Without it the till is told "Cloud sync is
+  not part of this licence". A lapsed subscription can still **read back** its data, but not add to it.
+- Quotas per pharmacy, set as plain variables in `wrangler.toml` (production / staging):
+  `SYNC_TENANT_MAX_MB` (256 / 64) stored, `SYNC_DAILY_UPLOAD_MB` (64 / 32) uploaded per day,
+  `SYNC_RATE_PER_DEVICE_MINUTE` (60) and `SYNC_RATE_PER_TENANT_MINUTE` (240) requests. A batch is at
+  most 1 MB, a snapshot at most 32 MB, 16 snapshots per pharmacy.
+- **Free-plan cost.** Every sync request is one Worker request and one Durable Object request, and
+  writes about two storage rows (the single-use check, and later its clean-up; a push writes a few
+  more). The free plan allows 100,000 rows written a day and 5 GB of storage **for the whole account**.
+  A till that is connected listens on a WebSocket that sleeps while nothing happens (almost free);
+  only if a network blocks WebSockets does it ask every 25 seconds instead (about 3,500 requests a
+  day). A busy three-till pharmacy is a few thousand requests a day, so expect roughly 15 to 30
+  pharmacies on the free plan, fewer if they use the phone link heavily. Watch **Workers & Pages →
+  Metrics** and **Durable Objects** usage; the Workers Paid plan removes these limits.
+- The Worker's logs show the operation, the status, the time and the size only: never a pharmacy, a
+  device, a licence or a byte of the data.
+
 ### C6. Optional: a rate-limit rule in front
 
 **dawatill.app → Security → WAF → Rate limiting rules → Create**: if the URI path starts with
-`/v1/` (this covers reading **and** the phone link), more than 30 requests per 10 seconds from one IP
+`/v1/` (this covers reading, the phone link **and** cloud sync), more than 30 requests per 10 seconds from one IP
 → **Block** for 10 minutes. (The free plan allows one rule.) It protects against floods, including
 floods of `/v1/link/<made-up id>/status`, each of which would otherwise wake a Durable Object; the
 Worker already limits each licence. One shop's computer and phones behind one connection stay far
@@ -984,6 +1018,11 @@ Issue the licence with the feature: `dawa-licence issue ... --cloud-reading` (or
 with `--features pos,receiving,wholesale,alerts,cloud-reading`). No Worker change is needed: the
 Worker reads the feature from the licence. A licence without it gets the free monthly allowance, then
 the app shows "Cloud reading is part of DawaTill Plus" with your contact details.
+
+Cloud sync is the feature `cloud-sync`: issue or renew with
+`--features pos,receiving,wholesale,alerts,cloud-sync` (add `cloud-reading` too when the pharmacy has
+both). Every till that syncs must be listed in the licence; removing a till means issuing a new
+revision, and from the first time the Worker sees that revision the removed till's copy stops working.
 
 ### C8. Check it, once
 
