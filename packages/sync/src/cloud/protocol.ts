@@ -68,8 +68,6 @@ export const SYNC_LIMITS = {
   maxBlobs: 64,
   /** The cleartext envelope header. */
   maxHeaderBytes: 1024,
-  /** Scrubbed ops one batch may list in its header (`sc`); a sender splits batches to fit. */
-  maxScrubbedPerBatch: 32,
   /** The licence header (base64url of the signed licence JSON). */
   maxLicenceHeaderBytes: 24 * 1024,
   /** Batches returned by one pull page, and their total size. */
@@ -119,11 +117,13 @@ export interface BatchHeader extends HeaderBase {
   p: string;
   h: string;
   /**
-   * Offsets (from `f`) of the ops the sender holds scrubbed (an erased patient's, ADR-024).
-   * Absent when none. The relay refuses a batch that covers an op it recorded as erased without
-   * listing it: a till that has not yet ingested the erasure cannot upload the original again.
+   * The ops the sender holds scrubbed (an erased patient's, ADR-024): a bitmap, base64url, one
+   * bit per op from `f` (bit i of byte i>>3, low bit first). Absent when none. The relay refuses
+   * a batch that covers an op it recorded as erased without marking it: a till that has not yet
+   * ingested the erasure cannot upload the original again. (The first form, an array of offsets,
+   * is still read.) Self-declared by the sender: it stops a lagging honest till, not a hostile one.
    */
-  sc?: number[];
+  sc?: string | number[];
 }
 
 export interface BlobHeader extends HeaderBase {
@@ -206,23 +206,7 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
     if (o.to < o.f || o.n !== o.to - o.f + 1 || o.n > SYNC_LIMITS.maxOpsPerBatch) return null;
     if (typeof o.p !== 'string' || !HASH_RE.test(o.p)) return null;
     if (typeof o.h !== 'string' || !HASH_RE.test(o.h)) return null;
-    if (o.sc !== undefined) {
-      const sc = o.sc;
-      if (
-        !Array.isArray(sc) ||
-        sc.length === 0 ||
-        sc.length > SYNC_LIMITS.maxScrubbedPerBatch ||
-        !sc.every(
-          (x, i) =>
-            Number.isSafeInteger(x) &&
-            (x as number) >= 0 &&
-            (x as number) < (o.n as number) &&
-            (i === 0 || (x as number) > (sc[i - 1] as number)),
-        )
-      ) {
-        return null;
-      }
-    }
+    if (o.sc !== undefined && validScrubbed(o.sc, o.n) === null) return null;
     const keys = Object.keys(o)
       .filter((k) => k !== 'sc')
       .sort()
@@ -327,6 +311,56 @@ export async function batchSignatureBinding(input: {
       input.lastHash,
     ].join('\n'),
   );
+}
+
+/** The offsets an `sc` field marks, or null when it is malformed (or marks none). */
+function validScrubbed(sc: unknown, n: number): number[] | null {
+  let out: number[] = [];
+  if (typeof sc === 'string') {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(sc)) return null;
+    let bytes: Uint8Array;
+    try {
+      bytes = fromB64u(sc);
+    } catch {
+      return null;
+    }
+    if (bytes.length !== Math.ceil(n / 8)) return null;
+    for (let i = 0; i < bytes.length * 8; i++) {
+      if (((bytes[i >> 3] ?? 0) >> (i & 7)) & 1) {
+        if (i >= n) return null;
+        out.push(i);
+      }
+    }
+  } else if (Array.isArray(sc)) {
+    if (
+      !sc.every(
+        (x, i) =>
+          Number.isSafeInteger(x) &&
+          (x as number) >= 0 &&
+          (x as number) < n &&
+          (i === 0 || (x as number) > (sc[i - 1] as number)),
+      )
+    ) {
+      return null;
+    }
+    out = sc as number[];
+  } else {
+    return null;
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** The offsets (from `f`) of the ops a batch header marks as scrubbed. */
+export function scrubbedOffsetsOf(h: BatchHeader): number[] {
+  return h.sc === undefined ? [] : (validScrubbed(h.sc, h.n) ?? []);
+}
+
+/** The `sc` bitmap for `offsets` of a batch of `n` ops (undefined when there are none). */
+export function encodeScrubbed(offsets: readonly number[], n: number): string | undefined {
+  if (offsets.length === 0) return undefined;
+  const bytes = new Uint8Array(Math.ceil(n / 8));
+  for (const i of offsets) bytes[i >> 3] = (bytes[i >> 3] ?? 0) | (1 << (i & 7));
+  return toB64u(bytes);
 }
 
 export function toB64u(bytes: Uint8Array): string {

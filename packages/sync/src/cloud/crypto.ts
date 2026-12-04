@@ -7,6 +7,7 @@ import {
   SYNC_LIMITS,
   batchSignatureBinding,
   encodeEnvelope,
+  encodeScrubbed,
   fromB64u,
   parseEnvelope,
   toB64u,
@@ -108,7 +109,7 @@ export async function seal(
           n: header.n,
           p: header.p,
           h: header.h,
-          ...(header.sc && header.sc.length > 0 ? { sc: [...header.sc] } : {}),
+          ...(header.sc !== undefined ? { sc: header.sc } : {}),
           dir: 'up',
           kid: keys.kid,
           iv: toB64u(iv),
@@ -235,7 +236,7 @@ function checkLinkage(
 /** Says whether the ledger holds this op scrubbed (an erased patient's, ADR-024). */
 export type ScrubbedCheck = (op: ChainedSyncOp) => boolean;
 
-/** Header offsets (from the first op) of the scrubbed ops; at most `maxScrubbedPerBatch`. */
+/** Offsets (from the first op) of the scrubbed ops. */
 export function scrubbedOffsets(
   ops: readonly ChainedSyncOp[],
   isScrubbed: ScrubbedCheck | undefined,
@@ -245,9 +246,6 @@ export function scrubbedOffsets(
   ops.forEach((op, i) => {
     if (isScrubbed(op)) out.push(i);
   });
-  if (out.length > SYNC_LIMITS.maxScrubbedPerBatch) {
-    throw new SyncCryptoError('bad_batch', 'Too many scrubbed ops for one batch');
-  }
   return out;
 }
 
@@ -277,7 +275,7 @@ export async function sealBatch(
       n: ops.length,
       p: link.firstPrevHash,
       h: link.lastHash,
-      sc,
+      ...(sc.length > 0 ? { sc: encodeScrubbed(sc, ops.length) as string } : {}),
     },
     new TextEncoder().encode(JSON.stringify(body)),
   );
@@ -412,7 +410,7 @@ export async function sealSegment(
       n: ops.length,
       p: link.firstPrevHash,
       h: link.lastHash,
-      sc,
+      ...(sc.length > 0 ? { sc: encodeScrubbed(sc, ops.length) as string } : {}),
     },
     new TextEncoder().encode(JSON.stringify(body)),
   );
