@@ -39,6 +39,7 @@ export {
   normalizePack,
   normalizeStrength,
   normalizeUgx,
+  rowNumberRemovedFrom,
   type NormalizedPack,
 } from './normalizers.js';
 export {
