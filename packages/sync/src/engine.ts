@@ -66,12 +66,6 @@ export interface SyncReport {
 /** An op dated further ahead than this is refused, with a `clock` block naming the device. */
 export const MAX_AHEAD_MS = 24 * 3600_000;
 
-/**
- * How far past a scrubbed patient op the engine looks for the erase that vouches for it (a device
- * that erased offline sends the erase later in its chain). Beyond this, it is reported as tampering.
- */
-export const MAX_SCRUB_LOOKAHEAD_OPS = 20_000;
-
 export interface SyncEngineOptions {
   /** Ops per pull page asked from the relay. */
   pageSize?: number;
@@ -123,7 +117,7 @@ export class SyncEngine {
       .selectFrom('sync_state')
       .selectAll()
       .where('device_id', '=', this.deviceId)
-      .where('relay_id', '=', this.relay.id)
+      .where('relay_id', '=', this.relay.relayId)
       .executeTakeFirst();
     return {
       pullCursor: row?.pull_cursor ?? null,
@@ -176,17 +170,27 @@ export class SyncEngine {
     }
     report.blocked = await this.pull(report);
     if (report.blocked) return report;
+    // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
+    // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
+    const unvouched = (await this.bus.pendingScrubs())[0];
+    if (unvouched) {
+      report.blocked = {
+        reason: 'chain',
+        message:
+          'A patient record from another device was emptied without an erase that allows it. Contact support.',
+        opId: unvouched.opId,
+        deviceId: unvouched.deviceId,
+      };
+      return report;
+    }
     report.blocked = await this.push(report);
     if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
     return report;
   }
 
   private async pull(report: SyncReport): Promise<SyncBlock | null> {
-    // Ops held back from an ingest that needs a later page (a scrub whose erase comes after it),
-    // and the cursor past them. Nothing of them is stored and the saved cursor stays before them.
-    let carry: { ops: ChainedSyncOp[]; cursor: string | null } | null = null;
     for (;;) {
-      const pullCursor = carry ? carry.cursor : (await this.position()).pullCursor;
+      const { pullCursor } = await this.position();
       // Own ops come back only past what this ledger holds (normally none).
       const ownRow = await this.db
         .selectFrom('ops')
@@ -197,15 +201,13 @@ export class SyncEngine {
         includeOwnAfterSeq: Number(ownRow?.seq ?? 0),
       });
       report.pulled += page.ops.length;
-      const ops: ChainedSyncOp[] = carry ? [...carry.ops, ...page.ops] : page.ops;
-      carry = null;
-      if (ops.length === 0) {
+      if (page.ops.length === 0) {
         // A page of only this device's own ops (left out by the relay) still moves the cursor.
         if (page.cursor !== pullCursor) await this.savePosition({ pullCursor: page.cursor });
         if (!page.more) return null;
         continue;
       }
-      const { accept, block } = await this.admit(ops);
+      const { accept, block } = await this.admit(page.ops);
       // Own ops coming back from the relay are already there: no need to send them again.
       const ownSeen = accept.reduce(
         (m, o) => (o.deviceId === this.deviceId ? Math.max(m, o.seq) : m),
@@ -217,6 +219,7 @@ export class SyncEngine {
           const res = await this.bus.ingestRemoteOps(accept.map(toOp), this.now(), {
             replay: this.replay,
             maxAheadMs: MAX_AHEAD_MS,
+            pendingScrubs: true,
             ...(block
               ? {}
               : {
@@ -234,17 +237,6 @@ export class SyncEngine {
           // Nothing new to insert means the ingest returned before `afterApply`.
           if (res.inserted === 0 && !block) await this.savePosition({ pullCursor: page.cursor });
         } catch (err) {
-          const named = err as { name?: string };
-          if (
-            named?.name === 'UnvouchedScrubError' &&
-            !block &&
-            page.more &&
-            ops.length < MAX_SCRUB_LOOKAHEAD_OPS
-          ) {
-            // The erase that vouches for it is further on: look at the next page with this one.
-            carry = { ops: ops, cursor: page.cursor };
-            continue;
-          }
           const blocked = classifyIngestError(err);
           // This device's own chain on the relay does not continue the one here: a second history.
           if (blocked.reason === 'chain' && accept.some((o) => o.deviceId === this.deviceId)) {
@@ -312,6 +304,7 @@ export class SyncEngine {
   }
 
   private async push(report: SyncReport): Promise<SyncBlock | null> {
+    let gapRetries = 0;
     for (;;) {
       const { pushedSeq } = await this.position();
       const rows = await this.db
@@ -352,10 +345,32 @@ export class SyncEngine {
         };
       }
       const ops = rows.map(rowToChained);
-      const { acceptedSeq } = await this.relay.push(this.deviceId, ops);
+      const { acceptedSeq, conflict } = await this.relay.push(this.deviceId, ops);
       const last = rows[rows.length - 1]?.seq ?? pushedSeq;
       if (!Number.isSafeInteger(acceptedSeq) || acceptedSeq < 0) {
         throw new Error(`The relay acknowledged an invalid position (${String(acceptedSeq)})`);
+      }
+      if (conflict === 'fork') {
+        return {
+          reason: 'fork',
+          message:
+            'The cloud has different changes from this device than this device has. Contact support before selling on it.',
+          deviceId: this.deviceId,
+        };
+      }
+      if (conflict === 'gap') {
+        // The relay holds less of this chain than it acknowledged before (it lost data, or was
+        // rebuilt): send again from what it holds. Only ever downwards, so this ends.
+        if (acceptedSeq >= pushedSeq || gapRetries >= 3) {
+          return {
+            reason: 'invalid',
+            message: "The cloud did not take this device's changes. Sync will try again.",
+            deviceId: this.deviceId,
+          };
+        }
+        gapRetries += 1;
+        await this.savePosition({ pushedSeq: acceptedSeq });
+        continue;
       }
       if (acceptedSeq > last) {
         // The relay already held more of this chain (sent before a restore, or by this device's
@@ -377,15 +392,13 @@ export class SyncEngine {
       if (acceptedSeq > pushedSeq) {
         report.pushed += acceptedSeq - pushedSeq;
         await this.savePosition({ pushedSeq: acceptedSeq });
+        continue; // the rest, if the relay took only part (a size cap)
       }
       if (acceptedSeq < last) {
-        // Fewer accepted than sent. If the relay took some (a size cap), send the rest; if it took
-        // none, it holds a different op at the next position: two writers on one chain.
-        if (acceptedSeq > pushedSeq) continue;
+        // Nothing taken and no conflict named: try again next round rather than loop.
         return {
-          reason: 'fork',
-          message:
-            'The cloud has different changes from this device than this device has. Contact support before selling on it.',
+          reason: 'invalid',
+          message: "The cloud did not take this device's changes. Sync will try again.",
           deviceId: this.deviceId,
         };
       }
@@ -405,14 +418,14 @@ export class SyncEngine {
 async function upsertPosition(
   db: Kysely<LedgerDatabase>,
   deviceId: string,
-  relay: Pick<OpRelay, 'id' | 'kind'>,
+  relay: Pick<OpRelay, 'relayId' | 'kind'>,
   p: Partial<SyncPosition>,
 ): Promise<void> {
   await db
     .insertInto('sync_state')
     .values({
       device_id: deviceId,
-      relay_id: relay.id,
+      relay_id: relay.relayId,
       transport: relay.kind,
       pull_cursor: p.pullCursor ?? null,
       pushed_seq: p.pushedSeq ?? 0,
@@ -443,15 +456,6 @@ function classifyIngestError(err: unknown): SyncBlock {
     return {
       reason: 'clock',
       message: `Changes from device ${named.deviceId ?? '?'} are dated more than a day ahead of this device's clock. Check the date and time on both devices.`,
-      ...(named.opId ? { opId: named.opId } : {}),
-      ...(named.deviceId ? { deviceId: named.deviceId } : {}),
-    };
-  }
-  if (named?.name === 'UnvouchedScrubError') {
-    return {
-      reason: 'chain',
-      message:
-        'A patient record from another device was emptied without an erase that allows it, so it was not applied.',
       ...(named.opId ? { opId: named.opId } : {}),
       ...(named.deviceId ? { deviceId: named.deviceId } : {}),
     };

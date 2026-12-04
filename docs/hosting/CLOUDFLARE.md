@@ -969,39 +969,60 @@ on the free plan.
 - Limits in the code: 12 links per licence per hour, 120 items a minute and 40 items (32 MB) waiting
   per link, 8 MB per item.
 
-### C5b. Cloud sync's Durable Object (nothing to do)
+### C5b. Cloud sync (off in production; on in staging)
 
 **Cloud sync** ([ADR-026](../adr/026-cloud-sync-transport.md)) is part of the same Worker, under
 `/v1/sync/`. It keeps one **Durable Object** per pharmacy (per licence id), class `TenantSync`, holding
 that pharmacy's synced ledger changes and snapshots, **encrypted on the tills with a key the Worker
-never sees**. **You do not create it.** The binding (`SYNC`) and its migration (tag `v2-tenant-sync`,
-`new_sqlite_classes = ["TenantSync"]`) are in `apps/cloud-reader/wrangler.toml` for production **and**
-under `[env.staging]`, so the normal deploy (C2 and C5) creates the class. No dashboard step, no
-secret.
+never sees**.
 
-- After the deploy, **Workers & Pages → your Worker → Bindings** shows `SYNC` next to `LINKS`.
+**Production keeps it switched off.** `SYNC_ENABLED = "false"` in `wrangler.toml` makes every
+`/v1/sync/` request answer "not switched on" before anything is stored, and the build refuses a
+`wrangler.toml` where production says anything else. It stays off until the relay can purge erased
+patient data, wipe a pharmacy and rotate keys (ADR-026, "Before production"). **Do not change it in
+the dashboard.** Staging has it on (`"true"`) for testing with the test licence.
+
+What the deploy does by itself (no dashboard step):
+
+- the class: the binding `SYNC` and its migration (tag `v2-tenant-sync`,
+  `new_sqlite_classes = ["TenantSync"]`), for production **and** under `[env.staging]` (C2 and C5);
+- the per-IP limit for sync calls that carry no licence: the rate-limiting binding
+  `SYNC_UNAUTH_LIMIT` (20 a minute per IP), also in both.
+
+After the deploy, **Workers & Pages → your Worker → Bindings** shows `SYNC` next to `LINKS`, and
+`SYNC_UNAUTH_LIMIT` as a rate limit.
+
+One optional secret, **staging only for now**: `SYNC_TICKET_SECRET`, 64 random hex characters (for
+example the output of `openssl rand -hex 32`), set under **Settings → Variables and Secrets → Add →
+Secret** on the staging Worker. It lets tills hear about changes at once over a WebSocket. Without it
+they ask about once a minute instead; nothing breaks. Never put it in `wrangler.toml` or in git.
+
 - **Staging** has its own, separate objects: a TEST build's data never reaches production, and
   production's never reaches staging. On staging only the public test licence is accepted (the same
-  rule as reading); production never accepts it (`ALLOW_TEST_LICENCE = "false"`, which the build
-  checks). Unlike the phone link, sync does **not** need the staging usage counter: its single-use
-  checks live in the pharmacy's own Durable Object.
+  rule as reading), and each separately paired group of test tills gets its own object; production
+  never accepts it (`ALLOW_TEST_LICENCE = "false"`, which the build checks). Unlike the phone link,
+  sync does **not** need the staging usage counter: its single-use checks live in the pharmacy's own
+  Durable Object.
 - Never edit the migration tag `v2-tenant-sync` once deployed; a later change needs a new tag.
-- A pharmacy needs the licence feature `cloud-sync` (C7). Without it the till is told "Cloud sync is
-  not part of this licence". A lapsed subscription can still **read back** its data, but not add to it.
+- A pharmacy will need the licence feature `cloud-sync` (C7). A lapsed subscription can still **read
+  back** its data, but not add to it.
 - Quotas per pharmacy, set as plain variables in `wrangler.toml` (production / staging):
   `SYNC_TENANT_MAX_MB` (256 / 64) stored, `SYNC_DAILY_UPLOAD_MB` (64 / 32) uploaded per day,
   `SYNC_RATE_PER_DEVICE_MINUTE` (60) and `SYNC_RATE_PER_TENANT_MINUTE` (240) requests. A batch is at
   most 1 MB, a snapshot at most 32 MB, 16 snapshots per pharmacy.
-- **Free-plan cost.** Every sync request is one Worker request and one Durable Object request, and
-  writes about two storage rows (the single-use check, and later its clean-up; a push writes a few
-  more). The free plan allows 100,000 rows written a day and 5 GB of storage **for the whole account**.
-  A till that is connected listens on a WebSocket that sleeps while nothing happens (almost free);
-  only if a network blocks WebSockets does it ask every 25 seconds instead (about 3,500 requests a
-  day). A busy three-till pharmacy is a few thousand requests a day, so expect roughly 15 to 30
-  pharmacies on the free plan, fewer if they use the phone link heavily. Watch **Workers & Pages →
-  Metrics** and **Durable Objects** usage; the Workers Paid plan removes these limits.
+- **Free-plan cost (once switched on).** Every sync request is one Worker request and one Durable
+  Object request, and writes about two storage rows (the single-use check, and later its clean-up; a
+  push writes a few more). The free plan allows 100,000 rows written a day, 13,000 GB-seconds of
+  Durable Object duration a day and 5 GB of storage **for the whole account**. A connected till
+  listens on a WebSocket that sleeps while nothing happens (no duration billed); without the ticket
+  secret, or if a network blocks WebSockets, it asks once a minute (about 1,440 requests a day), and
+  no request is ever held open. A busy three-till pharmacy is a few thousand requests a day, so expect
+  roughly 15 to 30 pharmacies on the free plan, fewer if they use the phone link heavily. Watch
+  **Workers & Pages → Metrics** and **Durable Objects** usage; the Workers Paid plan removes these
+  limits.
 - The Worker's logs show the operation, the status, the time and the size only: never a pharmacy, a
-  device, a licence or a byte of the data.
+  device, a licence or a byte of the data. A WebSocket's address carries a short-lived ticket that
+  names the pharmacy's licence id; Cloudflare's own request logs may record it.
 
 ### C6. Optional: a rate-limit rule in front
 
@@ -1019,10 +1040,12 @@ with `--features pos,receiving,wholesale,alerts,cloud-reading`). No Worker chang
 Worker reads the feature from the licence. A licence without it gets the free monthly allowance, then
 the app shows "Cloud reading is part of DawaTill Plus" with your contact details.
 
-Cloud sync is the feature `cloud-sync`: issue or renew with
-`--features pos,receiving,wholesale,alerts,cloud-sync` (add `cloud-reading` too when the pharmacy has
-both). Every till that syncs must be listed in the licence; removing a till means issuing a new
-revision, and from the first time the Worker sees that revision the removed till's copy stops working.
+**Do not issue the `cloud-sync` feature yet.** Cloud sync is switched off in production (C5b) until
+the relay can purge erased patient data, wipe a pharmacy and rotate keys (ADR-026, "Before
+production"). Test it on staging with the test licence. When it is switched on, the feature will be
+issued with `--features pos,receiving,wholesale,alerts,cloud-sync`; every till that syncs must be
+listed in the licence, and when a till is removed the new revision is handed to the relay
+(`POST /v1/sync/revision`) so the removed till is cut off at once.
 
 ### C8. Check it, once
 

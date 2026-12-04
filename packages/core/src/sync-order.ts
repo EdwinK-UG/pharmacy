@@ -54,16 +54,17 @@ export class OpFromFutureError extends Error {
 
 /**
  * A `patient.upserted` op arrived already scrubbed (an erasure on request, ADR-024 section 6) and
- * no `patient.erased` op vouching for it is here yet. The device that erased it offline sends the
- * erase later in its own chain, possibly in the next relay page: the caller pulls further before
- * calling it tampering.
+ * no `patient.erased` op vouching for it is here, and the caller did not allow it to wait for one.
  */
+/** `sync_local` key prefix of a scrubbed patient op stored before its erase arrived. */
+export const SCRUB_PENDING_PREFIX = 'scrub_pending:';
+
 export class UnvouchedScrubError extends Error {
   constructor(
     readonly opId: string,
     readonly deviceId: string,
   ) {
-    super(`Scrubbed patient op ${opId} from device ${deviceId} has no erase vouching for it yet`);
+    super(`Scrubbed patient op ${opId} from device ${deviceId} has no erase vouching for it`);
     this.name = 'UnvouchedScrubError';
   }
 }
@@ -151,6 +152,17 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       return [[`supplier:${s('supplierId')}`, 'create']];
     case 'customer.upserted':
       return [[`customer:${s('customerId')}`, 'create']];
+    // Patients (ADR-024). Ops on one patient are ordered against each other: the row is created by
+    // the first upsert (its defaults), an erase wipes it and blocks later data, a withdrawal of
+    // consent clears health fields. Contacts only add a row and raise a max; a view is audit only.
+    case 'patient.upserted':
+    case 'patient.consent_recorded':
+    case 'patient.erased':
+      return [[`patient:${s('patientId')}`, 'rw']];
+    case 'patient.contacted':
+      return [[`patient:${s('patientId')}`, 'add']];
+    case 'patient.accessed':
+      return [];
     case 'setting.changed':
       return [[`setting:${s('key')}`, 'add']];
     case 'location.upserted': {

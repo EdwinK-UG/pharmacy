@@ -22,21 +22,35 @@ describe('join link', () => {
   it('carries the key only in the fragment and reads back exactly', () => {
     const key = newSyncKey();
     expect(isValidKey(key)).toBe(true);
+    const pairing = 'Pt0kenSim_0123456789abcdefABCD';
     const url = joinUrl('https://app.dawatill.app/', {
       key,
       licenceId: 'lic_TEST01',
       fromDevice: 'dev-web-pc01',
       pharmacy: 'Sim Pharmacy & Co',
+      pairing,
     });
     const u = new URL(url);
     expect(u.search).not.toContain(key);
-    expect(u.hash).toBe(`#k=${key}`);
+    expect(u.search).not.toContain(pairing);
+    expect(u.hash).toBe(`#k=${key}&p=${pairing}`);
     expect(parseJoin(u.search, u.hash)).toEqual({
       key,
       licenceId: 'lic_TEST01',
       fromDevice: 'dev-web-pc01',
       pharmacy: 'Sim Pharmacy & Co',
+      pairing,
     });
+    // A code made while the PC was offline has no pairing token.
+    const offline = new URL(
+      joinUrl('https://app.dawatill.app/', {
+        key,
+        licenceId: 'lic_TEST01',
+        fromDevice: 'x',
+        pharmacy: 'y',
+      }),
+    );
+    expect(parseJoin(offline.search, offline.hash)?.pairing).toBeUndefined();
   });
 
   it('refuses a damaged or missing key', () => {
@@ -356,7 +370,7 @@ describe('licence cut-off', () => {
       const sync = new SyncService({
         ...phone,
         deviceId: 'dev-web-ph000003',
-        relay: { id: 'cloud:test', kind: 'cloud', push: refused, pull: refused },
+        relay: { relayId: 'cloud:test', kind: 'cloud', push: refused, pull: refused },
         manual: true,
         // The newest revision does not list this phone: nothing to install.
         onOldLicence: async () => {
@@ -373,6 +387,37 @@ describe('licence cut-off', () => {
       sync.stop();
     } finally {
       await phone.db.destroy();
+    }
+  });
+});
+
+describe('a till that is never idle', () => {
+  it('still replays once the change has waited a quarter of an hour, if no cart is open', async () => {
+    const pc = await ledger('dev-web-pc000004');
+    try {
+      const T = Date.UTC(2026, 11, 4, 9);
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000004',
+        relay: new MemoryRelay().view('dev-web-pc000004'),
+        manual: true,
+        now: () => T,
+      });
+      sync.start();
+      const due = (at: number) =>
+        pc.db
+          .insertInto('sync_local')
+          .values({ key: 'replay_due', value: new Date(at).toISOString() })
+          .onConflict((oc) => oc.column('key').doUpdateSet({ value: new Date(at).toISOString() }))
+          .execute();
+      // Someone typed a moment ago (the module's own start counts as input): not idle.
+      await due(T - 60_000);
+      expect(await sync.replayIfIdle()).toBe(false);
+      await due(T - 16 * 60_000);
+      expect(await sync.replayIfIdle()).toBe(true);
+      sync.stop();
+    } finally {
+      await pc.db.destroy();
     }
   });
 });

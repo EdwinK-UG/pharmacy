@@ -10,7 +10,13 @@ import {
 import { mergedCostPerBaseUnit } from './batch-merge.js';
 import { parseHlc } from './hlc.js';
 import { canonicalJson } from './canonical.js';
-import { ERASED_NAME, normaliseSearchName, scrubbedUpsertPayload } from './patients.js';
+import {
+  ERASED_NAME,
+  isScrubPlaceholder,
+  normaliseSearchName,
+  scrubbedUpsertPayload,
+} from './patients.js';
+import { SCRUB_PENDING_PREFIX } from './sync-order.js';
 import {
   EXPIRY_TIER_RANK,
   validateOpPayload,
@@ -2326,19 +2332,30 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .execute();
       if (p.kind === 'records' && !p.granted) {
         // Withdrawing "keep my records" stops the processing of health data: the four health
-        // fields are cleared in the same step (deterministic on replay). The earlier ops still
-        // hold them; erasure on request removes that history too (ADR-024 sections 3 and 6).
-        await trx
-          .updateTable('patients')
-          .set({
-            allergies_text: null,
-            allergy_classes: '[]',
-            chronic_conditions: null,
-            notes: null,
-          })
-          .where('id', '=', p.patientId)
-          .where('erased_at', 'is', null)
-          .execute();
+        // fields are cleared in the same step. Each clear is a last-writer-wins write of its own
+        // field (ADR-025): an older edit from another device that arrives later cannot bring the
+        // data back, and a newer one wins in any order. The earlier ops still hold the data;
+        // erasure on request removes that history too (ADR-024 sections 3 and 6).
+        const cleared: Record<string, unknown> = {};
+        const health: Array<[string, string, unknown]> = [
+          ['allergiesText', 'allergies_text', null],
+          ['allergyClasses', 'allergy_classes', '[]'],
+          ['chronicConditions', 'chronic_conditions', null],
+          ['notes', 'notes', null],
+        ];
+        for (const [field, col, empty] of health) {
+          if (await shouldApplyField(trx, 'patient', p.patientId, field, op.hlc, op.id)) {
+            cleared[col] = empty;
+          }
+        }
+        if (Object.keys(cleared).length > 0) {
+          await trx
+            .updateTable('patients')
+            .set(cleared)
+            .where('id', '=', p.patientId)
+            .where('erased_at', 'is', null)
+            .execute();
+        }
       }
       return;
     }
@@ -2967,6 +2984,25 @@ export async function verifyOpChain(
       if (ownUpsert) scrubbedOps.set(id, digest);
     }
   }
+  // A scrubbed op that sync stored before its erase arrived (ADR-025): checked by link while it
+  // waits. It holds only the placeholder (no data can be slipped in this way), and sync itself
+  // stops with a `chain` block if no erase vouches for it once everything has been pulled.
+  const pending = await db
+    .selectFrom('sync_local')
+    .select('key')
+    .where('key', 'like', `${SCRUB_PENDING_PREFIX}%`)
+    .execute();
+  for (const { key } of pending) {
+    const id = key.slice(SCRUB_PENDING_PREFIX.length);
+    const named = byId.get(id);
+    if (
+      named?.type === 'patient.upserted' &&
+      !scrubbedOps.has(id) &&
+      isScrubPlaceholder(named.payload)
+    ) {
+      scrubbedOps.set(id, await sha256Hex(canonicalJson(named.payload)));
+    }
+  }
   for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
   return verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });
 }
@@ -3035,13 +3071,29 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
   const open: LedgerDatabase['sync_conflicts'][] = [];
   for (const r of rows) {
     if (r.kind === 'barcode_code') {
-      // Still open while the code belongs to the winner and the loser has no barcode row now.
-      const loser = await db
-        .selectFrom('product_barcodes')
-        .select('id')
-        .where('id', '=', r.loser_id)
+      // Keyed by the losing PRODUCT, not the losing barcode id (which never got a row): it is
+      // fixed once that product holds a barcode written after the clash (a new one, the losing
+      // barcode re-pointed to another code, or the winner's moved to it), or is removed.
+      if (!r.loser_product_id) continue;
+      const product = await db
+        .selectFrom('products')
+        .select('lifecycle')
+        .where('id', '=', r.loser_product_id)
         .executeTakeFirst();
-      if (!loser) open.push(r);
+      if (!product || product.lifecycle === 'removed') continue;
+      const fixed = await db
+        .selectFrom('product_barcodes')
+        .innerJoin('entity_field_hlc', (j) =>
+          j
+            .onRef('entity_field_hlc.entity_id', '=', 'product_barcodes.id')
+            .on('entity_field_hlc.entity_type', '=', 'product_barcode')
+            .on('entity_field_hlc.field', '=', 'barcode'),
+        )
+        .select('product_barcodes.id')
+        .where('product_barcodes.product_id', '=', r.loser_product_id)
+        .where('entity_field_hlc.hlc', '>', r.at_hlc)
+        .executeTakeFirst();
+      if (!fixed) open.push(r);
     } else {
       const shelf = await db
         .selectFrom('locations')

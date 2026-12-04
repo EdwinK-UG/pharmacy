@@ -26,6 +26,11 @@ export interface JoinRequest extends SyncSecret {
   fromDevice: string;
   /** The pharmacy's trading name, as the PC showed it (display only; the licence decides). */
   pharmacy: string;
+  /**
+   * A one-day pairing token the PC registered with the cloud (ADR-026): the cloud hands this
+   * device its licence only with it. In the fragment, like the key. Missing when the PC was offline.
+   */
+  pairing?: string;
 }
 
 function b64url(bytes: Uint8Array): string {
@@ -120,22 +125,47 @@ export function joinUrl(base: string, req: JoinRequest): string {
     from: req.fromDevice,
     name: req.pharmacy,
   });
-  return `${base.replace(/\/+$/, '')}/?${q.toString()}#k=${req.key}`;
+  const frag = new URLSearchParams({ k: req.key });
+  if (req.pairing) frag.set('p', req.pairing);
+  return `${base.replace(/\/+$/, '')}/?${q.toString()}#${frag.toString()}`;
 }
+
+const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** Reads a join link (the page's own search and hash). Null when it is not one or is damaged. */
 export function parseJoin(search: string, hash: string): JoinRequest | null {
   const q = new URLSearchParams(search);
   const licenceId = q.get(JOIN_PARAM);
   if (!licenceId) return null;
-  const key = new URLSearchParams(hash.replace(/^#/, '')).get('k') ?? '';
+  const frag = new URLSearchParams(hash.replace(/^#/, ''));
+  const key = frag.get('k') ?? '';
   if (!isValidKey(key)) return null;
+  const pairing = frag.get('p') ?? '';
   return {
     licenceId,
     key,
     fromDevice: q.get('from') ?? '',
     pharmacy: (q.get('name') ?? '').slice(0, 120),
+    ...(PAIRING_RE.test(pairing) ? { pairing } : {}),
   };
+}
+
+const PAIRING_KEY = 'dawa.sync.pairing';
+/** A pairing token is good for a day at the cloud; it is reused a little less long. */
+const PAIRING_REUSE_MS = 23 * 3600_000;
+
+/**
+ * The PC keeps the last pairing token it made: after the vendor re-issues the licence for the new
+ * device, the cloud refuses the PC's older copy, and this token lets the PC fetch the new one.
+ */
+export function rememberPairing(licenceId: string, token: string, atMs: number): void {
+  write(PAIRING_KEY, { licenceId, token, atMs });
+}
+
+export function recentPairing(licenceId: string, nowMs: number): string | null {
+  const p = read<{ licenceId: string; token: string; atMs: number }>(PAIRING_KEY);
+  if (!p || p.licenceId !== licenceId || !PAIRING_RE.test(p.token)) return null;
+  return nowMs - p.atMs < PAIRING_REUSE_MS ? p.token : null;
 }
 
 /** A join that was started on this device and is not finished (no licence yet, or not caught up). */

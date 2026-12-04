@@ -1,3 +1,4 @@
+import type { RelayPushResult } from './cloud/transport.js';
 export interface SyncOpEnvelope {
   id: string;
   hlc: string;
@@ -54,27 +55,37 @@ export interface SyncTransport {
 export interface OpRelay {
   readonly kind: SyncTransport['kind'];
   /**
-   * Which log this is (`cloud:<url>:<licenceId>`, a hub's id): a cursor is a position in one log,
-   * so this device's position is kept per relay id (review #84).
+   * Which log this is (the cloud transport's 32-hex id from origin, licence and key id; a hub's
+   * id): a cursor is a position in one log, so this device's position is kept per relay id.
    */
-  readonly id: string;
+  readonly relayId: string;
   /**
-   * Appends this device's ops (consecutive seqs of its own chain). Returns the highest seq of
-   * this device the relay now holds. The relay accepts an op only if it continues the chain it
-   * holds for the device; a lower value than the last op sent means the relay holds a different op
-   * at the next position.
+   * Appends this device's ops (consecutive seqs of its own chain). `acceptedSeq` is the highest
+   * seq of this device the relay now holds; it may take fewer than sent (a size cap). Branch on
+   * `conflict` only: `fork` when the relay holds a different op at a position sent, `gap` when it
+   * holds less of the chain than the first op sent continues (it lost data): send again from
+   * `acceptedSeq + 1`.
    */
-  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }>;
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
   /**
    * Other devices' ops after `cursor` (null: from the start), about `limit`, in relay order. The
    * caller's own ops are left out, except those after `includeOwnAfterSeq` when it is given (a
-   * reinstalled or restored device getting its own chain back).
+   * reinstalled or restored device getting its own chain back). Cursors are opaque. `reset`: the
+   * cursor belonged to an older log (the relay was compacted or rebuilt), so this page starts
+   * again from the beginning; ingesting it again is harmless.
    */
   pull(
     cursor: string | null,
     limit: number,
     options?: { includeOwnAfterSeq?: number },
-  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }>;
+  ): Promise<RelayPullResult>;
+}
+
+export interface RelayPullResult {
+  ops: ChainedSyncOp[];
+  cursor: string;
+  more: boolean;
+  reset?: true;
 }
 
 export {
@@ -103,11 +114,14 @@ export {
   type BatchPlaintext,
   type DeviceKeyLookup,
   type DeviceProofSigner,
+  type OpenedBlob,
   type SyncCryptoErrorCode,
   type SyncKeys,
 } from './cloud/crypto.js';
 export {
   CloudSyncTransport,
+  POLL_IDLE_MS,
+  relayIdOf,
   SyncBatchError,
   asOpRelay,
   SyncHttpError,
@@ -120,6 +134,7 @@ export {
   type PullOptions,
   type PullPage,
   type PushResult,
+  type RelayPushResult,
   type SyncStateStore,
   type WebSocketLike,
 } from './cloud/transport.js';

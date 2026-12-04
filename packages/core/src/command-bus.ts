@@ -9,6 +9,7 @@ import {
 import {
   computeOpHash,
   GENESIS_HASH,
+  sha256Hex,
   verifyHashChain,
   type DeviceChainHead,
   type VerifyChainOptions,
@@ -55,7 +56,7 @@ import {
 } from './ops.js';
 import { applyOpToProjections, replayProjections, scrubPatientOps } from './projections.js';
 import { canonicalJson } from './canonical.js';
-import { scrubbedUpsertPayload } from './patients.js';
+import { isScrubPlaceholder } from './patients.js';
 import {
   compareOpOrder,
   footprintsCommute,
@@ -63,6 +64,7 @@ import {
   opFootprint,
   OpFromFutureError,
   OpFromNewerAppError,
+  SCRUB_PENDING_PREFIX,
   UnvouchedScrubError,
   type Footprint,
 } from './sync-order.js';
@@ -633,6 +635,19 @@ export class CommandBus {
     });
   }
 
+  /**
+   * Scrubbed patient ops stored without an erase vouching for them yet. Sync stops with a `chain`
+   * block when any is left once it has pulled everything the relay holds.
+   */
+  async pendingScrubs(): Promise<Array<{ opId: string; deviceId: string }>> {
+    const rows = await this.db
+      .selectFrom('sync_local')
+      .select(['key', 'value'])
+      .where('key', 'like', `${SCRUB_PENDING_PREFIX}%`)
+      .execute();
+    return rows.map((r) => ({ opId: r.key.slice(SCRUB_PENDING_PREFIX.length), deviceId: r.value }));
+  }
+
   /** True when stored ops wait for a projection replay (`ingestRemoteOps` with `replay: 'defer'`). */
   async replayDue(): Promise<boolean> {
     const row = await this.db
@@ -748,9 +763,21 @@ export class CommandBus {
 
       // Erasure on request (ADR-024 section 6) rewrites `patient.upserted` payloads after the
       // fact; such an op verifies only by the digest a chained `patient.erased` op recorded.
-      const erases = await erasesFor(trx, newOps);
+      const newErases = newOps
+        .filter((o) => o.type === 'patient.erased')
+        .map((o) => o.payload as ErasePayload);
+      const erases = [...(await storedErases(trx)), ...newErases];
       const scrubbedOps = scrubVouchers(erases, newOps, options.scrubbedOps);
-      await refuseUnvouchedPlaceholders(newOps, scrubbedOps);
+      const pendingScrubs = await unvouchedPlaceholders(newOps, scrubbedOps);
+      if (pendingScrubs.length > 0) {
+        const first = pendingScrubs[0] as Op;
+        if (!options.pendingScrubs) throw new UnvouchedScrubError(first.id, first.deviceId);
+        // Its erase may come later (another device's chain, a later page, a compacted relay):
+        // checked by link now, and recorded until an erase vouches for it (`pendingScrubs()`).
+        for (const op of pendingScrubs) {
+          scrubbedOps.set(op.id, await sha256Hex(canonicalJson(op.payload)));
+        }
+      }
       const check = await verifyHashChain(newOps, storedHeads, { ...options, scrubbedOps });
       if (!check.valid) {
         throw new Error(
@@ -778,7 +805,6 @@ export class CommandBus {
       const replay = needsReplay && !deferReplay;
       const pendingRestore = replay ? await readPendingRestoreRows(trx) : null;
 
-      const newIds = new Set(newOps.map((o) => o.id));
       let inserted = 0;
       for (const op of newOps) {
         const validatedPayload = validateOpPayload(op.type, op.payload);
@@ -810,8 +836,17 @@ export class CommandBus {
         }
         inserted += 1;
       }
+      for (const op of pendingScrubs) {
+        await trx
+          .insertInto('sync_local')
+          .values({ key: `${SCRUB_PENDING_PREFIX}${op.id}`, value: op.deviceId })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      }
+      if (newErases.length > 0) await clearVouchedScrubs(trx, newErases);
       // An original that reaches this device after its erase (two relays, a late device): the
       // personal data is scrubbed on arrival, before any projection or replay reads it.
+      const newIds = new Set(newOps.map((o) => o.id));
       for (const erase of erases) {
         if (Object.keys(erase.scrubbedOps).some((id) => newIds.has(id))) {
           await scrubPatientOps(trx, erase);
@@ -837,20 +872,13 @@ export class CommandBus {
 
 type ErasePayload = LedgerOpPayloadMap['patient.erased'];
 
-/** The `patient.erased` ops stored here and in this delivery: the only vouchers for a scrub. */
-async function erasesFor(
-  trx: Transaction<LedgerDatabase>,
-  newOps: readonly Op[],
-): Promise<ErasePayload[]> {
-  const stored = await trx
+async function storedErases(trx: Transaction<LedgerDatabase>): Promise<ErasePayload[]> {
+  const rows = await trx
     .selectFrom('ops')
     .select('payload')
     .where('type', '=', 'patient.erased')
     .execute();
-  return [
-    ...stored.map((r) => JSON.parse(r.payload) as ErasePayload),
-    ...newOps.filter((o) => o.type === 'patient.erased').map((o) => o.payload as ErasePayload),
-  ];
+  return rows.map((r) => JSON.parse(r.payload) as ErasePayload);
 }
 
 /**
@@ -880,25 +908,49 @@ function scrubVouchers(
 }
 
 /**
- * A delivered `patient.upserted` that is exactly the erased placeholder, does not match its own
- * hash, and has no voucher: its erase has not arrived yet (or never will: then it is tampering,
- * which the caller decides after looking further).
+ * Delivered `patient.upserted` ops that are exactly the erased placeholder, do not match their own
+ * hash, and have no voucher: their erase is not here yet. Anything else that fails its hash is left
+ * to the chain check, which reports it as tampering.
  */
-async function refuseUnvouchedPlaceholders(
+async function unvouchedPlaceholders(
   newOps: readonly Op[],
   vouchers: ReadonlyMap<string, string>,
-): Promise<void> {
+): Promise<Op[]> {
+  const out: Op[] = [];
   for (const op of newOps) {
     if (op.type !== 'patient.upserted' || vouchers.has(op.id)) continue;
-    const p = op.payload as { patientId?: unknown; createdAt?: unknown };
-    if (typeof p.patientId !== 'string') continue;
-    const placeholder = scrubbedUpsertPayload(
-      p.patientId,
-      typeof p.createdAt === 'string' ? p.createdAt : undefined,
-    );
-    if (canonicalJson(op.payload) !== canonicalJson(placeholder)) continue;
+    if (!isScrubPlaceholder(op.payload)) continue;
     if ((await computeOpHash(op)) === op.hash) continue; // a genuine op that happens to match
-    throw new UnvouchedScrubError(op.id, op.deviceId);
+    out.push(op);
+  }
+  return out;
+}
+
+/** Pending scrubs that a newly arrived erase vouches for (its own patient, the stored digest). */
+async function clearVouchedScrubs(
+  trx: Transaction<LedgerDatabase>,
+  newErases: readonly ErasePayload[],
+): Promise<void> {
+  for (const erase of newErases) {
+    for (const [id, digest] of Object.entries(erase.scrubbedOps)) {
+      const key = `${SCRUB_PENDING_PREFIX}${id}`;
+      const pending = await trx
+        .selectFrom('sync_local')
+        .select('key')
+        .where('key', '=', key)
+        .executeTakeFirst();
+      if (!pending) continue;
+      const row = await trx
+        .selectFrom('ops')
+        .select(['type', 'payload'])
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (row?.type !== 'patient.upserted') continue;
+      const payload = JSON.parse(row.payload) as { patientId?: string };
+      if (payload.patientId !== erase.patientId) continue;
+      if ((await sha256Hex(canonicalJson(payload))) !== digest) continue;
+      await trx.deleteFrom('sync_local').where('key', '=', key).execute();
+    }
   }
 }
 
@@ -1008,6 +1060,11 @@ export interface IngestOptions {
   replay?: 'now' | 'defer';
   /** Refuse an op dated more than this far ahead of `nowMs` (sync passes a bound; a restore none). */
   maxAheadMs?: number;
+  /**
+   * Sync: a scrubbed patient op whose erase is not here yet is stored and recorded as pending
+   * instead of refused (`pendingScrubs()`). Without it (a restore) it is refused.
+   */
+  pendingScrubs?: boolean;
   /** Tests only: a different footprint table (the negative controls weaken one entry). */
   footprint?: (op: Op) => Footprint | 'global';
 }

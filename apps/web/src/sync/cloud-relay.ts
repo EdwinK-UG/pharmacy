@@ -7,6 +7,7 @@ import { createDeviceProof, verifyLicence, type LicenceDevice } from '@dawa/lice
 import {
   asOpRelay,
   createCloudTransport,
+  deriveSyncKeys,
   fetchLicenceForDevice,
   memoryStateStore,
   type ChainedSyncOp,
@@ -16,6 +17,7 @@ import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
 import { setRelayFactory, type RelayContext } from './relay.js';
+import { fromB64url } from './sync-key.js';
 import type { LiveRelay } from './service.js';
 
 function signerFor(deviceId: string, licenceId: string): DeviceProofSigner {
@@ -119,12 +121,15 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   });
   const relay = asOpRelay(transport);
   return {
-    ...relay,
-    // One log per pharmacy per Worker: the engine keeps its position per relay id (ADR-025 §3).
-    id: `cloud:${relayBaseUrl()}:${ctx.licence.licenceId}`,
-    // "Something new": a long-poll after the cursor this relay's last pull returned, backing off
-    // while nothing changes (ADR-026).
+    kind: relay.kind,
+    // One log per pharmacy, Worker and sync key (ADR-026): the engine keeps its position per
+    // relay id, so a new key or server starts from the beginning (ADR-025 §3).
+    relayId: relay.relayId,
+    push: (deviceId, ops) => relay.push(deviceId, ops),
+    pull: (cursor, limit, options) => relay.pull(cursor, limit, options),
+    // "Something new": the relay's socket, or a poll when there is none (ADR-026).
     subscribe: (onNew) => relay.subscribe(() => onNew()),
+    createPairingToken: () => transport.createPairingToken(),
   };
 }
 
@@ -132,12 +137,22 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
  * For a device joining a pharmacy: the newest licence revision the cloud holds, if it lists THIS
  * device (after the vendor added it). Null while it does not. The caller verifies and installs it.
  */
-export function fetchJoinLicence(licenceId: string, deviceId: string): Promise<string | null> {
+export async function fetchJoinLicence(input: {
+  licenceId: string;
+  deviceId: string;
+  /** From the QR code (or the PC's own last one). */
+  pairingToken: string;
+  /** The pharmacy's sync key (base64url), for its key id. */
+  syncKey: string;
+}): Promise<string | null> {
+  const { kid } = await deriveSyncKeys(fromB64url(input.syncKey), input.licenceId);
   return fetchLicenceForDevice({
     baseUrl: relayBaseUrl(),
-    licenceId,
-    deviceId,
-    signer: signerFor(deviceId, licenceId),
+    licenceId: input.licenceId,
+    deviceId: input.deviceId,
+    pairingToken: input.pairingToken,
+    kid,
+    signer: signerFor(input.deviceId, input.licenceId),
     fetch: (request) => fetch(request),
   });
 }

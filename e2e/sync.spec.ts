@@ -6,6 +6,7 @@
  * authentication; the real Worker has its own tests), behind Playwright's request routing. The ops
  * travel end-to-end encrypted exactly as in production. Made-up data only.
  */
+import { createHash } from 'node:crypto';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
 import type { Licence } from '../packages/licensing/src/index.js';
@@ -35,9 +36,13 @@ async function routeRelay(
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
     const url = new URL(req.url());
     if (url.pathname.endsWith('/sync/licence')) {
-      const body = JSON.parse(req.postData() ?? '{}') as { deviceId?: string };
+      const body = JSON.parse(req.postData() ?? '{}') as { deviceId?: string; token?: string };
       const l = newest.licence;
-      const listed = l?.devices.some((d) => d.deviceId === body.deviceId);
+      // As the cloud (ADR-026): only with a pairing token a paired device registered.
+      const paired =
+        typeof body.token === 'string' &&
+        server.pairings.has(createHash('sha256').update(body.token).digest('hex'));
+      const listed = paired && l?.devices.some((d) => d.deviceId === body.deviceId);
       return route.fulfill({
         status: listed ? 200 : 404,
         headers: { ...CORS, 'content-type': 'application/json' },
@@ -105,8 +110,9 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await expect(pc.getByTestId('add-device-qr').locator('svg')).toBeVisible();
   await shot(pc, '1-pc-add-device');
   await pc.getByText('Cannot scan? Show the link').click();
+  await expect(pc.getByTestId('add-device-link')).toHaveValue(/#k=.+&p=/, { timeout: 30_000 });
   const link = await pc.getByTestId('add-device-link').inputValue();
-  expect(link).toMatch(/\?join=.*#k=[A-Za-z0-9_-]{43}$/);
+  expect(link).toMatch(/\?join=.*#k=[A-Za-z0-9_-]{43}&p=[A-Za-z0-9_-]{32}$/);
   await pc.getByTestId('add-device-close').click();
   // Making the key starts sync on the PC: everything it has goes up.
   await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });

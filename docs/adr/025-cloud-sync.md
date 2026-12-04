@@ -111,7 +111,10 @@ one always replays. The listed ones, and why:
 | `eula.accepted` | nothing (its own row) |
 | `duty.started` / `duty.ended` | `create` / `need duty:D` (+ `rw dutyend:D`) |
 | `shift.opened` / `shift.closed` | `create` / `need shift:H` |
-| everything else (wholesale returns, users, roles, licence, restores, counts, patients, ...) | `global` |
+| `patient.upserted` / `patient.consent_recorded` / `patient.erased` | `rw patient:P` (the first upsert creates the row; an erase wipes it and blocks later data) |
+| `patient.contacted` | `add patient:P` (its own contact row, a maximum of the last contact) |
+| `patient.accessed` | nothing (audit only) |
+| everything else (wholesale returns, users, roles, licence, restores, counts, ...) | `global` |
 
 **Unique codes take one coarse key per domain** (`barcode-codes`, `loccodes`): an op can free a code
 its payload does not name (a barcode row re-pointed, a shelf renamed, a product removed), so a
@@ -136,14 +139,17 @@ building from the same ops holds.
   Profiles: `mixed`, `counter` (only commuting ops, for the in-place path), `skewed` (clocks hours
   apart) and `day` (a trading day). 100 scenarios; every device must equal every other AND a rebuild.
 - `sync-conflicts.test.ts` (scenarios in `sync-scenarios.testkit.ts`): one test per known conflict,
-  including the review's barcode re-point, shelf rename and three-device removal, and an alert
-  escalated on one device while resolved on another.
+  including the review's barcode re-point, shelf rename and three-device removal, an alert
+  escalated on one device while resolved on another, a wholesale payment arriving before its
+  invoice, one outbox dedupe key queued on two devices, a duty end arriving before its start (and
+  two ends), and a patient edit arriving before the patient's creation.
 - **`sync-controls.test.ts`: the negative controls, automated.** Each control weakens one footprint
   entry (an `rw` or `need` made `add`, or a key dropped), runs every scenario and 24 random runs with
   that table, and fails unless at least one of them diverges. Covered: delivery `rw unalloc`, sale
   reversal `rw reversal` and `need sale`, the no-stock line's `unalloc`, removal's order keys,
   discontinue's `need product`, GRN `rw inflow`, `rw barcode-codes`, `rw loccodes`, alert status
-  `rw`. Kept without a control because they are covered twice: removal's `rw lifecycle` alone (also
+  `rw`, a payment's `need doc`, `rw outbox-dedupe`, a duty end's `need duty` and `rw dutyend`, and
+  `rw patient`. Kept without a control because they are covered twice: removal's `rw lifecycle` alone (also
   protected by `need product`) and removal's `rw barcode-codes` alone (claims are `rw` themselves);
   `need batch` on a status change and `need shift` on a close cannot be reached (a status change and
   a close always follow what they update on the same device's chain, which arrives in order).
@@ -163,8 +169,10 @@ building from the same ops holds.
 - **Unique codes**: the earliest claim in ledger order keeps a barcode or shelf code; the later
   claim stays in the ledger, is not applied, and is recorded in the **`sync_conflicts`** projection
   (kind, code, winner, loser), derived from the ops like any projection. `listSyncConflicts` returns
-  the ones still open (the losing product has not been given another code; the losing shelf still
-  carries its id); SY3b lists them under Devices & sync and the till warns when a contested code is
+  the ones still open, keyed by the losing **product** (its losing barcode never got a row): open
+  until that product holds a barcode written after the clash (a new one, the losing barcode
+  re-pointed, or the winner's moved to it) or is removed; a losing shelf stays open while it still
+  carries its id as its code; SY3b lists them under Devices & sync and the till warns when a contested code is
   scanned, because scanning it now finds the OTHER product. No ingest or rebuild can throw on a
   clash any more.
 - **Shifts**: a shift is closed only by its own till (`guardShiftClosed`, new). All ops on a shift
@@ -173,24 +181,32 @@ building from the same ops holds.
 - **Erasure on request** (ADR-024, patients): `patient.erased` scrubs the payloads of earlier
   `patient.upserted` ops in place, keeping their stored hashes, and lists them with the digest of
   the placeholder; only a chained erase op vouches for a scrubbed op. Under sync:
-  - a device pushes ops as stored, so a scrubbed op can reach another device. The ingest verifies
-    it by chain link and the placeholder digest when a `patient.erased` op, already stored or in
-    the same delivery, names it AND it is a `patient.upserted` of that erase's own patient. An
-    erase that names anything else (a sale, another patient's record: forged or damaged) vouches
-    for nothing, so that op keeps its full content-hash check and the device stops with `chain`
-    (SY4, `ingestRemoteOps`; tests in `packages/sync/src/engine.test.ts`, including a forged erase);
-  - a device that erased offline sends the erase later in its own chain, possibly in a later relay
-    page. A placeholder with no voucher yet raises `UnvouchedScrubError`; the engine then reads the
-    next pages together with this one (up to 20,000 ops) before calling it tampering;
+  - a device pushes ops as stored, so a scrubbed op can reach another device. The ingest
+    (`ingestRemoteOps`) verifies it by chain link and the placeholder digest when a `patient.erased`
+    op, stored or in the same delivery, names it AND it is a `patient.upserted` of that erase's own
+    patient. An erase naming anything else (a sale, another patient's record: forged or damaged)
+    vouches for nothing;
+  - an op that is exactly the placeholder but has no voucher yet (its erase is later in another
+    device's chain, in a later page, or in a compacted relay's base, ADR-026) is stored, checked by
+    link, and recorded as **scrub pending** (`sync_local`); the erase that names it clears it. Once
+    a round has pulled everything the relay holds, any pending one stops sync with a `chain` block
+    naming the op. A placeholder carries no personal data, and a device that already holds the
+    original skips the placeholder as the same op (same id and hash), so a forged erase or a
+    blanked op can never empty a record a device holds. The integrity check accepts a recorded
+    pending scrub by link, so a download interrupted mid-way is not reported as tampering;
+    restores (no `pendingScrubs` option) refuse it;
   - an erase arriving from another device re-applies the scrub on the receiving device, and an
     original that arrives after its erase is scrubbed on arrival, before any projection reads it.
-    The erase also drops the patient's field times, so the eraser, every other device and a rebuild
-    hold the same rows;
+    The erase also drops the patient's field times, so the eraser, every other device and a
+    rebuild hold the same rows;
+  - withdrawing the "keep records" consent clears each health field as a last-writer-wins write of
+    that field (ADR-024 §3): an older edit from another device cannot bring the data back;
+  - tests: `packages/sync/src/engine.test.ts` (offline erase across pages, erase in a later round,
+    no erase, two forged erases, consent withdrawal against an offline edit);
   - the cloud relay still holds the original ops in ciphertext; only the pharmacy's devices hold the
     key.
-  - **Blocking: cloud sync is not switched on for any pharmacy until** the relay re-uploads erased
-    ranges (ADR-026). The scrubbed-op verification has shipped (SY4); until the re-upload ships,
-    the relay keeps erased personal data (encrypted).
+  - **Blocking: cloud sync is not switched on for any pharmacy until** the relay re-uploads or
+    compacts erased ranges (ADR-026, SY2b). The scrubbed-op verification has shipped here.
 - **Document numbers**: still `<TYPE>-<4 chars of the device id>-<seq>`. When the ledger shows
   another device whose id ends in the same 4 characters, the device switches to its last 8
   (`documentPrefix`). Device ids are now 8 base-36 characters from the crypto generator; the odds of
@@ -319,8 +335,14 @@ with the time of each one's newest change, this device's sync status, and **Add 
 computer**. That shows a QR code for
 
 ```
-https://app.dawatill.app/?join=<licenceId>&from=<deviceId>&name=<trading name>#k=<sync key>
+https://app.dawatill.app/?join=<licenceId>&from=<deviceId>&name=<trading name>#k=<sync key>&p=<pairing token>
 ```
+
+The **pairing token** is registered with the cloud by this device when the code is shown (valid
+for a day, stored hashed, ADR-026); the cloud hands the new device its licence only with it. If
+this device cannot reach the cloud within 15 s the code is shown without one, and the new device's
+licence has to be pasted. This device keeps its last token for a day: after the vendor re-issues the
+licence for the new device, it uses that token to fetch the newer revision itself.
 
 The first time, it makes the pharmacy's **sync key** (32 random bytes, `sync/sync-key.ts`), kept in
 this device's storage like the device key (never in the ledger, a backup or the cloud), and sync
@@ -333,8 +355,9 @@ full sync:
   ledger);
 - the activation screen says it is joining which pharmacy, and the request code names that licence.
   The vendor adds the device's key to the licence as today (a seat, ADR-010). **Get my licence**
-  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only if that revision
-  lists this device's key, proven by a device proof), or the licence can be pasted. A licence of
+  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only with the
+  pairing token and the sync key's id, and only if that revision lists this device's key, proven
+  by a device proof), or the licence can be pasted. A licence of
   another pharmacy is refused while joining;
 - after the licence (and the agreement), **Getting <pharmacy>'s data** shows the changes received
   until the first round finishes. Only then does the app start, so there is no first-run setup: the
@@ -356,7 +379,9 @@ index.
 `replay_due` mark; the round never replays itself. The service runs the replay at most once per
 round, only when no cart is open and there has been no keyboard or touch input for 30 s
 (`sync/activity.ts`), with "Updating from other devices…" over the app while it holds the database.
-Until then the status reads "Changes from other devices show when the till is free". **Sync now**
+Until then the status reads "Changes from other devices show when the till is free". A till that
+is never quiet for 30 s still catches up: once a replay has waited 15 minutes, the next moment with
+no open cart runs it, and every shift close runs it. **Sync now**
 on Devices & sync replays at once unless a cart is open (the person asked and is waiting). A device
 that is still joining has no till to protect and replays at once.
 
@@ -365,6 +390,13 @@ appears under **Needs attention** on Devices & sync, naming both products and th
 contested barcode at the till does not add either product: it warns that the barcode was given to
 two products and asks the cashier to search the product by name, so a wrongly labelled pack is never
 sold as the other item.
+
+**The relay's answers** (ADR-026). The position is kept per relay id (32 hex from the server,
+licence and key id: a new key or server starts from the beginning). Cursors are opaque. A pull
+whose cursor belongs to an older log (the relay was compacted or rebuilt) comes back from the start
+marked `reset`; the engine keeps ingesting (it skips what it holds). A push decides only on the
+relay's `conflict`: `fork` stops with a fork block; `gap` (the relay holds less of this chain than
+it acknowledged) moves this device's pushed position back to what the relay holds and sends again.
 
 **Keeping the data.** The PWA asks `navigator.storage.persist()`; Devices & sync warns when the
 browser may clear the data, and on an iPhone in Safari (not added to the Home Screen) that Safari
@@ -393,8 +425,8 @@ PR).
   device is no longer on the pharmacy's licence…". Its unsent changes stay on it, nothing is
   deleted, and it can be added again with the QR code. Devices of earlier revisions (a till
   removed since) still verify, so their old ops keep syncing.
-- **Erasure on request** over sync: see §2 (scrubbed ops vouched by their erase, a forged erase
-  refused, an offline erase found in a later page).
+- **Erasure on request** over sync: see §2 (scrubbed ops vouched by their erase, kept as pending
+  until it arrives, a forged erase refused).
 - **Replay timing.** The deferred replay runs at an idle moment (§6), after **Sync now** when no
   cart is open, and after each shift close. `e2e/performance.spec.ts` (opt-in performance job)
   times one full replay of the 20,000-product, two-year reference ledger in the browser and prints

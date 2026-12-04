@@ -24,11 +24,12 @@ import {
   type HeadsResponse,
   type PullResponse,
   type SyncKeys,
+  asOpRelay,
 } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { device, licenceBody } from '../test-helpers.js';
-import { TenantSyncCore } from './core.js';
+import { TenantSyncCore, type SyncStorage } from './core.js';
 import { readQuotas } from './tenant.js';
 import {
   TENANT,
@@ -91,17 +92,34 @@ async function push(rig: SyncRig, body: Uint8Array, deviceId = 'dev-1', extra = 
   );
 }
 
-/** Waits (polling) until `cond` holds; fails the test after `ms`. */
-async function until(cond: () => boolean, ms = 5000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error('timed out waiting');
-    await new Promise((r) => setTimeout(r, 2));
-  }
-}
-
 async function errorOf(res: Response): Promise<{ code: string; message: string; high?: number }> {
   return ((await res.json()) as { error: { code: string; message: string; high?: number } }).error;
+}
+
+/** The relay's epoch (minted on first use), and a cursor of it. */
+async function epochOf(rig: SyncRig): Promise<string> {
+  return (
+    (await (await rig.send(await rig.req({ path: '/v1/sync/heads' }))).json()) as HeadsResponse
+  ).epoch;
+}
+const cur = (epoch: string, n: number) => `${epoch}:${String(n)}`;
+
+/** A Durable Object storage adapter for driving the core directly. */
+function coreOn(rig: SyncRig, name = `tenant:${TENANT}`): TenantSyncCore {
+  rig.ns.get(rig.ns.idFromName(name));
+  const st = rig.ns.states.get(name)!.storage;
+  const wrap = (s: typeof st): SyncStorage => ({
+    get: (k) => s.get(k),
+    put: (k, v) => s.put(k, v),
+    delete: async (k) => {
+      await s.delete(k);
+    },
+    list: (o) => s.list(o),
+    setAlarm: (t) => s.setAlarm(t),
+    getAlarm: () => s.getAlarm(),
+    transaction: (fn) => s.transaction((txn) => fn(wrap(txn))),
+  });
+  return new TenantSyncCore(wrap(st), TENANT, readQuotas(rig.env));
 }
 
 describe('sync auth', () => {
@@ -193,6 +211,22 @@ describe('sync auth', () => {
       await staging.req({ path: '/v1/sync/heads', licence: testLicence() }),
     );
     expect(r2.status).toBe(200);
+    // Testers who paired separately (another sync key id) get separate objects: nobody can pin
+    // the key of a test tenant others use. Without a key id the test licence is refused.
+    await staging.send(
+      await staging.req({
+        path: '/v1/sync/heads',
+        licence: testLicence(),
+        kid: 'fedcba9876543210',
+      }),
+    );
+    expect([...staging.ns.objects.keys()].sort()).toEqual([
+      `tenant:${TEST_LICENCE_ID}:0123456789abcdef`,
+      `tenant:${TEST_LICENCE_ID}:fedcba9876543210`,
+    ]);
+    const noKid = await staging.req({ path: '/v1/sync/heads', licence: testLicence() });
+    noKid.headers.delete('x-dawa-kid');
+    expect((await staging.send(noKid)).status).toBe(400);
   });
 
   it('lets a read-only (lapsed) subscription pull but not push', async () => {
@@ -226,10 +260,11 @@ describe('sync push', () => {
     expect(await errorOf(await push(rig, forgedFirst))).toMatchObject({ code: 'fork', high: 0 });
     const b13 = await batch(rig, 'dev-1', 1, 3);
     const first = await push(rig, b13);
-    expect(await first.json()).toEqual({ cursor: '1', duplicate: false, high: 3 });
+    const e = await epochOf(rig);
+    expect(await first.json()).toEqual({ cursor: cur(e, 1), duplicate: false, high: 3 });
     // The same range again (a lost reply, sealed afresh): fine, nothing stored twice.
     expect(await (await push(rig, await batch(rig, 'dev-1', 1, 3))).json()).toEqual({
-      cursor: '1',
+      cursor: cur(e, 1),
       duplicate: true,
       high: 3,
     });
@@ -265,7 +300,7 @@ describe('sync push', () => {
     const heads = (await (
       await rig.send(await rig.req({ path: '/v1/sync/heads' }))
     ).json()) as HeadsResponse;
-    expect(heads).toMatchObject({ head: '2', devices: { 'dev-1': 4 } });
+    expect(heads).toMatchObject({ head: cur(e, 2), epoch: e, devices: { 'dev-1': 4 } });
     expect(heads.hashes['dev-1']).toBe((await chain('dev-1', 1, 4, undefined, TENANT))[3]!.hash);
   });
 
@@ -276,7 +311,14 @@ describe('sync push', () => {
     const env = parseEnvelope(good)!;
     const badHeader = new TextEncoder().encode(JSON.stringify({ ...env.header, n: 7 }));
     expect((await push(rig, encodeEnvelope(badHeader, env.ciphertext))).status).toBe(400);
-    const blob = await sealBlob(keys, 'dev-1', 'snapshot/dev-1', new Uint8Array([1, 2, 3]));
+    const blob = await sealBlob(
+      keys,
+      'dev-1',
+      'snapshot/dev-1',
+      new Uint8Array([1, 2, 3]),
+      1,
+      signerFor('dev-1', () => rig.clock.now),
+    );
     expect((await push(rig, blob)).status).toBe(400);
   });
 
@@ -334,22 +376,7 @@ describe('sync pull', () => {
     // Fill the store directly (cheap on slow CI runners): the server sees only the framing, so
     // framed envelopes with made-up ciphertext and chain ends are what it would hold. Pushing
     // through the Worker (auth, signatures) is covered by the tests above.
-    rig.ns.get(rig.ns.idFromName(`tenant:${TENANT}`));
-    const st = rig.ns.states.get(`tenant:${TENANT}`)!.storage;
-    const direct = new TenantSyncCore(
-      {
-        get: (k) => st.get(k),
-        put: (k, v) => st.put(k, v),
-        delete: async (k) => {
-          await st.delete(k);
-        },
-        list: (o) => st.list(o),
-        setAlarm: (t) => st.setAlarm(t),
-        getAlarm: () => st.getAlarm(),
-      },
-      TENANT,
-      readQuotas(rig.env),
-    );
+    const direct = coreOn(rig);
     const hashOf = (i: number) => i.toString(16).padStart(64, '0');
     for (let i = 1; i <= total; i++) {
       const header = new TextEncoder().encode(
@@ -375,24 +402,25 @@ describe('sync pull', () => {
       );
       expect(r.ok).toBe(true);
     }
+    const e = await epochOf(rig);
     const page = async (after: string, deviceId = 'dev-2') =>
       (await (
         await rig.send(await rig.req({ path: `/v1/sync/pull?after=${after}`, deviceId }))
       ).json()) as PullResponse;
     const p1 = await page('0');
     expect(p1.batches).toHaveLength(SYNC_LIMITS.pullPageBatches);
-    expect(p1.batches[0]!.cursor).toBe('1');
+    expect(p1.batches[0]!.cursor).toBe(cur(e, 1));
     expect(p1.more).toBe(true);
     const p2 = await page(p1.next);
     expect(p2.batches.map((b) => b.cursor)).toEqual(
-      Array.from({ length: 6 }, (_, i) => String(SYNC_LIMITS.pullPageBatches + 1 + i)),
+      Array.from({ length: 6 }, (_, i) => cur(e, SYNC_LIMITS.pullPageBatches + 1 + i)),
     );
     expect(p2.more).toBe(false);
-    expect(p2.head).toBe(String(total));
+    expect(p2.head).toBe(cur(e, total));
     // The pushing device gets none of its own, but the cursor still moves past them.
     const own = await page('0', 'dev-1');
     expect(own.batches).toEqual([]);
-    expect(own).toMatchObject({ next: String(total), more: false });
+    expect(own).toMatchObject({ next: cur(e, total), more: false });
     expect((await rig.send(await rig.req({ path: '/v1/sync/pull?after=x' }))).status).toBe(400);
     expect((await rig.send(await rig.req({ path: '/v1/sync/pull?after=0&limit=0' }))).status).toBe(
       400,
@@ -401,28 +429,109 @@ describe('sync pull', () => {
     const limited = (await (
       await rig.send(await rig.req({ path: '/v1/sync/pull?after=0&limit=3', deviceId: 'dev-2' }))
     ).json()) as PullResponse;
-    expect(limited.batches.map((b) => b.cursor)).toEqual(['1', '2', '3']);
-    expect(limited).toMatchObject({ next: '3', more: true });
+    expect(limited.batches.map((b) => b.cursor)).toEqual([cur(e, 1), cur(e, 2), cur(e, 3)]);
+    expect(limited).toMatchObject({ next: cur(e, 3), more: true });
     const mine = (await (
       await rig.send(await rig.req({ path: '/v1/sync/pull?after=0&own=68', deviceId: 'dev-1' }))
     ).json()) as PullResponse;
-    expect(mine.batches.map((b) => b.cursor)).toEqual(['69', '70']);
+    expect(mine.batches.map((b) => b.cursor)).toEqual([cur(e, 69), cur(e, 70)]);
+    // A cursor this relay never issued (past its head, or from another epoch): cursor_ahead.
+    for (const after of [cur(e, total + 5), cur('0123456789abcdef', 3)]) {
+      const res = await rig.send(await rig.req({ path: `/v1/sync/pull?after=${after}` }));
+      expect(res.status).toBe(409);
+      expect(await errorOf(res)).toMatchObject({ code: 'cursor_ahead', head: cur(e, total) });
+    }
   });
 
-  it('long-poll answers at once when there is news, else wakes on a push', async () => {
+  it('never serves a row past the head, and a missing part is an error, not a skip', async () => {
     const rig = syncRig();
     await push(rig, await batch(rig, 'dev-1', 1, 1));
-    const now = await rig.send(await rig.req({ path: '/v1/sync/wait?after=0', deviceId: 'dev-2' }));
-    expect(await now.json()).toEqual({ head: '1' });
-    const waiting = rig.send(await rig.req({ path: '/v1/sync/wait?after=1', deviceId: 'dev-2' }));
-    await until(() => rig.ns.timers.length === 1); // the long-poll is parked
-    await push(rig, await batch(rig, 'dev-1', 2, 1));
-    expect(await (await waiting).json()).toEqual({ head: '2' });
-    // Nothing new: the timer ends the wait.
-    const idle = rig.send(await rig.req({ path: '/v1/sync/wait?after=2', deviceId: 'dev-2' }));
-    await until(() => rig.ns.timers.length === 2);
-    for (const t of rig.ns.timers) t();
-    expect(await (await idle).json()).toEqual({ head: '2' });
+    const e = await epochOf(rig);
+    const st = rig.ns.states.get(`tenant:${TENANT}`)!;
+    // A stray row past the head (as if a write had landed without its meta).
+    st.map.set('b:0000000000000002', { cursor: 2, d: 'dev-1', f: 2, to: 2, size: 1, chunks: 1 });
+    const page = (await (
+      await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', deviceId: 'dev-2' }))
+    ).json()) as PullResponse;
+    expect(page.batches.map((b) => b.cursor)).toEqual([cur(e, 1)]);
+    expect(page).toMatchObject({ next: cur(e, 1), more: false });
+    // The stored bytes of batch 1 went missing: 500 (the till retries), the cursor does not move.
+    st.map.delete('c:0000000000000001:000');
+    const res = await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', deviceId: 'dev-2' }));
+    expect(res.status).toBe(500);
+  });
+
+  it('an overlap is checked in one step however long the history (review round 2)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    // 17,000 batches of another till ahead of this one's (more than 64 pages of 256 rows).
+    const direct = coreOn(rig);
+    const hashOf = (i: number) => i.toString(16).padStart(64, '0');
+    for (let i = 1; i <= 17_000; i++) {
+      const header = new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          kind: 'ops',
+          t: TENANT,
+          d: 'dev-1',
+          f: i,
+          to: i,
+          n: 1,
+          p: hashOf(i - 1),
+          h: hashOf(i),
+          dir: 'up',
+          kid: keys.kid,
+          iv: 'A'.repeat(16),
+        }),
+      );
+      await direct.push('dev-1', encodeEnvelope(header, new Uint8Array(32)), rig.clock.now);
+    }
+    const t = await rig.client('dev-2', KEY);
+    const relay = asOpRelay(t);
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await relay.push('dev-2', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    const pulls = () => rig.h.logs.filter((l) => l.sync === 'pull' || l.sync === 'held').length;
+    const before = pulls();
+    // The reply to 1..3 was lost; the engine re-sends 1..5: delivered, no false fork, no scan.
+    expect(await relay.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    expect(pulls()).toBe(before);
+    // A re-send that stops below the mark (no op at `high` in it): one `held` lookup.
+    expect(await relay.push('dev-2', ops.slice(0, 2))).toEqual({ acceptedSeq: 5 });
+    expect(pulls()).toBe(before + 1);
+    // A different chain below the mark is still a fork.
+    const other = await chain('dev-2', 1, 2, 'c'.repeat(64), TENANT);
+    expect(await relay.push('dev-2', other)).toEqual({ acceptedSeq: 5, conflict: 'fork' });
+  }, 60_000);
+
+  it('a push is all or nothing', async () => {
+    const rig = syncRig();
+    await push(rig, await batch(rig, 'dev-1', 1, 1));
+    const st = rig.ns.states.get(`tenant:${TENANT}`)!;
+    const before = new Map(st.map);
+    // The storage fails half-way through the next push.
+    const put = st.storage.put.bind(st.storage);
+    let n = 0;
+    st.storage.put = <T>(k: string, v: T) => {
+      if (++n === 2) return Promise.reject(new Error('disk full'));
+      return put(k, v);
+    };
+    expect((await push(rig, await batch(rig, 'dev-1', 2, 1))).status).toBe(500);
+    st.storage.put = put;
+    const nonces = (m: Map<string, unknown>) =>
+      new Map([...m].filter(([k]) => !k.startsWith('u:')));
+    expect(nonces(st.map)).toEqual(nonces(before));
+    expect((await push(rig, await batch(rig, 'dev-1', 2, 1))).status).toBe(200);
+  });
+
+  it('wait answers at once with the head (nothing is held open)', async () => {
+    const rig = syncRig();
+    await push(rig, await batch(rig, 'dev-1', 1, 1));
+    const e = await epochOf(rig);
+    const res = await rig.send(await rig.req({ path: '/v1/sync/wait?after=0', deviceId: 'dev-2' }));
+    expect(await res.json()).toEqual({ head: cur(e, 1) });
+    const idle = await rig.send(
+      await rig.req({ path: `/v1/sync/wait?after=${cur(e, 1)}`, deviceId: 'dev-2' }),
+    );
+    expect(await idle.json()).toEqual({ head: cur(e, 1) });
   });
 });
 
@@ -433,18 +542,24 @@ describe('sync notifications and blobs', () => {
       await rig.req({ method: 'POST', path: '/v1/sync/ticket', deviceId: 'dev-2' }),
     );
     const { ticket } = (await ticketRes.json()) as { ticket: string };
-    const wsReq = () =>
-      new Request(`https://reader.test/v1/sync/ws?t=${TENANT}&ticket=${ticket}`, {
+    const wsReq = (t = ticket) =>
+      new Request(`https://reader.test/v1/sync/ws?ticket=${t}`, {
         headers: { upgrade: 'websocket' },
       });
+    // A ticket the Worker did not sign never reaches an object.
+    const objects = rig.ns.objects.size;
+    expect((await rig.send(wsReq(`${ticket.split('.')[0]!}.${'A'.repeat(43)}`))).status).toBe(401);
+    expect((await rig.send(wsReq('junk'))).status).toBe(401);
+    expect(rig.ns.objects.size).toBe(objects);
     const opened = await rig.send(wsReq());
     expect(opened.headers.get('x-switched')).toBe('websocket');
     expect((await rig.send(wsReq())).status).toBe(401); // used
     const state = rig.ns.states.get(`tenant:${TENANT}`)!;
     const sock = state.sockets[0]!;
-    expect(sock.sent[0]).toEqual({ op: 'ready', cursor: '0' });
+    const e = await epochOf(rig);
+    expect(sock.sent[0]).toEqual({ op: 'ready', cursor: cur(e, 0) });
     await push(rig, await batch(rig, 'dev-1', 1, 1));
-    expect(sock.sent[1]).toEqual({ op: 'new', cursor: '1' });
+    expect(sock.sent[1]).toEqual({ op: 'new', cursor: cur(e, 1) });
     await push(rig, await batch(rig, 'dev-2', 1, 1), 'dev-2');
     expect(sock.sent).toHaveLength(2); // its own push is not announced to it
     // An expired ticket.
@@ -452,12 +567,7 @@ describe('sync notifications and blobs', () => {
       await rig.send(await rig.req({ method: 'POST', path: '/v1/sync/ticket' }))
     ).json()) as { ticket: string };
     rig.clock.now += 61_000;
-    const late = await rig.send(
-      new Request(`https://reader.test/v1/sync/ws?t=${TENANT}&ticket=${t2.ticket}`, {
-        headers: { upgrade: 'websocket' },
-      }),
-    );
-    expect(late.status).toBe(401);
+    expect((await rig.send(wsReq(t2.ticket))).status).toBe(401);
     // A newer licence revision closes every socket (a device may have been removed).
     await rig.send(
       await rig.req({ path: '/v1/sync/heads', licence: syncLicence({ revision: 3 }) }),
@@ -465,30 +575,40 @@ describe('sync notifications and blobs', () => {
     expect(sock.closed).toBe('licence changed');
   });
 
-  it('stores sealed blobs by name, bound to the sealing device and the name', async () => {
+  it('stores sealed blobs by name: owned by their writer, versions never go down', async () => {
     const rig = syncRig();
-    const data = await sealBlob(keys, 'dev-1', 'snapshot/dev-1', new Uint8Array([9, 8, 7]));
-    const put = await rig.send(
-      await rig.req({ method: 'PUT', path: '/v1/sync/blob/snapshot/dev-1', body: data }),
-    );
-    expect(put.status).toBe(200);
+    const seal = (d: string, key: string, ver: number) =>
+      sealBlob(
+        keys,
+        d,
+        key,
+        new Uint8Array([9, 8, 7]),
+        ver,
+        signerFor(d, () => rig.clock.now),
+      );
+    const putAs = async (d: string, key: string, body: Uint8Array) =>
+      rig.send(await rig.req({ method: 'PUT', path: `/v1/sync/blob/${key}`, body, deviceId: d }));
+    const data = await seal('dev-1', 'snapshot/dev-1', 5);
+    expect((await putAs('dev-1', 'snapshot/dev-1', data)).status).toBe(200);
     const got = await rig.send(
       await rig.req({ path: '/v1/sync/blob/snapshot/dev-1', deviceId: 'dev-2' }),
     );
     expect(new Uint8Array(await got.arrayBuffer())).toEqual(data);
-    const renamed = await rig.send(
-      await rig.req({ method: 'PUT', path: '/v1/sync/blob/snapshot/dev-2', body: data }),
-    );
-    expect(renamed.status).toBe(400);
-    const byOther = await rig.send(
-      await rig.req({
-        method: 'PUT',
-        path: '/v1/sync/blob/snapshot/dev-1',
-        body: data,
-        deviceId: 'dev-2',
-      }),
-    );
-    expect(byOther.status).toBe(403);
+    // Sealed for another name.
+    expect((await putAs('dev-1', 'snapshot/dev-2', data)).status).toBe(400);
+    // Another device's snapshot, or a file another device wrote: refused.
+    expect(
+      (await putAs('dev-2', 'snapshot/dev-1', await seal('dev-2', 'snapshot/dev-1', 9))).status,
+    ).toBe(403);
+    expect((await putAs('dev-1', 'shared/x', await seal('dev-1', 'shared/x', 1))).status).toBe(200);
+    expect((await putAs('dev-2', 'shared/x', await seal('dev-2', 'shared/x', 2))).status).toBe(403);
+    // An older version cannot replace a newer one (no rollback through the server).
+    expect(
+      (await putAs('dev-1', 'snapshot/dev-1', await seal('dev-1', 'snapshot/dev-1', 4))).status,
+    ).toBe(409);
+    expect(
+      (await putAs('dev-1', 'snapshot/dev-1', await seal('dev-1', 'snapshot/dev-1', 6))).status,
+    ).toBe(200);
     expect((await rig.send(await rig.req({ path: '/v1/sync/blob/none' }))).status).toBe(404);
     const huge = await rig.send(
       await rig.req({
@@ -519,12 +639,19 @@ describe('licence fetch for a newly added device', () => {
       ],
     });
   };
-  const fetchAs = (rig: SyncRig, deviceId: string, secret: string) =>
+  const viaRig = (rig: SyncRig) => async (r: Request) => {
+    const body = new Uint8Array(await r.arrayBuffer());
+    const headers = new Headers(r.headers);
+    headers.set('content-length', String(body.length));
+    return rig.send(new Request(r.url, { method: 'POST', headers, body }));
+  };
+  const fetchAs = (rig: SyncRig, deviceId: string, secret: string, token: string) =>
     fetchLicenceForDevice({
       baseUrl: 'https://reader.test',
       licenceId: TENANT,
       deviceId,
-      now: () => rig.clock.now,
+      pairingToken: token,
+      kid: keys.kid,
       signer: (purpose, bind) =>
         Promise.resolve(
           createDeviceProof({
@@ -536,28 +663,27 @@ describe('licence fetch for a newly added device', () => {
             bind,
           }),
         ),
-      fetch: async (r) => {
-        const body = new Uint8Array(await r.arrayBuffer());
-        const headers = new Headers(r.headers);
-        headers.set('content-length', String(body.length));
-        return rig.send(new Request(r.url, { method: 'POST', headers, body }));
-      },
+      fetch: viaRig(rig),
     });
 
-  it('serves the newest revision only to a device it lists, proven by that device key', async () => {
+  it('needs a pairing token from a paired till, and serves only a device the revision lists', async () => {
     const rig = syncRig();
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex)).toBeNull(); // nothing seen yet
-    await rig.send(await rig.req({ path: '/v1/sync/heads' })); // revision 1: no dev-3
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex)).toBeNull();
+    const pc = await rig.client('dev-1', KEY);
+    const token = await pc.createPairingToken();
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull(); // revision 1: no dev-3
     const v2 = withDev3(2);
-    // The PC installed it.
+    // The PC installed the new revision.
     expect((await rig.send(await rig.req({ path: '/v1/sync/heads', licence: v2 }))).status).toBe(
       200,
     );
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex)).toBe(v2);
-    // Another key claiming dev-3, or an unlisted device: the same "nothing".
-    expect(await fetchAs(rig, 'dev-3', device.secretKeyHex)).toBeNull();
-    expect(await fetchAs(rig, 'dev-9', dev3.secretKeyHex)).toBeNull();
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
+    // No token, a made-up token, another key claiming dev-3, or an unlisted device: the same 404.
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, 'x'.repeat(32))).toBeNull();
+    expect(await fetchAs(rig, 'dev-3', device.secretKeyHex, token)).toBeNull();
+    expect(await fetchAs(rig, 'dev-9', dev3.secretKeyHex, token)).toBeNull();
+    // The token lasts 24 hours.
+    rig.clock.now += 25 * 3600_000;
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
     // The phone installs it and syncs normally.
     expect(
       (
@@ -575,17 +701,15 @@ describe('licence fetch for a newly added device', () => {
 
   it('a fetch request is single-use and bound to its body', async () => {
     const rig = syncRig();
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
     expect(
       (await rig.send(await rig.req({ path: '/v1/sync/heads', licence: withDev3(2) }))).status,
     ).toBe(200);
-    const body = new TextEncoder().encode(
-      JSON.stringify({
-        licenceId: TENANT,
-        deviceId: 'dev-3',
-        nonce: 'ab'.repeat(8),
-        at: rig.clock.now,
-      }),
-    );
+    const bodyOf = (nonce: string) =>
+      new TextEncoder().encode(
+        JSON.stringify({ licenceId: TENANT, deviceId: 'dev-3', kid: keys.kid, token, nonce }),
+      );
+    const body = bodyOf('ab'.repeat(8));
     const proofFor = async (b: Uint8Array<ArrayBuffer>) =>
       createDeviceProof({
         deviceId: 'dev-3',
@@ -607,16 +731,82 @@ describe('licence fetch for a newly added device', () => {
     const proof = await proofFor(body);
     expect((await send(body, proof)).status).toBe(200);
     expect((await send(body, proof)).status).toBe(404); // replay
-    const other = new TextEncoder().encode(
-      JSON.stringify({
-        licenceId: TENANT,
-        deviceId: 'dev-3',
-        nonce: 'ef'.repeat(8),
-        at: rig.clock.now,
-      }),
-    );
-    expect((await send(other, await proofFor(body))).status).toBe(404); // bound to another body
+    expect((await send(bodyOf('ef'.repeat(8)), await proofFor(body))).status).toBe(404); // other body
     expect((await send(new TextEncoder().encode('{}'), proof)).status).toBe(400);
+  });
+
+  it('a flood of unauthenticated calls never costs the tills their rate (review MUST 3)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_TENANT_MINUTE: '5', SYNC_RATE_PER_DEVICE_MINUTE: '5' });
+    await rig.send(await rig.req({ path: '/v1/sync/heads' }));
+    const junk = () =>
+      rig.send(
+        new Request('https://reader.test/v1/sync/licence', {
+          method: 'POST',
+          headers: { 'content-length': '200', 'cf-connecting-ip': '198.51.100.7' },
+          body: JSON.stringify({
+            licenceId: TENANT,
+            deviceId: 'x',
+            token: 'y'.repeat(32),
+            nonce: 'ab'.repeat(8),
+            kid: keys.kid,
+          }).padEnd(200, ' '),
+        }),
+      );
+    const answers: number[] = [];
+    for (let i = 0; i < 40; i++) answers.push((await junk()).status);
+    // The per-IP limit stops it at the Worker; the tenant's own unauthenticated bucket is small.
+    expect(answers.filter((s) => s === 429).length).toBeGreaterThan(20);
+    // The pharmacy's tills are untouched.
+    expect((await push(rig, await batch(rig, 'dev-1', 1, 1))).status).toBe(200);
+  });
+
+  it('revision hand-overs never use up the licence fetches (separate buckets)', async () => {
+    const rig = syncRig({ SYNC_UNAUTH_LIMIT: { limit: () => Promise.resolve({ success: true }) } });
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', licence: withDev3(2) }))).status,
+    ).toBe(200);
+    const v2 = withDev3(2);
+    for (let i = 0; i < 15; i++) {
+      await rig.send(
+        new Request('https://reader.test/v1/sync/revision', {
+          method: 'POST',
+          headers: { 'content-length': String(v2.length) },
+          body: v2,
+        }),
+      );
+    }
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
+  });
+
+  it('a read-only (lapsed) licence cannot register pairing tokens', async () => {
+    const rig = syncRig();
+    const lapsed = syncLicence({ type: 'subscription', validUntil: '2026-09-01' });
+    const body = new TextEncoder().encode(JSON.stringify({ hash: 'a'.repeat(64) }));
+    const res = await rig.send(
+      await rig.req({ method: 'POST', path: '/v1/sync/pairing', body, licence: lapsed }),
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it('a vendor-signed revision handed over directly cuts off a removed device at once', async () => {
+    const rig = syncRig();
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2' }))).status,
+    ).toBe(200);
+    const v2 = syncLicence({ revision: 2, devices: licenceBody().devices }); // dev-2 removed
+    const hand = (text: string) =>
+      rig.send(
+        new Request('https://reader.test/v1/sync/revision', {
+          method: 'POST',
+          headers: { 'content-length': String(text.length) },
+          body: text,
+        }),
+      );
+    expect((await hand('{"not":"a licence"}')).status).toBe(400);
+    expect(await (await hand(v2)).json()).toEqual({ revision: 2 });
+    const old = await rig.send(await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2' }));
+    expect(old.status).toBe(401);
   });
 });
 
@@ -637,5 +827,23 @@ describe('sync logging', () => {
     const rig = syncRig({ SYNC: undefined });
     const res = await rig.send(await rig.req({ path: '/v1/sync/heads' }));
     expect(res.status).toBe(500);
+  });
+
+  it('answers 503 not_enabled to everything, before any object, unless SYNC_ENABLED is "true"', async () => {
+    for (const value of [undefined, 'false', 'yes']) {
+      const rig = syncRig({ SYNC_ENABLED: value });
+      for (const req of [
+        await rig.req({ path: '/v1/sync/heads' }),
+        await rig.req({ method: 'POST', path: '/v1/sync/push', body: new Uint8Array(10) }),
+        new Request('https://reader.test/v1/sync/ws?ticket=x', {
+          headers: { upgrade: 'websocket' },
+        }),
+      ]) {
+        const res = await rig.send(req);
+        expect(res.status).toBe(503);
+        expect((await errorOf(res)).code).toBe('not_enabled');
+      }
+      expect(rig.ns.objects.size).toBe(0);
+    }
   });
 });

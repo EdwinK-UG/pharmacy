@@ -6,6 +6,7 @@ import {
 } from '@dawa/licensing';
 import {
   SYNC_DEVICE_HEADER,
+  SYNC_KID_HEADER,
   SYNC_LICENCE_HEADER,
   SYNC_PROOF_PURPOSE,
   createCloudTransport,
@@ -25,7 +26,13 @@ import {
   vendor,
   type Harness,
 } from '../test-helpers.js';
+import { resetSyncIpLimit } from './routes.js';
 import { TenantSync, type SyncDurableObjectState, type SyncSocketLike } from './tenant.js';
+
+/** The kid header a test request carries unless it says otherwise. */
+export const DEFAULT_KID = '0123456789abcdef';
+/** A made-up ticket secret for tests (64 hex). */
+export const TICKET_SECRET = 'ab'.repeat(32);
 
 export const TENANT = 'lic_PILOTONE0001';
 export const device2 = generateDeviceKeyPair();
@@ -65,7 +72,15 @@ export function fakeSyncState(): SyncDurableObjectState & {
 } {
   const map = new Map<string, unknown>();
   const sockets: FakeSocket[] = [];
-  const state = {
+  const txnView = (): SyncDurableObjectState['storage'] => state.storage;
+  const state: {
+    map: Map<string, unknown>;
+    alarm: number | null;
+    sockets: FakeSocket[];
+    storage: SyncDurableObjectState['storage'];
+    acceptWebSocket: (ws: SyncSocketLike) => void;
+    getWebSockets: () => SyncSocketLike[];
+  } = {
     map,
     alarm: null as number | null,
     sockets,
@@ -79,18 +94,59 @@ export function fakeSyncState(): SyncDurableObjectState & {
         for (const key of Array.isArray(k) ? k : [k]) map.delete(key);
         return Promise.resolve();
       },
-      list: <T>(o: { prefix: string; start?: string; limit?: number }) => {
+      list: <T>(o: {
+        prefix: string;
+        start?: string;
+        end?: string;
+        reverse?: boolean;
+        limit?: number;
+      }) => {
         const rows = [...map.entries()]
-          .filter(([k]) => k.startsWith(o.prefix) && (o.start === undefined || k >= o.start))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .slice(0, o.limit ?? Infinity) as [string, T][];
-        return Promise.resolve(new Map(rows));
+          .filter(
+            ([k]) =>
+              k.startsWith(o.prefix) &&
+              (o.start === undefined || k >= o.start) &&
+              (o.end === undefined || k < o.end),
+          )
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        if (o.reverse) rows.reverse();
+        return Promise.resolve(new Map(rows.slice(0, o.limit ?? Infinity) as [string, T][]));
       },
       setAlarm: (t: number) => {
         state.alarm = t;
         return Promise.resolve();
       },
       getAlarm: () => Promise.resolve(state.alarm),
+      /** All or nothing: a throw undoes every write the transaction made. */
+      transaction: async <T>(
+        fn: (txn: SyncDurableObjectState['storage']) => Promise<T>,
+      ): Promise<T> => {
+        const undo = new Map<string, { had: boolean; v: unknown }>();
+        const remember = (k: string) => {
+          if (!undo.has(k)) undo.set(k, { had: map.has(k), v: map.get(k) });
+        };
+        const base = txnView();
+        const txn: SyncDurableObjectState['storage'] = {
+          ...base,
+          put: (k, v) => {
+            remember(k);
+            return base.put(k, v);
+          },
+          delete: (k) => {
+            for (const key of Array.isArray(k) ? k : [k]) remember(key);
+            return base.delete(k);
+          },
+        };
+        try {
+          return await fn(txn);
+        } catch (e) {
+          for (const [k, { had, v }] of undo) {
+            if (had) map.set(k, v);
+            else map.delete(k);
+          }
+          throw e;
+        }
+      },
     },
     acceptWebSocket: (ws: SyncSocketLike) => void sockets.push(ws as FakeSocket),
     getWebSockets: () => sockets.filter((s) => s.closed === null),
@@ -144,7 +200,6 @@ export function fakeSyncNamespace(clock: { now: number }, env: () => Env): SyncN
           st,
           env(),
           () => clock.now,
-          () => new Promise<void>((r) => timers.push(r)),
           () => new Response(null, { status: 200, headers: { 'x-switched': 'websocket' } }),
         );
         objects.set(name, o);
@@ -187,6 +242,8 @@ export interface SignedOpts {
   noProof?: boolean;
   /** Leave content-length out (a chunked body). */
   chunked?: boolean;
+  /** The sync key id header (routes test-licence tenants). */
+  kid?: string;
 }
 
 export function syncRig(over: Partial<Env> = {}): SyncRig {
@@ -195,7 +252,14 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
   h.deps.now = () => clock.now;
   let env: Env = {};
   const ns = fakeSyncNamespace(clock, () => env);
-  env = { LICENCE_PUBLIC_KEYS: vendor.publicKeyHex, SYNC: ns, ...over };
+  resetSyncIpLimit();
+  env = {
+    LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
+    SYNC: ns,
+    SYNC_ENABLED: 'true',
+    SYNC_TICKET_SECRET: TICKET_SECRET,
+    ...over,
+  };
   const send = (request: Request) => handleRequest(request, env, h.deps);
   const req = async (o: SignedOpts): Promise<Request> => {
     const method = o.method ?? 'GET';
@@ -221,6 +285,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
       });
     }
     if (body && !o.chunked) headers['content-length'] = String(body.length);
+    headers[SYNC_KID_HEADER] = o.kid ?? DEFAULT_KID;
     const init: RequestInit & { duplex?: 'half' } = { method, headers };
     if (body) {
       init.body = o.chunked
@@ -258,7 +323,8 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
           return send(new Request(r.url, init));
         },
         now: () => clock.now,
-        sleep: () => Promise.resolve(),
+        // A real (short) pause: the polling loop must not starve the test.
+        sleep: () => new Promise((r) => setTimeout(r, 1)),
         autoRetry: false,
         maxAttempts: 1,
       });

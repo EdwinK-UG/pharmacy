@@ -1,3 +1,4 @@
+import { canonicalJson } from './canonical.js';
 import { phoneDigits } from './phone.js';
 import {
   PATIENT_HEALTH_FIELDS,
@@ -156,4 +157,15 @@ export function scrubbedUpsertPayload(
       notes: null,
     },
   };
+}
+
+/** True when `payload` is exactly the erased placeholder of its own patient. */
+export function isScrubPlaceholder(payload: unknown): boolean {
+  const p = payload as { patientId?: unknown; createdAt?: unknown } | null;
+  if (typeof p?.patientId !== 'string') return false;
+  const placeholder = scrubbedUpsertPayload(
+    p.patientId,
+    typeof p.createdAt === 'string' ? p.createdAt : undefined,
+  );
+  return canonicalJson(payload) === canonicalJson(placeholder);
 }
