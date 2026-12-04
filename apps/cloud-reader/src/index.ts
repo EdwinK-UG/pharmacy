@@ -15,7 +15,8 @@ import {
 } from '@dawa/cloud-reading';
 import { authorize, type Denied, type Granted } from './entitlement.js';
 import { readSettings, type Env, type Settings } from './env.js';
-import { INVOICE_PROMPT, MAX_TOKENS, PACK_PROMPT, PROMPT_VERSION } from './prompts.js';
+import { MAX_TOKENS, PACK_PROMPT, PROMPT_VERSION } from './prompts.js';
+import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
 import {
   createAnthropicProvider,
   extractJsonObject,
@@ -118,12 +119,13 @@ function metaOf(
   now: number,
   images: number,
   granted: Granted,
+  promptVersion: string,
 ): CloudMeta {
   return {
     model,
     latencyMs: Math.max(0, now - started),
     images,
-    promptVersion: PROMPT_VERSION,
+    promptVersion,
     allowance: granted.allowance,
   };
 }
@@ -205,13 +207,21 @@ async function handleRead(
     deps.provider,
     parsed.images,
     model,
-    kind === 'pack' ? PACK_PROMPT : INVOICE_PROMPT,
+    kind === 'pack' ? PACK_PROMPT : invoicePromptFor(settings.invoiceFormat),
     kind === 'pack' ? MAX_TOKENS.pack : MAX_TOKENS.invoice,
     timeoutMs,
     kind === 'pack' ? 3 : 4,
-    kind === 'pack',
+    kind === 'pack' || settings.invoiceThinking === 'disabled',
   );
-  const answers = results.map((r) => (r.ok ? extractJsonObject(r.text) : null));
+  let badRows = 0;
+  const answers = results.map((r) => {
+    if (!r.ok) return null;
+    if (kind === 'pack') return extractJsonObject(r.text);
+    const reply = parseInvoiceReply(r.text, settings.invoiceFormat);
+    if (!reply) return null;
+    badRows += reply.badRows;
+    return reply.answer;
+  });
   const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
   const log = (status: number, extra: Record<string, unknown> = {}) =>
     // Counts and timings only: never an image, an answer, a licence or a pharmacy.
@@ -235,7 +245,14 @@ async function handleRead(
     return providerFailure(results);
   }
 
-  const meta = metaOf(model, started, deps.now(), parsed.images.length, granted);
+  const meta = metaOf(
+    model,
+    started,
+    deps.now(),
+    parsed.images.length,
+    granted,
+    promptVersionFor(kind, settings.invoiceFormat),
+  );
   if (kind === 'pack') {
     const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
     const merged = mergePackReads(reads, nowMs);
@@ -255,6 +272,11 @@ async function handleRead(
   if (failedPages.length > 0) {
     notes.push(
       `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,
+    );
+  }
+  if (badRows > 0) {
+    notes.push(
+      `${String(badRows)} row${badRows === 1 ? '' : 's'} could not be read cleanly. Check the lines marked amber.`,
     );
   }
   const body: CloudInvoiceResponse = {

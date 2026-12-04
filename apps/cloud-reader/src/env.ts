@@ -23,6 +23,10 @@ export interface Env {
   ALLOW_TEST_LICENCE?: string;
   PACK_MODEL?: string;
   INVOICE_MODEL?: string;
+  /** "json" (default) or "compact": the shape of the model's invoice reply. */
+  INVOICE_FORMAT?: string;
+  /** "adaptive" (default) or "disabled": whether the invoice read may think. */
+  INVOICE_THINKING?: string;
   TRIAL_INVOICES_PER_MONTH?: string;
   TRIAL_PACKS_PER_MONTH?: string;
   RATE_LIMIT_PER_MINUTE?: string;
@@ -33,12 +37,21 @@ export interface Env {
   LINKS?: DurableObjectNamespaceLike;
 }
 
+import {
+  parseInvoiceFormat,
+  parseInvoiceThinking,
+  type InvoiceFormat,
+  type InvoiceThinking,
+} from './invoice-read.js';
+
 export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
 
 export interface Settings {
   packModel: string;
   invoiceModel: string;
+  invoiceFormat: InvoiceFormat;
+  invoiceThinking: InvoiceThinking;
   trialInvoices: number;
   trialPacks: number;
   ratePerMinute: number;
@@ -57,6 +70,8 @@ export function readSettings(env: Env): Settings {
   return {
     packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
     invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
+    invoiceFormat: parseInvoiceFormat(env.INVOICE_FORMAT),
+    invoiceThinking: parseInvoiceThinking(env.INVOICE_THINKING),
     trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
     trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
     ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),
