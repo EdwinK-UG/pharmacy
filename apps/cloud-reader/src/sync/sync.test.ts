@@ -449,14 +449,21 @@ describe('sync pull', () => {
     const e = await epochOf(rig);
     const st = rig.ns.states.get(`tenant:${TENANT}`)!;
     // A stray row past the head (as if a write had landed without its meta).
-    st.map.set('b:0000000000000002', { cursor: 2, d: 'dev-1', f: 2, to: 2, size: 1, chunks: 1 });
+    st.map.set(`b:${e}:0000000000000002`, {
+      cursor: 2,
+      d: 'dev-1',
+      f: 2,
+      to: 2,
+      size: 1,
+      chunks: 1,
+    });
     const page = (await (
       await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', deviceId: 'dev-2' }))
     ).json()) as PullResponse;
     expect(page.batches.map((b) => b.cursor)).toEqual([cur(e, 1)]);
     expect(page).toMatchObject({ next: cur(e, 1), more: false });
     // The stored bytes of batch 1 went missing: 500 (the till retries), the cursor does not move.
-    st.map.delete('c:0000000000000001:000');
+    st.map.delete(`c:${e}:0000000000000001:000`);
     const res = await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', deviceId: 'dev-2' }));
     expect(res.status).toBe(500);
   });
@@ -779,7 +786,7 @@ describe('licence fetch for a newly added device', () => {
     expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
   });
 
-  it('a read-only (lapsed) licence cannot register pairing tokens', async () => {
+  it('a read-only (lapsed) licence cannot register pairing tokens or look up held batches', async () => {
     const rig = syncRig();
     const lapsed = syncLicence({ type: 'subscription', validUntil: '2026-09-01' });
     const body = new TextEncoder().encode(JSON.stringify({ hash: 'a'.repeat(64) }));
@@ -787,6 +794,12 @@ describe('licence fetch for a newly added device', () => {
       await rig.req({ method: 'POST', path: '/v1/sync/pairing', body, licence: lapsed }),
     );
     expect(res.status).toBe(401);
+    // Nor look up held batches: that only serves a push's overlap check.
+    const held = await rig.send(await rig.req({ path: '/v1/sync/held?seq=1', licence: lapsed }));
+    expect(held.status).toBe(401);
+    // Reading stays open to it.
+    const heads = await rig.send(await rig.req({ path: '/v1/sync/heads', licence: lapsed }));
+    expect(heads.status).toBe(200);
   });
 
   it('a vendor-signed revision handed over directly cuts off a removed device at once', async () => {
