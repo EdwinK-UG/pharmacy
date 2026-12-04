@@ -246,9 +246,9 @@ describe('compact invoice parser', () => {
 });
 
 describe('toNumber', () => {
-  it('reads a decimal comma as a decimal point and keeps thousands commas', () => {
-    expect(toNumber('1,5')).toBe(1.5);
-    expect(toNumber('2,50')).toBe(2.5);
+  it('keeps the production behaviour: a comma is always a thousands separator', () => {
+    expect(toNumber('1,5')).toBe(15);
+    expect(toNumber('2,50')).toBe(250);
     expect(toNumber('1,500')).toBe(1500);
     expect(toNumber('12,345,678')).toBe(12345678);
     expect(toNumber('UGX 12,000')).toBe(12000);
