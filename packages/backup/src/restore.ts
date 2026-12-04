@@ -84,6 +84,9 @@ export async function replaceDatabase(
   let summary!: Omit<ReplaceSummary, 'integrity'> & { integrity: LedgerIntegrityReport | null };
 
   await db.transaction().execute(async (trx) => {
+    // First of all: stop and clear the projection checkpoint's journal, so the rows about to be
+    // deleted (the replaced ledger's patients among them) are never copied into it (ADR-025 §7).
+    await dropCheckpoint(trx);
     const current = await listTables(trx);
     const currentByName = new Map(current.map((t) => [t.name, t]));
     for (const t of current) {

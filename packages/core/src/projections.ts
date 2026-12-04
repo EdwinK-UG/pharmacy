@@ -2936,7 +2936,7 @@ export async function replayProjections(
      */
     fromCheckpoint?: boolean;
     /**
-     * Called with (ops applied, ops to apply) before the first op, then every `PROGRESS_EVERY`
+     * Called with (ops applied, ops to apply) before the first op, then every `REPLAY_PROGRESS_EVERY`
      * ops and at the end, so a long replay can show how far it is.
      */
     onProgress?: (done: number, total: number) => void;
@@ -3274,7 +3274,8 @@ async function dropCheckpointIfOlderThan(trx: DbOrTrx, op: Pick<Op, 'hlc' | 'id'
 
 /**
  * Sets the checkpoint at the newest op the projections show: the journal is emptied and started.
- * Milliseconds, whatever the ledger's size (ADR-025 §7). Not while a replay is due (the
+ * Independent of the ledger's size: the cost is emptying the journal, O(its rows), at most the
+ * 100,000-row cap (ADR-025 §7; 153 ms on the 98k-op reference ledger). Not while a replay is due (the
  * projections do not show every stored op then). Returns false when nothing was set.
  */
 export async function takeCheckpoint(db: Kysely<LedgerDatabase>): Promise<boolean> {

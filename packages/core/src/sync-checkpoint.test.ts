@@ -123,17 +123,28 @@ describe('a checkpoint never brings erased data back', () => {
       expect(await checkpointPosition(d.db)).toBeNull();
       expect(await tablesHolding(d, 'Nakato')).toEqual([]);
       expect(await tablesHolding(d, 'penicillin')).toEqual([]);
-      // A newer checkpoint, then a late op from another device that forces a replay from it.
+      // A newer checkpoint, a local op after it, then a late op from another device that sorts
+      // between the two: with a global footprint it forces a replay FROM the checkpoint.
       expect(await takeCheckpoint(d.db)).toBe(true);
+      const atCheckpoint = d.clockMs;
+      await simDispatch(
+        d,
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-here', fields: { brandName: 'Sim Here' } },
+        },
+        2_000,
+      );
+      other.clockMs = atCheckpoint;
       const before = checkpointStats.restores;
       await simDispatch(other, {
         type: 'product.upserted',
         payload: { productId: 'prod-late', fields: { brandName: 'Sim Late' } },
       });
-      // Sorts after the checkpoint but before nothing: give it a global footprint to force a replay.
       await d.bus.ingestRemoteOps(await allOps(other.db), d.clockMs, {
         footprint: () => 'global',
       });
+      expect(checkpointStats.restores - before).toBe(1);
       const row = await d.db
         .selectFrom('patients')
         .select(['name', 'allergies_text'])
@@ -141,7 +152,6 @@ describe('a checkpoint never brings erased data back', () => {
         .executeTakeFirstOrThrow();
       expect(row).toEqual({ name: 'Erased patient', allergies_text: null });
       expect(await tablesHolding(d, 'Nakato')).toEqual([]);
-      void before;
     } finally {
       await Promise.all([d.db.destroy(), other.db.destroy()]);
     }
@@ -171,17 +181,34 @@ describe('a checkpoint never brings erased data back', () => {
 });
 
 describe('a checkpoint that cannot be vouched for is not used', () => {
+  /**
+   * Takes a checkpoint, tampers, then writes a local op and ingests another device's op that sorts
+   * either before the checkpoint (`early`) or BETWEEN the checkpoint and that local op: the latter
+   * replays from the checkpoint when it can be vouched for, so a check removed shows up here.
+   */
   async function withLateReplay(
     tamper: (d: Awaited<ReturnType<typeof patientWithData>>) => Promise<void>,
+    { early = false }: { early?: boolean } = {},
   ) {
     const d = await patientWithData();
-    const other = await newSimDevice('dev1', T0 - 60_000); // its ops sort before the checkpoint
+    const other = await newSimDevice('dev1', early ? T0 - 60_000 : T0);
     try {
       expect(await takeCheckpoint(d.db)).toBe(true);
       await tamper(d);
+      const atCheckpoint = d.clockMs;
+      // A local op 2 s after the checkpoint; the other device's op lands 1 s after it.
+      await simDispatch(
+        d,
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-here', fields: { brandName: 'Sim Here' } },
+        },
+        2_000,
+      );
+      if (!early) other.clockMs = atCheckpoint;
       await simDispatch(other, {
         type: 'product.upserted',
-        payload: { productId: 'prod-early', fields: { brandName: 'Sim Early' } },
+        payload: { productId: 'prod-late', fields: { brandName: 'Sim Late' } },
       });
       const before = checkpointStats.restores;
       await d.bus.ingestRemoteOps(await allOps(other.db), d.clockMs, {
@@ -198,22 +225,24 @@ describe('a checkpoint that cannot be vouched for is not used', () => {
   }
 
   it('a late op sorting before the checkpoint drops it (the copy lacks that op)', async () => {
-    const res = await withLateReplay(async () => {});
+    const res = await withLateReplay(async () => {}, { early: true });
     expect(res).toEqual({ used: 0, position: null });
+  });
+
+  it('a late op sorting after it replays from the checkpoint (control for the checks below)', async () => {
+    const res = await withLateReplay(async () => {});
+    expect(res.used).toBe(1);
   });
 
   it('a changed hash at its position, or another projection version: full rebuild instead', async () => {
     for (const tamper of [
       async (d: Awaited<ReturnType<typeof patientWithData>>) => {
-        const head = await d.db
-          .selectFrom('ops')
-          .select('id')
-          .orderBy('hlc', 'desc')
-          .executeTakeFirstOrThrow();
+        const at = await checkpointPosition(d.db);
+        if (!at) throw new Error('no checkpoint');
         await d.db
           .updateTable('ops')
           .set({ hash: 'f'.repeat(64) })
-          .where('id', '=', head.id)
+          .where('id', '=', at.id)
           .execute();
       },
       async (d: Awaited<ReturnType<typeof patientWithData>>) => {
