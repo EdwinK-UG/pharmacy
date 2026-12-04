@@ -377,12 +377,36 @@ syncs: two such devices would share one chain.
 first download is too slow on a phone), and phone layouts for Sell, Receive and Stock (SY3a, another
 PR).
 
-### 7. Hardening (SY4, planned)
+### 7. Hardening (SY4)
 
-Two browser contexts in Playwright (a sale on each offline, then sync, identical stock), backup and
-restore with sync (a restored device re-bootstraps; `restored_ledger` and `fork` paths), a licence
-revision that removes a device cuts it off at the relay, performance budgets, documentation
-(`docs/hosting/CLOUDFLARE.md`, `docs/pilot/RUNBOOK.md`, `docs/pilot/LICENSING.md` seat note).
+- **Two devices in Playwright** (`e2e/sync.spec.ts`, a PC and a joined phone over the transport's
+  in-memory server): both sell offline, then sync, and show the same stock; a barcode given to two
+  products offline, where the late change waits while the PC's cart is open ("Changes from other
+  devices show when the till is free"), then both devices list the clash and a scan of the code adds
+  neither product.
+- **Backup and restore.** A restore clears `sync_state`: positions described the replaced ledger,
+  so sync starts over, which is idempotent. A restored ledger whose credential ops are placeholders
+  does not resend what the relay already holds; a placeholder the relay never received stops the
+  push with `restored_ledger` (it could not be verified anywhere else).
+- **Licence cut-off.** The cloud refuses an older licence revision. A device that is refused fetches
+  the newest revision; when that no longer lists it (the vendor removed it), sync stops with "This
+  device is no longer on the pharmacy's licence…". Its unsent changes stay on it, nothing is
+  deleted, and it can be added again with the QR code. Devices of earlier revisions (a till
+  removed since) still verify, so their old ops keep syncing.
+- **Erasure on request** over sync: see §2 (scrubbed ops vouched by their erase, a forged erase
+  refused, an offline erase found in a later page).
+- **Replay timing.** The deferred replay runs at an idle moment (§6), after **Sync now** when no
+  cart is open, and after each shift close. `e2e/performance.spec.ts` (opt-in performance job)
+  times one full replay of the 20,000-product, two-year reference ledger in the browser and prints
+  `[PERF_SYNC_REPLAY]`. The pilot PC and phone figures go in RUNBOOK §16 [VALIDATE]; if a replay
+  on the phone is longer than a customer can wait, the next step is checkpointed replay (below).
+- **Checkpointed replay: not built.** A replay starting from a projection snapshot before the
+  earliest late op needs a copy of every projection table per checkpoint (written while selling,
+  and as large as the projections themselves) and a second code path that must equal a full rebuild.
+  With late non-commuting ops at about 6 % of deliveries and every replay held for an idle till, the
+  measured cost does not justify that yet. Revisit if the pilot measurements say otherwise.
+- **Documentation:** RUNBOOK §16 (adding a phone, every day, troubleshooting), LICENSING.md
+  (cloud sync and seats).
 
 ## Deviations from PLAN.md
 
@@ -428,13 +452,12 @@ Implements PLAN §3.4 as written, with these refinements:
     changes wait (the status says so) and this device keeps selling on what it shows;
   - a replay is never started while a cart is open, however long it has been due; a till that is
     never idle gets it at the next shift close;
-  - thresholds to confirm on the pilot PC and phone (SY4): a replay under 2 s may run after 5 s idle;
-    anything longer needs the 30 s idle gate;
+  - every replay waits for the 30 s idle gate (or Sync now, or a shift close); the pilot PC and
+    phone timings (§7) decide whether a shorter gate is safe for small ledgers;
   - measured with the `day` profile (two devices, a trading day of mostly sales from batches, alert
     cycles, deliveries, wholesale, a few no-stock sales and voids, syncing every few actions):
     **6 % of deliveries** need a replay (17 of 281). The test fails above 25 %;
-  - SY4 considers periodic projection checkpoints, so a replay starts from the checkpoint before
-    the earliest late op instead of from op 1.
+  - periodic projection checkpoints were considered in SY4 and not built (§7).
 - Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
   tests; a wrong footprint would make devices diverge. The randomised test and the automated
   negative controls are the guard.

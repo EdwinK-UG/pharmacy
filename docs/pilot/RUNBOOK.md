@@ -710,7 +710,10 @@ Notes:
 | Sync dot: "Offline, N changes waiting" | No internet on this device (no data bundle?). Keep selling: everything is sent when it is online again. Nothing is lost |
 | Sync dot: "Sync stopped: Another device has a newer version of the app" | Update this device (§15), then it continues where it stopped |
 | Sync dot: "Sync stopped: … tamper check" or "two different histories" | Do not reset anything. Make a backup (§9.2) and call the vendor with the message on **Devices & sync** |
-| Sync dot: "The cloud refused this device" | The device was removed from the licence, or the licence no longer includes cloud sync. Check with the vendor; selling on this device is not affected |
+| Sync dot: "The cloud refused this device" | The licence no longer includes cloud sync, or the cloud refused it for the reason shown. Check with the vendor; selling on this device is not affected |
+| Sync dot: "This device is no longer on the pharmacy's licence" | The vendor removed it (a lost or replaced till). Changes made on it and not yet sent stay on it. To use it again: **Add a phone or another computer** from the PC, or ask the vendor to add it back |
+| Sync dot: "Changes from other devices show when the till is free" | Normal. Another device's changes need the database for a few seconds; this waits until no cart is open and nobody has typed for 30 s, or press **Sync now** on Devices & sync with no cart open. It also happens at each shift close |
+| Devices & sync: "Barcode … was given to two products" | Two devices gave one barcode to different products while offline. Scanning it adds neither: search the product by name. Fix it on the Products screen: give the other product its own barcode |
 | A new phone says "Not ready yet" | The vendor has not added it to the licence yet, or the PC has not synced since. Wait a minute and press **Get my licence** again, or paste the licence |
 | A restored PC is slow to sync the first time | After a restore the PC downloads everything once more (§9.4). Leave it online |
 | Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
