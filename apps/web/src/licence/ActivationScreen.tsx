@@ -235,24 +235,75 @@ function EulaStep() {
 }
 
 /** A device opened from "Add a phone or another computer" on the PC (ADR-025 §6). */
-function JoinBanner({ pharmacy, onCancel }: { pharmacy: string; onCancel: () => void }) {
+function JoinBanner({
+  pharmacy,
+  licenceId,
+  onCancel,
+}: {
+  pharmacy: string;
+  licenceId: string;
+  onCancel: () => void;
+}) {
+  const { install, deviceId } = useLicence();
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function getLicence() {
+    if (!deviceId) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const { fetchJoinLicence } = await import('../sync/cloud-relay.js');
+      const text = await fetchJoinLicence(licenceId, deviceId);
+      if (!text) {
+        setNote(
+          'Not ready yet: DawaTill has not added this device, or the other computer has not synced since. Try again in a few minutes, or paste the licence below.',
+        );
+        return;
+      }
+      await install(text);
+    } catch (e) {
+      setNote(
+        e instanceof Error
+          ? `Could not get the licence: ${e.message}`
+          : 'Could not get the licence. Check the internet and try again.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div data-testid="join-banner" className="space-y-2">
       <h2 className="text-lg font-semibold">Add this device to {pharmacy || 'your pharmacy'}</h2>
       <p className="text-sm text-slate-700">
         Send the activation request below: DawaTill adds this device to your licence (one seat).
-        When they send the licence back, paste it here. This device then downloads the
-        pharmacy&rsquo;s products, stock, sales and users, and everyone signs in with their usual
-        PIN.
+        Then press <strong>Get my licence</strong> (or paste the licence they send). This device
+        then downloads the pharmacy&rsquo;s products, stock, sales and users, and everyone signs in
+        with their usual PIN.
       </p>
-      <button
-        type="button"
-        data-testid="cancel-join-activation"
-        onClick={onCancel}
-        className="text-xs text-slate-500 underline"
-      >
-        Not joining? Use this device on its own
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          data-testid="join-get-licence"
+          disabled={busy}
+          onClick={() => void getLicence()}
+          className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          {busy ? 'Checking…' : 'Get my licence'}
+        </button>
+        <button
+          type="button"
+          data-testid="cancel-join-activation"
+          onClick={onCancel}
+          className="text-xs text-slate-500 underline"
+        >
+          Not joining? Use this device on its own
+        </button>
+      </div>
+      {note && (
+        <p role="status" data-testid="join-get-licence-note" className="text-xs text-amber-800">
+          {note}
+        </p>
+      )}
     </div>
   );
 }
@@ -297,7 +348,11 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
         {step === 'licence' ? (
           <>
             {join ? (
-              <JoinBanner pharmacy={join.pharmacy} onCancel={() => setJoin(null)} />
+              <JoinBanner
+                pharmacy={join.pharmacy}
+                licenceId={join.licenceId}
+                onCancel={() => setJoin(null)}
+              />
             ) : (
               <h2 className="text-lg font-semibold">This computer is not activated yet</h2>
             )}

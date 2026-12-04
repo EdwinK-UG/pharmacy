@@ -242,19 +242,57 @@ one Wi-Fi network with no internet. The engine is already transport-agnostic: a 
 - **Security**: the same sync key and device proofs as the cloud. A LAN peer is just another relay:
   it can delay or withhold ops, but cannot forge or alter them (hash chains, AAD, device proofs).
 
-### 6. Adding a device (SY3, planned)
+### 6. Adding a device (SY3b)
 
-- On the PC, **Add a phone or another computer** shows a QR code for
-  `https://app.dawatill.app/?join=<pairing id>#<sync key>` (the key is in the fragment only, as in
-  ADR-023). The new device stores the key, then gets its own seat: its activation request is shown
-  (code and QR) for the vendor to sign, the same way any device is activated today (ADR-010); when
-  the vendor has signed it, the licence is pasted or fetched.
-- A joining device **does not seed the base catalogue** (every device does on first open today):
-  it bootstraps from the relay (an encrypted snapshot plus later ops), so it has the pharmacy's
-  catalogue, users, PINs and roles.
-- A sync status indicator ("Synced 10 s ago", "Offline, 12 changes waiting", blocks in plain words),
-  `navigator.storage.persist()`, an iOS storage-eviction warning, and phone layouts for Sell,
-  Receive and Stock.
+**On the PC** (any device that has the sync key; the permission is `settings.manage`, owner by
+default): **Devices & sync** (also opened from the header's sync dot) lists the licence's devices
+with the time of each one's newest change, this device's sync status, and **Add a phone or another
+computer**. That shows a QR code for
+
+```
+https://app.dawatill.app/?join=<licenceId>&from=<deviceId>&name=<trading name>#k=<sync key>
+```
+
+The first time, it makes the pharmacy's **sync key** (32 random bytes, `sync/sync-key.ts`), kept in
+this device's storage like the device key (never in the ledger, a backup or the cloud), and sync
+starts at once. The key is only in the fragment, which browsers never send to a server.
+
+**On the new device**, start-up moves the key into its storage and takes it out of the address bar
+and history before anything else runs (`consumeJoinLink`). The device is "joining" until its first
+full sync:
+- it does **not** seed the base catalogue (that would add thousands of duplicate ops to the shared
+  ledger);
+- the activation screen says it is joining which pharmacy, and the request code names that licence.
+  The vendor adds the device's key to the licence as today (a seat, ADR-010). **Get my licence**
+  fetches the newest revision from the cloud (`POST /v1/sync/licence`, ADR-026: only if that revision
+  lists this device's key, proven by a device proof), or the licence can be pasted. A licence of
+  another pharmacy is refused while joining;
+- after the licence (and the agreement), **Getting <pharmacy>'s data** shows the changes received
+  until the first round finishes. Only then does the app start, so there is no first-run setup: the
+  users, PINs, roles, products and stock all come from the other devices, and everyone signs in
+  with their usual PIN. "Use this device on its own" cancels the join.
+
+**Licence revisions.** Adding a device re-issues the licence; the cloud then refuses the older
+revision. A device whose sync is refused for an older revision fetches the newest one (which lists
+it too) and installs it itself, so the PC keeps syncing after a phone was added.
+
+**Status.** A dot in the header (hidden when sync is not set up): "Synced 10 s ago", "Offline,
+12 changes waiting", "Sync stopped: …" (an engine block or the cloud refusing the device, in plain
+words). A round runs every 20 s while visible and online, when the browser comes back online or the
+page is shown again, 1.5 s after a local change, and when the relay's socket says another device
+sent something. Other devices' changes refresh the stock, the catalogue and the till's search
+index.
+
+**Keeping the data.** The PWA asks `navigator.storage.persist()`; Devices & sync warns when the
+browser may clear the data, and on an iPhone in Safari (not added to the Home Screen) that Safari
+deletes a website's data after 7 days without use.
+
+**Refused device ids.** `dev-web-local` (the fallback id of a browser that keeps no data) never
+syncs: two such devices would share one chain.
+
+**Not yet:** bootstrapping from an encrypted snapshot instead of all ops (SY4 measures whether the
+first download is too slow on a phone), and phone layouts for Sell, Receive and Stock (SY3a, another
+PR).
 
 ### 7. Hardening (SY4, planned)
 

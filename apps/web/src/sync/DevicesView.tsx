@@ -12,7 +12,7 @@ import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../pho
 import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
-import { getRelayFactory, licenceIncludesSync } from './relay.js';
+import { licenceIncludesSync } from './relay.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
 import { ensureSyncSecret, joinUrl } from './sync-key.js';
@@ -81,7 +81,7 @@ export function DevicesView() {
     })();
   }, [status?.licenceId, sync.lastSyncedAt]);
 
-  const available = licence !== null && licenceIncludesSync(licence) && getRelayFactory() !== null;
+  const available = licence !== null && licenceIncludesSync(licence);
   const d = describeSyncStatus(sync, now);
 
   return (

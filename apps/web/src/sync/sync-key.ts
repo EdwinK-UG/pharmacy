@@ -82,9 +82,19 @@ export function loadSyncSecret(licenceId?: string): SyncSecret | null {
   return s;
 }
 
+const secretListeners = new Set<() => void>();
+
+/** Called when this device gets (or changes) its sync key. */
+export function onSyncSecretChanged(listener: () => void): () => void {
+  secretListeners.add(listener);
+  return () => secretListeners.delete(listener);
+}
+
 export function saveSyncSecret(secret: SyncSecret): boolean {
   if (!isValidKey(secret.key)) throw new Error('Not a sync key');
-  return write(STORE_KEY, secret);
+  const ok = write(STORE_KEY, secret);
+  if (ok) for (const l of secretListeners) l();
+  return ok;
 }
 
 /** The sync secret for this licence: the stored one, or a new one made now (the first device). */

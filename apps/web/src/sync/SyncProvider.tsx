@@ -9,6 +9,7 @@
  * full round finished: before that it has no users, and the app would otherwise offer first-run setup
  * (a second owner, a second catalogue) on a device that is about to receive the real ones.
  */
+import { readStoredLicence } from '@dawa/core';
 import { useEffect, useState, type ReactNode } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
@@ -22,6 +23,7 @@ import {
   unsyncableDeviceId,
 } from './service.js';
 import {
+  onSyncSecretChanged,
   fromB64url,
   loadSyncSecret,
   pendingJoin,
@@ -30,7 +32,8 @@ import {
 } from './sync-key.js';
 
 export function SyncProvider({ children }: { children: ReactNode }) {
-  const { status } = useLicence();
+  const { status, install } = useLicence();
+  const [secretVersion, setSecretVersion] = useState(0);
   const [joining, setJoining] = useState(() => pendingJoin());
   const [problem, setProblem] = useState<string | null>(null);
   const sync = useSyncStatus();
@@ -38,9 +41,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const factory = getRelayFactory();
       // Pull works on a read-only (lapsed) licence too: data is never held hostage.
-      if (!factory || !status?.licenceId) return;
+      if (!status?.licenceId) return;
+      // The cloud relay is loaded only on a device that may sync (its code is not in the till's
+      // start-up bundle). Tests register their own first.
+      const factory = getRelayFactory() ?? (await import('./cloud-relay.js')).createCloudRelay;
       const handle = await getAppLedger();
       const readout = await handle.bus.readLicence();
       const licence = readout?.licence;
@@ -57,21 +62,39 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         setProblem(refusal);
         return;
       }
+      // The licence exactly as installed: its signature is over those bytes.
+      const stored = await readStoredLicence(handle.db);
+      if (!stored) return;
       const relay = await factory({
         deviceId: handle.deviceId,
         licence,
-        licenceJson: JSON.stringify(licence),
+        licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
       });
       if (cancelled) return;
-      startSyncService({ db: handle.db, bus: handle.bus, deviceId: handle.deviceId, relay });
+      startSyncService({
+        db: handle.db,
+        bus: handle.bus,
+        deviceId: handle.deviceId,
+        relay,
+        onOldLicence: async () => {
+          const { fetchJoinLicence } = await import('./cloud-relay.js');
+          const newer = await fetchJoinLicence(licence.licenceId, handle.deviceId);
+          if (!newer) return false;
+          await install(newer);
+          return true;
+        },
+      });
     })().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
       stopSyncService();
     };
     // Restart when the licence changes (a new revision, a renewal).
-  }, [status?.licenceId, status?.state, status?.canWrite]);
+  }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, install]);
+
+  // The first "Add a device" on this device makes the sync key: start syncing at once.
+  useEffect(() => onSyncSecretChanged(() => setSecretVersion((v) => v + 1)), []);
 
   // The join is finished once a round completed with nothing blocking it.
   useEffect(() => {

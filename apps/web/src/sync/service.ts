@@ -25,7 +25,8 @@ export interface SyncStatus {
   pending: number;
   /** The last round could not reach the cloud. */
   offline: boolean;
-  block: SyncBlock | null;
+  /** Why sync stopped: an engine block, or the cloud refusing this device (`licence`). */
+  block: SyncBlock | { reason: 'licence'; message: string } | null;
   /** Ops received in the round in progress (shown while a new device catches up). */
   received: number;
 }
@@ -94,6 +95,19 @@ export interface SyncServiceDeps {
   now?: () => number;
   /** For tests: no timers or window listeners. */
   manual?: boolean;
+  /**
+   * The cloud refused this device's licence as an older revision than one it has seen (the vendor
+   * re-issued it, e.g. to add a phone). Fetch and install the newest; true when it did.
+   */
+  onOldLicence?: () => Promise<boolean>;
+}
+
+/** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
+function httpRefusal(err: unknown): { status: number; message: string } | null {
+  const e = err as { name?: string; status?: unknown; message?: unknown };
+  return e?.name === 'SyncHttpError' && typeof e.status === 'number'
+    ? { status: e.status, message: String(e.message) }
+    : null;
 }
 
 export class SyncService {
@@ -106,6 +120,7 @@ export class SyncService {
   constructor(private readonly deps: SyncServiceDeps) {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
       ...(deps.now ? { now: deps.now } : {}),
+      onProgress: ({ pulled }) => publish({ received: pulled }),
     });
   }
 
@@ -157,8 +172,24 @@ export class SyncService {
         ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
       });
       if (report.inserted > 0) for (const l of changeListeners) l();
-    } catch {
-      publish({ state: 'idle', offline: true });
+    } catch (err) {
+      const refusal = httpRefusal(err);
+      if (refusal && (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)) {
+        if (/old copy of the licence/i.test(refusal.message) && this.deps.onOldLicence) {
+          // The newer revision lists this device too: install it, and the provider restarts sync.
+          if (await this.deps.onOldLicence().catch(() => false)) return;
+        }
+        publish({
+          state: 'idle',
+          offline: false,
+          block: {
+            reason: 'licence',
+            message: `The cloud refused this device: ${refusal.message}`,
+          },
+        });
+      } else {
+        publish({ state: 'idle', offline: true });
+      }
     }
     await this.refreshPending();
   }

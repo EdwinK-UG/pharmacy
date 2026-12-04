@@ -1,0 +1,101 @@
+/**
+ * The cloud relay for this device (ADR-025 §4, ADR-026): the Worker's per-pharmacy Durable Object,
+ * end-to-end encrypted with the pharmacy's sync key. Registered at start-up; `SyncProvider` uses it
+ * once a licence with cloud sync and the sync key are on this device.
+ */
+import { createDeviceProof } from '@dawa/licensing';
+import {
+  asOpRelay,
+  createCloudTransport,
+  fetchLicenceForDevice,
+  memoryStateStore,
+  type ChainedSyncOp,
+  type DeviceProofSigner,
+} from '@dawa/sync';
+import { getAppLedger } from '../db/client.js';
+import { getDeviceKeys } from '../licence/device.js';
+import { relayBaseUrl } from '../phone-link/relay-url.js';
+import { setRelayFactory, type RelayContext } from './relay.js';
+import type { LiveRelay } from './service.js';
+
+function signerFor(deviceId: string, licenceId: string): DeviceProofSigner {
+  return (purpose, bind) =>
+    Promise.resolve(
+      createDeviceProof({
+        deviceId,
+        secretKeyHex: getDeviceKeys().secretKeyHex,
+        licenceId,
+        purpose,
+        nowMs: Date.now(),
+        bind,
+      }),
+    );
+}
+
+/** This device's own ops after `afterSeq`, as stored (the relay refills a gap it reports). */
+async function readOwnOps(deviceId: string, afterSeq: number, limit: number) {
+  const { db } = await getAppLedger();
+  const rows = await db
+    .selectFrom('ops')
+    .selectAll()
+    .where('device_id', '=', deviceId)
+    .where('seq', '>', afterSeq)
+    .orderBy('seq', 'asc')
+    .limit(limit)
+    .execute();
+  return rows.map(
+    (r): ChainedSyncOp => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      branchId: r.branch_id,
+      deviceId: r.device_id,
+      seq: r.seq,
+      hlc: r.hlc,
+      actorUserId: r.actor_user_id,
+      approverUserId: r.approver_user_id,
+      type: r.type,
+      payload: JSON.parse(r.payload) as unknown,
+      schemaVersion: r.schema_version,
+      prevHash: r.prev_hash,
+      hash: r.hash,
+    }),
+  );
+}
+
+export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
+  const transport = createCloudTransport({
+    baseUrl: relayBaseUrl(),
+    // The engine keeps the cursor and the pushed position in the ledger; nothing is stored here.
+    state: memoryStateStore(),
+    webSocket: (url) => new WebSocket(url) as never,
+  });
+  await transport.init({
+    syncKey: ctx.syncKey,
+    licenceJson: ctx.licenceJson,
+    licence: ctx.licence,
+    deviceId: ctx.deviceId,
+    signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
+    readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
+  });
+  return {
+    ...asOpRelay(transport),
+    subscribe: (onNew) => transport.subscribe(() => onNew()),
+  };
+}
+
+/**
+ * For a device joining a pharmacy: the newest licence revision the cloud holds, if it lists THIS
+ * device (after the vendor added it). Null while it does not. The caller verifies and installs it.
+ */
+export function fetchJoinLicence(licenceId: string, deviceId: string): Promise<string | null> {
+  return fetchLicenceForDevice({
+    baseUrl: relayBaseUrl(),
+    licenceId,
+    deviceId,
+    signer: signerFor(deviceId, licenceId),
+  });
+}
+
+export function registerCloudRelay(): void {
+  setRelayFactory(createCloudRelay);
+}

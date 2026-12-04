@@ -65,6 +65,8 @@ export interface SyncEngineOptions {
   /** Own ops per push request. */
   pushBatch?: number;
   now?: () => number;
+  /** After each pull page: what the round received and added so far (a joining device's progress). */
+  onProgress?: (p: { pulled: number; inserted: number }) => void;
 }
 
 export interface SyncPosition {
@@ -79,6 +81,7 @@ export class SyncEngine {
   private readonly pageSize: number;
   private readonly pushBatch: number;
   private readonly now: () => number;
+  private readonly onProgress: SyncEngineOptions['onProgress'];
   private running: Promise<SyncReport> | null = null;
 
   constructor(
@@ -91,6 +94,7 @@ export class SyncEngine {
     this.pageSize = options.pageSize ?? 500;
     this.pushBatch = options.pushBatch ?? 500;
     this.now = options.now ?? Date.now;
+    this.onProgress = options.onProgress;
   }
 
   /** Where this device stands with the relay (zero / null before the first round). */
@@ -211,6 +215,7 @@ export class SyncEngine {
       } else if (!block) {
         await this.savePosition({ pullCursor: page.cursor });
       }
+      this.onProgress?.({ pulled: report.pulled, inserted: report.inserted });
       if (block) return block;
       if (!page.more) return null;
     }
