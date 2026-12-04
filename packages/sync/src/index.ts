@@ -44,3 +44,43 @@ export interface SyncTransport {
   putBlob?(key: string, data: Uint8Array): Promise<void>;
   getBlob?(key: string): Promise<Uint8Array>;
 }
+
+export * from './cloud/protocol.js';
+export {
+  SyncCryptoError,
+  SYNC_KEY_BYTES,
+  deriveSyncKeys,
+  deviceKeysFrom,
+  newSyncKey,
+  open as openEnvelope,
+  openBatch,
+  openBlob,
+  sealBatch,
+  sealBlob,
+  type BatchPlaintext,
+  type DeviceKeyLookup,
+  type DeviceProofSigner,
+  type OpenedBlob,
+  type SyncCryptoErrorCode,
+  type SyncKeys,
+} from './cloud/crypto.js';
+export {
+  CloudSyncTransport,
+  POLL_IDLE_MS,
+  relayIdOf,
+  SyncBatchError,
+  asOpRelay,
+  SyncHttpError,
+  createCloudTransport,
+  fetchLicenceForDevice,
+  memoryStateStore,
+  type CloudInit,
+  type CloudTransportOptions,
+  type CloudOpRelay,
+  type PullOptions,
+  type PullPage,
+  type PushResult,
+  type RelayPushResult,
+  type SyncStateStore,
+  type WebSocketLike,
+} from './cloud/transport.js';

@@ -1,0 +1,504 @@
+import {
+  CLOUD_SYNC_FEATURE,
+  CURSOR_RE,
+  LICENCE_ID_RE,
+  SYNC_DEVICE_HEADER,
+  SYNC_LICENCE_HEADER,
+  SYNC_LIMITS,
+  SYNC_PATHS,
+  SYNC_LICENCE_PURPOSE,
+  SYNC_PROOF_PURPOSE,
+  fromB64u,
+  sha256Hex,
+  syncRequestBinding,
+  type SyncErrorCode,
+} from '@dawa/sync';
+import { TEST_KEY_ID, verifyDeviceProof, verifyLicence } from '@dawa/licensing';
+import { authenticate } from '../entitlement.js';
+import { readSettings, type Env } from '../env.js';
+import { kvUsageStore } from '../usage.js';
+import {
+  TICKET_TTL_MS,
+  TenantSyncCore,
+  type Fail,
+  type SyncQuotas,
+  type SyncStorage,
+} from './core.js';
+import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
+
+/** Set by the Worker on the way in (a Durable Object is reachable only through the Worker). */
+export const TENANT_HEADER = 'x-dawa-sync-tenant';
+/** The object name the Worker routed to (also set by the Worker). */
+export const ROUTE_HEADER = 'x-dawa-sync-route';
+
+/** The slice of a Durable Object's `ctx` this class uses (typed here: no Cloudflare types package). */
+export interface SyncSocketLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+export interface SyncDurableObjectState {
+  storage: {
+    get<T>(key: string): Promise<T | undefined>;
+    put<T>(key: string, value: T): Promise<void>;
+    delete(keys: string | string[]): Promise<unknown>;
+    list<T>(options: {
+      prefix: string;
+      start?: string;
+      end?: string;
+      reverse?: boolean;
+      limit?: number;
+    }): Promise<Map<string, T>>;
+    setAlarm(scheduledTime: number): Promise<void>;
+    getAlarm(): Promise<number | null>;
+    transaction<T>(closure: (txn: SyncDurableObjectState['storage']) => Promise<T>): Promise<T>;
+  };
+  acceptWebSocket(ws: SyncSocketLike): void;
+  getWebSockets(): SyncSocketLike[];
+}
+
+declare const WebSocketPair: new () => { 0: SyncSocketLike; 1: SyncSocketLike };
+
+const MAX_SOCKETS = 32;
+
+function int(v: string | undefined, fallback: number): number {
+  const n = v === undefined ? NaN : Number.parseInt(v, 10);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Quotas sized for Cloudflare's free plan (5 GB of Durable Object storage per account, 100,000
+ * rows written a day): a few dozen pharmacies fit. Raised per deployment in wrangler.toml.
+ */
+export function readQuotas(env: Env): SyncQuotas {
+  return {
+    tenantMaxBytes: int(env.SYNC_TENANT_MAX_MB, 256) * 1024 * 1024,
+    dailyUploadBytes: int(env.SYNC_DAILY_UPLOAD_MB, 64) * 1024 * 1024,
+    perDeviceMinute: int(env.SYNC_RATE_PER_DEVICE_MINUTE, 60),
+    perTenantMinute: int(env.SYNC_RATE_PER_TENANT_MINUTE, 240),
+  };
+}
+
+function reply(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+const failure = (
+  f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'highHash' | 'head'>,
+): Response =>
+  reply(f.status, {
+    error: {
+      code: f.code,
+      message: f.message,
+      ...(f.high !== undefined ? { high: f.high } : {}),
+      ...(f.highHash !== undefined ? { highHash: f.highHash } : {}),
+      ...(f.head !== undefined ? { head: f.head } : {}),
+    },
+  });
+const refuse = (status: number, code: SyncErrorCode, message: string): Response =>
+  failure({ status, code, message });
+
+/** Reads a body, giving up (null) as soon as it passes `limit`: nothing larger is buffered. */
+export async function readLimited(request: Request, limit: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function decodeLicence(header: string | null): string | null {
+  if (!header || header.length > SYNC_LIMITS.maxLicenceHeaderBytes) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(fromB64u(header));
+  } catch {
+    return null;
+  }
+}
+
+interface Attachment {
+  d: string;
+}
+
+/** The Durable Object name for a tenant (test-licence tenants are split by sync key id). */
+export function routeName(licenceId: string, testKid: string | null): string {
+  return testKid === null ? `tenant:${licenceId}` : `tenant:${licenceId}:${testKid}`;
+}
+
+function wrapStorage(s: SyncDurableObjectState['storage']): SyncStorage {
+  return {
+    get: (k) => s.get(k),
+    put: (k, v) => s.put(k, v),
+    delete: async (k) => {
+      await s.delete(k);
+    },
+    list: (o) => s.list(o),
+    setAlarm: (t) => s.setAlarm(t),
+    getAlarm: () => s.getAlarm(),
+    transaction: (fn) => s.transaction((txn) => fn(wrapStorage(txn))),
+  };
+}
+
+/**
+ * One pharmacy's cloud sync (ADR-026): one SQLite-backed Durable Object per licence id. Every
+ * request is authenticated HERE, not only in the Worker, so the single-use nonce and the licence
+ * revision mark are checked against this object's strongly consistent storage. Then the body is
+ * read (never more than the limit) and must be exactly what the device proof was bound to.
+ */
+export class TenantSync {
+  private core: TenantSyncCore | null = null;
+
+  constructor(
+    private readonly ctx: SyncDurableObjectState,
+    private readonly env: Env = {},
+    private readonly now: () => number = Date.now,
+    /** The 101 answer (Node's `Response` cannot make one, so tests replace it). */
+    private readonly switching: (client: SyncSocketLike) => Response = (client) =>
+      new Response(null, { status: 101, webSocket: client } as ResponseInit),
+  ) {}
+
+  private coreFor(tenant: string): TenantSyncCore {
+    this.core ??= new TenantSyncCore(wrapStorage(this.ctx.storage), tenant, readQuotas(this.env));
+    return this.core;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const tenant = request.headers.get(TENANT_HEADER) ?? '';
+    if (!LICENCE_ID_RE.test(tenant)) return refuse(400, 'invalid_request', 'No tenant');
+    const core = this.coreFor(tenant);
+    if (core.tenant !== tenant) return refuse(403, 'wrong_tenant', 'Wrong tenant');
+    const op = url.pathname.slice(SYNC_PATHS.prefix.length);
+    try {
+      if (op === 'ws' && request.method === 'GET') return await this.upgrade(request, url, core);
+      if (op === 'licence' && request.method === 'POST') return await this.licence(request, core);
+      if (op === 'revision' && request.method === 'POST') return await this.revision(request, core);
+      return await this.authed(request, url, op, core);
+    } catch {
+      return refuse(500, 'server', 'Sync failed. It will try again.');
+    }
+  }
+
+  private usage(core: TenantSyncCore) {
+    return core.usageStore(this.now, this.env.USAGE ? kvUsageStore(this.env.USAGE) : null, () =>
+      this.closeSockets(1008, 'licence changed'),
+    );
+  }
+
+  private async authed(
+    request: Request,
+    url: URL,
+    op: string,
+    core: TenantSyncCore,
+  ): Promise<Response> {
+    const isBlob = op.startsWith('blob/');
+    // Registering a pairing token adds a device's way in: a write, like a push.
+    const writes = op === 'push' || op === 'pairing' || (isBlob && request.method === 'PUT');
+    const proof = request.headers.get(SYNC_DEVICE_HEADER);
+    // The proof says what it is bound to; the body is read only after the proof checks out, and
+    // must then hash to exactly that.
+    const claimed = proof?.split('.').at(-2) ?? '';
+    const settings = readSettings(this.env);
+    const now = this.now();
+    const licenceText = decodeLicence(request.headers.get(SYNC_LICENCE_HEADER));
+    const who = await authenticate({
+      licenceJson: licenceText,
+      deviceProof: proof,
+      purpose: SYNC_PROOF_PURPOSE,
+      bind: /^[0-9a-f]{64}$/.test(claimed) ? claimed : '-',
+      nowMs: now,
+      settings,
+      usage: this.usage(core),
+      allowReadOnly: !writes,
+      mismatchMessage: 'The device signature does not match this request',
+    });
+    if (!who.ok) return refuse(401, 'licence_invalid', who.message);
+    if (who.licence.licenceId !== core.tenant) {
+      return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
+    }
+    if (licenceText) await core.rememberLicence(licenceText, who.licence.revision);
+    if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
+      return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
+    }
+    const device = who.deviceId;
+    if (!core.hit(device, now))
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+
+    const limit =
+      op === 'push'
+        ? SYNC_LIMITS.maxBatchBytes
+        : isBlob && writes
+          ? SYNC_LIMITS.maxBlobBytes
+          : op === 'pairing'
+            ? 256
+            : 0;
+    const body = await readLimited(request, limit);
+    if (body === null) return refuse(413, 'too_large', 'The request is too large');
+    const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
+    if (bind !== claimed) {
+      return refuse(401, 'licence_invalid', 'The device signature does not match this request');
+    }
+
+    if (op === 'push' && request.method === 'POST') {
+      const r = await core.push(device, body, now);
+      if (!r.ok) return failure(r);
+      if (!r.duplicate) this.announce(r.cursor, device);
+      return reply(200, { cursor: r.cursor, duplicate: r.duplicate, high: r.high });
+    }
+    if (op === 'pull' && request.method === 'GET') {
+      const after = url.searchParams.get('after') ?? '0';
+      const limit = url.searchParams.get('limit');
+      const own = url.searchParams.get('own');
+      const only = url.searchParams.get('only');
+      if (
+        !CURSOR_RE.test(after) ||
+        (limit !== null && !/^[1-9]\d{0,4}$/.test(limit)) ||
+        (own !== null && !/^\d{1,15}$/.test(own)) ||
+        (only !== null && only !== 'own')
+      ) {
+        return refuse(400, 'invalid_request', 'Bad cursor');
+      }
+      const r = await core.pull(device, after, now, {
+        ...(limit !== null ? { limit: Math.min(Number(limit), SYNC_LIMITS.maxPullOps) } : {}),
+        ...(own !== null ? { ownAfter: Number(own) } : {}),
+        ...(only === 'own' ? { onlyOwn: true } : {}),
+      });
+      return 'ok' in r ? failure(r) : reply(200, r);
+    }
+    if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
+    if (op === 'held' && request.method === 'GET') {
+      const seq = url.searchParams.get('seq') ?? '';
+      if (!/^[1-9]\d{0,14}$/.test(seq)) return refuse(400, 'invalid_request', 'Bad seq');
+      return reply(200, { batch: await core.heldBatch(device, Number(seq)) });
+    }
+    if (op === 'wait' && request.method === 'GET') {
+      // Answers at once (a held request would keep this object awake and billed): tills that
+      // cannot use a WebSocket ask about once a minute.
+      return reply(200, { head: await core.head(now) });
+    }
+    if (op === 'ticket' && request.method === 'POST') {
+      const secret = ticketSecret(this.env.SYNC_TICKET_SECRET);
+      if (!secret) return refuse(404, 'not_found', 'WebSocket notices are not set up here');
+      const n = new Uint8Array(16);
+      crypto.getRandomValues(n);
+      const ticket = await signTicket(secret, {
+        r: request.headers.get(ROUTE_HEADER) ?? routeName(core.tenant, null),
+        t: core.tenant,
+        d: device,
+        exp: now + TICKET_TTL_MS,
+        n: Array.from(n, (b) => b.toString(16).padStart(2, '0')).join(''),
+      });
+      return reply(200, { ticket });
+    }
+    if (op === 'pairing' && request.method === 'POST') {
+      let hash: unknown;
+      try {
+        hash = (JSON.parse(new TextDecoder().decode(body)) as { hash?: unknown }).hash;
+      } catch {
+        hash = null;
+      }
+      if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) {
+        return refuse(400, 'invalid_request', 'The request is not valid');
+      }
+      return reply(200, { expiresAt: await core.addPairing(hash, now) });
+    }
+    if (isBlob) {
+      const key = op.slice('blob/'.length);
+      if (request.method === 'PUT') {
+        const r = await core.putBlob(device, key, body, now);
+        return r.ok ? reply(200, { size: r.size }) : failure(r);
+      }
+      if (request.method === 'GET') {
+        const data = await core.getBlob(key);
+        if (!data) return refuse(404, 'not_found', 'No such file');
+        return new Response(data as Uint8Array<ArrayBuffer>, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
+        });
+      }
+    }
+    return refuse(400, 'invalid_request', 'Unknown address');
+  }
+
+  /**
+   * A device the vendor has just added (a phone joining, SY3) has no licence file that lists it, so
+   * it cannot authenticate the normal way. It must present a pairing token from the pairing QR (a
+   * paired till registered its hash) and prove it holds its device key, over the exact body. The
+   * answer is the newest licence revision this pharmacy has used, and only if that revision lists
+   * the device with the key that signed. Anything else is the same 404. These calls have their own
+   * small rate bucket, counted before any storage is read, so they never use up the tills' budget.
+   */
+  private async licence(request: Request, core: TenantSyncCore): Promise<Response> {
+    const notFound = () => refuse(404, 'not_found', 'No licence for this device yet');
+    const now = this.now();
+    if (!core.hitUnauthenticated('licence', now)) {
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    }
+    const body = await readLimited(request, 1024);
+    if (!body) return refuse(413, 'too_large', 'The request is too large');
+    let req: { licenceId?: unknown; deviceId?: unknown; nonce?: unknown; token?: unknown };
+    try {
+      req = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as typeof req;
+    } catch {
+      return refuse(400, 'invalid_request', 'The request could not be read');
+    }
+    if (
+      req.licenceId !== core.tenant ||
+      typeof req.deviceId !== 'string' ||
+      typeof req.nonce !== 'string' ||
+      !/^[0-9a-f]{16,64}$/.test(req.nonce) ||
+      typeof req.token !== 'string' ||
+      !/^[A-Za-z0-9_-]{32}$/.test(req.token)
+    ) {
+      return refuse(400, 'invalid_request', 'The request is not valid');
+    }
+    if (!(await core.hasPairing(await sha256Hex(req.token), now))) return notFound();
+    const json = await core.newestLicence();
+    if (!json) return notFound();
+    const settings = readSettings(this.env);
+    const v = verifyLicence(json, settings.licenceKeys, {
+      allowTestLicence: settings.allowTestLicence,
+    });
+    if (!v.ok) return notFound();
+    const proof = verifyDeviceProof(
+      request.headers.get(SYNC_DEVICE_HEADER) ?? '',
+      v.licence,
+      SYNC_LICENCE_PURPOSE,
+      now,
+      await sha256Hex(body),
+    );
+    if (!proof.ok || proof.deviceId !== req.deviceId) return notFound();
+    const usage = core.usageStore(this.now, null, () => undefined);
+    if ((await usage.incr(`nonce:${core.tenant}:${proof.nonce}`, 600)) > 1) return notFound();
+    return reply(200, { licence: json });
+  }
+
+  /**
+   * Anyone (the vendor, the licensing service, a till) may hand over a newer vendor-signed licence
+   * revision; the Worker has verified the signature. The revision mark rises at once, so a device
+   * the vendor removed is refused from now on, without waiting for a till to sync, and open
+   * sockets are closed. Own rate bucket, like `licence`.
+   */
+  private async revision(request: Request, core: TenantSyncCore): Promise<Response> {
+    const now = this.now();
+    if (!core.hitUnauthenticated('revision', now)) {
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    }
+    const body = await readLimited(request, SYNC_LIMITS.maxLicenceHeaderBytes);
+    if (!body) return refuse(413, 'too_large', 'The request is too large');
+    const json = new TextDecoder().decode(body);
+    const settings = readSettings(this.env);
+    const v = verifyLicence(json, settings.licenceKeys, {
+      allowTestLicence: settings.allowTestLicence,
+    });
+    if (!v.ok || v.licence.licenceId !== core.tenant) {
+      return refuse(400, 'invalid_request', 'Not a licence for this pharmacy');
+    }
+    if (v.keyId !== TEST_KEY_ID) {
+      await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
+    }
+    await core.rememberLicence(json, v.licence.revision);
+    return reply(200, { revision: v.licence.revision });
+  }
+
+  /** Tells every other device's socket that there is something new (a cursor, nothing else). */
+  private announce(cursor: string, from: string): void {
+    const text = JSON.stringify({ op: 'new', cursor });
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a || a.d === from) continue;
+      try {
+        ws.send(text);
+      } catch {
+        // A socket that cannot be written to is dropped by the runtime.
+      }
+    }
+  }
+
+  private closeSockets(code: number, reason: string): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  /**
+   * A WebSocket signs in with a ticket: the Worker already checked its HMAC and expiry before
+   * waking this object; here it is checked again and made single-use. Sockets hibernate while
+   * idle, so a connected till costs almost nothing.
+   */
+  private async upgrade(request: Request, url: URL, core: TenantSyncCore): Promise<Response> {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return refuse(400, 'invalid_request', 'Expected a WebSocket');
+    }
+    const now = this.now();
+    const secret = ticketSecret(this.env.SYNC_TICKET_SECRET);
+    const claims = secret
+      ? await verifyTicket(secret, url.searchParams.get('ticket') ?? '', now)
+      : null;
+    if (
+      !claims ||
+      claims.t !== core.tenant ||
+      !(await core.useTicketNonce(claims.n, claims.exp, now))
+    ) {
+      return refuse(401, 'licence_invalid', 'The ticket is not valid');
+    }
+    const open = this.ctx.getWebSockets();
+    if (open.length >= MAX_SOCKETS) {
+      try {
+        open[0]?.close(1013, 'replaced');
+      } catch {
+        // Already closed.
+      }
+    }
+    const pair = new WebSocketPair();
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ d: claims.d } satisfies Attachment);
+    server.send(JSON.stringify({ op: 'ready', cursor: await core.head(now) }));
+    return this.switching(pair[0]);
+  }
+
+  /** Hibernation handlers: the server only talks; anything a client says is ignored. */
+  webSocketMessage(): void {
+    // Nothing to do: notifications flow one way.
+  }
+
+  webSocketClose(ws: SyncSocketLike): void {
+    try {
+      ws.close(1000, 'bye');
+    } catch {
+      // Already closed.
+    }
+  }
+
+  async alarm(): Promise<void> {
+    // Only counters, tickets and pairings expire; purging them does not need to know the tenant.
+    const core =
+      this.core ?? new TenantSyncCore(wrapStorage(this.ctx.storage), '', readQuotas(this.env));
+    const next = await core.purge(this.now());
+    if (next !== null) await this.ctx.storage.setAlarm(next);
+  }
+}
