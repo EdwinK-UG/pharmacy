@@ -408,10 +408,42 @@ export async function acknowledgeExpiry(
 export const bannerToday = (nowMs: number = Date.now()): string => toKampalaIsoDate(nowMs);
 
 /**
- * Takes a whole batch off the shelf by returning it to the supplier or writing it off, using the
- * quantity ON HAND NOW (read here, not the banner's snapshot): a sale on this or another till since
- * the last refresh cannot make the batch go negative or leave stock behind. Refused when the batch
- * has no stock or is no longer on sale. Returns the base units moved.
+ * Reserved `refType` on `stock.moved`: "take the WHOLE batch out" (return to supplier or expiry
+ * write-off). The command bus swaps the placeholder quantity for the quantity on hand, read inside
+ * the same write transaction, so a sale on another till can neither make the batch go negative nor
+ * leave stock behind. The op that is stored carries the real quantity and `refType` 'expiry_banner'.
+ */
+export const REMOVE_ALL_REF = 'expiry_banner_all';
+
+/** Called by the command bus for every `stock.moved`; a no-op unless it is the reserved kind. */
+export async function resolveRemoveAll(
+  trx: Transaction<LedgerDatabase>,
+  payload: LedgerOpPayloadMap['stock.moved'],
+): Promise<LedgerOpPayloadMap['stock.moved']> {
+  if (payload.refType !== REMOVE_ALL_REF) return payload;
+  if (payload.movementType !== 'return_supplier' && payload.movementType !== 'expire_writeoff') {
+    throw new ExpiryAckError('Only a return or a write-off can take a whole batch out');
+  }
+  const row = await trx
+    .selectFrom('batches as b')
+    .innerJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
+    .select(['b.status', 'b.product_id', 'sl.qty_base'])
+    .where('b.id', '=', payload.batchId)
+    .executeTakeFirst();
+  if (!row || row.qty_base <= 0) throw new ExpiryAckError('This batch has no stock left');
+  if (row.status !== 'available' && row.status !== 'expired') {
+    throw new ExpiryAckError(`This batch is ${row.status}, not on sale: nothing to move`);
+  }
+  if (row.product_id !== payload.productId) {
+    throw new ExpiryAckError('This batch belongs to a different product');
+  }
+  return { ...payload, qtyBase: -row.qty_base, refType: 'expiry_banner' };
+}
+
+/**
+ * Takes a whole batch off the shelf by returning it to the supplier or writing it off. The
+ * quantity moved is the one on hand when the write happens (`resolveRemoveAll`, same transaction).
+ * Returns the base units moved.
  */
 export async function removeBatchStock(
   db: Kysely<LedgerDatabase>,
@@ -424,31 +456,27 @@ export async function removeBatchStock(
     reason: string;
   },
 ): Promise<number> {
-  const row = await db
-    .selectFrom('batches as b')
-    .innerJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
-    .select(['b.status', 'b.product_id', 'sl.qty_base'])
-    .where('b.id', '=', input.batchId)
+  const batch = await db
+    .selectFrom('batches')
+    .select('product_id')
+    .where('id', '=', input.batchId)
     .executeTakeFirst();
-  if (!row || row.qty_base <= 0) throw new ExpiryAckError('This batch has no stock left');
-  if (row.status !== 'available' && row.status !== 'expired') {
-    throw new ExpiryAckError(`This batch is ${row.status}, not on sale: nothing to move`);
-  }
-  await bus.dispatch(
+  if (!batch) throw new ExpiryAckError(`Unknown batch: ${input.batchId}`);
+  const op = await bus.dispatch(
     {
       type: 'stock.moved',
       payload: {
         movementId: input.movementId,
         batchId: input.batchId,
-        productId: row.product_id,
-        qtyBase: -row.qty_base,
+        productId: batch.product_id,
+        qtyBase: -1, // placeholder: replaced inside the transaction
         movementType: input.movementType,
-        refType: 'expiry_banner',
+        refType: REMOVE_ALL_REF,
         refId: input.batchId,
         reason: input.reason,
       },
     },
     ctx,
   );
-  return row.qty_base;
+  return -op.payload.qtyBase;
 }
