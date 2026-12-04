@@ -208,6 +208,35 @@ describe('restore on a fresh install', () => {
     expect(await checkpointPosition(target.db)).toBeNull();
   });
 
+  it("a restore never copies the replaced ledger's rows into the checkpoint journal (privacy)", async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await target.bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 5 } },
+      target.ctx(),
+    );
+    expect(await takeCheckpoint(target.db)).toBe(true);
+    // A probe outside the restore's reach (TEMP objects are not in its table list): it records
+    // every old image the journal takes while the restore runs.
+    await sql`CREATE TEMP TABLE journal_probe (tbl TEXT)`.execute(target.db);
+    for (const t of ['settings', 'users', 'patients', 'products']) {
+      await sql
+        .raw(
+          `CREATE TEMP TRIGGER probe_${t} AFTER INSERT ON main.ckpt_old_${t}
+           BEGIN INSERT INTO journal_probe VALUES ('${t}'); END`,
+        )
+        .execute(target.db);
+    }
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+    const probed = await sql<{ n: number }>`SELECT count(*) AS n FROM journal_probe`.execute(
+      target.db,
+    );
+    expect(Number(probed.rows[0]?.n)).toBe(0);
+    expect(await checkpointPosition(target.db)).toBeNull();
+  });
+
   it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {
     const { l, keys } = await source();
     const taken = await backupOf(l, keys);

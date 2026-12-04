@@ -327,6 +327,13 @@ function AppShell() {
         editsMs: number;
         fromCheckpointMs: number;
       }>;
+      __DAWA_TEST_SALE_LATENCY__?: (n: number) => Promise<{
+        sales: number;
+        offP50Ms: number;
+        onP50Ms: number;
+        offP95Ms: number;
+        onP95Ms: number;
+      }>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
@@ -591,6 +598,101 @@ function AppShell() {
     // hands back a few stocked products with barcodes for the measurements to scan and search for.
     // Performance CI (SY4): one deferred sync replay of the whole ledger, as a late op from another
     // device triggers it (ADR-025 §Consequences), timed in this browser.
+    // SY4 review SHOULD 4: the sale path's cost of the checkpoint journal, in THIS build's browser
+    // SQLite. `n` 3-line cash sales in alternating blocks with the journal off and on (the open
+    // shift and the owner are the ones the test set up); dispatch time only.
+    win.__DAWA_TEST_SALE_LATENCY__ = async (n) => {
+      const { db, bus, deviceId } = await getAppLedger();
+      const shift = await db
+        .selectFrom('shifts')
+        .select(['id', 'user_id'])
+        .where('status', '=', 'open')
+        .executeTakeFirstOrThrow();
+      const lines = await db
+        .selectFrom('stock_levels as s')
+        .innerJoin('batches as b', 'b.id', 's.batch_id')
+        .innerJoin('product_units as u', (j) =>
+          j.onRef('u.product_id', '=', 's.product_id').on('u.base_qty', '=', 1),
+        )
+        .select(['s.product_id', 's.batch_id', 'u.level', 'u.sell_price', 'b.cost_per_base_unit'])
+        .where('s.qty_base', '>', 10 * n)
+        .where('b.status', '=', 'available')
+        .where('b.expiry_date', '>', '2030-01-01')
+        .limit(3)
+        .execute();
+      if (lines.length < 3) throw new Error('not enough stock for the sale-latency probe');
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: shift.user_id,
+      };
+      let k = 0;
+      const sale = async (): Promise<number> => {
+        k += 1;
+        const id = `perf-${String(Date.now())}-${String(k)}`;
+        const total = lines.reduce((sum, l) => sum + l.sell_price, 0);
+        const t = performance.now();
+        await bus.dispatch(
+          {
+            type: 'sale.completed',
+            payload: {
+              saleId: `s-${id}`,
+              number: `PERF-${id}`,
+              channel: 'retail',
+              cashierId: shift.user_id,
+              shiftId: shift.id,
+              subtotalUgx: total,
+              discountUgx: 0,
+              taxUgx: 0,
+              totalUgx: total,
+              roundingUgx: 0,
+              createdAt: new Date().toISOString(),
+              lines: lines.map((l, i) => ({
+                lineId: `sl-${id}-${String(i)}`,
+                productId: l.product_id,
+                batchId: l.batch_id,
+                movementId: `m-${id}-${String(i)}`,
+                unitLevel: l.level,
+                qty: 1,
+                qtyBase: 1,
+                unitPriceUgx: l.sell_price,
+                discountUgx: 0,
+                costBaseUgx: l.cost_per_base_unit,
+              })),
+              payments: [{ paymentId: `p-${id}`, method: 'cash', amountUgx: total }],
+            },
+          },
+          ctx,
+        );
+        return performance.now() - t;
+      };
+      const off: number[] = [];
+      const on: number[] = [];
+      const block = Math.max(1, Math.floor(n / 10));
+      for (let i = 0; i < 3; i++) await sale(); // warm up
+      for (let done = 0; done < n; done += block) {
+        await db.transaction().execute((trx) => dropCheckpoint(trx));
+        for (let i = 0; i < block; i++) off.push(await sale());
+        await takeCheckpoint(db);
+        for (let i = 0; i < block; i++) on.push(await sale());
+      }
+      const pct = (xs: number[], q: number) => {
+        const sorted = [...xs].sort((a, b) => a - b);
+        return (
+          Math.round(
+            10 * (sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0),
+          ) / 10
+        );
+      };
+      return {
+        sales: off.length + on.length,
+        offP50Ms: pct(off, 0.5),
+        onP50Ms: pct(on, 0.5),
+        offP95Ms: pct(off, 0.95),
+        onP95Ms: pct(on, 0.95),
+      };
+    };
     win.__DAWA_TEST_SYNC_REPLAY__ = async () => {
       const { db, bus } = await getAppLedger();
       const ops = await db

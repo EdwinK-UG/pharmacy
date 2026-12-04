@@ -283,6 +283,53 @@ describe('cloud transport against an in-memory server', () => {
     await expect(pullAll(wrong.t, null)).rejects.toMatchObject({ reason: { code: 'wrong_key' } });
   });
 
+  it('a former device key verifies its batches at ANY seq: removal is enforced by the relay only (ADR-026)', async () => {
+    // Documents the accepted trade-off (SY4 review SHOULD 5): a key some verified revision listed
+    // keeps verifying batches after the device was removed (or its key replaced), however far its
+    // chain goes. Only the relay's revision mark stops a removed till from pushing more.
+    const server = new FakeSyncServer();
+    const b = await client(server, 'till-B');
+    await b.t.push(await chain('till-B', 1, 3));
+    // till-B is removed: the newest licence lists only till-A. Later batches still reach a relay
+    // that (wrongly, here) accepts them.
+    await b.t.push(await chain('till-B', 1, 6));
+    const afterRemoval = async (former: LicenceDevice[]) => {
+      const t = createCloudTransport({
+        baseUrl: 'https://sync.test',
+        state: memoryStateStore(),
+        fetch: server.fetch,
+        autoRetry: false,
+      });
+      await t.init({
+        syncKey: SYNC_KEY,
+        licenceJson: LICENCE_JSON,
+        licence: { licenceId: TEST_TENANT, devices: [listed('till-A', devA.publicKeyHex)] },
+        deviceId: 'till-A',
+        signer: (purpose, bind) =>
+          Promise.resolve(
+            createDeviceProof({
+              deviceId: 'till-A',
+              secretKeyHex: devA.secretKeyHex,
+              licenceId: TEST_TENANT,
+              purpose,
+              nowMs: Date.now(),
+              bind,
+            }),
+          ),
+        formerDevices: former,
+      });
+      return t;
+    };
+    // With the former key: every batch verifies, including seqs 4-6 sent after the removal.
+    const withFormer = await afterRemoval([listed('till-B', devB.publicKeyHex)]);
+    expect((await pullAll(withFormer, null)).ops.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    // Without it (a key no revision ever listed): refused as an unknown device.
+    const without = await afterRemoval([]);
+    await expect(pullAll(without, null)).rejects.toMatchObject({
+      reason: { code: 'unknown_device' },
+    });
+  });
+
   it('stores and fetches encrypted blobs, signed by their writer with a version', async () => {
     const server = new FakeSyncServer();
     const a = await client(server, 'till-A');
