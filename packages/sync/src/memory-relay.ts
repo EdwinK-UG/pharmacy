@@ -1,0 +1,51 @@
+import type { ChainedSyncOp, OpRelay } from './index.js';
+
+/**
+ * An in-memory relay with the same rules as the cloud one (ADR-024): it appends a device's ops
+ * only if they continue the chain it holds for that device, and serves everything in acceptance
+ * order. For tests, and as the reference the real relays are checked against.
+ */
+export class MemoryRelay implements OpRelay {
+  readonly kind = 'cloud' as const;
+  readonly log: ChainedSyncOp[] = [];
+  private readonly heads = new Map<
+    string,
+    { seq: number; hash: string; ids: Map<number, string> }
+  >();
+  /** While true, every call fails as a dropped connection would. */
+  offline = false;
+
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }> {
+    if (this.offline) return Promise.reject(new Error('offline'));
+    let head = this.heads.get(deviceId);
+    if (!head) {
+      head = { seq: 0, hash: '0'.repeat(64), ids: new Map() };
+      this.heads.set(deviceId, head);
+    }
+    for (const op of ops) {
+      if (op.deviceId !== deviceId) break;
+      if (op.seq <= head.seq) {
+        // Already held: fine if it is the same op (a retry), otherwise stop here.
+        if (head.ids.get(op.seq) !== op.id) break;
+        continue;
+      }
+      if (op.seq !== head.seq + 1 || op.prevHash !== head.hash) break;
+      this.log.push(op);
+      head.seq = op.seq;
+      head.hash = op.hash;
+      head.ids.set(op.seq, op.id);
+    }
+    return Promise.resolve({ acceptedSeq: head.seq });
+  }
+
+  pull(
+    cursor: string | null,
+    limit: number,
+  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }> {
+    if (this.offline) return Promise.reject(new Error('offline'));
+    const from = cursor === null ? 0 : Number(cursor);
+    const ops = this.log.slice(from, from + limit);
+    const next = from + ops.length;
+    return Promise.resolve({ ops, cursor: String(next), more: next < this.log.length });
+  }
+}

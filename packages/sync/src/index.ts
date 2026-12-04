@@ -44,3 +44,35 @@ export interface SyncTransport {
   putBlob?(key: string, data: Uint8Array): Promise<void>;
   getBlob?(key: string): Promise<Uint8Array>;
 }
+
+/**
+ * A relay: a store-and-forward service every device of a pharmacy pushes its own chain to and
+ * pulls everyone's ops from, in one total order (ADR-024). The cloud Durable Object and the LAN
+ * hub implement it. The order is the order ops were accepted, which keeps causality: a device
+ * pushes an op only after it pulled whatever that op depends on.
+ */
+export interface OpRelay {
+  readonly kind: SyncTransport['kind'];
+  /**
+   * Appends this device's ops (consecutive seqs of its own chain). Returns the highest seq of
+   * this device the relay now holds. The relay accepts an op only if it continues the chain it
+   * holds for the device; a lower value than the last op sent means the relay holds a different op
+   * at the next position.
+   */
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }>;
+  /** Ops after `cursor` (null: from the start), at most `limit`, in relay order. */
+  pull(
+    cursor: string | null,
+    limit: number,
+  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }>;
+}
+
+export {
+  SyncEngine,
+  type SyncBlock,
+  type SyncBlockReason,
+  type SyncEngineOptions,
+  type SyncPosition,
+  type SyncReport,
+} from './engine.js';
+export { MemoryRelay } from './memory-relay.js';

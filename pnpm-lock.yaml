@@ -431,7 +431,17 @@ importers:
 
   packages/search: {}
 
-  packages/sync: {}
+  packages/sync:
+    dependencies:
+      '@dawa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@dawa/db':
+        specifier: workspace:*
+        version: link:../db
+      kysely:
+        specifier: 0.29.9
+        version: 0.29.9
 
   packages/ui: {}
 
