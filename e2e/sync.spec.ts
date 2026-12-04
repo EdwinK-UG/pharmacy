@@ -1,0 +1,180 @@
+/**
+ * Cloud sync (ADR-025 §6): a phone joins the pharmacy from the PC's "Add a device" code, gets its
+ * licence from the cloud, downloads the pharmacy, and the two devices then keep each other in step.
+ *
+ * The cloud relay is played by the transport's in-memory stand-in (same wire contract, no
+ * authentication; the real Worker has its own tests), behind Playwright's request routing. The ops
+ * travel end-to-end encrypted exactly as in production. Made-up data only.
+ */
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
+import type { Licence } from '../packages/licensing/src/index.js';
+import { OWNER, openApp, signInOwner } from './auth-helpers.js';
+import { addDeviceToLicence } from './licence-helpers.js';
+import { goTo } from './nav-helpers.js';
+
+const READER = 'https://reader.dawatill.app';
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': '*',
+  'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+};
+const FEATURES = ['pos', 'receiving', 'wholesale', 'alerts', 'cloud-sync'];
+
+/** The relay, plus the licence endpoint: the newest revision, to a device it lists. */
+async function routeRelay(
+  context: BrowserContext,
+  server: FakeSyncServer,
+  newest: { licence: Licence | null },
+): Promise<void> {
+  await context.route(`${READER}/**`, async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const url = new URL(req.url());
+    if (url.pathname.endsWith('/sync/licence')) {
+      const body = JSON.parse(req.postData() ?? '{}') as { deviceId?: string };
+      const l = newest.licence;
+      const listed = l?.devices.some((d) => d.deviceId === body.deviceId);
+      return route.fulfill({
+        status: listed ? 200 : 404,
+        headers: { ...CORS, 'content-type': 'application/json' },
+        body: JSON.stringify(
+          listed ? { licence: JSON.stringify(l) } : { error: { code: 'not_found' } },
+        ),
+      });
+    }
+    if (!url.pathname.startsWith('/v1/sync/')) return route.abort();
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(await req.allHeaders())) headers.set(k, v);
+    const buf = req.postDataBuffer();
+    try {
+      const res = await server.fetch(
+        new Request(req.url(), {
+          method: req.method(),
+          headers,
+          ...(buf && req.method() !== 'GET' ? { body: new Uint8Array(buf) } : {}),
+        }),
+      );
+      return route.fulfill({
+        status: res.status,
+        headers: { ...CORS, 'content-type': res.headers.get('content-type') ?? 'application/json' },
+        body: Buffer.from(await res.arrayBuffer()),
+      });
+    } catch {
+      return route.abort();
+    }
+  });
+  // No socket in this stand-in: the client falls back to polling.
+  await context.routeWebSocket(/reader\.dawatill\.app/, (ws) => ws.close());
+}
+
+async function syncNow(page: Page): Promise<void> {
+  await goTo(page, 'nav-devices');
+  await page.getByTestId('sync-now').click();
+  await expect(page.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
+}
+
+test('a phone joins from the PC code, downloads the pharmacy, and changes flow both ways', async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const server = new FakeSyncServer();
+  const newest: { licence: Licence | null } = { licence: null };
+
+  // --- The PC: an activated pharmacy with stock and the cloud-sync feature. ---
+  const pcCtx = await browser.newContext();
+  await routeRelay(pcCtx, server, newest);
+  const pc = await pcCtx.newPage();
+  newest.licence = await openApp(pc, '/', { features: FEATURES });
+  await pc.evaluate(async () => {
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+
+  await goTo(pc, 'nav-devices');
+  await pc.getByTestId('add-device').click();
+  await expect(pc.getByTestId('add-device-qr').locator('svg')).toBeVisible();
+  await pc.getByText('Cannot scan? Show the link').click();
+  const link = await pc.getByTestId('add-device-link').inputValue();
+  expect(link).toMatch(/\?join=.*#k=[A-Za-z0-9_-]{43}$/);
+  await pc.getByTestId('add-device-close').click();
+  // Making the key starts sync on the PC: everything it has goes up.
+  await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
+  expect(server.batches.length).toBeGreaterThan(0);
+
+  // --- The phone opens the link. ---
+  const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
+  await routeRelay(phoneCtx, server, newest);
+  const phone = await phoneCtx.newPage();
+  await phone.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
+      pin: { N: 1024, r: 8, p: 1 },
+      password: { N: 1024, r: 8, p: 1 },
+    };
+  });
+  await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  await expect(phone.getByTestId('join-banner')).toContainText('Titanium Family Medicare');
+  // The key left the address bar at once.
+  expect(phone.url()).not.toContain('#k=');
+
+  // Not added yet: the cloud has nothing for it.
+  await phone.getByTestId('join-get-licence').click();
+  await expect(phone.getByTestId('join-get-licence-note')).toContainText('Not ready yet');
+
+  // The vendor adds the phone (its request code) to the licence: the next revision.
+  const request = await phone.getByTestId('activation-request-code').inputValue();
+  if (!newest.licence) throw new Error('no licence');
+  newest.licence = addDeviceToLicence(newest.licence, request);
+  await phone.getByTestId('join-get-licence').click();
+  await phone.getByTestId('eula-agree').check();
+  await phone.getByTestId('eula-name').fill(OWNER.name);
+  await phone.getByTestId('eula-accept').click();
+
+  // It downloads the pharmacy, then offers sign-in with the PC's users (no first-run setup).
+  await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
+  await signInOwner(phone);
+  await phone.getByTestId('nav-products').click();
+  await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
+
+  // --- A product made on the phone reaches the PC (which installs the newer licence by itself). ---
+  await phone.getByTestId('quick-add-product-btn').click();
+  await phone.getByTestId('qa-brand').fill('Sim Zinc Syrup');
+  await phone.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await phone.getByTestId('qa-strength').fill('20');
+  await phone.getByTestId('qa-price').fill('3000');
+  await phone.getByTestId('qa-submit').click();
+  await expect(phone.getByTestId('catalogue-list')).toContainText('Sim Zinc Syrup');
+  await syncNow(phone);
+
+  // The PC's first round meets a phone its licence does not list yet: it fetches the newer
+  // revision (which lists both), installs it and syncs again.
+  await goTo(pc, 'nav-devices');
+  await expect
+    .poll(
+      async () => {
+        await pc.getByTestId('sync-now').click();
+        const text = pc.getByTestId('sync-status-text');
+        await expect(text).not.toHaveText('Syncing…', { timeout: 30_000 });
+        return text.textContent();
+      },
+      { timeout: 90_000, intervals: [1_000] },
+    )
+    .toContain('Synced');
+  await pc.getByTestId('nav-products').click();
+  await expect(pc.getByTestId('catalogue-list')).toContainText('Sim Zinc Syrup', {
+    timeout: 30_000,
+  });
+
+  // Both devices list each other.
+  await goTo(pc, 'nav-devices');
+  await expect(pc.getByTestId('devices-view')).toContainText('2 of 3 seats');
+
+  await pcCtx.close();
+  await phoneCtx.close();
+});
+
+test('the join link with a damaged key does nothing; the app starts as usual', async ({ page }) => {
+  await page.goto('/?join=lic_X&from=dev&name=Sim#k=short');
+  await expect(page.getByTestId('activation-screen')).toBeVisible();
+  await expect(page.getByTestId('join-banner')).toHaveCount(0);
+});

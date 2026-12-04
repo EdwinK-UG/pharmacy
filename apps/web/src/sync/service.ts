@@ -29,6 +29,8 @@ export interface SyncStatus {
   block: SyncBlock | { reason: 'licence'; message: string } | null;
   /** Ops received in the round in progress (shown while a new device catches up). */
   received: number;
+  /** The last error that made a round fail (for support; not shown as the main message). */
+  detail?: string;
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -102,6 +104,12 @@ export interface SyncServiceDeps {
   onOldLicence?: () => Promise<boolean>;
 }
 
+/** A batch the cloud transport could not open or verify (`SyncBatchError`), by shape. */
+function batchError(err: unknown): { code: string } | null {
+  const e = err as { name?: string; reason?: { code?: unknown } };
+  return e?.name === 'SyncBatchError' ? { code: String(e.reason?.code ?? 'unknown') } : null;
+}
+
 /** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
 function httpRefusal(err: unknown): { status: number; message: string } | null {
   const e = err as { name?: string; status?: unknown; message?: unknown };
@@ -173,11 +181,29 @@ export class SyncService {
       });
       if (report.inserted > 0) for (const l of changeListeners) l();
     } catch (err) {
+      const batch = batchError(err);
+      if (batch) {
+        // A batch from a device this licence does not list yet: a newer revision lists it.
+        if (batch.code === 'unknown_device' && (await this.tryNewerLicence())) return;
+        publish({
+          state: 'idle',
+          offline: false,
+          block: {
+            reason: 'licence',
+            message:
+              batch.code === 'unknown_device'
+                ? 'Changes came from a device this licence does not list yet. Install the newest licence (Licence page) or ask DawaTill.'
+                : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
+          },
+        });
+        await this.refreshPending();
+        return;
+      }
       const refusal = httpRefusal(err);
       if (refusal && (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)) {
-        if (/old copy of the licence/i.test(refusal.message) && this.deps.onOldLicence) {
-          // The newer revision lists this device too: install it, and the provider restarts sync.
-          if (await this.deps.onOldLicence().catch(() => false)) return;
+        // The newer revision lists this device too: install it, and the provider restarts sync.
+        if (/old copy of the licence/i.test(refusal.message) && (await this.tryNewerLicence())) {
+          return;
         }
         publish({
           state: 'idle',
@@ -188,10 +214,29 @@ export class SyncService {
           },
         });
       } else {
-        publish({ state: 'idle', offline: true });
+        publish({
+          state: 'idle',
+          offline: true,
+          detail: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+        });
       }
     }
     await this.refreshPending();
+  }
+
+  private triedNewerLicence = false;
+
+  /**
+   * Installs the newest licence revision from the cloud, once per service (the provider starts a
+   * new service when the licence changes). True when it installed one: this service is then about
+   * to be replaced, so the status is left to the new one.
+   */
+  private async tryNewerLicence(): Promise<boolean> {
+    if (this.triedNewerLicence || !this.deps.onOldLicence) return false;
+    this.triedNewerLicence = true;
+    const ok = await this.deps.onOldLicence().catch(() => false);
+    if (ok) publish({ state: 'idle' });
+    return ok;
   }
 
   private async refreshPending(): Promise<void> {

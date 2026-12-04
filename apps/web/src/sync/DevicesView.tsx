@@ -116,6 +116,11 @@ export function DevicesView() {
           </Banner>
         )}
         <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
+        {sync.offline && sync.detail && (
+          <p className="text-xs text-fg-3" data-testid="sync-detail">
+            Last error: {sync.detail}
+          </p>
+        )}
       </section>
 
       <section className="ds-card space-y-3 p-4">
@@ -228,6 +233,22 @@ function AddDeviceModal({
                 device.
               </Banner>
             )}
+            <details className="text-sm">
+              <summary className="cursor-pointer text-fg-2">Cannot scan? Show the link</summary>
+              <p className="mt-1 text-xs text-fg-3">
+                Open this address on the new device. It holds the key: send it only to yourself,
+                never to a group.
+              </p>
+              <textarea
+                readOnly
+                data-testid="add-device-link"
+                aria-label="Link to add a device"
+                value={url ?? ''}
+                rows={3}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mt-1 w-full rounded-lg border border-border-1 p-2 font-mono text-[11px] break-all"
+              />
+            </details>
             <Banner tone="brand">
               This code holds your pharmacy&rsquo;s sync key. Show it only to your own devices.
             </Banner>

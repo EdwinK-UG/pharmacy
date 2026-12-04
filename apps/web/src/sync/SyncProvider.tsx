@@ -34,6 +34,8 @@ import {
 export function SyncProvider({ children }: { children: ReactNode }) {
   const { status, install } = useLicence();
   const [secretVersion, setSecretVersion] = useState(0);
+  // A newer licence revision installed by sync itself (same id and state): restart with it.
+  const [licenceVersion, setLicenceVersion] = useState(0);
   const [joining, setJoining] = useState(() => pendingJoin());
   const [problem, setProblem] = useState<string | null>(null);
   const sync = useSyncStatus();
@@ -82,6 +84,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           const newer = await fetchJoinLicence(licence.licenceId, handle.deviceId);
           if (!newer) return false;
           await install(newer);
+          setLicenceVersion((v) => v + 1);
           return true;
         },
       });
@@ -91,7 +94,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       stopSyncService();
     };
     // Restart when the licence changes (a new revision, a renewal).
-  }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, install]);
+  }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, licenceVersion, install]);
 
   // The first "Add a device" on this device makes the sync key: start syncing at once.
   useEffect(() => onSyncSecretChanged(() => setSecretVersion((v) => v + 1)), []);

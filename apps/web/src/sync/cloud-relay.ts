@@ -67,6 +67,8 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     baseUrl: relayBaseUrl(),
     // The engine keeps the cursor and the pushed position in the ledger; nothing is stored here.
     state: memoryStateStore(),
+    // Bound: a browser refuses `fetch` called on another object ("Illegal invocation").
+    fetch: (request) => fetch(request),
     webSocket: (url) => new WebSocket(url) as never,
   });
   await transport.init({
@@ -77,10 +79,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
   });
-  return {
-    ...asOpRelay(transport),
-    subscribe: (onNew) => transport.subscribe(() => onNew()),
-  };
+  // Not wired yet: the transport's notifications wait after ITS OWN cursor, which the engine path
+  // never advances, so they fire continuously. Until the transport can wait after the engine's
+  // cursor, the service's timer (20 s) and the nudge after a local change keep devices in step.
+  return asOpRelay(transport);
 }
 
 /**
@@ -93,6 +95,7 @@ export function fetchJoinLicence(licenceId: string, deviceId: string): Promise<s
     licenceId,
     deviceId,
     signer: signerFor(deviceId, licenceId),
+    fetch: (request) => fetch(request),
   });
 }
 
