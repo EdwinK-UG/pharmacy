@@ -1,10 +1,13 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index maps they just filled */
 import {
+  CompactionRunningError,
+  CompactionTooSlowError,
   SyncHttpError,
   deriveSyncKeys,
   newSyncKey,
   sealSegment,
   type ChainedSyncOp,
+  type PartSpool,
 } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
 import { describe, expect, it } from 'vitest';
@@ -27,9 +30,11 @@ async function codeOf(p: Promise<unknown>): Promise<string | undefined> {
 }
 
 function raw(rig: SyncRig, kid: string) {
-  const post = async (path: string, body: Uint8Array) =>
-    rig.send(await rig.req({ method: 'POST', path, body, kid }));
+  const post = async (path: string, body: Uint8Array, deviceId: 'dev-1' | 'dev-2' = 'dev-1') =>
+    rig.send(await rig.req({ method: 'POST', path, body, kid, deviceId }));
   return {
+    beginAs: async (deviceId: 'dev-1' | 'dev-2') =>
+      post('/v1/sync/compact/begin', json({ kid }), deviceId),
     begin: async (newKid = kid) => {
       const r = await post('/v1/sync/compact/begin', json({ kid: newKid }));
       return {
@@ -225,5 +230,181 @@ describe('review of #95: ranges, and the history read before the begin', () => {
     // Every pull came before the begin (nothing was pushed in between); after it only parts.
     expect(ops.slice(0, begin).filter((o) => o === 'pull').length).toBeGreaterThan(0);
     expect(ops.slice(begin).filter((o) => o === 'pull')).toEqual([]);
+  });
+});
+
+/** A spool that records what goes in and out, with hooks to slow or break the upload. */
+function recordingSpool(
+  hooks: { onGet?: (i: number) => Promise<void> | void; corrupt?: number } = {},
+) {
+  const parts = new Map<number, Uint8Array>();
+  const log = { put: [] as number[], get: [] as number[], cleared: 0, spooled: parts };
+  const kept = new Map<number, Uint8Array>();
+  const spool: PartSpool = {
+    put: (i, b) => {
+      log.put.push(i);
+      parts.set(i, b);
+      kept.set(i, b);
+      return Promise.resolve();
+    },
+    get: async (i) => {
+      log.get.push(i);
+      await hooks.onGet?.(i);
+      if (hooks.corrupt === i) return new Uint8Array([1, 2, 3]);
+      return parts.get(i)!;
+    },
+    clear: () => {
+      log.cleared++;
+      parts.clear();
+      return Promise.resolve();
+    },
+  };
+  return { spool, log, kept };
+}
+
+function beginsOf(rig: SyncRig): number {
+  return (rig.ns.states.get(NAME)!.map.get('m') as { cday: { begins: number } }).cday.begins;
+}
+
+describe('review of #97 and #98: spooled parts, one run at a time, a line too slow to finish', () => {
+  it('streams up exactly the parts it spooled, in order, and clears them', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const rec = recordingSpool();
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key, undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    const ops = await chain('dev-1', 1, 1200);
+    await a.push(ops);
+    await a.compact();
+    expect(rec.log.put.length).toBeGreaterThan(1);
+    expect(rec.log.put).toEqual([...rec.log.put.keys()]);
+    expect(rec.log.get).toEqual(rec.log.put);
+    expect(rec.log.cleared).toBe(1);
+    // What went up is what was spooled: the new base holds every op, in order.
+    const b = await rig.client('dev-2', key);
+    const got: number[] = [];
+    for await (const page of b.pull(null)) got.push(...page.ops.map((o) => o.seq));
+    expect(got).toEqual(ops.map((o) => o.seq));
+  });
+
+  it('clears the spool when an upload fails, and keeps the upload error', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const rec = recordingSpool({ corrupt: 1 });
+    const a = await rig.client('dev-1', newSyncKey(), undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    const err = await a.compact().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SyncHttpError);
+    expect((err as SyncHttpError).code).toBe('invalid_request');
+    expect(rec.log.cleared).toBe(1);
+    expect(rec.log.spooled.size).toBe(0);
+  });
+
+  it('runs one compaction at a time on a device', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const rec = recordingSpool({ onGet: () => gate });
+    const a = await rig.client('dev-1', newSyncKey(), undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    const first = a.compact();
+    while (rec.log.get.length === 0) await new Promise((r) => setTimeout(r, 1));
+    await expect(a.compact()).rejects.toBeInstanceOf(CompactionRunningError);
+    release();
+    await expect(first).resolves.toBeTruthy();
+  });
+
+  it('a compaction dropped for running out of time (an hour) says the line is too slow', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const rec = recordingSpool({
+      onGet: () => {
+        rig.clock.now += 61 * MIN;
+      },
+    });
+    const a = await rig.client('dev-1', newSyncKey(), undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    const err = await a.compact().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CompactionTooSlowError);
+    expect(beginsOf(rig)).toBe(1);
+    expect(rec.log.cleared).toBe(1);
+  });
+
+  it('a rekey that cannot finish within its hold says so (old-key writes got in after 20 minutes)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const oldKey = newSyncKey();
+    const b = await rig.client('dev-2', oldKey);
+    const opsB = await chain('dev-2', 1, 2);
+    await b.push(opsB.slice(0, 1));
+    let slowed = false;
+    const rec = recordingSpool({
+      // The upload crawls: past the 20-minute hold, another till's write gets in (this is the
+      // commit's "old-key batches arrived" case, answered `compaction_expired`).
+      onGet: async () => {
+        if (slowed) return;
+        slowed = true;
+        rig.clock.now += 21 * MIN;
+        await b.pushOnce(opsB);
+      },
+    });
+    const a = await rig.client('dev-1', oldKey, undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    const err = await a.rekey(newSyncKey()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CompactionTooSlowError);
+    expect((err as CompactionTooSlowError).ownerMessage).toMatch(/too slow/);
+    expect(beginsOf(rig)).toBe(1);
+  });
+
+  it('other stale causes are retried as before, not called slow (a wipe, under 20 minutes)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const other = await rig.client('dev-2', key);
+    let wiped = false;
+    const rec = recordingSpool({
+      onGet: async () => {
+        if (wiped) return;
+        wiped = true;
+        await other.wipe();
+      },
+    });
+    const a = await rig.client('dev-1', key, undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    await expect(a.compact()).resolves.toBeTruthy();
+    expect(beginsOf(rig)).toBe(2);
+  });
+
+  it('another till taking over after 20 minutes is not called slow', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const other = await rig.client('dev-2', key);
+    const kid = (await deriveSyncKeys(key, TENANT)).kid;
+    let tookOver = false;
+    const rec = recordingSpool({
+      onGet: async () => {
+        if (tookOver) return;
+        tookOver = true;
+        rig.clock.now += 21 * MIN;
+        // dev-2 begins its own compaction: dev-1's staging is replaced.
+        expect((await raw(rig, kid).beginAs('dev-2')).status).toBe(200);
+      },
+    });
+    void other;
+    const a = await rig.client('dev-1', key, undefined, {
+      spool: () => Promise.resolve(rec.spool),
+    });
+    await a.push(await chain('dev-1', 1, 1200));
+    const err = await a.compact().catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(CompactionTooSlowError);
+    // The retry finds dev-2's compaction under way (retryable, for the engine's next round).
+    expect((err as SyncHttpError).code).toBe('compaction_busy');
   });
 });

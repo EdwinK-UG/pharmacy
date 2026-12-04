@@ -364,17 +364,43 @@ device is refused at once), a remaining till runs `rekey(newSyncKey)`: a compact
 sealed under the new key, committed with the new `kid`. **While it runs the relay holds old-key
 writes back** (pushes and blob writes answer `409 rekey_in_progress`, retryable): a lease that runs
 five minutes from the begin or the last part, and **never longer than 20 minutes from the begin**
-however often it is renewed. To keep that hold short, the client **pulls, scrubs and seals the whole
-history before it begins** (nothing is held while it downloads); after the begin it reads only the
-few batches pushed since and uploads the parts. So the hold mainly covers the upload: the reference
-pharmacy's base, about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about
-0.45 Mbit/s. Below that, with other tills pushing all the while, a rekey can go stale and use up the
-day's three. **The app should ask the owner to pause the other tills during a rekey** (SY3/engine
-UI); a paused pharmacy has nothing to make it stale however slow the line. A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
-another during a rekey; the rekey finishes on its first begin). If the lease lapses and old-key
-batches arrive, the commit is stale and the client starts again. From then on the relay accepts
-only the new key id,
-every blob under the old key is deleted, and the removed device, which has only the old key, can
+however often it is renewed. A rekeying till that dies releases the pharmacy by itself, and a till
+that keeps pushing cannot make the base stale (tested: a till pushing one op after another during a
+rekey; the rekey finishes on its first begin).
+
+**Keeping the hold short.** The client **pulls, scrubs and seals the whole history before it
+begins** (nothing is held while it downloads). After the begin it reads only the few batches pushed
+since and streams the parts up, so the hold mainly covers the upload: the reference pharmacy's base,
+about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about 0.45 Mbit/s.
+
+**Where the sealed parts wait.** They are **spooled**, not held in memory: the sealed history can be
+as large as the pharmacy's cloud copy (256 MB at most), too much for a 4 GB till. The transport's
+`spool` option takes `opfsOrMemorySpool` (the Origin Private File System in the web app and the
+desktop webview, else memory) or a spool on the desktop shell's file system. Each run writes to a
+folder of its own, deleted when the run ends, succeeds or fails. **One compaction or rekey runs at a
+time per device** (a Web Lock across tabs, else within the process): a second gets
+`CompactionRunningError` at once, so two runs never share or delete each other's parts. Parts left
+by a run that never ended (the app closed or crashed) are deleted by `sweepOpfsSpool()` at app start
+(skipped while another tab is compacting) and before the next run. A full disk aborts the write and
+ends the run with `SpoolFullError`, whose `ownerMessage` the app shows.
+
+**A line too slow to finish.** The relay answers **`compaction_expired`** when a compaction ran out
+of time, and only then:
+
+- the relay's compaction expiry: any compaction (a rekey too) is dropped an hour after its begin. An
+  upload slower than about 0.15 Mbit/s (66 MB in an hour) cannot finish, even with the other tills
+  closed;
+- a rekey whose 20-minute hold ran out while the other tills kept writing (below about 0.45 Mbit/s):
+  their old-key batches make the base stale at the commit.
+
+The client turns it into **`CompactionTooSlowError`**, with no retry (the same line would fail again
+and use up the day's budget); its `ownerMessage` tells the owner to try on a faster connection and,
+for a key change, to ask staff to close the app on the other tills first (**the app should ask for
+that before every rekey**, SY3/engine UI). Every other `compaction_stale` (another till's compaction
+replaced this one, a wipe, a base that does not meet the tail) is retried as before, however late
+(tested both ways).
+
+From then on, once a rekey commits, the relay accepts only the new key id, every blob under the old key is deleted, and the removed device, which has only the old key, can
 neither read the new base nor anything pushed after (tested). The other tills are re-paired with the
 new key (SY3, QR); until then they are told `wrong_key` ("pair again"). The relay id includes the key
 id, so their sync state starts afresh.
