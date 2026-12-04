@@ -154,6 +154,35 @@ describe('restore on a fresh install', () => {
     expect(opsA.filter((o) => !opsB.some((x) => x.id === o.id))).toHaveLength(1);
   });
 
+  it('a restore clears the sync positions: the restored ledger starts syncing over (ADR-025 §7)', async () => {
+    const { l, keys } = await source();
+    await l.db
+      .insertInto('sync_state')
+      .values({
+        device_id: 'dev-anything',
+        transport: 'cloud',
+        pull_cursor: '42',
+        pushed_seq: 7,
+        synced_at: '2026-12-01T10:00:00.000Z',
+      })
+      .execute();
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await target.db
+      .insertInto('sync_state')
+      .values({
+        device_id: 'dev-target',
+        transport: 'cloud',
+        pull_cursor: '9',
+        pushed_seq: 3,
+        synced_at: null,
+      })
+      .execute();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+    expect(await target.db.selectFrom('sync_state').selectAll().execute()).toEqual([]);
+  });
+
   it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {
     const { l, keys } = await source();
     const taken = await backupOf(l, keys);

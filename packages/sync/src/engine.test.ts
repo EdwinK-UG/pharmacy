@@ -404,4 +404,44 @@ describe('SyncEngine (ADR-025)', () => {
     // Nothing of the twin's was accepted by the relay.
     expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(4);
   });
+
+  it('a restored device whose credential ops are placeholders does not resend what the relay holds', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    // As after a restore: positions cleared, and op 1 came back with its payload replaced.
+    await pc.db.deleteFrom('sync_state').execute();
+    const first = await pc.db
+      .selectFrom('ops')
+      .select('id')
+      .where('seq', '=', 1)
+      .executeTakeFirstOrThrow();
+    await pc.db
+      .insertInto('redacted_ops')
+      .values({ op_id: first.id, restore_id: 'rst-1', payload_digest: '0'.repeat(64) })
+      .execute();
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect((await pc.engine.position()).pushedSeq).toBe(4);
+    expect(relay.log).toHaveLength(4);
+  });
+
+  it('a placeholder op the relay never received blocks the push (it cannot be verified elsewhere)', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    const first = await pc.db
+      .selectFrom('ops')
+      .select('id')
+      .where('seq', '=', 1)
+      .executeTakeFirstOrThrow();
+    await pc.db
+      .insertInto('redacted_ops')
+      .values({ op_id: first.id, restore_id: 'rst-1', payload_digest: '0'.repeat(64) })
+      .execute();
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked?.reason).toBe('restored_ledger');
+    expect(relay.log).toHaveLength(0);
+  });
 });

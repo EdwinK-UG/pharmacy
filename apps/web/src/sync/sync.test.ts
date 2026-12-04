@@ -163,3 +163,94 @@ describe('storage safety words', () => {
     ).toBeNull();
   });
 });
+
+describe('devices of earlier licence revisions', () => {
+  it('lists a till removed since, from verified revisions only', async () => {
+    const lic = await import('@dawa/licensing');
+    const { formerDevicesFromLedger } = await import('./cloud-relay.js');
+    const vendor = lic.generateKeyPair();
+    const forger = lic.generateKeyPair();
+    const dev = (id: string) => ({
+      deviceId: id,
+      pubKey: lic.generateKeyPair().publicKeyHex,
+      fingerprintHash: 'a'.repeat(64),
+      activatedAt: '2026-12-01T08:00:00.000Z',
+    });
+    const pcDev = dev('dev-web-pc000001');
+    const oldTill = dev('dev-web-till0001');
+    const v1 = lic.issueLicence(
+      {
+        type: 'perpetual',
+        tenant: {
+          legalName: 'SIM PHARMACY LTD',
+          tradingName: 'Sim Pharmacy',
+          premisesLicenceNo: 'SIM/0001',
+          address: 'Sim Road',
+          tin: null,
+        },
+        licenceProfile: 'retail_pharmacy',
+        seats: 3,
+        maintenanceUntil: '2099-12-31',
+        nowMs: Date.UTC(2026, 11, 1),
+      },
+      vendor.secretKeyHex,
+    );
+    const withTill = lic.reissue(
+      v1,
+      { devices: [pcDev, oldTill] },
+      vendor.secretKeyHex,
+      Date.UTC(2026, 11, 2),
+    );
+    const current = lic.reissue(
+      withTill,
+      { devices: [pcDev] },
+      vendor.secretKeyHex,
+      Date.UTC(2026, 11, 3),
+    );
+    const forged = lic.reissue(
+      withTill,
+      { devices: [pcDev, dev('dev-web-evil0001')] },
+      forger.secretKeyHex,
+      Date.UTC(2026, 11, 4),
+    );
+
+    const { db } = await ledger('dev-web-pc000001');
+    try {
+      let seq = 0;
+      for (const l of [withTill, current, forged]) {
+        seq += 1;
+        await db
+          .insertInto('ops')
+          .values({
+            id: `op-${String(seq)}`,
+            tenant_id: 'ten-local',
+            branch_id: 'br-main',
+            device_id: 'dev-web-pc000001',
+            seq,
+            hlc: `${String(1_764_000_000_000 + seq)}-0000-dev-web-pc000001`,
+            actor_user_id: 'usr-1',
+            approver_user_id: null,
+            type: 'licence.installed',
+            payload: JSON.stringify({
+              licenceJson: JSON.stringify(l),
+              installedAt: '2026-12-03T08:00:00.000Z',
+            }),
+            schema_version: 1,
+            prev_hash: '0'.repeat(64),
+            hash: '0'.repeat(64),
+          })
+          .execute();
+      }
+      const former = await formerDevicesFromLedger(
+        db,
+        current.devices,
+        current.licenceId,
+        [vendor.publicKeyHex],
+        false,
+      );
+      expect(former.map((d) => d.deviceId)).toEqual(['dev-web-till0001']);
+    } finally {
+      await db.destroy();
+    }
+  });
+});

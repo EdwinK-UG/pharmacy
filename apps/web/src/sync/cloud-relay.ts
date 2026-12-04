@@ -3,7 +3,7 @@
  * end-to-end encrypted with the pharmacy's sync key. Registered at start-up; `SyncProvider` uses it
  * once a licence with cloud sync and the sync key are on this device.
  */
-import { createDeviceProof } from '@dawa/licensing';
+import { createDeviceProof, verifyLicence, type LicenceDevice } from '@dawa/licensing';
 import {
   asOpRelay,
   createCloudTransport,
@@ -62,6 +62,43 @@ async function readOwnOps(deviceId: string, afterSeq: number, limit: number) {
   );
 }
 
+/**
+ * Devices listed by any licence revision this ledger has installed (the `licence.installed` ops,
+ * from every device) but not by the current one: a till removed since. Its batches were signed
+ * while it was listed, so they must still verify (ADR-026). Each revision is checked against the
+ * trusted keys again; one that does not verify adds nothing.
+ */
+export async function formerDevicesFromLedger(
+  db: Awaited<ReturnType<typeof getAppLedger>>['db'],
+  current: readonly LicenceDevice[],
+  licenceId: string,
+  trustedKeys: readonly string[],
+  allowTestLicence = __DAWA_TEST_MODE__,
+): Promise<LicenceDevice[]> {
+  const rows = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'licence.installed')
+    .execute();
+  const listed = new Set(current.map((d) => `${d.deviceId}|${d.pubKey}`));
+  const out = new Map<string, LicenceDevice>();
+  for (const r of rows) {
+    let json: string;
+    try {
+      json = (JSON.parse(r.payload) as { licenceJson: string }).licenceJson;
+    } catch {
+      continue;
+    }
+    const v = verifyLicence(json, trustedKeys, { allowTestLicence });
+    if (!v.ok || v.licence.licenceId !== licenceId) continue;
+    for (const d of v.licence.devices) {
+      const k = `${d.deviceId}|${d.pubKey}`;
+      if (!listed.has(k)) out.set(k, d);
+    }
+  }
+  return [...out.values()];
+}
+
 export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
@@ -77,6 +114,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     licence: ctx.licence,
     deviceId: ctx.deviceId,
     signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
+    formerDevices: ctx.formerDevices ?? [],
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
   });
   // Not wired yet: the transport's notifications wait after ITS OWN cursor, which the engine path

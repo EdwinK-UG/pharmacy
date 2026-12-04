@@ -707,6 +707,12 @@ Notes:
 | Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
 | Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
 | Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
+| Sync dot: "Offline, N changes waiting" | No internet on this device (no data bundle?). Keep selling: everything is sent when it is online again. Nothing is lost |
+| Sync dot: "Sync stopped: Another device has a newer version of the app" | Update this device (§15), then it continues where it stopped |
+| Sync dot: "Sync stopped: … tamper check" or "two different histories" | Do not reset anything. Make a backup (§9.2) and call the vendor with the message on **Devices & sync** |
+| Sync dot: "The cloud refused this device" | The device was removed from the licence, or the licence no longer includes cloud sync. Check with the vendor; selling on this device is not affected |
+| A new phone says "Not ready yet" | The vendor has not added it to the licence yet, or the PC has not synced since. Wait a minute and press **Get my licence** again, or paste the licence |
+| A restored PC is slow to sync the first time | After a restore the PC downloads everything once more (§9.4). Leave it online |
 | Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
 
 ---
@@ -1099,6 +1105,47 @@ installed before 0.3.0.
 **Never lose the update key.** Apps trust only the matching public key. If the private key (and its
 password) are lost, installed apps can no longer be updated from inside; you would make a new key and
 carry one more installer to each till. Keep it with the licence key on the USB stick (CLOUDFLARE.md U2).
+
+## 16. The owner's phone and other devices (cloud sync)
+
+The same pharmacy can run as the full app on the owner's phone (Android Chrome or iPhone Safari)
+and on more computers. Each device works offline and catches up through the DawaTill cloud when it
+is online. Everything stays in step: stock, sales, receiving, products and users. The cloud cannot
+read the data: it is encrypted on the devices with the pharmacy's own key (ADR-025, ADR-026).
+
+**Before you start:**
+- The licence includes cloud sync: issue or re-issue it with the `cloud-sync` feature
+  ([LICENSING.md](LICENSING.md#cloud-sync-and-seats)).
+- A free seat for the new device.
+
+**Add a phone (about five minutes, with internet on both):**
+
+1. On the PC: **More → Devices & sync → Add a phone or another computer.** A QR code appears.
+   The first time, this also starts sync on the PC.
+2. On the phone, open the camera and scan the code. DawaTill opens and says **Add this device to
+   Titanium Family Medicare**.
+3. On the phone, press **Send activation request**. You (the vendor) add the phone to the
+   licence (`sign-activation`, as for any computer) and send the new licence to the owner, who
+   installs it on the PC (Licence page). Or skip that: the PC fetches it by itself the next time it
+   syncs.
+4. On the phone, press **Get my licence** ("Not ready yet" means step 3 has not reached the cloud;
+   wait a minute and press again). Or paste the licence you sent. Then accept the agreement.
+5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
+   screen with the pharmacy's people. Everyone uses their usual PIN.
+6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
+   it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
+   including sales not sent yet. Devices & sync shows this warning.
+
+**Every day:**
+- The dot in the header says **Synced 10 s ago**, or **Offline, 12 changes waiting** when there is
+  no data bundle. Selling never waits for the internet.
+- Two devices can sell the same stock while offline. When they sync, stock can go below zero. That
+  is allowed, and it shows in the stock and variance reports: count the shelf and adjust.
+- Receipt numbers carry each device's own code, so two devices never print the same number.
+- Keep making backups (§9) on the PC: sync is not a backup.
+
+**How long the first download takes:** a year of a busy pharmacy (about 45,000 records) took
+22 s on a test computer. [VALIDATE] Time it on the owner's phone at the pilot and note it here.
 
 ## A. Demo script (10 minutes)
 

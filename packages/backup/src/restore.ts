@@ -70,8 +70,13 @@ export async function replaceDatabase(
 ): Promise<ReplaceSummary> {
   const { meta } = snap;
   const redacted = new Map(Object.entries(meta.redactedOps));
-  const stamp = (trx: Transaction<LedgerDatabase>) =>
-    record ? writeRestoreRows(trx, snap.meta, record) : Promise.resolve();
+  const stamp = async (trx: Transaction<LedgerDatabase>) => {
+    // Sync positions describe the ledger that was replaced, not this one (it may be behind what the
+    // relay holds, even of this device's own chain): sync starts over, which is idempotent
+    // (ADR-025 §7). Written after the backup's digest was checked, in the same transaction.
+    await trx.deleteFrom('sync_state').execute();
+    if (record) await writeRestoreRows(trx, snap.meta, record);
+  };
   let summary!: Omit<ReplaceSummary, 'integrity'> & { integrity: LedgerIntegrityReport | null };
 
   await db.transaction().execute(async (trx) => {

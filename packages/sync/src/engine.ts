@@ -291,6 +291,14 @@ export class SyncEngine {
         )
         .executeTakeFirst();
       if (redacted) {
+        // The relay may already hold this device's chain past these ops (they were sent before the
+        // backup was taken). An empty push asks how far; anything it holds needs no sending.
+        const { acceptedSeq } = await this.relay.push(this.deviceId, []);
+        const lastRow = rows[rows.length - 1];
+        if (lastRow && acceptedSeq > pushedSeq) {
+          await this.savePosition({ pushedSeq: Math.min(acceptedSeq, lastRow.seq) });
+          continue;
+        }
         return {
           reason: 'restored_ledger',
           message:

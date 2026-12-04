@@ -25,6 +25,8 @@ export interface AppLedgerHandle {
    * clock and caches are stale; the restore opens a new one to append its own record.
    */
   reopenBus: () => Promise<CommandBus>;
+  /** The licence public keys this build trusts (sync re-verifies older licence revisions). */
+  trustedKeys: readonly string[];
 }
 
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
@@ -169,6 +171,7 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         db,
         bus,
         deviceId,
+        trustedKeys: trusted,
         reopenBus: async () => {
           handle.bus = await openBus();
           return handle.bus;

@@ -67,9 +67,17 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       // The licence exactly as installed: its signature is over those bytes.
       const stored = await readStoredLicence(handle.db);
       if (!stored) return;
+      const { formerDevicesFromLedger } = await import('./cloud-relay.js');
+      const former = await formerDevicesFromLedger(
+        handle.db,
+        licence.devices,
+        licence.licenceId,
+        handle.trustedKeys,
+      );
       const relay = await factory({
         deviceId: handle.deviceId,
         licence,
+        formerDevices: former,
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
       });
@@ -81,8 +89,22 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         relay,
         onOldLicence: async () => {
           const { fetchJoinLicence } = await import('./cloud-relay.js');
-          const newer = await fetchJoinLicence(licence.licenceId, handle.deviceId);
-          if (!newer) return false;
+          const newer = await fetchJoinLicence(licence.licenceId, handle.deviceId).catch(
+            () => null,
+          );
+          if (!newer) {
+            // No newer revision, but the ledger may since hold an older one listing a till that
+            // was removed (its old batches still verify): start again with that list.
+            const now = await formerDevicesFromLedger(
+              handle.db,
+              licence.devices,
+              licence.licenceId,
+              handle.trustedKeys,
+            );
+            if (now.length <= former.length) return false;
+            setLicenceVersion((v) => v + 1);
+            return true;
+          }
           await install(newer);
           setLicenceVersion((v) => v + 1);
           return true;
