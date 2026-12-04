@@ -64,7 +64,7 @@ const INVOICE_OK = {
   ],
   totalMatches: false,
   failedPages: [],
-  notes: ['The lines add up to 40000 but the invoice total reads 40000.'],
+  notes: ['The lines add up to 40000 but the invoice total reads 41000.'],
   meta: {
     model: 'claude-sonnet-5-5',
     latencyMs: 5500,
@@ -191,6 +191,11 @@ test('invoice photo: cloud lines go through the same grid, matcher and amber che
   await mockReader(context, () => ({ status: 200, body: INVOICE_OK }));
   await seed(page);
   await page.getByTestId('nav-receiving').click();
+  // Wait until the catalogue is loaded (a product is offered), as a person would.
+  await page.getByTestId('grn-add-line-btn').click();
+  await expect(
+    page.getByTestId('grn-line-product-0').locator('option[value="prod-e2e-pcm"]'),
+  ).toHaveCount(1);
   await page.getByTestId('grn-photo-input').setInputFiles({
     name: 'invoice.png',
     mimeType: 'image/png',

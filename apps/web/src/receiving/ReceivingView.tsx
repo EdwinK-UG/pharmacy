@@ -446,6 +446,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     [catalogue, aliases, readerFlags.reference, ndaEntries],
   );
 
+  // The matcher as of the latest render: a cloud read takes seconds, and the catalogue may finish
+  // loading (or change) while it runs.
+  const applyAutoMatchingRef = useRef(applyAutoMatching);
+  applyAutoMatchingRef.current = applyAutoMatching;
+
   const asOfDateIso = toKampalaIsoDate(Date.now());
   const validation = useMemo(
     () =>
@@ -703,7 +708,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     append: boolean,
   ) {
     const extracted = draftFromCloudInvoice(resp);
-    const matched = applyAutoMatching(extracted, selectedSupplierId);
+    const matched = applyAutoMatchingRef.current(extracted, selectedSupplierId);
     const notes = resp.notes.length > 0 ? ` ${resp.notes.join(' ')}` : '';
     setCloudSession({ sessionId, pages: (append && cloudSession ? cloudSession.pages : 0) + 1 });
     if (append) {
@@ -735,7 +740,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setBusyMessage('Reading the next page on this computer...');
     const { extractInvoiceFromImageFile } = await import('./ocr-extractor.js');
     const extracted = await extractInvoiceFromImageFile(file, { flags: readerFlags });
-    const matched = applyAutoMatching(extracted.draft, selectedSupplierId);
+    const matched = applyAutoMatchingRef.current(extracted.draft, selectedSupplierId);
     const base = draftRef.current?.lines.length ?? 0;
     setDraft((prev) => appendPhotoPageLines(prev, matched.lines, null));
     setConfidences((prev) => [
