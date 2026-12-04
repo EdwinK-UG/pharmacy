@@ -1,0 +1,157 @@
+import type { LedgerDatabase } from '@dawa/db';
+import { sql, type Transaction } from 'kysely';
+import { PermissionDeniedError } from './authorization.js';
+import { canonicalJson } from './canonical.js';
+import { isSystemPrincipal } from './permissions.js';
+import { sha256Hex } from './hash-chain.js';
+import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
+import { healthFieldsIn, scrubbedUpsertPayload } from './patients.js';
+
+type Trx = Transaction<LedgerDatabase>;
+
+/** A patient command that the current record does not allow (the message is shown to staff). */
+export class PatientStateError extends Error {
+  constructor(
+    message: string,
+    readonly code:
+      | 'unknown_patient'
+      | 'erased'
+      | 'name_required'
+      | 'consent_required'
+      | 'contact_consent_required'
+      | 'no_phone'
+      | 'already_exists',
+  ) {
+    super(message);
+    this.name = 'PatientStateError';
+  }
+}
+
+function hasValue(v: unknown): boolean {
+  if (v === undefined || v === null) return false;
+  if (typeof v === 'string') return v.trim() !== '';
+  if (Array.isArray(v)) return v.length > 0;
+  return true;
+}
+
+/**
+ * Validates the patient ops against the stored record, inside the dispatch transaction (PT1,
+ * ADR-024). This is the command layer, so the rules hold whatever the UI does:
+ *
+ * - a new patient needs a name;
+ * - an erased patient takes nothing further (no data, consent, contact or access);
+ * - **health fields can only be saved with the "keep records" consent on file** (clearing one is
+ *   always allowed: a withdrawal must be able to remove what was kept);
+ * - a contact is only recorded if the contact consent is on file and there is a number;
+ * - an erase lists the earlier ops it scrubs (their placeholder digests are chained).
+ *
+ * Returns the payload to store (only an erase changes it).
+ */
+export async function guardPatientOp<T extends LedgerOpType>(
+  trx: Trx,
+  type: T,
+  payload: LedgerOpPayloadMap[T],
+  actorUserId: string,
+): Promise<LedgerOpPayloadMap[T]> {
+  switch (type) {
+    case 'patient.upserted': {
+      const p = payload as LedgerOpPayloadMap['patient.upserted'];
+      const row = await trx
+        .selectFrom('patients')
+        .select(['erased_at', 'consent_records'])
+        .where('id', '=', p.patientId)
+        .executeTakeFirst();
+      if (row?.erased_at) {
+        throw new PatientStateError('This patient record was erased and cannot change.', 'erased');
+      }
+      if (row && p.createdAt !== undefined) {
+        // `createdAt` marks a create, which is all `patients.lookup` allows: it may not be used to
+        // rewrite a patient that already exists.
+        throw new PatientStateError('This patient already exists.', 'already_exists');
+      }
+      if (!row && (p.fields.name === undefined || p.fields.name.trim() === '')) {
+        throw new PatientStateError('A patient needs a name.', 'name_required');
+      }
+      const health = healthFieldsIn(p.fields).filter((f) =>
+        hasValue((p.fields as Record<string, unknown>)[f]),
+      );
+      if (health.length > 0 && (!row || row.consent_records !== 1)) {
+        throw new PatientStateError(
+          "Health details can only be saved after the patient's consent to keep records is recorded.",
+          'consent_required',
+        );
+      }
+      return payload;
+    }
+    case 'patient.consent_recorded':
+    case 'patient.accessed': {
+      const p = payload as { patientId: string };
+      await requireLivePatient(trx, p.patientId);
+      return payload;
+    }
+    case 'patient.contacted': {
+      const p = payload as LedgerOpPayloadMap['patient.contacted'];
+      const row = await requireLivePatient(trx, p.patientId);
+      if (row.consent_contact !== 1) {
+        throw new PatientStateError(
+          'This patient has not agreed to be contacted by WhatsApp or SMS.',
+          'contact_consent_required',
+        );
+      }
+      if (!row.phone) throw new PatientStateError('This patient has no phone number.', 'no_phone');
+      return payload;
+    }
+    case 'patient.erased': {
+      const p = payload as LedgerOpPayloadMap['patient.erased'];
+      if (isSystemPrincipal(actorUserId)) {
+        // Upkeep may only finish an erasure a restore recorded as owed (ADR-024 section 6): it can
+        // never erase a patient on its own initiative.
+        const owed = await trx
+          .selectFrom('pending_erasures')
+          .select('patient_id')
+          .where('patient_id', '=', p.patientId)
+          .executeTakeFirst();
+        if (!owed) {
+          throw new PermissionDeniedError(
+            'denied',
+            'The system principal may only erase a patient that a restore recorded as erased on this computer',
+          );
+        }
+      }
+      await requireLivePatient(trx, p.patientId);
+      const ops = await trx
+        .selectFrom('ops')
+        .select(['id', 'payload'])
+        .where('type', '=', 'patient.upserted')
+        .where(sql<boolean>`json_extract(payload, '$.patientId') = ${p.patientId}`)
+        .execute();
+      const scrubbedOps: Record<string, string> = {};
+      for (const o of ops) {
+        const current = JSON.parse(o.payload) as { patientId?: string; createdAt?: string };
+        if (current.patientId !== p.patientId) continue;
+        scrubbedOps[o.id] = await sha256Hex(
+          canonicalJson(scrubbedUpsertPayload(p.patientId, current.createdAt)),
+        );
+      }
+      return { ...p, scrubbedOps } as LedgerOpPayloadMap[T];
+    }
+    default:
+      return payload;
+  }
+}
+
+async function requireLivePatient(
+  trx: Trx,
+  patientId: string,
+): Promise<{ consent_contact: number; phone: string | null }> {
+  const row = await trx
+    .selectFrom('patients')
+    .select(['erased_at', 'consent_contact', 'phone'])
+    .where('id', '=', patientId)
+    .executeTakeFirst();
+  if (!row) throw new PatientStateError('Unknown patient.', 'unknown_patient');
+  if (row.erased_at) {
+    throw new PatientStateError('This patient record was erased.', 'erased');
+  }
+  return row;
+}

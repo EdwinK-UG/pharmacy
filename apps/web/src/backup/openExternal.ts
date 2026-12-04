@@ -5,7 +5,7 @@ import { isTauriRuntime } from '../pwa.js';
  * Opens a page (the Google sign-in, or the activation request form) in the user's own browser. In the desktop app a plain
  * `window.open` does nothing useful in WebView2 (it can open a second app window with no address
  * bar, which Google refuses for sign-in), so the shell's opener plugin hands the address to the
- * default browser. The shell only allows `https://accounts.google.com/*` and `https://dawatill.app/*` (capabilities/default.json).
+ * default browser. The shell only allows `https://accounts.google.com/*`, `https://dawatill.app/*` and `https://wa.me/*` (the patient "WhatsApp" button; capabilities/default.json).
  * In a browser, `window.open` is the right thing.
  */
 export async function openExternalUrl(

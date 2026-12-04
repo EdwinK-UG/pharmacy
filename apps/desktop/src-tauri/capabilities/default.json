@@ -13,6 +13,9 @@
         },
         {
           "url": "https://dawatill.app/*"
+        },
+        {
+          "url": "https://wa.me/*"
         }
       ]
     }

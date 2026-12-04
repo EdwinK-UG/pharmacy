@@ -340,7 +340,7 @@ describe('migration 7 (products.lifecycle)', () => {
       await sql`UPDATE products SET active = 0 WHERE id = 'p-off'`.execute(h.db);
       await sql`ALTER TABLE products DROP COLUMN lifecycle`.execute(h.db);
       await sql.raw('PRAGMA user_version = 6').execute(h.db);
-      // Up to migration 8: this checks step 7's own effect (migration 9 rebuilds from the ops).
+      // Up to migration 8: this checks step 7's own effect (migration 10 rebuilds from the ops).
       const upTo8 = { migrations: LEDGER_MIGRATIONS.slice(0, 8) };
       const r = await runLedgerMigrations(h.db, upTo8);
       expect(r.applied).toHaveLength(2);

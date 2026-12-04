@@ -186,6 +186,66 @@ export interface UnallocatedStockMovementsTable {
   created_at: string;
 }
 
+/**
+ * Retail patients (PT1, ADR-024). Health fields (allergies, conditions, notes) are DPPA special
+ * personal data: they are only written with `consent_records = 1`, only shown to people holding
+ * `patients.view`, and every opening of them is a `patient.accessed` op.
+ */
+export interface PatientsTable {
+  id: string;
+  name: string;
+  /** Lower-case, accent-free copy of `name` for search. */
+  name_search: string;
+  /** E.164 (+256...), the only stored form. */
+  phone: string | null;
+  /** Last nine digits of the phone, indexed for "type the end of a number" lookups. */
+  phone_search: string | null;
+  sex: string | null;
+  date_of_birth: string | null;
+  dob_approximate: number;
+  address: string | null;
+  allergies_text: string | null;
+  /** JSON array of drug-class tags. */
+  allergy_classes: string;
+  chronic_conditions: string | null;
+  notes: string | null;
+  /** Three separate opt-in consents: keep records, be contacted, cloud reading of prescriptions. */
+  consent_records: number;
+  consent_records_at: string | null;
+  consent_records_by: string | null;
+  consent_contact: number;
+  consent_contact_at: string | null;
+  consent_contact_by: string | null;
+  consent_cloud_reading: number;
+  consent_cloud_reading_at: string | null;
+  consent_cloud_reading_by: string | null;
+  active: number;
+  erased_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  last_contacted_at: string | null;
+}
+
+/**
+ * Erasures a restore must re-apply (PT1, ADR-024 section 6): patient ids (no personal data) that this
+ * PC had erased before a backup older than the erasure replaced its database. Written in the same
+ * transaction as the restore record, emptied once the erasures are re-dispatched.
+ */
+export interface PendingErasuresTable {
+  patient_id: string;
+  restore_id: string;
+}
+
+/** "Contacted via X by user at time" (never the message text). */
+export interface PatientContactsTable {
+  id: string;
+  patient_id: string;
+  channel: string;
+  template_id: string;
+  by_user_id: string;
+  at: string;
+}
+
 export interface SalesTable {
   id: string;
   number: string;
@@ -193,6 +253,8 @@ export interface SalesTable {
   device_id: string;
   cashier_id: string;
   customer_id: string | null;
+  /** The retail patient picked on Sell (PT1); null for an anonymous sale. */
+  patient_id: string | null;
   channel: string;
   status: string;
   subtotal: number;
@@ -769,6 +831,9 @@ export interface LedgerDatabase {
   alerts: AlertsTable;
   alert_reads: AlertReadsTable;
   expiry_acks: ExpiryAcksTable;
+  patients: PatientsTable;
+  patient_contacts: PatientContactsTable;
+  pending_erasures: PendingErasuresTable;
   notification_prefs: NotificationPrefsTable;
   notification_outbox: NotificationOutboxTable;
   notification_outbox_alerts: NotificationOutboxAlertsTable;
@@ -1674,6 +1739,72 @@ async function addSyncState(trx: Trx): Promise<void> {
 }
 
 /**
+ * PT1: retail patients, their contact log and `sales.patient_id` (ADR-024). New tables and one new
+ * nullable column, so every step is repeatable. No old op is a patient op, so nothing to backfill.
+ */
+async function addPatients(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS patients (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      name_search TEXT NOT NULL,
+      phone TEXT,
+      phone_search TEXT,
+      sex TEXT,
+      date_of_birth TEXT,
+      dob_approximate INTEGER NOT NULL DEFAULT 0,
+      address TEXT,
+      allergies_text TEXT,
+      allergy_classes TEXT NOT NULL DEFAULT '[]',
+      chronic_conditions TEXT,
+      notes TEXT,
+      consent_records INTEGER NOT NULL DEFAULT 0,
+      consent_records_at TEXT,
+      consent_records_by TEXT,
+      consent_contact INTEGER NOT NULL DEFAULT 0,
+      consent_contact_at TEXT,
+      consent_contact_by TEXT,
+      consent_cloud_reading INTEGER NOT NULL DEFAULT 0,
+      consent_cloud_reading_at TEXT,
+      consent_cloud_reading_by TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      erased_at TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      last_contacted_at TEXT
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_patients_name ON patients (name_search)`.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_patients_phone ON patients (phone_search)`.execute(trx);
+  await sql`
+    CREATE TABLE IF NOT EXISTS patient_contacts (
+      id TEXT PRIMARY KEY NOT NULL,
+      patient_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      template_id TEXT NOT NULL,
+      by_user_id TEXT NOT NULL,
+      at TEXT NOT NULL
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_patient_contacts_patient ON patient_contacts (patient_id, at)`.execute(
+    trx,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS pending_erasures (
+      patient_id TEXT PRIMARY KEY NOT NULL,
+      restore_id TEXT NOT NULL
+    )
+  `.execute(trx);
+  const cols = await sql<{ name: string }>`PRAGMA table_info(sales)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'patient_id')) {
+    await sql`ALTER TABLE sales ADD COLUMN patient_id TEXT`.execute(trx);
+  }
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_patient ON sales (patient_id, created_at)`.execute(
+    trx,
+  );
+}
+
+/**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
  */
@@ -1729,6 +1860,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
   },
   {
     id: 9,
+    name: 'patients, patient_contacts and sales.patient_id (PT1)',
+    up: addPatients,
+    // No old op is a patient op or carries a patient id, so there is nothing to replay.
+  },
+  {
+    id: 10,
     name: 'sync_state, sync_local and the sync_conflicts projection (SY1, ADR-025)',
     up: addSyncState,
     // Sync made some projection rules order-free (alert, expiry-answer and backup ties; a

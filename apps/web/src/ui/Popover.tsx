@@ -68,7 +68,7 @@ export function PopoverButton({
           level={3}
           data-testid={panelTestId}
           className={cx(
-            'absolute z-50 min-w-56 p-2',
+            'ds-popover absolute z-50 min-w-56 p-2',
             align === 'right' ? 'right-0' : 'left-0',
             up ? 'bottom-full mb-2' : 'top-full mt-2',
           )}
