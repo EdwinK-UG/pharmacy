@@ -21,7 +21,7 @@ import {
   type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
-import { memoryPartSpool, type PartSpool } from './spool.js';
+import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
@@ -98,31 +98,29 @@ export interface CloudTransportOptions {
   /** Retry the outbox in the background after a failed flush (default true). */
   autoRetry?: boolean;
   /**
-   * Where a compaction keeps the base parts it seals before it begins (default: memory). Pass
-   * `opfsPartSpool()` in the web app, or the desktop shell's file system: the sealed history can
-   * be as large as the pharmacy's cloud copy.
+   * Makes the store where a compaction keeps the base parts it seals before it begins (default:
+   * memory). The sealed history can be as large as the pharmacy's cloud copy, so pass
+   * `opfsOrMemorySpool` (the function itself) in the web app and the desktop webview, or a spool
+   * on the desktop shell's file system. It is called once per run, while the run holds the
+   * device's compaction lock.
    */
   spool?: () => Promise<PartSpool>;
 }
 
 /**
- * A compaction or rekey that cannot finish because the line is too slow: the base could not be
- * uploaded before the relay's limits (a rekey holds the other tills for at most 20 minutes; any
- * compaction is dropped an hour after it begins). Retrying on the same line will not help.
- * `ownerMessage` is for the owner.
+ * A compaction or rekey that ran out of time (the relay answered `compaction_expired`): the relay
+ * drops a compaction an hour after its begin, and a rekey holds the other tills for at most 20
+ * minutes. The line is too slow; retrying on it would fail again. `ownerMessage` is for the owner.
  */
 export class CompactionTooSlowError extends Error {
   readonly ownerMessage =
     'The internet connection is too slow to finish updating the cloud copy. Try again on a ' +
-    'faster connection, with the other tills paused.';
-  constructor(readonly elapsedMs: number) {
+    'faster connection. For a key change, first ask staff to close the app on the other tills.';
+  constructor(readonly elapsedMs: number | null) {
     super('The compaction could not finish in time on this connection');
     this.name = 'CompactionTooSlowError';
   }
 }
-
-/** Past this long from its begin, a compaction that went stale is put down to a slow line. */
-const SLOW_AFTER_MS = 20 * 60_000;
 
 export interface CloudInit {
   /** The tenant sync key (32 bytes). It never leaves the device except by pairing. */
@@ -775,6 +773,17 @@ export class CloudSyncTransport implements SyncTransport {
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
+    // One compaction at a time per device: two would share and delete each other's parts.
+    return singleFlight(COMPACTION_LOCK, () => this.compactRuns(target, opts));
+  }
+
+  private async compactRuns(
+    target: SyncKeys,
+    opts: {
+      scrub?: (op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>;
+      newSyncKey?: Uint8Array;
+    },
+  ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
         const done = await this.compactOnce(target, opts.scrub);
@@ -919,15 +928,10 @@ export class CloudSyncTransport implements SyncTransport {
         )
       ).json()) as { epoch: string; cursor: string };
     } catch (e) {
-      // Stale this long after the begin: the line could not keep up (ADR-026). Retrying on the
-      // same line would only use up the day's budget.
-      if (
-        e instanceof SyncHttpError &&
-        e.code === 'compaction_stale' &&
-        beganAt !== null &&
-        this.now() - beganAt > SLOW_AFTER_MS
-      ) {
-        throw new CompactionTooSlowError(this.now() - beganAt);
+      // Out of time (ADR-026): retrying on the same line would only use up the day's budget.
+      // Any other `compaction_stale` (another till's compaction, a wipe) is retried as before.
+      if (e instanceof SyncHttpError && e.code === 'compaction_expired') {
+        throw new CompactionTooSlowError(beganAt === null ? null : this.now() - beganAt);
       }
       throw e;
     } finally {

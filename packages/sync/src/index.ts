@@ -1,5 +1,15 @@
 import type { RelayPushResult } from './cloud/transport.js';
-export { memoryPartSpool, opfsPartSpool, type PartSpool } from './cloud/spool.js';
+export {
+  COMPACTION_LOCK,
+  CompactionRunningError,
+  SpoolFullError,
+  memoryPartSpool,
+  opfsOrMemorySpool,
+  opfsPartSpool,
+  singleFlight,
+  sweepOpfsSpool,
+  type PartSpool,
+} from './cloud/spool.js';
 export interface SyncOpEnvelope {
   id: string;
   hlc: string;
