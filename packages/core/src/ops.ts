@@ -1150,6 +1150,18 @@ export const PrescriptionDispensedPayloadSchema = z.object({
   at: z.string().min(1),
 });
 
+/**
+ * The catalogue products the person confirmed for prescription lines (the match step on Sell).
+ * Nothing is matched silently: each entry is a line the person picked a product for.
+ */
+export const PrescriptionItemsMatchedPayloadSchema = z.object({
+  prescriptionId: z.string().min(1),
+  matches: z
+    .array(z.object({ lineNo: safeInt.positive().max(30), productId: z.string().min(1) }))
+    .min(1)
+    .max(30),
+});
+
 export const OP_PAYLOAD_SCHEMAS = {
   'backup.completed': BackupCompletedPayloadSchema,
   'ledger.restored': LedgerRestoredPayloadSchema,
@@ -1187,6 +1199,7 @@ export const OP_PAYLOAD_SCHEMAS = {
   'patient.erased': PatientErasedPayloadSchema,
   'prescription.recorded': PrescriptionRecordedPayloadSchema,
   'prescription.dispensed': PrescriptionDispensedPayloadSchema,
+  'prescription.items_matched': PrescriptionItemsMatchedPayloadSchema,
   'price_list.upserted': PriceListUpsertedPayloadSchema,
   'price_list_item.set': PriceListItemSetPayloadSchema,
   'wholesale.invoice_issued': WholesaleInvoiceIssuedPayloadSchema,

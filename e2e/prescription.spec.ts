@@ -164,8 +164,14 @@ test.describe('PT1 part B: prescriptions', () => {
     await expect(page.getByTestId('rx-check-indelible')).toHaveAttribute('data-ok', 'false');
     await expect(page.getByTestId('rx-check-dated')).toHaveAttribute('data-ok', 'true');
     await expect(page.getByTestId('rx-check-totals')).toHaveAttribute('data-ok', 'true');
+    await expect(page.getByTestId('rx-tick-not-supplied')).not.toBeChecked();
+    await expect(page.getByTestId('rx-check-not_fully_dispensed')).toHaveAttribute(
+      'data-ok',
+      'false',
+    );
     await page.getByTestId('rx-tick-signed').check();
     await page.getByTestId('rx-tick-indelible').check();
+    await page.getByTestId('rx-tick-not-supplied').check();
     await expect(page.getByTestId('rx-check-signed')).toHaveAttribute('data-ok', 'true');
     await expect(page.getByTestId('rx-check-indelible')).toHaveAttribute('data-ok', 'true');
 
@@ -187,6 +193,7 @@ test.describe('PT1 part B: prescriptions', () => {
     await expect(page.getByTestId('rx-review')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('rx-tick-signed').check();
     await page.getByTestId('rx-tick-indelible').check();
+    await page.getByTestId('rx-tick-not-supplied').check();
     await page.getByTestId('rx-update-address').check();
     await page.getByTestId('rx-confirm').click();
     await expect(page.getByTestId('rx-done')).toBeVisible();
@@ -197,6 +204,10 @@ test.describe('PT1 part B: prescriptions', () => {
     await expect(page.getByTestId('pd-rx-list')).toContainText('Dr Test Prescriber');
     await expect(page.getByTestId('pd-rx-list')).toContainText('Panadol 500 mg');
     await expect(page.getByTestId('pd-rx-list')).toContainText('supplied 0 of 1');
+    // The stored photo opens through the audited viewer.
+    await page.locator('[data-testid^="pd-rx-photo-rx-"]').first().click();
+    await expect(page.getByTestId('pd-rx-photo-modal')).toBeVisible();
+    await page.getByTestId('pd-rx-photo-close').click();
     // The open details form shows the stored address (written because it was ticked).
     await expect(page.getByTestId('pd-address')).toHaveValue('Plot 1, Test Road');
     await expect(page.getByTestId('pd-age-only')).not.toBeChecked();
@@ -287,9 +298,23 @@ test.describe('PT1 part B: prescriptions', () => {
     await expect(page.getByTestId('rx-review')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('rx-tick-signed').check();
     await page.getByTestId('rx-tick-indelible').check();
+    await page.getByTestId('rx-tick-not-supplied').check();
     await page.getByTestId('rx-confirm').click();
     await expect(page.getByTestId('rx-done')).toBeVisible();
     await page.getByTestId('rx-add-to-cart').click();
+    // Nothing is in the cart until the pharmacist has confirmed (or skipped) every line.
+    await expect(page.getByTestId('rx-match')).toBeVisible();
+    await expect(page.getByTestId('pos-cart-lines')).toHaveCount(0);
+    await expect(page.getByTestId('rx-match-add')).toBeDisabled();
+    const line = page.getByTestId('rx-match-line-0');
+    await expect(line.getByRole('radio').first()).toBeVisible({ timeout: 15_000 });
+    if (!(await line.getByRole('radio').first().isChecked()))
+      await line.getByRole('radio').first().check();
+    const unit = page.getByTestId('rx-match-unit-0');
+    if ((await unit.inputValue()) === '') await unit.selectOption({ index: 1 });
+    await page.getByTestId('rx-match-use-0').click();
+    await expect(page.getByTestId('rx-match-add')).toBeEnabled();
+    await page.getByTestId('rx-match-add').click();
     await expect(page.getByTestId('pos-cart-lines')).toContainText('Panadol');
     await expect(page.getByTestId('cart-total')).not.toHaveText('UGX 0');
 

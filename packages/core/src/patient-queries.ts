@@ -412,3 +412,23 @@ export async function loadPatientContacts(
     at: r.at,
   }));
 }
+
+/**
+ * Whether the patient's consent to online reading of their prescriptions is on file RIGHT NOW (read
+ * from the ledger, not from anything the screen cached) and the record is not erased. The online
+ * reader is called only after this says yes, and again after the answer comes back (ADR-024 section
+ * 9). Needs `patients.lookup` or `patients.view`.
+ */
+export async function readCloudReadingConsent(
+  db: Db,
+  actorUserId: string | null | undefined,
+  patientId: string,
+): Promise<boolean> {
+  await requirePermission(db, actorUserId, ['patients.lookup', 'patients.view']);
+  const r = await db
+    .selectFrom('patients')
+    .select(['consent_cloud_reading', 'erased_at'])
+    .where('id', '=', patientId)
+    .executeTakeFirst();
+  return r !== undefined && r.consent_cloud_reading === 1 && r.erased_at === null;
+}

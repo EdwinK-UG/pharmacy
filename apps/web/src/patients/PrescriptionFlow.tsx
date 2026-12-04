@@ -1,8 +1,11 @@
 import {
+  findSimilarPrescriptions,
   loadPatientRow,
+  readCloudReadingConsent,
+  recordPrescription,
   reloadPatientDetails,
-  storePrescriptionImage,
   type LedgerOpPayloadMap,
+  type SimilarPrescription,
 } from '@dawa/core';
 import { CLOUD_IMAGE_LONG_EDGE, MAX_PRESCRIPTION_PHOTOS } from '@dawa/cloud-reading';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -16,7 +19,10 @@ import { newReadSessionId } from '../reading/session-id.js';
 import { Banner, Button, FieldLabel, Modal } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { deskContext } from '../wholesale/ledger-ctx.js';
+import { archiveCopy } from './archive-copy.js';
 import { blobToBase64, savePatientFields, todayIsoKampala } from './data.js';
+import { RxMatchStep } from './RxMatchStep.js';
+import type { ConfirmedMatch, MatchProduct } from './rx-match.js';
 import {
   cartRequests,
   checklistOf,
@@ -24,8 +30,10 @@ import {
   emptyItem,
   formFromCloud,
   patientFieldsFor,
+  namesDiffer,
   patientSuggestions,
   payloadFromForm,
+  type RxCartRequest,
   saveProblem,
   type PatientSuggestion,
   type RxForm,
@@ -39,12 +47,7 @@ export interface RxPatient {
   name: string;
 }
 
-export interface RxCartRequest {
-  query: string;
-  qty: number;
-  label: string;
-  instructions: string;
-}
+export type { RxCartRequest } from './rx-form.js';
 
 /** Where to turn for DawaTill Plus: the licensed brand's own contact, never a hard-coded number. */
 function contactText(): string {
@@ -76,16 +79,22 @@ export function PrescriptionFlow({
   onClose,
   onSaved,
   onAddToCart,
+  catalogue,
 }: {
   patient: RxPatient | null;
   initialFiles?: File[];
   onClose: () => void;
   onSaved?: (prescriptionId: string) => void;
   /** On Sell: "Add items to cart". Receives the items that have a drug and a quantity. */
-  onAddToCart?: (requests: RxCartRequest[], prescriptionId: string) => void;
+  onAddToCart?: (matches: ConfirmedMatch[], prescriptionId: string) => void;
+  /** On Sell: the catalogue, for the per-line match step that comes before anything enters the cart. */
+  catalogue?: {
+    search: (query: string, limit: number) => Promise<ReadonlyArray<{ productId: string }>>;
+    products: ReadonlyMap<string, MatchProduct>;
+  };
 }) {
   const { user } = useAuth();
-  const [step, setStep] = useState<'capture' | 'reading' | 'review' | 'done'>('capture');
+  const [step, setStep] = useState<'capture' | 'reading' | 'review' | 'done' | 'match'>('capture');
   const [photos, setPhotos] = useState<Array<{ blob: Blob; url: string }>>([]);
   const [page, setPage] = useState(0);
   const [form, setForm] = useState<RxForm>(emptyForm);
@@ -103,6 +112,9 @@ export function PrescriptionFlow({
   const [ticked, setTicked] = useState<PatientSuggestion['field'][]>([]);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [requests, setRequests] = useState<RxCartRequest[]>([]);
+  const [similar, setSimilar] = useState<SimilarPrescription[]>([]);
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const today = todayIsoKampala();
 
@@ -183,14 +195,18 @@ export function PrescriptionFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Every object URL is revoked when the flow closes (the ref always holds the current photos).
   useEffect(
     () => () => {
-      for (const p of photos) URL.revokeObjectURL(p.url);
+      for (const p of photosRef.current) URL.revokeObjectURL(p.url);
     },
-    // Revoked when the flow closes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+
+  const removePhoto = (p: { blob: Blob; url: string }) => {
+    URL.revokeObjectURL(p.url);
+    setPhotos((all) => all.filter((x) => x !== p));
+  };
 
   const byHand = () => {
     setForm(emptyForm());
@@ -204,19 +220,31 @@ export function PrescriptionFlow({
     try {
       const identity = await loadCloudIdentity();
       if (!identity) throw new CloudReadError('licence_invalid', 'No licence is installed');
+      if (!patient) throw new CloudReadError('consent_required', 'No patient is selected');
       const r = await readPrescriptionInCloud(
         photos.map((p) => p.blob),
         newReadSessionId(),
         identity,
+        {
+          patientId: patient.id,
+          // Read from the ledger every time: consent can be withdrawn while this window is open.
+          consentGranted: async (id) => {
+            const { db } = await getAppLedger();
+            return readCloudReadingConsent(db, user?.id, id);
+          },
+        },
       );
+      // `source` follows the result: a read that arrived is `cloud`; everything else is `manual`.
       setForm(formFromCloud(r));
       setStep('review');
     } catch (err) {
       const code = err instanceof CloudReadError ? err.code : 'network';
       setNotice(
-        code === 'not_entitled' || code === 'allowance_exhausted'
-          ? `Online reading is part of DawaTill Plus. To add it, contact ${contactText()}. You can enter this prescription by hand now.`
-          : 'Online reading did not work this time. Enter the prescription by hand; the photo is beside the form.',
+        code === 'consent_required' || code === 'consent_withdrawn'
+          ? `${patient?.name ?? 'The patient'} has not agreed (or has just withdrawn their agreement) to online reading. Nothing was read or kept. Enter the prescription by hand; the photo is beside the form.`
+          : code === 'not_entitled' || code === 'allowance_exhausted'
+            ? `Online reading is part of DawaTill Plus. To add it, contact ${contactText()}. You can enter this prescription by hand now.`
+            : 'Online reading did not work this time. Enter the prescription by hand; the photo is beside the form.',
       );
       setForm(emptyForm());
       setStep('review');
@@ -237,25 +265,52 @@ export function PrescriptionFlow({
   const checklist = useMemo(() => checklistOf(form, today), [form, today]);
   const suggestions = useMemo(() => patientSuggestions(form, current), [form, current]);
   const problem = saveProblem(form);
+  const drugsKey = form.items.map((i) => i.drug.trim().toLowerCase()).join('|');
+  const nameClash = namesDiffer(form.patientName, patient?.name ?? null);
+
+  // Before Confirm: has this patient already got a prescription that looks like this one?
+  useEffect(() => {
+    if (step !== 'review' || !patient) return;
+    let alive = true;
+    void (async () => {
+      const { db } = await getAppLedger();
+      const found = await findSimilarPrescriptions(db, user?.id, {
+        patientId: patient.id,
+        rxDate: form.rxDate.trim() === '' ? null : form.rxDate.trim(),
+        prescriberName: form.prescriberName,
+        drugs: form.items.map((i) => i.drug),
+      });
+      if (alive) setSimilar(found);
+    })().catch(() => alive && setSimilar([]));
+    return () => {
+      alive = false;
+    };
+    // drugsKey stands for the drugs list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, patient, user?.id, form.rxDate, form.prescriberName, drugsKey]);
 
   const confirm = async () => {
     setBusy(true);
     setError(null);
     try {
       const { handle, ctx } = await deskContext();
-      let sha: string | null = null;
       const first = photos[0];
-      if (first)
-        sha = await storePrescriptionImage(handle.db, user?.id, await blobToBase64(first.blob));
+      const jpegBase64 = first ? await blobToBase64(await archiveCopy(first.blob)) : null;
       const prescriptionId = `rx-${crypto.randomUUID()}`;
-      const payload: LedgerOpPayloadMap['prescription.recorded'] = payloadFromForm(form, {
-        prescriptionId,
-        patientId: patient?.id ?? null,
-        imageSha256: sha,
-        nowIso: new Date().toISOString(),
-        todayIso: today,
-      });
-      await handle.bus.dispatch({ type: 'prescription.recorded', payload }, ctx);
+      const payload: Omit<LedgerOpPayloadMap['prescription.recorded'], 'imageSha256'> = (({
+        imageSha256: _unused,
+        ...rest
+      }) => rest)(
+        payloadFromForm(form, {
+          prescriptionId,
+          patientId: patient?.id ?? null,
+          imageSha256: null,
+          nowIso: new Date().toISOString(),
+          todayIso: today,
+        }),
+      );
+      // The photo and the record are written in one transaction.
+      await recordPrescription(handle.bus, ctx, payload, jpegBase64);
       // The patient record changes only by what the pharmacist ticked.
       if (patient && ticked.length > 0) {
         await savePatientFields(patient.id, patientFieldsFor(ticked, form, today));
@@ -328,8 +383,8 @@ export function PrescriptionFlow({
                   <button
                     type="button"
                     aria-label={`Remove photo ${String(i + 1)}`}
-                    className="absolute right-1 top-1 rounded bg-black/60 px-1.5 text-white"
-                    onClick={() => setPhotos((all) => all.filter((x) => x !== p))}
+                    className="absolute right-1 top-1 inline-flex h-11 w-11 items-center justify-center rounded bg-black/60 text-lg text-white"
+                    onClick={() => removePhoto(p)}
                   >
                     ×
                   </button>
@@ -426,6 +481,14 @@ export function PrescriptionFlow({
                     ))}
                   </ul>
                 )}
+              </Banner>
+            )}
+
+            {nameClash && (
+              <Banner tone="low" data-testid="rx-name-mismatch">
+                The name on the prescription (“{form.patientName.trim()}”) is different from the
+                patient selected ({patient?.name}). Check you have the right patient before you
+                save.
               </Banner>
             )}
 
@@ -594,6 +657,29 @@ export function PrescriptionFlow({
                   </span>
                 )}
               </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  data-testid="rx-tick-not-supplied"
+                  checked={form.notSupplied}
+                  onChange={(e) => set('notSupplied', e.target.checked)}
+                />
+                I checked the paper has no “supplied” or endorsement mark (not already dispensed)
+              </label>
+              {similar.length > 0 && (
+                <Banner tone="low" data-testid="rx-possible-duplicate">
+                  Possible duplicate: this patient already has a similar prescription (
+                  {similar
+                    .map(
+                      (x) =>
+                        `${x.reasons.join(', ')}: supplied ${String(x.timesDispensed)} of ${String(
+                          1 + x.repeatsAllowed,
+                        )}`,
+                    )
+                    .join('; ')}
+                  ). Check the paper before you save it again.
+                </Banner>
+              )}
               <ul className="space-y-1 text-sm">
                 {checklist.map((r) => (
                   <li
@@ -603,6 +689,7 @@ export function PrescriptionFlow({
                     className="flex gap-2"
                   >
                     <span aria-hidden>{r.ok ? '✔' : '✖'}</span>
+                    <span className="sr-only">{r.ok ? 'Met: ' : 'Not met: '}</span>
                     <span>
                       {r.label}
                       {!r.ok && (
@@ -667,18 +754,28 @@ export function PrescriptionFlow({
         </div>
       )}
 
+      {step === 'match' && catalogue && savedId && (
+        <RxMatchStep
+          requests={requests}
+          search={catalogue.search}
+          products={catalogue.products}
+          onBack={() => setStep('done')}
+          onConfirm={(matches) => {
+            onAddToCart?.(matches, savedId);
+            onClose();
+          }}
+        />
+      )}
+
       {step === 'done' && (
         <div className="space-y-3" data-testid="rx-done">
           <Banner tone="ok">Prescription saved.</Banner>
           <div className="flex flex-wrap gap-2">
-            {onAddToCart && savedId && requests.length > 0 && (
+            {onAddToCart && catalogue && savedId && requests.length > 0 && (
               <Button
                 variant="primary"
                 data-testid="rx-add-to-cart"
-                onClick={() => {
-                  onAddToCart(requests, savedId);
-                  onClose();
-                }}
+                onClick={() => setStep('match')}
               >
                 Add items to cart
               </Button>

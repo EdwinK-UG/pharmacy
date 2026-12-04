@@ -29,6 +29,12 @@ export interface PrescriptionDraft {
   items: readonly DraftItem[];
   repeatsAllowed: number;
   repeatIntervalDays: number | null;
+  /**
+   * The pharmacist's tick: "there is no dispensed or endorsed mark on the paper". A new capture is
+   * never assumed unsupplied: the software has no record of a paper prescription it has not seen
+   * before (repeat dispensing from a stored record is not built yet).
+   */
+  notAlreadySupplied: boolean;
   /** Times this prescription has been supplied already (0 for a new one). */
   timesDispensed: number;
 }
@@ -60,7 +66,7 @@ export function checkPrescription(d: PrescriptionDraft, todayIso: string): Check
   const totalsOk =
     d.items.length > 0 &&
     d.items.every((i) => filled(i.drug) && filled(i.dose) && i.quantity !== null && i.quantity > 0);
-  const fully = d.timesDispensed >= 1 + d.repeatsAllowed;
+  const fully = d.timesDispensed >= 1 + d.repeatsAllowed || !d.notAlreadySupplied;
   const repeatsOk = d.repeatsAllowed === 0 || (d.repeatIntervalDays ?? 0) > 0;
   return [
     {
@@ -104,9 +110,9 @@ export function checkPrescription(d: PrescriptionDraft, todayIso: string): Check
     },
     {
       id: 'not_fully_dispensed',
-      label: 'Not already fully dispensed',
+      label: 'Not already fully dispensed (no supplied or endorsed mark on the paper)',
       ok: !fully,
-      hint: 'It has been supplied the full number of times.',
+      hint: 'Tick it only if the paper shows no supplied or endorsed mark.',
     },
     {
       id: 'repeats',

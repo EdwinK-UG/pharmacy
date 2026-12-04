@@ -195,16 +195,13 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
   }
 
   // Free trial: counted per licence id, per calendar month, per kind.
-  const limit =
-    kind === 'pack'
-      ? settings.trialPacks
-      : kind === 'prescription'
-        ? settings.trialPrescriptions
-        : settings.trialInvoices;
+  // Prescriptions draw on the SAME monthly free allowance as invoices (one pool, one counter): the
+  // owner's licence state decides whether health photos can be read on a trial, not a second quota.
+  const limit = kind === 'pack' ? settings.trialPacks : settings.trialInvoices;
   // The photos of one invoice or one prescription share a session and count once.
   const multiPage = kind === 'invoice' || kind === 'prescription';
   const month = monthKey(nowMs);
-  const countKey = `trial:${id}:${month}:${kind}`;
+  const countKey = `trial:${id}:${month}:${kind === 'prescription' ? 'invoice' : kind}`;
   const resetsOn = nextMonthStart(nowMs);
   const denied = (used: number): Denied => ({
     ok: false,

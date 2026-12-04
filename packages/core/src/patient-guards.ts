@@ -170,6 +170,24 @@ export async function guardPatientOp<T extends LedgerOpType>(
       }
       return payload;
     }
+    case 'prescription.items_matched': {
+      const p = payload as LedgerOpPayloadMap['prescription.items_matched'];
+      const rx = await trx
+        .selectFrom('prescriptions')
+        .select('id')
+        .where('id', '=', p.prescriptionId)
+        .executeTakeFirst();
+      if (!rx) throw new PatientStateError('Unknown prescription.', 'unknown_prescription');
+      for (const m of p.matches) {
+        const product = await trx
+          .selectFrom('products')
+          .select('id')
+          .where('id', '=', m.productId)
+          .executeTakeFirst();
+        if (!product) throw new PatientStateError('Unknown product.', 'unknown_prescription');
+      }
+      return payload;
+    }
     case 'prescription.dispensed': {
       const p = payload as LedgerOpPayloadMap['prescription.dispensed'];
       const rx = await trx

@@ -7,6 +7,7 @@ import {
   openPatientDetails,
   openPatientHistory,
   openPatientPrescriptions,
+  viewPrescriptionImage,
   retainedPrescriptionNotice,
   parseUgandaPhone,
   patientRef,
@@ -76,6 +77,8 @@ export function PatientDetailsPanel({
   const [eraseOpen, setEraseOpen] = useState(false);
   const [rxOpen, setRxOpen] = useState(false);
   const [rxList, setRxList] = useState<StoredPrescription[] | null>(null);
+  /** The stored photo being looked at (a data URL), opened through the audited viewer. */
+  const [rxPhoto, setRxPhoto] = useState<string | null>(null);
   const [retained, setRetained] = useState<{ count: number; until: string | null } | null>(null);
 
   useEffect(() => {
@@ -88,6 +91,7 @@ export function PatientDetailsPanel({
     setEraseOpen(false);
     setRxOpen(false);
     setRxList(null);
+    setRxPhoto(null);
   }, [row.id, row.name, row.phone]);
 
   useEffect(() => {
@@ -163,6 +167,19 @@ export function PatientDetailsPanel({
     try {
       const { handle, ctx } = await deskContext();
       setRxList(await openPatientPrescriptions(handle.bus, handle.db, ctx, row.id));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  /** Looks at a stored prescription photo: writes a `patient.accessed` op first (scope prescriptions). */
+  const viewRxPhoto = async (prescriptionId: string) => {
+    setError(null);
+    try {
+      const { handle, ctx } = await deskContext();
+      const b64 = await viewPrescriptionImage(handle.bus, handle.db, ctx, prescriptionId);
+      if (b64) setRxPhoto(`data:image/jpeg;base64,${b64}`);
+      else setError('This prescription has no photo kept.');
     } catch (err) {
       setError(errorText(err));
     }
@@ -402,6 +419,16 @@ export function PatientDetailsPanel({
                       · supplied {String(r.timesDispensed)} of {String(1 + r.repeatsAllowed)} · kept
                       until {r.retainUntil}
                     </div>
+                    {r.imageSha256 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`pd-rx-photo-${r.id}`}
+                        onClick={() => void viewRxPhoto(r.id)}
+                      >
+                        View photo
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -449,6 +476,18 @@ export function PatientDetailsPanel({
         </section>
       )}
 
+      {rxPhoto && (
+        <Modal label="Prescription photo" data-testid="pd-rx-photo-modal" className="space-y-3">
+          <img
+            src={rxPhoto}
+            alt="The stored prescription"
+            className="max-h-[75vh] w-full rounded border object-contain"
+          />
+          <Button data-testid="pd-rx-photo-close" onClick={() => setRxPhoto(null)}>
+            Close
+          </Button>
+        </Modal>
+      )}
       {rxOpen && (
         <PrescriptionFlow
           patient={{ id: row.id, name: row.name }}

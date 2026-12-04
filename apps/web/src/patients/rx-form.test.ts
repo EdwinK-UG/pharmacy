@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   cartRequests,
   checklistOf,
+  namesDiffer,
   emptyForm,
   formFromCloud,
   patientFieldsFor,
@@ -92,9 +93,20 @@ describe('the s.20 checklist on the form', () => {
       ...formFromCloud(CLOUD),
       signed: true,
       indelible: true,
+      notSupplied: true,
       repeatIntervalDays: '30',
     };
     expect(checklistOf(done, TODAY).every((r) => r.ok)).toBe(true);
+  });
+
+  it('"not already dispensed" is the pharmacist\'s tick: never on after a read, and the row fails without it', () => {
+    const read = formFromCloud(CLOUD);
+    expect(read.notSupplied).toBe(false);
+    expect(emptyForm().notSupplied).toBe(false);
+    const row = (f: typeof read) =>
+      checklistOf(f, TODAY).find((r) => r.id === 'not_fully_dispensed');
+    expect(row(read)?.ok).toBe(false);
+    expect(row({ ...read, notSupplied: true })?.ok).toBe(true);
   });
 
   it('a by-hand form fails the checklist until it is filled, and saving only needs a medicine', () => {
@@ -117,6 +129,7 @@ describe('what is saved', () => {
       ...formFromCloud(CLOUD),
       signed: true,
       indelible: true,
+      notSupplied: true,
       repeatIntervalDays: '30',
     };
     const p = payloadFromForm(form, {
@@ -204,11 +217,25 @@ describe('add items to cart', () => {
     form.items.push({ ...first(form), key: 'y', drug: 'No quantity', quantity: '' });
     expect(cartRequests(form)).toEqual([
       {
+        lineNo: 1,
         query: 'Testamol 500 mg',
         qty: 15,
         label: 'Testamol 500 mg',
+        drug: 'Testamol',
+        strength: '500 mg',
+        form: expect.any(String) as string,
         instructions: '1 tablet, 3 times a day, 5 days',
       },
     ]);
+  });
+});
+
+describe('patient name on the paper vs the selected patient', () => {
+  it('warns only when no word of the names is shared', () => {
+    expect(namesDiffer('Mary Akello', 'Akello Mary')).toBe(false);
+    expect(namesDiffer('Akello', 'Mary Akello')).toBe(false);
+    expect(namesDiffer('John Okello', 'Mary Akello')).toBe(true);
+    expect(namesDiffer('', 'Mary Akello')).toBe(false);
+    expect(namesDiffer('John Okello', null)).toBe(false);
   });
 });

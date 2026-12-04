@@ -2,6 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
 import { loadRoleTable, loadUser, PermissionDeniedError } from './authorization.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
+import type { LedgerOpPayloadMap } from './ops.js';
 import { sha256Hex } from './hash-chain.js';
 import { PERMISSION_LABELS, roleCan, type Permission } from './permissions.js';
 
@@ -57,7 +58,158 @@ export async function storePrescriptionImage(
   return sha;
 }
 
-/** The photo of a recorded prescription. Needs `patients.view`. */
+/**
+ * Records a prescription and its photo **in one transaction**: the photo is written inside the op's
+ * own transaction (after the permission check, before the guards), so a refused or failed record
+ * leaves no photo behind. `payload.imageSha256` is set here from the photo.
+ */
+export async function recordPrescription(
+  bus: CommandBus,
+  ctx: CommandContext,
+  payload: Omit<LedgerOpPayloadMap['prescription.recorded'], 'imageSha256'>,
+  jpegBase64: string | null,
+): Promise<string | null> {
+  let sha: string | null = null;
+  if (jpegBase64 !== null) {
+    if (!looksLikeJpegBase64(jpegBase64) || jpegBase64.length > MAX_PRESCRIPTION_IMAGE_B64) {
+      throw new Error('The prescription photo is not a usable JPEG.');
+    }
+    sha = await sha256Hex(jpegBase64);
+  }
+  const at = new Date(ctx.nowMs ?? Date.now()).toISOString();
+  await bus.dispatch(
+    { type: 'prescription.recorded', payload: { ...payload, imageSha256: sha } },
+    ctx,
+    jpegBase64 === null
+      ? undefined
+      : async (trx) => {
+          await trx
+            .insertInto('prescription_images')
+            .values({ sha256: sha as string, jpeg_b64: jpegBase64, created_at: at })
+            .onConflict((oc) => oc.column('sha256').doNothing())
+            .execute();
+        },
+  );
+  return sha;
+}
+
+/**
+ * Deletes photos no prescription refers to (left by a crash between writing and recording, or by an
+ * older build). Run once at start-up. Returns how many it removed.
+ */
+export async function sweepOrphanPrescriptionImages(db: Db): Promise<number> {
+  const r = await db
+    .deleteFrom('prescription_images')
+    .where(
+      'sha256',
+      'not in',
+      db.selectFrom('prescriptions').select('image_sha256').where('image_sha256', 'is not', null),
+    )
+    .executeTakeFirst();
+  return Number(r.numDeletedRows ?? 0);
+}
+
+/**
+ * The stored photo of a prescription, for the pharmacist to look at. Needs `patients.view`, and
+ * writes a `patient.accessed` op (scope `prescriptions`) first: the photo is the whole prescription.
+ */
+export async function viewPrescriptionImage(
+  bus: CommandBus,
+  db: Db,
+  ctx: CommandContext,
+  prescriptionId: string,
+): Promise<string | null> {
+  await need(db, ctx.actorUserId, 'patients.view');
+  const rx = await db
+    .selectFrom('prescriptions')
+    .select(['patient_id', 'image_sha256'])
+    .where('id', '=', prescriptionId)
+    .executeTakeFirst();
+  if (!rx?.image_sha256) return null;
+  if (rx.patient_id) {
+    await bus.dispatch(
+      {
+        type: 'patient.accessed',
+        payload: {
+          patientId: rx.patient_id,
+          scope: 'prescriptions',
+          at: new Date(ctx.nowMs ?? Date.now()).toISOString(),
+        },
+      },
+      ctx,
+    );
+  }
+  const img = await db
+    .selectFrom('prescription_images')
+    .select('jpeg_b64')
+    .where('sha256', '=', rx.image_sha256)
+    .executeTakeFirst();
+  return img?.jpeg_b64 ?? null;
+}
+
+export interface SimilarPrescription {
+  id: string;
+  rxDate: string | null;
+  prescriberName: string | null;
+  timesDispensed: number;
+  repeatsAllowed: number;
+  status: string;
+  /** Why it looks like the same paper. */
+  reasons: string[];
+}
+
+const norm = (v: string | null | undefined): string =>
+  (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Prescriptions this patient already has that look like the one being recorded: the same date and
+ * prescriber, or the same medicines. The software cannot know a paper was supplied before unless it
+ * has seen it, so this is the only warning it can give for "not already fully dispensed". Needs
+ * `patients.view`.
+ */
+export async function findSimilarPrescriptions(
+  db: Db,
+  actorUserId: string | null | undefined,
+  probe: {
+    patientId: string;
+    rxDate: string | null;
+    prescriberName: string;
+    drugs: readonly string[];
+  },
+): Promise<SimilarPrescription[]> {
+  await need(db, actorUserId, 'patients.view');
+  const existing = await readPrescriptions(db, 'patient_id', probe.patientId);
+  const wanted = new Set(probe.drugs.map(norm).filter((d) => d !== ''));
+  const out: SimilarPrescription[] = [];
+  for (const r of existing) {
+    const reasons: string[] = [];
+    if (
+      probe.rxDate &&
+      r.rxDate === probe.rxDate &&
+      norm(r.prescriberName) === norm(probe.prescriberName) &&
+      norm(probe.prescriberName) !== ''
+    ) {
+      reasons.push('same date and prescriber');
+    }
+    const have = new Set(r.items.map((i) => norm(i.drug)));
+    const overlap = [...wanted].filter((d) => have.has(d));
+    if (wanted.size > 0 && overlap.length === wanted.size) reasons.push('same medicines');
+    if (reasons.length > 0) {
+      out.push({
+        id: r.id,
+        rxDate: r.rxDate,
+        prescriberName: r.prescriberName,
+        timesDispensed: r.timesDispensed,
+        repeatsAllowed: r.repeatsAllowed,
+        status: r.status,
+        reasons,
+      });
+    }
+  }
+  return out;
+}
+
+/** The photo of a recorded prescription WITHOUT an audit op. Internal and tests only: the screens use `viewPrescriptionImage`. */
 export async function loadPrescriptionImage(
   db: Db,
   actorUserId: string | null | undefined,

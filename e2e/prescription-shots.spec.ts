@@ -147,7 +147,40 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.screenshot({ path: `docs/screenshots/pt1/rx-review-${scheme}.png` });
     await page.getByTestId('rx-checklist').scrollIntoViewIfNeeded();
     await page.screenshot({ path: `docs/screenshots/pt1/rx-checklist-${scheme}.png` });
+    await page.getByTestId('rx-tick-signed').check();
+    await page.getByTestId('rx-tick-indelible').check();
+    await page.getByTestId('rx-tick-not-supplied').check();
+    await page.getByTestId('rx-confirm').click();
+    await expect(page.getByTestId('rx-done')).toBeVisible();
+    await page.getByTestId('rx-finish').click();
+
+    // The photo can be looked at later (audited), from the patient's prescription list.
+    await page.getByTestId('pd-open-rx').click();
+    await page.locator('[data-testid^="pd-rx-photo-rx-"]').first().click();
+    await expect(page.getByTestId('pd-rx-photo-modal')).toBeVisible();
+    await page.screenshot({ path: `docs/screenshots/pt1/rx-view-photo-${scheme}.png` });
+    await page.getByTestId('pd-rx-photo-close').click();
+
+    // Sell: every line is matched by the pharmacist before it enters the cart.
+    await goTo(page, 'nav-retail-pos');
+    await page.keyboard.press('F2');
+    await page.locator('#pos-customer').fill('jane');
+    await page.getByTestId('pos-patient-hit').first().click();
+    await page.getByTestId('pos-photograph-rx').click();
+    await page
+      .getByTestId('rx-file')
+      .setInputFiles({ name: 'rx.png', mimeType: 'image/png', buffer: await png(page) });
+    await page.getByTestId('rx-read').click();
+    await expect(page.getByTestId('rx-review')).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId('rx-confirm').click();
+    await expect(page.getByTestId('rx-done')).toBeVisible();
+    await page.getByTestId('rx-add-to-cart').click();
+    await expect(page.getByTestId('rx-match-line-0').getByRole('radio').first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.screenshot({ path: `docs/screenshots/pt1/rx-match-${scheme}.png` });
     await page.getByTestId('rx-close').click();
+    await goTo(page, 'nav-patients');
 
     // No consent: entered by hand beside the photo.
     await page.getByTestId('patients-row').filter({ hasText: 'Mary Testwoman' }).click();

@@ -75,6 +75,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'patient.erased': 'patients',
   'prescription.recorded': 'patients',
   'prescription.dispensed': 'patients',
+  'prescription.items_matched': 'patients',
   'wholesale.invoice_issued': 'wholesale',
   'wholesale.payment_received': 'wholesale',
   'wholesale.return_posted': 'wholesale',
@@ -267,6 +268,10 @@ export function describeOp(type: string, payload: unknown): string {
     case 'prescription.recorded': {
       const r = p as LedgerOpPayloadMap['prescription.recorded'];
       return `Recorded prescription ${rxRef(r.prescriptionId)} (${r.source === 'cloud' ? 'read online, checked by hand' : 'entered by hand'}, ${String(r.items.length)} item${r.items.length === 1 ? '' : 's'})${r.patientId ? ` for patient ${patientRef(r.patientId)}` : ''}`;
+    }
+    case 'prescription.items_matched': {
+      const r = p as LedgerOpPayloadMap['prescription.items_matched'];
+      return `Matched ${String(r.matches.length)} line${r.matches.length === 1 ? '' : 's'} of prescription ${rxRef(r.prescriptionId)} to products`;
     }
     case 'prescription.dispensed': {
       const r = p as LedgerOpPayloadMap['prescription.dispensed'];

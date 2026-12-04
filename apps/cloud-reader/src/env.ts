@@ -25,7 +25,6 @@ export interface Env {
   INVOICE_MODEL?: string;
   /** Prescriptions (PT1 part B). Defaults to Sonnet 5.5, like invoices. */
   RX_MODEL?: string;
-  TRIAL_PRESCRIPTIONS_PER_MONTH?: string;
   TRIAL_INVOICES_PER_MONTH?: string;
   TRIAL_PACKS_PER_MONTH?: string;
   RATE_LIMIT_PER_MINUTE?: string;
@@ -46,7 +45,6 @@ export interface Settings {
   rxModel: string;
   trialInvoices: number;
   trialPacks: number;
-  trialPrescriptions: number;
   ratePerMinute: number;
   dailyCeiling: number;
   trialGlobalDaily: number;
@@ -66,7 +64,6 @@ export function readSettings(env: Env): Settings {
     rxModel: env.RX_MODEL?.trim() || DEFAULT_RX_MODEL,
     trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
     trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
-    trialPrescriptions: int(env.TRIAL_PRESCRIPTIONS_PER_MONTH, 20),
     ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),
     dailyCeiling: int(env.DAILY_CEILING_PER_LICENCE, 600),
     trialGlobalDaily: int(env.TRIAL_GLOBAL_DAILY_CAP, 300),

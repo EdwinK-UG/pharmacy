@@ -202,6 +202,7 @@ describe('cloud client (ADR-022)', () => {
 
 describe('cloud client: prescriptions (ADR-024)', () => {
   const field = { value: null, confidence: 0, uncertain: false };
+  const granted = { patientId: 'pat-1', consentGranted: () => Promise.resolve(true) };
   const rxOk = {
     kind: 'prescription',
     prescriber: { name: field, qualification: field, address: field },
@@ -222,7 +223,7 @@ describe('cloud client: prescriptions (ADR-024)', () => {
   it('posts up to three photos to the prescription address at 1600 px, with one session id', async () => {
     const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) => Promise.resolve(json(200, rxOk)));
     resize.mockClear();
-    const r = await readPrescriptionInCloud([blob, blob], 'rd-abc12345', identity, {
+    const r = await readPrescriptionInCloud([blob, blob], 'rd-abc12345', identity, granted, {
       ...base,
       fetch: f as typeof fetch,
     });
@@ -241,16 +242,53 @@ describe('cloud client: prescriptions (ADR-024)', () => {
     const f = (status: number, code: string) =>
       vi.fn(() => Promise.resolve(json(status, { error: { code, message: 'x' } })));
     await expect(
-      readPrescriptionInCloud([blob], 'rd-abc12345', identity, {
+      readPrescriptionInCloud([blob], 'rd-abc12345', identity, granted, {
         ...base,
         fetch: f(402, 'not_entitled') as typeof fetch,
       }),
     ).rejects.toMatchObject({ code: 'not_entitled' });
     await expect(
-      readPrescriptionInCloud([blob], 'rd-abc12345', identity, {
+      readPrescriptionInCloud([blob], 'rd-abc12345', identity, granted, {
         ...base,
         fetch: f(502, 'provider_error') as typeof fetch,
       }),
     ).rejects.toBeInstanceOf(CloudReadError);
+  });
+
+  it('makes no network call at all when the consent is not on file', async () => {
+    const f = vi.fn(() => Promise.resolve(json(200, rxOk)));
+    await expect(
+      readPrescriptionInCloud(
+        [blob],
+        'rd-abc12345',
+        identity,
+        { patientId: 'pat-1', consentGranted: () => Promise.resolve(false) },
+        { ...base, fetch: f as typeof fetch },
+      ),
+    ).rejects.toMatchObject({ code: 'consent_required' });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('drops the answer when consent is withdrawn while the read is running', async () => {
+    const answers = [true, false];
+    const asked: string[] = [];
+    const f = vi.fn(() => Promise.resolve(json(200, rxOk)));
+    await expect(
+      readPrescriptionInCloud(
+        [blob],
+        'rd-abc12345',
+        identity,
+        {
+          patientId: 'pat-9',
+          consentGranted: (id) => {
+            asked.push(id);
+            return Promise.resolve(answers.shift() ?? false);
+          },
+        },
+        { ...base, fetch: f as typeof fetch },
+      ),
+    ).rejects.toMatchObject({ code: 'consent_withdrawn' });
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(asked).toEqual(['pat-9', 'pat-9']);
   });
 });

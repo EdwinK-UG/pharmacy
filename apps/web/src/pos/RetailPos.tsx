@@ -59,7 +59,9 @@ import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Icon } from '../ui/Icon.js';
 import { SellPatientBar } from '../patients/SellPatientBar.js';
-import { PrescriptionFlow, type RxCartRequest } from '../patients/PrescriptionFlow.js';
+import { PrescriptionFlow } from '../patients/PrescriptionFlow.js';
+import type { ConfirmedMatch } from '../patients/rx-match.js';
+import { deskContext } from '../wholesale/ledger-ctx.js';
 import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
@@ -212,6 +214,8 @@ export function RetailPos({
   // "Photograph prescription" (PT1 part B), and the prescription whose items are in this cart.
   const [rxOpen, setRxOpen] = useState(false);
   const [rxId, setRxId] = useState<string | null>(null);
+  /** Product ids the pharmacist matched to the prescription's lines: only a cart holding one counts as a supply. */
+  const rxProductIds = useRef<Set<string>>(new Set());
 
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
   // A scanned pack whose batch is not on record: it may be a recalled or never-received batch, so
@@ -866,8 +870,9 @@ export function RetailPos({
         }
         cartApproverRef.current = null;
 
-        // Supplied against a prescription: count it (best effort: the sale is already committed).
-        if (rxId) {
+        // Supplied against a prescription: counted only if the cart holds a product the pharmacist
+        // matched to one of its lines (best effort: the sale is already committed). A refusal is shown.
+        if (rxId && cart.some((l) => rxProductIds.current.has(l.productId))) {
           try {
             await bus.dispatch(
               {
@@ -882,8 +887,12 @@ export function RetailPos({
                 nowMs,
               },
             );
-          } catch {
-            // Already fully dispensed, or the prescription is gone: the pharmacist saw the checklist.
+          } catch (err) {
+            setStatusBanner(
+              `The sale is saved, but it was not counted against the prescription: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
           }
         }
 
@@ -1293,28 +1302,40 @@ export function RetailPos({
 
   // An emptied cart no longer belongs to the prescription it was filled from.
   useEffect(() => {
-    if (cart.length === 0) setRxId(null);
+    if (cart.length === 0) {
+      setRxId(null);
+      rxProductIds.current = new Set();
+    }
   }, [cart.length]);
 
-  /** "Add items to cart" from a confirmed prescription: the best catalogue match for each line, in the smallest unit. */
-  const addRxItems = async (requests: RxCartRequest[], prescriptionId: string) => {
-    const missing: string[] = [];
-    for (const r of requests) {
-      const top = (await catalogue.search(r.query, 1))[0];
-      const prod = top ? productsById.get(top.productId) : undefined;
-      if (!top || !prod) {
-        missing.push(r.label);
-        continue;
-      }
-      const smallest = prod.units.reduce(
-        (a, u) => (u.baseQty < a.baseQty ? u : a),
-        prod.units[0] ?? { level: 'unit', baseQty: 1 },
-      );
-      addProductToCart(top.productId, r.qty, undefined, { targetUnitLevel: smallest.level });
+  /**
+   * "Add items to cart" from a confirmed prescription: only the lines the pharmacist matched to a
+   * product AND a unit (see `RxMatchStep`). Each match is recorded on the prescription.
+   */
+  const addRxItems = async (matches: ConfirmedMatch[], prescriptionId: string) => {
+    for (const m of matches) {
+      addProductToCart(m.productId, m.qty, undefined, { targetUnitLevel: m.unitLevel });
+      rxProductIds.current.add(m.productId);
     }
     setRxId(prescriptionId);
-    if (missing.length > 0) {
-      setSafetyAlert(`Not found in your products: ${missing.join(', ')}. Add them by hand.`);
+    try {
+      const { handle, ctx } = await deskContext();
+      await handle.bus.dispatch(
+        {
+          type: 'prescription.items_matched',
+          payload: {
+            prescriptionId,
+            matches: matches.map((m) => ({ lineNo: m.lineNo, productId: m.productId })),
+          },
+        },
+        ctx,
+      );
+    } catch (err) {
+      setStatusBanner(
+        `The items are in the cart, but the match could not be saved on the prescription: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
   };
 
@@ -1765,7 +1786,8 @@ export function RetailPos({
         <PrescriptionFlow
           patient={patientId ? { id: patientId, name: customerLabel } : null}
           onClose={() => setRxOpen(false)}
-          onAddToCart={(reqs, id) => void addRxItems(reqs, id)}
+          catalogue={{ search: (q, n) => catalogue.search(q, n), products: productsById }}
+          onAddToCart={(matches, id) => void addRxItems(matches, id)}
         />
       )}
 

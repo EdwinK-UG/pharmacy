@@ -1,6 +1,6 @@
-import { countOwedErasures, finishPendingErasures } from '@dawa/core';
+import { countOwedErasures } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
-import { getAppLedger } from '../db/client.js';
+import { getAppLedger, runOwedErasures } from '../db/client.js';
 import { Banner, Button } from '../ui/components.js';
 
 /**
@@ -27,13 +27,8 @@ export function OwedErasuresBanner() {
     setBusy(true);
     setNote(null);
     try {
-      const { db, bus, deviceId } = await getAppLedger();
-      const r = await finishPendingErasures(db, bus, {
-        tenantId: 'ten-local',
-        branchId: 'br-main',
-        deviceId,
-        nowMs: Date.now(),
-      });
+      // The same run the start-up retry uses: pressing the button while it is going joins it.
+      const r = await runOwedErasures();
       if (r.failed.length > 0) setNote(`Still not done: ${r.failed.join(', ')}.`);
       await refresh();
     } catch (err) {

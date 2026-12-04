@@ -6,16 +6,21 @@ import { buildDataExport } from './data-export.js';
 import { PatientStateError } from './patient-guards.js';
 import {
   loadPrescription,
+  findSimilarPrescriptions,
   loadPrescriptionImage,
   openPatientPrescriptions,
+  recordPrescription,
+  sweepOrphanPrescriptionImages,
+  viewPrescriptionImage,
   retainedPrescriptionNotice,
   storePrescriptionImage,
 } from './prescription-queries.js';
 import { exportPatientRecord } from './patient-maintenance.js';
+import { readCloudReadingConsent } from './patient-queries.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
 import type { Role } from './permissions.js';
 import { checkPrescription, retainUntil, type PrescriptionDraft } from './rx-checklist.js';
-import { setupHarness, TEST_NOW, type TestHarness } from './test-harness.js';
+import { addProduct, setupHarness, TEST_NOW, type TestHarness } from './test-harness.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 const OWNER = 'usr-owner';
@@ -43,6 +48,7 @@ async function addUser(h: TestHarness, id: string, role: Role, actor: string): P
 
 async function staffed(): Promise<TestHarness> {
   const h = await setupHarness();
+  await addProduct(h, 'p-1', { brandName: 'Testamol' });
   await addUser(h, OWNER, 'owner', 'bootstrap');
   await addUser(h, PHARM, 'pharmacist', OWNER);
   await addUser(h, CASH, 'cashier', OWNER);
@@ -118,6 +124,7 @@ const draft = (over: Partial<PrescriptionDraft> = {}): PrescriptionDraft => ({
   items: [{ drug: 'Testamol', dose: '1 tablet', quantity: 15 }],
   repeatsAllowed: 0,
   repeatIntervalDays: null,
+  notAlreadySupplied: true,
   timesDispensed: 0,
   ...over,
 });
@@ -145,6 +152,7 @@ describe('the s.20 checklist', () => {
     ['totals', { items: [{ drug: 'X', dose: '1', quantity: null }] }],
     ['totals', { items: [{ drug: 'X', dose: '1', quantity: 0 }] }],
     ['not_fully_dispensed', { timesDispensed: 1 }],
+    ['not_fully_dispensed', { notAlreadySupplied: false }],
     ['repeats', { repeatsAllowed: 2, repeatIntervalDays: null }],
   ] as const)('fails %s for %j', (id, over) => {
     expect(status(draft(over as Partial<PrescriptionDraft>))[id]).toBe(false);
@@ -419,6 +427,174 @@ describe('prescriptions and privacy', () => {
     expect(out?.prescriptions).toHaveLength(1);
     expect(out?.prescriptions[0]?.items[0]?.drug).toBe('Testamol');
     expect(JSON.stringify(out)).not.toContain(JPEG_B64);
+    h.close();
+  });
+});
+
+describe('review fixes (PR 87)', () => {
+  const payload = (over: Record<string, unknown> = {}) => {
+    const { imageSha256: _ignored, ...rest } = rx(over) as Record<string, unknown>;
+    void _ignored;
+    return rest as never;
+  };
+
+  it('the photo is stored in the same transaction as the record: a refused record leaves no photo', async () => {
+    const h = await staffed();
+    // Refused: an online read with no consent. The photo must not be left behind.
+    await expect(
+      recordPrescription(
+        h.bus,
+        h.ctx({ actorUserId: PHARM }),
+        payload({ source: 'cloud' }),
+        JPEG_B64,
+      ),
+    ).rejects.toMatchObject({ code: 'cloud_consent_required' });
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toEqual([]);
+    // A cashier is refused before anything is written.
+    await expect(
+      recordPrescription(h.bus, h.ctx({ actorUserId: CASH }), payload(), JPEG_B64),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toEqual([]);
+    // Accepted: both land together.
+    const sha = await recordPrescription(h.bus, h.ctx({ actorUserId: PHARM }), payload(), JPEG_B64);
+    expect(sha).toMatch(/^[0-9a-f]{64}$/);
+    expect(await h.db.selectFrom('prescription_images').select('sha256').execute()).toHaveLength(1);
+    expect(
+      (await h.db.selectFrom('prescriptions').select('image_sha256').executeTakeFirstOrThrow())
+        .image_sha256,
+    ).toBe(sha);
+    h.close();
+  });
+
+  it('sweeps photos no prescription refers to, and keeps the referenced one', async () => {
+    const h = await staffed();
+    await recordPrescription(h.bus, h.ctx({ actorUserId: PHARM }), payload(), JPEG_B64);
+    await storePrescriptionImage(h.db, PHARM, JPEG_B64.replace('AAMCAgMC', 'AAMCAgMD')); // an orphan
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toHaveLength(2);
+    expect(await sweepOrphanPrescriptionImages(h.db)).toBe(1);
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toHaveLength(1);
+    h.close();
+  });
+
+  it('the stored photo can be viewed by a pharmacist, and the view is recorded', async () => {
+    const h = await staffed();
+    await recordPrescription(h.bus, h.ctx({ actorUserId: PHARM }), payload(), JPEG_B64);
+    await expect(
+      viewPrescriptionImage(h.bus, h.db, h.ctx({ actorUserId: CASH }), 'rx-0001'),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+    expect(
+      await h.db.selectFrom('ops').select('id').where('type', '=', 'patient.accessed').execute(),
+    ).toHaveLength(0);
+    expect(await viewPrescriptionImage(h.bus, h.db, h.ctx({ actorUserId: PHARM }), 'rx-0001')).toBe(
+      JPEG_B64,
+    );
+    const scopes = (
+      await h.db
+        .selectFrom('ops')
+        .select('payload')
+        .where('type', '=', 'patient.accessed')
+        .execute()
+    ).map((o) => (JSON.parse(o.payload) as { scope: string }).scope);
+    expect(scopes).toEqual(['prescriptions']);
+    h.close();
+  });
+
+  it('records which product the person confirmed for a line (never set on its own)', async () => {
+    const h = await staffed();
+    await record(h);
+    expect(
+      (await h.db.selectFrom('prescription_items').select('product_id').executeTakeFirstOrThrow())
+        .product_id,
+    ).toBeNull();
+    await h.bus.dispatch(
+      {
+        type: 'prescription.items_matched',
+        payload: { prescriptionId: 'rx-0001', matches: [{ lineNo: 1, productId: 'p-1' }] },
+      },
+      h.ctx({ actorUserId: CASH }),
+    );
+    expect(
+      (await h.db.selectFrom('prescription_items').select('product_id').executeTakeFirstOrThrow())
+        .product_id,
+    ).toBe('p-1');
+    await expect(
+      h.bus.dispatch(
+        {
+          type: 'prescription.items_matched',
+          payload: { prescriptionId: 'rx-0001', matches: [{ lineNo: 1, productId: 'p-nope' }] },
+        },
+        h.ctx({ actorUserId: CASH }),
+      ),
+    ).rejects.toBeInstanceOf(PatientStateError);
+    await rebuildProjections(h.db);
+    expect(
+      (await h.db.selectFrom('prescription_items').select('product_id').executeTakeFirstOrThrow())
+        .product_id,
+    ).toBe('p-1');
+    h.close();
+  });
+
+  it('warns about a prescription that looks like one already kept: same date and prescriber, or the same medicines', async () => {
+    const h = await staffed();
+    await record(h);
+    const probe = (over: object = {}) =>
+      findSimilarPrescriptions(h.db, PHARM, {
+        patientId: 'pat-1',
+        rxDate: '2026-11-27',
+        prescriberName: ' dr TEST prescriber ',
+        drugs: ['Testamol'],
+        ...over,
+      });
+    const hit = await probe();
+    expect(hit).toHaveLength(1);
+    expect(hit[0]?.reasons).toEqual(['same date and prescriber', 'same medicines']);
+    expect((await probe({ rxDate: '2026-01-01', drugs: ['Other'] })).length).toBe(0);
+    expect((await probe({ rxDate: '2026-01-01', prescriberName: 'Dr Else' }))[0]?.reasons).toEqual([
+      'same medicines',
+    ]);
+    expect((await probe({ patientId: 'pat-2' })).length).toBe(0);
+    await expect(
+      findSimilarPrescriptions(h.db, CASH, {
+        patientId: 'pat-1',
+        rxDate: null,
+        prescriberName: '',
+        drugs: [],
+      }),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+    h.close();
+  });
+
+  it('reads the cloud-reading consent from the ledger every time, and an erased patient has none', async () => {
+    const h = await staffed();
+    expect(await readCloudReadingConsent(h.db, PHARM, 'pat-1')).toBe(false);
+    const give = (granted: boolean) =>
+      h.bus.dispatch(
+        {
+          type: 'patient.consent_recorded',
+          payload: {
+            patientId: 'pat-1',
+            kind: 'cloud_reading',
+            granted,
+            how: 'verbal',
+            recordedAt: NOW,
+          },
+        },
+        h.ctx({ actorUserId: PHARM }),
+      );
+    await give(true);
+    expect(await readCloudReadingConsent(h.db, CASH, 'pat-1')).toBe(true);
+    await give(false);
+    expect(await readCloudReadingConsent(h.db, CASH, 'pat-1')).toBe(false);
+    await give(true);
+    await h.bus.dispatch(
+      {
+        type: 'patient.erased',
+        payload: { patientId: 'pat-1', erasedAt: NOW, basis: 'other', scrubbedOps: {} },
+      },
+      h.ctx({ actorUserId: OWNER }),
+    );
+    expect(await readCloudReadingConsent(h.db, PHARM, 'pat-1')).toBe(false);
+    expect(await readCloudReadingConsent(h.db, PHARM, 'pat-unknown')).toBe(false);
     h.close();
   });
 });

@@ -197,7 +197,8 @@ describe('POST /v1/read/prescription', () => {
     const b = (await res.json()) as CloudPrescriptionResponse & { reply?: string };
     expect(b.reply).toBeUndefined();
     expect(b.items).toHaveLength(1); // the junk row is not an item
-    expect(b.items[0]?.quantity.uncertain).toBe(true); // an absurd quantity is flagged, not trusted
+    expect(b.items[0]?.quantity.value).toBeNull(); // an absurd quantity is left blank, not passed on
+    expect(b.notes.join(' ')).toMatch(/quantity could not be read as a sensible number/);
     expect(b.notes).toContain('The photo contains text addressed to the reader; it was ignored.');
     // The rules are in the system prompt, and the image is called untrusted data there.
     expect(h.calls[0]?.system).toMatch(/untrusted DATA/);
@@ -214,9 +215,9 @@ describe('POST /v1/read/prescription', () => {
     expect(four.h.calls).toHaveLength(0);
   });
 
-  it('counts a free trial per prescription (all photos once) and says 402 when used up', async () => {
+  it('counts a free trial per prescription (all photos once) from the SAME monthly allowance as invoices, and says 402 when used up', async () => {
     const trial = signed({ features: ['pos'] });
-    const e = env({ TRIAL_PRESCRIPTIONS_PER_MONTH: '1', ALLOW_TEST_LICENCE: undefined });
+    const e = env({ TRIAL_INVOICES_PER_MONTH: '1', ALLOW_TEST_LICENCE: undefined });
     const first = await read([JPEG, JPEG], e, trial, 'sess-rx-0001');
     expect(first.res.status).toBe(200);
     const body = (await first.res.json()) as CloudPrescriptionResponse;
@@ -230,7 +231,7 @@ describe('POST /v1/read/prescription', () => {
     );
     expect(again.status).toBe(402);
     expect(((await again.json()) as CloudErrorBody).error.code).toBe('allowance_exhausted');
-    const none = await read([JPEG], env({ TRIAL_PRESCRIPTIONS_PER_MONTH: '0' }), trial);
+    const none = await read([JPEG], env({ TRIAL_INVOICES_PER_MONTH: '0' }), trial);
     expect(none.res.status).toBe(402);
     expect(((await none.res.json()) as CloudErrorBody).error.code).toBe('not_entitled');
   });
@@ -268,7 +269,7 @@ describe('POST /v1/read/prescription', () => {
     const trial = signed({ features: ['pos'] });
     const h = harness();
     h.script(() => ({ ok: false, kind: 'error', message: 'down', latencyMs: 1 }));
-    const e = env({ TRIAL_PRESCRIPTIONS_PER_MONTH: '1' });
+    const e = env({ TRIAL_INVOICES_PER_MONTH: '1' });
     const res = await handleRequest(
       await post('/v1/read/prescription', form({ licence: trial })),
       e,
@@ -308,5 +309,43 @@ describe('POST /v1/read/prescription', () => {
     const res = await handleRequest(await post('/v1/read/prescription', form({})), env(), h.deps);
     expect(res.status).toBe(502);
     expect(JSON.stringify(await res.json())).not.toContain('cannot help');
+  });
+
+  it('shares one monthly allowance with invoices: an invoice read uses up the prescription read', async () => {
+    const trial = signed({ features: ['pos'] });
+    const e = env({ TRIAL_INVOICES_PER_MONTH: '1' });
+    const h = harness();
+    h.script(() =>
+      ok({ supplier: 'S', invoice_number: 'I', invoice_date: null, total: null, lines: [] }),
+    );
+    const inv = await handleRequest(
+      await post('/v1/read/invoice', form({ licence: trial, session: 'sess-inv-0001' })),
+      e,
+      h.deps,
+    );
+    expect(inv.status).toBe(200);
+    h.script(() => ok(RX));
+    const rx = await handleRequest(
+      await post('/v1/read/prescription', form({ licence: trial })),
+      e,
+      h.deps,
+    );
+    expect(rx.status).toBe(402);
+    expect(((await rx.json()) as CloudErrorBody).error.code).toBe('allowance_exhausted');
+  });
+
+  it('leaves negative, fractional and absurd whole numbers blank with a note', () => {
+    const r = normalizePrescription(
+      {
+        ...RX,
+        patient: { ...RX.patient, age: f(-3) },
+        items: [{ ...RX.items[0], quantity: f(2.5), repeats: f(99) }],
+      },
+      NOW,
+    );
+    expect(r.patient.age.value).toBeNull();
+    expect(r.items[0]?.quantity.value).toBeNull();
+    expect(r.items[0]?.repeats.value).toBeNull();
+    expect(r.notes.filter((n) => /sensible number/.test(n))).toHaveLength(3);
   });
 });

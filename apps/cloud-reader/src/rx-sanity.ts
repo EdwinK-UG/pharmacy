@@ -63,13 +63,17 @@ function textField(v: unknown): CloudField<string> {
   return out(cleanText(r.v), r.c);
 }
 
-function wholeField(v: unknown, max: number): CloudField<number> {
+function wholeField(v: unknown, max: number, notes: string[], what: string): CloudField<number> {
   const r = raw(v);
   const n = toNumber(r.v);
   if (n === null) return out<number>(null, 0);
-  // A fraction or an absurd quantity is not a count of tablets: keep it, but flag it.
-  const ok = Number.isInteger(n) && n >= 0 && n <= max;
-  return out(ok ? n : Math.round(n), r.c, !ok);
+  // A fraction, a negative or an absurd number is not a count of tablets or years: it is left blank
+  // with a note (never passed on to the form), so Confirm cannot fail on a value nobody typed.
+  if (!Number.isInteger(n) || n < 0 || n > max) {
+    notes.push(`The ${what} could not be read as a sensible number. Enter it by hand.`);
+    return out<number>(null, 0);
+  }
+  return out(n, r.c);
 }
 
 function dateField(v: unknown, nowMs: number, notes: string[]): CloudField<string> {
@@ -84,7 +88,7 @@ function dateField(v: unknown, nowMs: number, notes: string[]): CloudField<strin
   return out(d, r.c, future);
 }
 
-function itemOf(v: unknown): CloudPrescriptionItem | null {
+function itemOf(v: unknown, notes: string[]): CloudPrescriptionItem | null {
   if (!isRec(v)) return null;
   const item: CloudPrescriptionItem = {
     drug: textField(v['drug']),
@@ -93,8 +97,8 @@ function itemOf(v: unknown): CloudPrescriptionItem | null {
     dose: textField(v['dose']),
     frequency: textField(v['frequency']),
     duration: textField(v['duration']),
-    quantity: wholeField(v['quantity'], 10_000),
-    repeats: wholeField(v['repeats'], 24),
+    quantity: wholeField(v['quantity'], 10_000, notes, 'quantity'),
+    repeats: wholeField(v['repeats'], 24, notes, 'number of repeats'),
   };
   // A row with no drug and no quantity is not an item (a heading, a scribble).
   return item.drug.value === null && item.quantity.value === null ? null : item;
@@ -108,7 +112,7 @@ export function normalizePrescription(answer: Rec, nowMs: number): PrescriptionR
   const patient = isRec(answer['patient']) ? answer['patient'] : {};
   const items = (Array.isArray(answer['items']) ? answer['items'] : [])
     .slice(0, MAX_ITEMS)
-    .map(itemOf)
+    .map((i) => itemOf(i, notes))
     .filter((i): i is CloudPrescriptionItem => i !== null);
   if (Array.isArray(answer['items']) && answer['items'].length > MAX_ITEMS) {
     notes.push(`Only the first ${String(MAX_ITEMS)} items are shown. Check the rest by hand.`);
@@ -127,7 +131,7 @@ export function normalizePrescription(answer: Rec, nowMs: number): PrescriptionR
     date: dateField(answer['date'], nowMs, notes),
     patient: {
       name: textField(patient['name']),
-      age: wholeField(patient['age'], 130),
+      age: wholeField(patient['age'], 130, notes, 'age'),
       address: textField(patient['address']),
     },
     items,

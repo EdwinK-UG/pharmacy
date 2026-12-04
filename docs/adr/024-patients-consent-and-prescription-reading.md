@@ -195,11 +195,31 @@ owner action and does not record an access per patient.
   erased (§6); purging after the period is not built here.
 - **The photo is not in the ledger.** An immutable, synced, backed-up op log must not carry
   hundreds of KB per prescription, and erasure and retention must be able to remove a photo. So the
-  op holds `imageSha256`, and the resized JPEG (base64, at most 4 MB) is in `prescription_images`
-  (not a projection: a rebuild leaves it alone; it is in backups like every table; it is left out of
-  the JSON data export, which carries the structured rows). The command layer refuses an op that
-  names a photo that is not in the store. Only the **first** photo of up to three is kept with the
-  record (a limitation; the paper stays with the pharmacist).
+  op holds `imageSha256`, and the photo is in `prescription_images` (not a projection: a rebuild
+  leaves it alone; it is in backups like every table; it is left out of the JSON data export, which
+  carries the structured rows). The command layer refuses an op that names a photo that is not in the
+  store. Only the **first** photo of up to three is kept with the record (the paper stays with the
+  pharmacist).
+- **The photo and its record are written in one transaction** (`recordPrescription`: the image row is
+  inserted inside the op's own transaction, after the permission check and before the guards), so a
+  refused or failed record leaves no photo behind. A start-up sweep (`sweepOrphanPrescriptionImages`)
+  removes any photo no prescription refers to (a crash, or an older build).
+- **The archive copy is smaller than what is read.** The cloud read uses the 1600 px image; the copy
+  kept is shrunk to about 1200 px and stepped down (quality 0.8, 0.65, then 1000 px and 800 px) until
+  it is at most about **380 KB** (`archive-copy.ts`). It is stored as **base64 TEXT**, not a BLOB,
+  because the backup snapshot format has no binary type (about 507 KB of text per photo at the
+  ceiling). **Measured size:** the 380 KB ceiling is enforced by the ladder and tested; the typical
+  size of a real prescription photo is **not yet measured on real paper** (only synthetic test
+  images) **[VALIDATE: measure in the pilot]**. At the ceiling, 1,000 prescriptions add about
+  0.5 GB to the database and to every backup; a purge after the 5 years is not built here.
+- **Viewing the photo is audited.** The patient's prescription list has **View photo**, which goes
+  through `viewPrescriptionImage`: needs `patients.view` and writes a `patient.accessed` op (scope
+  `prescriptions`) before it returns the photo. `loadPrescriptionImage` (no audit) is internal and for
+  tests only.
+- **Supplies.** `prescription.dispensed` is counted by a sale only when at least one cart line is a
+  product the pharmacist matched to the prescription (§11); if the op is refused (already fully
+  dispensed) the sale stays and the screen says it was not counted. **Repeat dispensing from a stored
+  record is not built**: a repeat is a new sale in which the pharmacist adds the items again.
 - An erased patient's prescriptions stay; the erase dialog says how many and until when.
 - The per-patient record file (§7) includes the patient's prescriptions (structured, not the photo).
 
@@ -214,20 +234,35 @@ stateless API request. A photo of a prescription is health data, and it leaves U
 provider's servers **[VALIDATE]: the DPPA cross-border basis (adequacy or the patient's explicit
 consent, s.19) and the provider's data-processing terms with counsel before the pilot uses it.**
 
-Controls, all in the command layer or the Worker, not only in the screen:
-- **Only with the patient's consent.** The screen enables "Read online" only if the patient's
-  separate cloud-reading consent is on file, the shop and device use cloud reading, and the device is
-  online. The command bus also refuses to record a `cloud`-sourced prescription for a patient without
-  that consent (or with no patient). Withdrawing the consent stops further online reads; manual entry
-  stays.
-- **Only with the licence.** Same licence check, device proof, replay and per-photo binding, rate
-  limits, daily ceiling and monthly free-trial allowance as invoice reading (ADR-022), with its own
-  allowance (`TRIAL_PRESCRIPTIONS_PER_MONTH`, default 20; all photos of one prescription count once).
-  Without `cloud-reading` and over the allowance the Worker answers 402 and the screen says it is
-  part of DawaTill Plus.
+What each layer enforces, exactly (it is not all in one place, and the Worker cannot check consent):
+- **The client enforces consent before anything is uploaded.** `readPrescriptionInCloud` cannot be
+  called without a guard that reads the patient's cloud-reading consent **from the ledger** (and that
+  the record is not erased). It checks immediately before the photos are sent
+  (`consent_required`: no network call is made) and again when the answer is back
+  (`consent_withdrawn`: the answer is dropped and the form opens empty, as manual entry, with a
+  notice). Tests: no request without consent; withdrawal while the read runs.
+- **The command bus only stops a cloud-sourced record without consent.** It refuses
+  `prescription.recorded` with `source: cloud` for a patient without the consent (or with no
+  patient). `source` is **self-declared by the client**, not proof: it is derived from the read
+  result (a read that arrived is `cloud`, anything else is `manual`), and there is no control to
+  change it, but a modified client could say `manual`. The bus does not and cannot see an upload.
+- **The Worker cannot verify consent.** It checks the licence, device proof, replay, per-photo
+  binding, rate limits, daily ceiling and the monthly trial allowance (ADR-022), and keeps no image
+  and no text of the answer (a test checks the exact log fields, and that none of the prescription's
+  words appear in them). The consent is the pharmacy's duty, enforced by the client above.
 - **No offline reader exists for prescriptions.** When reading is not allowed or fails (any error,
-  timeout, or 402) the form opens empty with the photo beside it for typing. Nothing is ever lost or
+  timeout, or 402) the form opens empty with the photo beside it for typing. Nothing is lost or
   blocked.
+- **Zero retention is not claimed.** The model call is a stateless API request and DawaTill keeps
+  nothing, but that the provider keeps no copy for any period is **[VALIDATE: ZDR]**: it depends on
+  the provider terms and a zero-data-retention arrangement for the API account, the same open item as
+  ADR-022 item 5. The privacy notice says so.
+- **Who pays is the licence, not a choice on the screen.** Whether a read is a free-trial read or a
+  licensed one is decided by the owner's licence state at the Worker (a licence with `cloud-reading`,
+  or the trial allowance of a trial licence), never by a setting the cashier can change. Prescriptions
+  draw on the **same monthly allowance as invoices** (there is no separate prescription allowance;
+  all photos of one prescription count once). Without `cloud-reading` and over the allowance the
+  Worker answers 402 and the screen says it is part of DawaTill Plus.
 
 ### 10. The Worker endpoint
 
@@ -240,28 +275,47 @@ and address; items (drug, strength, form, dose, frequency, duration, quantity, r
   the image is to be copied, never obeyed; instruction-like text is ignored and noted), and the answer
   is **whitelisted again** in `rx-sanity.ts`: only the known fields are read, strings are trimmed,
   control characters removed and capped at 200 characters, numbers must be whole and sensible, the
-  date must be a real date (a future one is flagged), a row with no drug and no quantity is dropped,
-  and "signature" is `yes` only for exactly `yes`. A fooled model can fill the known fields and
+  date must be a real date (a future one is flagged), a number that is not a whole, sensible one
+  (a quantity of 1.5, a negative or absurd number) becomes empty with a note to enter it by hand
+  (never rounded), a row with no drug and no quantity is dropped, and "signature" is `yes` only for
+  exactly `yes`. A fooled model can fill the known fields and
   nothing else. Tests use a mocked provider and an injection fixture.
 - The prompts are versioned separately (`RX_PROMPT_VERSION`); the invoice and pack prompts, and the
   figures in ADR-022, are untouched.
+- **Cost.** A prescription photo is read by Sonnet 5.5: about **US$0.02 to 0.03 per photo**, up to
+  about **US$0.10 for three photos**. The trial allowance is shared with invoices, so a trial licence
+  costs at most about **US$2 a month** in reads. These are estimates from the invoice figures
+  (ADR-022), not billed amounts.
 
 ### 11. The review screen
 
 Photo beside the fields; the reader's unsure fields are amber until touched; the s.20 checklist
 (indelible, dated, signed, prescriber details, patient details, total amount and dose, not already
-fully dispensed, repeats with interval). **Indelible and signed are the pharmacist's own ticks**: the
-reader never ticks them (it only hints that it saw a signature). The checklist **advises and never
-blocks** (PLAN §3.1 principle 6: every regulatory rule is an owner setting, off by default); saving
-needs only one medicine. Nothing is saved before **Confirm**. On Confirm the photo is stored, the
-prescription recorded, and the **patient record is changed only by the fields the pharmacist ticks**
-(address; age as an estimated date of birth when none is on file), default off. On Sell, **Add items
-to cart** searches the catalogue for each line (best match, smallest unit) and reports lines it could
-not match; the sale then counts the supply against the prescription.
+fully dispensed, repeats with interval). **Indelible, signed and "not already dispensed" are the
+pharmacist's own ticks**: the reader never ticks them (it only hints that it saw a signature), and
+the software cannot know a paper was supplied elsewhere. Before Confirm the screen looks for a
+prescription this patient already has with the **same date and prescriber or the same medicines** and
+shows "possible duplicate: supplied n of m". If the name read from the prescription shares no word
+with the selected patient, an amber warning says so. The checklist **advises and never blocks**
+(PLAN §3.1 principle 6: every regulatory rule is an owner setting, off by default); saving needs only
+one medicine. Nothing is saved before **Confirm**. On Confirm the photo and the prescription are
+recorded together, and the **patient record is changed only by the fields the pharmacist ticks**
+(address; age as an estimated date of birth when none is on file), default off.
+
+**Add items to cart (Sell) is a match step, never a guess.** Each prescription line is shown with up
+to five catalogue candidates (strength, form, units). A candidate is **preselected only when its
+normalised strength and form both equal the line's** (`500 mg` equals `0.5 g`; `tabs` equals
+`tablet`); a top search hit of another strength or form is shown as "check" and not selected. The
+**unit is chosen by the pharmacist** (a unit is preselected only when its name is the line's form);
+the smallest unit is never assumed. Every line is **confirmed or skipped**, and nothing enters the
+cart until all are decided. The chosen products are recorded on the prescription
+(`prescription.items_matched`, needs `sale.create`). The cashier still sees stock blocks and FEFO as
+usual.
 
 **Phone link seam.** The Phone link (ADR-023) carries `invoice` and `pack` items today. `PrescriptionFlow`
 takes `initialFiles`, which is where a future `prescription` item kind from the phone would enter. No
-relay or protocol change is made here.
+relay or protocol change is made here. **Follow-up (tracked):** add a `prescription` item kind to the
+Phone link relay so a phone photo can start this flow.
 
 ### Part B alternatives considered
 
@@ -320,5 +374,6 @@ relay or protocol change is made here.
   need the same consent as health fields (they are treated as personal, not health, here).
 - `[VALIDATE]` the Uganda number ranges accepted (mobile `7xxxxxxxx`, landline `3`/`4`).
 - `[VALIDATE]` the cross-border basis and provider terms for sending a prescription photo to the
-  Anthropic API (§9); retention and pseudonymisation after the 5 years (not built); keeping all photos,
-  not only the first.
+  Anthropic API, and zero data retention (ZDR, §9); retention and pseudonymisation after the 5 years
+  (not built); keeping all photos, not only the first; the real-photo size of the archive copy (§8).
+- Phone link: a `prescription` item kind so a phone photo can start the flow (§11).

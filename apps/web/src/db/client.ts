@@ -2,6 +2,7 @@ import {
   CommandBus,
   countOwedErasures,
   finishPendingErasures,
+  sweepOrphanPrescriptionImages,
   rebuildProjections,
   seedBaseCatalogue,
 } from '@dawa/core';
@@ -112,23 +113,30 @@ let ledgerPromise: Promise<AppLedgerHandle> | null = null;
  * Uses native Tauri SQLite (WAL + synchronous=FULL) inside the desktop shell (ADR-002),
  * and SQLite-WASM over OPFS SAH-pool in the browser PWA.
  */
-/** Finishes erasures a restore left owed. Never throws: a failure stays owed and shows as a warning. */
-async function retryOwedErasures(
-  db: DawaLedgerDb,
-  bus: CommandBus,
-  deviceId: string,
-): Promise<void> {
-  try {
-    if ((await countOwedErasures(db)) === 0) return;
-    await finishPendingErasures(db, bus, {
-      tenantId: 'ten-local',
-      branchId: 'br-main',
-      deviceId,
-      nowMs: Date.now(),
+/** The one erasure run in flight: start-up and "Retry now" share it, so they never run twice at once. */
+let owedRun: Promise<{ failed: string[] }> | null = null;
+
+/**
+ * Finishes erasures a restore left owed. Calls made while a run is going share its result. Never
+ * throws for a failing erasure (it stays owed and shows as a warning); returns the ids still owed.
+ */
+export function runOwedErasures(): Promise<{ failed: string[] }> {
+  if (!owedRun) {
+    owedRun = (async () => {
+      const { db, bus, deviceId } = await getAppLedger();
+      if ((await countOwedErasures(db)) === 0) return { failed: [] };
+      const r = await finishPendingErasures(db, bus, {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        nowMs: Date.now(),
+      });
+      return { failed: r.failed };
+    })().finally(() => {
+      owedRun = null;
     });
-  } catch {
-    // Stays owed; the warning on the Patients and Backups screens says so.
   }
+  return owedRun;
 }
 
 export function getAppLedger(): Promise<AppLedgerHandle> {
@@ -188,7 +196,12 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
 
       perfMark('ledger-ready');
       // Erasures a restore left owed are retried at every start (best effort, off the start-up path).
-      void retryOwedErasures(db, bus, deviceId);
+      // Off the start-up path, after the ledger is handed out (the run itself asks for it).
+      queueMicrotask(() => {
+        void runOwedErasures().catch(() => undefined);
+        // Photos no prescription refers to (a crash between writing and recording): best effort.
+        void sweepOrphanPrescriptionImages(db).catch(() => undefined);
+      });
       const handle: AppLedgerHandle = {
         db,
         bus,

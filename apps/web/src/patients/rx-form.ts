@@ -37,6 +37,8 @@ export interface RxForm {
   /** The pharmacist's own ticks: the reader never ticks these. */
   signed: boolean;
   indelible: boolean;
+  /** The pharmacist's tick: no "supplied" or endorsement mark on the paper. Never ticked for them. */
+  notSupplied: boolean;
   repeatsAllowed: string;
   repeatIntervalDays: string;
   notes: string;
@@ -78,6 +80,7 @@ export function emptyForm(): RxForm {
     patientAddress: '',
     signed: false,
     indelible: false,
+    notSupplied: false,
     repeatsAllowed: '0',
     repeatIntervalDays: '',
     notes: '',
@@ -173,6 +176,7 @@ export function draftFromForm(f: RxForm, timesDispensed = 0) {
     repeatsAllowed: int(f.repeatsAllowed) ?? 0,
     repeatIntervalDays: int(f.repeatIntervalDays),
     timesDispensed,
+    notAlreadySupplied: f.notSupplied,
   };
 }
 
@@ -301,21 +305,64 @@ export function patientFieldsFor(
   return fields;
 }
 
-/** Items that have a drug and a quantity: what "Add items to cart" can use. */
-export function cartRequests(
-  f: RxForm,
-): Array<{ query: string; qty: number; label: string; instructions: string }> {
-  return f.items.flatMap((i) => {
-    const qty = int(i.quantity);
-    if (i.drug.trim() === '' || qty === null || qty <= 0) return [];
-    const query = [i.drug, i.strength]
-      .map((x) => x.trim())
+/** A prescription line that can be matched to a product (`lineNo` is its 1-based place on the saved prescription). */
+export interface RxCartRequest {
+  lineNo: number;
+  query: string;
+  qty: number;
+  label: string;
+  drug: string;
+  strength: string;
+  form: string;
+  instructions: string;
+}
+
+/** Items that have a drug and a quantity: what "Add items to cart" can use. `lineNo` matches the saved items. */
+export function cartRequests(f: RxForm): RxCartRequest[] {
+  return f.items
+    .filter((i) => i.drug.trim() !== '')
+    .flatMap((i, idx) => {
+      const qty = int(i.quantity);
+      if (qty === null || qty <= 0) return [];
+      const query = [i.drug, i.strength]
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .join(' ');
+      const instructions = [i.dose, i.frequency, i.duration]
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .join(', ');
+      return [
+        {
+          lineNo: idx + 1,
+          query,
+          qty,
+          label: `${i.drug.trim()} ${i.strength.trim()}`.trim(),
+          drug: i.drug.trim(),
+          strength: i.strength.trim(),
+          form: i.form.trim(),
+          instructions,
+        },
+      ];
+    });
+}
+
+/** True when both names are known and, ignoring case, spacing and word order, they are not the same. */
+export function namesDiffer(onPaper: string, selected: string | null): boolean {
+  if (!selected) return false;
+  const words = (v: string) =>
+    v
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
       .filter(Boolean)
+      .sort()
       .join(' ');
-    const instructions = [i.dose, i.frequency, i.duration]
-      .map((x) => x.trim())
-      .filter(Boolean)
-      .join(', ');
-    return [{ query, qty, label: `${i.drug.trim()} ${i.strength.trim()}`.trim(), instructions }];
-  });
+  const a = words(onPaper);
+  const b = words(selected);
+  if (a === '' || b === '') return false;
+  if (a === b) return false;
+  // A shared word (a first or last name written alone) is close enough not to nag.
+  const aw = new Set(a.split(' '));
+  return !b.split(' ').some((w) => aw.has(w));
 }

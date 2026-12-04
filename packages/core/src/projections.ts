@@ -2357,6 +2357,19 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'prescription.items_matched': {
+      const p = validateOpPayload('prescription.items_matched', op.payload);
+      for (const m of p.matches) {
+        await trx
+          .updateTable('prescription_items')
+          .set({ product_id: m.productId })
+          .where('prescription_id', '=', p.prescriptionId)
+          .where('line_no', '=', m.lineNo)
+          .execute();
+      }
+      return;
+    }
+
     case 'prescription.dispensed': {
       const p = validateOpPayload('prescription.dispensed', op.payload);
       // One supply per op; a rebuild adds them up the same way (never "set to", so replay order

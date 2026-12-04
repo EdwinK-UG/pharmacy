@@ -30,8 +30,10 @@ Record each answer on the patient screen (Consents), with how you were asked.
    illness, and you can ask us to stop at any time.
 3. **"May we send a photo of your prescription to an online reading service to type it up for us?"**
    The photo goes over the internet to a computer service run by Anthropic, through the DawaTill reader, only to be read. It is
-   **not kept** by DawaTill or by the reading service's account for this purpose, and nobody looks at
-   it. This service is outside Uganda. **[VALIDATE with counsel: the legal basis for sending
+   **not kept** by DawaTill, and nobody at DawaTill looks at it. **[VALIDATE: ZDR: whether the
+   reading service keeps no copy at all depends on its terms and a zero-data-retention arrangement
+   for our account, not yet confirmed (ADR-022 open item 5). Do not promise "not kept" by the
+   service until it is.]** This service is outside Uganda. **[VALIDATE with counsel: the legal basis for sending
    personal data out of Uganda, and the wording to use.]** If you say no, the pharmacist types the
    prescription in by hand.
 
