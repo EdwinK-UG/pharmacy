@@ -1,4 +1,5 @@
 import {
+  finishPendingErasures,
   rebuildProjections,
   SYSTEM_PRINCIPAL_ID,
   verifyLedgerIntegrity,
@@ -180,6 +181,12 @@ export interface RestoreStamp {
   destination: 'file' | 'gdrive';
   keyCheck: string;
   keyring: BackupKeyring;
+  /**
+   * Patients this PC had erased before the backup replaced its data (ids only, no personal data).
+   * Written with the restore record, in the same transaction, so a power cut cannot lose them; the
+   * restore then erases them again (ADR-024 section 6).
+   */
+  carriedErasures?: readonly string[];
 }
 
 /**
@@ -209,6 +216,13 @@ export async function writeRestoreRows(
     })
     .onConflict((oc) => oc.column('restore_id').doNothing())
     .execute();
+  for (const patientId of r.carriedErasures ?? []) {
+    await trx
+      .insertInto('pending_erasures')
+      .values({ patient_id: patientId, restore_id: r.restoreId })
+      .onConflict((oc) => oc.column('patient_id').doNothing())
+      .execute();
+  }
   for (const [opId, digest] of Object.entries({ ...meta.redactedOps, ...extraRedacted })) {
     await trx
       .insertInto('redacted_ops')
@@ -337,6 +351,12 @@ export async function repairRestoreRecords(
       },
     );
     repaired += 1;
+  }
+  // An interrupted restore also leaves its carried erasures to apply.
+  try {
+    await finishPendingErasures(db, bus, ids);
+  } catch {
+    // Still owed: stays in `pending_erasures` and is retried; it must not block the owner's sign-in.
   }
   return repaired;
 }
