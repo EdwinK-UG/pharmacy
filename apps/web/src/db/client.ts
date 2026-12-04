@@ -32,7 +32,11 @@ function getOrCreateDeviceId(): string {
   try {
     const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
     if (existing) return existing;
-    const generated = `dev-web-${Math.random().toString(36).slice(2, 10)}`;
+    // 8 base-36 characters from the crypto generator: device ids must not collide between the
+    // devices of a pharmacy (their chains and receipt series are kept apart by them).
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    const generated = `dev-web-${Array.from(bytes, (b) => (b % 36).toString(36)).join('')}`;
     window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
     return generated;
   } catch {

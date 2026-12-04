@@ -54,6 +54,11 @@ export interface SyncTransport {
 export interface OpRelay {
   readonly kind: SyncTransport['kind'];
   /**
+   * Which log this is (`cloud:<url>:<licenceId>`, a hub's id): a cursor is a position in one log,
+   * so this device's position is kept per relay id (review #84).
+   */
+  readonly id: string;
+  /**
    * Appends this device's ops (consecutive seqs of its own chain). Returns the highest seq of
    * this device the relay now holds. The relay accepts an op only if it continues the chain it
    * holds for the device; a lower value than the last op sent means the relay holds a different op
@@ -73,6 +78,7 @@ export interface OpRelay {
 }
 
 export {
+  MAX_AHEAD_MS,
   SyncEngine,
   type SyncBlock,
   type SyncBlockReason,

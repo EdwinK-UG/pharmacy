@@ -37,6 +37,8 @@ export type SyncBlockReason =
   | 'invalid'
   /** A restore is half finished on this device: sync waits until it is (ADR-011 §5). */
   | 'restore_unfinished'
+  /** An op dated more than a day ahead of this device's clock (a wrong clock on either side). */
+  | 'clock'
   /** This device's own ops came from a backup with credentials removed: they cannot be shared. */
   | 'restored_ledger';
 
@@ -54,10 +56,15 @@ export interface SyncReport {
   pulled: number;
   /** Ops newly added to this ledger. */
   inserted: number;
-  /** Pages whose late ops made the ingest replay the projections. */
+  /** Pages whose late ops made the ingest replay the projections (only with `replay: 'now'`). */
   replays: number;
+  /** Stored ops wait for a replay (`CommandBus.replayIfDue`), to run when the till is idle. */
+  replayDue: boolean;
   blocked: SyncBlock | null;
 }
+
+/** An op dated further ahead than this is refused, with a `clock` block naming the device. */
+export const MAX_AHEAD_MS = 24 * 3600_000;
 
 export interface SyncEngineOptions {
   /** Ops per pull page asked from the relay. */
@@ -65,6 +72,11 @@ export interface SyncEngineOptions {
   /** Own ops per push request. */
   pushBatch?: number;
   now?: () => number;
+  /**
+   * `defer` (default): a needed projection replay is left due for an idle moment
+   * (`CommandBus.replayIfDue`), never run in the middle of a sale. `now`: replay during the pull.
+   */
+  replay?: 'now' | 'defer';
 }
 
 export interface SyncPosition {
@@ -79,6 +91,7 @@ export class SyncEngine {
   private readonly pageSize: number;
   private readonly pushBatch: number;
   private readonly now: () => number;
+  private readonly replay: 'now' | 'defer';
   private running: Promise<SyncReport> | null = null;
 
   constructor(
@@ -91,6 +104,7 @@ export class SyncEngine {
     this.pageSize = options.pageSize ?? 500;
     this.pushBatch = options.pushBatch ?? 500;
     this.now = options.now ?? Date.now;
+    this.replay = options.replay ?? 'defer';
   }
 
   /** Where this device stands with the relay (zero / null before the first round). */
@@ -99,7 +113,7 @@ export class SyncEngine {
       .selectFrom('sync_state')
       .selectAll()
       .where('device_id', '=', this.deviceId)
-      .where('transport', '=', this.relay.kind)
+      .where('relay_id', '=', this.relay.id)
       .executeTakeFirst();
     return {
       pullCursor: row?.pull_cursor ?? null,
@@ -135,7 +149,14 @@ export class SyncEngine {
   }
 
   private async round(): Promise<SyncReport> {
-    const report: SyncReport = { pushed: 0, pulled: 0, inserted: 0, replays: 0, blocked: null };
+    const report: SyncReport = {
+      pushed: 0,
+      pulled: 0,
+      inserted: 0,
+      replays: 0,
+      replayDue: false,
+      blocked: null,
+    };
     if ((await unfinishedRestoreIds(this.db)).length > 0) {
       report.blocked = {
         reason: 'restore_unfinished',
@@ -178,20 +199,21 @@ export class SyncEngine {
       if (accept.length > 0) {
         try {
           // The cursor moves in the SAME transaction as the ops, and only past a whole page.
-          const res = await this.bus.ingestRemoteOps(
-            accept.map(toOp),
-            this.now(),
-            block
+          const res = await this.bus.ingestRemoteOps(accept.map(toOp), this.now(), {
+            replay: this.replay,
+            maxAheadMs: MAX_AHEAD_MS,
+            ...(block
               ? {}
               : {
                   afterApply: async (trx) => {
-                    await upsertPosition(trx, this.deviceId, this.relay.kind, {
+                    await upsertPosition(trx, this.deviceId, this.relay, {
                       pullCursor: page.cursor,
                     });
                   },
-                },
-          );
+                }),
+          });
           report.inserted += res.inserted;
+          if (res.replayDue) report.replayDue = true;
           if (ownSeen > 0) await this.raisePushed(ownSeen);
           if (res.replayed) report.replays += 1;
           // Nothing new to insert means the ingest returned before `afterApply`.
@@ -322,7 +344,9 @@ export class SyncEngine {
         await this.savePosition({ pushedSeq: acceptedSeq });
       }
       if (acceptedSeq < last) {
-        // The relay holds a different op at the next position: two writers on one chain.
+        // Fewer accepted than sent. If the relay took some (a size cap), send the rest; if it took
+        // none, it holds a different op at the next position: two writers on one chain.
+        if (acceptedSeq > pushedSeq) continue;
         return {
           reason: 'fork',
           message:
@@ -339,27 +363,28 @@ export class SyncEngine {
   }
 
   private async savePosition(p: Partial<SyncPosition>): Promise<void> {
-    await upsertPosition(this.db, this.deviceId, this.relay.kind, p);
+    await upsertPosition(this.db, this.deviceId, this.relay, p);
   }
 }
 
 async function upsertPosition(
   db: Kysely<LedgerDatabase>,
   deviceId: string,
-  transport: string,
+  relay: Pick<OpRelay, 'id' | 'kind'>,
   p: Partial<SyncPosition>,
 ): Promise<void> {
   await db
     .insertInto('sync_state')
     .values({
       device_id: deviceId,
-      transport,
+      relay_id: relay.id,
+      transport: relay.kind,
       pull_cursor: p.pullCursor ?? null,
       pushed_seq: p.pushedSeq ?? 0,
       synced_at: p.syncedAt ?? null,
     })
     .onConflict((oc) =>
-      oc.columns(['device_id', 'transport']).doUpdateSet({
+      oc.columns(['device_id', 'relay_id']).doUpdateSet({
         ...(p.pullCursor !== undefined ? { pull_cursor: p.pullCursor } : {}),
         ...(p.pushedSeq !== undefined ? { pushed_seq: p.pushedSeq } : {}),
         ...(p.syncedAt !== undefined ? { synced_at: p.syncedAt } : {}),
@@ -370,6 +395,23 @@ async function upsertPosition(
 
 function classifyIngestError(err: unknown): SyncBlock {
   const message = err instanceof Error ? err.message : String(err);
+  const named = err as { name?: string; deviceId?: string; opId?: string };
+  if (named?.name === 'OpFromNewerAppError') {
+    return {
+      reason: 'update_app',
+      message: 'Another device has a newer version of the app. Update this device to keep in sync.',
+      ...(named.opId ? { opId: named.opId } : {}),
+      ...(named.deviceId ? { deviceId: named.deviceId } : {}),
+    };
+  }
+  if (named?.name === 'OpFromFutureError') {
+    return {
+      reason: 'clock',
+      message: `Changes from device ${named.deviceId ?? '?'} are dated more than a day ahead of this device's clock. Check the date and time on both devices.`,
+      ...(named.opId ? { opId: named.opId } : {}),
+      ...(named.deviceId ? { deviceId: named.deviceId } : {}),
+    };
+  }
   if (/hash-chain verification failed/i.test(message)) {
     return {
       reason: 'chain',

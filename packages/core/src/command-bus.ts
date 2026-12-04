@@ -44,10 +44,24 @@ import {
   guardProductNotRemoved,
   guardProductsActive,
 } from './product-lifecycle.js';
-import { HlcClock } from './hlc.js';
-import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
+import { HlcClock, parseHlc } from './hlc.js';
+import {
+  OP_PAYLOAD_SCHEMAS,
+  validateOpPayload,
+  type LedgerOpPayloadMap,
+  type LedgerOpType,
+  type Op,
+} from './ops.js';
 import { applyOpToProjections, replayProjections } from './projections.js';
-import { compareOpOrder, footprintsCommute, OP_SCHEMA_VERSION, opFootprint } from './sync-order.js';
+import {
+  compareOpOrder,
+  footprintsCommute,
+  OP_SCHEMA_VERSION,
+  opFootprint,
+  OpFromFutureError,
+  OpFromNewerAppError,
+  type Footprint,
+} from './sync-order.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
@@ -92,6 +106,8 @@ export interface LedgerCommand<T extends LedgerOpType = LedgerOpType> {
 export class CommandBus {
   private readonly clock: HlcClock;
   private seeded = false;
+  /** Highest PHYSICAL clock reading this device wrote an op at (not raised by other devices). */
+  private physicalHighMs = 0;
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -114,9 +130,13 @@ export class CommandBus {
     return readLicence(this.db, this.licence, this.deviceId, nowMs);
   }
 
-  /** How far the PC clock is behind the newest op this ledger has seen (0 if not behind). */
+  /**
+   * How far this device's clock is behind the latest time it has itself written an op at (0 if not
+   * behind): a clock wound back. Other devices' ops do not count, so a phone with a fast clock does
+   * not make the PC look wrong (review #84).
+   */
   clockBehindMs(nowMs: number = Date.now()): number {
-    return Math.max(0, this.clock.highestWallMs - nowMs);
+    return Math.max(0, this.physicalHighMs - nowMs);
   }
 
   /**
@@ -142,6 +162,24 @@ export class CommandBus {
       .orderBy('hlc', 'desc')
       .limit(1)
       .executeTakeFirst();
+    const physical = await executor
+      .selectFrom('sync_local')
+      .select('value')
+      .where('key', '=', `clock_high:${this.deviceId}`)
+      .executeTakeFirst();
+    if (physical) {
+      this.physicalHighMs = Math.max(this.physicalHighMs, Number(physical.value) || 0);
+    } else {
+      // A ledger from before this was recorded: this device's own newest op.
+      const own = await executor
+        .selectFrom('ops')
+        .select('hlc')
+        .where('device_id', '=', this.deviceId)
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (own?.hlc) this.physicalHighMs = Math.max(this.physicalHighMs, parseHlc(own.hlc).wallMs);
+    }
     if (maxRow?.hlc) {
       this.clock.seed(maxRow.hlc);
     }
@@ -503,7 +541,28 @@ export class CommandBus {
       const prevHash = lastOp?.hash ?? GENESIS_HASH;
       const nowMs = ctx.nowMs ?? Date.now();
       const id = generateUlid(nowMs);
-      const hlc = this.clock.tick(nowMs);
+      let hlc = this.clock.tick(nowMs);
+      // A local op must sort after everything stored (it is never "late"): a second bus on the same
+      // file, or a restore under this one, could otherwise slip one in without the commutation
+      // check (review #84). Re-seed and tick again if not.
+      const frontier = await trx
+        .selectFrom('ops')
+        .select('hlc')
+        .orderBy('hlc', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (frontier && frontier.hlc >= hlc) {
+        this.clock.seed(frontier.hlc);
+        hlc = this.clock.tick(nowMs);
+      }
+      if (nowMs > this.physicalHighMs) {
+        await trx
+          .insertInto('sync_local')
+          .values({ key: `clock_high:${this.deviceId}`, value: String(nowMs) })
+          .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
+          .execute();
+        this.physicalHighMs = nowMs;
+      }
       const schemaVersion = OP_SCHEMA_VERSION;
 
       const hash = await computeOpHash({
@@ -561,6 +620,30 @@ export class CommandBus {
     });
   }
 
+  /** True when stored ops wait for a projection replay (`ingestRemoteOps` with `replay: 'defer'`). */
+  async replayDue(): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('sync_local')
+      .select('key')
+      .where('key', '=', REPLAY_DUE_KEY)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
+   * Runs the deferred replay, if one is due: one transaction, so the till waits for it. Callers
+   * run it at an idle moment (no open cart). Returns true when it replayed.
+   */
+  async replayIfDue(): Promise<boolean> {
+    return this.db.transaction().execute(async (trx) => {
+      if (!(await isReplayDue(trx))) return false;
+      const pendingRestore = await readPendingRestoreRows(trx);
+      await replayProjections(trx);
+      if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
+      return true;
+    });
+  }
+
   /**
    * Ingests remote ops (full or incremental batches) in any arrival order.
    * Verifies each device's batch against its stored chain head and `seq` continuity,
@@ -576,12 +659,22 @@ export class CommandBus {
   async ingestRemoteOps(
     remoteOps: readonly Op[],
     nowMs: number = Date.now(),
-    options: VerifyChainOptions & {
-      /** Runs inside the ingest transaction after the ops are applied (a restore records redactions). */
-      afterApply?: (trx: Transaction<LedgerDatabase>) => Promise<void>;
-    } = {},
-  ): Promise<{ inserted: number; replayed: boolean; late: number }> {
-    if (remoteOps.length === 0) return { inserted: 0, replayed: false, late: 0 };
+    options: VerifyChainOptions & IngestOptions = {},
+  ): Promise<IngestResult> {
+    const none: IngestResult = { inserted: 0, replayed: false, late: 0, replayDue: false };
+    if (remoteOps.length === 0) return none;
+
+    // An op from a newer app is never applied with this build's rules (review #84, SHOULD 4):
+    // checked here, the one door every remote op goes through (sync and backup segments alike).
+    for (const op of remoteOps) {
+      if (!(op.type in OP_PAYLOAD_SCHEMAS) || op.schemaVersion > OP_SCHEMA_VERSION) {
+        throw new OpFromNewerAppError(op.id, op.deviceId, op.type);
+      }
+      if (options.maxAheadMs !== undefined) {
+        const ahead = parseHlc(op.hlc).wallMs - nowMs;
+        if (ahead > options.maxAheadMs) throw new OpFromFutureError(op.id, op.deviceId, ahead);
+      }
+    }
 
     return this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
@@ -605,7 +698,21 @@ export class CommandBus {
       }
 
       const newOps: Op[] = [];
+      // The same op twice in one delivery (a relay page overlap) is skipped, not taken for
+      // tampering; two DIFFERENT ops at one position are a fork (review #84, SHOULD 3).
+      const seen = new Map<string, Op>();
       for (const op of remoteOps) {
+        const key = `${op.deviceId}\u0000${String(op.seq)}`;
+        const twin = seen.get(key);
+        if (twin) {
+          if (twin.id !== op.id || twin.hash !== op.hash) {
+            throw new Error(
+              `Conflicting remote op at device=${op.deviceId} seq=${String(op.seq)}: ${twin.id}/${twin.hash} and ${op.id}/${op.hash} in one delivery`,
+            );
+          }
+          continue;
+        }
+        seen.set(key, op);
         const head = storedHeads.get(op.deviceId);
         if (head && op.seq <= head.seq) {
           const existing = await trx
@@ -624,7 +731,7 @@ export class CommandBus {
         newOps.push(op);
       }
 
-      if (newOps.length === 0) return { inserted: 0, replayed: false, late: 0 };
+      if (newOps.length === 0) return none;
 
       const check = await verifyHashChain(newOps, storedHeads, options);
       if (!check.valid) {
@@ -643,7 +750,14 @@ export class CommandBus {
         .executeTakeFirst();
       newOps.sort(compareOpOrder);
       const lateOps = frontier ? newOps.filter((op) => compareOpOrder(op, frontier) < 0) : [];
-      const replay = lateOps.length > 0 && !(await lateOpsCommute(trx, lateOps));
+      const footprintOf = options.footprint ?? opFootprint;
+      // Projections already wait for a replay: these ops join it rather than being applied to a
+      // state that is about to be thrown away.
+      const alreadyDue = await isReplayDue(trx);
+      const needsReplay =
+        alreadyDue || (lateOps.length > 0 && !(await lateOpsCommute(trx, lateOps, footprintOf)));
+      const deferReplay = needsReplay && options.replay === 'defer';
+      const replay = needsReplay && !deferReplay;
       const pendingRestore = replay ? await readPendingRestoreRows(trx) : null;
 
       let inserted = 0;
@@ -672,15 +786,25 @@ export class CommandBus {
           })
           .execute();
 
-        if (!replay) await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
+        if (!needsReplay) {
+          await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
+        }
         inserted += 1;
       }
       if (replay) {
         await replayProjections(trx);
         if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
+      } else if (deferReplay && !alreadyDue) {
+        // Durable, in the same transaction as the ops: a power cut cannot leave ops that no
+        // projection will ever show. `replayIfDue` (or any rebuild) clears it.
+        await trx
+          .insertInto('sync_local')
+          .values({ key: REPLAY_DUE_KEY, value: new Date(nowMs).toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
       }
       if (options.afterApply) await options.afterApply(trx);
-      return { inserted, replayed: replay, late: lateOps.length };
+      return { inserted, replayed: replay, late: lateOps.length, replayDue: deferReplay };
     });
   }
 }
@@ -743,10 +867,11 @@ async function writePendingRestoreRows(
 async function lateOpsCommute(
   trx: Transaction<LedgerDatabase>,
   lateOps: readonly Op[],
+  footprintOf: (op: Op) => Footprint | 'global',
 ): Promise<boolean> {
   const first = lateOps[0];
   if (!first) return true;
-  const lateFootprints = lateOps.map((op) => ({ op, fp: opFootprint(op) }));
+  const lateFootprints = lateOps.map((op) => ({ op, fp: footprintOf(op) }));
   if (lateFootprints.some((l) => l.fp === 'global')) return false;
   const after = await trx
     .selectFrom('ops')
@@ -759,10 +884,47 @@ async function lateOpsCommute(
     )
     .execute();
   for (const row of after) {
-    const fp = opFootprint({ type: row.type, payload: JSON.parse(row.payload) as unknown } as Op);
+    const fp = footprintOf({ type: row.type, payload: JSON.parse(row.payload) as unknown } as Op);
     for (const l of lateFootprints) {
       if (compareOpOrder(l.op, row) < 0 && !footprintsCommute(l.fp, fp)) return false;
     }
   }
   return true;
+}
+
+/** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
+export const REPLAY_DUE_KEY = 'replay_due';
+
+async function isReplayDue(trx: Transaction<LedgerDatabase>): Promise<boolean> {
+  const row = await trx
+    .selectFrom('sync_local')
+    .select('key')
+    .where('key', '=', REPLAY_DUE_KEY)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+export interface IngestOptions {
+  /** Runs inside the ingest transaction after the ops are applied (a restore records redactions). */
+  afterApply?: (trx: Transaction<LedgerDatabase>) => Promise<void>;
+  /**
+   * `defer`: when the projections must be replayed, store the ops and mark the replay due instead
+   * of replaying now (sync does this so a replay never runs mid-sale; `replayIfDue` runs it at an
+   * idle moment). Default `now`: replay in this transaction (restore, tests, tools).
+   */
+  replay?: 'now' | 'defer';
+  /** Refuse an op dated more than this far ahead of `nowMs` (sync passes a bound; a restore none). */
+  maxAheadMs?: number;
+  /** Tests only: a different footprint table (the negative controls weaken one entry). */
+  footprint?: (op: Op) => Footprint | 'global';
+}
+
+export interface IngestResult {
+  inserted: number;
+  /** The projections were replayed in this call. */
+  replayed: boolean;
+  /** New ops that sorted before an op already applied here. */
+  late: number;
+  /** A replay is (now) due: the new ops are stored but not shown until `replayIfDue`. */
+  replayDue: boolean;
 }

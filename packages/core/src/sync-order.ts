@@ -26,6 +26,32 @@ import type { Op } from './ops.js';
  */
 export const OP_SCHEMA_VERSION = 1;
 
+/** An op from a newer app (unknown type or envelope version): never applied with today's rules. */
+export class OpFromNewerAppError extends Error {
+  constructor(
+    readonly opId: string,
+    readonly deviceId: string,
+    readonly opType: string,
+  ) {
+    super(`Op ${opId} (${opType}) from device ${deviceId} needs a newer version of the app`);
+    this.name = 'OpFromNewerAppError';
+  }
+}
+
+/** An op dated further ahead of this device's clock than sync accepts (a wrong clock somewhere). */
+export class OpFromFutureError extends Error {
+  constructor(
+    readonly opId: string,
+    readonly deviceId: string,
+    readonly aheadMs: number,
+  ) {
+    super(
+      `Op ${opId} from device ${deviceId} is dated ${String(Math.round(aheadMs / 60_000))} min ahead of this device's clock`,
+    );
+    this.name = 'OpFromFutureError';
+  }
+}
+
 export interface OrderKey {
   hlc: string;
   id: string;
@@ -91,7 +117,9 @@ type Entry = readonly [string, AccessMode];
  *  - `unalloc:P`: the product's open no-stock sales (Q06), settled by deliveries in order;
  *  - `inflow:B`: positive movements into a batch, which a GRN merge averages its cost over;
  *  - `unit:P:L`: a pack unit's row (its sell price is also set by a GRN price suggestion);
- *  - `barcodes:P`, `code:C`: barcodes of a product, and who holds a code (codes are unique);
+ *  - `barcodes:P`: barcodes of a product; `barcode-codes`, `loccodes`: who holds which unique
+ *    code. One coarse key per uniqueness domain, because an op can free a code its payload does not
+ *    name (a re-pointed barcode, a renamed shelf, a removed product);
  *  - `reversal:S`: the first void or refund of a sale wins.
  * Anything not listed is `global`: a late one always makes the ingest replay.
  */
@@ -111,8 +139,10 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       return [[`setting:${s('key')}`, 'add']];
     case 'location.upserted': {
       const out: Entry[] = [[`location:${s('locationId')}`, 'create']];
-      // Location codes are unique per branch: who holds a code is first-wins.
-      if (fields.code !== undefined) out.push([`loccode:${String(fields.code)}`, 'rw']);
+      // Shelf codes are unique per branch and first-wins. Renaming a shelf (or moving it to another
+      // branch) also FREES its old code, which is not in the payload: so any op touching a code
+      // takes the one coarse key for all shelf codes (these ops are rare).
+      if (fields.code !== undefined || fields.branchId !== undefined) out.push(['loccodes', 'rw']);
       return out;
     }
     case 'product.upserted': {
@@ -127,11 +157,12 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
         [`lifecycle:${s('productId')}`, 'add'],
       ];
     case 'product.removed':
-      // Sticky, and frees the product's barcodes: order matters against everything on the product.
+      // Sticky, and frees the product's barcodes (codes another product may then claim).
       return [
         [`product:${s('productId')}`, 'need'],
         [`lifecycle:${s('productId')}`, 'rw'],
         [`barcodes:${s('productId')}`, 'rw'],
+        ['barcode-codes', 'rw'],
       ];
     case 'product_unit.upserted': {
       const out: Entry[] = [[`unit:${s('productId')}:${s('level')}`, 'add']];
@@ -139,9 +170,11 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       return out;
     }
     case 'product_barcode.upserted':
+      // Codes are unique across the catalogue and first-wins. Re-pointing a barcode row frees its
+      // old code, which is not in the payload: one coarse key for all codes (rare ops).
       return [
         [`barcodes:${s('productId')}`, 'add'],
-        [`code:${s('code')}`, 'rw'],
+        ['barcode-codes', 'rw'],
       ];
     case 'batch.status_changed':
       return [
@@ -193,6 +226,74 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       }
       return out;
     }
+    case 'wholesale.invoice_issued': {
+      // The sale, the document, ledger rows and signed orders are all rows keyed by this op's
+      // own ids; stock as for a retail sale.
+      const out: Entry[] = [
+        [`sale:${s('saleId')}`, 'create'],
+        [`doc:${s('documentId')}`, 'create'],
+      ];
+      for (const l of lines) if (!l.batchId) out.push([`unalloc:${l.productId}`, 'add']);
+      return out;
+    }
+    case 'wholesale.payment_received': {
+      // Adds to each document's paid total; the status is recomputed from the totals.
+      const out: Entry[] = [];
+      for (const a of (p.allocations ?? []) as { documentId: string }[]) {
+        out.push([`doc:${a.documentId}`, 'need'], [`docpaid:${a.documentId}`, 'add']);
+      }
+      return out;
+    }
+    case 'price_list.upserted':
+      return [[`price_list:${s('priceListId')}`, 'create']];
+    case 'price_list_item.set':
+      return [
+        [`pli:${s('priceListId')}:${s('productId')}:${s('unitLevel')}:${s('minQty')}`, 'add'],
+      ];
+    case 'alert_rule.set':
+    case 'alert_rule.removed':
+      return [[`alertrule:${s('kind')}:${s('scopeType')}:${String(p.scopeId ?? '')}`, 'add']];
+    case 'alert.raised':
+      // Raises of one alert commute (highest tier, then earliest HLC); a "downgraded" refresh
+      // rewrites the details of whatever is open, so it does not.
+      return [[`alert:${s('dedupeKey')}`, p.change === 'downgraded' ? 'rw' : 'add']];
+    case 'alert.resolved':
+    case 'alert.dismissed':
+      // Status moves (resolve, dismiss, re-raise) depend on what is open when they apply.
+      return [[`alert:${s('dedupeKey')}`, 'rw']];
+    case 'alert.read': {
+      // The first read time is kept per alert and person.
+      const ids = (p.alertIds ?? []) as string[];
+      return ids.map((id): Entry => [`read:${id}:${s('userId')}`, 'rw']);
+    }
+    case 'notification_pref.set':
+      return [[`notifpref:${s('userId')}:${s('alertType')}`, 'add']];
+    case 'outbox.queued':
+      // One message per dedupe key: the first one queued wins.
+      return [
+        [`outbox:${s('outboxId')}`, 'create'],
+        [`outbox-dedupe:${s('dedupeKey')}`, 'rw'],
+      ];
+    case 'outbox.status_changed':
+      return [
+        [`outbox:${s('outboxId')}`, 'need'],
+        [`outboxstatus:${s('outboxId')}`, 'add'],
+      ];
+    case 'expiry.acknowledged':
+      // The highest tier wins, then the latest time, then the op id: a maximum, so any order.
+      return [[`expack:${s('batchId')}`, 'add']];
+    case 'backup.completed':
+      // The latest backup per destination (ties broken by backup id): a maximum.
+      return [[`backup:${s('destination')}`, 'add']];
+    case 'eula.accepted':
+      return [];
+    case 'duty.started':
+      return [[`duty:${s('dutyId')}`, 'create']];
+    case 'duty.ended':
+      return [
+        [`duty:${s('dutyId')}`, 'need'],
+        [`dutyend:${s('dutyId')}`, 'rw'],
+      ];
     case 'shift.opened':
       return [[`shift:${s('shiftId')}`, 'create']];
     case 'shift.closed':
