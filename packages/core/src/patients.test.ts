@@ -199,14 +199,16 @@ describe('contact templates (privacy on shared phones)', () => {
   });
 
   it('uses the first name and the shop name, and leaves the general message open to editing', () => {
-    const [refill, ready, general] = CONTACT_TEMPLATES;
-    expect(renderContactMessage(refill!, 'Jane Doe', 'Test Pharmacy')).toBe(
+    const tpl = (id: string) =>
+      CONTACT_TEMPLATES.find((t) => t.id === id) as (typeof CONTACT_TEMPLATES)[number];
+    const [refill, ready, general] = [tpl('refill_due'), tpl('rx_ready'), tpl('general')];
+    expect(renderContactMessage(refill, 'Jane Doe', 'Test Pharmacy')).toBe(
       'Hello Jane, this is Test Pharmacy. It may be time for your refill. Please call or visit us when convenient.',
     );
-    expect(renderContactMessage(ready!, 'Jane Doe', 'Test Pharmacy')).toContain(
+    expect(renderContactMessage(ready, 'Jane Doe', 'Test Pharmacy')).toContain(
       'ready for collection',
     );
-    expect(renderContactMessage(general!, 'Jane Doe', '').endsWith('your pharmacy. ')).toBe(true);
+    expect(renderContactMessage(general, 'Jane Doe', '').endsWith('your pharmacy. ')).toBe(true);
     expect(firstName('   ')).toBe('there');
   });
 
@@ -423,7 +425,7 @@ describe('reading patients', () => {
   it('gives a cashier name and phone only, never health columns', async () => {
     const h = await seeded();
     const rows = await searchPatients(h.db, CASH, 'jane');
-    expect(Object.keys(rows[0]!).sort()).toEqual(
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(
       ['active', 'consentContact', 'erased', 'id', 'lastContactedAt', 'name', 'phone'].sort(),
     );
     expect(JSON.stringify(rows)).not.toContain('penicillin');
@@ -548,7 +550,7 @@ describe('reading patients', () => {
       times.push(performance.now() - t0);
     }
     times.sort((a, b) => a - b);
-    expect(times[times.length - 1]!).toBeLessThan(50);
+    expect(times[times.length - 1] ?? Infinity).toBeLessThan(50);
     h.close();
   });
 });
@@ -599,8 +601,8 @@ describe('purchases linked to a patient', () => {
     expect(sale).toEqual({ patient_id: 'pat-1', customer_id: null });
     const history = await openPatientHistory(h.bus, h.db, h.ctx({ actorUserId: PHARM }), 'pat-1');
     expect(history).toHaveLength(1);
-    expect(history[0]!.lines).toEqual([{ productName: 'Testamol', qty: 10, unitLevel: 'tablet' }]);
-    expect(history[0]!.totalUgx).toBe(4000);
+    expect(history[0]?.lines).toEqual([{ productName: 'Testamol', qty: 10, unitLevel: 'tablet' }]);
+    expect(history[0]?.totalUgx).toBe(4000);
     h.close();
   });
 });
@@ -717,7 +719,7 @@ describe('erasure on request', () => {
   it('detects someone putting personal data back into a scrubbed op', async () => {
     const h = await erasable();
     const op = await erase(h, 'pat-1');
-    const victim = Object.keys(op.payload.scrubbedOps)[0]!;
+    const victim = Object.keys(op.payload.scrubbedOps)[0] as string;
     await h.db
       .updateTable('ops')
       .set({

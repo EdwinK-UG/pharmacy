@@ -821,3 +821,63 @@ export type _Db = LedgerDatabase;
 void createDawaDb;
 void NodeSqliteExecutor;
 void runLedgerMigrations;
+
+describe('patients in a backup (PT1)', () => {
+  it('restores patients, consents and an erased patient exactly, and the ledger still verifies', async () => {
+    const { l, keys } = await source();
+    const dispatch = (
+      type: 'patient.upserted' | 'patient.consent_recorded' | 'patient.erased',
+      payload: unknown,
+    ) => l.bus.dispatch({ type, payload } as never, l.ctx());
+    const now = new Date().toISOString();
+    await dispatch('patient.upserted', {
+      patientId: 'pat-keep',
+      createdAt: now,
+      fields: { name: 'Mary Keep', phone: '+256701000222' },
+    });
+    await dispatch('patient.consent_recorded', {
+      patientId: 'pat-keep',
+      kind: 'records',
+      granted: true,
+      how: 'verbal',
+      recordedAt: now,
+    });
+    await dispatch('patient.upserted', {
+      patientId: 'pat-keep',
+      fields: { allergiesText: 'made-up allergy' },
+    });
+    await dispatch('patient.upserted', {
+      patientId: 'pat-gone',
+      createdAt: now,
+      fields: { name: 'Jane Gone', phone: '+256772000111' },
+    });
+    await dispatch('patient.erased', {
+      patientId: 'pat-gone',
+      erasedAt: now,
+      basis: 'patient_request',
+      scrubbedOps: {},
+    });
+
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+
+    const rows = (db: Ledger['db']) =>
+      db.selectFrom('patients').selectAll().orderBy('id').execute();
+    expect(await rows(target.db)).toEqual(await rows(l.db));
+    const restored = await rows(target.db);
+    expect(restored.map((r) => r.name)).toEqual(['Erased patient', 'Mary Keep']);
+    expect(restored.find((r) => r.id === 'pat-keep')?.allergies_text).toBe('made-up allergy');
+
+    // The erased person's data is in neither copy of the history.
+    const text = (await target.db.selectFrom('ops').select('payload').execute())
+      .map((o) => o.payload)
+      .join('\n');
+    expect(text).not.toContain('Jane Gone');
+    expect(text).not.toContain('+256772000111');
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    await rebuildProjections(target.db);
+    expect(await rows(target.db)).toEqual(await rows(l.db));
+  });
+});

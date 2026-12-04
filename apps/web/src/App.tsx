@@ -50,6 +50,9 @@ const AuditView = lazy(() => import('./auth/AuditView.js').then((m) => ({ defaul
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
 );
+const PatientsView = lazy(() =>
+  import('./patients/PatientsView.js').then((m) => ({ default: m.PatientsView })),
+);
 const UsersView = lazy(() => import('./auth/UsersView.js').then((m) => ({ default: m.UsersView })));
 const ReceivingView = lazy(() =>
   import('./receiving/ReceivingView.js').then((m) => ({ default: m.ReceivingView })),
@@ -100,6 +103,7 @@ const SpikeHarness = __DAWA_ENABLE_SPIKES__
 type DeskMode =
   | 'retail_pos'
   | 'products'
+  | 'patients'
   | 'opening_count'
   | 'receiving'
   | 'wholesale_desk'
@@ -827,6 +831,17 @@ function AppShell() {
       icon: 'box',
     },
     { id: 'products', label: 'Products', testId: 'nav-products', area: 'stock', icon: 'tag' },
+    ...(auth.can('patients.lookup') || auth.can('patients.view')
+      ? [
+          {
+            id: 'patients',
+            label: 'Patients',
+            testId: 'nav-patients',
+            area: 'sales' as const,
+            icon: 'users' as const,
+          },
+        ]
+      : []),
     ...(wholesaleEnabled
       ? [
           {
@@ -1099,6 +1114,9 @@ function AppShell() {
                       }}
                       onGoProducts={() => setDesk('products')}
                     />
+                  ) : desk === 'patients' ? (
+                    // A new key per person: opened health details never survive a PIN switch or a lock.
+                    <PatientsView key={auth.user?.id ?? 'locked'} />
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (

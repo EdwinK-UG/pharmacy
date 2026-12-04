@@ -1,0 +1,194 @@
+import {
+  formatUgandaPhone,
+  parseUgandaPhone,
+  searchPatients,
+  type PatientListRow,
+} from '@dawa/core';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useAuth } from '../auth/context.js';
+import { getAppLedger } from '../db/client.js';
+import { Button, GlassPanel, Pill } from '../ui/components.js';
+import { addPatientBasics } from './data.js';
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/**
+ * The customer bar on Sell (F2). Typing searches the patients by name or phone; picking one links
+ * the sale to them and puts their name on the label. A new person is added by name and phone
+ * without leaving the till. Without `patients.lookup` it is the old free-text label, nothing more.
+ */
+export function SellPatientBar({
+  label,
+  patientId,
+  inputRef,
+  onChange,
+  onClose,
+}: {
+  label: string;
+  patientId: string | null;
+  inputRef: RefObject<HTMLInputElement | null>;
+  onChange: (label: string, patientId: string | null) => void;
+  onClose: () => void;
+}) {
+  const { user, can } = useAuth();
+  const enabled = can('patients.lookup') || can('patients.view');
+  const [hits, setHits] = useState<PatientListRow[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const seq = useRef(0);
+  const typed = patientId === null ? label.trim() : '';
+
+  useEffect(() => {
+    if (!enabled || typed.length < 2) {
+      setHits([]);
+      return;
+    }
+    const mine = (seq.current += 1);
+    const id = window.setTimeout(() => {
+      void (async () => {
+        const { db } = await getAppLedger();
+        const found = await searchPatients(db, user?.id, typed, { limit: 6 });
+        if (mine === seq.current) setHits(found);
+      })().catch(() => undefined);
+    }, 80);
+    return () => window.clearTimeout(id);
+  }, [typed, enabled, user?.id]);
+
+  const phoneCheck = newPhone.trim() === '' ? null : parseUgandaPhone(newPhone);
+
+  const startAdd = () => {
+    const looksLikePhone = /^[+\d\s()-]+$/.test(typed) && /\d{4}/.test(typed);
+    setNewName(looksLikePhone ? '' : typed);
+    setNewPhone(looksLikePhone ? typed : '');
+    setAdding(true);
+    setError(null);
+  };
+
+  const saveNew = async () => {
+    setError(null);
+    if (newName.trim() === '') return setError('A patient needs a name.');
+    if (phoneCheck && !phoneCheck.ok) return setError(phoneCheck.reason);
+    try {
+      const id = await addPatientBasics({
+        name: newName,
+        phoneE164: phoneCheck?.ok ? phoneCheck.e164 : null,
+      });
+      onChange(newName.trim(), id);
+      setAdding(false);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  return (
+    <GlassPanel className="space-y-2 px-4 py-2.5 text-xs" data-testid="pos-customer-bar">
+      <div className="flex flex-wrap items-center gap-3">
+        <label htmlFor="pos-customer" className="ds-field-label !mb-0">
+          Customer (Optional):
+        </label>
+        <input
+          ref={inputRef}
+          id="pos-customer"
+          type="text"
+          value={label}
+          onChange={(e) => onChange(e.target.value, null)}
+          placeholder={
+            enabled
+              ? 'Name or phone (leave blank for anonymous sale)'
+              : 'Name or phone (leave blank for anonymous sale)'
+          }
+          autoComplete="off"
+          className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
+        />
+        {patientId && (
+          <Pill tone="ok" data-testid="pos-patient-linked">
+            Patient linked
+          </Pill>
+        )}
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          Done
+        </Button>
+      </div>
+      {enabled && !patientId && hits.length > 0 && (
+        <ul
+          role="listbox"
+          aria-label="Matching patients"
+          className="space-y-1"
+          data-testid="pos-patient-hits"
+        >
+          {hits.map((h) => (
+            <li key={h.id}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={false}
+                data-testid="pos-patient-hit"
+                className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--st-ok-soft,rgba(0,0,0,0.05))]"
+                onClick={() => onChange(h.name, h.id)}
+              >
+                <span>{h.name}</span>
+                <span className="text-fg-3">
+                  {h.phone ? formatUgandaPhone(h.phone) : 'no phone'}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {enabled && !patientId && typed.length >= 2 && !adding && (
+        <Button size="sm" data-testid="pos-patient-new" onClick={startAdd}>
+          + Add “{typed}” as a new patient
+        </Button>
+      )}
+      {adding && (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          data-testid="pos-patient-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveNew();
+          }}
+        >
+          <div>
+            <label htmlFor="pos-np-name" className="ds-field-label">
+              Name
+            </label>
+            <input
+              id="pos-np-name"
+              data-testid="pos-np-name"
+              className="ds-input !min-h-9 !text-xs"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+          </div>
+          <div>
+            <label htmlFor="pos-np-phone" className="ds-field-label">
+              Phone
+            </label>
+            <input
+              id="pos-np-phone"
+              data-testid="pos-np-phone"
+              className="ds-input !min-h-9 !text-xs"
+              inputMode="tel"
+              value={newPhone}
+              onChange={(e) => setNewPhone(e.target.value)}
+            />
+          </div>
+          <Button type="submit" size="sm" variant="primary" data-testid="pos-np-save">
+            Save patient
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
+            Cancel
+          </Button>
+          {(error ?? (phoneCheck && !phoneCheck.ok ? phoneCheck.reason : null)) && (
+            <span role="alert" className="text-[var(--st-expired-ink)]">
+              {error ?? (phoneCheck && !phoneCheck.ok ? phoneCheck.reason : '')}
+            </span>
+          )}
+        </form>
+      )}
+    </GlassPanel>
+  );
+}

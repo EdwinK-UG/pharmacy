@@ -56,6 +56,7 @@ import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Icon } from '../ui/Icon.js';
+import { SellPatientBar } from '../patients/SellPatientBar.js';
 import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
@@ -203,6 +204,8 @@ export function RetailPos({
   // Optional customer bar (F2)
   const [customerOpen, setCustomerOpen] = useState(false);
   const [customerLabel, setCustomerLabel] = useState('');
+  // The retail patient picked on the customer bar (PT1); null for an anonymous or typed-label sale.
+  const [patientId, setPatientId] = useState<string | null>(null);
 
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
   // A scanned pack whose batch is not on record: it may be a recalled or never-received batch, so
@@ -791,7 +794,9 @@ export function RetailPos({
                   number: receiptNumber,
                   channel: 'retail',
                   cashierId: cashier.id,
-                  customerId: customerLabel.trim() || null,
+                  // A picked patient is linked by id: their name is not copied into the sale record.
+                  customerId: patientId ? null : customerLabel.trim() || null,
+                  patientId,
                   shiftId: activeShiftId,
                   subtotalUgx: summary.subtotalUgx as number,
                   discountUgx: summary.discountUgx as number,
@@ -890,6 +895,7 @@ export function RetailPos({
         await persistActiveDraft([]);
         setPayments([]);
         setCustomerLabel('');
+        setPatientId(null);
         setCustomerOpen(false);
         setTenderOpen(false);
         setStatusBanner(
@@ -951,6 +957,7 @@ export function RetailPos({
       discountUgx,
       roundingStep,
       customerLabel,
+      patientId,
       activeShiftId,
       signedInUser?.id,
       tenant,
@@ -1672,23 +1679,16 @@ export function RetailPos({
 
       {/* Optional Customer Bar (F2) */}
       {customerOpen && (
-        <GlassPanel className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs">
-          <label htmlFor="pos-customer" className="ds-field-label !mb-0">
-            Customer (Optional):
-          </label>
-          <input
-            ref={customerInputRef}
-            id="pos-customer"
-            type="text"
-            value={customerLabel}
-            onChange={(e) => setCustomerLabel(e.target.value)}
-            placeholder="Name or phone (leave blank for anonymous sale)"
-            className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
-          />
-          <Button variant="ghost" size="sm" onClick={() => setCustomerOpen(false)}>
-            Done
-          </Button>
-        </GlassPanel>
+        <SellPatientBar
+          label={customerLabel}
+          patientId={patientId}
+          inputRef={customerInputRef}
+          onChange={(label, id) => {
+            setCustomerLabel(label);
+            setPatientId(id);
+          }}
+          onClose={() => setCustomerOpen(false)}
+        />
       )}
 
       {/* Alerts */}
