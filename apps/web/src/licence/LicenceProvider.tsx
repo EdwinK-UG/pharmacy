@@ -68,6 +68,10 @@ async function installTestLicenceIfNeeded(
   readout: LicenceReadout,
 ): Promise<boolean> {
   if (!__DAWA_TEST_MODE__) return false;
+  // A device joining a pharmacy waits for that pharmacy's licence (the PC adds it to the test
+  // licence and the cloud hands it over): a test licence of its own would list only itself, and
+  // the two devices would refuse each other's changes.
+  if (pendingJoin()) return false;
   const s = readout.status.state;
   if (s !== 'unlicensed' && s !== 'unactivated' && s !== 'invalid') return false;
   if (testInstallAttempts >= 3) return false;

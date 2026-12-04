@@ -84,6 +84,21 @@ export function readQuotas(env: Env): SyncQuotas {
   };
 }
 
+/**
+ * The same signed licence: equal signatures (each covers the canonical body, so formatting of the
+ * file does not matter). Unreadable text is never the same.
+ */
+function sameLicence(a: string, b: string | null): boolean {
+  if (b === null) return false;
+  try {
+    const sa = (JSON.parse(a) as { sig?: unknown }).sig;
+    const sb = (JSON.parse(b) as { sig?: unknown }).sig;
+    return typeof sa === 'string' && sa.length > 0 && sa === sb;
+  } catch {
+    return false;
+  }
+}
+
 function reply(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -659,7 +674,7 @@ export class TenantSync {
     if (held !== null && v.licence.revision === held) {
       // A no-op only for the very licence the relay holds: another licence signed with the same
       // revision number (a vendor working from a stale file) would skip the bound check.
-      if (json === (await core.newestLicence())) return reply(200, { revision: held });
+      if (sameLicence(json, await core.newestLicence())) return reply(200, { revision: held });
       return reply(409, {
         error: {
           code: 'revision_conflict',

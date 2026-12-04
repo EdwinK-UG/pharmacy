@@ -250,6 +250,8 @@ interface PairingRow {
 export interface PairingState {
   state: 'waiting' | 'claimed' | 'used' | 'expired';
   device?: string;
+  /** The claimant's public key (not secret; only the till that showed the code reads this). */
+  pubKey?: string;
   refused: number;
 }
 
@@ -1406,7 +1408,12 @@ export class TenantSyncCore {
     if (!row || row.exp <= now) return { state: 'expired', refused: 0 };
     const refused = row.refused ?? 0;
     if (row.device === undefined) return { state: 'waiting', refused };
-    return { state: row.used ? 'used' : 'claimed', device: row.device, refused };
+    return {
+      state: row.used ? 'used' : 'claimed',
+      device: row.device,
+      ...(row.pubKey ? { pubKey: row.pubKey } : {}),
+      refused,
+    };
   }
 
   /**

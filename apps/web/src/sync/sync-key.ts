@@ -95,6 +95,11 @@ export function onSyncSecretChanged(listener: () => void): () => void {
   return () => secretListeners.delete(listener);
 }
 
+/** Restarts sync on this device (it picks up a licence this device re-signed, test builds). */
+export function restartSync(): void {
+  for (const l of secretListeners) l();
+}
+
 export function saveSyncSecret(secret: SyncSecret): boolean {
   if (!isValidKey(secret.key)) throw new Error('Not a sync key');
   const ok = write(STORE_KEY, secret);
