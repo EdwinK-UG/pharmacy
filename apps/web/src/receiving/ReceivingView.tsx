@@ -577,6 +577,15 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const isLowConf = (lineIndex: number, field: CellFieldName): boolean =>
     lowConfKeySet.has(`${String(lineIndex)}:${field}`);
 
+  /** The text as read, when a row number was removed from the name ("13 Curamol Tabs"). */
+  const removedRowNumber = (lineIndex: number, description: string): string | null => {
+    const raw = confidences.find(
+      (c) => c.lineIndex === lineIndex && c.field === 'description',
+    )?.rawText;
+    if (!raw || raw === description) return null;
+    return raw.replace(/^\d{1,3}[.)-]?\s+/, '').trim() === description.trim() ? raw : null;
+  };
+
   async function handleCreateSupplier() {
     const name = newSupplierName.trim();
     if (!name) return;
@@ -1942,6 +1951,26 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             lowConf={isLowConf(idx, 'description')}
                             onChange={(v) => updateLine(idx, { description: v })}
                           />
+                          {removedRowNumber(idx, line.description) && (
+                            <div
+                              data-testid={`grn-line-was-${String(idx)}`}
+                              className="text-[11px] text-slate-500"
+                            >
+                              was: {removedRowNumber(idx, line.description)}{' '}
+                              <button
+                                type="button"
+                                data-testid={`grn-line-was-undo-${String(idx)}`}
+                                className="underline"
+                                onClick={() =>
+                                  updateLine(idx, {
+                                    description: removedRowNumber(idx, line.description) ?? '',
+                                  })
+                                }
+                              >
+                                Undo
+                              </button>
+                            </div>
+                          )}
                           <select
                             data-testid={`grn-line-product-${String(idx)}`}
                             value={line.matchedProductId ?? ''}
