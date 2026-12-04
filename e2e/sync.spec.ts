@@ -68,6 +68,12 @@ async function routeRelay(
   await context.routeWebSocket(/reader\.dawatill\.app/, (ws) => ws.close());
 }
 
+/** `SYNC_SHOTS=1` saves screenshots for the PR (docs/screenshots/sy3b). */
+async function shot(page: Page, name: string): Promise<void> {
+  if (!process.env['SYNC_SHOTS']) return;
+  await page.screenshot({ path: `docs/screenshots/sy3b/${name}.png` });
+}
+
 async function syncNow(page: Page): Promise<void> {
   await goTo(page, 'nav-devices');
   await page.getByTestId('sync-now').click();
@@ -94,6 +100,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await goTo(pc, 'nav-devices');
   await pc.getByTestId('add-device').click();
   await expect(pc.getByTestId('add-device-qr').locator('svg')).toBeVisible();
+  await shot(pc, '1-pc-add-device');
   await pc.getByText('Cannot scan? Show the link').click();
   const link = await pc.getByTestId('add-device-link').inputValue();
   expect(link).toMatch(/\?join=.*#k=[A-Za-z0-9_-]{43}$/);
@@ -114,6 +121,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   });
   await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
   await expect(phone.getByTestId('join-banner')).toContainText('Titanium Family Medicare');
+  await shot(phone, '2-phone-join');
   // The key left the address bar at once.
   expect(phone.url()).not.toContain('#k=');
 
@@ -132,6 +140,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
 
   // It downloads the pharmacy, then offers sign-in with the PC's users (no first-run setup).
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
+  await shot(phone, '3-phone-sign-in-after-download');
   await signInOwner(phone);
   await phone.getByTestId('nav-products').click();
   await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
@@ -168,6 +177,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   // Both devices list each other.
   await goTo(pc, 'nav-devices');
   await expect(pc.getByTestId('devices-view')).toContainText('2 of 3 seats');
+  await shot(pc, '4-pc-devices-synced');
 
   await pcCtx.close();
   await phoneCtx.close();
