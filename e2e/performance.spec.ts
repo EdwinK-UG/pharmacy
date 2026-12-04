@@ -37,6 +37,7 @@ declare global {
       days: number;
       salesPerDay: number;
     }) => Promise<{ name: string; barcode: string }[]>;
+    __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{ ops: number; ms: number }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
     __perfScan?: (codes: string[]) => Promise<number[]>;
   }
@@ -339,6 +340,16 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     coldThrottled.toReadyMs,
     `cold start to ready-to-sell (budget ${String(COLD_READY_BUDGET_MS)} ms), main thread throttled`,
   ).toBeLessThan(COLD_READY_BUDGET_MS);
+
+  // Sync (ADR-025, SY4): a late op from another device that does not commute replays every
+  // projection in one write transaction. Printed, not asserted: it decides how long the till must be
+  // idle first, and the pilot PC and phone measurements are the go/no-go (RUNBOOK §16).
+  const replay = await page.evaluate(async () => {
+    if (!window.__DAWA_TEST_SYNC_REPLAY__) throw new Error('sync replay hook missing');
+    return window.__DAWA_TEST_SYNC_REPLAY__();
+  });
+  results['syncReplayX1'] = replay;
+  console.log('[PERF_SYNC_REPLAY]', JSON.stringify(replay));
 
   console.log('[PERF_SUMMARY]', JSON.stringify(results));
 });

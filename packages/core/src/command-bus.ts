@@ -53,7 +53,9 @@ import {
   type LedgerOpType,
   type Op,
 } from './ops.js';
-import { applyOpToProjections, replayProjections } from './projections.js';
+import { applyOpToProjections, replayProjections, scrubPatientOps } from './projections.js';
+import { canonicalJson } from './canonical.js';
+import { scrubbedUpsertPayload } from './patients.js';
 import {
   compareOpOrder,
   footprintsCommute,
@@ -61,6 +63,7 @@ import {
   opFootprint,
   OpFromFutureError,
   OpFromNewerAppError,
+  UnvouchedScrubError,
   type Footprint,
 } from './sync-order.js';
 import { generateUlid } from './ulid.js';
@@ -743,7 +746,12 @@ export class CommandBus {
 
       if (newOps.length === 0) return none;
 
-      const check = await verifyHashChain(newOps, storedHeads, options);
+      // Erasure on request (ADR-024 section 6) rewrites `patient.upserted` payloads after the
+      // fact; such an op verifies only by the digest a chained `patient.erased` op recorded.
+      const erases = await erasesFor(trx, newOps);
+      const scrubbedOps = scrubVouchers(erases, newOps, options.scrubbedOps);
+      await refuseUnvouchedPlaceholders(newOps, scrubbedOps);
+      const check = await verifyHashChain(newOps, storedHeads, { ...options, scrubbedOps });
       if (!check.valid) {
         throw new Error(
           `Remote op hash-chain verification failed (${check.errors.length} error(s): ${check.errors[0]?.reason ?? 'unknown'})`,
@@ -770,6 +778,7 @@ export class CommandBus {
       const replay = needsReplay && !deferReplay;
       const pendingRestore = replay ? await readPendingRestoreRows(trx) : null;
 
+      const newIds = new Set(newOps.map((o) => o.id));
       let inserted = 0;
       for (const op of newOps) {
         const validatedPayload = validateOpPayload(op.type, op.payload);
@@ -801,6 +810,13 @@ export class CommandBus {
         }
         inserted += 1;
       }
+      // An original that reaches this device after its erase (two relays, a late device): the
+      // personal data is scrubbed on arrival, before any projection or replay reads it.
+      for (const erase of erases) {
+        if (Object.keys(erase.scrubbedOps).some((id) => newIds.has(id))) {
+          await scrubPatientOps(trx, erase);
+        }
+      }
       if (replay) {
         await replayProjections(trx);
         if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
@@ -816,6 +832,73 @@ export class CommandBus {
       if (options.afterApply) await options.afterApply(trx);
       return { inserted, replayed: replay, late: lateOps.length, replayDue: deferReplay };
     });
+  }
+}
+
+type ErasePayload = LedgerOpPayloadMap['patient.erased'];
+
+/** The `patient.erased` ops stored here and in this delivery: the only vouchers for a scrub. */
+async function erasesFor(
+  trx: Transaction<LedgerDatabase>,
+  newOps: readonly Op[],
+): Promise<ErasePayload[]> {
+  const stored = await trx
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'patient.erased')
+    .execute();
+  return [
+    ...stored.map((r) => JSON.parse(r.payload) as ErasePayload),
+    ...newOps.filter((o) => o.type === 'patient.erased').map((o) => o.payload as ErasePayload),
+  ];
+}
+
+/**
+ * `op id -> placeholder digest` for the delivered ops an erase may vouch for: a `patient.upserted`
+ * of the erased patient itself. Whatever else an erase names (a sale, another patient's op: a
+ * forged or damaged erase) gets no voucher and keeps its full content-hash check.
+ */
+function scrubVouchers(
+  erases: readonly ErasePayload[],
+  newOps: readonly Op[],
+  extra: ReadonlyMap<string, string> | undefined,
+): Map<string, string> {
+  const byId = new Map(newOps.map((o) => [o.id, o]));
+  const out = new Map(extra ?? []);
+  for (const erase of erases) {
+    for (const [id, digest] of Object.entries(erase.scrubbedOps)) {
+      const named = byId.get(id);
+      if (
+        named?.type === 'patient.upserted' &&
+        (named.payload as { patientId?: string }).patientId === erase.patientId
+      ) {
+        out.set(id, digest);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * A delivered `patient.upserted` that is exactly the erased placeholder, does not match its own
+ * hash, and has no voucher: its erase has not arrived yet (or never will: then it is tampering,
+ * which the caller decides after looking further).
+ */
+async function refuseUnvouchedPlaceholders(
+  newOps: readonly Op[],
+  vouchers: ReadonlyMap<string, string>,
+): Promise<void> {
+  for (const op of newOps) {
+    if (op.type !== 'patient.upserted' || vouchers.has(op.id)) continue;
+    const p = op.payload as { patientId?: unknown; createdAt?: unknown };
+    if (typeof p.patientId !== 'string') continue;
+    const placeholder = scrubbedUpsertPayload(
+      p.patientId,
+      typeof p.createdAt === 'string' ? p.createdAt : undefined,
+    );
+    if (canonicalJson(op.payload) !== canonicalJson(placeholder)) continue;
+    if ((await computeOpHash(op)) === op.hash) continue; // a genuine op that happens to match
+    throw new UnvouchedScrubError(op.id, op.deviceId);
   }
 }
 

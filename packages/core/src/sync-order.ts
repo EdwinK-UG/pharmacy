@@ -52,6 +52,22 @@ export class OpFromFutureError extends Error {
   }
 }
 
+/**
+ * A `patient.upserted` op arrived already scrubbed (an erasure on request, ADR-024 section 6) and
+ * no `patient.erased` op vouching for it is here yet. The device that erased it offline sends the
+ * erase later in its own chain, possibly in the next relay page: the caller pulls further before
+ * calling it tampering.
+ */
+export class UnvouchedScrubError extends Error {
+  constructor(
+    readonly opId: string,
+    readonly deviceId: string,
+  ) {
+    super(`Scrubbed patient op ${opId} from device ${deviceId} has no erase vouching for it yet`);
+    this.name = 'UnvouchedScrubError';
+  }
+}
+
 export interface OrderKey {
   hlc: string;
   id: string;

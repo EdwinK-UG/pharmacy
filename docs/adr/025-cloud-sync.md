@@ -173,19 +173,24 @@ building from the same ops holds.
 - **Erasure on request** (ADR-024, patients): `patient.erased` scrubs the payloads of earlier
   `patient.upserted` ops in place, keeping their stored hashes, and lists them with the digest of
   the placeholder; only a chained erase op vouches for a scrubbed op. Under sync:
-  - a device pushes ops as stored, so a scrubbed op can reach another device. The receiving ingest
-    must verify it by chain link and digest when a `patient.erased` op in the same delivery or
-    already in its ledger vouches for it, as the integrity check does, and a forged "erase" that
-    lists a non-patient op must vouch for nothing;
-  - an erase arriving from another device re-applies the scrub on the receiving device (it is
-    `global`, so a late one replays), so every copy converges to the scrubbed state;
+  - a device pushes ops as stored, so a scrubbed op can reach another device. The ingest verifies
+    it by chain link and the placeholder digest when a `patient.erased` op, already stored or in
+    the same delivery, names it AND it is a `patient.upserted` of that erase's own patient. An
+    erase that names anything else (a sale, another patient's record: forged or damaged) vouches
+    for nothing, so that op keeps its full content-hash check and the device stops with `chain`
+    (SY4, `ingestRemoteOps`; tests in `packages/sync/src/engine.test.ts`, including a forged erase);
+  - a device that erased offline sends the erase later in its own chain, possibly in a later relay
+    page. A placeholder with no voucher yet raises `UnvouchedScrubError`; the engine then reads the
+    next pages together with this one (up to 20,000 ops) before calling it tampering;
+  - an erase arriving from another device re-applies the scrub on the receiving device, and an
+    original that arrives after its erase is scrubbed on arrival, before any projection reads it.
+    The erase also drops the patient's field times, so the eraser, every other device and a rebuild
+    hold the same rows;
   - the cloud relay still holds the original ops in ciphertext; only the pharmacy's devices hold the
     key.
-  - **Blocking: cloud sync is not switched on for any pharmacy until both ship:** the scrubbed-op
-    verification in the ingest (with tests), and the relay re-upload of erased ranges (ADR-026).
-    Until then an erased op would stop every other device with a `chain` block, and the relay
-    would keep erased personal data. Whichever of the patients change and this one merges second
-    adds the verification.
+  - **Blocking: cloud sync is not switched on for any pharmacy until** the relay re-uploads erased
+    ranges (ADR-026). The scrubbed-op verification has shipped (SY4); until the re-upload ships,
+    the relay keeps erased personal data (encrypted).
 - **Document numbers**: still `<TYPE>-<4 chars of the device id>-<seq>`. When the ledger shows
   another device whose id ends in the same 4 characters, the device switches to its last 8
   (`documentPrefix`). Device ids are now 8 base-36 characters from the crypto generator; the odds of
@@ -433,9 +438,6 @@ Implements PLAN §3.4 as written, with these refinements:
 - Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
   tests; a wrong footprint would make devices diverge. The randomised test and the automated
   negative controls are the guard.
-- Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
-  a test; a wrong footprint would make devices diverge. The randomised test and the negative
-  controls are the guard.
 - The two numbering edge cases above (numbers printed before two look-alike devices first synced).
 
 ### Follow-up / Validation

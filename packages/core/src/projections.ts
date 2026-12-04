@@ -85,7 +85,7 @@ export async function patientScrubDigest(patientId: string, createdAt?: string):
   return sha256Hex(canonicalJson(scrubbedUpsertPayload(patientId, createdAt)));
 }
 
-async function scrubPatientOps(
+export async function scrubPatientOps(
   trx: DbOrTrx,
   p: LedgerOpPayloadMap['patient.erased'],
 ): Promise<void> {
@@ -2400,6 +2400,14 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .where('id', '=', p.patientId)
         .execute();
       await trx.deleteFrom('patient_contacts').where('patient_id', '=', p.patientId).execute();
+      // The field times came from the original payloads here but from the placeholders on a
+      // device that only ever saw them scrubbed (and on a rebuild): drop them so every device
+      // holds the same. An erased patient takes no further edits, so nothing needs them.
+      await trx
+        .deleteFrom('entity_field_hlc')
+        .where('entity_type', '=', 'patient')
+        .where('entity_id', '=', p.patientId)
+        .execute();
       await scrubPatientOps(trx, p);
       return;
     }

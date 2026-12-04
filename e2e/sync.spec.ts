@@ -336,3 +336,89 @@ test('both devices sell while offline; after sync both show the same stock (ADR-
   await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - 2 * sold);
   await pair.close();
 });
+
+async function quickAdd(page: Page, brand: string, barcode: string): Promise<void> {
+  await goTo(page, 'nav-products');
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill(brand);
+  await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await page.getByTestId('qa-strength').fill('250');
+  await page.getByTestId('qa-price').fill('1500');
+  await page.getByTestId('qa-barcode').fill(barcode);
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('catalogue-list')).toContainText(brand);
+}
+
+test('a barcode given to two products offline: the late change waits for the open cart, then both devices warn (ADR-025 SY4)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const CODE = '6009900000017';
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+
+  // Offline, the phone gives the code to one new product, then the PC to another.
+  pair.pcLink.down = true;
+  pair.phoneLink.down = true;
+  await quickAdd(phone, 'Sim Beta Syrup', CODE);
+  await quickAdd(pc, 'Sim Alpha Drops', CODE);
+
+  // The phone's change reaches the cloud; the PC has a customer at the till.
+  pair.phoneLink.down = false;
+  await syncUntilClean(phone);
+  await pc.keyboard.press('Alt+r');
+  await openShiftOnPos(pc);
+  const search = pc.getByTestId('pos-search-input');
+  await search.fill('pcm');
+  await expect(pc.getByTestId('pos-search-results')).toContainText('Panadol');
+  await pc.keyboard.press('Enter');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 2,500');
+
+  // Back online with the cart open: the phone's earlier claim arrives late and needs a replay,
+  // which must wait. The till keeps working and the dot says why the change is not shown yet.
+  pair.pcLink.down = false;
+  await expect(pc.getByTestId('sync-chip')).toHaveAttribute(
+    'aria-label',
+    'Changes from other devices show when the till is free',
+    { timeout: 60_000 },
+  );
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  await shot(pc, '5-pc-replay-waits-for-cart');
+  await expect(async () => {
+    await pc.keyboard.press('F9');
+    await expect(pc.getByTestId('pos-status-banner')).toContainText('completed', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 20_000 });
+
+  // The cart is closed: Sync now shows the phone's changes at once, and both list the clash.
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) {
+    await goTo(page, 'nav-devices');
+    const conflicts = page.getByTestId('sync-conflicts');
+    await expect(conflicts).toContainText(`Barcode ${CODE} was given to two products`, {
+      timeout: 30_000,
+    });
+    // The first claim (the phone's, made earlier) is kept.
+    await expect(conflicts).toContainText('Scanning it finds Sim Beta Syrup');
+    await expect(conflicts).toContainText('Give Sim Alpha Drops its own barcode');
+  }
+  await shot(pc, '6-pc-conflict-listed');
+
+  // Scanning the contested code adds neither product: the cashier is told to search by name.
+  for (const page of [pc, phone]) {
+    await page.keyboard.press('Alt+r');
+    const box = page.getByTestId('pos-search-input');
+    await expect(box).toBeVisible();
+    await box.fill(CODE);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('pos-safety-alert')).toContainText(
+      'this barcode was given to two different products',
+    );
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
+  }
+  await pair.close();
+});

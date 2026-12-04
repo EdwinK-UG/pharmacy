@@ -11,6 +11,7 @@ import {
   describeSyncStatus,
   getSyncStatus,
   onRemoteChanges,
+  REMOVED_DEVICE_MESSAGE,
   SyncService,
   unsyncableDeviceId,
   type SyncStatus,
@@ -325,6 +326,52 @@ describe('deferred replay at idle moments', () => {
       pcSync.stop();
     } finally {
       await pc.db.destroy();
+      await phone.db.destroy();
+    }
+  });
+});
+
+describe('licence cut-off', () => {
+  it('a device removed from the licence stops with plain words and keeps its unsent changes', async () => {
+    const phone = await ledger('dev-web-ph000003');
+    try {
+      await phone.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: 'p9', fields: { brandName: 'Sim C' } } },
+        {
+          tenantId: 'ten-local',
+          branchId: 'br-main',
+          deviceId: 'dev-web-ph000003',
+          actorUserId: 'usr-1',
+        },
+      );
+      const refused = (): never => {
+        const err = new Error(
+          'This computer has an old copy of the licence. Load the current licence file.',
+        ) as Error & { status: number };
+        err.name = 'SyncHttpError';
+        err.status = 403;
+        throw err;
+      };
+      let asked = 0;
+      const sync = new SyncService({
+        ...phone,
+        deviceId: 'dev-web-ph000003',
+        relay: { id: 'cloud:test', kind: 'cloud', push: refused, pull: refused },
+        manual: true,
+        // The newest revision does not list this phone: nothing to install.
+        onOldLicence: async () => {
+          asked += 1;
+          return false;
+        },
+      });
+      sync.start();
+      await sync.run();
+      expect(asked).toBe(1);
+      expect(getSyncStatus().block).toEqual({ reason: 'licence', message: REMOVED_DEVICE_MESSAGE });
+      expect(getSyncStatus().pending).toBe(1);
+      expect(await phone.db.selectFrom('ops').select('id').execute()).toHaveLength(1);
+      sync.stop();
+    } finally {
       await phone.db.destroy();
     }
   });

@@ -306,6 +306,7 @@ function AppShell() {
       >;
       __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
       __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
+      __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{ ops: number; ms: number }>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
@@ -568,6 +569,23 @@ function AppShell() {
     // Performance CI (M14): fills the app's own ledger with the §4.1 reference pharmacy (20,000
     // products with stock; optionally sales history) through the same projections the app uses, then
     // hands back a few stocked products with barcodes for the measurements to scan and search for.
+    // Performance CI (SY4): one deferred sync replay of the whole ledger, as a late op from another
+    // device triggers it (ADR-025 §Consequences), timed in this browser.
+    win.__DAWA_TEST_SYNC_REPLAY__ = async () => {
+      const { db, bus } = await getAppLedger();
+      const ops = await db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('sync_local')
+        .values({ key: 'replay_due', value: new Date().toISOString() })
+        .onConflict((oc) => oc.column('key').doNothing())
+        .execute();
+      const t0 = performance.now();
+      await bus.replayIfDue();
+      return { ops: Number(ops.n), ms: Math.round(performance.now() - t0) };
+    };
     win.__DAWA_TEST_SEED_20K__ = async (o) => {
       const handle = await getAppLedger();
       await generateDemoCatalogueAndSales(handle.db, {

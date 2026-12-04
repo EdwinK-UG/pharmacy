@@ -127,6 +127,10 @@ function httpRefusal(err: unknown): { status: number; message: string } | null {
     : null;
 }
 
+/** Shown on a device the vendor removed from the licence (ADR-025 §7, licence cut-off). */
+export const REMOVED_DEVICE_MESSAGE =
+  "This device is no longer on the pharmacy's licence, so it cannot sync. Changes made here and not yet sent stay on this device. To use it again, add it from another device with Add a phone or another computer, or ask DawaTill.";
+
 export class SyncService {
   readonly engine: SyncEngine;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -220,15 +224,18 @@ export class SyncService {
       const refusal = httpRefusal(err);
       if (refusal && (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)) {
         // The newer revision lists this device too: install it, and the provider restarts sync.
-        if (/old copy of the licence/i.test(refusal.message) && (await this.tryNewerLicence())) {
-          return;
-        }
+        const oldCopy = /old copy of the licence/i.test(refusal.message);
+        if (oldCopy && (await this.tryNewerLicence())) return;
         publish({
           state: 'idle',
           offline: false,
           block: {
             reason: 'licence',
-            message: `The cloud refused this device: ${refusal.message}`,
+            // No newer revision lists this device: it was removed from the licence (a lost or
+            // replaced till). Its changes not yet sent stay on it; nothing is deleted.
+            message: oldCopy
+              ? REMOVED_DEVICE_MESSAGE
+              : `The cloud refused this device: ${refusal.message}`,
           },
         });
       } else {
