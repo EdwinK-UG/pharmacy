@@ -66,7 +66,7 @@ async function timedSale(d: SimDevice): Promise<number> {
   n += 1;
   const id = String(n);
   const lines = [0, 1, 2].map((k) => {
-    const p = PRODUCTS[(n * 3 + k) % PRODUCTS.length]!;
+    const p = `prod-${String((n * 3 + k) % PRODUCTS.length)}`;
     return {
       lineId: `sl-${id}-${String(k)}`,
       productId: p,
@@ -108,7 +108,7 @@ async function timedSale(d: SimDevice): Promise<number> {
 
 const pct = (xs: number[], q: number): number => {
   const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor(q * s.length))]!;
+  return s[Math.min(s.length - 1, Math.floor(q * s.length))] ?? NaN;
 };
 
 describe('[PERF] sale latency with the checkpoint journal on and off', () => {

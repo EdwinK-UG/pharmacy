@@ -2876,9 +2876,11 @@ export async function replayProjections(
   const rows = await q.orderBy('hlc', 'asc').orderBy('id', 'asc').execute();
   const report = options.onProgress;
   report?.(0, rows.length);
-  for (let i = 0; i < rows.length; i++) {
-    await applyOpToProjections(trx, rowToOp(rows[i]!));
-    if (report && (i + 1) % REPLAY_PROGRESS_EVERY === 0) report(i + 1, rows.length);
+  let done = 0;
+  for (const row of rows) {
+    await applyOpToProjections(trx, rowToOp(row));
+    done += 1;
+    if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, rows.length);
   }
   if (report && rows.length % REPLAY_PROGRESS_EVERY !== 0) report(rows.length, rows.length);
   // Every stored op is now shown: a replay sync deferred is no longer due.

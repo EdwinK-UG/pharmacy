@@ -3,6 +3,7 @@
  * end-to-end encrypted with the pharmacy's sync key. Registered at start-up; `SyncProvider` uses it
  * once a licence with cloud sync and the sync key are on this device.
  */
+import { isScrubPlaceholder } from '@dawa/core';
 import { createDeviceProof, verifyLicence, type LicenceDevice } from '@dawa/licensing';
 import {
   asOpRelay,
@@ -12,7 +13,9 @@ import {
   memoryStateStore,
   type ChainedSyncOp,
   type DeviceProofSigner,
+  type HeadFinding,
 } from '@dawa/sync';
+import { ledgerHeads } from './heads.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -118,6 +121,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
     formerDevices: ctx.formerDevices ?? [],
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
+    // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
+    // scrubbed, so the relay takes it in place of the original it recorded as erased.
+    isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
   });
   const relay = asOpRelay(transport);
   return {
@@ -130,6 +136,18 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // "Something new": the relay's socket, or a poll when there is none (ADR-026).
     subscribe: (onNew) => relay.subscribe(() => onNew()),
     createPairingToken: () => transport.createPairingToken(),
+    checkHeads: async (): Promise<HeadFinding[]> => {
+      // Compare first (it checks this till's last beacon was kept), then publish the new one.
+      const beacons = await transport.readBeacons();
+      const asked = beacons.flatMap((b) =>
+        Object.entries(b.devices).map(([device, h]) => ({ device, seq: h.seq })),
+      );
+      const { db } = await getAppLedger();
+      const local = await ledgerHeads(db, asked);
+      const findings = await transport.compareBeacons(local);
+      await transport.publishBeacon(local.view);
+      return findings;
+    },
   };
 }
 

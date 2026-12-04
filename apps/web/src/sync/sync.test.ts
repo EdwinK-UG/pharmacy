@@ -5,17 +5,19 @@
 import { CommandBus, type CommandContext } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
-import { MemoryRelay } from '@dawa/sync';
+import { MemoryRelay, type HeadFinding } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
 import {
   describeSyncStatus,
   getSyncStatus,
+  HEADS_EVERY_MS,
   onRemoteChanges,
   REMOVED_DEVICE_MESSAGE,
   SyncService,
   unsyncableDeviceId,
   type SyncStatus,
 } from './service.js';
+import { describeHeadFindings, ledgerHeads } from './heads.js';
 import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
 
 describe('join link', () => {
@@ -84,6 +86,7 @@ describe('sync status words', () => {
     replayPending: false,
     replaying: false,
     replayProgress: null,
+    headWarning: null,
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
@@ -354,7 +357,8 @@ describe('deferred replay at idle moments', () => {
       expect(await pcSync.replayIfIdle()).toBe(true);
       expect(seen.length).toBeGreaterThanOrEqual(2);
       expect(seen[0]).toMatchObject({ done: 0 });
-      expect(seen.at(-1)!.done).toBe(seen.at(-1)!.total);
+      const last = seen.at(-1);
+      expect(last?.done).toBe(last?.total);
       expect(getSyncStatus().replayProgress).toBeNull();
       const p = await pc.db
         .selectFrom('products')
@@ -641,6 +645,78 @@ describe('an open cart holds a replay back, on either desk (no isIdle override)'
       sync.stop();
     } finally {
       setCartOpen(false);
+      await pc.db.destroy();
+    }
+  });
+});
+
+describe('head beacons (ADR-026)', () => {
+  it('a clean round checks the beacons at most every 10 minutes and shows what they found', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const relay = new MemoryRelay();
+      const view = relay.view('dev-web-pc000001');
+      let checks = 0;
+      let findings: HeadFinding[] = [];
+      let now = 1_000_000;
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: {
+          ...view,
+          checkHeads: () => {
+            checks += 1;
+            return Promise.resolve(findings);
+          },
+        },
+        manual: true,
+        now: () => now,
+      });
+      sync.start();
+      await sync.run();
+      expect(checks).toBe(1);
+      expect(getSyncStatus().headWarning).toBeNull();
+      findings = [
+        { kind: 'fork', device: 'dev-web-ph000002', reportedBy: 'dev-web-ph000002', seq: 3 },
+      ];
+      now += 60_000;
+      await sync.run();
+      expect(checks).toBe(1); // not due yet
+      now += HEADS_EVERY_MS;
+      await sync.run();
+      expect(checks).toBe(2);
+      expect(getSyncStatus().headWarning).toMatch(/different changes/);
+      expect(describeSyncStatus(getSyncStatus(), now)).toMatchObject({ tone: 'bad' });
+      sync.stop();
+    } finally {
+      await pc.db.destroy();
+    }
+  });
+
+  it('the ledger side names each device head and the hash at a position another till saw', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      for (const b of ['Sim A', 'Sim B']) {
+        await pc.bus.dispatch(
+          { type: 'product.upserted', payload: { productId: 'p1', fields: { brandName: b } } },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId: 'dev-web-pc000001',
+            actorUserId: 'usr-1',
+          },
+        );
+      }
+      const ops = await pc.db.selectFrom('ops').select(['seq', 'hash']).orderBy('seq').execute();
+      const heads = await ledgerHeads(pc.db, [{ device: 'dev-web-pc000001', seq: 1 }]);
+      const [first, second] = ops.map((o) => o.hash);
+      expect(heads.view).toEqual({ 'dev-web-pc000001': { seq: 2, hash: second } });
+      expect(heads.hashAt('dev-web-pc000001', 1)).toBe(first);
+      expect(heads.hashAt('dev-web-pc000001', 2)).toBe(second);
+      expect(heads.hashAt('dev-web-pc000001', 5)).toBeNull();
+      expect(heads.headOf('dev-other')).toBeNull();
+      expect(describeHeadFindings([])).toBeNull();
+    } finally {
       await pc.db.destroy();
     }
   });

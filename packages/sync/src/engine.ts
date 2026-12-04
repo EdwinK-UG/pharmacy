@@ -23,6 +23,14 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import type { ChainedSyncOp, OpRelay } from './index.js';
 
+/** The relay recorded an op as erased and this device sent the original (ADR-026 `erased_op`). */
+function isErasedOpRefusal(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'erased_op';
+}
+
+/** Internal marker: the push was refused as `erased_op`; pull and push again. */
+const ERASED_OP_REFUSED: SyncBlock = { reason: 'invalid', message: 'erased_op' };
+
 export type SyncBlockReason =
   /** An op from a newer app version (unknown type or envelope version): update this device. */
   | 'update_app'
@@ -169,27 +177,50 @@ export class SyncEngine {
       };
       return report;
     }
-    report.blocked = await this.pull(report);
-    if (report.blocked) return report;
+    // At most twice: a push the relay refuses as `erased_op` (it recorded an erasure this device
+    // has not pulled yet) pulls again, which brings the erase and scrubs the op here, then pushes
+    // the placeholder in its place (ADR-024 section 6, ADR-026).
+    for (let attempt = 0; ; attempt++) {
+      report.blocked = await this.pullThenPush(report);
+      if (report.blocked !== ERASED_OP_REFUSED) break;
+      if (attempt >= 1) {
+        report.blocked = {
+          reason: 'invalid',
+          message:
+            'The cloud refused a patient record this device holds as erased elsewhere. Sync will try again.',
+          deviceId: this.deviceId,
+        };
+        return report;
+      }
+    }
+    if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
+    return report;
+  }
+
+  private async pullThenPush(report: SyncReport): Promise<SyncBlock | null> {
+    const pulled = await this.pull(report);
+    if (pulled) return pulled;
     // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
     // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
     const unvouched = (await this.bus.pendingScrubs())[0];
     if (unvouched) {
-      report.blocked = {
+      return {
         reason: 'chain',
         message:
           'A patient record from another device was emptied without an erase that allows it. Contact support.',
         opId: unvouched.opId,
         deviceId: unvouched.deviceId,
       };
-      return report;
     }
     // An edit of a patient another device erased meanwhile is owed a follow-up erase: write it
     // before pushing, so this device's original never leaves it (ADR-024 section 6, ADR-025 §2).
     await this.finishOwedErasures();
-    report.blocked = await this.push(report);
-    if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
-    return report;
+    try {
+      return await this.push(report);
+    } catch (err) {
+      if (isErasedOpRefusal(err)) return ERASED_OP_REFUSED;
+      throw err;
+    }
   }
 
   private async finishOwedErasures(): Promise<void> {
