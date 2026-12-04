@@ -387,10 +387,14 @@ the 10 minutes, and once the licence lists one more device; "Show a new code" ma
 (`pairingJoinProof`: HMAC keyed with the token's hash over the licence, device id and public key,
 signed with the rest of the request). Before signing a further device into a cloud-sync licence, the
 vendor's tool (`dawa-licence sign-activation --relay`) asks the relay (`POST pairing/check`) whether
-that device, with that key, claimed a code the proof was made with; otherwise it refuses. A request
-without a proof (a device set up without a code) is signed only with `--no-pairing-check`, after the
-owner confirmed by phone. A photo of the code plus a made-up activation request therefore gets no
-seat.
+that device, with that key, claimed a code the proof was made with; otherwise it refuses. It also refuses a
+code that was **contested** (another device tried it after the claim: whoever claimed first may be
+the photographer), printing the device id to confirm with the owner. A request without a proof (a
+device set up without a code), or a contested one the owner confirmed by phone, is signed only with
+`--no-pairing-check`. A request with a **new key for a device id the licence already lists** is
+refused outright unless `--replace-device-key` (with a loud warning): a device id is not secret (it
+is in every code), and signing would hand that device's seat, and the pharmacy's data, to the new
+key. A photo of the code plus a made-up activation request therefore gets no seat.
 
 **Change the sync key after a removal or a photographed code.** Every code carries the same
 pharmacy sync key: a new token is made each time, but the key is permanent until a rekey (ADR-026).

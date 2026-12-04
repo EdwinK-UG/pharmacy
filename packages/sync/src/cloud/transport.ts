@@ -1391,7 +1391,7 @@ export async function checkPairingClaim(input: {
   joinProof: string;
   kid?: string;
   fetch?: (request: Request) => Promise<Response>;
-}): Promise<{ claimed: boolean; used: boolean }> {
+}): Promise<{ claimed: boolean; used: boolean; refused: number }> {
   const doFetch = input.fetch ?? ((r: Request) => fetch(r));
   const body = JSON.stringify({
     licenceId: input.licenceId,
@@ -1412,7 +1412,7 @@ export async function checkPairingClaim(input: {
   } catch {
     throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
   }
-  if (res.status === 404) return { claimed: false, used: false };
+  if (res.status === 404) return { claimed: false, used: false, refused: 0 };
   if (!res.ok) {
     throw new SyncHttpError(
       res.status,
@@ -1420,8 +1420,13 @@ export async function checkPairingClaim(input: {
       'The pairing check failed',
     );
   }
-  const r = (await res.json()) as { claimed?: unknown; used?: unknown };
-  return { claimed: r.claimed === true, used: r.used === true };
+  const r = (await res.json()) as { claimed?: unknown; used?: unknown; refused?: unknown };
+  return {
+    claimed: r.claimed === true,
+    used: r.used === true,
+    // Other devices tried the code: do not sign without the owner (#88).
+    refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
+  };
 }
 
 export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {

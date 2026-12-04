@@ -230,7 +230,6 @@ export class TenantSync {
     const writes =
       op === 'push' ||
       op === 'pairing' ||
-      op === 'pairing/status' ||
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
       op === 'wipe';
@@ -560,15 +559,12 @@ export class TenantSync {
       now,
     );
     if (!pairing) return notFound();
-    const { row } = pairing;
-    const mine = row.device === deviceId && row.pubKey === pubKey;
-    if (row.device !== undefined && (!mine || row.used)) {
-      // Claimed by another device (or key), or already used: counted, so the till that showed
-      // the code can warn that someone else had it.
-      if (!mine) await core.refusePairing(pairing.key, row);
+    const claim = await core.claimOrRefusePairing(pairing.key, deviceId, pubKey, now);
+    if (!claim.claimed) {
+      if (claim.gone) return notFound();
       return refuse(409, 'pairing_used', 'This code was already used by another device');
     }
-    if (row.device === undefined) await core.claimPairing(pairing.key, deviceId, pubKey, now);
+    const { row } = claim;
     const json = await core.newestLicence();
     if (!json) return notFound();
     const v = verifyLicence(json, settings.licenceKeys, {

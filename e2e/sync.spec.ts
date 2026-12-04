@@ -246,7 +246,9 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
 
   // The vendor adds the phone (its request code) to the licence: the next revision. The request
   // proves the phone scanned the code (the vendor's tool checks that with the relay, #88).
-  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
+  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+    timeout: 30_000,
+  });
   const request = await phone.getByTestId('activation-request-code').inputValue();
   expect(parseActivationRequestCode(request).join).toMatch(/^[0-9a-f]{64}$/);
   if (!newest.licence) throw new Error('no licence');
@@ -395,6 +397,10 @@ async function joinedPair(browser: Browser) {
     window.localStorage.setItem('dawa.reading.device', 'offline');
   });
   await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  // The code is built asynchronously (it may carry the join proof, #88).
+  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+    timeout: 30_000,
+  });
   const request = await phone.getByTestId('activation-request-code').inputValue();
   if (!newest.licence) throw new Error('no licence');
   newest.licence = addDeviceToLicence(newest.licence, request);

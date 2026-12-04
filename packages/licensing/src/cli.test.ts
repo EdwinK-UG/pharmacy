@@ -387,4 +387,69 @@ describe('sign-activation for a further device of a cloud-sync licence (#88)', (
     expect(confirmed.code).toBe(0);
     expect(confirmed.err).toMatch(/WITHOUT the pairing check/);
   });
+
+  it('a request with a new key for a listed device is refused unless --replace-device-key (MUST-B)', async () => {
+    // The licence lists only dev-pc (the moment the owner adds a first phone). The PC's device id is
+    // in every pairing code: a photo of it plus a request signed by another key must not take the
+    // PC's seat.
+    const thief = generateDeviceKeyPair();
+    const swap = (extra: string[] = []) => [
+      'sign-activation',
+      '--key',
+      secret,
+      '--licence',
+      one,
+      '--request',
+      requestFor('dev-pc', thief),
+      '--out',
+      join(dir, 'licence.swap.json'),
+      ...extra,
+    ];
+    const refused = await run(swap());
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/ANOTHER key.*REPLACE its key/);
+    expect(refused.asked).toEqual([]);
+    expect(existsSync(join(dir, 'licence.swap.json'))).toBe(false);
+    // Neither the pairing override nor the sync form gets around it.
+    expect((await run(swap(['--no-pairing-check']))).code).toBe(1);
+    expect(cli(swap()).code).toBe(1);
+    // Explicitly, after the owner confirmed a reinstall: signed, with a loud warning.
+    const replaced = await run(swap(['--replace-device-key']));
+    expect(replaced.code).toBe(0);
+    expect(replaced.err).toMatch(/REPLACES the key of dev-pc/);
+  });
+
+  it('a code someone else also tried is not signed without the owner (MUST-C), and the relay must be https', async () => {
+    const phone = generateDeviceKeyPair();
+    const args = (relay: string, extra: string[] = []) => [
+      'sign-activation',
+      '--key',
+      secret,
+      '--licence',
+      one,
+      '--request',
+      requestFor('dev-phone-2', phone, 'cd'.repeat(32)),
+      '--relay',
+      relay,
+      '--out',
+      join(dir, 'licence.contested.json'),
+      ...extra,
+    ];
+    const contested = await run(
+      args('https://relay.test'),
+      () =>
+        new Response(JSON.stringify({ claimed: true, used: false, refused: 2 }), { status: 200 }),
+    );
+    expect(contested.code).toBe(1);
+    expect(contested.err).toMatch(/contested: 2 other device\(s\) tried it/);
+    expect(contested.err).toMatch(/dev-phone-2/);
+    expect(contested.err).toMatch(/change the pharmacy's sync key/);
+    // The owner confirmed by phone: the explicit override.
+    expect((await run(args('https://relay.test', ['--no-pairing-check']))).code).toBe(0);
+    // A plain-http relay is refused before anything is sent.
+    const http = await run(args('http://relay.test'));
+    expect(http.code).toBe(1);
+    expect(http.err).toMatch(/https/);
+    expect(http.asked).toEqual([]);
+  });
 });

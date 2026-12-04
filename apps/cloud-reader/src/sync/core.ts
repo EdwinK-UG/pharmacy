@@ -1273,17 +1273,34 @@ export class TenantSyncCore {
   }
 
   /**
-   * The first device to sign a request for the token with its own key claims it: from now on it
-   * works for that device and key only. Its request signature was checked before this is called.
+   * Claims the token for this device and key, or refuses it, in ONE storage transaction on the
+   * row as it is now (#88): two devices racing for one code cannot both see it unclaimed, and the
+   * loser is counted. The device's request signature was checked before this is called.
+   * `claimed`: the token is (now) this device's and key's, and not used yet; the row is returned.
    */
-  async claimPairing(key: string, device: string, pubKey: string, now: number): Promise<void> {
-    await this.store.put<PairingRow>(key, { exp: now + PAIRING_CLAIMED_TTL_MS, device, pubKey });
+  async claimOrRefusePairing(
+    key: string,
+    device: string,
+    pubKey: string,
+    now: number,
+  ): Promise<{ claimed: true; row: PairingRow } | { claimed: false; gone: boolean }> {
+    const r = await this.store.transaction(async (tx) => {
+      const row = await tx.get<PairingRow>(key);
+      if (!row || row.exp <= now) return { claimed: false as const, gone: true };
+      const mine = row.device === device && row.pubKey === pubKey;
+      if (row.device === undefined) {
+        const claimedRow: PairingRow = { exp: now + PAIRING_CLAIMED_TTL_MS, device, pubKey };
+        await tx.put<PairingRow>(key, claimedRow);
+        return { claimed: true as const, row: claimedRow };
+      }
+      if (mine && !row.used) return { claimed: true as const, row };
+      // Claimed by another device (or key), or used: counted, so the till that showed the code
+      // can warn, and the vendor's check refuses it.
+      if (!mine) await tx.put<PairingRow>(key, { ...row, refused: (row.refused ?? 0) + 1 });
+      return { claimed: false as const, gone: false };
+    });
     await this.schedulePurge(now);
-  }
-
-  /** Another device tried a claimed or used code: counted, so its till can warn the owner. */
-  async refusePairing(key: string, row: PairingRow): Promise<void> {
-    await this.store.put<PairingRow>(key, { ...row, refused: (row.refused ?? 0) + 1 });
+    return r;
   }
 
   /** Used up: the device has its licence. Kept a day for `pairingStatus`, then purged. */
@@ -1311,17 +1328,19 @@ export class TenantSyncCore {
     deviceId: string,
     pubKey: string,
     now: number,
-  ): Promise<{ claimed: boolean; used: boolean }> {
-    if (!/^[0-9a-f]{64}$/.test(join)) return { claimed: false, used: false };
+  ): Promise<{ claimed: boolean; used: boolean; refused: number }> {
+    if (!/^[0-9a-f]{64}$/.test(join)) return { claimed: false, used: false, refused: 0 };
     const rows = await this.store.list<PairingRow>({ prefix: 'P:' });
     for (const [key, row] of rows) {
       if (row.exp <= now) continue;
       const expect = await pairingJoinProof(key.slice(2), licenceId, deviceId, pubKey);
       if (!timingSafeEqualHex(expect, join)) continue;
       const mine = row.device === deviceId && row.pubKey === pubKey;
-      return { claimed: mine, used: mine && row.used === true };
+      // `refused`: other devices tried this code after the claim. The vendor's tool does not sign
+      // a contested code without the owner (MUST-C).
+      return { claimed: mine, used: mine && row.used === true, refused: row.refused ?? 0 };
     }
-    return { claimed: false, used: false };
+    return { claimed: false, used: false, refused: 0 };
   }
 
   // ------------------------------------------------------------ WebSocket tickets (single use)
