@@ -16,7 +16,8 @@ import {
   type PrintSettings,
 } from './print-settings.js';
 
-const select = 'ds-input !min-h-9 !text-xs font-normal normal-case tracking-normal';
+const select =
+  'ds-input !min-h-9 max-sm:!min-h-11 !text-xs font-normal normal-case tracking-normal';
 const label = 'ds-field-label !mb-0 flex flex-col gap-1';
 
 /**

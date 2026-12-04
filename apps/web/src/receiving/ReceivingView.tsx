@@ -1903,7 +1903,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             </div>
           </div>
 
-          <table className="w-full text-xs border-collapse">
+          <table className="grn-lines w-full text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-left text-slate-600">
                 <th className="py-2 px-1.5">✔</th>
@@ -1936,8 +1936,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   const acceptedSell = acceptedSellPrices[rowKey] ?? null;
                   return (
                     <Fragment key={rowKey}>
-                      <tr data-testid={`grn-line-${String(idx)}`} className="align-top">
-                        <td className="py-2 px-1.5">
+                      <tr data-testid={`grn-line-${String(idx)}`} className="grn-line align-top">
+                        <td className="py-2 px-1.5" data-cell="tick" data-label="Ticked off">
                           <input
                             type="checkbox"
                             data-testid={`grn-line-verify-${String(idx)}`}
@@ -1946,7 +1946,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             onChange={(e) => updateLine(idx, { verified: e.target.checked })}
                           />
                         </td>
-                        <td className="py-2 px-1.5 space-y-1 min-w-56 w-full">
+                        <td className="py-2 px-1.5 space-y-1 min-w-56 w-full" data-cell="desc">
                           <DescriptionField
                             value={line.description}
                             lowConf={isLowConf(idx, 'description')}
@@ -2079,7 +2079,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1.5" data-cell="pack" data-label="Pack">
                           <input
                             type="text"
                             value={line.packText}
@@ -2094,7 +2094,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             {String(line.packBaseQty)} base
                           </div>
                         </td>
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1.5" data-cell="batch" data-label="Batch">
                           <input
                             type="text"
                             data-testid={`grn-line-batch-${String(idx)}`}
@@ -2149,7 +2149,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1.5" data-cell="expiry" data-label="Expiry">
                           <input
                             type="text"
                             data-testid={`grn-line-expiry-${String(idx)}`}
@@ -2236,7 +2236,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </label>
                           )}
                         </td>
-                        <td className="py-2 px-1.5 space-y-1">
+                        <td
+                          className="py-2 px-1.5 space-y-1"
+                          data-cell="qty"
+                          data-label="Qty: invoiced / received / free"
+                        >
                           <div className="flex gap-1">
                             <input
                               type="number"
@@ -2295,7 +2299,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </select>
                           )}
                         </td>
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1.5" data-cell="cost" data-label="Unit cost">
                           <input
                             type="number"
                             min={0}
@@ -2312,7 +2316,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             = {formatUgx(ugx(line.lineTotalUgx))}
                           </div>
                         </td>
-                        <td className="py-2 px-1.5 whitespace-nowrap">
+                        <td
+                          className="py-2 px-1.5 whitespace-nowrap"
+                          data-cell="sell"
+                          data-label="Suggested sell"
+                        >
                           <div className="font-mono text-slate-700">
                             {formatUgx(ugx(suggestedSell))}
                           </div>
@@ -2330,7 +2338,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             Update sell price
                           </label>
                         </td>
-                        <td className="py-2 px-1">
+                        <td className="py-2 px-1" data-cell="remove">
                           <button
                             type="button"
                             onClick={() => removeLine(idx)}

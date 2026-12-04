@@ -1620,7 +1620,7 @@ export function RetailPos({
                 setPrintSettings(next);
                 savePrintSettings(next);
               }}
-              className="ds-input !min-h-9 !text-xs font-normal normal-case tracking-normal"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !text-xs font-normal normal-case tracking-normal"
             >
               <option value="off">None: print dose slips on the receipt</option>
               {LABEL_SIZES.map((size) => (
@@ -1646,7 +1646,7 @@ export function RetailPos({
                 savePrintSettings(next);
               }}
               placeholder="blank = write-in line"
-              className="ds-input !min-h-9 !w-40 !text-xs font-normal normal-case tracking-normal"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !w-40 !text-xs font-normal normal-case tracking-normal"
             />
           </label>
           <PrinterModelSetup
@@ -1683,7 +1683,7 @@ export function RetailPos({
             value={customerLabel}
             onChange={(e) => setCustomerLabel(e.target.value)}
             placeholder="Name or phone (leave blank for anonymous sale)"
-            className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
+            className="ds-input !min-h-9 max-sm:!min-h-11 min-w-48 flex-1 !text-xs"
           />
           <Button variant="ghost" size="sm" onClick={() => setCustomerOpen(false)}>
             Done
@@ -1901,7 +1901,7 @@ export function RetailPos({
                   void parkCurrentCart();
                 }}
               >
-                Park (F4)
+                Park<span className="ds-hide-phone"> (F4)</span>
               </Button>
             </div>
 
@@ -2000,7 +2000,7 @@ export function RetailPos({
                                 })),
                               );
                             }}
-                            className="ds-input !min-h-9 !w-32 !px-2.5 !text-xs font-mono"
+                            className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs font-mono"
                           />
                           {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
                             <Pill
@@ -2133,7 +2133,7 @@ export function RetailPos({
                   void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
                 }}
               >
-                Exact Cash (F9)
+                Exact Cash<span className="ds-hide-phone"> (F9)</span>
               </Button>
               <Button
                 variant="secondary"
@@ -2146,7 +2146,8 @@ export function RetailPos({
                   if (ensureShiftOpen()) setTenderOpen(true);
                 }}
               >
-                Tender / Split (F8)
+                <span className="ds-phone-only">Pay</span>
+                <span className="ds-hide-phone">Tender / Split (F8)</span>
               </Button>
             </div>
           </GlassPanel>
@@ -2163,7 +2164,7 @@ export function RetailPos({
                 aria-label="Cash rounding step"
                 value={roundingStep}
                 onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
-                className="ds-input !min-h-9 !w-auto !text-xs"
+                className="ds-input !min-h-9 max-sm:!min-h-11 !w-auto !text-xs"
               >
                 <option value={0}>Rounding: None</option>
                 <option value={50}>Round 50 UGX</option>
