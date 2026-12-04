@@ -3,6 +3,8 @@
  * sync runs one only when nobody is in the middle of something: no open cart, no input for a while.
  */
 let cartOpen = false;
+/** Either desk (the till or the wholesale desk) has a sale in progress (App's `posActive`). */
+let deskActive = false;
 let joining = false;
 let lastInputMs = Date.now();
 let listening = false;
@@ -10,6 +12,12 @@ let listening = false;
 /** The till (or the wholesale desk) has goods in a cart that is not paid yet. */
 export function setCartOpen(open: boolean): void {
   cartOpen = open;
+  lastInputMs = Date.now();
+}
+
+/** The till or the wholesale desk has a sale in progress (#88: the wholesale desk too). */
+export function setDeskActive(active: boolean): void {
+  deskActive = active;
   lastInputMs = Date.now();
 }
 
@@ -35,10 +43,10 @@ export function setJoiningActivity(on: boolean): void {
 
 export function tillIsIdle(nowMs: number = Date.now()): boolean {
   if (joining) return true;
-  return !cartOpen && nowMs - lastInputMs >= IDLE_MS;
+  return !cartOpen && !deskActive && nowMs - lastInputMs >= IDLE_MS;
 }
 
 /** A person asked for this now (Sync now): only an open cart holds the replay back. */
 export function cartIsOpen(): boolean {
-  return cartOpen && !joining;
+  return (cartOpen || deskActive) && !joining;
 }

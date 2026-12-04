@@ -119,6 +119,31 @@ export async function fetchJoinLicence(input: {
   });
 }
 
+/**
+ * For a till whose licence the vendor re-issued (a device was added or removed): the newest
+ * revision the cloud holds, fetched with this till's own (older) copy as proof (#88). Null when the
+ * cloud has none newer that lists this device.
+ */
+export async function fetchNewerLicence(input: {
+  licenceId: string;
+  deviceId: string;
+  /** The licence file as installed on this device. */
+  currentLicence: string;
+  /** The pharmacy's sync key (base64url), for its key id. */
+  syncKey: string;
+}): Promise<string | null> {
+  const { kid } = await deriveSyncKeys(fromB64url(input.syncKey), input.licenceId);
+  return fetchLicenceForDevice({
+    baseUrl: relayBaseUrl(),
+    licenceId: input.licenceId,
+    deviceId: input.deviceId,
+    currentLicence: input.currentLicence,
+    kid,
+    signer: signerFor(input.deviceId, input.licenceId),
+    fetch: (request) => fetch(request),
+  });
+}
+
 export function registerCloudRelay(): void {
   setRelayFactory(createCloudRelay);
 }

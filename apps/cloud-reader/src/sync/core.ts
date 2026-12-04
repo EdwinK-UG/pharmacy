@@ -5,6 +5,7 @@ import {
   beaconKeyFor,
   formatCursor,
   parseCursor,
+  pairingMac,
   parseEnvelope,
   toB64u,
   type HeadsResponse,
@@ -61,7 +62,13 @@ const PULL_SCAN = 256;
 /** A WebSocket ticket is good for this long, once. */
 export const TICKET_TTL_MS = 60_000;
 /** A pairing token (in the pairing QR) lets a newly added device fetch its licence this long. */
-export const PAIRING_TTL_MS = 24 * 3600_000;
+export const PAIRING_TTL_MS = 10 * 60_000;
+/**
+ * Once a device has claimed a pairing token (it presented a valid proof for it), the token works
+ * for that device only, for as long as the vendor may take to add it to the licence; it is used up
+ * when the device gets its licence (#88).
+ */
+export const PAIRING_CLAIMED_TTL_MS = 7 * 24 * 3600_000;
 const MAX_PAIRINGS = 5;
 /** An unfinished compaction is abandoned after this long. */
 export const STAGING_TTL_MS = 60 * 60_000;
@@ -174,6 +181,20 @@ interface CounterRow {
 interface LicenceRow {
   rev: number;
   json: string;
+}
+
+interface PairingRow {
+  exp: number;
+  /** The device that claimed it (its first valid proof), once one has. */
+  device?: string;
+}
+
+/** Equal hex strings, compared without an early exit. */
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i += 1) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
 interface ExpiringRow {
@@ -1089,10 +1110,36 @@ export class TenantSyncCore {
     return exp;
   }
 
-  async hasPairing(hash: string, now: number): Promise<boolean> {
-    if (!/^[0-9a-f]{64}$/.test(hash)) return false;
-    const row = await this.store.get<ExpiringRow>(`P:${hash}`);
-    return row !== undefined && row.exp > now;
+  /**
+   * The live pairing whose token the proof was made with (`pairingMac`), or null. Each stored
+   * hash is tried as the key: there are at most five.
+   */
+  async findPairing(
+    mac: string,
+    licenceId: string,
+    deviceId: string,
+    nonce: string,
+    now: number,
+  ): Promise<{ key: string; device: string | null } | null> {
+    if (!/^[0-9a-f]{64}$/.test(mac)) return null;
+    const rows = await this.store.list<PairingRow>({ prefix: 'P:' });
+    for (const [key, row] of rows) {
+      if (row.exp <= now) continue;
+      const expect = await pairingMac(key.slice(2), licenceId, deviceId, nonce);
+      if (timingSafeEqualHex(expect, mac)) return { key, device: row.device ?? null };
+    }
+    return null;
+  }
+
+  /** The first device to prove the token claims it: from now on it works for that device only. */
+  async claimPairing(key: string, device: string, now: number): Promise<void> {
+    await this.store.put<PairingRow>(key, { exp: now + PAIRING_CLAIMED_TTL_MS, device });
+    await this.schedulePurge(now);
+  }
+
+  /** Used up: the device has its licence. */
+  async consumePairing(key: string): Promise<void> {
+    await this.store.delete([key]);
   }
 
   // ------------------------------------------------------------ WebSocket tickets (single use)

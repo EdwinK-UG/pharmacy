@@ -15,7 +15,12 @@ export function JoinRefusalBanner() {
     setRefusal(null);
   };
   return (
-    <div className="mx-auto max-w-3xl p-3" data-testid="join-refused">
+    // Above everything (the sign-in screen included): it explains what just did not happen.
+    <div
+      className="fixed inset-x-0 top-0 z-[70] mx-auto max-w-3xl p-3"
+      data-testid="join-refused"
+      role="alert"
+    >
       <Banner tone="low">
         <p>{refusal.message}</p>
         <div className="mt-2 flex flex-wrap gap-2">

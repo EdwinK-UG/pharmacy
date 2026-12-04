@@ -198,20 +198,29 @@ export class SyncEngine {
       .select('patient_id')
       .executeTakeFirst();
     if (!owed) return;
-    // Each follow-up erase is written under the pharmacy and branch of the patient's own ops:
-    // its erase if this device holds one, else its record.
-    const scopeOf = async (patientId: string) => {
-      const row = await this.db
-        .selectFrom('ops')
-        .select(['tenant_id', 'branch_id'])
-        .where('type', 'in', ['patient.erased', 'patient.upserted'])
-        .where(sql<boolean>`json_extract(payload, '$.patientId') = ${patientId}`)
-        .orderBy(sql`type = 'patient.erased'`, 'desc')
-        .orderBy('hlc', 'asc')
-        .limit(1)
-        .executeTakeFirst();
-      return row ? { tenantId: row.tenant_id, branchId: row.branch_id } : null;
-    };
+    // Each follow-up erase is written under the pharmacy and branch of the patient's own ops: its
+    // erase if this device holds one, else its earliest record. One pass over those patients' ops.
+    const owedIds = (
+      await this.db.selectFrom('pending_erasures').select('patient_id').execute()
+    ).map((r) => r.patient_id);
+    const rows = await this.db
+      .selectFrom('ops')
+      .select(['tenant_id', 'branch_id', 'type', 'hlc', 'payload'])
+      .where('type', 'in', ['patient.erased', 'patient.upserted'])
+      .where(sql<boolean>`json_extract(payload, '$.patientId') IN (${sql.join(owedIds)})`)
+      .orderBy('hlc', 'asc')
+      .execute();
+    const scopes = new Map<string, { tenantId: string; branchId: string; erase: boolean }>();
+    for (const r of rows) {
+      const pid = (JSON.parse(r.payload) as { patientId?: string }).patientId;
+      if (!pid) continue;
+      const erase = r.type === 'patient.erased';
+      const have = scopes.get(pid);
+      if (!have || (erase && !have.erase)) {
+        scopes.set(pid, { tenantId: r.tenant_id, branchId: r.branch_id, erase });
+      }
+    }
+    const scopeOf = (patientId: string) => Promise.resolve(scopes.get(patientId) ?? null);
     const fallback = await this.db
       .selectFrom('ops')
       .select(['tenant_id', 'branch_id'])

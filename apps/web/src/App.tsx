@@ -103,6 +103,7 @@ import { useTenantIdentity } from './tenant.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
+import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
@@ -247,6 +248,8 @@ function AppShell() {
   const [quickAddSeq, setQuickAddSeq] = useState(0);
   const quickAddOnSavedRef = useRef<((saved: QuickAddSaved) => void) | null>(null);
   const [posActive, setPosActive] = useState(false);
+  // A replay of other devices' changes waits while either desk has a sale in progress (ADR-025).
+  useEffect(() => setDeskActive(posActive), [posActive]);
   const [catalogVersion, setCatalogVersion] = useState(0);
   // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
   // work while the till is locked. Alerts follow stock: re-checked when the catalogue changes,

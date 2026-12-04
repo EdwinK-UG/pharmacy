@@ -13,6 +13,7 @@ import {
   SYNC_LICENCE_PURPOSE,
   SYNC_LIMITS,
   fetchLicenceForDevice,
+  pairingMac,
   sha256Hex,
   deriveSyncKeys,
   newSyncKey,
@@ -652,6 +653,18 @@ describe('licence fetch for a newly added device', () => {
     headers.set('content-length', String(body.length));
     return rig.send(new Request(r.url, { method: 'POST', headers, body }));
   };
+  const signerOf =
+    (rig: SyncRig, deviceId: string, secret: string) => (purpose: string, bind: string) =>
+      Promise.resolve(
+        createDeviceProof({
+          deviceId,
+          secretKeyHex: secret,
+          licenceId: TENANT,
+          purpose,
+          nowMs: rig.clock.now,
+          bind,
+        }),
+      );
   const fetchAs = (rig: SyncRig, deviceId: string, secret: string, token: string) =>
     fetchLicenceForDevice({
       baseUrl: 'https://reader.test',
@@ -659,37 +672,31 @@ describe('licence fetch for a newly added device', () => {
       deviceId,
       pairingToken: token,
       kid: keys.kid,
-      signer: (purpose, bind) =>
-        Promise.resolve(
-          createDeviceProof({
-            deviceId,
-            secretKeyHex: secret,
-            licenceId: TENANT,
-            purpose,
-            nowMs: rig.clock.now,
-            bind,
-          }),
-        ),
+      signer: signerOf(rig, deviceId, secret),
       fetch: viaRig(rig),
     });
+  const install = async (rig: SyncRig, licence: string) =>
+    expect((await rig.send(await rig.req({ path: '/v1/sync/heads', licence }))).status).toBe(200);
 
-  it('needs a pairing token from a paired till, and serves only a device the revision lists', async () => {
+  it('a pairing token: claimed by the first device that proves it, used up when it gets its licence', async () => {
     const rig = syncRig();
     const pc = await rig.client('dev-1', KEY);
     const token = await pc.createPairingToken();
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull(); // revision 1: no dev-3
+    // The phone scans the code: not on the licence yet, but the token is now its own.
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+    // Anyone else with a photo of the code: refused, and told so.
+    await expect(fetchAs(rig, 'dev-9', dev3.secretKeyHex, token)).rejects.toMatchObject({
+      code: 'pairing_used',
+    });
+    // The vendor takes a while: the claim outlives the 10 minutes an unclaimed code lasts.
+    rig.clock.now += 2 * 3600_000;
     const v2 = withDev3(2);
-    // The PC installed the new revision.
-    expect((await rig.send(await rig.req({ path: '/v1/sync/heads', licence: v2 }))).status).toBe(
-      200,
-    );
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
-    // No token, a made-up token, another key claiming dev-3, or an unlisted device: the same 404.
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, 'x'.repeat(32))).toBeNull();
+    await install(rig, v2);
+    // Another key claiming dev-3, or a made-up token: 404.
     expect(await fetchAs(rig, 'dev-3', device.secretKeyHex, token)).toBeNull();
-    expect(await fetchAs(rig, 'dev-9', dev3.secretKeyHex, token)).toBeNull();
-    // The token lasts 24 hours.
-    rig.clock.now += 25 * 3600_000;
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, 'x'.repeat(32))).toBeNull();
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
+    // Used up.
     expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
     // The phone installs it and syncs normally.
     expect(
@@ -706,17 +713,76 @@ describe('licence fetch for a newly added device', () => {
     ).toBe(200);
   });
 
+  it('an unclaimed code lasts 10 minutes', async () => {
+    const rig = syncRig();
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
+    await install(rig, withDev3(2));
+    rig.clock.now += 11 * 60_000;
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+  });
+
+  it('the token never travels: a request carries only a proof made with it', async () => {
+    const rig = syncRig();
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
+    let sent = '';
+    await fetchLicenceForDevice({
+      baseUrl: 'https://reader.test',
+      licenceId: TENANT,
+      deviceId: 'dev-3',
+      pairingToken: token,
+      kid: keys.kid,
+      signer: signerOf(rig, 'dev-3', dev3.secretKeyHex),
+      fetch: async (r) => {
+        sent = await r.clone().text();
+        return viaRig(rig)(r);
+      },
+    });
+    expect(sent).not.toContain(token);
+    expect(JSON.parse(sent)).toMatchObject({ mac: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  });
+
+  it('a till whose copy is older fetches the newest with its own copy, no pairing token', async () => {
+    const rig = syncRig();
+    await rig.client('dev-1', KEY);
+    const v1 = syncLicence();
+    const v2 = withDev3(2);
+    await install(rig, v2);
+    const refresh = (current: string, deviceId: string, secret: string) =>
+      fetchLicenceForDevice({
+        baseUrl: 'https://reader.test',
+        licenceId: TENANT,
+        deviceId,
+        currentLicence: current,
+        kid: keys.kid,
+        signer: signerOf(rig, deviceId, secret),
+        fetch: viaRig(rig),
+      });
+    expect(await refresh(v1, 'dev-1', device.secretKeyHex)).toBe(v2);
+    // A device the copy does not list, the wrong key, or a copy that was altered: 404.
+    expect(await refresh(v1, 'dev-3', dev3.secretKeyHex)).toBeNull();
+    expect(await refresh(v1, 'dev-1', dev3.secretKeyHex)).toBeNull();
+    expect(
+      await refresh(v1.replace('"seats":2', '"seats":9'), 'dev-1', device.secretKeyHex),
+    ).toBeNull();
+  });
+
   it('a fetch request is single-use and bound to its body', async () => {
     const rig = syncRig();
     const token = await (await rig.client('dev-1', KEY)).createPairingToken();
     expect(
       (await rig.send(await rig.req({ path: '/v1/sync/heads', licence: withDev3(2) }))).status,
     ).toBe(200);
-    const bodyOf = (nonce: string) =>
+    const bodyOf = async (nonce: string) =>
       new TextEncoder().encode(
-        JSON.stringify({ licenceId: TENANT, deviceId: 'dev-3', kid: keys.kid, token, nonce }),
+        JSON.stringify({
+          licenceId: TENANT,
+          deviceId: 'dev-3',
+          kid: keys.kid,
+          nonce,
+          mac: await pairingMac(await sha256Hex(token), TENANT, 'dev-3', nonce),
+        }),
       );
-    const body = bodyOf('ab'.repeat(8));
+    const body = await bodyOf('ab'.repeat(8));
     const proofFor = async (b: Uint8Array<ArrayBuffer>) =>
       createDeviceProof({
         deviceId: 'dev-3',
@@ -736,9 +802,9 @@ describe('licence fetch for a newly added device', () => {
         }),
       );
     const proof = await proofFor(body);
+    expect((await send(await bodyOf('ef'.repeat(8)), proof)).status).toBe(404); // other body
     expect((await send(body, proof)).status).toBe(200);
-    expect((await send(body, proof)).status).toBe(404); // replay
-    expect((await send(bodyOf('ef'.repeat(8)), await proofFor(body))).status).toBe(404); // other body
+    expect((await send(body, proof)).status).toBe(404); // replay (and the token is used up)
     expect((await send(new TextEncoder().encode('{}'), proof)).status).toBe(400);
   });
 

@@ -147,7 +147,11 @@ export async function handleSync(
       return withCors(res);
     }
     if (request.method !== 'POST') return fail(400, 'invalid_request', 'Unknown address');
-    const limit = op === 'licence' ? 1024 : SYNC_LIMITS.maxLicenceHeaderBytes;
+    // `licence` may carry a till's own (escaped) licence copy (#88): twice the largest licence.
+    const limit =
+      op === 'licence'
+        ? 2 * SYNC_LIMITS.maxLicenceHeaderBytes + 1024
+        : SYNC_LIMITS.maxLicenceHeaderBytes;
     if (request.headers.get('content-length') === null || declaredOver(request, limit)) {
       log(413);
       return fail(413, 'too_large', 'The request is too large');

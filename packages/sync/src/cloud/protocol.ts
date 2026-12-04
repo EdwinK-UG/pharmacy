@@ -348,6 +348,35 @@ export function fromB64u(text: string): Uint8Array {
 }
 
 /** Error codes the sync endpoints answer with (`{ error: { code, message, ... } }`). */
+/**
+ * Proof that a joining device holds the pairing token from the QR, without sending the token
+ * (#88): HMAC-SHA256 keyed with the token's SHA-256 (what the relay stores) over the request's
+ * licence, device and nonce. Lowercase hex.
+ */
+export async function pairingMac(
+  tokenHashHex: string,
+  licenceId: string,
+  deviceId: string,
+  nonce: string,
+): Promise<string> {
+  if (!/^[0-9a-f]{64}$/.test(tokenHashHex)) throw new Error('Not a pairing token hash');
+  const keyBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) keyBytes[i] = parseInt(tokenHashHex.slice(i * 2, i * 2 + 2), 16);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const mac = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(`dawa-pairing-v1|${licenceId}|${deviceId}|${nonce}`),
+  );
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export type SyncErrorCode =
   | 'invalid_request'
   | 'licence_invalid'
@@ -370,6 +399,8 @@ export type SyncErrorCode =
   | 'rekey_in_progress'
   /** The batch or snapshot holds an op the relay recorded as erased: ingest the erasure first. */
   | 'erased_op'
+  /** The pairing code was already claimed by another device (it works for one device only). */
+  | 'pairing_used'
   | 'not_enabled'
   | 'server';
 

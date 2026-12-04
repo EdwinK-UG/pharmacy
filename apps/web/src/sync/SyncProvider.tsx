@@ -30,7 +30,6 @@ import {
   fromB64url,
   loadSyncSecret,
   pendingJoin,
-  recentPairing,
   saveSyncSecret,
   setPendingJoin,
 } from './sync-key.js';
@@ -85,18 +84,14 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         deviceId: handle.deviceId,
         relay,
         onOldLicence: async () => {
-          const { fetchJoinLicence } = await import('./cloud-relay.js');
-          // The cloud gives the newer licence only with a pairing token: the one this PC made
-          // for the QR code of the device that was just added (a day at most).
-          const token = recentPairing(licence.licenceId, Date.now());
-          const newer = token
-            ? await fetchJoinLicence({
-                licenceId: licence.licenceId,
-                deviceId: handle.deviceId,
-                pairingToken: token,
-                syncKey: secret.key,
-              }).catch(() => null)
-            : null;
+          // The cloud gives the newer revision to a till that proves it holds an older one (#88).
+          const { fetchNewerLicence } = await import('./cloud-relay.js');
+          const newer = await fetchNewerLicence({
+            licenceId: licence.licenceId,
+            deviceId: handle.deviceId,
+            currentLicence: stored.rawJson,
+            syncKey: secret.key,
+          }).catch(() => null);
           if (!newer) return false;
           await install(newer);
           setLicenceVersion((v) => v + 1);

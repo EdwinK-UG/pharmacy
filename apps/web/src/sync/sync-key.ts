@@ -118,16 +118,20 @@ export function ensureSyncSecret(licenceId: string): SyncSecret {
   return fresh;
 }
 
-/** The address the QR code carries. The key is in the fragment only. */
+/**
+ * The address the QR code carries. Everything but the bare `?join` flag is in the fragment, which
+ * browsers never send to a server: the key, the pairing token, and also the licence id, the showing
+ * device and the trading name (none secret, but none for the app host's logs either, #88).
+ */
 export function joinUrl(base: string, req: JoinRequest): string {
-  const q = new URLSearchParams({
-    [JOIN_PARAM]: req.licenceId,
-    from: req.fromDevice,
-    name: req.pharmacy,
+  const frag = new URLSearchParams({
+    l: req.licenceId,
+    f: req.fromDevice,
+    n: req.pharmacy,
+    k: req.key,
   });
-  const frag = new URLSearchParams({ k: req.key });
   if (req.pairing) frag.set('p', req.pairing);
-  return `${base.replace(/\/+$/, '')}/?${q.toString()}#${frag.toString()}`;
+  return `${base.replace(/\/+$/, '')}/?${JOIN_PARAM}#${frag.toString()}`;
 }
 
 const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -135,37 +139,22 @@ const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
 /** Reads a join link (the page's own search and hash). Null when it is not one or is damaged. */
 export function parseJoin(search: string, hash: string): JoinRequest | null {
   const q = new URLSearchParams(search);
-  const licenceId = q.get(JOIN_PARAM);
-  if (!licenceId) return null;
+  if (!q.has(JOIN_PARAM)) return null;
   const frag = new URLSearchParams(hash.replace(/^#/, ''));
+  // The licence and names are in the fragment; a link made by an earlier version had them in the
+  // query.
+  const licenceId = frag.get('l') ?? q.get(JOIN_PARAM) ?? '';
+  if (!licenceId) return null;
   const key = frag.get('k') ?? '';
   if (!isValidKey(key)) return null;
   const pairing = frag.get('p') ?? '';
   return {
     licenceId,
     key,
-    fromDevice: q.get('from') ?? '',
-    pharmacy: (q.get('name') ?? '').slice(0, 120),
+    fromDevice: frag.get('f') ?? q.get('from') ?? '',
+    pharmacy: (frag.get('n') ?? q.get('name') ?? '').slice(0, 120),
     ...(PAIRING_RE.test(pairing) ? { pairing } : {}),
   };
-}
-
-const PAIRING_KEY = 'dawa.sync.pairing';
-/** A pairing token is good for a day at the cloud; it is reused a little less long. */
-const PAIRING_REUSE_MS = 23 * 3600_000;
-
-/**
- * The PC keeps the last pairing token it made: after the vendor re-issues the licence for the new
- * device, the cloud refuses the PC's older copy, and this token lets the PC fetch the new one.
- */
-export function rememberPairing(licenceId: string, token: string, atMs: number): void {
-  write(PAIRING_KEY, { licenceId, token, atMs });
-}
-
-export function recentPairing(licenceId: string, nowMs: number): string | null {
-  const p = read<{ licenceId: string; token: string; atMs: number }>(PAIRING_KEY);
-  if (!p || p.licenceId !== licenceId || !PAIRING_RE.test(p.token)) return null;
-  return nowMs - p.atMs < PAIRING_REUSE_MS ? p.token : null;
 }
 
 const REFUSAL_KEY = 'dawa.sync.joinRefused';

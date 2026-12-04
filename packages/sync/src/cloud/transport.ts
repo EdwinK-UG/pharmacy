@@ -36,6 +36,7 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  pairingMac,
   sha256Hex,
   syncRequestBinding,
   toB64u,
@@ -1232,33 +1233,47 @@ export async function relayIdOf(baseUrl: string, licenceId: string, kid: string)
 }
 
 /**
- * For a device the vendor has just added (a phone joining): fetches the newest licence revision
- * that lists it, proving it holds its device key AND the pairing token from the pairing QR.
- * Returns the licence JSON text, or null when the server has none listing this device (or the
- * token is unknown or expired). Install it only after verifying it as usual.
+ * The newest licence revision for a device that cannot authenticate the normal way (#88): a
+ * device the vendor has just added (a phone joining) proves it holds the pairing token from the QR
+ * (`pairingToken`; only a proof made with it is sent), or a till whose copy is older sends that copy
+ * (`currentLicence`). Either way the request is signed with the device key. Returns the licence
+ * JSON text, or null when the server has none listing this device yet (or the token is unknown or
+ * expired). Throws `SyncHttpError` `pairing_used` when another device already used the code.
+ * Install it only after verifying it as usual.
  */
-export async function fetchLicenceForDevice(input: {
-  baseUrl: string;
-  licenceId: string;
-  deviceId: string;
-  /** From the pairing QR (`createPairingToken` on a paired till). */
-  pairingToken: string;
-  /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`). */
-  kid: string;
-  signer: DeviceProofSigner;
-  fetch?: (request: Request) => Promise<Response>;
-}): Promise<string | null> {
+export async function fetchLicenceForDevice(
+  input: {
+    baseUrl: string;
+    licenceId: string;
+    deviceId: string;
+    /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`): routes test-licence tenants. */
+    kid: string;
+    signer: DeviceProofSigner;
+    fetch?: (request: Request) => Promise<Response>;
+  } & ({ pairingToken: string } | { currentLicence: string }),
+): Promise<string | null> {
   if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
   const nonceBytes = new Uint8Array(16);
   crypto.getRandomValues(nonceBytes);
   const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const how =
+    'pairingToken' in input
+      ? {
+          mac: await pairingMac(
+            await sha256Hex(input.pairingToken),
+            input.licenceId,
+            input.deviceId,
+            nonce,
+          ),
+        }
+      : { current: input.currentLicence };
   const body = new TextEncoder().encode(
     JSON.stringify({
       licenceId: input.licenceId,
       deviceId: input.deviceId,
       kid: input.kid,
-      token: input.pairingToken,
       nonce,
+      ...how,
     }),
   );
   const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
@@ -1276,6 +1291,9 @@ export async function fetchLicenceForDevice(input: {
     throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
   }
   if (res.status === 404) return null;
+  if (res.status === 409) {
+    throw new SyncHttpError(409, 'pairing_used', 'This code was already used by another device');
+  }
   if (!res.ok) {
     throw new SyncHttpError(
       res.status,

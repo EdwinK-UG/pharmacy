@@ -259,15 +259,20 @@ export class SyncService {
     // A till that is never idle for 30 s still catches up: once a replay has waited a quarter of
     // an hour, the next moment with no open cart is enough (ADR-025 §6).
     const stale = !asked && (await this.replayWaitedMs()) >= STALE_REPLAY_MS;
-    const idle = this.deps.isIdle ?? (asked || stale ? () => !cartIsOpen() : tillIsIdle);
+    // Asked for (Sync now, a shift close) or stale: only an open cart on either desk holds it back,
+    // whatever `isIdle` (the 30 s quiet test) says.
+    const idle = asked || stale ? () => !cartIsOpen() : (this.deps.isIdle ?? tillIsIdle);
     if (!idle()) return false;
     publish({ replaying: true });
+    let ran = false;
     try {
-      const ran = await this.deps.bus.replayIfDue();
+      ran = await this.deps.bus.replayIfDue();
       if (ran) for (const l of changeListeners) l();
       return ran;
     } finally {
-      publish({ replaying: false, replayPending: false });
+      // Still pending if it did not run (another caller ran it meanwhile, or it failed).
+      const pending = ran ? false : await this.deps.bus.replayDue().catch(() => due);
+      publish({ replaying: false, replayPending: pending });
     }
   }
 

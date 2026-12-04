@@ -1,4 +1,5 @@
 import { setCartOpen } from '../sync/activity.js';
+import { getSyncService } from '../sync/service.js';
 import { isContestedBarcode, isContestedScan } from '../sync/contested.js';
 import {
   calculateTenderSummary,
@@ -1403,6 +1404,9 @@ export function RetailPos({
     setZReport(await computeShiftZReport(db, activeShiftId));
     setActiveShiftId(null);
     await loadPosView();
+    // A till that is never quiet for long still shows the other devices' changes at each shift
+    // close (ADR-025 §6): the Z report is done and no cart is open.
+    void getSyncService()?.replayIfIdle(true);
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {
