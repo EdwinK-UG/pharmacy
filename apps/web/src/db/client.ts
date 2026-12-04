@@ -1,4 +1,12 @@
-import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
+import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
+import {
+  CommandBus,
+  countOwedErasures,
+  finishPendingErasures,
+  sweepOrphanPrescriptionImages,
+  rebuildProjections,
+  seedBaseCatalogue,
+} from '@dawa/core';
 import {
   createDawaDb,
   runLedgerMigrations,
@@ -24,6 +32,8 @@ export interface AppLedgerHandle {
    * clock and caches are stale; the restore opens a new one to append its own record.
    */
   reopenBus: () => Promise<CommandBus>;
+  /** The licence public keys this build trusts (sync re-verifies older licence revisions). */
+  trustedKeys: readonly string[];
 }
 
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
@@ -32,7 +42,11 @@ function getOrCreateDeviceId(): string {
   try {
     const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
     if (existing) return existing;
-    const generated = `dev-web-${Math.random().toString(36).slice(2, 10)}`;
+    // 8 base-36 characters from the crypto generator: device ids must not collide between the
+    // devices of a pharmacy (their chains and receipt series are kept apart by them).
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    const generated = `dev-web-${Array.from(bytes, (b) => (b % 36).toString(36)).join('')}`;
     window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
     return generated;
   } catch {
@@ -106,6 +120,32 @@ let ledgerPromise: Promise<AppLedgerHandle> | null = null;
  * Uses native Tauri SQLite (WAL + synchronous=FULL) inside the desktop shell (ADR-002),
  * and SQLite-WASM over OPFS SAH-pool in the browser PWA.
  */
+/** The one erasure run in flight: start-up and "Retry now" share it, so they never run twice at once. */
+let owedRun: Promise<{ failed: string[] }> | null = null;
+
+/**
+ * Finishes erasures a restore left owed. Calls made while a run is going share its result. Never
+ * throws for a failing erasure (it stays owed and shows as a warning); returns the ids still owed.
+ */
+export function runOwedErasures(): Promise<{ failed: string[] }> {
+  if (!owedRun) {
+    owedRun = (async () => {
+      const { db, bus, deviceId } = await getAppLedger();
+      if ((await countOwedErasures(db)) === 0) return { failed: [] };
+      const r = await finishPendingErasures(db, bus, {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        nowMs: Date.now(),
+      });
+      return { failed: r.failed };
+    })().finally(() => {
+      owedRun = null;
+    });
+  }
+  return owedRun;
+}
+
 export function getAppLedger(): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
@@ -147,12 +187,29 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         });
       const bus = await openBus();
 
+      // A join link is followed only on a fresh device, for its own licence (ADR-025 §6).
+      if (pendingJoin()) {
+        const own = await db
+          .selectFrom('ops')
+          .select(['type', 'actor_user_id'])
+          .where('device_id', '=', deviceId)
+          .execute();
+        const readout = await bus.readLicence().catch(() => null);
+        vetPendingJoin({
+          installedLicenceId: readout?.licence?.licenceId ?? null,
+          ownOps: own.map((o) => ({ type: o.type, actor: o.actor_user_id })),
+          canErase: !isTauriRuntime(),
+        });
+      }
+
       const existingGenerics = await db
         .selectFrom('generics')
         .select('id')
         .limit(1)
         .executeTakeFirst();
-      if (!existingGenerics) {
+      // A device joining an existing pharmacy (ADR-025 §6) gets the catalogue from the other
+      // devices: seeding its own copy would add thousands of duplicate ops to the shared ledger.
+      if (!existingGenerics && !pendingJoin()) {
         await seedBaseCatalogue(bus, {
           tenantId: 'ten-local',
           branchId: 'br-main',
@@ -162,10 +219,18 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
       }
 
       perfMark('ledger-ready');
+      // Erasures a restore left owed are retried at every start (best effort, off the start-up path).
+      // Off the start-up path, after the ledger is handed out (the run itself asks for it).
+      queueMicrotask(() => {
+        void runOwedErasures().catch(() => undefined);
+        // Photos no prescription refers to (a crash between writing and recording): best effort.
+        void sweepOrphanPrescriptionImages(db).catch(() => undefined);
+      });
       const handle: AppLedgerHandle = {
         db,
         bus,
         deviceId,
+        trustedKeys: trusted,
         reopenBus: async () => {
           handle.bus = await openBus();
           return handle.bus;

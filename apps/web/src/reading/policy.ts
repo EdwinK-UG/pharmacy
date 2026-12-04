@@ -13,7 +13,11 @@ export type CloudFailure =
   | 'timeout'
   | 'network'
   | 'bad_response'
-  | 'bad_image';
+  | 'bad_image'
+  /** Prescriptions: the patient's consent to online reading is not on file (checked before the upload). */
+  | 'consent_required'
+  /** Prescriptions: consent was withdrawn while the read was running; the answer was dropped. */
+  | 'consent_withdrawn';
 
 export class CloudReadError extends Error {
   readonly code: CloudFailure;

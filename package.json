@@ -15,6 +15,7 @@
     "format:check": "prettier --check .",
     "test": "turbo run test",
     "test:e2e": "playwright test",
+    "test:perf": "node scripts/run-core-perf.mjs",
     "test:desktop-smoke": "playwright test -c playwright.desktop.config.ts",
     "check:dist": "node scripts/check-dist-no-external-urls.mjs",
     "test:scripts": "node --test \"scripts/*.test.mjs\" \"apps/desktop/scripts/*.test.mjs\"",
@@ -32,6 +33,7 @@
     "nda:check": "node scripts/build-nda-dictionary.mjs --check",
     "cloud-reader:build": "pnpm --filter \"@dawa/cloud-reader...\" build",
     "reader:eval": "node scripts/reader-eval.mjs",
+    "reader:ab": "node scripts/reader-ab-eval.mjs",
     "fixtures:synthetic-invoices": "node scripts/generate-synthetic-invoices.mjs"
   },
   "devDependencies": {

@@ -1,3 +1,6 @@
+import { setCartOpen } from '../sync/activity.js';
+import { getSyncService } from '../sync/service.js';
+import { isContestedBarcode, isContestedScan } from '../sync/contested.js';
 import {
   calculateTenderSummary,
   checkBatchSellable,
@@ -58,6 +61,10 @@ import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Icon } from '../ui/Icon.js';
+import { SellPatientBar } from '../patients/SellPatientBar.js';
+import { PrescriptionFlow } from '../patients/PrescriptionFlow.js';
+import type { ConfirmedMatch } from '../patients/rx-match.js';
+import { deskContext } from '../wholesale/ledger-ctx.js';
 import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
 import { createPrintQueue } from '../print/queue.js';
 import {
@@ -199,12 +206,24 @@ export function RetailPos({
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
 
   const [cart, setCart] = useState<CartLine[]>([]);
+  // Sync replays other devices' changes only while no cart is open (ADR-025).
+  useEffect(() => {
+    setCartOpen(cart.length > 0);
+    return () => setCartOpen(false);
+  }, [cart.length]);
   const [selectedLineIdx, setSelectedLineIdx] = useState(0);
   const [parkedCarts, setParkedCarts] = useState<ParkedCartRecord[]>([]);
 
   // Optional customer bar (F2)
   const [customerOpen, setCustomerOpen] = useState(false);
   const [customerLabel, setCustomerLabel] = useState('');
+  // The retail patient picked on the customer bar (PT1); null for an anonymous or typed-label sale.
+  const [patientId, setPatientId] = useState<string | null>(null);
+  // "Photograph prescription" (PT1 part B), and the prescription whose items are in this cart.
+  const [rxOpen, setRxOpen] = useState(false);
+  const [rxId, setRxId] = useState<string | null>(null);
+  /** Product ids the pharmacist matched to the prescription's lines: only a cart holding one counts as a supply. */
+  const rxProductIds = useRef<Set<string>>(new Set());
 
   const [safetyAlert, setSafetyAlert] = useState<string | null>(null);
   // A scanned pack whose batch is not on record: it may be a recalled or never-received batch, so
@@ -594,6 +613,14 @@ export function RetailPos({
             (parsed.gtin14 ? barcodeToProductId.get(parsed.gtin14) : undefined) ??
             (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
 
+          // Whichever code the lookup matched (GTIN-14 or EAN-13, either form), a contested one
+          // is refused (ADR-025 §6).
+          if (prodId && isContestedScan([parsed.gtin14, parsed.ean13])) {
+            setSafetyAlert(
+              `Check the product: this barcode was given to two different products on two devices. It now finds ${productsById.get(prodId)?.brandName ?? 'another product'}. Search the product by name to sell it; the owner fixes the barcode on Devices & sync.`,
+            );
+            return;
+          }
           if (!prodId) {
             const off =
               (parsed.gtin14 ? discontinuedBarcodes.get(parsed.gtin14) : undefined) ??
@@ -647,6 +674,13 @@ export function RetailPos({
         }
 
         const prodId = barcodeToProductId.get(parsed.code);
+        if (prodId && isContestedBarcode(parsed.code)) {
+          // Two devices gave this code to two products (ADR-025): it may be the wrong one.
+          setSafetyAlert(
+            `Check the product: this barcode was given to two different products on two devices. It now finds ${productsById.get(prodId)?.brandName ?? 'another product'}. Search the product by name to sell it; the owner fixes the barcode on Devices & sync.`,
+          );
+          return;
+        }
         if (!prodId) {
           const off = discontinuedBarcodes.get(parsed.code);
           setSafetyAlert(
@@ -807,7 +841,9 @@ export function RetailPos({
                   number: receiptNumber,
                   channel: 'retail',
                   cashierId: cashier.id,
-                  customerId: customerLabel.trim() || null,
+                  // A picked patient is linked by id: their name is not copied into the sale record.
+                  customerId: patientId ? null : customerLabel.trim() || null,
+                  patientId,
                   shiftId: activeShiftId,
                   subtotalUgx: summary.subtotalUgx as number,
                   discountUgx: summary.discountUgx as number,
@@ -856,6 +892,32 @@ export function RetailPos({
           return;
         }
         cartApproverRef.current = null;
+
+        // Supplied against a prescription: counted only if the cart holds a product the pharmacist
+        // matched to one of its lines (best effort: the sale is already committed). A refusal is shown.
+        if (rxId && cart.some((l) => rxProductIds.current.has(l.productId))) {
+          try {
+            await bus.dispatch(
+              {
+                type: 'prescription.dispensed',
+                payload: { prescriptionId: rxId, saleId, at: createdAt },
+              },
+              {
+                tenantId: 'ten-local',
+                branchId: 'br-main',
+                deviceId,
+                actorUserId: cashier.id,
+                nowMs,
+              },
+            );
+          } catch (err) {
+            setStatusBanner(
+              `The sale is saved, but it was not counted against the prescription: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        }
 
         // The sale is committed. Printing is best effort: a printer problem is shown in the
         // status line with a retry and can never undo, delay or fail the sale.
@@ -906,6 +968,8 @@ export function RetailPos({
         await persistActiveDraft([]);
         setPayments([]);
         setCustomerLabel('');
+        setPatientId(null);
+        setRxId(null);
         setCustomerOpen(false);
         setTenderOpen(false);
         setStatusBanner(
@@ -967,6 +1031,8 @@ export function RetailPos({
       discountUgx,
       roundingStep,
       customerLabel,
+      patientId,
+      rxId,
       activeShiftId,
       signedInUser?.id,
       tenant,
@@ -1257,6 +1323,45 @@ export function RetailPos({
     }
   };
 
+  // An emptied cart no longer belongs to the prescription it was filled from.
+  useEffect(() => {
+    if (cart.length === 0) {
+      setRxId(null);
+      rxProductIds.current = new Set();
+    }
+  }, [cart.length]);
+
+  /**
+   * "Add items to cart" from a confirmed prescription: only the lines the pharmacist matched to a
+   * product AND a unit (see `RxMatchStep`). Each match is recorded on the prescription.
+   */
+  const addRxItems = async (matches: ConfirmedMatch[], prescriptionId: string) => {
+    for (const m of matches) {
+      addProductToCart(m.productId, m.qty, undefined, { targetUnitLevel: m.unitLevel });
+      rxProductIds.current.add(m.productId);
+    }
+    setRxId(prescriptionId);
+    try {
+      const { handle, ctx } = await deskContext();
+      await handle.bus.dispatch(
+        {
+          type: 'prescription.items_matched',
+          payload: {
+            prescriptionId,
+            matches: matches.map((m) => ({ lineNo: m.lineNo, productId: m.productId })),
+          },
+        },
+        ctx,
+      );
+    } catch (err) {
+      setStatusBanner(
+        `The items are in the cart, but the match could not be saved on the prescription: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  };
+
   const handleImageScan = async (file: File | null) => {
     if (!file) return;
     setSafetyAlert(null);
@@ -1374,6 +1479,14 @@ export function RetailPos({
     setZReport(await computeShiftZReport(db, activeShiftId));
     setActiveShiftId(null);
     await loadPosView();
+    // A till that is never idle for long still shows the other devices' changes at each shift
+    // close (ADR-025): the Z report is done and no cart is open.
+    void (async () => {
+      const service = getSyncService();
+      if (!service) return;
+      await service.replayIfIdle(true);
+      await service.checkpointIfIdle(true);
+    })();
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {
@@ -1636,7 +1749,7 @@ export function RetailPos({
                 setPrintSettings(next);
                 savePrintSettings(next);
               }}
-              className="ds-input !min-h-9 !text-xs font-normal normal-case tracking-normal"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !text-xs max-sm:!text-base font-normal normal-case tracking-normal"
             >
               <option value="off">None: print dose slips on the receipt</option>
               {LABEL_SIZES.map((size) => (
@@ -1662,7 +1775,7 @@ export function RetailPos({
                 savePrintSettings(next);
               }}
               placeholder="blank = write-in line"
-              className="ds-input !min-h-9 !w-40 !text-xs font-normal normal-case tracking-normal"
+              className="ds-input !min-h-9 max-sm:!min-h-11 !w-40 !text-xs max-sm:!text-base font-normal normal-case tracking-normal"
             />
           </label>
           <PrinterModelSetup
@@ -1688,23 +1801,25 @@ export function RetailPos({
 
       {/* Optional Customer Bar (F2) */}
       {customerOpen && (
-        <GlassPanel className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs">
-          <label htmlFor="pos-customer" className="ds-field-label !mb-0">
-            Customer (Optional):
-          </label>
-          <input
-            ref={customerInputRef}
-            id="pos-customer"
-            type="text"
-            value={customerLabel}
-            onChange={(e) => setCustomerLabel(e.target.value)}
-            placeholder="Name or phone (leave blank for anonymous sale)"
-            className="ds-input !min-h-9 min-w-48 flex-1 !text-xs"
-          />
-          <Button variant="ghost" size="sm" onClick={() => setCustomerOpen(false)}>
-            Done
-          </Button>
-        </GlassPanel>
+        <SellPatientBar
+          label={customerLabel}
+          patientId={patientId}
+          inputRef={customerInputRef}
+          onChange={(label, id) => {
+            setCustomerLabel(label);
+            setPatientId(id);
+          }}
+          onClose={() => setCustomerOpen(false)}
+          onPrescription={() => setRxOpen(true)}
+        />
+      )}
+      {rxOpen && (
+        <PrescriptionFlow
+          patient={patientId ? { id: patientId, name: customerLabel } : null}
+          onClose={() => setRxOpen(false)}
+          catalogue={{ search: (q, n) => catalogue.search(q, n), products: productsById }}
+          onAddToCart={(matches, id) => void addRxItems(matches, id)}
+        />
       )}
 
       {/* Alerts */}
@@ -1923,7 +2038,7 @@ export function RetailPos({
                   void parkCurrentCart();
                 }}
               >
-                Park (F4)
+                Park<span className="ds-hide-xs"> (F4)</span>
               </Button>
             </div>
 
@@ -2022,7 +2137,7 @@ export function RetailPos({
                                 })),
                               );
                             }}
-                            className="ds-input !min-h-9 !w-32 !px-2.5 !text-xs font-mono"
+                            className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs max-sm:!text-base font-mono"
                           />
                           {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
                             <Pill
@@ -2155,7 +2270,7 @@ export function RetailPos({
                   void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
                 }}
               >
-                Exact Cash (F9)
+                Exact Cash<span className="ds-hide-xs"> (F9)</span>
               </Button>
               <Button
                 variant="secondary"
@@ -2168,7 +2283,8 @@ export function RetailPos({
                   if (ensureShiftOpen()) setTenderOpen(true);
                 }}
               >
-                Tender / Split (F8)
+                <span className="ds-phone-only">Pay</span>
+                <span className="ds-hide-xs">Tender / Split (F8)</span>
               </Button>
             </div>
           </GlassPanel>
@@ -2185,7 +2301,7 @@ export function RetailPos({
                 aria-label="Cash rounding step"
                 value={roundingStep}
                 onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
-                className="ds-input !min-h-9 !w-auto !text-xs"
+                className="ds-input !min-h-9 max-sm:!min-h-11 !w-auto !text-xs max-sm:!text-base"
               >
                 <option value={0}>Rounding: None</option>
                 <option value={50}>Round 50 UGX</option>
@@ -2252,7 +2368,7 @@ export function RetailPos({
                 <select
                   value={momoMethod}
                   onChange={(e) => setMomoMethod(e.target.value as 'momo_mtn' | 'momo_airtel')}
-                  className="ds-input !px-2 !text-xs"
+                  className="ds-input !px-2 !text-xs max-sm:!text-base"
                 >
                   <option value="momo_mtn">MTN MoMo</option>
                   <option value="momo_airtel">Airtel Money</option>
@@ -2265,7 +2381,7 @@ export function RetailPos({
                   step="1"
                   value={momoAmountStr}
                   onChange={(e) => setMomoAmountStr(e.target.value)}
-                  className="ds-input !px-2 !text-xs font-mono"
+                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
                 />
               </div>
               <div className="col-span-4 sm:col-span-3">
@@ -2276,7 +2392,7 @@ export function RetailPos({
                   value={momoRef}
                   onChange={(e) => setMomoRef(e.target.value)}
                   placeholder="TXN ID"
-                  className="ds-input !px-2 !text-xs font-mono"
+                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
                 />
               </div>
               <div className="col-span-2">

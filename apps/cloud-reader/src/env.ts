@@ -23,6 +23,12 @@ export interface Env {
   ALLOW_TEST_LICENCE?: string;
   PACK_MODEL?: string;
   INVOICE_MODEL?: string;
+  /** Prescriptions (PT1 part B). Defaults to Sonnet 5.5, like invoices. */
+  RX_MODEL?: string;
+  /** "json" (default) or "compact": the shape of the model's invoice reply. */
+  INVOICE_FORMAT?: string;
+  /** "adaptive" (default) or "disabled": whether the invoice read may think. */
+  INVOICE_THINKING?: string;
   TRIAL_INVOICES_PER_MONTH?: string;
   TRIAL_PACKS_PER_MONTH?: string;
   RATE_LIMIT_PER_MINUTE?: string;
@@ -31,14 +37,41 @@ export interface Env {
   USAGE?: KvLike;
   /** Phone link sessions (ADR-023): one SQLite-backed Durable Object per session. */
   LINKS?: DurableObjectNamespaceLike;
+  /** Cloud sync (ADR-026): one SQLite-backed Durable Object per pharmacy (licence id). */
+  SYNC?: DurableObjectNamespaceLike;
+  /**
+   * "true" turns cloud sync on. Anything else (production until relay purge exists, ADR-026):
+   * every /v1/sync/ request answers 503 not_enabled before any Durable Object is touched.
+   */
+  SYNC_ENABLED?: string;
+  /** SECRET (dashboard): 64+ hex characters; signs WebSocket tickets. Without it tills poll. */
+  SYNC_TICKET_SECRET?: string;
+  /** Workers rate-limiting binding for unauthenticated sync calls, keyed by client IP. */
+  SYNC_UNAUTH_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  /** Cloud sync quotas (whole numbers; defaults sized for the free plan, see sync/tenant.ts). */
+  SYNC_TENANT_MAX_MB?: string;
+  SYNC_DAILY_UPLOAD_MB?: string;
+  SYNC_RATE_PER_DEVICE_MINUTE?: string;
+  SYNC_RATE_PER_TENANT_MINUTE?: string;
 }
+
+import {
+  parseInvoiceFormat,
+  parseInvoiceThinking,
+  type InvoiceFormat,
+  type InvoiceThinking,
+} from './invoice-read.js';
 
 export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
+export const DEFAULT_RX_MODEL = 'claude-sonnet-5-5';
 
 export interface Settings {
   packModel: string;
   invoiceModel: string;
+  rxModel: string;
+  invoiceFormat: InvoiceFormat;
+  invoiceThinking: InvoiceThinking;
   trialInvoices: number;
   trialPacks: number;
   ratePerMinute: number;
@@ -57,6 +90,9 @@ export function readSettings(env: Env): Settings {
   return {
     packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
     invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
+    rxModel: env.RX_MODEL?.trim() || DEFAULT_RX_MODEL,
+    invoiceFormat: parseInvoiceFormat(env.INVOICE_FORMAT),
+    invoiceThinking: parseInvoiceThinking(env.INVOICE_THINKING),
     trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
     trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
     ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),

@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import { parseHlc } from './hlc.js';
 import { formatUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
+import { patientRef, healthFieldsIn, CONSENT_LABELS, rxRef } from './patients.js';
 import { ROLE_LABELS, isRole } from './permissions.js';
 
 /**
@@ -18,6 +19,7 @@ export type AuditCategory =
   | 'stock'
   | 'catalogue'
   | 'wholesale'
+  | 'patients'
   | 'settings'
   | 'users'
   | 'alerts'
@@ -30,6 +32,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   stock: 'Stock and receiving',
   catalogue: 'Catalogue and prices',
   wholesale: 'Wholesale desk',
+  patients: 'Patients (who looked at or changed health details)',
   settings: 'Owner settings',
   users: 'Users and roles',
   alerts: 'Alerts',
@@ -65,6 +68,15 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'shift.opened': 'sales',
   'shift.closed': 'sales',
   'customer.upserted': 'wholesale',
+  'patient.upserted': 'patients',
+  'patient.consent_recorded': 'patients',
+  'patient.accessed': 'patients',
+  'sync.device_code_shown': 'settings',
+  'patient.contacted': 'patients',
+  'patient.erased': 'patients',
+  'prescription.recorded': 'patients',
+  'prescription.dispensed': 'patients',
+  'prescription.items_matched': 'patients',
   'wholesale.invoice_issued': 'wholesale',
   'wholesale.payment_received': 'wholesale',
   'wholesale.return_posted': 'wholesale',
@@ -234,6 +246,45 @@ export function describeOp(type: string, payload: unknown): string {
     case 'eula.accepted': {
       const e = p as LedgerOpPayloadMap['eula.accepted'];
       return `Licence agreement ${e.eulaVersion} accepted by ${e.acceptedByName}`;
+    }
+    // Patient lines name the record by its short reference only, never by name, phone or any value.
+    case 'patient.upserted': {
+      const u = p as LedgerOpPayloadMap['patient.upserted'];
+      const health = healthFieldsIn(u.fields);
+      const created = u.createdAt !== undefined ? 'Added' : 'Edited';
+      return `${created} patient ${patientRef(u.patientId)}${health.length > 0 ? ` (health details changed: ${health.join(', ')})` : ''}`;
+    }
+    case 'patient.consent_recorded': {
+      const c = p as LedgerOpPayloadMap['patient.consent_recorded'];
+      return `${c.granted ? 'Consent given' : 'Consent withdrawn'} by patient ${patientRef(c.patientId)}: "${CONSENT_LABELS[c.kind]}" (${c.how})`;
+    }
+    case 'patient.accessed': {
+      const v = p as LedgerOpPayloadMap['patient.accessed'];
+      return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'history' ? 'purchase history' : v.scope === 'export' ? 'the exported record' : 'prescriptions'} of patient ${patientRef(v.patientId)}`;
+    }
+    case 'sync.device_code_shown': {
+      const c = p as LedgerOpPayloadMap['sync.device_code_shown'];
+      return `Showed the code to add a phone or another computer${c.keyCreated ? ' (the sync key was made)' : ''}${c.pairingIssued ? '' : ' (no pairing token: offline)'}`;
+    }
+    case 'patient.contacted': {
+      const c = p as LedgerOpPayloadMap['patient.contacted'];
+      return `Contacted patient ${patientRef(c.patientId)} via ${c.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} (${c.templateId})`;
+    }
+    case 'prescription.recorded': {
+      const r = p as LedgerOpPayloadMap['prescription.recorded'];
+      return `Recorded prescription ${rxRef(r.prescriptionId)} (${r.source === 'cloud' ? 'read online, checked by hand' : 'entered by hand'}, ${String(r.items.length)} item${r.items.length === 1 ? '' : 's'})${r.patientId ? ` for patient ${patientRef(r.patientId)}` : ''}`;
+    }
+    case 'prescription.items_matched': {
+      const r = p as LedgerOpPayloadMap['prescription.items_matched'];
+      return `Matched ${String(r.matches.length)} line${r.matches.length === 1 ? '' : 's'} of prescription ${rxRef(r.prescriptionId)} to products`;
+    }
+    case 'prescription.dispensed': {
+      const r = p as LedgerOpPayloadMap['prescription.dispensed'];
+      return `Supplied against prescription ${rxRef(r.prescriptionId)}`;
+    }
+    case 'patient.erased': {
+      const e = p as LedgerOpPayloadMap['patient.erased'];
+      return `Erased patient ${patientRef(e.patientId)} on request (${String(Object.keys(e.scrubbedOps).length)} earlier records scrubbed)`;
     }
     case 'alert.raised':
       return `Alert: ${(p as LedgerOpPayloadMap['alert.raised']).title}`;

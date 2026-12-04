@@ -5,17 +5,29 @@ import {
   MAX_IMAGE_BYTES,
   MAX_INVOICE_PAGES,
   MAX_PACK_PHOTOS,
+  MAX_PRESCRIPTION_PHOTOS,
   type CloudErrorBody,
   type CloudErrorCode,
   type CloudInvoiceResponse,
   type CloudMeta,
   type CloudPackResponse,
+  type CloudPrescriptionResponse,
   type CloudReadKind,
   requestBinding,
 } from '@dawa/cloud-reading';
+import { SYNC_PATHS } from '@dawa/sync';
 import { authorize, type Denied, type Granted } from './entitlement.js';
 import { readSettings, type Env, type Settings } from './env.js';
-import { INVOICE_PROMPT, MAX_TOKENS, PACK_PROMPT, PROMPT_VERSION } from './prompts.js';
+import {
+  MAX_TOKENS,
+  PACK_PROMPT,
+  PROMPT_VERSION,
+  RX_PROMPT,
+  RX_PROMPT_VERSION,
+  RX_SYSTEM_PROMPT,
+} from './prompts.js';
+import { mergePrescriptionPages, normalizePrescription } from './rx-sanity.js';
+import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
 import {
   createAnthropicProvider,
   extractJsonObject,
@@ -32,6 +44,7 @@ import {
 } from './sanity.js';
 import { CORS, json } from './http.js';
 import { handleLink } from './link/routes.js';
+import { handleSync } from './sync/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
@@ -74,13 +87,21 @@ interface ParsedRequest {
   images: Uint8Array[];
 }
 
+function maxImages(kind: CloudReadKind): number {
+  return kind === 'pack'
+    ? MAX_PACK_PHOTOS
+    : kind === 'prescription'
+      ? MAX_PRESCRIPTION_PHOTOS
+      : MAX_INVOICE_PAGES;
+}
+
 async function parse(request: Request, kind: CloudReadKind): Promise<ParsedRequest | Response> {
   const type = request.headers.get('content-type') ?? '';
   if (!type.includes('multipart/form-data')) {
     return fail(400, 'invalid_request', 'Send multipart/form-data with the licence and the images');
   }
   const declared = Number(request.headers.get('content-length') ?? '0');
-  const max = (kind === 'pack' ? MAX_PACK_PHOTOS : MAX_INVOICE_PAGES) * MAX_IMAGE_BYTES + 100_000;
+  const max = maxImages(kind) * MAX_IMAGE_BYTES + 100_000;
   if (declared > max) return fail(413, 'too_large', 'The upload is too large');
   let form: FormData;
   try {
@@ -98,13 +119,13 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
     if (!isJpeg(bytes)) return fail(400, 'invalid_request', 'Images must be JPEG');
     images.push(bytes);
   }
-  const limit = kind === 'pack' ? MAX_PACK_PHOTOS : MAX_INVOICE_PAGES;
+  const limit = maxImages(kind);
   if (images.length === 0) return fail(400, 'invalid_request', 'Send at least one image');
   if (images.length > limit) {
     return fail(
       400,
       'invalid_request',
-      `At most ${String(limit)} ${kind === 'pack' ? 'photos' : 'pages'} per read`,
+      `At most ${String(limit)} ${kind === 'invoice' ? 'pages' : 'photos'} per read`,
     );
   }
   const sessionId =
@@ -118,12 +139,13 @@ function metaOf(
   now: number,
   images: number,
   granted: Granted,
+  promptVersion: string,
 ): CloudMeta {
   return {
     model,
     latencyMs: Math.max(0, now - started),
     images,
-    promptVersion: PROMPT_VERSION,
+    promptVersion,
     allowance: granted.allowance,
   };
 }
@@ -138,6 +160,7 @@ async function readAll(
   timeoutMs: number,
   parallel: number,
   disableThinking: boolean,
+  system?: string,
 ): Promise<VisionResult[]> {
   const out: VisionResult[] = new Array<VisionResult>(images.length);
   for (let i = 0; i < images.length; i += parallel) {
@@ -151,6 +174,7 @@ async function readAll(
           maxTokens,
           timeoutMs,
           disableThinking,
+          ...(system ? { system } : {}),
         }),
       ),
     );
@@ -198,20 +222,37 @@ async function handleRead(
   }
 
   const started = deps.now();
-  const model = kind === 'pack' ? settings.packModel : settings.invoiceModel;
-  const timeoutMs =
-    kind === 'pack' ? CLOUD_TIMEOUT_MS.pack - 1500 : CLOUD_TIMEOUT_MS.invoice - 3000;
+  const model =
+    kind === 'pack'
+      ? settings.packModel
+      : kind === 'prescription'
+        ? settings.rxModel
+        : settings.invoiceModel;
+  const timeoutMs = kind === 'pack' ? CLOUD_TIMEOUT_MS.pack - 1500 : CLOUD_TIMEOUT_MS[kind] - 3000;
   const results = await readAll(
     deps.provider,
     parsed.images,
     model,
-    kind === 'pack' ? PACK_PROMPT : INVOICE_PROMPT,
-    kind === 'pack' ? MAX_TOKENS.pack : MAX_TOKENS.invoice,
+    kind === 'pack'
+      ? PACK_PROMPT
+      : kind === 'prescription'
+        ? RX_PROMPT
+        : invoicePromptFor(settings.invoiceFormat),
+    MAX_TOKENS[kind],
     timeoutMs,
     kind === 'pack' ? 3 : 4,
-    kind === 'pack',
+    kind === 'pack' || (kind === 'invoice' && settings.invoiceThinking === 'disabled'),
+    kind === 'prescription' ? RX_SYSTEM_PROMPT : undefined,
   );
-  const answers = results.map((r) => (r.ok ? extractJsonObject(r.text) : null));
+  let badRows = 0;
+  const answers = results.map((r) => {
+    if (!r.ok) return null;
+    if (kind === 'pack' || kind === 'prescription') return extractJsonObject(r.text);
+    const reply = parseInvoiceReply(r.text, settings.invoiceFormat);
+    if (!reply) return null;
+    badRows += reply.badRows;
+    return reply.answer;
+  });
   const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
   const log = (status: number, extra: Record<string, unknown> = {}) =>
     // Counts and timings only: never an image, an answer, a licence or a pharmacy.
@@ -235,11 +276,40 @@ async function handleRead(
     return providerFailure(results);
   }
 
-  const meta = metaOf(model, started, deps.now(), parsed.images.length, granted);
+  const meta = metaOf(
+    model,
+    started,
+    deps.now(),
+    parsed.images.length,
+    granted,
+    kind === 'prescription' ? RX_PROMPT_VERSION : promptVersionFor(kind, settings.invoiceFormat),
+  );
   if (kind === 'pack') {
     const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
     const merged = mergePackReads(reads, nowMs);
     const body: CloudPackResponse = { kind: 'pack', ...merged, meta };
+    log(200);
+    return json(200, body);
+  }
+
+  if (kind === 'prescription') {
+    const failed: number[] = [];
+    const read = answers.flatMap((a, i) => {
+      if (a === null) {
+        failed.push(i);
+        return [];
+      }
+      return [normalizePrescription(a, nowMs)];
+    });
+    const merged = mergePrescriptionPages(read);
+    const notes = [...merged.notes];
+    if (failed.length > 0) {
+      notes.push(
+        `Photo ${failed.map((p) => String(p + 1)).join(', ')} could not be read. Enter that part by hand.`,
+      );
+    }
+    const body: CloudPrescriptionResponse = { kind: 'prescription', ...merged, notes, meta };
+    // Counts and timings only: no name, drug, date or text from the prescription is ever logged.
     log(200);
     return json(200, body);
   }
@@ -255,6 +325,11 @@ async function handleRead(
   if (failedPages.length > 0) {
     notes.push(
       `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,
+    );
+  }
+  if (badRows > 0) {
+    notes.push(
+      `${String(badRows)} row${badRows === 1 ? '' : 's'} could not be read cleanly. Check the lines marked amber.`,
     );
   }
   const body: CloudInvoiceResponse = {
@@ -278,6 +353,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   }
   const settings = readSettings(env);
   try {
+    if (url.pathname.startsWith(SYNC_PATHS.prefix)) {
+      return await handleSync(request, env, settings, deps);
+    }
     if (url.pathname.startsWith(LINK_PATHS.prefix)) {
       return await handleLink(request, env, settings, deps);
     }
@@ -286,6 +364,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
     }
     if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.invoice) {
       return await handleRead(request, 'invoice', settings, deps);
+    }
+    if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.prescription) {
+      return await handleRead(request, 'prescription', settings, deps);
     }
   } catch {
     deps.log({ status: 500, outcome: 'unhandled' });
@@ -310,3 +391,5 @@ export default {
 
 /** The phone link's Durable Object class must be exported from the Worker's entry module. */
 export { LinkSession } from './link/session.js';
+/** Cloud sync's Durable Object class (ADR-026), likewise. */
+export { TenantSync } from './sync/tenant.js';

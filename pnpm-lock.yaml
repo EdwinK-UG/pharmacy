@@ -232,6 +232,9 @@ importers:
       '@dawa/licensing':
         specifier: workspace:*
         version: link:../../packages/licensing
+      '@dawa/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
 
   apps/desktop:
     devDependencies:
@@ -284,6 +287,9 @@ importers:
       '@dawa/search':
         specifier: workspace:*
         version: link:../../packages/search
+      '@dawa/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       '@paddleocr/paddleocr-js':
         specifier: 0.4.2
         version: 0.4.2
@@ -431,7 +437,20 @@ importers:
 
   packages/search: {}
 
-  packages/sync: {}
+  packages/sync:
+    dependencies:
+      '@dawa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@dawa/db':
+        specifier: workspace:*
+        version: link:../db
+      '@dawa/licensing':
+        specifier: workspace:*
+        version: link:../licensing
+      kysely:
+        specifier: 0.29.9
+        version: 0.29.9
 
   packages/ui: {}
 

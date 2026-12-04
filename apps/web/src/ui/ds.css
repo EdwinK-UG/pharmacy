@@ -435,6 +435,11 @@ body {
   box-shadow: var(--shadow-1), var(--inner-light);
   border-radius: var(--r-lg);
 }
+/* A menu panel is placed by its Tailwind offsets (top-full, right-0 ...), so it must be absolute.
+   .ds-glass above is unlayered and would otherwise win over Tailwind's layered `absolute`. */
+.ds-popover {
+  position: absolute;
+}
 .ds-glass[data-level='0'] {
   background: var(--glass-0);
   box-shadow: var(--inner-light);
@@ -976,6 +981,7 @@ button.ds-pill:active {
   width: 100%;
   max-width: 34rem;
   max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
   overflow-y: auto;
   padding: var(--sp-5);
   border-radius: var(--r-xl);
@@ -1160,6 +1166,7 @@ button.ds-pill:active {
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
     max-height: 92vh;
+    max-height: 92dvh;
     animation-name: ds-sheet;
     animation-timing-function: var(--ease-out);
   }
@@ -2335,5 +2342,306 @@ button:hover:not(:disabled):is(
     field-sizing: content;
     width: 100%;
     min-height: 0;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* PH1: PHONE LAYOUTS (below 640px). Everything here sits inside max-width queries, so tablet   */
+/* and desktop render exactly as before. 44px touch targets, safe-area insets, no sideways     */
+/* page scroll, receiving lines as cards.                                                      */
+/* ------------------------------------------------------------------------------------------ */
+.ds-phone-only {
+  display: none;
+}
+@media (max-width: 639px) {
+  .ds-phone-only {
+    display: inline;
+  }
+  /* Hidden on a phone only (the shortcut hints): tablets at 640-767px keep them. */
+  .ds-hide-xs {
+    display: none !important;
+  }
+  [data-testid='pos-help-btn'] {
+    display: none !important; /* keyboard shortcuts are for the desktop */
+  }
+
+  /* Safe areas: notch, home indicator, rounded corners (needs viewport-fit=cover). */
+  .ds-topbar {
+    margin-top: max(8px, env(safe-area-inset-top));
+    margin-left: max(8px, env(safe-area-inset-left));
+    margin-right: max(8px, env(safe-area-inset-right));
+  }
+  .ds-bottombar {
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  .ds-col {
+    padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+  .ds-main {
+    padding-left: max(var(--sp-3), env(safe-area-inset-left));
+    padding-right: max(var(--sp-3), env(safe-area-inset-right));
+  }
+  .ds-actionbar {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+  .ds-scrim[data-sheet] .ds-modal {
+    padding-bottom: calc(var(--sp-4) + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ds-toast-region {
+    left: max(var(--sp-3), env(safe-area-inset-left));
+    right: max(var(--sp-3), env(safe-area-inset-right));
+    bottom: calc(84px + env(safe-area-inset-bottom));
+    max-width: none;
+  }
+
+  /* Touch targets of at least 44px for every control on a phone. */
+  .ds-topbar button,
+  .ds-main button:not(.ds-pill),
+  .ds-main select,
+  .ds-main input:not([type='checkbox']):not([type='radio']):not([type='file']),
+  .ds-main textarea,
+  .ds-scrim button,
+  .ds-scrim select,
+  .ds-scrim input:not([type='checkbox']):not([type='radio']) {
+    min-height: 44px;
+  }
+  .ds-topbar button,
+  .ds-topbar .ds-btn[data-size],
+  .ds-scrim .ds-btn[data-size],
+  .ds-main .ds-btn[data-size] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .ds-main input:not([type='checkbox']):not([type='radio']):not([type='file']).ds-input,
+  .ds-main .ds-input {
+    min-height: 44px !important;
+  }
+  /* The header scrolls away on a phone; the bottom bar and the Pay bar are what stay put. */
+  .ds-topbar {
+    position: static;
+    gap: 4px 8px;
+  }
+  .ds-main button.ds-pill,
+  .ds-main .ds-pill[role='button'] {
+    min-height: 44px;
+  }
+  .ds-main input[type='checkbox'],
+  .ds-main input[type='radio'],
+  .ds-scrim input[type='checkbox'] {
+    width: 22px;
+    height: 22px;
+    flex: none;
+  }
+  .ds-main label:has(> input[type='checkbox']) {
+    min-height: 44px;
+    align-items: center;
+  }
+  .ds-main button:not(.ds-pill),
+  .ds-scrim button {
+    min-width: 44px;
+  }
+  /* "-" and "+" on a cart line are easy to hit with a thumb. */
+  .ds-main button.ds-num {
+    min-width: 44px;
+  }
+  /* A 16px font stops iOS Safari zooming the page when a field is focused. */
+  .ds-main input:not([type='checkbox']):not([type='radio']),
+  .ds-main select,
+  .ds-main textarea,
+  .ds-scrim input,
+  .ds-scrim select {
+    font-size: 16px;
+  }
+
+  /* Sell: the total and the Pay button stay on screen above the bottom bar. */
+  .ds-actionbar {
+    flex-wrap: nowrap;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+  }
+  .ds-actionbar [data-testid='cart-total'] {
+    font-size: 1.5rem;
+    white-space: nowrap;
+  }
+  .ds-actionbar > div:last-child {
+    flex-wrap: nowrap;
+    flex: 1;
+    width: auto;
+  }
+  .ds-actionbar > div:last-child .ds-btn {
+    min-width: 0;
+    min-height: 52px;
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 14px;
+    line-height: 1.1;
+    white-space: normal;
+    text-align: center;
+  }
+  /* Pay is the larger of the two. */
+  .ds-actionbar [data-testid='open-tender-btn'] {
+    flex: 1.3;
+  }
+
+  /* Receiving: every invoice line is a card; batch, expiry and quantities stay editable. */
+  .ds-main table.grn-lines,
+  .ds-main table.grn-lines tbody {
+    display: block;
+    overflow: visible;
+    width: 100%;
+  }
+  .ds-main table.grn-lines thead {
+    display: none;
+  }
+  .ds-main table.grn-lines tr {
+    display: block;
+  }
+  .ds-main table.grn-lines tr.grn-line {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-2) var(--sp-3);
+    margin-bottom: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: var(--glass-2);
+  }
+  .ds-main table.grn-lines tr.grn-line > td {
+    display: block;
+    min-width: 0;
+    width: auto;
+    padding: 0;
+  }
+  .ds-main table.grn-lines tr.grn-line > td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--fg-3);
+  }
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='tick'] {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='tick']::before {
+    margin: 0;
+    order: 2;
+  }
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='desc'],
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='pack'],
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='qty'] {
+    grid-column: 1 / -1;
+  }
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='remove'] {
+    grid-column: 1 / -1;
+    text-align: right;
+  }
+  /* Fields fill the card instead of fitting their content. */
+  .ds-main table.grn-lines .rcv-fit,
+  .ds-main table.grn-lines .rcv-desc {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .ds-main table.grn-lines td[data-cell='qty'] > div.flex {
+    gap: var(--sp-2);
+  }
+  .ds-main table.grn-lines td[data-cell='qty'] > div.flex > input {
+    flex: 1;
+    min-width: 0;
+  }
+  .ds-main table.grn-lines tr.grn-line + tr > td {
+    display: block;
+  }
+  /* The empty-state row and the pack-photo panel row span the card width. */
+  .ds-main table.grn-lines td[colspan] {
+    display: block;
+  }
+
+  /* Menus open towards the left edge of their button, so they stay on screen. */
+  .ds-popover {
+    left: auto;
+    right: 0;
+    max-width: calc(100vw - 24px);
+  }
+
+  /* The expiry banner: its buttons are thumb-sized and the compact bar is tall enough for them. */
+  .ds-expiry-btn,
+  .ds-expiry-act,
+  .ds-expiry-filter,
+  .ds-expiry-detail button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .ds-expiry,
+  .ds-expiry-slot {
+    --ex-compact-h: 52px;
+  }
+
+  /* A shorter header: the initial in the session chip goes, the controls close up and fit one row. */
+  .ds-topbar .ds-avatar {
+    display: none;
+  }
+  .ds-topbar [data-testid='session-chip'] {
+    gap: 0;
+    padding: 0;
+  }
+  .ds-topbar > div:last-child {
+    gap: 2px;
+  }
+}
+
+/* On the narrowest phones batch and expiry each take a full row, so their hints are not clipped. */
+@media (max-width: 399px) {
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='batch'],
+  .ds-main table.grn-lines tr.grn-line > td[data-cell='expiry'] {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The compact expiry bar on a phone shows its whole message: the text takes the full width and the
+   buttons sit on a row below it, so nothing is cut off. */
+@media (max-width: 639px) {
+  .ds-expiry-slot {
+    height: auto;
+    min-height: 52px;
+  }
+  .ds-expiry[data-compact='true'] {
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    row-gap: 4px;
+  }
+  .ds-expiry[data-compact='true'] .ds-expiry-text {
+    flex: 1 1 calc(100% - 32px);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.25;
+  }
+}
+
+/* Sub-tabs (Alerts, Wholesale ...) on a phone: the pills wrap inside a rounded card instead of
+   squeezing into one long pill, and each is a full-size touch target. */
+@media (max-width: 639px) {
+  .ds-main nav.border-b {
+    width: 100%;
+    flex-wrap: wrap;
+    overflow: visible;
+    border-radius: var(--r-lg);
+  }
+  .ds-main nav.border-b button {
+    flex: 1 1 auto;
+    text-align: center;
   }
 }

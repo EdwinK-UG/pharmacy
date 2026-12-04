@@ -39,6 +39,8 @@ export interface TestLicenceOptions {
   licenceId?: string;
   /** Vendor-issued `--no-attribution` (Q14): hides "Powered by DawaTill" for this pharmacy only. */
   showAttribution?: boolean;
+  /** Licence features (default: the issuer's defaults). */
+  features?: string[];
 }
 
 export function vendorPublicKey(): string {
@@ -56,6 +58,7 @@ export function issueForRequest(requestCode: string, opts: TestLicenceOptions = 
       seats: opts.seats ?? 3,
       ...(opts.showAttribution === undefined ? {} : { showAttribution: opts.showAttribution }),
       ...(opts.licenceId ? { licenceId: opts.licenceId } : {}),
+      ...(opts.features ? { features: opts.features } : {}),
       ...(type === 'perpetual'
         ? { maintenanceUntil: opts.maintenanceUntil ?? '2099-12-31' }
         : { validUntil: opts.validUntil ?? '2099-12-31' }),
@@ -79,6 +82,10 @@ export async function activateThroughScreen(
   page: Page,
   opts: TestLicenceOptions = {},
 ): Promise<Licence> {
+  // The code is built asynchronously (it may carry the join proof, #88).
+  await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+    timeout: 30_000,
+  });
   const requestCode = await page.getByTestId('activation-request-code').inputValue();
   expect(requestCode).toMatch(/^DAWA-REQ-/);
   const licence = issueForRequest(requestCode, opts);
@@ -95,4 +102,12 @@ export async function installFromPanel(page: Page, licence: Licence): Promise<vo
   await goTo(page, 'nav-licence');
   await page.getByTestId('licence-input').fill(JSON.stringify(licence));
   await page.getByTestId('licence-install').click();
+}
+
+/** The vendor adds another device (its request code) to an existing licence: the next revision. */
+export function addDeviceToLicence(licence: Licence, requestCode: string): Licence {
+  return activateDevice(licence, parseActivationRequestCode(requestCode), secretKeyHex, {
+    nowMs: Date.now(),
+    signerPublicKeyHex: vendorPublicKey(),
+  });
 }

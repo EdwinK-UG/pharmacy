@@ -26,3 +26,8 @@ An offline-first POS and inventory system for Ugandan community pharmacies and d
 `DAWA_ENV` / `LICENCE_PUBLIC_KEYS` disagree (a test build can never reach the live address). If the
 production branch is renamed, also set `DAWA_PRODUCTION_BRANCH`.
 `pnpm test:testbuild` runs the browser test of a test build locally.
+
+**Timing gates.** `pnpm test` skips the timing tests (they need a quiet CPU; they show as "skipped").
+`pnpm test:perf` runs them alone (patient search over 20,000 rows: median of 7 runs after a warm-up,
+under the 50 ms target) and fails if none ran. CI runs it in its own step after the unit tests. The
+browser budgets are separate: `DAWA_PERF=1 pnpm test:e2e e2e/performance.spec.ts`.

@@ -186,6 +186,122 @@ export interface UnallocatedStockMovementsTable {
   created_at: string;
 }
 
+/**
+ * Retail patients (PT1, ADR-024). Health fields (allergies, conditions, notes) are DPPA special
+ * personal data: they are only written with `consent_records = 1`, only shown to people holding
+ * `patients.view`, and every opening of them is a `patient.accessed` op.
+ */
+export interface PatientsTable {
+  id: string;
+  name: string;
+  /** Lower-case, accent-free copy of `name` for search. */
+  name_search: string;
+  /** E.164 (+256...), the only stored form. */
+  phone: string | null;
+  /** Last nine digits of the phone, indexed for "type the end of a number" lookups. */
+  phone_search: string | null;
+  sex: string | null;
+  date_of_birth: string | null;
+  dob_approximate: number;
+  address: string | null;
+  allergies_text: string | null;
+  /** JSON array of drug-class tags. */
+  allergy_classes: string;
+  chronic_conditions: string | null;
+  notes: string | null;
+  /** Three separate opt-in consents: keep records, be contacted, cloud reading of prescriptions. */
+  consent_records: number;
+  consent_records_at: string | null;
+  consent_records_by: string | null;
+  consent_contact: number;
+  consent_contact_at: string | null;
+  consent_contact_by: string | null;
+  consent_cloud_reading: number;
+  consent_cloud_reading_at: string | null;
+  consent_cloud_reading_by: string | null;
+  active: number;
+  erased_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  last_contacted_at: string | null;
+}
+
+/**
+ * Erasures a restore must re-apply (PT1, ADR-024 section 6): patient ids (no personal data) that this
+ * PC had erased before a backup older than the erasure replaced its database. Written in the same
+ * transaction as the restore record, emptied once the erasures are re-dispatched.
+ */
+export interface PendingErasuresTable {
+  patient_id: string;
+  restore_id: string;
+}
+
+/** "Contacted via X by user at time" (never the message text). */
+export interface PatientContactsTable {
+  id: string;
+  patient_id: string;
+  channel: string;
+  template_id: string;
+  by_user_id: string;
+  at: string;
+}
+
+/**
+ * Confirmed prescriptions (PT1 part B, ADR-024). Kept for the retention period (5 years by default,
+ * PLAN §11.3) even if the patient is erased: the Prescription Book entries the law requires.
+ */
+export interface PrescriptionsTable {
+  id: string;
+  patient_id: string | null;
+  recorded_at: string;
+  recorded_by: string;
+  /** cloud: the online reader filled the form first; manual: typed. */
+  source: string;
+  image_sha256: string | null;
+  rx_date: string | null;
+  prescriber_name: string | null;
+  prescriber_qualification: string | null;
+  prescriber_address: string | null;
+  patient_name: string | null;
+  patient_age: number | null;
+  patient_address: string | null;
+  signed: number;
+  repeats_allowed: number;
+  repeat_interval_days: number | null;
+  times_dispensed: number;
+  /** active | fully_dispensed */
+  status: string;
+  notes: string | null;
+  /** The pharmacist's s.20 ticks, JSON. */
+  checklist_json: string;
+  retain_until: string;
+}
+
+export interface PrescriptionItemsTable {
+  id: string;
+  prescription_id: string;
+  line_no: number;
+  drug: string;
+  strength: string | null;
+  form: string | null;
+  dose: string | null;
+  frequency: string | null;
+  duration: string | null;
+  quantity: number | null;
+  repeats: number | null;
+  product_id: string | null;
+}
+
+/**
+ * The prescription photo (a resized JPEG, base64) by its SHA-256. NOT a projection: the ledger must
+ * not carry photos, so rebuilding projections leaves it alone. It is in backups like every table.
+ */
+export interface PrescriptionImagesTable {
+  sha256: string;
+  jpeg_b64: string;
+  created_at: string;
+}
+
 export interface SalesTable {
   id: string;
   number: string;
@@ -193,6 +309,8 @@ export interface SalesTable {
   device_id: string;
   cashier_id: string;
   customer_id: string | null;
+  /** The retail patient picked on Sell (PT1); null for an anonymous sale. */
+  patient_id: string | null;
   channel: string;
   status: string;
   subtotal: number;
@@ -662,7 +780,66 @@ export interface RedactedOpsTable {
   payload_digest: string;
 }
 
+/**
+ * Where this device stands with one sync transport (ADR-025). Device-local state, NOT a projection:
+ * a rebuild leaves it alone. Keyed by device as well, because a backup copies every table: a
+ * ledger restored onto another device must not inherit the first device's push position.
+ */
+export interface SyncStateTable {
+  device_id: string;
+  /**
+   * Which relay (one log): `cloud:<url>:<licenceId>`, a LAN hub's id, ... A cursor is a position in
+   * ONE relay's log, so positions are kept per relay, never per transport kind.
+   */
+  relay_id: string;
+  /** `cloud`, `lan-hub`, ... (SyncTransport.kind), for display. */
+  transport: string;
+  /** The relay's opaque position after the last page fully applied here; null = from the start. */
+  pull_cursor: string | null;
+  /** Highest seq of THIS device's own chain the relay has accepted. */
+  pushed_seq: number;
+  /** ISO time of the last completed push and pull round. */
+  synced_at: string | null;
+}
+
+/**
+ * Device-local bookkeeping for sync (ADR-025), one row per key, not a projection:
+ *  - `replay_due`: other devices' ops were stored but the projections must be replayed to show
+ *    them (a replay is deferred to an idle moment); value = ISO time it became due.
+ *  - `clock_high:<deviceId>`: the highest PHYSICAL clock reading this device has written an op at
+ *    (ms). Remote ops raise the HLC, not this, so a phone with a fast clock does not make the PC
+ *    look wound back.
+ */
+export interface SyncLocalTable {
+  key: string;
+  value: string;
+}
+
+/**
+ * A clash two devices made while offline that sync resolved by rule, for the owner to check
+ * (ADR-025): two products given one barcode, two shelves given one code. A projection: derived from
+ * the ops in ledger order, rebuilt with them.
+ */
+export interface SyncConflictsTable {
+  /** The op that lost. */
+  op_id: string;
+  kind: 'barcode_code' | 'shelf_code';
+  /** The contested value (the barcode, the shelf code). */
+  code: string;
+  /** The row that keeps the code (barcode id, location id) and its product, if any. */
+  winner_id: string;
+  winner_product_id: string | null;
+  /** The row that did not get it. */
+  loser_id: string;
+  loser_product_id: string | null;
+  device_id: string;
+  at_hlc: string;
+}
+
 export interface LedgerDatabase {
+  sync_conflicts: SyncConflictsTable;
+  sync_state: SyncStateTable;
+  sync_local: SyncLocalTable;
   backup_status: BackupStatusTable;
   ledger_restores: LedgerRestoresTable;
   redacted_ops: RedactedOpsTable;
@@ -710,6 +887,12 @@ export interface LedgerDatabase {
   alerts: AlertsTable;
   alert_reads: AlertReadsTable;
   expiry_acks: ExpiryAcksTable;
+  patients: PatientsTable;
+  prescriptions: PrescriptionsTable;
+  prescription_items: PrescriptionItemsTable;
+  prescription_images: PrescriptionImagesTable;
+  patient_contacts: PatientContactsTable;
+  pending_erasures: PendingErasuresTable;
   notification_prefs: NotificationPrefsTable;
   notification_outbox: NotificationOutboxTable;
   notification_outbox_alerts: NotificationOutboxAlertsTable;
@@ -1579,6 +1762,165 @@ async function addShiftCashEvents(trx: Trx): Promise<void> {
   );
 }
 
+/** Sync position per device and relay, and sync bookkeeping (ADR-025). Device-local; no rebuild. */
+async function addSyncState(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_state (
+      device_id TEXT NOT NULL,
+      relay_id TEXT NOT NULL,
+      transport TEXT NOT NULL,
+      pull_cursor TEXT,
+      pushed_seq INTEGER NOT NULL DEFAULT 0,
+      synced_at TEXT,
+      PRIMARY KEY (device_id, relay_id)
+    )
+  `.execute(trx);
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_local (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    )
+  `.execute(trx);
+  // A projection, but no ledger written before sync can hold a clash: no rebuild needed.
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_conflicts (
+      op_id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      code TEXT NOT NULL,
+      winner_id TEXT NOT NULL,
+      winner_product_id TEXT,
+      loser_id TEXT NOT NULL,
+      loser_product_id TEXT,
+      device_id TEXT NOT NULL,
+      at_hlc TEXT NOT NULL
+    )
+  `.execute(trx);
+}
+
+/**
+ * PT1: retail patients, their contact log and `sales.patient_id` (ADR-024). New tables and one new
+ * nullable column, so every step is repeatable. No old op is a patient op, so nothing to backfill.
+ */
+async function addPatients(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS patients (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      name_search TEXT NOT NULL,
+      phone TEXT,
+      phone_search TEXT,
+      sex TEXT,
+      date_of_birth TEXT,
+      dob_approximate INTEGER NOT NULL DEFAULT 0,
+      address TEXT,
+      allergies_text TEXT,
+      allergy_classes TEXT NOT NULL DEFAULT '[]',
+      chronic_conditions TEXT,
+      notes TEXT,
+      consent_records INTEGER NOT NULL DEFAULT 0,
+      consent_records_at TEXT,
+      consent_records_by TEXT,
+      consent_contact INTEGER NOT NULL DEFAULT 0,
+      consent_contact_at TEXT,
+      consent_contact_by TEXT,
+      consent_cloud_reading INTEGER NOT NULL DEFAULT 0,
+      consent_cloud_reading_at TEXT,
+      consent_cloud_reading_by TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      erased_at TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      last_contacted_at TEXT
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_patients_name ON patients (name_search)`.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_patients_phone ON patients (phone_search)`.execute(trx);
+  await sql`
+    CREATE TABLE IF NOT EXISTS patient_contacts (
+      id TEXT PRIMARY KEY NOT NULL,
+      patient_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      template_id TEXT NOT NULL,
+      by_user_id TEXT NOT NULL,
+      at TEXT NOT NULL
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_patient_contacts_patient ON patient_contacts (patient_id, at)`.execute(
+    trx,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS pending_erasures (
+      patient_id TEXT PRIMARY KEY NOT NULL,
+      restore_id TEXT NOT NULL
+    )
+  `.execute(trx);
+  const cols = await sql<{ name: string }>`PRAGMA table_info(sales)`.execute(trx);
+  if (!cols.rows.some((c) => c.name === 'patient_id')) {
+    await sql`ALTER TABLE sales ADD COLUMN patient_id TEXT`.execute(trx);
+  }
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_patient ON sales (patient_id, created_at)`.execute(
+    trx,
+  );
+}
+
+/** PT1 part B: prescriptions, their items and the local photo store (ADR-024). New tables only. */
+async function addPrescriptions(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS prescriptions (
+      id TEXT PRIMARY KEY NOT NULL,
+      patient_id TEXT,
+      recorded_at TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      source TEXT NOT NULL,
+      image_sha256 TEXT,
+      rx_date TEXT,
+      prescriber_name TEXT,
+      prescriber_qualification TEXT,
+      prescriber_address TEXT,
+      patient_name TEXT,
+      patient_age INTEGER,
+      patient_address TEXT,
+      signed INTEGER NOT NULL DEFAULT 0,
+      repeats_allowed INTEGER NOT NULL DEFAULT 0,
+      repeat_interval_days INTEGER,
+      times_dispensed INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      notes TEXT,
+      checklist_json TEXT NOT NULL DEFAULT '{}',
+      retain_until TEXT NOT NULL
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_prescriptions_patient ON prescriptions (patient_id, recorded_at)`.execute(
+    trx,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS prescription_items (
+      id TEXT PRIMARY KEY NOT NULL,
+      prescription_id TEXT NOT NULL,
+      line_no INTEGER NOT NULL,
+      drug TEXT NOT NULL,
+      strength TEXT,
+      form TEXT,
+      dose TEXT,
+      frequency TEXT,
+      duration TEXT,
+      quantity INTEGER,
+      repeats INTEGER,
+      product_id TEXT
+    )
+  `.execute(trx);
+  await sql`CREATE INDEX IF NOT EXISTS idx_prescription_items_rx ON prescription_items (prescription_id, line_no)`.execute(
+    trx,
+  );
+  await sql`
+    CREATE TABLE IF NOT EXISTS prescription_images (
+      sha256 TEXT PRIMARY KEY NOT NULL,
+      jpeg_b64 TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `.execute(trx);
+}
+
 /**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
@@ -1633,9 +1975,67 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     up: addExpiryBanner,
     // No old op is an expiry answer, so the new table starts empty either way.
   },
+  {
+    id: 9,
+    name: 'patients, patient_contacts and sales.patient_id (PT1)',
+    up: addPatients,
+    // No old op is a patient op or carries a patient id, so there is nothing to replay.
+  },
+  {
+    id: 10,
+    name: 'sync_state, sync_local and the sync_conflicts projection (SY1, ADR-025)',
+    // A preview build of SY1 once numbered this step 9: such a test database never ran PT1's
+    // step, so make sure of it here (every statement of it is repeatable).
+    up: async (trx) => {
+      await addPatients(trx);
+      await addSyncState(trx);
+    },
+    // Sync made some projection rules order-free (alert, expiry-answer and backup ties; a
+    // customer's creation time is always an ISO time): rebuild once so this device holds exactly
+    // what a device building from the same ops holds.
+    rebuildProjections: true,
+  },
+  {
+    id: 11,
+    name: 'prescriptions, prescription_items and prescription_images (PT1 part B)',
+    // A PT1 preview build numbered this step 10 and never ran sync's step: such a database is at
+    // version 10 with the prescription tables but no sync tables, so this step makes sure of those
+    // too (every statement of both is repeatable), and rebuilds once like sync's own step does.
+    up: async (trx) => {
+      await addPrescriptions(trx);
+      await addSyncState(trx);
+    },
+    // No old op is a prescription op, so those tables start empty either way; the rebuild is for the
+    // order-free projection rules sync's step introduced (a no-op rebuild when step 10 just ran).
+    rebuildProjections: true,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length - 1]?.id ?? 0;
+
+/**
+ * The projection checkpoint's journal (ADR-025 §7: `ckpt_*` tables and triggers, built by the core
+ * from the current schema) is dropped before any schema step runs, so no step trips over a trigger
+ * naming an old column. The core rebuilds it when the bus opens; the checkpoint is gone with it.
+ */
+async function dropCheckpointJournal(db: Kysely<LedgerDatabase>): Promise<void> {
+  const objs = await sql<{ type: string; name: string }>`
+    SELECT type, name FROM sqlite_master
+    WHERE type IN ('trigger', 'table') AND substr(name, 1, 5) = 'ckpt_'
+  `.execute(db);
+  for (const o of objs.rows.filter((r) => r.type === 'trigger')) {
+    await sql.raw(`DROP TRIGGER IF EXISTS "${o.name.replace(/"/g, '')}"`).execute(db);
+  }
+  for (const o of objs.rows.filter((r) => r.type === 'table')) {
+    await sql.raw(`DROP TABLE IF EXISTS "${o.name.replace(/"/g, '')}"`).execute(db);
+  }
+  const local = await sql<{ n: number }>`
+    SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'sync_local'
+  `.execute(db);
+  if (Number(local.rows[0]?.n ?? 0) > 0) {
+    await sql`DELETE FROM sync_local WHERE key = 'projection_checkpoint'`.execute(db);
+  }
+}
 
 /**
  * Brings the database to the newest schema. Safe to call on every start, on a new file, on a
@@ -1663,6 +2063,7 @@ export async function runLedgerMigrations(
   }
   const applied: string[] = [];
   const pending = list.slice(from);
+  if (pending.length > 0) await dropCheckpointJournal(db);
   // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
   // function on a new database (the tests and the first start). Asked when first needed: on a new
   // database the `ops` table only exists once the baseline step has run.

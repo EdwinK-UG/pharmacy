@@ -4,11 +4,13 @@ import Anthropic from '@anthropic-ai/sdk';
 export interface VisionRequest {
   model: string;
   prompt: string;
+  /** Rules the model must keep whatever the image says (untrusted photos: prescriptions). */
+  system?: string;
   /** Base64 of a JPEG (no data: prefix). */
   imageBase64: string;
   maxTokens: number;
   timeoutMs: number;
-  /** Send `thinking: { type: 'disabled' }`: a pack read needs no reasoning, and it would eat the budget. */
+  /** Turn thinking off (spelled per model, see thinkingOffFor): a pack read needs no reasoning, and it would eat the budget. */
   disableThinking?: boolean;
 }
 
@@ -27,6 +29,45 @@ export interface VisionProvider {
 }
 
 /**
+ * How "thinking off" is spelled for a model. Sonnet 5.5 rejects `{type: 'disabled'}` with a 400
+ * and turns thinking off with `{type: 'between_tools'}` (valid only at effort `high` or below;
+ * this Worker always sends `low`). Haiku 5.5 (the pack read) and any other model keep `disabled`.
+ */
+export function thinkingOffFor(model: string): Anthropic.ThinkingConfigParam {
+  // `claude-sonnet-5-5`, optionally with an 8-digit date; nothing else is that model.
+  return /^claude-sonnet-5-5(-\d{8})?$/.test(model)
+    ? { type: 'between_tools' }
+    : { type: 'disabled' };
+}
+
+/**
+ * The request body for one read. Shared with the A/B eval (scripts/reader-ab-eval.mjs), so the
+ * eval sends exactly what the Worker sends. `output_config.effort` is "low" (the measured
+ * setting); no temperature is sent.
+ */
+export function buildMessageParams(req: VisionRequest): Anthropic.MessageCreateParamsNonStreaming {
+  return {
+    model: req.model,
+    max_tokens: req.maxTokens,
+    output_config: { effort: 'low' },
+    ...(req.system ? { system: req.system } : {}),
+    ...(req.disableThinking ? { thinking: thinkingOffFor(req.model) } : {}),
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/jpeg', data: req.imageBase64 },
+          },
+          { type: 'text', text: req.prompt },
+        ],
+      },
+    ],
+  };
+}
+
+/**
  * The Anthropic Messages API through the official SDK. `output_config.effort` is "low" (the
  * measured setting); no temperature is sent. Images and answers are never logged or stored.
  * `fetchImpl` lets tests prove the request shape without any network.
@@ -42,27 +83,9 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
       const started = Date.now();
       const elapsed = () => Date.now() - started;
       try {
-        const message = await client.messages.create(
-          {
-            model: req.model,
-            max_tokens: req.maxTokens,
-            output_config: { effort: 'low' },
-            ...(req.disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'image',
-                    source: { type: 'base64', media_type: 'image/jpeg', data: req.imageBase64 },
-                  },
-                  { type: 'text', text: req.prompt },
-                ],
-              },
-            ],
-          },
-          { timeout: req.timeoutMs },
-        );
+        const message = await client.messages.create(buildMessageParams(req), {
+          timeout: req.timeoutMs,
+        });
         if (message.stop_reason === 'refusal') {
           return {
             ok: false,

@@ -76,6 +76,24 @@ Two cautions:
 `--key <file>` takes a file holding the key (or set `DAWA_LICENCE_SECRET_KEY`); the tool refuses
 `--key <64 hex characters>` so the key cannot end up in the shell history.
 
+## Cloud sync and seats
+
+The owner's phone and extra computers keep one pharmacy in step through the cloud (ADR-025,
+[RUNBOOK §16](RUNBOOK.md#16-the-owners-phone-and-other-devices-cloud-sync)). This needs:
+
+- **the `cloud-sync` feature** in the licence: `--features pos,receiving,wholesale,alerts,cloud-sync`
+  (add `cloud-reading` too if the pharmacy has it);
+- **one seat per device**, the phone included. A phone is activated like a computer: its activation
+  request code goes through `sign-activation`. Three seats are often not enough once the owner's
+  phone is added (PC, phone, spare or restore-test PC). Issue four or five for a pharmacy that
+  will sync.
+
+Every `sign-activation` makes a new **revision**. The cloud then refuses the older revision, but a
+device holding it fetches the newest one by itself and installs it, so sending the file to every
+device is not needed. A device you **remove** (`remove-device`) cannot fetch it: the cloud refuses
+it from its next sync, and its selling is not affected. Its changes made before removal stay in the
+ledger and still verify on the other devices.
+
 ## Activate a computer (offline code exchange)
 
 1. On the PC, open the app: the activation screen shows an **activation request code**
@@ -89,10 +107,39 @@ Two cautions:
    ```
 
    It prints the updated licence as a `DAWA-LIC-…` code as well as writing the file.
+
+   **A further device of a cloud-sync licence** (a phone or another computer added with the PC's
+   QR code) is signed only when the relay confirms that this device, with this key, scanned a live
+   code the owner showed (#88). Add `--relay https://reader.dawatill.app` (or set
+   `DAWA_SYNC_RELAY`); the tool refuses a request whose device did not claim a code. A device set up
+   without a code (the PC was offline when the code was shown) needs `--no-pairing-check`: use it
+   only after the owner confirmed by phone that they are adding that device. The pharmacy's first
+   computer needs neither. If another device also tried the code (the owner's PC warned about it),
+   the tool refuses and names the device: confirm that device id with the owner by phone (it is on
+   the new device's activation screen), then use `--accept-contested-code`, and have the owner change the
+   sync key afterwards.
+
+   **A new key for a device already on the licence** (a reinstalled computer) is refused unless you
+   add `--replace-device-key`, after the owner confirmed the reinstall by phone: it hands that
+   device's seat to the new key.
 3. The pharmacy pastes the file text or code into the same screen and accepts the agreement
    (the draft text is `[DRAFT — LEGAL REVIEW REQUIRED]` until counsel replaces it).
 
-Free a seat with `remove-device --device-id <id>`; renew with
+Free a seat with `remove-device --device-id <id>`. **On a cloud-sync licence** add
+`--relay https://reader.dawatill.app` (or set `DAWA_SYNC_RELAY`): the tool reads the device's last
+change from the relay, records it in the new revision (every till then refuses that device's
+changes beyond it), posts the revision to the relay (the device is cut off at once) and only then
+writes the file. Without internet, `--no-relay-bound` signs it without that bound (warned). Either
+way the removed device still holds the pharmacy's sync key: have the owner **change the sync key
+(rekey)** — always after removing a lost, stolen or replaced device. The tool prints this warning.
+
+**Before the first removal with a bound, update every till.** A licence carrying a removal bound
+is refused by app builds older than the one that introduced it: such a till stops syncing with
+"no longer on the licence" and cannot install the licence code. Update the installed Windows
+app on each PC first (Licence page → Updates); phones and browsers take the new version when they
+are opened online (have each one opened once). The tool prints this reminder. If the relay answers that the device moved
+(it re-signs by itself) and the tool still gives up, that device stays paused on the relay for up
+to an hour; run the command again at once. The other devices keep syncing meanwhile. Renew with
 `renew --maintenance-until D` (perpetual) or `renew --valid-until D` (subscription), then send the
 new file: the owner installs it on the **Licence** page (works even when read-only).
 

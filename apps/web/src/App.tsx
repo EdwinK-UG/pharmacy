@@ -5,7 +5,10 @@ import {
   generateDemoCatalogueAndSales,
   NO_EXPIRY_DATE,
   quickAddProduct,
+  searchPatients,
   ROLE_LABELS,
+  dropCheckpoint,
+  takeCheckpoint,
   toKampalaIsoDate,
   verifyLedgerIntegrity,
   type ExpiryBannerTier,
@@ -48,8 +51,14 @@ const AlertsView = lazy(() =>
   import('./alerts/AlertsView.js').then((m) => ({ default: m.AlertsView })),
 );
 const AuditView = lazy(() => import('./auth/AuditView.js').then((m) => ({ default: m.AuditView })));
+const DevicesView = lazy(() =>
+  import('./sync/DevicesView.js').then((m) => ({ default: m.DevicesView })),
+);
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
+);
+const PatientsView = lazy(() =>
+  import('./patients/PatientsView.js').then((m) => ({ default: m.PatientsView })),
 );
 const UsersView = lazy(() => import('./auth/UsersView.js').then((m) => ({ default: m.UsersView })));
 const ReceivingView = lazy(() =>
@@ -93,6 +102,11 @@ import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
+import { SyncProvider } from './sync/SyncProvider.js';
+import { SyncChip } from './sync/SyncChip.js';
+import { refreshContested } from './sync/contested.js';
+import { setDeskActive } from './sync/activity.js';
+import { getSyncService, onRemoteChanges } from './sync/service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -101,6 +115,7 @@ const SpikeHarness = __DAWA_ENABLE_SPIKES__
 type DeskMode =
   | 'retail_pos'
   | 'products'
+  | 'patients'
   | 'opening_count'
   | 'receiving'
   | 'wholesale_desk'
@@ -109,7 +124,8 @@ type DeskMode =
   | 'audit'
   | 'reports'
   | 'licence'
-  | 'backup';
+  | 'backup'
+  | 'devices';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -153,11 +169,13 @@ export function App() {
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
-          <BackgroundServices>
-            <AuthProvider>
-              <AppShell />
-            </AuthProvider>
-          </BackgroundServices>
+          <SyncProvider>
+            <BackgroundServices>
+              <AuthProvider>
+                <AppShell />
+              </AuthProvider>
+            </BackgroundServices>
+          </SyncProvider>
         </LicenceGate>
       </LicenceProvider>
     </ToastProvider>
@@ -232,6 +250,8 @@ function AppShell() {
   const [quickAddSeq, setQuickAddSeq] = useState(0);
   const quickAddOnSavedRef = useRef<((saved: QuickAddSaved) => void) | null>(null);
   const [posActive, setPosActive] = useState(false);
+  // A replay of other devices' changes waits while either desk has a sale in progress (ADR-025).
+  useEffect(() => setDeskActive(posActive), [posActive]);
   const [catalogVersion, setCatalogVersion] = useState(0);
   // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
   // work while the till is locked. Alerts follow stock: re-checked when the catalogue changes,
@@ -242,6 +262,25 @@ function AppShell() {
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
+  // Other devices' changes arrived (ADR-025): refresh stock, the catalogue and the till's index.
+  useEffect(
+    () =>
+      onRemoteChanges(() => {
+        setCatalogVersion((v) => v + 1);
+        getPosCatalogue().markStale();
+        onStockChanged();
+      }),
+    [onStockChanged],
+  );
+  // Something changed here: send it to the other devices soon.
+  useEffect(() => {
+    getSyncService()?.nudge();
+  }, [catalogVersion, stockVersion]);
+  // A barcode fixed or moved on this device (or a product removed) can end a clash: the till's
+  // contested list must follow at once, not only when another device sends something (#88).
+  useEffect(() => {
+    void refreshContested();
+  }, [catalogVersion]);
   const [expiryReview, setExpiryReview] = useState<{
     tier: ExpiryBannerTier | null;
     n: number;
@@ -276,11 +315,93 @@ function AppShell() {
       __DAWA_TEST_BATCHES__?: () => Promise<
         Array<{ batchNo: string; batchAuto: boolean; qtyBase: number; expiryDate: string }>
       >;
+      __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
+      __DAWA_TEST_OWE_ERASURE__?: (patientName: string) => Promise<void>;
+      __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
+      __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
+        ops: number;
+        ms: number;
+        fullMs: number;
+        checkpointMs: number;
+        editsAfter: number;
+        editsOffMs: number;
+        editsMs: number;
+        fromCheckpointMs: number;
+      }>;
+      __DAWA_TEST_SALE_LATENCY__?: (n: number) => Promise<{
+        sales: number;
+        offP50Ms: number;
+        onP50Ms: number;
+        offP95Ms: number;
+        onP95Ms: number;
+      }>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
         salesPerDay: number;
       }) => Promise<SeedProbe[]>;
+    };
+    // PT1: bulk patients, and the time a patient search takes in THIS build (browser SQLite).
+    win.__DAWA_TEST_SEED_PATIENTS__ = async (n) => {
+      const { db } = await getAppLedger();
+      const at = new Date().toISOString();
+      for (let i = 0; i < n; i += 500) {
+        const rows = Array.from({ length: Math.min(500, n - i) }, (_, k) => {
+          const x = i + k;
+          return {
+            id: `pat-bulk-${String(x)}`,
+            name: `Bulk Patient ${String(x)}`,
+            name_search: `bulk patient ${String(x)}`,
+            phone: `+2567${String(10_000_000 + x)}`,
+            phone_search: `7${String(10_000_000 + x)}`,
+            sex: null,
+            date_of_birth: null,
+            dob_approximate: 0,
+            address: null,
+            allergies_text: null,
+            allergy_classes: '[]',
+            chronic_conditions: null,
+            notes: null,
+            consent_records: 0,
+            consent_records_at: null,
+            consent_records_by: null,
+            consent_contact: 0,
+            consent_contact_at: null,
+            consent_contact_by: null,
+            consent_cloud_reading: 0,
+            consent_cloud_reading_at: null,
+            consent_cloud_reading_by: null,
+            active: 1,
+            erased_at: null,
+            created_by: null,
+            created_at: at,
+            last_contacted_at: null,
+          };
+        });
+        await db.insertInto('patients').values(rows).execute();
+      }
+    };
+    win.__DAWA_TEST_OWE_ERASURE__ = async (patientName) => {
+      const { db } = await getAppLedger();
+      const row = await db
+        .selectFrom('patients')
+        .select('id')
+        .where('name', '=', patientName)
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('pending_erasures')
+        .values({ patient_id: row.id, restore_id: 'rs-e2e' })
+        .execute();
+    };
+    win.__DAWA_TEST_PATIENT_SEARCH_MS__ = async (queries) => {
+      const { db } = await getAppLedger();
+      const out: number[] = [];
+      for (const q of queries) {
+        const t0 = performance.now();
+        await searchPatients(db, actorIdOr('usr-e2e-seed'), q, { limit: 50 });
+        out.push(performance.now() - t0);
+      }
+      return out;
     };
     win.__DAWA_TEST_SEED_POS__ = async (opts) => {
       const { bus, deviceId } = await getAppLedger();
@@ -488,6 +609,185 @@ function AppShell() {
     // Performance CI (M14): fills the app's own ledger with the §4.1 reference pharmacy (20,000
     // products with stock; optionally sales history) through the same projections the app uses, then
     // hands back a few stocked products with barcodes for the measurements to scan and search for.
+    // Performance CI (SY4): one deferred sync replay of the whole ledger, as a late op from another
+    // device triggers it (ADR-025 §Consequences), timed in this browser.
+    // SY4 review SHOULD 4: the sale path's cost of the checkpoint journal, in THIS build's browser
+    // SQLite. `n` 3-line cash sales in alternating blocks with the journal off and on (the open
+    // shift and the owner are the ones the test set up); dispatch time only.
+    win.__DAWA_TEST_SALE_LATENCY__ = async (n) => {
+      const { db, bus, deviceId } = await getAppLedger();
+      const shift = await db
+        .selectFrom('shifts')
+        .select(['id', 'user_id'])
+        .where('status', '=', 'open')
+        .executeTakeFirstOrThrow();
+      // The three largest stocks of products not expired, each sold in its smallest unit.
+      const today = new Date().toISOString().slice(0, 10);
+      const stocks = await db
+        .selectFrom('stock_levels as s')
+        .innerJoin('batches as b', 'b.id', 's.batch_id')
+        .select(['s.product_id', 's.batch_id', 's.qty_base', 'b.cost_per_base_unit'])
+        .where('b.status', '=', 'available')
+        .where('b.expiry_date', '>', today)
+        .orderBy('s.qty_base', 'desc')
+        .limit(50)
+        .execute();
+      const lines: Array<{
+        product_id: string;
+        batch_id: string;
+        level: string;
+        base_qty: number;
+        sell_price: number;
+        cost_per_base_unit: number;
+      }> = [];
+      for (const st of stocks) {
+        if (lines.length === 3) break;
+        if (lines.some((l) => l.product_id === st.product_id)) continue;
+        const unit = await db
+          .selectFrom('product_units')
+          .select(['level', 'base_qty', 'sell_price'])
+          .where('product_id', '=', st.product_id)
+          .orderBy('base_qty', 'asc')
+          .executeTakeFirst();
+        if (unit && st.qty_base >= unit.base_qty * (n + 10)) lines.push({ ...st, ...unit });
+      }
+      if (lines.length < 3) throw new Error('not enough stock for the sale-latency probe');
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: shift.user_id,
+      };
+      let k = 0;
+      const sale = async (): Promise<number> => {
+        k += 1;
+        const id = `perf-${String(Date.now())}-${String(k)}`;
+        const total = lines.reduce((sum, l) => sum + l.sell_price, 0);
+        const t = performance.now();
+        await bus.dispatch(
+          {
+            type: 'sale.completed',
+            payload: {
+              saleId: `s-${id}`,
+              number: `PERF-${id}`,
+              channel: 'retail',
+              cashierId: shift.user_id,
+              shiftId: shift.id,
+              subtotalUgx: total,
+              discountUgx: 0,
+              taxUgx: 0,
+              totalUgx: total,
+              roundingUgx: 0,
+              createdAt: new Date().toISOString(),
+              lines: lines.map((l, i) => ({
+                lineId: `sl-${id}-${String(i)}`,
+                productId: l.product_id,
+                batchId: l.batch_id,
+                movementId: `m-${id}-${String(i)}`,
+                unitLevel: l.level,
+                qty: 1,
+                qtyBase: l.base_qty,
+                unitPriceUgx: l.sell_price,
+                discountUgx: 0,
+                costBaseUgx: Math.round(l.cost_per_base_unit),
+              })),
+              payments: [{ paymentId: `p-${id}`, method: 'cash', amountUgx: total }],
+            },
+          },
+          ctx,
+        );
+        return performance.now() - t;
+      };
+      const off: number[] = [];
+      const on: number[] = [];
+      const block = Math.max(1, Math.floor(n / 10));
+      for (let i = 0; i < 3; i++) await sale(); // warm up
+      for (let done = 0; done < n; done += block) {
+        await db.transaction().execute((trx) => dropCheckpoint(trx));
+        for (let i = 0; i < block; i++) off.push(await sale());
+        await takeCheckpoint(db);
+        for (let i = 0; i < block; i++) on.push(await sale());
+      }
+      const pct = (xs: number[], q: number) => {
+        const sorted = [...xs].sort((a, b) => a - b);
+        return (
+          Math.round(
+            10 * (sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0),
+          ) / 10
+        );
+      };
+      return {
+        sales: off.length + on.length,
+        offP50Ms: pct(off, 0.5),
+        onP50Ms: pct(on, 0.5),
+        offP95Ms: pct(off, 0.95),
+        onP95Ms: pct(on, 0.95),
+      };
+    };
+    win.__DAWA_TEST_SYNC_REPLAY__ = async () => {
+      const { db, bus } = await getAppLedger();
+      const ops = await db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirstOrThrow();
+      const markDue = () =>
+        db
+          .insertInto('sync_local')
+          .values({ key: 'replay_due', value: new Date().toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      // A full replay (no checkpoint), then taking a checkpoint, then a replay from it.
+      await db.transaction().execute((trx) => dropCheckpoint(trx));
+      await markDue();
+      let t0 = performance.now();
+      await bus.replayIfDue();
+      const fullMs = Math.round(performance.now() - t0);
+      const products = await db.selectFrom('products').select('id').limit(300).execute();
+      // The edits are made as the owner: once the pharmacy has users, a made-up actor is refused.
+      const owner = await db
+        .selectFrom('users')
+        .select('id')
+        .where('role', '=', 'owner')
+        .where('active', '=', 1)
+        .executeTakeFirst();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: (await getAppLedger()).deviceId,
+        actorUserId: actorIdOr(owner?.id ?? 'usr-e2e-seed'),
+      };
+      const edit = async (vatCode: 'A' | 'B') => {
+        const t = performance.now();
+        for (const p of products) {
+          await bus.dispatch(
+            { type: 'product.upserted', payload: { productId: p.id, fields: { vatCode } } },
+            ctx,
+          );
+        }
+        return Math.round(performance.now() - t);
+      };
+      // The same 300 edits with the journal off (no checkpoint) and on: what journaling costs.
+      const editsOffMs = await edit('A');
+      t0 = performance.now();
+      await takeCheckpoint(db);
+      const checkpointMs = Math.round(performance.now() - t0);
+      // Work after the checkpoint (300 edits, journaled), then a replay that starts from it.
+      const editsMs = await edit('B');
+      await markDue();
+      t0 = performance.now();
+      await bus.replayIfDue();
+      const fromCheckpointMs = Math.round(performance.now() - t0);
+      return {
+        ops: Number(ops.n),
+        ms: fullMs,
+        fullMs,
+        checkpointMs,
+        editsAfter: products.length,
+        editsOffMs,
+        editsMs,
+        fromCheckpointMs,
+      };
+    };
     win.__DAWA_TEST_SEED_20K__ = async (o) => {
       const handle = await getAppLedger();
       await generateDemoCatalogueAndSales(handle.db, {
@@ -742,6 +1042,9 @@ function AppShell() {
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
       delete win.__DAWA_TEST_SEED_USERS__;
+      delete win.__DAWA_TEST_SEED_PATIENTS__;
+      delete win.__DAWA_TEST_OWE_ERASURE__;
+      delete win.__DAWA_TEST_PATIENT_SEARCH_MS__;
       delete win.__DAWA_TEST_SEED_20K__;
       delete win.__DAWA_TEST_LEDGER_STATS__;
       delete win.__DAWA_TEST_BATCHES__;
@@ -828,6 +1131,17 @@ function AppShell() {
       icon: 'box',
     },
     { id: 'products', label: 'Products', testId: 'nav-products', area: 'stock', icon: 'tag' },
+    ...(auth.can('patients.lookup') || auth.can('patients.view')
+      ? [
+          {
+            id: 'patients',
+            label: 'Patients',
+            testId: 'nav-patients',
+            area: 'sales' as const,
+            icon: 'users' as const,
+          },
+        ]
+      : []),
     ...(wholesaleEnabled
       ? [
           {
@@ -865,6 +1179,13 @@ function AppShell() {
           },
         ]
       : []),
+    {
+      id: 'devices',
+      label: 'Devices & sync',
+      testId: 'nav-devices',
+      area: 'admin',
+      icon: 'cloud',
+    },
     { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
     ...(auth.can('audit.view')
       ? [
@@ -941,6 +1262,7 @@ function AppShell() {
                 {auth.can('backup.manage') && (
                   <BackupChip onOpen={() => setDesk('backup')} refreshKey={stockVersion} />
                 )}
+                <SyncChip onOpen={() => setDesk('devices')} />
                 {offlineReady && (
                   <StatusDot tone="ok" testId="offline-badge" label="Offline-First Ready" />
                 )}
@@ -1101,6 +1423,9 @@ function AppShell() {
                       }}
                       onGoProducts={() => setDesk('products')}
                     />
+                  ) : desk === 'patients' ? (
+                    // A new key per person: opened health details never survive a PIN switch or a lock.
+                    <PatientsView key={auth.user?.id ?? 'locked'} />
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (
@@ -1113,6 +1438,8 @@ function AppShell() {
                     )
                   ) : desk === 'licence' ? (
                     <LicencePanel />
+                  ) : desk === 'devices' ? (
+                    <DevicesView />
                   ) : desk === 'backup' ? (
                     <BackupView onChanged={onStockChanged} />
                   ) : desk === 'receiving' ? (

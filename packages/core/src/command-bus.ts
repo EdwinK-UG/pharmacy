@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import {
   checkBatchSellable,
   SafetyBlockError,
@@ -9,11 +9,13 @@ import {
 import {
   computeOpHash,
   GENESIS_HASH,
+  sha256Hex,
   verifyHashChain,
   type DeviceChainHead,
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { guardNotificationOp } from './alert-guards.js';
+import { guardPatientOp } from './patient-guards.js';
 import { guardExpiryAck, resolveRemoveAll } from './expiry-banner.js';
 import {
   authorizeOp,
@@ -44,14 +46,42 @@ import {
   guardProductNotRemoved,
   guardProductsActive,
 } from './product-lifecycle.js';
-import { HlcClock } from './hlc.js';
-import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
-import { applyOpToProjections } from './projections.js';
+import { HlcClock, parseHlc } from './hlc.js';
+import {
+  OP_PAYLOAD_SCHEMAS,
+  validateOpPayload,
+  type LedgerOpPayloadMap,
+  type LedgerOpType,
+  type Op,
+} from './ops.js';
+import {
+  applyOpToProjections,
+  checkpointPosition,
+  discardStaleCheckpointJournal,
+  dropCheckpoint,
+  parsePendingScrub,
+  replayProjections,
+  scrubPatientOps,
+} from './projections.js';
+import { canonicalJson } from './canonical.js';
+import { isScrubPlaceholder } from './patients.js';
+import {
+  compareOpOrder,
+  footprintsCommute,
+  OP_SCHEMA_VERSION,
+  opFootprint,
+  OpFromFutureError,
+  OpFromNewerAppError,
+  SCRUB_PENDING_PREFIX,
+  UnvouchedScrubError,
+  type Footprint,
+} from './sync-order.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
   guardRetailSale,
+  guardShiftClosed,
   guardShiftOpened,
   guardSaleReversal,
   guardVoidLinks,
@@ -90,6 +120,8 @@ export interface LedgerCommand<T extends LedgerOpType = LedgerOpType> {
 export class CommandBus {
   private readonly clock: HlcClock;
   private seeded = false;
+  /** Highest PHYSICAL clock reading this device wrote an op at (not raised by other devices). */
+  private physicalHighMs = 0;
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -112,9 +144,13 @@ export class CommandBus {
     return readLicence(this.db, this.licence, this.deviceId, nowMs);
   }
 
-  /** How far the PC clock is behind the newest op this ledger has seen (0 if not behind). */
+  /**
+   * How far this device's clock is behind the latest time it has itself written an op at (0 if not
+   * behind): a clock wound back. Other devices' ops do not count, so a phone with a fast clock does
+   * not make the PC look wrong (review #84).
+   */
   clockBehindMs(nowMs: number = Date.now()): number {
-    return Math.max(0, this.clock.highestWallMs - nowMs);
+    return Math.max(0, this.physicalHighMs - nowMs);
   }
 
   /**
@@ -128,6 +164,8 @@ export class CommandBus {
   ): Promise<CommandBus> {
     const bus = new CommandBus(db, deviceId, licence);
     await bus.seedClockFromDb(db);
+    // A projection checkpoint journal built for another schema is not kept (ADR-025 §7).
+    await db.transaction().execute((trx) => discardStaleCheckpointJournal(trx));
     return bus;
   }
 
@@ -140,6 +178,24 @@ export class CommandBus {
       .orderBy('hlc', 'desc')
       .limit(1)
       .executeTakeFirst();
+    const physical = await executor
+      .selectFrom('sync_local')
+      .select('value')
+      .where('key', '=', `clock_high:${this.deviceId}`)
+      .executeTakeFirst();
+    if (physical) {
+      this.physicalHighMs = Math.max(this.physicalHighMs, Number(physical.value) || 0);
+    } else {
+      // A ledger from before this was recorded: this device's own newest op.
+      const own = await executor
+        .selectFrom('ops')
+        .select('hlc')
+        .where('device_id', '=', this.deviceId)
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (own?.hlc) this.physicalHighMs = Math.max(this.physicalHighMs, parseHlc(own.hlc).wallMs);
+    }
     if (maxRow?.hlc) {
       this.clock.seed(maxRow.hlc);
     }
@@ -161,6 +217,11 @@ export class CommandBus {
   async dispatch<T extends LedgerOpType>(
     cmd: LedgerCommand<T>,
     ctx: CommandContext,
+    /**
+     * Runs inside the dispatch transaction, after the permission check and before the guards, so a
+     * side write (a prescription photo) commits with the op or not at all.
+     */
+    within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
   ): Promise<Op<T>> {
     if (ctx.deviceId !== this.deviceId) {
       throw new Error(
@@ -193,6 +254,7 @@ export class CommandBus {
         approverUserId: ctx.approverUserId ?? null,
         deviceId: this.deviceId,
       });
+      if (within) await within(trx);
       if (cmd.type === 'stock.moved') {
         // "Take the whole batch": the quantity is read here, in this transaction (EX1).
         validatedPayload = (await resolveRemoveAll(
@@ -208,6 +270,12 @@ export class CommandBus {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'shift.closed') {
+        await guardShiftClosed(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['shift.closed'],
+          this.deviceId,
+        );
       } else if (cmd.type === 'shift.opened') {
         await guardShiftOpened(
           trx,
@@ -475,6 +543,15 @@ export class CommandBus {
 
       await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
 
+      if (cmd.type.startsWith('patient.') || cmd.type.startsWith('prescription.')) {
+        validatedPayload = (await guardPatientOp(
+          trx,
+          cmd.type,
+          validatedPayload,
+          ctx.actorUserId,
+        )) as typeof validatedPayload;
+      }
+
       if (cmd.type === 'expiry.acknowledged') {
         await guardExpiryAck(
           trx,
@@ -495,8 +572,29 @@ export class CommandBus {
       const prevHash = lastOp?.hash ?? GENESIS_HASH;
       const nowMs = ctx.nowMs ?? Date.now();
       const id = generateUlid(nowMs);
-      const hlc = this.clock.tick(nowMs);
-      const schemaVersion = 1;
+      let hlc = this.clock.tick(nowMs);
+      // A local op must sort after everything stored (it is never "late"): a second bus on the same
+      // file, or a restore under this one, could otherwise slip one in without the commutation
+      // check (review #84). Re-seed and tick again if not.
+      const frontier = await trx
+        .selectFrom('ops')
+        .select('hlc')
+        .orderBy('hlc', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (frontier && frontier.hlc >= hlc) {
+        this.clock.seed(frontier.hlc);
+        hlc = this.clock.tick(nowMs);
+      }
+      if (nowMs > this.physicalHighMs) {
+        await trx
+          .insertInto('sync_local')
+          .values({ key: `clock_high:${this.deviceId}`, value: String(nowMs) })
+          .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
+          .execute();
+        this.physicalHighMs = nowMs;
+      }
+      const schemaVersion = OP_SCHEMA_VERSION;
 
       const hash = await computeOpHash({
         id,
@@ -554,20 +652,100 @@ export class CommandBus {
   }
 
   /**
+   * Scrubbed patient ops stored without an erase vouching for them yet. Sync stops with a `chain`
+   * block when any is left once it has pulled everything the relay holds.
+   */
+  async pendingScrubs(): Promise<Array<{ opId: string; deviceId: string }>> {
+    const rows = await this.db
+      .selectFrom('sync_local')
+      .select(['key', 'value'])
+      .where('key', 'like', `${SCRUB_PENDING_PREFIX}%`)
+      .execute();
+    return rows.map((r) => ({
+      opId: r.key.slice(SCRUB_PENDING_PREFIX.length),
+      deviceId: parsePendingScrub(r.value)?.deviceId ?? '?',
+    }));
+  }
+
+  /** Discards the projection checkpoint (the relay's log was reset, ADR-025 §7). */
+  async discardCheckpoint(): Promise<void> {
+    await this.db.transaction().execute((trx) => dropCheckpoint(trx));
+  }
+
+  /**
+   * Throws `PermissionDeniedError` when `ctx` may not write `cmd` now, exactly as `dispatch` would,
+   * without writing anything. For an action that must be allowed before it starts and recorded with
+   * its outcome after (showing the add-device code: the key and token are only made once allowed).
+   */
+  async assertMayDispatch<T extends LedgerOpType>(
+    cmd: LedgerCommand<T>,
+    ctx: CommandContext,
+  ): Promise<void> {
+    const payload = validateOpPayload(cmd.type, cmd.payload);
+    await this.db.transaction().execute(async (trx) => {
+      await authorizeOp(trx, cmd.type, payload, {
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        deviceId: this.deviceId,
+      });
+    });
+  }
+
+  /** True when stored ops wait for a projection replay (`ingestRemoteOps` with `replay: 'defer'`). */
+  async replayDue(): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('sync_local')
+      .select('key')
+      .where('key', '=', REPLAY_DUE_KEY)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
+   * Runs the deferred replay, if one is due: one transaction, so the till waits for it. Callers
+   * run it at an idle moment (no open cart). Returns true when it replayed.
+   */
+  async replayIfDue(onProgress?: (done: number, total: number) => void): Promise<boolean> {
+    return this.db.transaction().execute(async (trx) => {
+      if (!(await isReplayDue(trx))) return false;
+      const pendingRestore = await readPendingRestoreRows(trx);
+      await replayProjections(trx, { fromCheckpoint: true, ...(onProgress ? { onProgress } : {}) });
+      if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
+      return true;
+    });
+  }
+
+  /**
    * Ingests remote ops (full or incremental batches) in any arrival order.
    * Verifies each device's batch against its stored chain head and `seq` continuity,
    * skips already-stored identical ops idempotently, advances the local HLC,
    * and applies projections so all devices converge to identical state (PLAN §3.4).
+   *
+   * Projections are defined by the (hlc, id) order (ADR-025). New ops are applied in that order.
+   * When one sorts before an op already applied here ("late": written concurrently elsewhere) and
+   * does not commute with every op applied after it (`opFootprint`), the projections are replayed
+   * from all ops instead, in the same transaction, so the result always equals `rebuildProjections`. The rows of a restore that
+   * is still being finished (not derived from any op yet) are kept across that replay.
    */
   async ingestRemoteOps(
     remoteOps: readonly Op[],
     nowMs: number = Date.now(),
-    options: VerifyChainOptions & {
-      /** Runs inside the ingest transaction after the ops are applied (a restore records redactions). */
-      afterApply?: (trx: Transaction<LedgerDatabase>) => Promise<void>;
-    } = {},
-  ): Promise<{ inserted: number }> {
-    if (remoteOps.length === 0) return { inserted: 0 };
+    options: VerifyChainOptions & IngestOptions = {},
+  ): Promise<IngestResult> {
+    const none: IngestResult = { inserted: 0, replayed: false, late: 0, replayDue: false };
+    if (remoteOps.length === 0) return none;
+
+    // An op from a newer app is never applied with this build's rules (review #84, SHOULD 4):
+    // checked here, the one door every remote op goes through (sync and backup segments alike).
+    for (const op of remoteOps) {
+      if (!(op.type in OP_PAYLOAD_SCHEMAS) || op.schemaVersion > OP_SCHEMA_VERSION) {
+        throw new OpFromNewerAppError(op.id, op.deviceId, op.type);
+      }
+      if (options.maxAheadMs !== undefined) {
+        const ahead = parseHlc(op.hlc).wallMs - nowMs;
+        if (ahead > options.maxAheadMs) throw new OpFromFutureError(op.id, op.deviceId, ahead);
+      }
+    }
 
     return this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
@@ -591,7 +769,21 @@ export class CommandBus {
       }
 
       const newOps: Op[] = [];
+      // The same op twice in one delivery (a relay page overlap) is skipped, not taken for
+      // tampering; two DIFFERENT ops at one position are a fork (review #84, SHOULD 3).
+      const seen = new Map<string, Op>();
       for (const op of remoteOps) {
+        const key = `${op.deviceId}\u0000${String(op.seq)}`;
+        const twin = seen.get(key);
+        if (twin) {
+          if (twin.id !== op.id || twin.hash !== op.hash) {
+            throw new Error(
+              `Conflicting remote op at device=${op.deviceId} seq=${String(op.seq)}: ${twin.id}/${twin.hash} and ${op.id}/${op.hash} in one delivery`,
+            );
+          }
+          continue;
+        }
+        seen.set(key, op);
         const head = storedHeads.get(op.deviceId);
         if (head && op.seq <= head.seq) {
           const existing = await trx
@@ -610,14 +802,59 @@ export class CommandBus {
         newOps.push(op);
       }
 
-      if (newOps.length === 0) return { inserted: 0 };
+      if (newOps.length === 0) return none;
 
-      const check = await verifyHashChain(newOps, storedHeads, options);
+      // Erasure on request (ADR-024 section 6) rewrites `patient.upserted` payloads after the
+      // fact; such an op verifies only by the digest a chained `patient.erased` op recorded.
+      const newErases = newOps
+        .filter((o) => o.type === 'patient.erased')
+        .map((o) => o.payload as ErasePayload);
+      const erases = [...(await storedErases(trx)), ...newErases];
+      const scrubbedOps = scrubVouchers(erases, newOps, options.scrubbedOps);
+      const pendingScrubs = await unvouchedPlaceholders(newOps, scrubbedOps);
+      if (pendingScrubs.length > 0) {
+        const first = pendingScrubs[0] as Op;
+        // Never this device's own op (it would have the original), and only when allowed (sync).
+        const own = pendingScrubs.find((o) => o.deviceId === this.deviceId);
+        if (!options.pendingScrubs || own) {
+          throw new UnvouchedScrubError((own ?? first).id, (own ?? first).deviceId);
+        }
+        // Its erase may come later (another device's chain, a later page, a compacted relay):
+        // checked by link now, and recorded until an erase vouches for it (`pendingScrubs()`).
+        for (const op of pendingScrubs) {
+          scrubbedOps.set(op.id, await sha256Hex(canonicalJson(op.payload)));
+        }
+      }
+      const check = await verifyHashChain(newOps, storedHeads, { ...options, scrubbedOps });
       if (!check.valid) {
         throw new Error(
           `Remote op hash-chain verification failed (${check.errors.length} error(s): ${check.errors[0]?.reason ?? 'unknown'})`,
         );
       }
+
+      // The newest op already applied here: anything sorting before it arrived "late".
+      const frontier = await trx
+        .selectFrom('ops')
+        .select(['hlc', 'id'])
+        .orderBy('hlc', 'desc')
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      newOps.sort(compareOpOrder);
+      // The projection checkpoint holds what was applied when it was taken: an op sorting before
+      // its position is missing from it, so it can no longer be a starting point (ADR-025 §7).
+      const ckpt = await checkpointPosition(trx);
+      if (ckpt && newOps.some((o) => compareOpOrder(o, ckpt) < 0)) await dropCheckpoint(trx);
+      const lateOps = frontier ? newOps.filter((op) => compareOpOrder(op, frontier) < 0) : [];
+      const footprintOf = options.footprint ?? opFootprint;
+      // Projections already wait for a replay: these ops join it rather than being applied to a
+      // state that is about to be thrown away.
+      const alreadyDue = await isReplayDue(trx);
+      const needsReplay =
+        alreadyDue || (lateOps.length > 0 && !(await lateOpsCommute(trx, lateOps, footprintOf)));
+      const deferReplay = needsReplay && options.replay === 'defer';
+      const replay = needsReplay && !deferReplay;
+      const pendingRestore = replay ? await readPendingRestoreRows(trx) : null;
 
       let inserted = 0;
       for (const op of newOps) {
@@ -645,11 +882,305 @@ export class CommandBus {
           })
           .execute();
 
-        await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
+        if (!needsReplay) {
+          await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
+        }
         inserted += 1;
       }
+      for (const op of pendingScrubs) {
+        await trx
+          .insertInto('sync_local')
+          .values({
+            key: `${SCRUB_PENDING_PREFIX}${op.id}`,
+            value: JSON.stringify({ deviceId: op.deviceId, hash: op.hash }),
+          })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      }
+      if (newErases.length > 0) await clearVouchedScrubs(trx, newErases);
+      // An edit made on another device while (or before) this patient was erased elsewhere is not
+      // listed by that erase, so nothing scrubs it: record the patient as owed, and upkeep writes a
+      // follow-up erase that lists it (ADR-024 section 6, ADR-025 §2).
+      const touchedPatients = new Set<string>();
+      for (const op of newOps) {
+        if (op.type === 'patient.upserted' || op.type === 'patient.erased') {
+          const pid = (op.payload as { patientId?: unknown }).patientId;
+          if (typeof pid === 'string') touchedPatients.add(pid);
+        }
+      }
+      if (touchedPatients.size > 0) await recordOwedErasures(trx, touchedPatients);
+      // An original that reaches this device after its erase (two relays, a late device): the
+      // personal data is scrubbed on arrival, before any projection or replay reads it.
+      const newIds = new Set(newOps.map((o) => o.id));
+      for (const erase of erases) {
+        if (Object.keys(erase.scrubbedOps).some((id) => newIds.has(id))) {
+          await scrubPatientOps(trx, erase);
+        }
+      }
+      if (replay) {
+        await replayProjections(trx, { fromCheckpoint: true });
+        if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
+      } else if (deferReplay && !alreadyDue) {
+        // Durable, in the same transaction as the ops: a power cut cannot leave ops that no
+        // projection will ever show. `replayIfDue` (or any rebuild) clears it.
+        await trx
+          .insertInto('sync_local')
+          .values({ key: REPLAY_DUE_KEY, value: new Date(nowMs).toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      }
       if (options.afterApply) await options.afterApply(trx);
-      return { inserted };
+      return { inserted, replayed: replay, late: lateOps.length, replayDue: deferReplay };
     });
   }
+}
+
+type ErasePayload = LedgerOpPayloadMap['patient.erased'];
+
+async function storedErases(trx: Transaction<LedgerDatabase>): Promise<ErasePayload[]> {
+  const rows = await trx
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'patient.erased')
+    .execute();
+  return rows.map((r) => JSON.parse(r.payload) as ErasePayload);
+}
+
+/**
+ * `op id -> placeholder digest` for the delivered ops an erase may vouch for: a `patient.upserted`
+ * of the erased patient itself. Whatever else an erase names (a sale, another patient's op: a
+ * forged or damaged erase) gets no voucher and keeps its full content-hash check.
+ */
+function scrubVouchers(
+  erases: readonly ErasePayload[],
+  newOps: readonly Op[],
+  extra: ReadonlyMap<string, string> | undefined,
+): Map<string, string> {
+  const byId = new Map(newOps.map((o) => [o.id, o]));
+  const out = new Map(extra ?? []);
+  for (const erase of erases) {
+    for (const [id, digest] of Object.entries(erase.scrubbedOps)) {
+      const named = byId.get(id);
+      if (
+        named?.type === 'patient.upserted' &&
+        (named.payload as { patientId?: string }).patientId === erase.patientId
+      ) {
+        out.set(id, digest);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Delivered `patient.upserted` ops that are exactly the erased placeholder, do not match their own
+ * hash, and have no voucher: their erase is not here yet. Anything else that fails its hash is left
+ * to the chain check, which reports it as tampering.
+ */
+async function unvouchedPlaceholders(
+  newOps: readonly Op[],
+  vouchers: ReadonlyMap<string, string>,
+): Promise<Op[]> {
+  const out: Op[] = [];
+  for (const op of newOps) {
+    if (op.type !== 'patient.upserted' || vouchers.has(op.id)) continue;
+    if (!isScrubPlaceholder(op.payload)) continue;
+    if ((await computeOpHash(op)) === op.hash) continue; // a genuine op that happens to match
+    out.push(op);
+  }
+  return out;
+}
+
+/**
+ * Patients erased here (an erase is stored) of whom this ledger holds a `patient.upserted` that no
+ * erase lists: owed a follow-up erase (`pending_erasures`, finished by `finishPendingErasures`).
+ */
+export async function recordOwedErasures(
+  trx: Transaction<LedgerDatabase>,
+  patientIds: ReadonlySet<string>,
+): Promise<void> {
+  for (const pid of patientIds) {
+    const erases = await trx
+      .selectFrom('ops')
+      .select('payload')
+      .where('type', '=', 'patient.erased')
+      .where(sql<boolean>`json_extract(payload, '$.patientId') = ${pid}`)
+      .execute();
+    if (erases.length === 0) continue;
+    const listed = new Set<string>();
+    for (const e of erases) {
+      for (const id of Object.keys((JSON.parse(e.payload) as ErasePayload).scrubbedOps)) {
+        listed.add(id);
+      }
+    }
+    const upserts = await trx
+      .selectFrom('ops')
+      .select('id')
+      .where('type', '=', 'patient.upserted')
+      .where(sql<boolean>`json_extract(payload, '$.patientId') = ${pid}`)
+      .execute();
+    if (upserts.some((u) => !listed.has(u.id))) {
+      await trx
+        .insertInto('pending_erasures')
+        .values({ patient_id: pid, restore_id: OWED_BY_SYNC })
+        .onConflict((oc) => oc.column('patient_id').doNothing())
+        .execute();
+    }
+  }
+}
+
+/** `pending_erasures.restore_id` of an erasure owed because of sync, not a restore. */
+export const OWED_BY_SYNC = 'sync';
+
+/** Pending scrubs that a newly arrived erase vouches for (its own patient, the stored digest). */
+async function clearVouchedScrubs(
+  trx: Transaction<LedgerDatabase>,
+  newErases: readonly ErasePayload[],
+): Promise<void> {
+  for (const erase of newErases) {
+    for (const [id, digest] of Object.entries(erase.scrubbedOps)) {
+      const key = `${SCRUB_PENDING_PREFIX}${id}`;
+      const pending = await trx
+        .selectFrom('sync_local')
+        .select('key')
+        .where('key', '=', key)
+        .executeTakeFirst();
+      if (!pending) continue;
+      const row = await trx
+        .selectFrom('ops')
+        .select(['type', 'payload'])
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (row?.type !== 'patient.upserted') continue;
+      const payload = JSON.parse(row.payload) as { patientId?: string };
+      if (payload.patientId !== erase.patientId) continue;
+      if ((await sha256Hex(canonicalJson(payload))) !== digest) continue;
+      await trx.deleteFrom('sync_local').where('key', '=', key).execute();
+    }
+  }
+}
+
+interface PendingRestoreRows {
+  restores: LedgerDatabase['ledger_restores'][];
+  redacted: LedgerDatabase['redacted_ops'][];
+}
+
+/**
+ * A restore writes its `ledger_restores` / `redacted_ops` rows before its `ledger.restored` op is
+ * appended (ADR-011 §5). Until then no op produces them, so a replay would drop them. These are
+ * exactly the rows a replay must put back.
+ */
+async function readPendingRestoreRows(
+  trx: Transaction<LedgerDatabase>,
+): Promise<PendingRestoreRows | null> {
+  const restores = await trx.selectFrom('ledger_restores').selectAll().execute();
+  if (restores.length === 0) return null;
+  const done = new Set(
+    (
+      await trx.selectFrom('ops').select('payload').where('type', '=', 'ledger.restored').execute()
+    ).map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId),
+  );
+  const pending = restores.filter((r) => !done.has(r.restore_id));
+  if (pending.length === 0) return null;
+  const ids = pending.map((r) => r.restore_id);
+  const redacted = await trx
+    .selectFrom('redacted_ops')
+    .selectAll()
+    .where('restore_id', 'in', ids)
+    .execute();
+  return { restores: pending, redacted };
+}
+
+async function writePendingRestoreRows(
+  trx: Transaction<LedgerDatabase>,
+  rows: PendingRestoreRows,
+): Promise<void> {
+  for (const r of rows.restores) {
+    await trx
+      .insertInto('ledger_restores')
+      .values(r)
+      .onConflict((oc) => oc.column('restore_id').doNothing())
+      .execute();
+  }
+  for (const r of rows.redacted) {
+    await trx
+      .insertInto('redacted_ops')
+      .values(r)
+      .onConflict((oc) => oc.column('op_id').doNothing())
+      .execute();
+  }
+}
+
+/**
+ * True when every late op commutes with every op already applied after it (ADR-025), so applying
+ * it in place gives the same projections as the canonical (hlc, id) order. `lateOps` is sorted.
+ */
+async function lateOpsCommute(
+  trx: Transaction<LedgerDatabase>,
+  lateOps: readonly Op[],
+  footprintOf: (op: Op) => Footprint | 'global',
+): Promise<boolean> {
+  const first = lateOps[0];
+  if (!first) return true;
+  const lateFootprints = lateOps.map((op) => ({ op, fp: footprintOf(op) }));
+  if (lateFootprints.some((l) => l.fp === 'global')) return false;
+  const after = await trx
+    .selectFrom('ops')
+    .select(['hlc', 'id', 'type', 'payload'])
+    .where((eb) =>
+      eb.or([
+        eb('hlc', '>', first.hlc),
+        eb.and([eb('hlc', '=', first.hlc), eb('id', '>', first.id)]),
+      ]),
+    )
+    .execute();
+  for (const row of after) {
+    const fp = footprintOf({ type: row.type, payload: JSON.parse(row.payload) as unknown } as Op);
+    for (const l of lateFootprints) {
+      if (compareOpOrder(l.op, row) < 0 && !footprintsCommute(l.fp, fp)) return false;
+    }
+  }
+  return true;
+}
+
+/** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
+export const REPLAY_DUE_KEY = 'replay_due';
+
+async function isReplayDue(trx: Transaction<LedgerDatabase>): Promise<boolean> {
+  const row = await trx
+    .selectFrom('sync_local')
+    .select('key')
+    .where('key', '=', REPLAY_DUE_KEY)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+export interface IngestOptions {
+  /** Runs inside the ingest transaction after the ops are applied (a restore records redactions). */
+  afterApply?: (trx: Transaction<LedgerDatabase>) => Promise<void>;
+  /**
+   * `defer`: when the projections must be replayed, store the ops and mark the replay due instead
+   * of replaying now (sync does this so a replay never runs mid-sale; `replayIfDue` runs it at an
+   * idle moment). Default `now`: replay in this transaction (restore, tests, tools).
+   */
+  replay?: 'now' | 'defer';
+  /** Refuse an op dated more than this far ahead of `nowMs` (sync passes a bound; a restore none). */
+  maxAheadMs?: number;
+  /**
+   * Sync: a scrubbed patient op whose erase is not here yet is stored and recorded as pending
+   * instead of refused (`pendingScrubs()`). Without it (a restore) it is refused.
+   */
+  pendingScrubs?: boolean;
+  /** Tests only: a different footprint table (the negative controls weaken one entry). */
+  footprint?: (op: Op) => Footprint | 'global';
+}
+
+export interface IngestResult {
+  inserted: number;
+  /** The projections were replayed in this call. */
+  replayed: boolean;
+  /** New ops that sorted before an op already applied here. */
+  late: number;
+  /** A replay is (now) due: the new ops are stored but not shown until `replayIfDue`. */
+  replayDue: boolean;
 }

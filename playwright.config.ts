@@ -19,6 +19,20 @@ export default defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
+      testIgnore: /phone\.spec\.ts/,
+    },
+    // PH1: the phone layouts. The device descriptors give the viewport, pixel ratio, touch and user
+    // agent. The iPhone runs on Chromium too (CI installs only Chromium), so real Safari is checked
+    // by hand.
+    {
+      name: 'pixel-7',
+      use: { ...devices['Pixel 7'] },
+      testMatch: /phone\.spec\.ts/,
+    },
+    {
+      name: 'iphone-14',
+      use: { ...devices['iPhone 14'], browserName: 'chromium', defaultBrowserType: 'chromium' },
+      testMatch: /phone\.spec\.ts/,
     },
   ],
   webServer: {

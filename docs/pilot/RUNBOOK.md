@@ -707,6 +707,15 @@ Notes:
 | Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
 | Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
 | Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
+| Sync dot: "Offline, N changes waiting" | No internet on this device (no data bundle?). Keep selling: everything is sent when it is online again. Nothing is lost |
+| Sync dot: "Sync stopped: Another device has a newer version of the app" | Update this device (§15), then it continues where it stopped |
+| Sync dot: "Sync stopped: … tamper check" or "two different histories" | Do not reset anything. Make a backup (§9.2) and call the vendor with the message on **Devices & sync** |
+| Sync dot: "The cloud refused this device" | The licence no longer includes cloud sync, or the cloud refused it for the reason shown. Check with the vendor; selling on this device is not affected |
+| Sync dot: "This device is no longer on the pharmacy's licence" | The vendor removed it (a lost or replaced till). Changes made on it and not yet sent stay on it. To use it again: **Add a phone or another computer** from the PC, or ask the vendor to add it back. **A lost, stolen or replaced device still holds the sync key: the owner changes the sync key (rekey) after the removal** |
+| Sync dot: "Changes from other devices show when the till is free" | Normal. Another device's changes need the database for a few seconds; this waits until no cart is open and nobody has typed for 30 s, or press **Sync now** on Devices & sync with no cart open. It also happens at each shift close |
+| Devices & sync: "Barcode … was given to two products" | Two devices gave one barcode to different products while offline. Scanning it adds neither: search the product by name. Fix it on the Products screen: give the other product its own barcode |
+| A new phone says "Not ready yet" | The vendor has not added it to the licence yet, or the PC has not synced since. Wait a minute and press **Get my licence** again, or paste the licence |
+| A restored PC is slow to sync the first time | After a restore the PC downloads everything once more (§9.4). Leave it online |
 | Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
 
 ---
@@ -1099,6 +1108,88 @@ installed before 0.3.0.
 **Never lose the update key.** Apps trust only the matching public key. If the private key (and its
 password) are lost, installed apps can no longer be updated from inside; you would make a new key and
 carry one more installer to each till. Keep it with the licence key on the USB stick (CLOUDFLARE.md U2).
+
+## 16. The owner's phone and other devices (cloud sync)
+
+The same pharmacy can run as the full app on the owner's phone (Android Chrome or iPhone Safari)
+and on more computers. Each device works offline and catches up through the DawaTill cloud when it
+is online. Everything stays in step: stock, sales, receiving, products and users. The cloud cannot
+read the data: it is encrypted on the devices with the pharmacy's own key (ADR-025, ADR-026).
+
+**Before you start:**
+- The licence includes cloud sync: issue or re-issue it with the `cloud-sync` feature
+  ([LICENSING.md](LICENSING.md#cloud-sync-and-seats)).
+- A free seat for the new device.
+
+**Add a phone (about five minutes, with internet on both):**
+
+1. On the PC, with internet: **More → Devices & sync → Add a phone or another computer.** A QR
+   code appears after a few seconds. The first time, this also starts sync on the PC. Showing the
+   code is recorded in **Audit** (who, when, and whether the sync key was made), and only a user
+   allowed to change settings can do it.
+   - The code **works once and for 10 minutes**. It hides itself when it expires or when the new
+     device has been added; press **Show a new code** for another. A photo of an old code is of
+     no use.
+   - **The PC must be online.** Without internet the code still appears, with a warning, but the
+     phone cannot fetch its licence by itself: you paste it there in step 4.
+2. On the phone, open the camera and scan the code. DawaTill opens and says **Add this device to
+   Titanium Family Medicare**. It joins only a **new** device (fresh browser or fresh install):
+   - A device that already has its own users, products or sales is refused ("This device already
+     has its own data…"); nothing is changed. Use a new device, or ask support.
+   - A device that was only started (it holds just the built-in list of medicines) is refused
+     with **Erase this device and join**. That button wipes this browser's DawaTill data and
+     joins. It is not offered in the installed Windows app.
+   - A code for another pharmacy than the licence installed on this device is refused.
+3. On the phone, press **Send activation request**. You (the vendor) add the phone to the
+   licence (`sign-activation`, as for any computer) and send the new licence to the owner. The PC
+   needs nothing: the next time it syncs, the cloud refuses its older licence and the PC fetches the
+   new one with its own copy as proof.
+4. On the phone, press **Get my licence** ("Not ready yet" means step 3 has not reached the cloud;
+   wait a minute and press again). The phone claims the code the first time it asks, so the same
+   phone can keep asking for up to 7 days. Another device that tries the same code gets **"This
+   code was already used by another device…"**: show a new code; if nobody else scanned it,
+   someone may have photographed it, so tell the owner. Or paste the licence you sent. Then accept
+   the agreement.
+5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
+   screen with the pharmacy's people. Everyone uses their usual PIN.
+6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
+   it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
+   including sales not sent yet. Devices & sync shows this warning.
+
+**Every day:**
+- The dot in the header says **Synced 10 s ago**, or **Offline, 12 changes waiting** when there is
+  no data bundle. Selling never waits for the internet.
+- Two devices can sell the same stock while offline. When they sync, stock can go below zero. That
+  is allowed, and it shows in the stock and variance reports: count the shelf and adjust.
+- Receipt numbers carry each device's own code, so two devices never print the same number.
+- Some changes from another device are shown only when the till is free: **Changes from other
+  devices show when the till is free**. They are shown at a quiet moment, after **Sync now**, or at
+  a shift close, never while a cart is open on either desk. While they are being applied a box
+  says **Updating from other devices…** with a progress bar; normally this takes about a second.
+- Keep making backups (§9) on the PC: sync is not a backup.
+
+**When something looks wrong:**
+- **A barcode on two products** (given to different products on two devices while offline): both
+  are listed under **Devices & sync → Needs attention**, and a scan of that code (in any of its
+  printed forms) adds neither. Give the code to the right product on one device; the clash clears
+  everywhere after the next sync.
+- **Sync stopped: This device is no longer on the pharmacy's licence…**: the vendor removed it.
+  Its unsent changes stay on it. Add it again with a new code.
+  **When a phone or computer is lost, stolen or replaced**: ask the vendor to remove it from the
+  licence, then change the pharmacy's sync key (rekey), so the old device's copy of the key no
+  longer opens anything new. Re-add the devices you keep with a new code.
+- **Sync warning: Another device saw different changes in the cloud…** (or "The cloud served an
+  older record…", or "The cloud has not sent this device changes…"): every till compares what it
+  holds with what the others report, every 10 minutes. Selling goes on. Call support with the
+  device names; do not erase or restore any device first.
+
+**How long the first download takes:** a year of a busy pharmacy (about 45,000 records) took
+22 s on a test computer. [VALIDATE] Time it on the owner's phone at the pilot and note it here.
+
+**How long "Updating from other devices…" takes** (the replay of other devices' changes):
+about 1.3 s on a test computer for a day's changes on a two-year,
+20,000-product pharmacy. The rare full replay (after a restore or an update, or a change older than
+the last checkpoint) took about 2.7 minutes there, and runs only when no cart is open. [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
 
 ## A. Demo script (10 minutes)
 

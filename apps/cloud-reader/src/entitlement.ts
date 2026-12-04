@@ -77,6 +77,11 @@ export interface AuthenticateInput {
   usage: UsageStore;
   /** Wording of the "bound to different content" refusal. */
   mismatchMessage?: string;
+  /**
+   * Let a read-only (lapsed subscription) licence through: reading back the pharmacy's own data is
+   * never refused (PLAN §14.3). Off for anything that writes or costs money.
+   */
+  allowReadOnly?: boolean;
 }
 
 export interface Authenticated {
@@ -84,6 +89,10 @@ export interface Authenticated {
   licence: Licence;
   /** True for a licence signed by the public test key (never paid; staging only). */
   viaTestKey: boolean;
+  /** The licence device that signed this request. */
+  deviceId: string;
+  /** False when the licence is read-only (only with `allowReadOnly`). */
+  canWrite: boolean;
 }
 
 /**
@@ -116,7 +125,9 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
     return bad('Only the built-in test licence is accepted from the test key');
   }
   const status = evaluateLicence({ verification, nowMs });
-  if (!status.canWrite) return bad(status.message);
+  if (!status.canWrite && !(input.allowReadOnly && status.state === 'read_only')) {
+    return bad(status.message);
+  }
 
   if (!input.deviceProof) return bad('The request is not signed by a device');
   const proof = verifyDeviceProof(input.deviceProof, licence, input.purpose, nowMs, input.bind);
@@ -146,7 +157,7 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
       return bad('This computer has an old copy of the licence. Load the current licence file.');
     }
   }
-  return { ok: true, licence, viaTestKey };
+  return { ok: true, licence, viaTestKey, deviceId: proof.deviceId, canWrite: status.canWrite };
 }
 
 /**
@@ -195,9 +206,13 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
   }
 
   // Free trial: counted per licence id, per calendar month, per kind.
+  // Prescriptions draw on the SAME monthly free allowance as invoices (one pool, one counter): the
+  // owner's licence state decides whether health photos can be read on a trial, not a second quota.
   const limit = kind === 'pack' ? settings.trialPacks : settings.trialInvoices;
+  // The photos of one invoice or one prescription share a session and count once.
+  const multiPage = kind === 'invoice' || kind === 'prescription';
   const month = monthKey(nowMs);
-  const countKey = `trial:${id}:${month}:${kind}`;
+  const countKey = `trial:${id}:${month}:${kind === 'prescription' ? 'invoice' : kind}`;
   const resetsOn = nextMonthStart(nowMs);
   const denied = (used: number): Denied => ({
     ok: false,
@@ -219,7 +234,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
 
   // The pages of an invoice already counted are free against the allowance (not against the
   // global cap, which counts every model call).
-  if (kind === 'invoice' && input.sessionId) {
+  if (multiPage && input.sessionId) {
     const sessionKey = `sess:${id}:${input.sessionId}`;
     const sofar = await usage.get(sessionKey);
     if (sofar > 0) {
@@ -242,11 +257,11 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
 
   const used = await usage.get(countKey);
   if (used >= limit) return denied(used);
-  if (kind === 'invoice' && pages > MAX_PAGES_PER_SESSION) return denied(used);
+  if (multiPage && pages > MAX_PAGES_PER_SESSION) return denied(used);
   if ((await usage.get(globalKey)) + pages > settings.trialGlobalDaily) return busy;
   const nowUsed = await usage.incr(countKey, MONTH_TTL);
   await usage.incr(globalKey, DAY_TTL, pages);
-  const sessionKey = kind === 'invoice' && input.sessionId ? `sess:${id}:${input.sessionId}` : null;
+  const sessionKey = multiPage && input.sessionId ? `sess:${id}:${input.sessionId}` : null;
   if (sessionKey) await usage.incr(sessionKey, SESSION_TTL, pages);
   return {
     ok: true,

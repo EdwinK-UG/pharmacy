@@ -37,6 +37,23 @@ declare global {
       days: number;
       salesPerDay: number;
     }) => Promise<{ name: string; barcode: string }[]>;
+    __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
+      ops: number;
+      ms: number;
+      fullMs: number;
+      checkpointMs: number;
+      editsAfter: number;
+      editsOffMs: number;
+      editsMs: number;
+      fromCheckpointMs: number;
+    }>;
+    __DAWA_TEST_SALE_LATENCY__?: (n: number) => Promise<{
+      sales: number;
+      offP50Ms: number;
+      onP50Ms: number;
+      offP95Ms: number;
+      onP95Ms: number;
+    }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
     __perfScan?: (codes: string[]) => Promise<number[]>;
   }
@@ -173,8 +190,18 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
   console.log('[PERF_SEED]', JSON.stringify({ products: PRODUCTS, seedMs, probes: probes.length }));
   expect(probes.length).toBeGreaterThanOrEqual(20);
 
+  // Sync (ADR-025, SY4): a late op from another device that does not commute replays every
+  // projection in one write transaction. Measured first (before any budget can fail) and printed,
+  // not asserted: the pilot PC and phone measurements are the go/no-go (RUNBOOK §16).
+  const replay = await page.evaluate(async () => {
+    if (!window.__DAWA_TEST_SYNC_REPLAY__) throw new Error('sync replay hook missing');
+    return window.__DAWA_TEST_SYNC_REPLAY__();
+  });
+  console.log('[PERF_SYNC_REPLAY]', JSON.stringify(replay));
+
   const cdp = await context.newCDPSession(page);
   const results: Record<string, unknown> = { throttle: THROTTLE, products: PRODUCTS };
+  results['syncReplayX1'] = replay;
 
   // ---- 3-item cash sale: keyboard and scanner only, no mouse -----------------------------
   // (a scan is one event; F9 pays the exact cash)
@@ -203,6 +230,19 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     JSON.stringify({ saleMs, events: events.length }),
   );
   expect(saleMs, '3-item sale (budget 10 s)').toBeLessThan(10_000);
+
+  // ---- the sale path's cost of the sync checkpoint journal (ADR-025 §7, SY4 review SHOULD 4) ----
+  // Dispatch time of a 3-line cash sale in this browser's SQLite, journal off vs on, alternating
+  // blocks, unthrottled. Printed, and bounded loosely: the till's budget is the whole sale above.
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const saleLatency = await page.evaluate(async () => {
+    if (!window.__DAWA_TEST_SALE_LATENCY__) throw new Error('sale latency hook missing');
+    return window.__DAWA_TEST_SALE_LATENCY__(100);
+  });
+  console.log('[PERF_SALE_JOURNAL_X1]', JSON.stringify(saleLatency));
+  results['saleJournalX1'] = saleLatency;
+  expect(saleLatency.onP95Ms, 'sale dispatch p95 with the journal on').toBeLessThan(500);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
 
   // ---- receipt -> ready for the next scan ----------------------------------------------------
   // The counter's rhythm: the receipt prints and the next customer's first pack is scanned at once.

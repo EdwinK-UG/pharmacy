@@ -85,8 +85,8 @@ export function AuditView() {
   const runIntegrity = async () => {
     setChecking(true);
     try {
-      const { db } = await getAppLedger();
-      setIntegrity(await verifyLedgerIntegrity(db));
+      const { db, deviceId } = await getAppLedger();
+      setIntegrity(await verifyLedgerIntegrity(db, { localDeviceId: deviceId }));
     } finally {
       setChecking(false);
     }
@@ -163,16 +163,20 @@ export function AuditView() {
           className={`rounded-lg border px-3 py-2 text-sm ${
             integrity.valid
               ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-              : 'border-red-300 bg-red-50 text-red-900'
+              : waitingOnly(integrity)
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-red-300 bg-red-50 text-red-900'
           }`}
         >
-          {integrity.valid
-            ? `Intact: ${String(integrity.checkedOps)} records checked, none altered.${
-                integrity.linkOnlyOps > 0
-                  ? ` (${String(integrity.linkOnlyOps)} sign-in records restored from a backup are checked by their place in the chain only: backups never hold PINs or passwords.)`
-                  : ''
-              }`
-            : `PROBLEM: ${String(integrity.hashChainErrors.length)} record(s) failed the hash check and ${String(integrity.stockMismatches.length)} stock level(s) do not match their movements.`}
+          {waitingOnly(integrity)
+            ? `Not yet complete: ${String(integrity.pendingScrubs.length)} patient record(s) another device erased are waiting for that device's erase record, which has not arrived yet. Sync it; if it does not arrive, sync stops and says so.`
+            : integrity.valid
+              ? `Intact: ${String(integrity.checkedOps)} records checked, none altered.${
+                  integrity.linkOnlyOps > 0
+                    ? ` (${String(integrity.linkOnlyOps)} records are checked by their place in the chain only: sign-in records restored from a backup, which never hold PINs or passwords, and patient records erased on request, which no longer hold personal data.)`
+                    : ''
+                }`
+              : `PROBLEM: ${String(integrity.hashChainErrors.length)} record(s) failed the hash check and ${String(integrity.stockMismatches.length)} stock level(s) do not match their movements.`}
         </div>
       )}
 
@@ -219,5 +223,16 @@ export function AuditView() {
         </button>
       )}
     </div>
+  );
+}
+
+/** Not valid only because erased patient records wait for their erase from another device. */
+function waitingOnly(r: LedgerIntegrityReport): boolean {
+  return (
+    !r.valid &&
+    r.pendingScrubs.length > 0 &&
+    r.hashChainErrors.length === 0 &&
+    r.stockMismatches.length === 0 &&
+    r.unfinishedRestores === 0
   );
 }

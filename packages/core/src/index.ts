@@ -314,6 +314,7 @@ export {
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
   nextDocumentNumber,
+  documentPrefix,
   parseQtyPrefixedSearch,
   UGX_NOTE_DENOMINATIONS,
   type NegativeStockMode,
@@ -324,7 +325,18 @@ export {
 } from './pos-rules.js';
 export {
   applyOpToProjections,
+  checkpointJournalSize,
+  checkpointPosition,
+  discardStaleCheckpointJournal,
+  dropCheckpoint,
+  ensureCheckpointJournal,
+  PROJECTION_TABLES,
+  PROJECTION_VERSION,
+  takeCheckpoint,
   rebuildProjections,
+  listSyncConflicts,
+  replayProjections,
+  rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
@@ -497,3 +509,31 @@ export * from './reports/index.js';
 export { SaleValidationError } from './sale-guards.js';
 
 export * from './product-lifecycle.js';
+export {
+  compareOpOrder,
+  footprintsCommute,
+  OP_SCHEMA_VERSION,
+  opFootprint,
+  SCRUB_PENDING_PREFIX,
+  UnvouchedScrubError,
+  type AccessMode,
+  type Footprint,
+  type OrderKey,
+} from './sync-order.js';
+
+// PT1 patients (ADR-024)
+export * from './phone.js';
+export * from './patients.js';
+export { PatientStateError } from './patient-guards.js';
+export {
+  PATIENT_CONSENT_KINDS,
+  PATIENT_HEALTH_FIELDS,
+  PATIENT_SEXES,
+  type PatientConsentKind,
+  type PatientHealthField,
+} from './ops.js';
+export { patientScrubDigest } from './projections.js';
+export * from './patient-queries.js';
+export * from './prescription-queries.js';
+export * from './rx-checklist.js';
+export * from './patient-maintenance.js';

@@ -4,6 +4,9 @@ export const REQUIRED_SQLITE_PRAGMAS = [
   'PRAGMA journal_mode = WAL;',
   'PRAGMA synchronous = FULL;',
   'PRAGMA foreign_keys = ON;',
+  // Deleted and overwritten content is zeroed, not left in free pages: an erased patient's old
+  // rows and scrubbed op payloads must not be recoverable from a copy of the file (ADR-024 section 6).
+  'PRAGMA secure_delete = ON;',
 ] as const;
 
 export interface SqliteQueryResult<R = Record<string, unknown>> {

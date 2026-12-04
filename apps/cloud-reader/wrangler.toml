@@ -18,6 +18,14 @@ keep_vars = true
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
+# Prescriptions (ADR-024): Sonnet 5.5 as well.
+RX_MODEL = "claude-sonnet-5-5"
+# How an invoice page is asked for and read back (output tokens are ~90% of the cost). "compact"
+# was chosen after the A/B exam (ADR-022, "Invoice reply format"): about half the errors and 27%
+# lower cost than "json". Set back to "json" to return to the old reply at any time.
+# INVOICE_THINKING stays "adaptive": "disabled" saved nothing and read expiry dates worse.
+INVOICE_FORMAT = "compact"
+INVOICE_THINKING = "adaptive"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
 TRIAL_PACKS_PER_MONTH = "100"
@@ -28,6 +36,17 @@ DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 # Production never accepts the public test licence key. Only a staging Worker sets this to "true".
 ALLOW_TEST_LICENCE = "false"
+# Cloud sync stays OFF in production until the separate, labelled production-switch commit
+# (ADR-026, "Relay lifecycle"). check-bundle.mjs refuses a build where this is not "false". While
+# off, every /v1/sync/ request answers 503 before any Durable Object is touched.
+SYNC_ENABLED = "false"
+# Cloud sync quotas per pharmacy (ADR-026): stored MB, uploaded MB per UTC day, requests per minute.
+# The reference pharmacy (20,000 products, 2 years: 98,163 ops) is about 66 MB of sealed batches,
+# so its first full upload fits in one day.
+SYNC_TENANT_MAX_MB = "256"
+SYNC_DAILY_UPLOAD_MB = "128"
+SYNC_RATE_PER_DEVICE_MINUTE = "60"
+SYNC_RATE_PER_TENANT_MINUTE = "240"
 
 # The usage counters: the PRODUCTION namespace "dawatill-reader-usage" (the id is not a secret).
 # A deploy replaces the Worker's bindings with what this file declares, so the binding lives here.
@@ -45,6 +64,25 @@ class_name = "LinkSession"
 [[migrations]]
 tag = "v1-phone-link"
 new_sqlite_classes = ["LinkSession"]
+
+# Cloud sync (ADR-026): one SQLite-backed Durable Object per pharmacy (licence id) holding its
+# encrypted op batches and snapshots. Created by the deploy from the migration below (no dashboard
+# step). Free plan: 5 GB of Durable Object storage per account, so the quotas below are per tenant.
+[[durable_objects.bindings]]
+name = "SYNC"
+class_name = "TenantSync"
+
+[[migrations]]
+tag = "v2-tenant-sync"
+new_sqlite_classes = ["TenantSync"]
+
+# Per-IP limit for the sync calls that carry no licence (WebSocket, licence fetch, revision), checked
+# before any Durable Object is woken. Workers rate-limiting binding (no dashboard step). The namespace
+# id is a number chosen here, not a secret.
+[[ratelimits]]
+name = "SYNC_UNAUTH_LIMIT"
+namespace_id = "2601"
+simple = { limit = 20, period = 60 }
 
 # The production address. A deploy attaches it (Cloudflare creates the DNS record and certificate).
 [[routes]]
@@ -72,12 +110,36 @@ class_name = "LinkSession"
 tag = "v1-phone-link"
 new_sqlite_classes = ["LinkSession"]
 
+# Cloud sync's Durable Object (as above). The staging Worker's objects are its own: a staging
+# deploy can never read or write production tenants' data.
+[[env.staging.durable_objects.bindings]]
+name = "SYNC"
+class_name = "TenantSync"
+
+[[env.staging.migrations]]
+tag = "v2-tenant-sync"
+new_sqlite_classes = ["TenantSync"]
+
+[[env.staging.ratelimits]]
+name = "SYNC_UNAUTH_LIMIT"
+namespace_id = "2602"
+simple = { limit = 20, period = 60 }
+
 [env.staging.vars]
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
+RX_MODEL = "claude-sonnet-5-5"
+INVOICE_FORMAT = "compact"
+INVOICE_THINKING = "adaptive"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
 RATE_LIMIT_PER_MINUTE = "20"
 DAILY_CEILING_PER_LICENCE = "600"
 TRIAL_GLOBAL_DAILY_CAP = "300"
 ALLOW_TEST_LICENCE = "true"
+# Staging runs cloud sync for SY3 testing (test licence only; its own objects).
+SYNC_ENABLED = "true"
+SYNC_TENANT_MAX_MB = "64"
+SYNC_DAILY_UPLOAD_MB = "32"
+SYNC_RATE_PER_DEVICE_MINUTE = "60"
+SYNC_RATE_PER_TENANT_MINUTE = "240"
