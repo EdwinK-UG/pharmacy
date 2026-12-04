@@ -271,7 +271,12 @@ device's ops (it has no other device's key), cannot drop or reorder them (the re
 by seq and hash and that each base reaches the device's head), and cannot hide a change of content
 (the reader's ingest recomputes each op's hash; a scrubbed op's content hash cannot match, and is
 accepted only when a chained `patient.erased` op lists it with the placeholder's digest; ADR-024, in
-the core ingest owned by SY1). A hostile till could upload garbage under a valid header; readers
+the core ingest owned by SY1). The base is served as ordinary pull pages, so the scrubbed upsert can
+arrive before the erase op from another device that vouches for it: the ingest stores it as *scrub
+pending* (links to the previous and next op still checked, the stored hash kept; a till that holds
+the original skips it as already stored, a placeholder never overwrites), across ingest calls, and
+the erase op clears it when it arrives. If a pull reaches the head with anything still pending, the
+engine stops with a `chain` block naming the op. A hostile till could upload garbage under a valid header; readers
 refuse it (`bad_signature` or `bad_batch`) and the owner is told, the same trust as any till.
 
 ### Wipe
