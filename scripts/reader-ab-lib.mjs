@@ -204,6 +204,9 @@ export function loadTruthDir(dir, limit = null) {
   const out = [];
   const skipped = {};
   let unreadable = 0;
+  // Counts of invoices whose truth header cannot be scored, or looks wrong (never the values).
+  const headerUnscorable = { invoice_date: 0, total: 0 };
+  const headerWarnings = { date_year_out_of_range: 0, date_yymmdd_like: 0 };
   for (const name of names) {
     let t;
     try {
@@ -229,10 +232,16 @@ export function loadTruthDir(dir, limit = null) {
       skipped.unscorable_images = (skipped.unscorable_images ?? 0) + 1;
       continue;
     }
+    const issues = truthDateIssues(t.invoice_date);
+    if (issues.unparsed) headerUnscorable.invoice_date++;
+    if (issues.year) headerWarnings.date_year_out_of_range++;
+    if (issues.yymmdd) headerWarnings.date_yymmdd_like++;
+    const hasTotal = t.totals !== null && t.totals !== undefined && t.totals !== '';
+    if (hasTotal && truthHeader(t).total === undefined) headerUnscorable.total++;
     out.push({ ...t, images: imgs.files });
     if (limit !== null && out.length >= limit) break;
   }
-  return { invoices: out, skipped, unreadable };
+  return { invoices: out, skipped, unreadable, headerUnscorable, headerWarnings };
 }
 
 // ------------------------------------------------------------------ field comparison
@@ -446,6 +455,7 @@ const SUPPLIER_SUFFIXES = new Set(['ltd', 'limited', 'co', 'company', 'u', 'ugan
  * Supplier names match by token containment: case and punctuation ignored, common legal suffixes
  * (ltd, limited, co, company, (u), uganda) dropped, and the shorter token set must be at least
  * SUPPLIER_CONTAINMENT_THRESHOLD inside the longer (the truth often adds an address or a suffix).
+ * When the longer name has several tokens, at least 2 must be shared, or half of the longer's.
  */
 export function supplierMatches(truth, pred) {
   const tokens = (s) => {
@@ -459,7 +469,37 @@ export function supplierMatches(truth, pred) {
   const [short, long] = a.size <= b.size ? [a, b] : [b, a];
   let inside = 0;
   for (const t of short) if (long.has(t)) inside++;
-  return inside / short.size >= SUPPLIER_CONTAINMENT_THRESHOLD;
+  if (inside / short.size < SUPPLIER_CONTAINMENT_THRESHOLD) return false;
+  // One shared word is not a match for a longer name ("Medical" is inside many names): with more
+  // than one token in the longer name, the shared tokens must be 2 or more, or half of the longer.
+  return long.size === 1 || inside >= 2 || inside / long.size >= 0.5;
+}
+
+/** The plausible range for an invoice year; a date outside it is more likely misread than real. */
+export const PLAUSIBLE_YEARS = [2015, 2035];
+
+/**
+ * What is wrong with a truth date, for the report (counts only): `unparsed` (present but cannot be
+ * read, so the field is not scored), `year` (read, but the year is outside PLAUSIBLE_YEARS), and
+ * `yymmdd` (looks like YY-MM-DD: three 2-digit numbers that also read as a plausible year-first date).
+ */
+export function truthDateIssues(raw) {
+  const text = textOf(raw);
+  if (text === '') return { unparsed: false, year: false, yymmdd: false };
+  const iso = parseTruthDate(text);
+  const year =
+    iso !== null &&
+    (Number(iso.slice(0, 4)) < PLAUSIBLE_YEARS[0] || Number(iso.slice(0, 4)) > PLAUSIBLE_YEARS[1]);
+  let yymmdd = false;
+  const parts = text.split(/[\s\-./,]+/).filter(Boolean);
+  if (parts.length === 3 && parts.every((x) => /^\d{2}$/.test(x))) {
+    const [a, b, c] = parts.map(Number);
+    const d = new Date(Date.UTC(2000 + a, b - 1, c));
+    const real =
+      d.getUTCFullYear() === 2000 + a && d.getUTCMonth() === b - 1 && d.getUTCDate() === c;
+    yymmdd = real && 2000 + a >= PLAUSIBLE_YEARS[0] && 2000 + a <= PLAUSIBLE_YEARS[1];
+  }
+  return { unparsed: iso === null, year, yymmdd };
 }
 
 /** The truth header values that can be scored (missing ones are left out). */

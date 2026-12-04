@@ -300,7 +300,10 @@ async function main() {
     return;
   }
   validate(args);
-  const { invoices, skipped, unreadable } = loadTruthDir(args.truth, args.limit);
+  const { invoices, skipped, unreadable, headerUnscorable, headerWarnings } = loadTruthDir(
+    args.truth,
+    args.limit,
+  );
   if (invoices.length === 0) throw new EvalError('No scorable invoice in the truth folder');
   const layouts = invoices.map((inv) => truthLinesByImage(inv));
   const unscorableTruthLines = layouts.reduce((s, l) => s + l.unscorable, 0);
@@ -319,7 +322,7 @@ async function main() {
     const linesPerCall = truthLineCount / Math.max(1, callsPerArm / args.repeats);
     let total = 0;
     console.log(
-      `Invoices to score: ${invoices.length} (skipped by status: ${JSON.stringify(skipped)}, unreadable: ${unreadable}, truth lines without a usable page: ${unscorableTruthLines})`,
+      `Invoices to score: ${invoices.length} (skipped by status: ${JSON.stringify(skipped)}, unreadable: ${unreadable}, truth lines without a usable page: ${unscorableTruthLines}, truth header not scorable: ${JSON.stringify(headerUnscorable)}, header warnings: ${JSON.stringify(headerWarnings)})`,
     );
     console.log(
       `Requests: ${callsPerArm * args.arms.length} (${callsPerArm} per arm x ${args.arms.length} arms; ${args.repeats} repeats)`,
@@ -660,6 +663,9 @@ async function main() {
         invoices_partial: invoices.filter((i) => isPartialStatus(i.line_items_status)).length,
         skipped_by_status: skipped,
         unreadable_truth_files: unreadable,
+        // Invoices whose truth header field cannot be scored (counts only; the field is left out).
+        header_unscorable: headerUnscorable,
+        header_warnings: headerWarnings,
         truth_lines: truthLineCount,
         unscorable_truth_lines: unscorableTruthLines,
         calls: jobs.length,
@@ -709,6 +715,16 @@ function sumCounts(a, b) {
 
 /** Aggregates only: rates, CIs, tokens, cost. */
 function printSummary(report, arms) {
+  const hu = report.counts.header_unscorable;
+  const hw = report.counts.header_warnings;
+  if (Object.values(hu).some((n) => n > 0)) {
+    console.log(`Truth header fields not scorable (left out), invoices: ${JSON.stringify(hu)}`);
+  }
+  if (Object.values(hw).some((n) => n > 0)) {
+    console.log(
+      `WARNING truth dates to check, invoices: ${JSON.stringify(hw)} (year outside 2015-2035, or looks like YY-MM-DD)`,
+    );
+  }
   console.log('\nCost per arm');
   for (const a of arms) {
     const c = report.cost[a];

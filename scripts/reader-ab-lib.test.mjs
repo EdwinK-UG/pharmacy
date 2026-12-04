@@ -16,6 +16,7 @@ import {
   parseTruthDate,
   placebo,
   supplierMatches,
+  truthDateIssues,
   truthHeader,
   withHeader,
   loadTruthDir,
@@ -823,4 +824,63 @@ test('supplier in the header states uses containment, not description similarity
   const th = truthHeader({ supplier: 'ABC Pharma Ltd, Plot 5 Kampala Road' });
   assert.equal(pageHeaderStates(th, { supplier: 'ABC Pharma Limited' }).supplier, 'match');
   assert.equal(pageHeaderStates(th, { supplier: 'Other Co' }).supplier, 'mismatch');
+});
+
+test('supplier: one shared word does not match a longer name (made-up names only)', () => {
+  // "Medical" alone is inside many names: 1 of 4 shared is neither 2 tokens nor half.
+  assert.ok(!supplierMatches('Medical', 'Zorbex Medical Supplies Kitoro'));
+  assert.ok(!supplierMatches('Zorbex Medical Supplies Kitoro', 'Medical'));
+  assert.ok(!supplierMatches('Supplies', 'Quillon Trading Supplies Co'));
+  // Two shared tokens, or half of the longer, still match.
+  assert.ok(supplierMatches('Zorbex Medical', 'Zorbex Medical Supplies Kitoro'));
+  assert.ok(supplierMatches('Zorbex', 'Zorbex Kitoro'));
+  // A one-word name against itself, or its own suffixed form, still matches.
+  assert.ok(supplierMatches('Zorbex', 'Zorbex Ltd'));
+  assert.ok(supplierMatches('Zorbex', 'ZORBEX'));
+  assert.ok(!supplierMatches('Zorbex', 'Quillon'));
+});
+
+test('truth date issues: unparsed, implausible year, YY-MM-DD-looking (counts, not values)', () => {
+  assert.deepEqual(truthDateIssues(''), { unparsed: false, year: false, yymmdd: false });
+  assert.deepEqual(truthDateIssues('05-Mar-24'), { unparsed: false, year: false, yymmdd: false });
+  assert.deepEqual(truthDateIssues('sometime in March'), {
+    unparsed: true,
+    year: false,
+    yymmdd: false,
+  });
+  assert.equal(truthDateIssues('05-03-2009').year, true);
+  assert.equal(truthDateIssues('05-03-2040').year, true);
+  assert.equal(truthDateIssues('05-03-2015').year, false);
+  // 26-12-04 is 26 Dec 2004 day-first (year out of range) but also 4 Dec 2026 year-first.
+  assert.deepEqual(truthDateIssues('26-12-04'), { unparsed: false, year: true, yymmdd: true });
+  // Year-first reading 2024-03-05 is a plausible date too.
+  assert.equal(truthDateIssues('24-03-05').yymmdd, true);
+  // 2013 is outside the plausible years, so a year-first reading is not suggested.
+  assert.equal(truthDateIssues('13-12-30').yymmdd, false);
+  // Four-digit years and named months never look year-first.
+  assert.equal(truthDateIssues('05-Mar-24').yymmdd, false);
+});
+
+test('loading truth counts unscorable and suspicious dates and totals, without their values', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ab-truth-hdr-'));
+  const mk = (n, extra) =>
+    writeFileSync(
+      join(dir, `${n}.json`),
+      JSON.stringify({
+        images: ['a.jpg'],
+        line_items_status: 'fully transcribed',
+        line_items: [],
+        ...extra,
+      }),
+    );
+  mk(1, { invoice_date: '05-Mar-24', totals: { total: 100 } });
+  mk(2, { invoice_date: 'unreadable scrawl', totals: { total: 'n/a' } });
+  mk(3, { invoice_date: '05-03-2009' });
+  mk(4, { invoice_date: '26-12-04' });
+  mk(5, {});
+  const r = loadTruthDir(dir);
+  assert.equal(r.invoices.length, 5);
+  assert.deepEqual(r.headerUnscorable, { invoice_date: 1, total: 1 });
+  assert.deepEqual(r.headerWarnings, { date_year_out_of_range: 2, date_yymmdd_like: 1 });
+  assert.ok(!JSON.stringify(r.headerUnscorable).includes('scrawl'));
 });
