@@ -50,6 +50,8 @@ describe('the desktop shell may reach the cloud reader (and only that new host)'
     const csp = conf.app.security.csp;
     const connect = /connect-src ([^;]+)/.exec(csp)?.[1] ?? '';
     expect(connect.split(/\s+/)).toContain(CLOUD_READER_DEFAULT_URL);
+    // The phone link's WebSocket (ADR-023) is listed explicitly, not left to https: matching wss:.
+    expect(connect.split(/\s+/)).toContain(CLOUD_READER_DEFAULT_URL.replace(/^https/, 'wss'));
     expect(connect).toContain("'self'");
     // Everything else about the CSP is unchanged: no wildcard, no unsafe-eval.
     expect(csp).not.toContain('*');

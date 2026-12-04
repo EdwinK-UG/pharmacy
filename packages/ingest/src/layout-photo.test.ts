@@ -2059,3 +2059,63 @@ describe('review of the slope/merge commit', () => {
     expect(Math.abs((s as number) - slope)).toBeLessThan(0.006);
   });
 });
+
+describe('row numbers that reach the description (no Sr.No column)', () => {
+  /** A table whose first column is the description, with the row number glued to the name. */
+  function page(names: string[]): PositionedTextToken[] {
+    const t: PositionedTextToken[] = [
+      tok('Description', 140, 100),
+      tok('Quantity', 470, 100),
+      tok('Batch', 580, 100),
+      tok('Expiry', 735, 100),
+      tok('Rate', 850, 100),
+      tok('Amount', 985, 100),
+    ];
+    names.forEach((n, i) => {
+      const y = 144 + i * 42;
+      t.push(
+        tok(n, 140, y),
+        tok('5', 470, y),
+        tok(`LT${String(i)}0451`, 580, y),
+        tok('30-Sep-27', 735, y),
+        rtok('1,000.00', 960, y),
+        rtok('5,000.00', 1120, y),
+      );
+    });
+    return t;
+  }
+
+  it('cleans the names, shows them amber and keeps the original text', () => {
+    const d = reconstructInvoiceFromPages(
+      [{ tokens: page(['1 LYNTAB PILLS', '2 ZEDOCEF TABS', '3 QUILLEX SYRUP']), width: 1240 }],
+      'T1_OCR',
+      { pageWidth: 1240 },
+    );
+    expect(d.lines.map((l) => l.description)).toEqual([
+      'LYNTAB PILLS',
+      'ZEDOCEF TABS',
+      'QUILLEX SYRUP',
+    ]);
+    const c = d.confidences.filter((x) => x.field === 'description');
+    expect(c.map((x) => x.rawText)).toEqual([
+      '1 LYNTAB PILLS',
+      '2 ZEDOCEF TABS',
+      '3 QUILLEX SYRUP',
+    ]);
+    for (const x of c) expect(x.confidence).toBeLessThan(0.85);
+  });
+
+  it('leaves a lone numbered name alone at its normal confidence', () => {
+    const d = reconstructInvoiceFromPages(
+      [{ tokens: page(['2 WAY FOLEY 16FR']), width: 1240 }],
+      'T1_OCR',
+      {
+        pageWidth: 1240,
+      },
+    );
+    expect(d.lines[0]?.description).toBe('2 WAY FOLEY 16FR');
+    const c = d.confidences.find((x) => x.field === 'description');
+    expect(c?.rawText).toBe('2 WAY FOLEY 16FR');
+    expect(c?.confidence).toBeGreaterThanOrEqual(0.85);
+  });
+});

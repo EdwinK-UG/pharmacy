@@ -217,6 +217,51 @@ test('invoice photo: cloud lines go through the same grid, matcher and amber che
   await expect(page.getByTestId('grn-post-btn')).toBeDisabled();
 });
 
+test('invoice photo: a row number in front of a name is removed, shown as "was", and can be undone', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000);
+  const line = (description: string, n: number) => ({
+    ...INVOICE_OK.lines[0],
+    description,
+    batchNo: `RN-${String(n)}`,
+  });
+  await mockReader(context, () => ({
+    status: 200,
+    body: {
+      ...INVOICE_OK,
+      lines: [
+        line('1 PANADOL 500MG TABS', 1),
+        line('2 AMOXYL 500MG CAPS', 2),
+        line('3 ZENTEL TABS', 3),
+      ],
+    },
+  }));
+  await seed(page);
+  await page.getByTestId('nav-receiving').click();
+  await page.getByTestId('grn-add-line-btn').click();
+  await expect(
+    page.getByTestId('grn-line-product-0').locator('option[value="prod-e2e-pcm"]'),
+  ).toHaveCount(1);
+  await page.getByTestId('grn-photo-input').setInputFiles({
+    name: 'invoice.png',
+    mimeType: 'image/png',
+    buffer: await png(page, ['PANADOL 500MG TABS']),
+  });
+  await page.getByTestId('reading-notice-ok').click();
+  await expect(page.getByTestId('grn-status-banner')).toContainText('Cloud reading found 3', {
+    timeout: 30_000,
+  });
+  const name = page.getByTestId('grn-line-0').getByPlaceholder('Item description');
+  await expect(name).toHaveValue('PANADOL 500MG TABS');
+  await expect(name).toHaveClass(/amber/);
+  await expect(page.getByTestId('grn-line-was-0')).toContainText('was: 1 PANADOL 500MG TABS');
+  await page.getByTestId('grn-line-was-undo-0').click();
+  await expect(name).toHaveValue('1 PANADOL 500MG TABS');
+  await expect(page.getByTestId('grn-line-was-0')).toHaveCount(0);
+});
+
 test('cloud reading asked for, but the computer is offline: asks, and reads on this computer on request', async ({
   page,
   context,

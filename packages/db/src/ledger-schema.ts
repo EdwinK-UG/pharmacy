@@ -112,6 +112,18 @@ export interface BatchesTable {
   batch_auto: number;
 }
 
+/** The latest answer to the expiry banner for a batch (one row per batch, highest tier wins). */
+export interface ExpiryAcksTable {
+  batch_id: string;
+  /** 1 watch, 2 soon, 3 urgent, 4 expired. */
+  tier: number;
+  action: string;
+  ack_by: string;
+  ack_at: string;
+  note: string | null;
+  op_id: string;
+}
+
 /** One line of an opening stock count (P1): what was counted, in which section, and whether it still stands. */
 export interface OpeningCountEntriesTable {
   id: string;
@@ -697,6 +709,7 @@ export interface LedgerDatabase {
   alert_rules: AlertRulesTable;
   alerts: AlertsTable;
   alert_reads: AlertReadsTable;
+  expiry_acks: ExpiryAcksTable;
   notification_prefs: NotificationPrefsTable;
   notification_outbox: NotificationOutboxTable;
   notification_outbox_alerts: NotificationOutboxAlertsTable;
@@ -1528,6 +1541,25 @@ async function addProductLifecycle(trx: Trx): Promise<void> {
   );
 }
 
+/**
+ * Expiry banner (EX1): the index the banner's "stock that expires soon" query uses, and the table
+ * that holds who answered it for which batch and tier. New projection table, so a rebuild fills it.
+ */
+async function addExpiryBanner(trx: Trx): Promise<void> {
+  await sql`CREATE INDEX IF NOT EXISTS idx_batches_expiry ON batches (expiry_date)`.execute(trx);
+  await sql`
+    CREATE TABLE IF NOT EXISTS expiry_acks (
+      batch_id TEXT PRIMARY KEY NOT NULL,
+      tier INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      ack_by TEXT NOT NULL,
+      ack_at TEXT NOT NULL,
+      note TEXT,
+      op_id TEXT NOT NULL
+    )
+  `.execute(trx);
+}
+
 async function addShiftCashEvents(trx: Trx): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS shift_cash_events (
@@ -1594,6 +1626,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     up: addProductLifecycle,
     // No old op removes or discontinues a product; an old switched-off product becomes discontinued
     // here, and a rebuild reaches the same state (product.upserted with active:false does it too).
+  },
+  {
+    id: 8,
+    name: 'expiry banner: batches(expiry_date) index and expiry_acks projection (EX1)',
+    up: addExpiryBanner,
+    // No old op is an expiry answer, so the new table starts empty either way.
   },
 ];
 

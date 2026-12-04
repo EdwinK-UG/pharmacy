@@ -1,4 +1,6 @@
 import { CameraScanButton } from '../ui/CameraScanner.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { describeSaved, saveFile } from '../files/save-file.js';
 import {
   divRoundHalfUpUgx,
@@ -30,6 +32,7 @@ import {
   parsePhotoLayout,
   parseXlsxBuffer,
   PHOTO_COLUMN_KEYS,
+  rowNumberRemovedFrom,
   serializePhotoLayout,
   suggestSellingPriceUgx,
   validateDraftGrn,
@@ -46,7 +49,16 @@ import {
   type ReaderFlags,
 } from '@dawa/ingest';
 import { NON_DRUG_ITEMS, type NdaEntry } from '@dawa/core/reference';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { loadAllNdaEntries } from '../reference/nda-client.js';
@@ -58,7 +70,7 @@ import {
   choiceKey,
   type StaffChoice,
 } from './batch-merge-plan.js';
-import { appendPhotoPageLines, newPageConfidences } from './photo-append.js';
+import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
   handleGs1Key,
@@ -146,6 +158,64 @@ function emptyDraft(): DraftInvoice {
     totalUgx: 0,
     lines: [],
   };
+}
+
+/**
+ * Width of a grid cell from its content (RX1): the input is as wide as the value (plus one
+ * character of room), between a minimum and a maximum, so a batch like "BDAUV0079" or a long pack
+ * text shows completely without clicking into the cell. `.rcv-fit` (ds.css) turns the number into
+ * a width in `ch`; engines with `field-sizing: content` size the field by the browser instead.
+ */
+function fit(value: string | number | null | undefined, min: number, max: number): CSSProperties {
+  const n = Math.min(max, Math.max(min, String(value ?? '').length + 1));
+  return { '--fit': n, '--fit-min': min, '--fit-max': max } as CSSProperties;
+}
+
+/** Product description: wraps onto as many lines as the name needs instead of hiding its end. */
+function DescriptionField(props: {
+  value: string;
+  onChange: (v: string) => void;
+  lowConf: boolean;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // Engines with `field-sizing: content` grow the box themselves; the others are measured here,
+    // on every edit and whenever the column width changes (window resize, invoice preview opening).
+    if (typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')) return;
+    const measure = (): void => {
+      el.style.height = 'auto';
+      el.style.height = `${String(el.scrollHeight)}px`;
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth) return;
+      lastWidth = el.clientWidth;
+      measure();
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, [props.value]);
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={props.value}
+      placeholder="Item description"
+      onChange={(e) => props.onChange(e.target.value.replace(/[\r\n]+/g, ' '))}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.preventDefault();
+      }}
+      className={`rcv-desc w-full rounded border px-2 py-1 text-xs ${
+        props.lowConf ? 'border-amber-400 bg-amber-50' : 'border-slate-300'
+      }`}
+    />
+  );
 }
 
 export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: ReceivingViewProps) {
@@ -510,6 +580,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const isLowConf = (lineIndex: number, field: CellFieldName): boolean =>
     lowConfKeySet.has(`${String(lineIndex)}:${field}`);
 
+  /** What each description was read as, by line (for the "was: ..." hint). */
+  const readDescriptions = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const c of confidences) if (c.field === 'description') m.set(c.lineIndex, c.rawText);
+    return m;
+  }, [confidences]);
+
   async function handleCreateSupplier() {
     const name = newSupplierName.trim();
     if (!name) return;
@@ -689,6 +766,46 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setBusyMessage(null);
     }
   }
+
+  // Phone link (ADR-023): what the phone sends lands here as if it were typed or chosen on this
+  // computer. Latest-closure refs, so a handler registered once always runs the current code.
+  const phoneRefs = useRef({
+    photoUpload: handlePhotoUpload,
+    scanToTick: handleScanToTick,
+    readPack: photo.read,
+  });
+  phoneRefs.current = {
+    photoUpload: handlePhotoUpload,
+    scanToTick: handleScanToTick,
+    readPack: photo.read,
+  };
+  // The line a pack photo from the phone is for: set by "Use my phone" on that line.
+  const phonePackRow = useRef<string | null>(null);
+  const phoneInvoiceChain = useRef<Promise<void>>(Promise.resolve());
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (text) => {
+          phoneRefs.current.scanToTick(text);
+        },
+        invoice: (file, meta) => {
+          // Pages arrive in order; each is read after the one before has finished and the screen has
+          // shown it, so a later page is appended to the invoice and never starts a new one.
+          phoneInvoiceChain.current = phoneInvoiceChain.current.then(async () => {
+            await phoneRefs.current.photoUpload(file, (meta.page ?? 1) > 1);
+            await new Promise((r) => setTimeout(r, 150));
+          });
+        },
+        pack: (file) => {
+          const row = phonePackRow.current;
+          if (!row) return false;
+          setPhotoRow(row);
+          void phoneRefs.current.readPack(file);
+          return true;
+        },
+      }),
+    [],
+  );
 
   function attachInvoicePhoto(file: File) {
     return file.arrayBuffer().then((buf) => {
@@ -994,6 +1111,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   }
 
   function removeLine(index: number) {
+    setConfidences((prev) => dropLineConfidences(prev, index));
     setDraft((prev) => {
       const lines = prev.lines
         .filter((_, idx) => idx !== index)
@@ -1423,6 +1541,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Read invoice photo
           </button>
+          <PhoneLinkButton size="sm" testId="grn-phone-link" label="Use my phone" />
           <ReadingToggle testId="grn-reading" />
           {(photoSession || cloudSession) && (
             <>
@@ -1718,6 +1837,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               label="Scan with camera"
               onDetected={(text) => handleScanToTick(text)}
             />
+            <PhoneLinkButton
+              size="sm"
+              testId="grn-scan-phone"
+              className="w-full"
+              label="Scan with my phone"
+            />
           </div>
         </div>
       </div>
@@ -1852,6 +1977,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               ) : (
                 draft.lines.map((line, idx) => {
                   const rowKey = line.rowId ?? `line-${String(idx)}`;
+                  const was = rowNumberRemovedFrom(readDescriptions.get(idx), line.description);
                   const matchedProd = line.matchedProductId
                     ? catalogue.find((p) => p.id === line.matchedProductId)
                     : undefined;
@@ -1869,18 +1995,29 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             onChange={(e) => updateLine(idx, { verified: e.target.checked })}
                           />
                         </td>
-                        <td className="py-2 px-1.5 space-y-1 min-w-48">
-                          <input
-                            type="text"
+                        <td className="py-2 px-1.5 space-y-1 min-w-56 w-full">
+                          <DescriptionField
                             value={line.description}
-                            placeholder="Item description"
-                            onChange={(e) => updateLine(idx, { description: e.target.value })}
-                            className={`w-full rounded border px-2 py-1 text-xs ${
-                              isLowConf(idx, 'description')
-                                ? 'border-amber-400 bg-amber-50'
-                                : 'border-slate-300'
-                            }`}
+                            lowConf={isLowConf(idx, 'description')}
+                            onChange={(v) => updateLine(idx, { description: v })}
                           />
+                          {was !== null && (
+                            <div
+                              data-testid={`grn-line-was-${String(idx)}`}
+                              className="text-[11px] text-slate-500"
+                            >
+                              was: {was}{' '}
+                              <button
+                                type="button"
+                                data-testid={`grn-line-was-undo-${String(idx)}`}
+                                aria-label={`Undo row-number removal, line ${String(idx + 1)}`}
+                                className="underline"
+                                onClick={() => updateLine(idx, { description: was })}
+                              >
+                                Undo
+                              </button>
+                            </div>
+                          )}
                           <select
                             data-testid={`grn-line-product-${String(idx)}`}
                             value={line.matchedProductId ?? ''}
@@ -1991,7 +2128,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-1.5 w-20">
+                        <td className="py-2 px-1.5">
                           <input
                             type="text"
                             value={line.packText}
@@ -1999,13 +2136,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               const p = normalizePack(e.target.value);
                               updateLine(idx, { packText: e.target.value, packBaseQty: p.baseQty });
                             }}
-                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs"
+                            style={fit(line.packText, 6, 24)}
+                            className="rcv-fit rounded border border-slate-300 px-1.5 py-1 text-xs"
                           />
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             {String(line.packBaseQty)} base
                           </div>
                         </td>
-                        <td className="py-2 px-1.5 w-24">
+                        <td className="py-2 px-1.5">
                           <input
                             type="text"
                             data-testid={`grn-line-batch-${String(idx)}`}
@@ -2015,7 +2153,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               clearPackFlag(idx, 'batch');
                               updateLine(idx, { batchNo: e.target.value });
                             }}
-                            className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                            style={fit(
+                              line.batchNo || (line.noBatchOnInvoice ? 'From the pack' : ''),
+                              12,
+                              32,
+                            )}
+                            className={`rcv-fit rounded border px-1.5 py-1 text-xs font-mono ${
                               isLowConf(idx, 'batchNo')
                                 ? 'border-amber-400 bg-amber-50'
                                 : 'border-slate-300'
@@ -2055,7 +2198,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-1.5 w-28">
+                        <td className="py-2 px-1.5">
                           <input
                             type="text"
                             data-testid={`grn-line-expiry-${String(idx)}`}
@@ -2068,7 +2211,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               const norm = normalizeExpiry(raw);
                               updateLine(idx, { expiryDate: norm ?? (raw || null) });
                             }}
-                            className={`w-full rounded border px-1.5 py-1 text-xs font-mono ${
+                            style={fit(
+                              line.noExpiry ? 'No expiry' : (line.expiryDate ?? ''),
+                              11,
+                              14,
+                            )}
+                            className={`rcv-fit rounded border px-1.5 py-1 text-xs font-mono ${
                               isLowConf(idx, 'expiryDate')
                                 ? 'border-amber-400 bg-amber-50'
                                 : 'border-slate-300'
@@ -2080,6 +2228,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               busy={photo.busy}
                               label="Photo"
                               reading="chip"
+                              onUsePhone={() => {
+                                const id = line.rowId ?? generateUlid();
+                                if (!line.rowId) updateLine(idx, { rowId: id });
+                                phonePackRow.current = id;
+                                void phoneHub.drain();
+                              }}
                               onFile={(f) => {
                                 const id = line.rowId ?? generateUlid();
                                 if (!line.rowId) updateLine(idx, { rowId: id });
@@ -2137,40 +2291,43 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </label>
                           )}
                         </td>
-                        <td className="py-2 px-1.5 space-y-1 w-32">
+                        <td className="py-2 px-1.5 space-y-1">
                           <div className="flex gap-1">
                             <input
                               type="number"
                               min={0}
                               title="Invoiced qty"
+                              style={fit(line.invoicedQty, 3, 8)}
                               value={line.invoicedQty}
                               onChange={(e) => {
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { invoicedQty: n, receivedQty: n });
                               }}
-                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
                             />
                             <input
                               type="number"
                               min={0}
                               title="Received qty"
+                              style={fit(line.receivedQty, 3, 8)}
                               value={line.receivedQty}
                               onChange={(e) => {
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { receivedQty: n });
                               }}
-                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
                             />
                             <input
                               type="number"
                               min={0}
                               title="Free qty"
+                              style={fit(line.freeQty, 3, 8)}
                               value={line.freeQty}
                               onChange={(e) => {
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { freeQty: n });
                               }}
-                              className="w-10 rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
                             />
                           </div>
                           {line.receivedQty !== line.invoicedQty && (
@@ -2193,7 +2350,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             </select>
                           )}
                         </td>
-                        <td className="py-2 px-1.5 w-24">
+                        <td className="py-2 px-1.5">
                           <input
                             type="number"
                             min={0}
@@ -2203,13 +2360,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                                 unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
                               })
                             }
-                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
+                            style={fit(line.unitCostUgx, 7, 14)}
+                            className="rcv-fit rcv-num rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
                           />
                           <div className="text-[10px] text-slate-400 font-mono mt-0.5">
                             = {formatUgx(ugx(line.lineTotalUgx))}
                           </div>
                         </td>
-                        <td className="py-2 px-1.5 w-28">
+                        <td className="py-2 px-1.5 whitespace-nowrap">
                           <div className="font-mono text-slate-700">
                             {formatUgx(ugx(suggestedSell))}
                           </div>

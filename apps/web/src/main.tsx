@@ -8,10 +8,15 @@ import { perfMark } from './perf-marks.js';
 import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
 import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
+import { isPhoneLinkMode, swapToLinkManifest } from './phone-link/mode.js';
 import './index.css';
 
 const PhoneCountApp = lazy(() =>
   import('./phone-count/PhoneCountApp.js').then((m) => ({ default: m.PhoneCountApp })),
+);
+
+const PhoneLinkApp = lazy(() =>
+  import('./phone-link/PhoneLinkApp.js').then((m) => ({ default: m.PhoneLinkApp })),
 );
 
 perfMark('main');
@@ -53,6 +58,17 @@ if (blocked) {
     <StrictMode>
       <Suspense fallback={null}>
         <PhoneCountApp />
+      </Suspense>
+    </StrictMode>,
+  );
+} else if (isPhoneLinkMode(window.location.search)) {
+  swapToLinkManifest(document);
+  // Phone link mode (ADR-023). Rendered INSTEAD of the app: no licence screen, no ledger, no till.
+  // The phone is only a camera and scanner for the PC that showed the QR code.
+  createRoot(rootEl).render(
+    <StrictMode>
+      <Suspense fallback={null}>
+        <PhoneLinkApp />
       </Suspense>
     </StrictMode>,
   );

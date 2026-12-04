@@ -5,6 +5,15 @@ export interface KvLike {
   delete(key: string): Promise<void>;
 }
 
+/** The two Durable Object surfaces the Worker uses (so a test can stand in for Cloudflare). */
+export interface DurableObjectStubLike {
+  fetch(request: Request): Promise<Response>;
+}
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): DurableObjectStubLike;
+}
+
 export interface Env {
   /** SECRET. Set only in the Cloudflare dashboard. Never read except by the provider. */
   ANTHROPIC_API_KEY?: string;
@@ -20,6 +29,8 @@ export interface Env {
   DAILY_CEILING_PER_LICENCE?: string;
   TRIAL_GLOBAL_DAILY_CAP?: string;
   USAGE?: KvLike;
+  /** Phone link sessions (ADR-023): one SQLite-backed Durable Object per session. */
+  LINKS?: DurableObjectNamespaceLike;
 }
 
 export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';

@@ -1,0 +1,463 @@
+import {
+  LINK_PATHS,
+  LINK_PROOF_PURPOSE,
+  fromB64u,
+  joinHashFor,
+  linkAddress,
+  linkCreateBinding,
+  newLinkKey,
+  newLinkToken,
+  newSessionId,
+  openItem,
+  sealHello,
+  sha256Hex,
+  toB64u,
+  type LinkPcItem,
+} from '@dawa/cloud-reading';
+import { createDeviceProof } from '@dawa/licensing';
+import type { CloudIdentity } from '../reading/cloud-client.js';
+import type { PhoneItem } from './hub.js';
+
+export type LinkState =
+  | { status: 'idle' }
+  | { status: 'starting' }
+  | {
+      status: 'active';
+      url: string;
+      phones: number;
+      expiresAt: number;
+      /** `ws` = pushed at once; `poll` = checked every few seconds (the socket could not open). */
+      transport: 'ws' | 'poll' | 'connecting';
+    }
+  | { status: 'ended'; reason: string }
+  | { status: 'error'; message: string };
+
+export interface SocketLike {
+  onopen: (() => void) | null;
+  onmessage: ((e: { data: unknown }) => void) | null;
+  onclose: (() => void) | null;
+  onerror: (() => void) | null;
+  send(data: string): void;
+  close(): void;
+}
+
+export interface PcLinkDeps {
+  fetch: typeof fetch;
+  makeSocket: ((url: string) => SocketLike) | null;
+  baseUrl: string;
+  /** The address phones open (the app's real address, even from the desktop shell). */
+  appBase: string;
+  now: () => number;
+  identity: () => Promise<CloudIdentity | null>;
+  pharmacyName: () => string;
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  /** Received, decrypted, checked items. Return nothing; the hub decides what to do. */
+  onItem: (item: PhoneItem) => unknown;
+  pollMs?: number;
+}
+
+const STORE_KEY = 'dawa-phone-link-v1';
+const JPEG = (b: Uint8Array): boolean =>
+  b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+
+interface Saved {
+  sessionId: string;
+  token: string;
+  key: string;
+  expiresAt: number;
+  /** Item ids already used, so a reload cannot make the relay's replay of one count again. */
+  seen?: string[];
+}
+
+/**
+ * The PC end of the phone link (ADR-023): opens the session with the licence and device proof,
+ * shows the address for the QR code, listens for the phone's items (WebSocket, or polling when a
+ * socket cannot open), decrypts them here (a damaged or forged one is dropped, never used), hands
+ * good ones to `onItem` and tells the relay to delete them.
+ */
+export class PcLink {
+  private state: LinkState = { status: 'idle' };
+  private listeners = new Set<() => void>();
+  private session: Saved | null = null;
+  private socket: SocketLike | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private seen = new Set<string>();
+  private emptyPolls = 0;
+  private lastSeq = 0;
+  private failures = 0;
+  private generation = 0;
+  /** Items that failed to decrypt or were not valid, since this session began (for tests and the UI). */
+  rejected = 0;
+
+  constructor(private readonly d: PcLinkDeps) {}
+
+  getState = (): LinkState => this.state;
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+  private set(s: LinkState): void {
+    this.state = s;
+    for (const l of this.listeners) l();
+  }
+
+  private url(op: string): string {
+    return `${this.d.baseUrl}${LINK_PATHS.prefix}${this.session?.sessionId ?? ''}/${op}`;
+  }
+
+  /** Opens a new session (replacing any current one) and starts listening. */
+  async start(): Promise<void> {
+    if (this.state.status === 'starting') return;
+    await this.stop(false);
+    this.set({ status: 'starting' });
+    const identity = await this.d.identity().catch(() => null);
+    if (!identity) {
+      this.set({
+        status: 'error',
+        message: 'This computer has no licence, so it cannot link a phone.',
+      });
+      return;
+    }
+    const sessionId = newSessionId();
+    const token = newLinkToken();
+    const key = newLinkKey();
+    const hello = toB64u(await sealHello(key, sessionId, { pharmacy: this.d.pharmacyName() }));
+    const body = JSON.stringify({
+      licence: identity.licenceJson,
+      sessionId,
+      pcTokenHash: await sha256Hex(token),
+      joinHash: await joinHashFor(key, sessionId),
+      hello,
+    });
+    const proof = createDeviceProof({
+      deviceId: identity.deviceId,
+      secretKeyHex: identity.deviceSecretKeyHex,
+      licenceId: identity.licenceId,
+      purpose: LINK_PROOF_PURPOSE,
+      nowMs: this.d.now(),
+      bind: await linkCreateBinding(body),
+    });
+    let res: Response;
+    try {
+      res = await this.d.fetch(`${this.d.baseUrl}${LINK_PATHS.create}`, {
+        method: 'POST',
+        body,
+        headers: { 'content-type': 'application/json', 'x-dawa-device': proof },
+        credentials: 'omit',
+      });
+    } catch {
+      this.set({
+        status: 'error',
+        message: 'Could not reach the internet. The phone link needs a connection.',
+      });
+      return;
+    }
+    if (!res.ok) {
+      let message = 'The phone link could not be opened.';
+      try {
+        message =
+          ((await res.json()) as { error?: { message?: string } }).error?.message ?? message;
+      } catch {
+        // Keep the default.
+      }
+      this.set({ status: 'error', message });
+      return;
+    }
+    const { expiresAt } = (await res.json()) as { expiresAt: number };
+    this.session = { sessionId, token, key: toB64u(key), expiresAt };
+    this.save();
+    this.begin(key);
+  }
+
+  /** After a page reload: carry on with the session this tab already opened, if it is still good. */
+  resume(): void {
+    if (this.session || this.state.status === 'starting') return;
+    try {
+      const raw = this.d.storage?.getItem(STORE_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw) as Saved;
+      if (
+        typeof s.sessionId !== 'string' ||
+        typeof s.token !== 'string' ||
+        typeof s.key !== 'string'
+      )
+        return;
+      if (this.d.now() >= s.expiresAt) {
+        this.d.storage?.removeItem(STORE_KEY);
+        return;
+      }
+      this.session = s;
+      this.begin(fromB64u(s.key));
+    } catch {
+      // A damaged note: start fresh next time.
+    }
+  }
+
+  private rememberSeen(): void {
+    if (!this.session) return;
+    this.session.seen = [...this.seen].slice(-200);
+    this.save();
+  }
+
+  private save(): void {
+    try {
+      if (this.session) this.d.storage?.setItem(STORE_KEY, JSON.stringify(this.session));
+    } catch {
+      // Without storage a reload ends the link: the phone is told to scan again.
+    }
+  }
+
+  private begin(key: Uint8Array): void {
+    const s = this.session;
+    if (!s) return;
+    this.generation += 1;
+    this.seen = new Set(s.seen ?? []);
+    this.lastSeq = 0;
+    this.failures = 0;
+    this.rejected = 0;
+    this.set({
+      status: 'active',
+      url: linkAddress(this.d.appBase, s.sessionId, key),
+      phones: 0,
+      expiresAt: s.expiresAt,
+      transport: 'connecting',
+    });
+    this.connect();
+  }
+
+  private patch(p: Partial<Extract<LinkState, { status: 'active' }>>): void {
+    if (this.state.status === 'active') this.set({ ...this.state, ...p });
+  }
+
+  private end(reason: string): void {
+    this.generation += 1;
+    this.closeSocket();
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.session = null;
+    try {
+      this.d.storage?.removeItem(STORE_KEY);
+    } catch {
+      // Nothing to remove.
+    }
+    this.set({ status: 'ended', reason });
+  }
+
+  private closeSocket(): void {
+    const s = this.socket;
+    this.socket = null;
+    if (s) {
+      s.onopen = s.onmessage = s.onclose = s.onerror = null;
+      try {
+        s.close();
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  private connect(): void {
+    const gen = this.generation;
+    if (!this.session) return;
+    if (!this.d.makeSocket || this.failures >= 2) {
+      this.patch({ transport: 'poll' });
+      void this.poll(gen);
+      // Try the socket again now and then: polling is the fallback, not the plan.
+      if (this.d.makeSocket) this.retrySocketLater(gen);
+      return;
+    }
+    let opened = false;
+    let ws: SocketLike;
+    try {
+      ws = this.d.makeSocket(this.url('ws').replace(/^http/, 'ws'));
+    } catch {
+      this.failures += 1;
+      this.connect();
+      return;
+    }
+    this.socket = ws;
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ op: 'auth', token: this.session?.token, after: this.lastSeq }));
+    };
+    ws.onmessage = (e) => {
+      if (gen !== this.generation) return;
+      let m: Record<string, unknown>;
+      try {
+        m = JSON.parse(String(e.data)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (m['op'] === 'ready') {
+        opened = true;
+        this.failures = 0;
+        this.patch({ transport: 'ws', phones: Number(m['phones'] ?? 0) });
+      } else if (m['op'] === 'phones') {
+        this.patch({ phones: Number(m['phones'] ?? 0) });
+      } else if (m['op'] === 'item') {
+        void this.take(m as unknown as LinkPcItem, (id) =>
+          ws.send(JSON.stringify({ op: 'ack', ids: [id] })),
+        );
+      } else if (m['op'] === 'gone') {
+        this.end('The phone link was disconnected or has expired.');
+      } else if (m['op'] === 'error') {
+        if (m['code'] === 'gone' || m['code'] === 'not_found' || m['code'] === 'unauthorized') {
+          this.end('The phone link was disconnected or has expired.');
+        }
+      }
+    };
+    const lost = () => {
+      if (gen !== this.generation) return;
+      this.socket = null;
+      if (!opened) this.failures += 1;
+      this.patch({ transport: 'connecting' });
+      const wait = Math.min(15_000, 300 * 2 ** Math.min(this.failures, 6));
+      this.timer = setTimeout(
+        () => {
+          if (gen === this.generation) this.connect();
+        },
+        opened ? 500 : wait,
+      );
+    };
+    ws.onclose = lost;
+    ws.onerror = () => undefined;
+  }
+
+  private retrySocketLater(gen: number): void {
+    this.timer = setTimeout(() => {
+      if (gen !== this.generation) return;
+      this.failures = 0;
+      this.closeSocket();
+      this.connect();
+    }, 60_000);
+  }
+
+  private async poll(gen: number): Promise<void> {
+    if (gen !== this.generation || !this.session) return;
+    try {
+      const res = await this.d.fetch(`${this.url('items')}?after=${String(this.lastSeq)}`, {
+        headers: { 'x-dawa-link-token': this.session.token },
+        credentials: 'omit',
+      });
+      if (res.status === 410 || res.status === 404 || res.status === 401) {
+        this.end('The phone link was disconnected or has expired.');
+        return;
+      }
+      if (res.ok) {
+        const body = (await res.json()) as { items: LinkPcItem[]; phones: number };
+        this.patch({ phones: body.phones });
+        const ids: string[] = [];
+        for (const item of body.items) await this.take(item, (id) => ids.push(id));
+        if (ids.length > 0) await this.ackHttp(ids);
+        if (body.items.length > 0) {
+          // More may be waiting: ask again at once, and stay quick for a while.
+          this.emptyPolls = 0;
+          this.timer = setTimeout(() => void this.poll(gen), 50);
+          return;
+        }
+        this.emptyPolls += 1;
+      }
+    } catch {
+      // Offline for a moment: try again below.
+    }
+    this.timer = setTimeout(() => void this.poll(gen), this.pollDelay());
+  }
+
+  /**
+   * Polling is the fallback, and every poll is a request on the free plan: quick (3 s) while things
+   * are happening or the panel was just opened, slowing to 10 s when nothing has come for a while.
+   */
+  private pollDelay(): number {
+    const base = this.d.pollMs ?? 3000;
+    if (this.emptyPolls < 20) return base;
+    return Math.max(base, 10_000);
+  }
+
+  /** Called when the panel is opened: someone is about to use the phone, so poll quickly again. */
+  boost(): void {
+    this.emptyPolls = 0;
+  }
+
+  private async ackHttp(ids: string[]): Promise<void> {
+    if (!this.session) return;
+    try {
+      await this.d.fetch(this.url('ack'), {
+        method: 'POST',
+        headers: { 'x-dawa-link-token': this.session.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ ids }),
+        credentials: 'omit',
+      });
+    } catch {
+      // The item stays on the relay and is offered again; it is ignored here as already seen.
+    }
+  }
+
+  /** Opens one item, drops it if it is not genuine, hands a good one on, and asks to delete it. */
+  private async take(raw: LinkPcItem, ack: (id: string) => void): Promise<void> {
+    const s = this.session;
+    if (!s) return;
+    this.lastSeq = Math.max(this.lastSeq, raw.seq);
+    if (this.seen.has(raw.id)) {
+      ack(raw.id);
+      return;
+    }
+    try {
+      const { header, payload } = await openItem(fromB64u(s.key), s.sessionId, fromB64u(raw.data));
+      this.seen.add(raw.id);
+      this.rememberSeen();
+      // The relay-visible id must be the sealed id: an item cannot be replayed under another id.
+      if (header.id !== raw.id) throw new Error('id mismatch');
+      if (header.kind === 'barcode') {
+        void this.d.onItem({ kind: 'barcode', text: header.text ?? '' });
+      } else {
+        if (!JPEG(payload)) throw new Error('not a jpeg');
+        const file = new File([payload as BlobPart], `phone-${header.kind}.jpg`, {
+          type: 'image/jpeg',
+        });
+        void this.d.onItem(
+          header.kind === 'invoice'
+            ? {
+                kind: 'invoice',
+                file,
+                ...(header.set !== undefined ? { set: header.set } : {}),
+                ...(header.page !== undefined ? { page: header.page } : {}),
+              }
+            : { kind: 'pack', file },
+        );
+      }
+    } catch {
+      this.rejected += 1;
+    }
+    ack(raw.id);
+  }
+
+  /** Ends the link now: the relay deletes everything waiting and the phone is refused from then on. */
+  async disconnect(): Promise<void> {
+    await this.stop(true);
+    this.set({ status: 'idle' });
+  }
+
+  private async stop(tellRelay: boolean): Promise<void> {
+    const s = this.session;
+    this.generation += 1;
+    this.closeSocket();
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.session = null;
+    try {
+      this.d.storage?.removeItem(STORE_KEY);
+    } catch {
+      // Nothing to remove.
+    }
+    if (s && tellRelay) {
+      try {
+        await this.d.fetch(`${this.d.baseUrl}${LINK_PATHS.prefix}${s.sessionId}/disconnect`, {
+          method: 'POST',
+          headers: { 'x-dawa-link-token': s.token },
+          credentials: 'omit',
+        });
+      } catch {
+        // The link still expires by itself; say so in the panel if this matters.
+      }
+    }
+  }
+}

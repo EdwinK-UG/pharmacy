@@ -164,3 +164,4 @@ export async function requestBinding(
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', all));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
+export * from './phone-link.js';

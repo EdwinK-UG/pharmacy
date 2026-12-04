@@ -855,6 +855,9 @@ The free trial allowance and the limits below keep a mistake from running up a b
 
 1. **Workers & Pages** → **KV** → **Create a namespace** → name it `dawatill-reader-usage`
    (staging: `dawatill-reader-usage-staging`).
+2. The production namespace's **ID** (not a secret) is written in `apps/cloud-reader/wrangler.toml`
+   (`[[kv_namespaces]]`). If you ever create a new namespace, put its ID there: a deploy replaces the
+   Worker's bindings with what that file declares.
 
 ### C2. Create the Worker from GitHub (production)
 
@@ -867,6 +870,8 @@ The free trial allowance and the limits below keep a mistake from running up a b
    **Deploy command:** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml`
 4. **Build variables** (this screen): `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0`.
 5. **Save and deploy.** The first build may need a **Retry** after step C3.
+6. **Settings** → **Build** → **Branch control**: turn **off** builds for non-production branches
+   (pull requests do not need a reader of their own; without `--config` those builds fail).
 
 > If the dashboard's Workers Git integration differs from this (it changes often), the maintainer
 > can deploy from a computer logged in to your Cloudflare account instead:
@@ -879,27 +884,37 @@ Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
 | Type | Name | Value |
 |---|---|---|
 | **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. |
-| Text | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. |
-| Text (optional) | `PACK_MODEL`, `INVOICE_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices. Never use an older model. |
-| Text (optional) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
-| Text (optional) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
+| **Secret** (or Text) | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. It is not secret, but adding it as Secret guarantees a deploy never removes it. |
+| (in `wrangler.toml`) | `PACK_MODEL`, `INVOICE_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices. Never use an older model. |
+| (in `wrangler.toml`) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
+| (in `wrangler.toml`) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
 
-Then **Settings** → **Bindings** → **Add** → **KV namespace**: variable name **`USAGE`**, namespace
-`dawatill-reader-usage`. **Without it every read fails with "not set up"** (on purpose: an uncounted
+The limits and models in the last three rows are declared under `[vars]` in
+`apps/cloud-reader/wrangler.toml`, and **every deploy resets them to those values**: change them
+there, not in the dashboard.
+
+The **`USAGE`** KV binding to `dawatill-reader-usage` comes from `wrangler.toml` (C1), so a deploy
+adds it; check it under **Settings** → **Bindings**. **Without it every read fails with "not set up"** (on purpose: an uncounted
 free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
 
 ### C4. Give it its address
 
-Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain** → `reader.dawatill.app`.
-Cloudflare creates the DNS record and the certificate. Open
+`reader.dawatill.app` is declared in `wrangler.toml` (`[[routes]]`, `custom_domain = true`), so a
+deploy attaches it; if it is missing, add it in Worker → **Settings** → **Domains & Routes** →
+**Add** → **Custom domain**. Cloudflare creates the DNS record and the certificate. Open
 `https://reader.dawatill.app/health` in a browser: it answers `{"ok":true,...}`.
 
 ### C5. Staging Worker (for TEST builds)
 
-Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/phase-1`, domain
-`reader-staging.dawatill.app`, KV `dawatill-reader-usage-staging`, and these differences in C3:
+Repeat C1 to C3 (C4 is automatic: the staging domain comes from `[env.staging]`) with: Worker name
+`dawatill-cloud-reader-staging`, branch `dev/phase-1`, and the
+**deploy command** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml --env staging`.
+The `[env.staging]` section of `wrangler.toml` sets the name, the domain
+`reader-staging.dawatill.app` and the staging limits; it never touches the production namespace or
+address. Put the ID of `dawatill-reader-usage-staging` in its `kv_namespaces` line (until then,
+staging reads fail with "not set up"). Differences in C3:
 
-- add the Text variable **`ALLOW_TEST_LICENCE`** = `true` (only here);
+- `ALLOW_TEST_LICENCE` = `true` is already set by `[env.staging.vars]` (only there);
 - `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
 - **use a separate Anthropic API key with a small spend limit.** The test licence's signing key is
   public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
@@ -907,17 +922,61 @@ Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/p
   always takes the free allowance, shared by every test build, under the global daily cap. A licence
   with any other id, signed with the test key, is refused. The allowance, the global cap and the
   spend limit together are the brake;
-- `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30`.
+- `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30` (set in `[env.staging.vars]`).
 
 TEST builds (staging and preview) already call `reader-staging.dawatill.app`; production and the
 desktop installer call `reader.dawatill.app`. To point a web build somewhere else (for example a
 Worker preview address) set `VITE_CLOUD_READER_URL` in that Pages project.
 
+### C5a. The phone link's Durable Object (nothing to do)
+
+The **phone link** ([ADR-023](../adr/023-phone-link.md)) is part of the same Worker. It uses one
+**Durable Object** class, `LinkSession`, to hold a photo or barcode for a moment between a phone and
+the computer. **You do not create it.** The Durable Object binding (`LINKS`) and its migration
+(`new_sqlite_classes = ["LinkSession"]`) are declared in `apps/cloud-reader/wrangler.toml`, for
+production **and** under `[env.staging]`, so the normal deploy (C2 and C5) creates the class. There is
+no dashboard step, no extra variable and no extra secret. SQLite-backed Durable Objects are available
+on the free plan.
+
+- After the first deploy, **Workers & Pages → your Worker → Bindings** shows `LINKS` as a Durable
+  Object. If it is missing the deploy used an old `wrangler.toml`: redeploy from the branch.
+- **Staging** has its own, separate Durable Objects (a link made on a TEST build never reaches
+  production). Staging needs no new Durable Object step: the `[env.staging]` section already declares
+  the same binding and migration. A link on staging works only with the public test licence (the same
+  rule as reading). **It also needs the staging usage counter (C5):** until the ID of
+  `dawatill-reader-usage-staging` is filled in (`kv_namespaces = []`), creating a link on staging fails
+  closed, exactly like a cloud read ("not set up"), because the licence check counts proofs in KV.
+- Never edit the migration tag (`v1-phone-link`) once it has been deployed; a later change to the
+  class needs a new migration entry (a new tag).
+- Photos and barcodes are scrambled on the phone and only opened on the computer; the Worker cannot
+  read them, deletes each one when the computer has taken it, and in any case after 15 minutes. A
+  link ends after 12 hours or when the computer chooses **Disconnect phone**.
+- Free-plan allowances (check Cloudflare's pricing pages before relying on a number): 100,000 Worker
+  requests a day, and for Durable Objects 100,000 requests and 13,000 GB-seconds of duration a day and
+  5 GB of storage. **These are shared by every pharmacy and by cloud reading.** What a link costs:
+  - the computer listens on a WebSocket that sleeps while nothing happens: an idle linked computer
+    costs almost nothing, and an item is a few requests;
+  - a phone with the link page open and visible checks its status every 30 seconds (every 4 seconds
+    while an item waits to be acknowledged), and not at all while the page is hidden: about 1,440
+    requests per phone per 12 hours when left open and visible, each one a Worker request and a Durable
+    Object request;
+  - only if a network blocks the WebSocket, the computer polls instead: every 3 seconds while things
+    happen or the panel was just opened, every 10 seconds when idle: up to about 4,300 requests per 12
+    hours.
+  So a worst case is roughly 7,000 requests per pharmacy per day, and about 15 such pharmacies would
+  use the whole free allowance. Keep an eye on **Workers & Pages → Metrics**; the Workers Paid plan
+  removes the limit.
+- Limits in the code: 12 links per licence per hour, 120 items a minute and 40 items (32 MB) waiting
+  per link, 8 MB per item.
+
 ### C6. Optional: a rate-limit rule in front
 
 **dawatill.app → Security → WAF → Rate limiting rules → Create**: if the URI path starts with
-`/v1/read/`, more than 30 requests per 10 seconds from one IP → **Block** for 10 minutes. (The free
-plan allows one rule.) It protects against floods; the Worker already limits each licence.
+`/v1/` (this covers reading **and** the phone link), more than 30 requests per 10 seconds from one IP
+→ **Block** for 10 minutes. (The free plan allows one rule.) It protects against floods, including
+floods of `/v1/link/<made-up id>/status`, each of which would otherwise wake a Durable Object; the
+Worker already limits each licence. One shop's computer and phones behind one connection stay far
+below 30 requests in 10 seconds.
 
 ### C7. Give a pharmacy DawaTill Plus
 
