@@ -30,7 +30,9 @@ export type SyncCryptoErrorCode =
   | 'wrong_tenant'
   | 'bad_batch'
   | 'bad_signature'
-  | 'unknown_device';
+  | 'unknown_device'
+  /** An op of a device the licence removed, beyond the last op its signed bound allows. */
+  | 'beyond_removal';
 
 export class SyncCryptoError extends Error {
   constructor(

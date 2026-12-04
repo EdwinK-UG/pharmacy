@@ -162,19 +162,23 @@ describe('licence issuer CLI (offline)', () => {
     expect(JSON.parse(other.out).state).toBe('unactivated');
 
     const removed = join(dir, 'licence.removed.json');
-    expect(
-      cli([
-        'remove-device',
-        '--key',
-        secret,
-        '--licence',
-        activated,
-        '--device-id',
-        'dev-pc-1',
-        '--out',
-        removed,
-      ]).code,
-    ).toBe(0);
+    const removal = cli([
+      'remove-device',
+      '--key',
+      secret,
+      '--licence',
+      activated,
+      '--device-id',
+      'dev-pc-1',
+      '--out',
+      removed,
+    ]);
+    expect(removal.code).toBe(0);
+    // No cloud sync on this licence: no sync key to change, so no rekey warning and no bound.
+    expect(removal.err).toBe('');
+    expect((JSON.parse(readFileSync(removed, 'utf8')) as { removed?: unknown }).removed).toBe(
+      undefined,
+    );
     const renewed = join(dir, 'licence.renewed.json');
     expect(
       cli([
@@ -464,9 +468,81 @@ describe('sign-activation for a further device of a cloud-sync licence (#88)', (
     expect(http.asked).toEqual([]);
   });
 
-  it('removing a device from a cloud-sync licence tells the vendor to have the owner rekey (#104)', async () => {
+  it("removing a device from a cloud-sync licence binds its key to the relay's last op, and says to rekey", async () => {
     const out = join(dir, 'licence.removed.json');
-    const r = await run([
+    const head = { seq: 7, hash: 'ab'.repeat(32) };
+    let posts = 0;
+    const r = await run(
+      [
+        'remove-device',
+        '--key',
+        secret,
+        '--licence',
+        one,
+        '--device-id',
+        'dev-pc',
+        '--relay',
+        'https://relay.test',
+        '--out',
+        out,
+      ],
+      (body) => {
+        posts += 1;
+        const removed = (body as { removed?: Array<{ lastSeq: number; lastHash: string }> })
+          .removed;
+        const stated = removed?.[0];
+        // The relay holds dev-pc up to seq 7: anything else is answered with its head.
+        return stated && stated.lastSeq === head.seq && stated.lastHash === head.hash
+          ? new Response(JSON.stringify({ revision: 3 }), { status: 200 })
+          : new Response(
+              JSON.stringify({ error: { code: 'removal_bound', device: 'dev-pc', ...head } }),
+              { status: 409 },
+            );
+      },
+    );
+    expect(r.code).toBe(0);
+    expect(posts).toBe(2);
+    const written = JSON.parse(readFileSync(out, 'utf8')) as {
+      devices: unknown[];
+      removed: Array<{ deviceId: string; lastSeq: number; lastHash: string }>;
+    };
+    expect(written.devices).toEqual([]);
+    expect(written.removed).toMatchObject([
+      { deviceId: 'dev-pc', lastSeq: 7, lastHash: head.hash },
+    ]);
+    expect(r.err).toMatch(/dev-pc still holds the pharmacy's sync key/);
+    expect(r.err).toMatch(/change the pharmacy's sync key \(rekey\)/);
+  });
+
+  it('a relay holding another licence of that revision: nothing written, start from the current one', async () => {
+    const out = join(dir, 'licence.conflict.json');
+    for (const code of ['revision_conflict', 'stale_revision']) {
+      const r = await run(
+        [
+          'remove-device',
+          '--key',
+          secret,
+          '--licence',
+          one,
+          '--device-id',
+          'dev-pc',
+          '--relay',
+          'https://relay.test',
+          '--out',
+          out,
+        ],
+        () => new Response(JSON.stringify({ error: { code, revision: 4 } }), { status: 409 }),
+      );
+      expect(r.code).toBe(1);
+      expect(r.err).toMatch(/already holds revision 4/);
+      expect(r.err).toMatch(/Start from the current licence/);
+      expect(existsSync(out)).toBe(false);
+    }
+  });
+
+  it('without a relay a cloud-sync removal is refused, unless --no-relay-bound (warned, unbounded)', async () => {
+    const out = join(dir, 'licence.removed2.json');
+    const args = [
       'remove-device',
       '--key',
       secret,
@@ -476,9 +552,17 @@ describe('sign-activation for a further device of a cloud-sync licence (#88)', (
       'dev-pc',
       '--out',
       out,
-    ]);
-    expect(r.code).toBe(0);
-    expect(r.err).toMatch(/dev-pc still holds the pharmacy's sync key/);
-    expect(r.err).toMatch(/change the pharmacy's sync key \(rekey\)/);
+    ];
+    const refused = await run(args);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/--relay/);
+    expect(existsSync(out)).toBe(false);
+    const offline = await run([...args, '--no-relay-bound']);
+    expect(offline.code).toBe(0);
+    expect(offline.err).toMatch(/WITHOUT a bound/);
+    expect(offline.err).toMatch(/rekey/);
+    expect(
+      (JSON.parse(readFileSync(out, 'utf8')) as { removed?: unknown }).removed,
+    ).toBeUndefined();
   });
 });

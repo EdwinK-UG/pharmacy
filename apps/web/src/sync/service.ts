@@ -26,7 +26,7 @@ import {
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
-import { describeHeadFindings } from './heads.js';
+import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
 
 export interface SyncStatus {
   /** `off`: sync is not set up on this device (`reason` says why, in plain words). */
@@ -52,6 +52,8 @@ export interface SyncStatus {
   replayProgress: { done: number; total: number } | null;
   /** What the other tills' head beacons showed that is wrong (ADR-026); null when nothing. */
   headWarning: string | null;
+  /** This ledger holds changes of a removed device beyond its signed bound (ADR-026). */
+  removalWarning: string | null;
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -77,6 +79,7 @@ const OFF: SyncStatus = {
   replaying: false,
   replayProgress: null,
   headWarning: null,
+  removalWarning: null,
 };
 
 const INTERVAL_MS = 20_000;
@@ -139,6 +142,11 @@ export interface SyncServiceDeps {
    * re-issued it, e.g. to add a phone). Fetch and install the newest; true when it did.
    */
   onOldLicence?: () => Promise<boolean>;
+  /** The licence sync runs under: its removal bounds are checked against this ledger at start. */
+  licence?: {
+    devices: ReadonlyArray<{ deviceId: string }>;
+    removed?: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }>;
+  };
 }
 
 /** A batch the cloud transport could not open or verify (`SyncBatchError`), by shape. */
@@ -180,6 +188,7 @@ export class SyncService {
   start(): void {
     publish({ ...OFF, state: 'idle', reason: undefined });
     void this.refreshPending();
+    void this.checkHeldBeyondRemoval();
     if (this.deps.manual) return;
     watchActivity();
     this.timer = setInterval(() => {
@@ -253,14 +262,31 @@ export class SyncService {
             message:
               batch.code === 'unknown_device'
                 ? 'Changes came from a device this licence does not list yet. Install the newest licence (Licence page) or ask DawaTill.'
-                : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
+                : batch.code === 'beyond_removal'
+                  ? "The cloud sent changes from a device after it was removed from the licence. They were refused. Change the pharmacy's sync key and contact support."
+                  : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
           },
         });
         await this.refreshPending();
         return;
       }
       const refusal = httpRefusal(err);
-      if (refusal && (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)) {
+      if (refusal?.status === 423) {
+        // The vendor is removing (or re-signing) this device's place on the licence (ADR-026):
+        // its requests wait; the next rounds try again by themselves.
+        publish({
+          state: 'idle',
+          offline: false,
+          block: {
+            reason: 'licence',
+            message:
+              'Sync is paused: DawaTill is updating the licence for this device. It starts again by itself; if it has not within an hour, contact DawaTill.',
+          },
+        });
+      } else if (
+        refusal &&
+        (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)
+      ) {
         // The newer revision lists this device too: install it, and the provider restarts sync.
         const oldCopy = /old copy of the licence/i.test(refusal.message);
         if (oldCopy && (await this.tryNewerLicence())) return;
@@ -285,6 +311,26 @@ export class SyncService {
       }
     }
     await this.refreshPending();
+  }
+
+  /**
+   * Changes of a removed device this ledger took before the revision that bounds it: flagged, never
+   * changed (the ledger is append-only and hash-chained). Other tills refuse them, so totals can
+   * differ: the owner is told to contact support (ADR-026).
+   */
+  async checkHeldBeyondRemoval(): Promise<void> {
+    const licence = this.deps.licence;
+    if (!licence?.removed?.length) return;
+    try {
+      const held = await heldBeyondRemoval(this.deps.db as never, licence);
+      if (held.length === 0) return;
+      const n = held.reduce((sum, h) => sum + h.count, 0);
+      publish({
+        removalWarning: `This device holds ${String(n)} change${n === 1 ? '' : 's'} from ${held.map((h) => h.deviceId).join(', ')} made after ${held.length === 1 ? 'it was' : 'they were'} removed from the licence. Other devices refuse them, so totals may differ. Contact support.`,
+      });
+    } catch {
+      // Checked again at the next start.
+    }
   }
 
   /**
@@ -439,6 +485,7 @@ export function describeSyncStatus(
   if (s.state === 'off') return { tone: 'off', label: `Sync off: ${s.reason ?? 'not set up'}` };
   if (s.block) return { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
   if (s.headWarning) return { tone: 'bad', label: `Sync warning: ${s.headWarning}` };
+  if (s.removalWarning) return { tone: 'bad', label: `Sync warning: ${s.removalWarning}` };
   const waiting =
     s.pending === 1
       ? '1 change waiting'

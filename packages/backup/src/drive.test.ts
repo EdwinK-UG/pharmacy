@@ -150,8 +150,7 @@ describe('Google Drive backup (mocked adapter)', () => {
     const inv = await inventory(transport);
     expect(inv.snapshots).toHaveLength(KEEP_SNAPSHOTS);
     expect(api.files.size).toBeGreaterThan(0);
-    // One encrypted snapshot per simulated day: slower than 5 s on a busy CI runner.
-  }, 30_000);
+  }, /* one encrypted snapshot per simulated day: slower than 5 s on a busy CI runner */ 30_000);
 
   it('restores on a fresh install from Drive: snapshot plus the segments after it', async () => {
     const { l, keys, transport, env } = await world();

@@ -37,6 +37,7 @@ import { TenantSyncCore, type SyncStorage } from './core.js';
 import { readQuotas } from './tenant.js';
 import {
   TENANT,
+  device2,
   SECRETS,
   installWebSocketPair,
   syncLicence,
@@ -1023,6 +1024,105 @@ describe('licence fetch for a newly added device', () => {
     expect(answers.filter((s) => s === 429).length).toBeGreaterThan(20);
     // The pharmacy's tills are untouched.
     expect((await push(rig, await batch(rig, 'dev-1', 1, 1))).status).toBe(200);
+  });
+
+  const postRevision = (rig: SyncRig, text: string) =>
+    rig.send(
+      new Request('https://reader.test/v1/sync/revision', {
+        method: 'POST',
+        headers: { 'content-length': String(new TextEncoder().encode(text).length) },
+        body: text,
+      }),
+    );
+  const bound = (lastSeq: number, lastHash: string) => ({
+    deviceId: 'dev-2',
+    pubKey: device2.publicKeyHex,
+    lastSeq,
+    lastHash,
+    removedAt: '2026-12-04T20:00:00Z',
+  });
+  const removing = (revision: number, removed: ReturnType<typeof bound>[]) =>
+    syncLicence({ revision, devices: licenceBody().devices, removed });
+
+  it("a removal bound must be the relay's head of that device: 409 with the head, only that device frozen", async () => {
+    const rig = syncRig();
+    const t = await rig.client('dev-2', KEY);
+    const relay = asOpRelay(t);
+    const ops = await chain('dev-2', 1, 3, undefined, TENANT);
+    expect(await relay.push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+    // The vendor's first guess is wrong: answered with the head; dev-2 can push no more.
+    const first = await postRevision(rig, removing(2, [bound(0, '')]));
+    expect(first.status).toBe(409);
+    expect(await first.json()).toMatchObject({
+      error: { code: 'removal_bound', device: 'dev-2', seq: 3, hash: ops[2]!.hash },
+    });
+    await expect(
+      relay.push('dev-2', await chain('dev-2', 4, 1, ops[2]!.hash, TENANT)),
+    ).rejects.toMatchObject({ status: 423, code: 'device_paused' });
+    // The other tills keep syncing on the revision they have (the mark did not move).
+    expect((await rig.send(await rig.req({ path: '/v1/sync/heads' }))).status).toBe(200);
+    // Re-signed with that head: taken, and now the old revision is refused.
+    expect((await postRevision(rig, removing(2, [bound(3, ops[2]!.hash)]))).status).toBe(200);
+    expect((await rig.send(await rig.req({ path: '/v1/sync/heads' }))).status).toBe(401);
+    // A later revision carrying the same bound unchanged is not checked again.
+    expect((await postRevision(rig, removing(3, [bound(3, ops[2]!.hash)]))).status).toBe(200);
+  });
+
+  it('removed, added back with the same key, removed again: the new bound is checked (MUST #105)', async () => {
+    const rig = syncRig();
+    const relay = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await relay.push('dev-2', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    expect((await postRevision(rig, removing(2, [bound(3, ops[2]!.hash)]))).status).toBe(200);
+    // Added back (same id and key; activateDevice drops its bound), and it pushes 4 and 5.
+    const back = syncLicence({ revision: 3 });
+    expect((await postRevision(rig, back)).status).toBe(200);
+    const again = asOpRelay(await rig.client('dev-2', KEY, back));
+    expect(await again.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    // Removed again: the stale bound (3) or a guess (0) is refused with the head (5).
+    for (const stale of [bound(3, ops[2]!.hash), bound(0, '')]) {
+      const res = await postRevision(rig, removing(4, [stale]));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: { seq: 5, hash: ops[4]!.hash } });
+    }
+    expect((await postRevision(rig, removing(4, [bound(5, ops[4]!.hash)]))).status).toBe(200);
+  });
+
+  it('the same revision number with a DIFFERENT licence is a conflict, never a no-op (MUST #105 r3)', async () => {
+    const rig = syncRig();
+    const relay = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 3, undefined, TENANT);
+    expect(await relay.push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+    const right = removing(2, [bound(3, ops[2]!.hash)]);
+    expect((await postRevision(rig, right)).status).toBe(200);
+    // A vendor working from a stale file signs revision 2 again with an unchecked bound.
+    const other = await postRevision(rig, removing(2, [bound(0, '')]));
+    expect(other.status).toBe(409);
+    expect(await other.json()).toMatchObject({ error: { code: 'revision_conflict', revision: 2 } });
+    // The very licence the relay holds, again: a no-op.
+    expect((await postRevision(rig, right)).status).toBe(200);
+  });
+
+  it('an old revision re-posted is refused before any bound check: no freeze (MUST #105 r2)', async () => {
+    const rig = syncRig();
+    const relay = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await relay.push('dev-2', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    const removal = removing(2, [bound(3, ops[2]!.hash)]);
+    expect((await postRevision(rig, removal)).status).toBe(200);
+    // Added back; it pushes on.
+    const back = syncLicence({ revision: 3 });
+    expect((await postRevision(rig, back)).status).toBe(200);
+    const again = asOpRelay(await rig.client('dev-2', KEY, back));
+    expect(await again.push('dev-2', ops.slice(0, 4))).toEqual({ acceptedSeq: 4 });
+    // Anyone re-posts the old removal (licence files are not secret): refused, nothing frozen.
+    const replay = await postRevision(rig, removal);
+    expect(replay.status).toBe(409);
+    expect(await replay.json()).toMatchObject({ error: { code: 'stale_revision' } });
+    expect(await again.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    // The current revision posted again: a no-op.
+    expect((await postRevision(rig, back)).status).toBe(200);
+    expect(await again.push('dev-2', [])).toEqual({ acceptedSeq: 5 });
   });
 
   it('revision hand-overs never use up the licence fetches (separate buckets)', async () => {

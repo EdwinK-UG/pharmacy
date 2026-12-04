@@ -1,4 +1,9 @@
-import { TEST_LICENCE_ID, type Licence, type LicenceDevice } from '@dawa/licensing';
+import {
+  TEST_LICENCE_ID,
+  type Licence,
+  type LicenceDevice,
+  type LicenceRemovedDevice,
+} from '@dawa/licensing';
 import {
   isChainedSyncOp,
   type ChainedSyncOp,
@@ -136,6 +141,12 @@ export interface CloudInit {
   signer: DeviceProofSigner;
   /** Devices of earlier licence revisions, so batches from a since-removed till still verify. */
   formerDevices?: readonly LicenceDevice[];
+  /**
+   * The current licence's removal bounds (`removed`, ADR-026): a removed key's ops verify only up
+   * to `lastSeq`, and its op at `lastSeq` must have `lastHash`. Every till reads them from the
+   * same signed revision, so all refuse the same ops.
+   */
+  removedBounds?: readonly LicenceRemovedDevice[];
   /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
   readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
   /**
@@ -190,6 +201,8 @@ interface Ready {
   deviceId: string;
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
+  /** `deviceId|pubKey` → the last op that key may sign (`removedBounds`). */
+  bounds: Map<string, { lastSeq: number; lastHash: string }>;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
 }
@@ -339,6 +352,17 @@ export class CloudSyncTransport implements SyncTransport {
       deviceId: input.deviceId,
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
+      bounds: new Map(
+        (input.removedBounds ?? [])
+          // A device the current licence lists with that key again was added back: unbounded.
+          .filter(
+            (r) =>
+              !input.licence.devices.some(
+                (d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey,
+              ),
+          )
+          .map((r) => [`${r.deviceId}|${r.pubKey}`, { lastSeq: r.lastSeq, lastHash: r.lastHash }]),
+      ),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
     };
@@ -349,6 +373,32 @@ export class CloudSyncTransport implements SyncTransport {
     this.ackedLoaded = false;
     this.ackedVerified = false;
     this.closed = false;
+  }
+
+  /**
+   * Refuses an op signed by a removed device's key beyond its signed bound, or a different op at
+   * the bound (a fork of that chain): the licence revision that removed it says how far its key
+   * may sign (ADR-026), so a relay that kept taking that device cannot get more of it into a
+   * ledger. A key the current licence lists (a device added back) is not bounded.
+   */
+  // Per batch: one that straddles the bound is refused whole, its earlier ops too. A relay frozen
+  // at the bound never makes one (the vendor's bound is its head when the device was cut off).
+  private checkRemovalBounds(ops: readonly ChainedSyncOp[]): void {
+    if (this.r.bounds.size === 0) return;
+    for (const op of ops) {
+      const key = this.r.deviceKey(op.deviceId);
+      const b = key === undefined ? undefined : this.r.bounds.get(`${op.deviceId}|${key}`);
+      if (!b) continue;
+      if (
+        op.seq > b.lastSeq ||
+        (op.seq === b.lastSeq && b.lastHash !== '' && op.hash !== b.lastHash)
+      ) {
+        throw new SyncCryptoError(
+          'beyond_removal',
+          `A change from ${op.deviceId} after it was removed from the licence (seq ${String(op.seq)}; its last allowed is ${String(b.lastSeq)})`,
+        );
+      }
+    }
   }
 
   /** This device's id (as given to `init`). */
@@ -736,6 +786,7 @@ export class CloudSyncTransport implements SyncTransport {
         if (opened.header.d !== b.device) {
           throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
         }
+        this.checkRemovalBounds(opened.ops);
         const scrubbed = new Set(
           scrubbedOffsetsOf(opened.header)
             .map((i) => opened.ops[i]?.id)

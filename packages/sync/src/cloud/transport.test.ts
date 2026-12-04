@@ -283,17 +283,19 @@ describe('cloud transport against an in-memory server', () => {
     await expect(pullAll(wrong.t, null)).rejects.toMatchObject({ reason: { code: 'wrong_key' } });
   });
 
-  it('a former device key verifies its batches at ANY seq: removal is enforced by the relay only (ADR-026)', async () => {
-    // Documents the accepted trade-off (SY4 review SHOULD 5): a key some verified revision listed
-    // keeps verifying batches after the device was removed (or its key replaced), however far its
-    // chain goes. Only the relay's revision mark stops a removed till from pushing more.
+  it("a removed device's key verifies its ops only up to the signed bound (ADR-026)", async () => {
+    // The revision that removed till-B carries removed: { lastSeq: 3, lastHash }. A relay that
+    // (wrongly) kept taking till-B cannot get seqs 4-6 into another till's ledger.
     const server = new FakeSyncServer();
     const b = await client(server, 'till-B');
-    await b.t.push(await chain('till-B', 1, 3));
-    // till-B is removed: the newest licence lists only till-A. Later batches still reach a relay
-    // that (wrongly, here) accepts them.
+    const first = await chain('till-B', 1, 3);
+    await b.t.push(first);
     await b.t.push(await chain('till-B', 1, 6));
-    const afterRemoval = async (former: LicenceDevice[]) => {
+    const lastHash = first[2]!.hash;
+    const afterRemoval = async (
+      former: LicenceDevice[],
+      bounds: Array<{ lastSeq: number; lastHash: string }>,
+    ) => {
       const t = createCloudTransport({
         baseUrl: 'https://sync.test',
         state: memoryStateStore(),
@@ -317,17 +319,46 @@ describe('cloud transport against an in-memory server', () => {
             }),
           ),
         formerDevices: former,
+        removedBounds: bounds.map((x) => ({
+          deviceId: 'till-B',
+          pubKey: devB.publicKeyHex,
+          removedAt: '2026-12-04T20:00:00Z',
+          ...x,
+        })),
       });
       return t;
     };
-    // With the former key: every batch verifies, including seqs 4-6 sent after the removal.
-    const withFormer = await afterRemoval([listed('till-B', devB.publicKeyHex)]);
-    expect((await pullAll(withFormer, null)).ops.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5, 6]);
-    // Without it (a key no revision ever listed): refused as an unknown device.
-    const without = await afterRemoval([]);
-    await expect(pullAll(without, null)).rejects.toMatchObject({
-      reason: { code: 'unknown_device' },
-    });
+    const pullUntilRefused = async (t: CloudSyncTransport) => {
+      const seen: number[] = [];
+      try {
+        for await (const page of t.pull(null)) seen.push(...page.ops.map((o) => o.seq));
+        return { seen, refused: null, before: null };
+      } catch (e) {
+        expect(e).toBeInstanceOf(SyncBatchError);
+        const err = e as SyncBatchError;
+        // `before`: the cursor up to which everything verified (the batch of seqs 1-3).
+        return { seen, refused: err.reason.code, before: err.before };
+      }
+    };
+    const formerB = [listed('till-B', devB.publicKeyHex)];
+    // Bounded at 3: the batch of seqs 1-3 verifies; the one holding 4-6 is refused as beyond the
+    // removal, and the pull stops right after the first.
+    expect(
+      await pullUntilRefused(await afterRemoval(formerB, [{ lastSeq: 3, lastHash }])),
+    ).toMatchObject({ refused: 'beyond_removal', before: c(1) });
+    // A different op at the bound (another chain for that device) is refused too, and already in
+    // the FIRST batch (the one holding seq 3), not only once seq 4 comes.
+    expect(
+      await pullUntilRefused(
+        await afterRemoval(formerB, [{ lastSeq: 3, lastHash: 'f'.repeat(64) }]),
+      ),
+    ).toEqual({ seen: [], refused: 'beyond_removal', before: '0' });
+    // A revision with no bound (removed offline, --no-relay-bound): any seq, as before.
+    expect((await pullUntilRefused(await afterRemoval(formerB, []))).seen).toEqual([
+      1, 2, 3, 4, 5, 6,
+    ]);
+    // A key no revision ever listed: refused as an unknown device.
+    expect((await pullUntilRefused(await afterRemoval([], []))).refused).toBe('unknown_device');
   });
 
   it('stores and fetches encrypted blobs, signed by their writer with a version', async () => {

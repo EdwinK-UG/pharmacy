@@ -163,13 +163,23 @@ export function activateDevice(
     );
   }
   const existing = licence.devices.find((d) => d.deviceId === request.deviceId);
+  // A device added back with the key it was removed with: its old removal bound no longer
+  // applies (a new removal records a new one). A bound for another key of that id stays.
+  const removed = licence.removed?.filter(
+    (r) => !(r.deviceId === request.deviceId && r.pubKey === request.pubKey),
+  );
   const device = {
     deviceId: request.deviceId,
     pubKey: request.pubKey,
     fingerprintHash: request.fingerprintHash,
     activatedAt: existing?.activatedAt ?? new Date(opts.nowMs).toISOString(),
   };
-  return reissue(licence, { devices: [...others, device] }, secretKeyHex, opts.nowMs);
+  return reissue(
+    licence,
+    { devices: [...others, device], ...(removed ? { removed } : {}) },
+    secretKeyHex,
+    opts.nowMs,
+  );
 }
 
 /** Issuer side: frees a seat (a retired PC). */
@@ -178,13 +188,36 @@ export function removeDevice(
   deviceId: string,
   secretKeyHex: string,
   nowMs: number,
+  /**
+   * On a cloud-sync licence: the device's last op the relay holds (ADR-026). Recorded with its
+   * key, so every till refuses that key's ops beyond it.
+   */
+  bound?: { lastSeq: number; lastHash: string },
 ): Licence {
-  if (!licence.devices.some((d) => d.deviceId === deviceId)) {
+  const gone = licence.devices.find((d) => d.deviceId === deviceId);
+  if (!gone) {
     throw new ActivationError('bad_request', `Device ${deviceId} is not in this licence`);
   }
+  const removed = bound
+    ? [
+        ...(licence.removed ?? []).filter(
+          (r) => !(r.deviceId === deviceId && r.pubKey === gone.pubKey),
+        ),
+        {
+          deviceId,
+          pubKey: gone.pubKey,
+          lastSeq: bound.lastSeq,
+          lastHash: bound.lastHash,
+          removedAt: new Date(nowMs).toISOString(),
+        },
+      ]
+    : licence.removed;
   return reissue(
     licence,
-    { devices: licence.devices.filter((d) => d.deviceId !== deviceId) },
+    {
+      devices: licence.devices.filter((d) => d.deviceId !== deviceId),
+      ...(removed ? { removed } : {}),
+    },
     secretKeyHex,
     nowMs,
   );

@@ -61,6 +61,9 @@ const USAGE = `dawa-licence <command> [options]
                    device id the licence lists with ANOTHER key is refused unless
                    --replace-device-key (it hands that device's seat to the new key).
   remove-device    --key <secret-file> --licence <file> --device-id <id> --out <file>
+                   [--relay <https-url>] [--no-relay-bound]
+                   On a cloud-sync licence the revision records the device's last op the relay
+                   holds (tills refuse its key's ops beyond it) and is posted to the relay.
   renew            --key <secret-file> --licence <file> [--maintenance-until D | --valid-until D] --out <file>
 
 The secret key comes only from a file (--key) or the DAWA_LICENCE_SECRET_KEY environment
@@ -305,10 +308,23 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
             licence: { type: 'string' },
             'device-id': { type: 'string' },
             out: { type: 'string' },
+            relay: { type: 'string' },
+            'no-relay-bound': { type: 'boolean' },
           },
         });
         const secret = readHexKey(values.key, io.env, 'secret');
         const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
+        if (licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE) && !values['no-relay-bound']) {
+          // The bound comes from the relay and the revision is posted there: runCliAsync does it.
+          throw new Error(
+            "On a cloud-sync licence, remove-device asks the relay for the device's last op and posts the revision: pass --relay <https-url> (or set DAWA_SYNC_RELAY). Without internet, --no-relay-bound signs it unbounded (the removed key then verifies its ops at any seq until a rekey).",
+          );
+        }
+        if (values['no-relay-bound'] && licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE)) {
+          io.err(
+            "WARNING: removed WITHOUT a bound: the tills will accept that device's ops at any seq until the owner changes the sync key.",
+          );
+        }
         const next = removeDevice(licence, required(values, 'device-id'), secret, nowMs);
         writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
         io.out(
@@ -379,6 +395,7 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
  */
 export async function runCliAsync(argv: readonly string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === 'remove-device') return removeDeviceWithBound(argv, io);
   if (command !== 'sign-activation') return runCli(argv, io);
   let checked: string | undefined;
   try {
@@ -457,4 +474,105 @@ export async function runCliAsync(argv: readonly string[], io: CliIo): Promise<n
     return 1;
   }
   return runCli(argv, checked ? ({ ...io, [PAIRING_CHECKED]: checked } as CheckedIo) : io);
+}
+
+/** How often the CLI re-reads a removed device's head when it moved meanwhile. */
+const BOUND_ATTEMPTS = 5;
+
+/**
+ * `remove-device` on a cloud-sync licence (ADR-026 threat model): the new revision records the
+ * removed key with the last op the relay holds of that device (`removed: { lastSeq, lastHash }`),
+ * so every till refuses that key's ops beyond it, whatever the relay does later. The CLI posts the
+ * revision to the relay (`POST revision`): the relay answers 409 `removal_bound` with the device's
+ * current head when the stated one is not it (and stops taking that device's pushes from then
+ * on), and the CLI re-signs with that head. The file is written only once the relay took it.
+ */
+async function removeDeviceWithBound(argv: readonly string[], io: CliIo): Promise<number> {
+  const nowMs = io.nowMs ?? Date.now();
+  try {
+    const { values } = parseArgs({
+      args: argv.slice(1),
+      options: {
+        key: { type: 'string' },
+        licence: { type: 'string' },
+        'device-id': { type: 'string' },
+        out: { type: 'string' },
+        relay: { type: 'string' },
+        'no-relay-bound': { type: 'boolean' },
+      },
+    });
+    const secret = readHexKey(values.key, io.env, 'secret');
+    const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
+    if (!licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE) || values['no-relay-bound']) {
+      return runCli(argv, io);
+    }
+    const deviceId = required(values, 'device-id');
+    const relay = values.relay ?? io.env?.['DAWA_SYNC_RELAY'];
+    if (!relay) {
+      throw new Error(
+        "On a cloud-sync licence, remove-device needs --relay <https-url> (or DAWA_SYNC_RELAY): the relay gives the device's last op and takes the revision. Without internet: --no-relay-bound.",
+      );
+    }
+    if (new URL(relay).protocol !== 'https:')
+      throw new Error('--relay must be an https:// address');
+    const doFetch = io.fetch ?? ((r: Request) => fetch(r));
+    let bound = { lastSeq: 0, lastHash: '' };
+    for (let attempt = 0; attempt < BOUND_ATTEMPTS; attempt++) {
+      const next = removeDevice(licence, deviceId, secret, nowMs, bound);
+      const res = await doFetch(
+        new Request(new URL('/v1/sync/revision', relay).toString(), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(next),
+        }),
+      );
+      if (res.ok) {
+        writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
+        io.out(
+          `Removed device ${deviceId} (its key verifies its ops up to seq ${String(bound.lastSeq)} only); ${String(next.devices.length)}/${String(next.seats)} seats in use. The relay has the new revision.`,
+        );
+        io.err(
+          `WARNING: ${deviceId} still holds the pharmacy's sync key. Have the owner change the pharmacy's sync key (rekey) — always for a lost, stolen or replaced device.`,
+        );
+        io.err(
+          'NOTE: this licence carries a removal bound. App builds older than the one that added it refuse such a licence (they stop syncing with "no longer on the licence"): every till must be updated before it installs this revision.',
+        );
+        return 0;
+      }
+      const body = (await res.json().catch(() => null)) as {
+        error?: {
+          code?: unknown;
+          device?: unknown;
+          seq?: unknown;
+          hash?: unknown;
+          revision?: unknown;
+        };
+      } | null;
+      const e = body?.error;
+      if (res.status === 409 && (e?.code === 'revision_conflict' || e?.code === 'stale_revision')) {
+        throw new Error(
+          `The relay already holds revision ${String(e.revision)} of this licence, newer than or different from the file given here. Start from the current licence (the owner's PC has it: Licence page), then run this again. Nothing was written.`,
+        );
+      }
+      if (
+        res.status === 409 &&
+        e?.code === 'removal_bound' &&
+        e.device === deviceId &&
+        typeof e.seq === 'number' &&
+        typeof e.hash === 'string'
+      ) {
+        bound = { lastSeq: e.seq, lastHash: e.hash };
+        continue;
+      }
+      throw new Error(
+        `The relay refused the revision (HTTP ${String(res.status)}). Nothing was written.${bound.lastSeq > 0 || attempt > 0 ? ` ${deviceId} stays paused on the relay for up to an hour: run this again now.` : ''}`,
+      );
+    }
+    throw new Error(
+      `${deviceId} kept moving on the relay (nothing was written). It is paused on the relay for up to an hour: run this again now. The other devices keep syncing.`,
+    );
+  } catch (e) {
+    io.err(e instanceof Error ? `Error: ${e.message}` : 'Unknown error');
+    return 1;
+  }
 }

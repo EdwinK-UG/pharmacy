@@ -97,6 +97,33 @@ describe('offline device activation', () => {
     expect(licence.devices.map((d) => d.deviceId).sort()).toEqual(['d2', 'd3']);
   });
 
+  it('a removal bound is recorded with the key, and dropped when that same key is added back', () => {
+    let licence = issuer.issue('perpetual', { seats: 3 });
+    const opts = { nowMs: NOW, signerPublicKeyHex: issuer.publicKeyHex };
+    const d1 = makeDevice('d1');
+    licence = activateDevice(licence, requestFor(d1), issuer.secretKeyHex, opts);
+    licence = activateDevice(licence, requestFor(makeDevice('d2')), issuer.secretKeyHex, opts);
+    const key1 = publicKeyFromSecret(d1.secretKeyHex);
+    licence = removeDevice(licence, 'd1', issuer.secretKeyHex, NOW, {
+      lastSeq: 3,
+      lastHash: 'ab'.repeat(32),
+    });
+    expect(licence.removed).toMatchObject([{ deviceId: 'd1', pubKey: key1, lastSeq: 3 }]);
+    expect(verifyLicence(licence, [issuer.publicKeyHex]).ok).toBe(true);
+    // Added back with the same key: its old bound no longer applies.
+    licence = activateDevice(licence, requestFor(d1), issuer.secretKeyHex, opts);
+    expect(licence.removed).toEqual([]);
+    // Removed again later: a new bound, from the relay's head then.
+    licence = removeDevice(licence, 'd1', issuer.secretKeyHex, NOW, {
+      lastSeq: 5,
+      lastHash: 'cd'.repeat(32),
+    });
+    expect(licence.removed).toMatchObject([{ deviceId: 'd1', lastSeq: 5 }]);
+    // Re-activated with ANOTHER key: the old key keeps its bound.
+    licence = activateDevice(licence, requestFor(makeDevice('d1')), issuer.secretKeyHex, opts);
+    expect(licence.removed).toMatchObject([{ deviceId: 'd1', pubKey: key1, lastSeq: 5 }]);
+  });
+
   it('re-activating the same device id replaces its key without using another seat', () => {
     let licence = issuer.issue('perpetual', { seats: 1 });
     const opts = { nowMs: NOW, signerPublicKeyHex: issuer.publicKeyHex };

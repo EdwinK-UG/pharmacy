@@ -133,6 +133,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     deviceId: ctx.deviceId,
     signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
     formerDevices: ctx.formerDevices ?? [],
+    // The current revision's removal bounds: a removed key's ops beyond its bound are refused,
+    // the same on every till (ADR-026).
+    removedBounds: ctx.licence.removed ?? [],
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
     // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
     // scrubbed, so the relay takes it in place of the original it recorded as erased.

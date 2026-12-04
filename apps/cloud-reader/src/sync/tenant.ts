@@ -261,6 +261,14 @@ export class TenantSync {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
     }
     const device = who.deviceId;
+    // Being removed from the licence: the vendor's tool is settling its bound (`revision`).
+    if (await core.isFrozen(device, now)) {
+      return refuse(
+        423,
+        'device_paused',
+        'This device is paused while the vendor updates the licence',
+      );
+    }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
@@ -634,6 +642,47 @@ export class TenantSync {
     });
     if (!v.ok || v.licence.licenceId !== core.tenant) {
       return refuse(400, 'invalid_request', 'Not a licence for this pharmacy');
+    }
+    // Only a revision NEWER than the one this relay holds can change anything (a licence file is
+    // not secret: re-posting an old one must not freeze a device that was added back since). The
+    // same revision again is a no-op.
+    const held = await core.newestRevision();
+    if (held !== null && v.licence.revision < held) {
+      return reply(409, {
+        error: {
+          code: 'stale_revision',
+          message: 'A newer licence revision is already here',
+          revision: held,
+        },
+      });
+    }
+    if (held !== null && v.licence.revision === held) {
+      // A no-op only for the very licence the relay holds: another licence signed with the same
+      // revision number (a vendor working from a stale file) would skip the bound check.
+      if (json === (await core.newestLicence())) return reply(200, { revision: held });
+      return reply(409, {
+        error: {
+          code: 'revision_conflict',
+          message: 'The relay holds a different licence with this revision: start from that one',
+          revision: held,
+        },
+      });
+    }
+    // A device newly removed with a bound (ADR-026): the bound must be the head this relay holds
+    // of that device, or the tills would refuse ops it already took (or take ops beyond). When it
+    // is not, only THAT device is frozen (its pushes refused for an hour) and the head is answered:
+    // the vendor's tool re-signs with it and posts again. The other tills keep syncing on the
+    // revision they have; the revision mark rises only once a revision is taken.
+    const moved = await core.removalBoundMismatch(v.licence.removed ?? [], now);
+    if (moved) {
+      await core.freezeDevice(moved.device, now);
+      return reply(409, {
+        error: {
+          code: 'removal_bound',
+          message: 'The removed device holds a different last op on the relay',
+          ...moved,
+        },
+      });
     }
     if (v.keyId !== TEST_KEY_ID) {
       await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
