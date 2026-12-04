@@ -314,6 +314,7 @@ export {
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
   nextDocumentNumber,
+  documentPrefix,
   parseQtyPrefixedSearch,
   UGX_NOTE_DENOMINATIONS,
   type NegativeStockMode,
@@ -325,6 +326,8 @@ export {
 export {
   applyOpToProjections,
   rebuildProjections,
+  replayProjections,
+  rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
@@ -497,3 +500,12 @@ export * from './reports/index.js';
 export { SaleValidationError } from './sale-guards.js';
 
 export * from './product-lifecycle.js';
+export {
+  compareOpOrder,
+  footprintsCommute,
+  OP_SCHEMA_VERSION,
+  opFootprint,
+  type AccessMode,
+  type Footprint,
+  type OrderKey,
+} from './sync-order.js';

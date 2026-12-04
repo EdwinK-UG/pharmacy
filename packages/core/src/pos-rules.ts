@@ -287,11 +287,7 @@ export async function nextDocumentNumber(
   docType: 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN',
   deviceId: string,
 ): Promise<string> {
-  const prefix = deviceId
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .slice(-4)
-    .toUpperCase()
-    .padStart(4, 'X');
+  const prefix = await documentPrefix(db, deviceId);
   const seriesPrefix = `${docType}-${prefix}-`;
 
   const numbers: string[] = await listExistingDocumentNumbers(db, docType, deviceId, seriesPrefix);
@@ -305,6 +301,42 @@ export async function nextDocumentNumber(
     }
   }
   return `${seriesPrefix}${String(maxSeq + 1).padStart(6, '0')}`;
+}
+
+const shortPrefix = (deviceId: string, len: number): string =>
+  deviceId
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-len)
+    .toUpperCase()
+    .padStart(len, 'X');
+
+/**
+ * This device's part of a document number: the last 4 letters and digits of its id. Devices of one
+ * pharmacy sync (ADR-024), so two of them could share those 4 characters and print the same
+ * receipt number. When this ledger shows another device with the same 4, this device uses the
+ * last 8 instead (its whole random part), so the series stay apart from then on.
+ */
+export async function documentPrefix(
+  db: Kysely<LedgerDatabase>,
+  deviceId: string,
+): Promise<string> {
+  const short = shortPrefix(deviceId, 4);
+  // One index seek per device on (device_id, seq), not a scan of every op: this runs per receipt.
+  let after = '';
+  for (;;) {
+    const next = await db
+      .selectFrom('ops')
+      .select('device_id')
+      .where('device_id', '>', after)
+      .orderBy('device_id', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!next) return short;
+    if (next.device_id !== deviceId && shortPrefix(next.device_id, 4) === short) {
+      return shortPrefix(deviceId, 8);
+    }
+    after = next.device_id;
+  }
 }
 
 async function listExistingDocumentNumbers(

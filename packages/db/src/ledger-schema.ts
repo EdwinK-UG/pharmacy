@@ -662,7 +662,25 @@ export interface RedactedOpsTable {
   payload_digest: string;
 }
 
+/**
+ * Where this device stands with one sync transport (ADR-024). Device-local state, NOT a projection:
+ * a rebuild leaves it alone. Keyed by device as well, because a backup copies every table: a
+ * ledger restored onto another device must not inherit the first device's push position.
+ */
+export interface SyncStateTable {
+  device_id: string;
+  /** `cloud`, `lan-hub`, ... (SyncTransport.kind). */
+  transport: string;
+  /** The transport's opaque position after the last page fully applied here; null = from the start. */
+  pull_cursor: string | null;
+  /** Highest seq of THIS device's own chain the transport has accepted. */
+  pushed_seq: number;
+  /** ISO time of the last completed push and pull round. */
+  synced_at: string | null;
+}
+
 export interface LedgerDatabase {
+  sync_state: SyncStateTable;
   backup_status: BackupStatusTable;
   ledger_restores: LedgerRestoresTable;
   redacted_ops: RedactedOpsTable;
@@ -1579,6 +1597,20 @@ async function addShiftCashEvents(trx: Trx): Promise<void> {
   );
 }
 
+/** Sync position per device and transport (ADR-024). Device-local; nothing to rebuild. */
+async function addSyncState(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_state (
+      device_id TEXT NOT NULL,
+      transport TEXT NOT NULL,
+      pull_cursor TEXT,
+      pushed_seq INTEGER NOT NULL DEFAULT 0,
+      synced_at TEXT,
+      PRIMARY KEY (device_id, transport)
+    )
+  `.execute(trx);
+}
+
 /**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
@@ -1632,6 +1664,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     name: 'expiry banner: batches(expiry_date) index and expiry_acks projection (EX1)',
     up: addExpiryBanner,
     // No old op is an expiry answer, so the new table starts empty either way.
+  },
+  {
+    id: 9,
+    name: 'sync_state: per-device sync cursor and push position (SY1, ADR-024)',
+    up: addSyncState,
+    // Device-local state, not a projection: nothing to rebuild.
   },
 ];
 

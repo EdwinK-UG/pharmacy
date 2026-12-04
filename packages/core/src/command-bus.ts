@@ -46,12 +46,14 @@ import {
 } from './product-lifecycle.js';
 import { HlcClock } from './hlc.js';
 import { validateOpPayload, type LedgerOpPayloadMap, type LedgerOpType, type Op } from './ops.js';
-import { applyOpToProjections } from './projections.js';
+import { applyOpToProjections, replayProjections } from './projections.js';
+import { compareOpOrder, footprintsCommute, OP_SCHEMA_VERSION, opFootprint } from './sync-order.js';
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
   guardRetailSale,
+  guardShiftClosed,
   guardShiftOpened,
   guardSaleReversal,
   guardVoidLinks,
@@ -201,6 +203,12 @@ export class CommandBus {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'shift.closed') {
+        await guardShiftClosed(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['shift.closed'],
+          this.deviceId,
+        );
       } else if (cmd.type === 'shift.opened') {
         await guardShiftOpened(
           trx,
@@ -489,7 +497,7 @@ export class CommandBus {
       const nowMs = ctx.nowMs ?? Date.now();
       const id = generateUlid(nowMs);
       const hlc = this.clock.tick(nowMs);
-      const schemaVersion = 1;
+      const schemaVersion = OP_SCHEMA_VERSION;
 
       const hash = await computeOpHash({
         id,
@@ -551,6 +559,12 @@ export class CommandBus {
    * Verifies each device's batch against its stored chain head and `seq` continuity,
    * skips already-stored identical ops idempotently, advances the local HLC,
    * and applies projections so all devices converge to identical state (PLAN §3.4).
+   *
+   * Projections are defined by the (hlc, id) order (ADR-024). New ops are applied in that order.
+   * When one sorts before an op already applied here ("late": written concurrently elsewhere) and
+   * does not commute with every op applied after it (`opFootprint`), the projections are replayed
+   * from all ops instead, in the same transaction, so the result always equals `rebuildProjections`. The rows of a restore that
+   * is still being finished (not derived from any op yet) are kept across that replay.
    */
   async ingestRemoteOps(
     remoteOps: readonly Op[],
@@ -559,8 +573,8 @@ export class CommandBus {
       /** Runs inside the ingest transaction after the ops are applied (a restore records redactions). */
       afterApply?: (trx: Transaction<LedgerDatabase>) => Promise<void>;
     } = {},
-  ): Promise<{ inserted: number }> {
-    if (remoteOps.length === 0) return { inserted: 0 };
+  ): Promise<{ inserted: number; replayed: boolean; late: number }> {
+    if (remoteOps.length === 0) return { inserted: 0, replayed: false, late: 0 };
 
     return this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
@@ -603,7 +617,7 @@ export class CommandBus {
         newOps.push(op);
       }
 
-      if (newOps.length === 0) return { inserted: 0 };
+      if (newOps.length === 0) return { inserted: 0, replayed: false, late: 0 };
 
       const check = await verifyHashChain(newOps, storedHeads, options);
       if (!check.valid) {
@@ -611,6 +625,19 @@ export class CommandBus {
           `Remote op hash-chain verification failed (${check.errors.length} error(s): ${check.errors[0]?.reason ?? 'unknown'})`,
         );
       }
+
+      // The newest op already applied here: anything sorting before it arrived "late".
+      const frontier = await trx
+        .selectFrom('ops')
+        .select(['hlc', 'id'])
+        .orderBy('hlc', 'desc')
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      newOps.sort(compareOpOrder);
+      const lateOps = frontier ? newOps.filter((op) => compareOpOrder(op, frontier) < 0) : [];
+      const replay = lateOps.length > 0 && !(await lateOpsCommute(trx, lateOps));
+      const pendingRestore = replay ? await readPendingRestoreRows(trx) : null;
 
       let inserted = 0;
       for (const op of newOps) {
@@ -638,11 +665,97 @@ export class CommandBus {
           })
           .execute();
 
-        await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
+        if (!replay) await applyOpToProjections(trx, { ...op, payload: validatedPayload } as Op);
         inserted += 1;
       }
+      if (replay) {
+        await replayProjections(trx);
+        if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
+      }
       if (options.afterApply) await options.afterApply(trx);
-      return { inserted };
+      return { inserted, replayed: replay, late: lateOps.length };
     });
   }
+}
+
+interface PendingRestoreRows {
+  restores: LedgerDatabase['ledger_restores'][];
+  redacted: LedgerDatabase['redacted_ops'][];
+}
+
+/**
+ * A restore writes its `ledger_restores` / `redacted_ops` rows before its `ledger.restored` op is
+ * appended (ADR-011 §5). Until then no op produces them, so a replay would drop them. These are
+ * exactly the rows a replay must put back.
+ */
+async function readPendingRestoreRows(
+  trx: Transaction<LedgerDatabase>,
+): Promise<PendingRestoreRows | null> {
+  const restores = await trx.selectFrom('ledger_restores').selectAll().execute();
+  if (restores.length === 0) return null;
+  const done = new Set(
+    (
+      await trx.selectFrom('ops').select('payload').where('type', '=', 'ledger.restored').execute()
+    ).map((o) => (JSON.parse(o.payload) as { restoreId: string }).restoreId),
+  );
+  const pending = restores.filter((r) => !done.has(r.restore_id));
+  if (pending.length === 0) return null;
+  const ids = pending.map((r) => r.restore_id);
+  const redacted = await trx
+    .selectFrom('redacted_ops')
+    .selectAll()
+    .where('restore_id', 'in', ids)
+    .execute();
+  return { restores: pending, redacted };
+}
+
+async function writePendingRestoreRows(
+  trx: Transaction<LedgerDatabase>,
+  rows: PendingRestoreRows,
+): Promise<void> {
+  for (const r of rows.restores) {
+    await trx
+      .insertInto('ledger_restores')
+      .values(r)
+      .onConflict((oc) => oc.column('restore_id').doNothing())
+      .execute();
+  }
+  for (const r of rows.redacted) {
+    await trx
+      .insertInto('redacted_ops')
+      .values(r)
+      .onConflict((oc) => oc.column('op_id').doNothing())
+      .execute();
+  }
+}
+
+/**
+ * True when every late op commutes with every op already applied after it (ADR-024), so applying
+ * it in place gives the same projections as the canonical (hlc, id) order. `lateOps` is sorted.
+ */
+async function lateOpsCommute(
+  trx: Transaction<LedgerDatabase>,
+  lateOps: readonly Op[],
+): Promise<boolean> {
+  const first = lateOps[0];
+  if (!first) return true;
+  const lateFootprints = lateOps.map((op) => ({ op, fp: opFootprint(op) }));
+  if (lateFootprints.some((l) => l.fp === 'global')) return false;
+  const after = await trx
+    .selectFrom('ops')
+    .select(['hlc', 'id', 'type', 'payload'])
+    .where((eb) =>
+      eb.or([
+        eb('hlc', '>', first.hlc),
+        eb.and([eb('hlc', '=', first.hlc), eb('id', '>', first.id)]),
+      ]),
+    )
+    .execute();
+  for (const row of after) {
+    const fp = opFootprint({ type: row.type, payload: JSON.parse(row.payload) as unknown } as Op);
+    for (const l of lateFootprints) {
+      if (compareOpOrder(l.op, row) < 0 && !footprintsCommute(l.fp, fp)) return false;
+    }
+  }
+  return true;
 }

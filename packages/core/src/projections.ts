@@ -694,6 +694,20 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       );
       if (!win) return;
 
+      // Codes are unique across the catalogue. Two devices can give one code to two products while
+      // offline; the first claim in ledger order keeps it everywhere (ADR-024), the later one is
+      // not applied (it is still in the ledger and shows in the audit).
+      const holder = await trx
+        .selectFrom('product_barcodes')
+        .select('id')
+        .where('code', '=', p.code)
+        .where('id', '!=', p.barcodeId)
+        .executeTakeFirst();
+      if (holder) {
+        await trx.deleteFrom('product_barcodes').where('id', '=', p.barcodeId).execute();
+        return;
+      }
+
       await trx
         .insertInto('product_barcodes')
         .values({
@@ -778,12 +792,21 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .executeTakeFirst();
 
       if (!existing) {
+        const branchId = p.fields.branchId ?? op.branchId;
+        const wanted = p.fields.code ?? p.locationId;
+        const codeTaken = await trx
+          .selectFrom('locations')
+          .select('id')
+          .where('branch_id', '=', branchId)
+          .where('code', '=', wanted)
+          .executeTakeFirst();
         await trx
           .insertInto('locations')
           .values({
             id: p.locationId,
-            branch_id: p.fields.branchId ?? op.branchId,
-            code: p.fields.code ?? p.locationId,
+            branch_id: branchId,
+            // Taken by another shelf (named alike on two devices): keep the id until renamed.
+            code: codeTaken ? p.locationId : wanted,
             name: p.fields.name ?? p.locationId,
             kind: p.fields.kind ?? 'shelf',
             active: p.fields.active === false ? 0 : 1,
@@ -812,6 +835,27 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         if (await shouldApplyField(trx, 'location', p.locationId, fieldKey, op.hlc, op.id)) {
           updates[colName] = val;
         }
+      }
+      // A code is unique per branch: if another location already holds it (two devices named two
+      // shelves alike while offline), the first in ledger order keeps it (ADR-024).
+      if (updates.code !== undefined) {
+        const cur = await trx
+          .selectFrom('locations')
+          .select('branch_id')
+          .where('id', '=', p.locationId)
+          .executeTakeFirst();
+        const taken = await trx
+          .selectFrom('locations')
+          .select('id')
+          .where(
+            'branch_id',
+            '=',
+            (updates.branch_id as string | undefined) ?? cur?.branch_id ?? '',
+          )
+          .where('code', '=', updates.code as string)
+          .where('id', '!=', p.locationId)
+          .executeTakeFirst();
+        if (taken) delete updates.code;
       }
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('locations').set(updates).where('id', '=', p.locationId).execute();
@@ -1450,6 +1494,15 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             created_at: p.createdAt ?? op.hlc,
           })
           .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+      } else {
+        // The earliest creation time wins, so ops arriving in any order give the same row (ADR-024).
+        const createdAt = p.createdAt ?? op.hlc;
+        await trx
+          .updateTable('customers')
+          .set({ created_at: createdAt })
+          .where('id', '=', p.customerId)
+          .where('created_at', '>', createdAt)
           .execute();
       }
 
@@ -2414,7 +2467,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
   }
 }
 
-function rowToOp(row: LedgerDatabase['ops']): Op {
+export function rowToOp(row: LedgerDatabase['ops']): Op {
   const type = row.type as LedgerOpType;
   const parsedPayload = JSON.parse(row.payload) as unknown;
   return {
@@ -2444,6 +2497,19 @@ export async function rebuildProjections(
   afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
 ): Promise<{ replayedOps: number }> {
   return db.transaction().execute(async (trx) => {
+    const replayedOps = await replayProjections(trx);
+    if (afterReplay) await afterReplay(trx);
+    return { replayedOps };
+  });
+}
+
+/**
+ * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
+ * caller's transaction. `rebuildProjections` and the sync ingest (when ops arrive out of order,
+ * ADR-024) share it, so there is exactly one canonical order.
+ */
+export async function replayProjections(trx: Transaction<LedgerDatabase>): Promise<number> {
+  {
     await trx.deleteFrom('redacted_ops').execute();
     await trx.deleteFrom('ledger_restores').execute();
     await trx.deleteFrom('backup_status').execute();
@@ -2503,10 +2569,8 @@ export async function rebuildProjections(
     for (const row of rows) {
       await applyOpToProjections(trx, rowToOp(row));
     }
-    if (afterReplay) await afterReplay(trx);
-
-    return { replayedOps: rows.length };
-  });
+    return rows.length;
+  }
 }
 
 /**

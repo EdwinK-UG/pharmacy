@@ -36,6 +36,19 @@ export async function requireOpenShift(
 }
 
 /**
+ * A shift is closed by its own till, once (ADR-024). Closing another device's shift from here would
+ * cut that till off mid-sale; and keeping every op on a shift on its own device's chain is what
+ * lets sync apply shift ops in any order (a device's chain always arrives in order).
+ */
+export async function guardShiftClosed(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['shift.closed'],
+  deviceId: string,
+): Promise<void> {
+  await requireOpenShift(trx, payload.shiftId, deviceId, 'Closing a shift');
+}
+
+/**
  * One open shift per device. A second `shift.opened` while one is still open would count the
  * opening float twice and leave the first shift's Z-report behind. A shift open on another device is
  * a different till and is allowed.
