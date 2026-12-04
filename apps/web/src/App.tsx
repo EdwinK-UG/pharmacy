@@ -608,18 +608,36 @@ function AppShell() {
         .select(['id', 'user_id'])
         .where('status', '=', 'open')
         .executeTakeFirstOrThrow();
-      const lines = await db
+      // The three largest stocks of products not expired, each sold in its smallest unit.
+      const today = new Date().toISOString().slice(0, 10);
+      const stocks = await db
         .selectFrom('stock_levels as s')
         .innerJoin('batches as b', 'b.id', 's.batch_id')
-        .innerJoin('product_units as u', (j) =>
-          j.onRef('u.product_id', '=', 's.product_id').on('u.base_qty', '=', 1),
-        )
-        .select(['s.product_id', 's.batch_id', 'u.level', 'u.sell_price', 'b.cost_per_base_unit'])
-        .where('s.qty_base', '>', 10 * n)
+        .select(['s.product_id', 's.batch_id', 's.qty_base', 'b.cost_per_base_unit'])
         .where('b.status', '=', 'available')
-        .where('b.expiry_date', '>', '2030-01-01')
-        .limit(3)
+        .where('b.expiry_date', '>', today)
+        .orderBy('s.qty_base', 'desc')
+        .limit(50)
         .execute();
+      const lines: Array<{
+        product_id: string;
+        batch_id: string;
+        level: string;
+        base_qty: number;
+        sell_price: number;
+        cost_per_base_unit: number;
+      }> = [];
+      for (const st of stocks) {
+        if (lines.length === 3) break;
+        if (lines.some((l) => l.product_id === st.product_id)) continue;
+        const unit = await db
+          .selectFrom('product_units')
+          .select(['level', 'base_qty', 'sell_price'])
+          .where('product_id', '=', st.product_id)
+          .orderBy('base_qty', 'asc')
+          .executeTakeFirst();
+        if (unit && st.qty_base >= unit.base_qty * (n + 10)) lines.push({ ...st, ...unit });
+      }
       if (lines.length < 3) throw new Error('not enough stock for the sale-latency probe');
       const ctx = {
         tenantId: 'ten-local',
@@ -655,10 +673,10 @@ function AppShell() {
                 movementId: `m-${id}-${String(i)}`,
                 unitLevel: l.level,
                 qty: 1,
-                qtyBase: 1,
+                qtyBase: l.base_qty,
                 unitPriceUgx: l.sell_price,
                 discountUgx: 0,
-                costBaseUgx: l.cost_per_base_unit,
+                costBaseUgx: Math.round(l.cost_per_base_unit),
               })),
               payments: [{ paymentId: `p-${id}`, method: 'cash', amountUgx: total }],
             },
