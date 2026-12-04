@@ -257,6 +257,10 @@ DAWA_VISUAL=1 pnpm test:e2e e2e/visual.spec.ts --update-snapshots   # write / re
 DAWA_VISUAL=1 pnpm test:e2e e2e/visual.spec.ts                      # compare
 ```
 
+The `Visual snapshots` GitHub workflow (Actions tab, manual run only) does the same on the CI runner's fonts. With
+"update" off it compares and uploads the diff images (`visual-diffs`) when something differs; with "update" on it
+rewrites the baselines and uploads them (`visual-baselines`) to copy into `e2e/visual.spec.ts-snapshots/`. It never pushes.
+
 The gallery is at `/?ds=1` in E2E/spike builds only (never in a production build).
 
 ## 7. The rest of the app

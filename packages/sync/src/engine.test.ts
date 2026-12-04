@@ -660,8 +660,10 @@ describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
     const tail = relay.log.splice(at);
     expect((await phone.engine.syncOnce()).blocked).toMatchObject({ reason: 'chain' });
     expect(await phone.bus.pendingScrubs()).toHaveLength(2); // both upserts of the patient
-    // A device stopped mid-download is not reported as tampered: the wait is recorded.
-    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+    // A device stopped mid-download is not reported as tampered, nor as valid: it is waiting.
+    const waiting = await verifyLedgerIntegrity(phone.db, { localDeviceId: 'dev-phone' });
+    expect(waiting).toMatchObject({ valid: false, hashChainErrors: [] });
+    expect(waiting.pendingScrubs.map((p) => p.deviceId)).toEqual(['dev-pc', 'dev-pc']);
     relay.log.push(...tail);
     expect((await phone.engine.syncOnce()).blocked).toBeNull();
     expect(await phone.bus.pendingScrubs()).toEqual([]);
@@ -738,6 +740,83 @@ describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
           .executeTakeFirstOrThrow()
       ).payload,
     ).toContain('Okello');
+  });
+
+  it('an edit made offline while the patient was erased elsewhere is erased too, before it is sent', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    // Offline: the phone adds an address while the PC erases the patient.
+    await run(phone, {
+      type: 'patient.upserted',
+      payload: { patientId: 'pat-1', fields: { address: 'Sim Secret Lane 9' } },
+    });
+    await erase(pc, 'pat-1');
+    for (const d of [pc, phone, pc, phone]) {
+      expect((await d.engine.syncOnce()).blocked).toBeNull();
+    }
+    for (const d of [pc, phone]) {
+      expect(await opsText(d)).not.toContain('Secret Lane');
+      expect(await verifyLedgerIntegrity(d.db, { localDeviceId: d.id })).toMatchObject({
+        valid: true,
+        pendingScrubs: [],
+      });
+      const row = await d.db
+        .selectFrom('patients')
+        .select(['name', 'address'])
+        .where('id', '=', 'pat-1')
+        .executeTakeFirstOrThrow();
+      expect(row).toEqual({ name: 'Erased patient', address: null });
+      expect(await d.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+    }
+    // The phone erased its own edit before sending it: the relay never held the address.
+    expect(JSON.stringify(relay.log)).not.toContain('Secret Lane');
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it('a contact made on another device after the erase is not linked to the erased record', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await run(pc, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId: 'pat-1',
+        kind: 'contact',
+        granted: true,
+        how: 'verbal',
+        recordedAt: new Date(pc.clockMs).toISOString(),
+      },
+    });
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await erase(pc, 'pat-1');
+    phone.clockMs = pc.clockMs + 60_000; // sorts after the erase
+    await run(phone, {
+      type: 'patient.contacted',
+      payload: {
+        patientId: 'pat-1',
+        channel: 'sms',
+        templateId: 'general',
+        at: new Date(phone.clockMs).toISOString(),
+      },
+    });
+    for (const d of [pc, phone, pc]) await d.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+    for (const d of [pc, phone]) {
+      expect(await d.db.selectFrom('patient_contacts').selectAll().execute()).toEqual([]);
+      const row = await d.db
+        .selectFrom('patients')
+        .select('last_contacted_at')
+        .where('id', '=', 'pat-1')
+        .executeTakeFirstOrThrow();
+      expect(row.last_contacted_at).toBeNull();
+    }
   });
 
   it('withdrawing consent clears health data on every device, whatever order edits arrive in', async () => {
