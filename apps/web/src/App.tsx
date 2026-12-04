@@ -313,6 +313,8 @@ function AppShell() {
         ms: number;
         fullMs: number;
         checkpointMs: number;
+        editsAfter: number;
+        editsMs: number;
         fromCheckpointMs: number;
       }>;
       __DAWA_TEST_SEED_20K__?: (o: {
@@ -600,11 +602,35 @@ function AppShell() {
       t0 = performance.now();
       await takeCheckpoint(db);
       const checkpointMs = Math.round(performance.now() - t0);
+      // Work after the checkpoint (300 edits, journaled), then a replay that starts from it.
+      const products = await db.selectFrom('products').select('id').limit(300).execute();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: (await getAppLedger()).deviceId,
+        actorUserId: actorIdOr('usr-e2e-seed'),
+      };
+      t0 = performance.now();
+      for (const p of products) {
+        await bus.dispatch(
+          { type: 'product.upserted', payload: { productId: p.id, fields: { vatCode: 'B' } } },
+          ctx,
+        );
+      }
+      const editsMs = Math.round(performance.now() - t0);
       await markDue();
       t0 = performance.now();
       await bus.replayIfDue();
       const fromCheckpointMs = Math.round(performance.now() - t0);
-      return { ops: Number(ops.n), ms: fullMs, fullMs, checkpointMs, fromCheckpointMs };
+      return {
+        ops: Number(ops.n),
+        ms: fullMs,
+        fullMs,
+        checkpointMs,
+        editsAfter: products.length,
+        editsMs,
+        fromCheckpointMs,
+      };
     };
     win.__DAWA_TEST_SEED_20K__ = async (o) => {
       const handle = await getAppLedger();

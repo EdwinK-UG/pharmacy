@@ -198,6 +198,10 @@ describe('restore on a fresh install', () => {
     const taken = await backupOf(l, keys);
     expect((await listTables(l.db)).some((t) => t.name.startsWith('ckpt_'))).toBe(false);
     const target = await freshInstall();
+    await target.bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 5 } },
+      target.ctx(),
+    );
     expect(await takeCheckpoint(target.db)).toBe(true);
     const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
     expect(result.summary.integrity.valid).toBe(true);

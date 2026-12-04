@@ -57,6 +57,7 @@ import {
 import {
   applyOpToProjections,
   checkpointPosition,
+  discardStaleCheckpointJournal,
   dropCheckpoint,
   parsePendingScrub,
   replayProjections,
@@ -163,6 +164,8 @@ export class CommandBus {
   ): Promise<CommandBus> {
     const bus = new CommandBus(db, deviceId, licence);
     await bus.seedClockFromDb(db);
+    // A projection checkpoint journal built for another schema is not kept (ADR-025 §7).
+    await db.transaction().execute((trx) => discardStaleCheckpointJournal(trx));
     return bus;
   }
 

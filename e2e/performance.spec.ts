@@ -42,6 +42,8 @@ declare global {
       ms: number;
       fullMs: number;
       checkpointMs: number;
+      editsAfter: number;
+      editsMs: number;
       fromCheckpointMs: number;
     }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;

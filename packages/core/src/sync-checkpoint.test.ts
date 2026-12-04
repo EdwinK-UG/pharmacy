@@ -102,7 +102,12 @@ describe('a checkpoint never brings erased data back', () => {
     const other = await newSimDevice('dev1', T0 + 50);
     try {
       expect(await takeCheckpoint(d.db)).toBe(true);
-      expect(await tablesHolding(d, 'Nakato')).toContain('ckpt_patients');
+      // An edit after the checkpoint: the journal keeps the row as it was, name and all.
+      await simDispatch(d, {
+        type: 'patient.upserted',
+        payload: { patientId: 'pat-1', fields: { address: 'Sim Road 5' } },
+      });
+      expect(await tablesHolding(d, 'Nakato')).toContain('ckpt_old_patients');
       await simDispatch(d, {
         type: 'patient.erased',
         payload: {
@@ -228,18 +233,55 @@ describe('a checkpoint that cannot be vouched for is not used', () => {
     }
   });
 
-  it('copies every projection table, and only those', async () => {
+  it('journals every projection table, and only those', async () => {
     const d = await patientWithData();
     try {
       await takeCheckpoint(d.db);
-      const tables = await sql<{ name: string }>`
-        SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 5) = 'ckpt_'
+      const objs = await sql<{ type: string; name: string }>`
+        SELECT type, name FROM sqlite_master WHERE substr(name, 1, 5) = 'ckpt_'
       `.execute(d.db);
-      expect(tables.rows.map((t) => t.name).sort()).toEqual(
-        PROJECTION_TABLES.map((t) => `ckpt_${t}`).sort(),
+      const tables = objs.rows.filter((o) => o.type === 'table').map((o) => o.name);
+      expect(tables.sort()).toEqual(
+        ['ckpt_ctl', 'ckpt_new', ...PROJECTION_TABLES.map((t) => `ckpt_old_${t}`)].sort(),
+      );
+      expect(objs.rows.filter((o) => o.type === 'trigger')).toHaveLength(
+        PROJECTION_TABLES.length * 3,
       );
     } finally {
       await d.db.destroy();
+    }
+  });
+
+  it('stays usable for the next late op: two replays in a row both start from it', async () => {
+    const d = await patientWithData();
+    const other = await newSimDevice('dev1', T0 + 30_000);
+    try {
+      expect(await takeCheckpoint(d.db)).toBe(true);
+      const before = checkpointStats.restores;
+      d.clockMs += 200_000; // this device writes on, ahead of the other's ops: they arrive late
+      for (const id of ['prod-a', 'prod-b']) {
+        await simDispatch(d, {
+          type: 'patient.upserted',
+          payload: { patientId: 'pat-1', fields: { address: `Sim Road ${id}` } },
+        });
+        await simDispatch(other, {
+          type: 'product.upserted',
+          payload: { productId: id, fields: { brandName: `Sim ${id}` } },
+        });
+        const have = new Set((await allOps(d.db)).map((o) => o.id));
+        await d.bus.ingestRemoteOps(
+          (await allOps(other.db)).filter((o) => !have.has(o.id)),
+          d.clockMs,
+          { footprint: () => 'global' },
+        );
+      }
+      expect(checkpointStats.restores - before).toBe(2);
+      expect(await checkpointPosition(d.db)).not.toBeNull();
+      const snap = await projectionSnapshot(d.db);
+      await rebuildProjections(d.db);
+      expect(firstDifference(snap, await projectionSnapshot(d.db))).toBeNull();
+    } finally {
+      await Promise.all([d.db.destroy(), other.db.destroy()]);
     }
   });
 });

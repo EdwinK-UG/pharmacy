@@ -11,7 +11,12 @@
  * Nothing here decides what is applied: the engine and the core's verified ingest do. A failed round
  * (no internet, the relay down) only marks the status "offline" and is retried; selling never waits.
  */
-import { checkpointPosition, takeCheckpoint, type CommandBus } from '@dawa/core';
+import {
+  checkpointJournalSize,
+  checkpointPosition,
+  takeCheckpoint,
+  type CommandBus,
+} from '@dawa/core';
 import { SyncEngine, type OpRelay, type SyncBlock } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
@@ -60,8 +65,8 @@ const OFF: SyncStatus = {
 const INTERVAL_MS = 20_000;
 /** A deferred replay older than this runs at the next moment with no open cart. */
 export const STALE_REPLAY_MS = 15 * 60_000;
-/** A new projection checkpoint is taken at an idle moment once this many ops are past the last. */
-export const CHECKPOINT_EVERY_OPS = 300;
+/** The checkpoint moves at an idle moment once its journal holds this many rows (bounds a rollback). */
+export const CHECKPOINT_JOURNAL_MAX_ROWS = 20_000;
 const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
@@ -283,24 +288,17 @@ export class SyncService {
   }
 
   /**
-   * Takes a projection checkpoint at an idle moment when the last one is missing or far behind
-   * (ADR-025 §7), so a later replay re-applies hours of ops, not the whole ledger. Returns true when
-   * it took one.
+   * Sets the projection checkpoint (ADR-025 §7) at an idle moment when there is none, at a shift
+   * close (`asked`), or when its journal has grown large. It is milliseconds to set, but a late op
+   * sorting before it then needs a full replay, so it is not moved more often than that: a phone
+   * offline earlier in the day replays only the day. Returns true when it set one.
    */
   async checkpointIfIdle(asked = false): Promise<boolean> {
     if (this.stopped) return false;
     const idle = this.deps.isIdle ?? (asked ? () => !cartIsOpen() : tillIsIdle);
     if (!idle()) return false;
-    const at = await checkpointPosition(this.deps.db);
-    if (at) {
-      const behind = await this.deps.db
-        .selectFrom('ops')
-        .select((eb) => eb.fn.countAll<number>().as('n'))
-        .where((eb) =>
-          eb.or([eb('hlc', '>', at.hlc), eb.and([eb('hlc', '=', at.hlc), eb('id', '>', at.id)])]),
-        )
-        .executeTakeFirstOrThrow();
-      if (Number(behind.n) < CHECKPOINT_EVERY_OPS) return false;
+    if (!asked && (await checkpointPosition(this.deps.db))) {
+      if ((await checkpointJournalSize(this.deps.db)) < CHECKPOINT_JOURNAL_MAX_ROWS) return false;
     }
     return takeCheckpoint(this.deps.db);
   }
