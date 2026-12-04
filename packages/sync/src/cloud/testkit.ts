@@ -55,6 +55,7 @@ interface Stored {
   d: string;
   f: number;
   to: number;
+  h: string;
   bytes: Uint8Array;
 }
 
@@ -64,6 +65,7 @@ const deviceOf = (proof: string | null): string => (proof ?? '').split('.').slic
 export class FakeSyncServer {
   batches: Stored[] = [];
   heads = new Map<string, number>();
+  hashes = new Map<string, string>();
   blobs = new Map<string, Uint8Array>();
   requests: { method: string; path: string; device: string }[] = [];
   /** Answers the next N requests with this status (then behaves). */
@@ -83,12 +85,24 @@ export class FakeSyncServer {
     }
     const op = url.pathname.slice(SYNC_PATHS.prefix.length);
     if (op === 'push') return this.push(device, new Uint8Array(await request.arrayBuffer()));
-    if (op === 'pull')
-      return this.json(200, this.pull(device, url.searchParams.get('after') ?? '0'));
+    if (op === 'pull') {
+      const limit = url.searchParams.get('limit');
+      const own = url.searchParams.get('own');
+      return this.json(
+        200,
+        this.pull(
+          device,
+          url.searchParams.get('after') ?? '0',
+          limit === null ? Infinity : Number(limit),
+          own === null ? null : Number(own),
+        ),
+      );
+    }
     if (op === 'heads') {
       return this.json(200, {
         head: String(this.batches.length),
         devices: Object.fromEntries(this.heads),
+        hashes: Object.fromEntries(this.hashes),
         usedBytes: 0,
         quotaBytes: 1,
       });
@@ -122,29 +136,44 @@ export class FakeSyncServer {
     const high = this.heads.get(device) ?? 0;
     if (h.to <= high) {
       const prior = this.batches.find((b) => b.d === device && b.f === h.f && b.to === h.to);
-      if (prior) return this.json(200, { cursor: String(prior.cursor), duplicate: true, high });
-      return this.json(409, { error: { code: 'seq_overlap', message: 'overlap', high } });
+      if (prior && prior.h === h.h) {
+        return this.json(200, { cursor: String(prior.cursor), duplicate: true, high });
+      }
+      const code = prior ? 'fork' : 'seq_overlap';
+      return this.json(409, { error: { code, message: code, high } });
     }
     if (h.f !== high + 1) {
       return this.json(409, {
         error: { code: h.f > high + 1 ? 'seq_gap' : 'seq_overlap', message: 'seq', high },
       });
     }
+    const prevHash = this.hashes.get(device);
+    if (high > 0 && prevHash !== undefined && prevHash !== h.p) {
+      return this.json(409, { error: { code: 'fork', message: 'fork', high } });
+    }
     const cursor = this.batches.length + 1;
-    this.batches.push({ cursor, d: device, f: h.f, to: h.to, bytes });
+    this.batches.push({ cursor, d: device, f: h.f, to: h.to, h: h.h, bytes });
     this.heads.set(device, h.to);
+    this.hashes.set(device, h.h);
     return this.json(200, { cursor: String(cursor), duplicate: false, high: h.to });
   }
 
-  private pull(device: string, afterText: string): PullResponse {
+  private pull(device: string, afterText: string, limit: number, own: number | null): PullResponse {
     if (!CURSOR_RE.test(afterText)) throw new Error('bad cursor');
     const after = Number(afterText);
-    const rows = this.batches.filter((b) => b.cursor > after).slice(0, this.pageBatches);
+    const wanted = (b: Stored) => b.d !== device || (own !== null && b.to > own);
+    const rows: Stored[] = [];
+    let ops = 0;
+    for (const b of this.batches.filter((x) => x.cursor > after)) {
+      if (rows.length >= this.pageBatches || ops >= limit) break;
+      rows.push(b);
+      if (wanted(b)) ops += b.to - b.f + 1;
+    }
     const last = rows[rows.length - 1];
     const next = last ? last.cursor : after;
     return {
       batches: rows
-        .filter((b) => b.d !== device)
+        .filter(wanted)
         .map((b) => ({ cursor: String(b.cursor), device: b.d, data: toB64u(b.bytes) })),
       next: String(next),
       more: next < this.batches.length,

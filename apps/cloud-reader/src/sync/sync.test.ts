@@ -15,6 +15,7 @@ import {
   sealBatch,
   sealBlob,
   encodeEnvelope,
+  type ChainedSyncOp,
   type HeadsResponse,
   type PullResponse,
   type SyncKeys,
@@ -52,11 +53,27 @@ const signerFor =
       }),
     );
 
+/** Batches cut from one continuous chain per device and key (so consecutive ones link). */
+const chains = new Map<string, ChainedSyncOp[]>();
+async function opsOf(deviceId: string, from: number, count: number, tenant: string) {
+  const key = `${tenant}|${deviceId}`;
+  let all = chains.get(key) ?? [];
+  if (all.length < from + count - 1) {
+    const prev = all[all.length - 1]?.hash;
+    all = [
+      ...all,
+      ...(await chain(deviceId, all.length + 1, from + count - 1 - all.length, prev, tenant)),
+    ];
+    chains.set(key, all);
+  }
+  return all.slice(from - 1, from - 1 + count);
+}
+
 async function batch(rig: SyncRig, deviceId: string, from: number, count: number, k = keys) {
   return sealBatch(
     k,
     deviceId,
-    await chain(deviceId, from, count, undefined, k.tenant),
+    await opsOf(deviceId, from, count, k.tenant),
     signerFor(deviceId, () => rig.clock.now, k.tenant),
   );
 }
@@ -65,6 +82,15 @@ async function push(rig: SyncRig, body: Uint8Array, deviceId = 'dev-1', extra = 
   return rig.send(
     await rig.req({ method: 'POST', path: '/v1/sync/push', body, deviceId, ...extra }),
   );
+}
+
+/** Waits (polling) until `cond` holds; fails the test after `ms`. */
+async function until(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 2));
+  }
 }
 
 async function errorOf(res: Response): Promise<{ code: string; message: string; high?: number }> {
@@ -202,11 +228,30 @@ describe('sync push', () => {
     const wrongKey = await push(rig, await batch(rig, 'dev-2', 1, 1, otherKey), 'dev-2');
     expect(wrongKey.status).toBe(409);
     expect((await errorOf(wrongKey)).code).toBe('wrong_key');
+    // seq 4 from another chain than the one held up to 3: a fork, refused with the mark.
+    const forked = await sealBatch(
+      keys,
+      'dev-1',
+      await chain('dev-1', 4, 1, 'e'.repeat(64), TENANT),
+      signerFor('dev-1', () => rig.clock.now),
+    );
+    const fork = await push(rig, forked);
+    expect(fork.status).toBe(409);
+    expect(await errorOf(fork)).toMatchObject({ code: 'fork', high: 3 });
+    // The held range again with other content: a fork, not a duplicate.
+    const sameRange = await sealBatch(
+      keys,
+      'dev-1',
+      await chain('dev-1', 1, 3, 'd'.repeat(64), TENANT),
+      signerFor('dev-1', () => rig.clock.now),
+    );
+    expect(await errorOf(await push(rig, sameRange))).toMatchObject({ code: 'fork', high: 3 });
     expect((await push(rig, await batch(rig, 'dev-1', 4, 1))).status).toBe(200);
     const heads = (await (
       await rig.send(await rig.req({ path: '/v1/sync/heads' }))
     ).json()) as HeadsResponse;
     expect(heads).toMatchObject({ head: '2', devices: { 'dev-1': 4 } });
+    expect(heads.hashes['dev-1']).toBe((await chain('dev-1', 1, 4, undefined, TENANT))[3]!.hash);
   });
 
   it('refuses malformed envelopes (the server can check only the framing)', async () => {
@@ -293,6 +338,19 @@ describe('sync pull', () => {
     expect(own.batches).toEqual([]);
     expect(own).toMatchObject({ next: String(total), more: false });
     expect((await rig.send(await rig.req({ path: '/v1/sync/pull?after=x' }))).status).toBe(400);
+    expect((await rig.send(await rig.req({ path: '/v1/sync/pull?after=0&limit=0' }))).status).toBe(
+      400,
+    );
+    // `limit` caps ops per page (whole batches); `own` returns the caller's own later batches.
+    const limited = (await (
+      await rig.send(await rig.req({ path: '/v1/sync/pull?after=0&limit=3', deviceId: 'dev-2' }))
+    ).json()) as PullResponse;
+    expect(limited.batches.map((b) => b.cursor)).toEqual(['1', '2', '3']);
+    expect(limited).toMatchObject({ next: '3', more: true });
+    const mine = (await (
+      await rig.send(await rig.req({ path: '/v1/sync/pull?after=0&own=68', deviceId: 'dev-1' }))
+    ).json()) as PullResponse;
+    expect(mine.batches.map((b) => b.cursor)).toEqual(['69', '70']);
   });
 
   it('long-poll answers at once when there is news, else wakes on a push', async () => {
@@ -301,12 +359,12 @@ describe('sync pull', () => {
     const now = await rig.send(await rig.req({ path: '/v1/sync/wait?after=0', deviceId: 'dev-2' }));
     expect(await now.json()).toEqual({ head: '1' });
     const waiting = rig.send(await rig.req({ path: '/v1/sync/wait?after=1', deviceId: 'dev-2' }));
-    await new Promise((r) => setTimeout(r, 5));
+    await until(() => rig.ns.timers.length === 1); // the long-poll is parked
     await push(rig, await batch(rig, 'dev-1', 2, 1));
     expect(await (await waiting).json()).toEqual({ head: '2' });
     // Nothing new: the timer ends the wait.
     const idle = rig.send(await rig.req({ path: '/v1/sync/wait?after=2', deviceId: 'dev-2' }));
-    await new Promise((r) => setTimeout(r, 5));
+    await until(() => rig.ns.timers.length === 2);
     for (const t of rig.ns.timers) t();
     expect(await (await idle).json()).toEqual({ head: '2' });
   });

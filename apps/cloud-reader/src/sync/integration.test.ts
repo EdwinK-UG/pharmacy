@@ -19,7 +19,14 @@ async function drain(t: CloudSyncTransport): Promise<ChainedSyncOp[]> {
   return ops;
 }
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
+/** Waits (polling) until `cond` holds; fails the test after `ms`. */
+async function until(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 2));
+  }
+}
 
 describe('two tills through the Worker, in-process', () => {
   it('exchange encrypted batches, snapshots and notifications', async () => {
@@ -46,10 +53,12 @@ describe('two tills through the Worker, in-process', () => {
       [...state.map.values()].map((v) => (v instanceof Uint8Array ? [...v] : v)),
     );
     expect(stored).not.toContain('product.updated');
-    for (const op of opsA) {
-      const bytes = [...state.map.values()].filter((v): v is Uint8Array => v instanceof Uint8Array);
-      expect(bytes.some((x) => new TextDecoder().decode(x).includes(op.hash))).toBe(false);
-    }
+    // Only the chain ends of each batch are in the clear (by design); ids and contents are not.
+    const bytes = [...state.map.values()].filter((v): v is Uint8Array => v instanceof Uint8Array);
+    const text = bytes.map((x) => new TextDecoder().decode(x)).join('');
+    for (const op of opsA) expect(text).not.toContain(op.id);
+    expect(text).not.toContain('Paracetamol');
+    expect(text).not.toContain(opsA[1]!.hash); // a hash inside a batch
 
     // A new till bootstraps from a snapshot another one left.
     const snapshot = new TextEncoder().encode(JSON.stringify({ made: 'up', upTo: 3 }));
@@ -59,11 +68,11 @@ describe('two tills through the Worker, in-process', () => {
     // Notifications by long-poll: B hears about A's next push.
     const heard: string[] = [];
     const stop = b.subscribe((c) => heard.push(c));
-    for (let i = 0; i < 20 && heard.length === 0; i++) await tick();
+    await until(() => heard.length > 0);
     expect(heard).toEqual(['3']); // already past where it started
     const more = await chain('dev-1', 8, 2, opsA[6]!.hash, TENANT);
     await a.push(more);
-    for (let i = 0; i < 20 && heard.length < 2; i++) await tick();
+    await until(() => heard.length >= 2);
     expect(heard).toEqual(['3', '4']);
     stop();
     for (const t of rig.ns.timers) t();

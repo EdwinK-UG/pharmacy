@@ -36,6 +36,11 @@ service.
 - Client: `CloudSyncTransport` in `@dawa/sync` (`createCloudTransport`, then
   `init({ syncKey, licenceJson, licence, deviceId, signer })`, `push`, `pull`, `commitCursor`,
   `subscribe`, `putBlob`, `getBlob`, `heads`). It implements `SyncTransport`.
+- The sync engine (ADR-024) drives it through `asOpRelay(transport)` (`CloudOpRelay`): `push(deviceId,
+  ops)` sends once and returns `{ acceptedSeq }`, the highest seq of this device the server holds;
+  `pull(cursor, limit, { includeOwnAfterSeq? })` returns one page `{ ops, cursor, more }`. The adapter
+  keeps no state: the engine stores the cursor and its pushed seq in the ledger, in the same
+  transaction as the ingest.
 
 ### What travels: the envelope
 
@@ -43,10 +48,14 @@ Every upload is `"DWS1" | u16 header length | header JSON | AES-256-GCM cipherte
 
 ```
 header = { v:1, kind:"ops", t:<licenceId>, d:<deviceId>, f:<fromSeq>, to:<toSeq>, n:<count>,
+           p:<prevHash of op f>, h:<hash of op to>,
            dir:"up", kid:<16 hex>, iv:<12 random bytes, base64url> }
          { v:1, kind:"blob", t, d, key:<name>, dir:"up", kid, iv }
 ```
 
+- `p` and `h`, the chain ends, are in the clear so the server can continue each device's chain by seq
+  **and** hash (below). An op hash is a SHA-256 over content plus the previous hash; it reveals nothing
+  about the content. The receiver checks they equal the decrypted ops' ends.
 - **The exact header bytes are the AES-GCM additional data.** The server needs the header (to route,
   order and check continuity) but cannot change any of it, the nonce included, without the receiving
   till's decryption failing. This is what binds a batch to its **tenant, device, seq range and
@@ -110,15 +119,21 @@ fully checked tickets.
 - Each accepted batch gets the next **cursor**, a per-pharmacy integer that only goes up.
   `pull(after)` returns batches with a higher cursor, oldest first, at most 64 batches or 4 MB per
   page, and skips the caller's own batches (the cursor still moves past them).
-- Per device the server accepts only `fromSeq = highest held + 1`. Re-sending a range it already holds
-  exactly is a harmless duplicate (a lost reply, re-sealed with a new nonce). A gap or a partial overlap
-  is `409` with the server's high mark; the client takes it and resends from there, reading missing ops
-  from the ledger if it has been given `readOwnOps`.
-- The client persists an outbox (ops not yet accepted), the server's high mark for its own seq, and the
-  pull cursor, in a `SyncStateStore` the app provides. Network errors, 429 and 5xx are retried with
-  exponential backoff and jitter (to 30 s per step), then in the background. The pull cursor is saved
-  only by `commitCursor`, after the engine has applied the page, so a crash pulls the page again
-  (ingest is idempotent).
+- `pull` takes `limit` (ops per page, in whole batches) and `own=<seq>`: the caller's own batches
+  holding ops after that seq are then included. A till restored from an older backup, or reinstalled,
+  gets its own later ops back before it writes, instead of forking its own chain.
+- **The chain continues by seq and hash** (the relay rule of ADR-024). Per device the server accepts a
+  batch only if `fromSeq = highest held + 1` **and** `p` equals the held last hash. Re-sending a held
+  range is a harmless duplicate only if `h` matches too (a lost reply, re-sealed with a new nonce, so
+  bytes cannot be compared). Otherwise: a gap is `409 seq_gap`, a partial overlap `409 seq_overlap`, a
+  different chain `409 fork`, each with the server's high mark. The relay adapter returns that mark as
+  `acceptedSeq` and the engine decides (below what it sent and not a gap it can fill: a fork to report).
+- **Nothing of an op is stored outside the ledger.** The `SyncTransport.push` path keeps unsent ops in
+  memory only (offline: retried with exponential backoff and jitter, to 30 s per step, then in the
+  background); after a restart the app pushes again from the ledger, and `readOwnOps` lets the
+  transport refill a gap the server reports. The `SyncStateStore` holds only the server's high mark for
+  this device and the pull cursor, which is saved only by `commitCursor`, after the engine applied the
+  page, so a crash pulls the page again (ingest is idempotent). The engine path stores neither.
 - A batch that does not open or verify stops the pull with `SyncBatchError` naming its cursor; the
   cursor is not advanced past it. The engine decides what to tell the owner.
 
@@ -137,8 +152,9 @@ records), its snapshots, and the integrity of what each till applies.
 
 | Adversary / event | What they can do | Why it is contained |
 |---|---|---|
-| Someone who reads the Durable Object storage or the Worker (a Cloudflare insider, a leaked account token, us) | See per pharmacy: device ids, seq ranges, sizes, arrival times, key id, number of tills | **Cannot read any op or snapshot** (AES-256-GCM, key only on tills). Metadata is the accepted leak (PLAN §3.4 "the server sees only metadata"). |
+| Someone who reads the Durable Object storage or the Worker (a Cloudflare insider, a leaked account token, us) | See per pharmacy: device ids, seq ranges, the chain-end hashes of each batch, sizes, arrival times, key id, number of tills | **Cannot read any op or snapshot** (AES-256-GCM, key only on tills). Metadata is the accepted leak (PLAN §3.4 "the server sees only metadata"). |
 | The same, actively | Drop, delay, reorder or replay stored batches; serve one till an old view; refuse service | **Cannot forge or alter a batch** (AEAD over header and body, plus the producing till's signature). Reordering within a device is caught by `seq`/`prevHash`; a replayed batch is an idempotent duplicate at ingest. Withholding (a "fork" view) is detectable only by comparing heads between tills or with Drive backups; out of scope for SY2 and noted for ADR-024. |
+| A till restored from an old backup, or two installs claiming one device id | Write a second chain for the same device | Refused as `409 fork` (seq and hash must continue); the till can first pull its own later ops (`own=`). |
 | Network attacker | See TLS traffic sizes and timing | TLS to Cloudflare; content is end-to-end encrypted regardless. |
 | Someone holding a copy of the licence file (it is not secret) | Nothing | Every request needs a fresh proof by a till's private key. |
 | Replay of a captured request | Nothing | Proof is single-use (nonce kept in the pharmacy's object), valid two minutes, bound to method, path, query and body. |
@@ -150,7 +166,8 @@ records), its snapshots, and the integrity of what each till applies.
 | Flood / cost attack | Burn the free allowance | Licence signature checked before an object wakes; per-till and per-pharmacy rate limits; daily upload and storage quotas; the optional WAF rule (CLOUDFLARE.md C6). |
 | Logs | Leak data | Logs hold operation, status, time and size only: no licence, pharmacy, device, content (tested). |
 
-Not in scope here: key rotation and re-encryption, cross-till head comparison (fork detection),
+Not in scope here: key rotation and re-encryption, cross-till head comparison (detecting a server
+that withholds batches from one till),
 compaction of old batches behind a snapshot, and photo blobs (the blob endpoint is ready for them).
 
 ## Consequences

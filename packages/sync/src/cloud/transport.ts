@@ -132,7 +132,6 @@ export class SyncBatchError extends Error {
 const K = {
   cursor: 'cloud.pullCursor.v1',
   acked: 'cloud.ackedSeq.v1',
-  outbox: 'cloud.outbox.v1',
 } as const;
 
 /** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
@@ -150,9 +149,31 @@ interface Ready {
 export interface PushResult {
   /** The highest seq of this device the server holds (as a string, per `SyncTransport`). */
   acceptedUpTo: string;
-  /** Ops still waiting in the outbox (offline, or the server is busy). */
+  /** Ops still waiting in memory (offline, or the server is busy). */
   queued: number;
 }
+
+export interface PullPage {
+  ops: ChainedSyncOp[];
+  /** Pass back as `cursor` for the next page. */
+  cursor: string;
+  more: boolean;
+  /** The pharmacy's newest cursor. */
+  head: string;
+}
+
+export interface PullOptions {
+  /** Ops per page, roughly (whole batches; at least one batch). */
+  limit?: number;
+  /**
+   * Also return this device's OWN batches holding ops after this seq (a till restored from an
+   * older backup gets its later ops back before writing). Left out: own batches are skipped.
+   */
+  includeOwnAfterSeq?: number;
+}
+
+const isChainEnd = (code: string): boolean =>
+  code === 'seq_gap' || code === 'seq_overlap' || code === 'fork';
 
 export class CloudSyncTransport implements SyncTransport {
   readonly kind = 'cloud' as const;
@@ -162,8 +183,14 @@ export class CloudSyncTransport implements SyncTransport {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
   private readonly maxAttempts: number;
-  private outbox: ChainedSyncOp[] | null = null;
+  /**
+   * Ops waiting to go up, in memory only: the ledger is the durable queue (an op is never kept a
+   * second time, unencrypted, outside it). After a restart the caller pushes again from the ledger,
+   * or `readOwnOps` fills what the server reports missing.
+   */
+  private outbox: ChainedSyncOp[] = [];
   private acked: number | null = null;
+  private ackedLoaded = false;
   private chain: Promise<unknown> = Promise.resolve();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
@@ -190,6 +217,11 @@ export class CloudSyncTransport implements SyncTransport {
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
     };
     this.closed = false;
+  }
+
+  /** This device's id (as given to `init`). */
+  get deviceId(): string {
+    return this.r.deviceId;
   }
 
   private get r(): Ready {
@@ -250,58 +282,94 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /** `once` with retries and backoff for network errors, 429 and 5xx. */
-  private async send(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
+  private async send(
+    method: string,
+    pathAndQuery: string,
+    body?: Uint8Array,
+    attempts = this.maxAttempts,
+  ): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.once(method, pathAndQuery, body);
       } catch (e) {
-        if (!(e instanceof SyncHttpError) || !e.retryable || attempt + 1 >= this.maxAttempts) {
-          throw e;
-        }
+        if (!(e instanceof SyncHttpError) || !e.retryable || attempt + 1 >= attempts) throw e;
         if (this.closed) throw e;
         await this.sleep(this.backoffMs(attempt));
       }
     }
   }
 
-  // ---------------------------------------------------------------- push
-
-  private async loadQueue(): Promise<ChainedSyncOp[]> {
-    if (this.outbox === null) {
-      const raw = await this.opts.state.get(K.outbox);
-      this.outbox = raw ? (JSON.parse(raw) as ChainedSyncOp[]) : [];
-    }
-    if (this.acked === null) {
-      const raw = await this.opts.state.get(K.acked);
-      this.acked = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
-    }
-    return this.outbox;
-  }
-
-  private async saveQueue(): Promise<void> {
-    await this.opts.state.set(K.outbox, JSON.stringify(this.outbox ?? []));
-    if (this.acked !== null) await this.opts.state.set(K.acked, String(this.acked));
-  }
-
-  /**
-   * Queues this device's ops and sends what it can. Resolves once they are on the server or safely
-   * queued (offline, server busy); rejects only for what retrying cannot fix (licence refused, a
-   * wrong sync key, a gap the transport cannot fill), with the ops still queued.
-   */
-  push(ops: SyncOpEnvelope[]): Promise<PushResult> {
-    const own = ops.map((op) => {
+  private checkOwn(ops: readonly SyncOpEnvelope[]): ChainedSyncOp[] {
+    return ops.map((op) => {
       if (!isChainedSyncOp(op)) throw new Error('Cloud sync needs chained ops');
       if (op.deviceId !== this.r.deviceId) throw new Error("Push only this device's own ops");
       return op;
     });
-    return this.serial(async () => {
-      const queue = await this.loadQueue();
-      const tail = queue[queue.length - 1]?.seq ?? this.acked ?? 0;
-      const fresh = [...own].sort((a, b) => a.seq - b.seq).filter((op) => op.seq > tail);
-      if (fresh.length > 0) {
-        queue.push(...fresh);
-        await this.saveQueue();
+  }
+
+  /** Seals and sends one contiguous run. Returns the server's high mark for this device. */
+  private async sendChunk(chunk: readonly ChainedSyncOp[], attempts: number): Promise<number> {
+    const sealed = await sealBatch(this.r.keys, this.r.deviceId, chunk, this.r.signer);
+    const res = (await (
+      await this.send('POST', SYNC_PATHS.push, sealed, attempts)
+    ).json()) as PushResponse;
+    return res.high;
+  }
+
+  // ---------------------------------------------------------------- push (relay: one shot)
+
+  /**
+   * Sends `ops` (this device's, seq-contiguous, oldest first) once, as as many batches as needed,
+   * with no queue and no retry: the ledger is the queue and the caller tries again next round.
+   * Returns the highest seq of this device the server holds. When the server reports a gap, an
+   * overlap or a fork it stops and returns the server's mark (below what was sent: the caller
+   * decides). Network and server errors throw `SyncHttpError`.
+   */
+  async pushOnce(ops: readonly SyncOpEnvelope[]): Promise<{ acceptedSeq: number }> {
+    const own = this.checkOwn(ops).sort((a, b) => a.seq - b.seq);
+    let high = own.length > 0 ? (own[0] as ChainedSyncOp).seq - 1 : 0;
+    let rest = own;
+    while (rest.length > 0) {
+      const chunk = this.takeChunk(rest);
+      try {
+        high = await this.sendChunk(chunk, 1);
+      } catch (e) {
+        if (e instanceof SyncHttpError && isChainEnd(e.code) && typeof e.high === 'number') {
+          return { acceptedSeq: e.high };
+        }
+        throw e;
       }
+      rest = rest.slice(chunk.length);
+    }
+    if (own.length === 0) high = (await this.heads()).devices[this.r.deviceId] ?? 0;
+    return { acceptedSeq: high };
+  }
+
+  // ---------------------------------------------------------------- push (SyncTransport: queued)
+
+  private async loadAcked(): Promise<void> {
+    if (this.ackedLoaded) return;
+    const raw = await this.opts.state.get(K.acked);
+    this.acked = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
+    this.ackedLoaded = true;
+  }
+
+  private async saveAcked(): Promise<void> {
+    if (this.acked !== null) await this.opts.state.set(K.acked, String(this.acked));
+  }
+
+  /**
+   * Queues this device's ops (in memory) and sends what it can, retrying with backoff. Resolves
+   * once they are on the server or waiting (offline, server busy); rejects only for what retrying
+   * cannot fix (licence refused, wrong sync key, a fork, a gap the ledger cannot fill).
+   */
+  push(ops: SyncOpEnvelope[]): Promise<PushResult> {
+    const own = this.checkOwn(ops);
+    return this.serial(async () => {
+      await this.loadAcked();
+      const queue = this.outbox;
+      const tail = queue[queue.length - 1]?.seq ?? this.acked ?? 0;
+      queue.push(...[...own].sort((a, b) => a.seq - b.seq).filter((op) => op.seq > tail));
       return this.flushNow();
     });
   }
@@ -312,15 +380,16 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   private result(): PushResult {
-    return { acceptedUpTo: String(this.acked ?? 0), queued: this.outbox?.length ?? 0 };
+    return { acceptedUpTo: String(this.acked ?? 0), queued: this.outbox.length };
   }
 
   private async flushNow(): Promise<PushResult> {
-    const queue = await this.loadQueue();
+    await this.loadAcked();
+    const queue = this.outbox;
     try {
       if (this.acked === null && queue.length > 0) {
         this.acked = (await this.heads()).devices[this.r.deviceId] ?? 0;
-        await this.saveQueue();
+        await this.saveAcked();
       }
       while (queue.length > 0) {
         const acked = this.acked ?? 0;
@@ -328,7 +397,6 @@ export class CloudSyncTransport implements SyncTransport {
         while (drop < queue.length && (queue[drop] as ChainedSyncOp).seq <= acked) drop++;
         if (drop > 0) {
           queue.splice(0, drop);
-          await this.saveQueue();
           continue;
         }
         const head = queue[0] as ChainedSyncOp;
@@ -337,12 +405,8 @@ export class CloudSyncTransport implements SyncTransport {
           continue;
         }
         const chunk = this.takeChunk(queue);
-        const sealed = await sealBatch(this.r.keys, this.r.deviceId, chunk, this.r.signer);
         try {
-          const res = (await (
-            await this.send('POST', SYNC_PATHS.push, sealed)
-          ).json()) as PushResponse;
-          this.acked = res.high;
+          this.acked = await this.sendChunk(chunk, this.maxAttempts);
         } catch (e) {
           if (
             e instanceof SyncHttpError &&
@@ -355,7 +419,7 @@ export class CloudSyncTransport implements SyncTransport {
             throw e;
           }
         }
-        await this.saveQueue();
+        await this.saveAcked();
       }
       this.retryRound = 0;
     } catch (e) {
@@ -386,7 +450,6 @@ export class CloudSyncTransport implements SyncTransport {
       throw new SyncHttpError(409, 'seq_gap', 'The ledger cannot fill the gap', acked);
     }
     queue.unshift(...missing);
-    await this.saveQueue();
   }
 
   private takeChunk(queue: readonly ChainedSyncOp[]): ChainedSyncOp[] {
@@ -424,35 +487,52 @@ export class CloudSyncTransport implements SyncTransport {
   // ---------------------------------------------------------------- pull
 
   /**
+   * One page of ops after `cursor`, opened and verified. Other devices' ops only, unless
+   * `includeOwnAfterSeq` asks for this device's own later ops too. Nothing is saved.
+   */
+  async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
+    const after = cursor ?? '0';
+    if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
+    let q = `${SYNC_PATHS.pull}?after=${after}`;
+    if (options.limit !== undefined) {
+      q += `&limit=${String(Math.max(1, Math.min(SYNC_LIMITS.maxPullOps, Math.floor(options.limit))))}`;
+    }
+    if (options.includeOwnAfterSeq !== undefined) {
+      q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
+    }
+    const res = (await (await this.send('GET', q)).json()) as PullResponse;
+    const ops: ChainedSyncOp[] = [];
+    let before = after;
+    for (const b of res.batches) {
+      try {
+        const opened = await openBatch(this.r.keys, fromB64u(b.data), this.r.deviceKey);
+        if (opened.header.d !== b.device) {
+          throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
+        }
+        ops.push(...opened.ops);
+      } catch (e) {
+        if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
+        throw e;
+      }
+      before = b.cursor;
+    }
+    return { ops, cursor: res.next, more: res.more && res.next !== after, head: res.head };
+  }
+
+  /**
    * Other devices' ops after `cursor`, page by page, oldest first. Each page is opened and
    * verified before it is yielded. The cursor is NOT saved here: call `commitCursor` once the
-   * page's ops are applied, so a crash in between pulls them again (ingest is idempotent).
+   * page's ops are applied, so a crash pulls them again (ingest is idempotent).
    */
   async *pull(cursor: string | null): AsyncIterable<{ ops: ChainedSyncOp[]; cursor: string }> {
     let after = cursor ?? '0';
-    if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
     for (;;) {
-      const res = (await (
-        await this.send('GET', `${SYNC_PATHS.pull}?after=${after}`)
-      ).json()) as PullResponse;
-      const ops: ChainedSyncOp[] = [];
-      let before = after;
-      for (const b of res.batches) {
-        try {
-          const opened = await openBatch(this.r.keys, fromB64u(b.data), this.r.deviceKey);
-          if (opened.header.d !== b.device) {
-            throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
-          }
-          ops.push(...opened.ops);
-        } catch (e) {
-          if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
-          throw e;
-        }
-        before = b.cursor;
+      const page = await this.pullPage(after);
+      if (page.cursor !== after || page.ops.length > 0) {
+        yield { ops: page.ops, cursor: page.cursor };
       }
-      if (res.next !== after || ops.length > 0) yield { ops, cursor: res.next };
-      if (!res.more || res.next === after) return;
-      after = res.next;
+      if (!page.more) return;
+      after = page.cursor;
     }
   }
 
@@ -585,4 +665,41 @@ export class CloudSyncTransport implements SyncTransport {
 
 export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {
   return new CloudSyncTransport(opts);
+}
+
+/**
+ * The interface the sync engine (ADR-024) drives. The engine keeps the cursor and the pushed seq in
+ * its own ledger table, in the same transaction as the ingest, so this adapter keeps no state.
+ */
+export interface CloudOpRelay {
+  readonly kind: 'cloud';
+  /** Highest seq of THIS device the relay now holds (below what was sent on a gap or fork). */
+  push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }>;
+  pull(
+    cursor: string | null,
+    limit: number,
+    options?: { includeOwnAfterSeq?: number },
+  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean }>;
+}
+
+/** Wraps an initialised cloud transport for the engine: one shot, no queue, nothing persisted. */
+export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
+  return {
+    kind: 'cloud',
+    push: (deviceId, ops) => {
+      if (deviceId !== transport.deviceId) {
+        return Promise.reject(new Error('The relay pushes only its own device'));
+      }
+      return transport.pushOnce(ops);
+    },
+    pull: async (cursor, limit, options = {}) => {
+      const page = await transport.pullPage(cursor, {
+        limit,
+        ...(options.includeOwnAfterSeq !== undefined
+          ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
+          : {}),
+      });
+      return { ops: page.ops, cursor: page.cursor, more: page.more };
+    },
+  };
 }

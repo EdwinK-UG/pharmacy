@@ -225,8 +225,22 @@ export class TenantSync {
     }
     if (op === 'pull' && request.method === 'GET') {
       const after = url.searchParams.get('after') ?? '0';
-      if (!CURSOR_RE.test(after)) return refuse(400, 'invalid_request', 'Bad cursor');
-      return reply(200, await core.pull(device, Number(after), now));
+      const limit = url.searchParams.get('limit');
+      const own = url.searchParams.get('own');
+      if (
+        !CURSOR_RE.test(after) ||
+        (limit !== null && !/^[1-9]\d{0,4}$/.test(limit)) ||
+        (own !== null && !/^\d{1,15}$/.test(own))
+      ) {
+        return refuse(400, 'invalid_request', 'Bad cursor');
+      }
+      return reply(
+        200,
+        await core.pull(device, Number(after), now, {
+          ...(limit !== null ? { limit: Math.min(Number(limit), SYNC_LIMITS.maxPullOps) } : {}),
+          ...(own !== null ? { ownAfter: Number(own) } : {}),
+        }),
+      );
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
     if (op === 'ticket' && request.method === 'POST') {

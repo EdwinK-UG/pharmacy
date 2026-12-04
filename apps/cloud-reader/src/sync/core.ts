@@ -52,8 +52,9 @@ const PURGE_EVERY_MS = 15 * 60_000;
 interface Meta {
   /** The newest cursor handed out (0 = none yet). */
   head: number;
-  /** Highest seq held per device. */
+  /** Highest seq held per device, and that op's hash (the chain continues from it). */
   heads: Record<string, number>;
+  hashes?: Record<string, string>;
   usedBytes: number;
   /** The key id of the first batch: a batch under another key is refused (a mis-paired device). */
   kid: string | null;
@@ -73,6 +74,8 @@ interface BatchRow {
 interface RangeRow {
   cursor: number;
   to: number;
+  /** `hash` of the batch's last op. */
+  h: string;
 }
 
 interface BlobRow {
@@ -193,16 +196,25 @@ export class TenantSyncCore {
       return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
     }
     const high = meta.heads[device] ?? 0;
+    const highHash = meta.hashes?.[device];
     if (h.to <= high) {
       const prior = await this.store.get<RangeRow>(rangeKey(device, h.f));
       if (prior && prior.to === h.to) {
-        return { ok: true, cursor: String(prior.cursor), duplicate: true, high };
+        // The same range again (a lost reply, sealed afresh): fine only if it is the same chain.
+        if (prior.h === h.h)
+          return { ok: true, cursor: String(prior.cursor), duplicate: true, high };
+        return fail(409, 'fork', 'The server holds different ops for this range', high);
       }
       return fail(409, 'seq_overlap', 'The server already holds some of these ops', high);
     }
     if (h.f > high + 1) return fail(409, 'seq_gap', 'Ops are missing before this batch', high);
-    if (h.f <= high)
+    if (h.f <= high) {
       return fail(409, 'seq_overlap', 'The server already holds some of these ops', high);
+    }
+    // The chain continues by seq AND hash (ADR-024): anything else is a fork of this device.
+    if (high > 0 && highHash !== undefined && h.p !== highHash) {
+      return fail(409, 'fork', "This batch does not continue the device's chain", high);
+    }
     if (meta.usedBytes + bytes.length > this.quotas.tenantMaxBytes) {
       return fail(413, 'quota_exceeded', 'The pharmacy has used all its cloud storage');
     }
@@ -220,9 +232,10 @@ export class TenantSyncCore {
       size: bytes.length,
       chunks,
     });
-    await this.store.put<RangeRow>(rangeKey(device, h.f), { cursor, to: h.to });
+    await this.store.put<RangeRow>(rangeKey(device, h.f), { cursor, to: h.to, h: h.h });
     meta.head = cursor;
     meta.heads = { ...meta.heads, [device]: h.to };
+    meta.hashes = { ...meta.hashes, [device]: h.h };
     meta.usedBytes += bytes.length;
     meta.dayBytes += bytes.length;
     meta.kid ??= h.kid;
@@ -230,8 +243,17 @@ export class TenantSyncCore {
     return { ok: true, cursor: String(cursor), duplicate: false, high: h.to };
   }
 
-  /** Batches after `after`, oldest first, skipping the caller's own. */
-  async pull(device: string, after: number, now: number): Promise<PullResponse> {
+  /**
+   * Batches after `after`, oldest first, skipping the caller's own unless `ownAfter` asks for its
+   * batches holding ops past that seq (a restored till catching up on itself). `limit` caps the
+   * ops per page (whole batches, at least one).
+   */
+  async pull(
+    device: string,
+    after: number,
+    now: number,
+    options: { limit?: number; ownAfter?: number } = {},
+  ): Promise<PullResponse> {
     const meta = await this.meta(now);
     const head = String(meta.head);
     if (after >= meta.head) return { batches: [], next: String(after), more: false, head };
@@ -242,22 +264,27 @@ export class TenantSyncCore {
     });
     const batches: PulledBatch[] = [];
     let bytes = 0;
+    let ops = 0;
     let next = after;
     let full = false;
+    const limit = options.limit ?? Infinity;
     for (const row of rows.values()) {
       if (
         batches.length >= SYNC_LIMITS.pullPageBatches ||
-        (batches.length > 0 && bytes + row.size > SYNC_LIMITS.pullPageBytes)
+        (batches.length > 0 && (bytes + row.size > SYNC_LIMITS.pullPageBytes || ops >= limit))
       ) {
         full = true;
         break;
       }
       next = row.cursor;
-      if (row.d === device) continue;
+      if (row.d === device && (options.ownAfter === undefined || row.to <= options.ownAfter)) {
+        continue;
+      }
       const data = await this.readChunks((n) => chunkKey(row.cursor, n), row.size, row.chunks);
       if (!data) continue;
       batches.push({ cursor: String(row.cursor), device: row.d, data: toB64u(data) });
       bytes += row.size;
+      ops += row.to - row.f + 1;
     }
     return { batches, next: String(next), more: full || next < meta.head, head };
   }
@@ -267,6 +294,7 @@ export class TenantSyncCore {
     return {
       head: String(meta.head),
       devices: { ...meta.heads },
+      hashes: { ...meta.hashes },
       usedBytes: meta.usedBytes,
       quotaBytes: this.quotas.tenantMaxBytes,
     };

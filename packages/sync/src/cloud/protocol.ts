@@ -50,6 +50,8 @@ export const SYNC_LIMITS = {
   /** Batches returned by one pull page, and their total size. */
   pullPageBatches: 64,
   pullPageBytes: 4 * 1024 * 1024,
+  /** Largest `limit` (ops) a pull may ask for. */
+  maxPullOps: 10_000,
   /** Long-poll wait. */
   waitMs: 25_000,
 } as const;
@@ -84,6 +86,13 @@ export interface BatchHeader extends HeaderBase {
   to: number;
   /** Op count (always `to - f + 1`). */
   n: number;
+  /**
+   * `prevHash` of the first op and `hash` of the last (hex). Hashes reveal nothing about content;
+   * they let the server continue each device's chain by seq AND hash, and tell a re-sent batch
+   * from a different one (a fork) although every sealing uses a fresh nonce.
+   */
+  p: string;
+  h: string;
 }
 
 export interface BlobHeader extends HeaderBase {
@@ -104,6 +113,7 @@ export const BLOB_KEY_RE =
 /** A server cursor: a decimal integer (0 = before everything). */
 export const CURSOR_RE = /^(0|[1-9]\d{0,15})$/;
 
+const HASH_RE = /^[0-9a-f]{64}$/;
 const isSeq = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 1;
 
 /** Checks the shape of a parsed header. Returns null when anything is off. */
@@ -127,8 +137,10 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
   if (o.kind === 'ops') {
     if (!isSeq(o.f) || !isSeq(o.to) || !Number.isSafeInteger(o.n)) return null;
     if (o.to < o.f || o.n !== o.to - o.f + 1 || o.n > SYNC_LIMITS.maxOpsPerBatch) return null;
+    if (typeof o.p !== 'string' || !HASH_RE.test(o.p)) return null;
+    if (typeof o.h !== 'string' || !HASH_RE.test(o.h)) return null;
     const keys = Object.keys(o).sort().join(',');
-    if (keys !== 'd,dir,f,iv,kid,kind,n,t,to,v') return null;
+    if (keys !== 'd,dir,f,h,iv,kid,kind,n,p,t,to,v') return null;
     return o as unknown as BatchHeader;
   }
   if (o.kind === 'blob') {
@@ -252,6 +264,7 @@ export type SyncErrorCode =
   | 'wrong_key'
   | 'seq_gap'
   | 'seq_overlap'
+  | 'fork'
   | 'too_large'
   | 'quota_exceeded'
   | 'rate_limited'
@@ -278,7 +291,7 @@ export interface PulledBatch {
 
 export interface PullResponse {
   batches: PulledBatch[];
-  /** Pass as `after` next time (it moves past batches the caller is not sent: its own). */
+  /** Pass as `after` next time (it moves past batches the caller is not sent, such as its own). */
   next: string;
   more: boolean;
   /** The tenant's newest cursor. */
@@ -287,7 +300,10 @@ export interface PullResponse {
 
 export interface HeadsResponse {
   head: string;
+  /** Highest seq held per device. */
   devices: Record<string, number>;
+  /** `hash` of that op, per device. */
+  hashes: Record<string, string>;
   usedBytes: number;
   quotaBytes: number;
 }

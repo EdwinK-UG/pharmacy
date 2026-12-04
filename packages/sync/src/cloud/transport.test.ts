@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import { createDeviceProof, generateDeviceKeyPair, type LicenceDevice } from '@dawa/licensing';
 import { describe, expect, it } from 'vitest';
 import type { ChainedSyncOp } from '../index.js';
@@ -7,6 +8,7 @@ import { FakeSyncServer, TEST_TENANT, chain } from './testkit.js';
 import {
   SyncBatchError,
   SyncHttpError,
+  asOpRelay,
   createCloudTransport,
   memoryStateStore,
   type CloudSyncTransport,
@@ -131,7 +133,7 @@ describe('cloud transport against an in-memory server', () => {
     }
   });
 
-  it('queues offline, survives a restart, and flushes later', async () => {
+  it('queues offline in memory only; after a restart the ledger is pushed again', async () => {
     const server = new FakeSyncServer();
     const state = memoryStateStore();
     const a = await client(server, 'till-A', { state });
@@ -142,11 +144,21 @@ describe('cloud transport against an in-memory server', () => {
     expect(r).toEqual({ acceptedUpTo: '2', queued: 4 });
     expect(a.sleeps.length).toBe(4); // five attempts, backing off between them
     expect(a.sleeps[1]).toBeGreaterThan(a.sleeps[0] ?? 0);
-    // The app restarts: a new transport on the same state still has the queue.
+    // Nothing of the ops is kept outside the ledger: the state holds the acked seq only.
+    expect([...state.data.values()].join(' ')).not.toContain('Paracetamol');
+    expect([...state.data.keys()]).toEqual(['cloud.ackedSeq.v1']);
+    // Back online in the same run: a flush sends the queue.
     server.offline = false;
+    expect(await a.t.flush()).toEqual({ acceptedUpTo: '6', queued: 0 });
+    // After a restart the app pushes from the ledger again; what the server holds is skipped.
     const again = await client(server, 'till-A', { state });
-    expect(await again.t.flush()).toEqual({ acceptedUpTo: '6', queued: 0 });
-    expect(server.heads.get('till-A')).toBe(6);
+    const more = await chain('till-A', 1, 8);
+    expect(await again.t.push(more)).toEqual({ acceptedUpTo: '8', queued: 0 });
+    expect(server.batches.map((x) => [x.f, x.to])).toEqual([
+      [1, 2],
+      [3, 6],
+      [7, 8],
+    ]);
   });
 
   it('retries 503 and 429 with backoff, and gives up on refusals', async () => {
@@ -255,6 +267,57 @@ describe('cloud transport against an in-memory server', () => {
   });
 });
 
+describe('engine relay adapter', () => {
+  it('pushes once with no queue, reports gaps and forks as the server mark, throws offline', async () => {
+    const server = new FakeSyncServer();
+    const a = await client(server, 'till-A');
+    const relay = asOpRelay(a.t);
+    const ops = await chain('till-A', 1, 6);
+    expect(await relay.push('till-A', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    // A gap: the server says where it is.
+    expect(await relay.push('till-A', ops.slice(4))).toEqual({ acceptedSeq: 3 });
+    // A different chain continuing seq 3 (a restored till that wrote other ops): a fork.
+    const other = await chain('till-A', 4, 1, 'e'.repeat(64));
+    expect(await relay.push('till-A', other)).toEqual({ acceptedSeq: 3 });
+    expect(server.batches).toHaveLength(1);
+    // The same range with other content is a fork too, not a duplicate.
+    const forked = await chain('till-A', 1, 3, 'd'.repeat(64));
+    expect(await relay.push('till-A', forked)).toEqual({ acceptedSeq: 3 });
+    expect(await relay.push('till-A', ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
+    expect(await relay.push('till-A', ops.slice(3))).toEqual({ acceptedSeq: 6 });
+    server.offline = true;
+    await expect(
+      relay.push('till-A', await chain('till-A', 7, 1, ops[5]!.hash)),
+    ).rejects.toMatchObject({
+      code: 'network',
+    });
+    expect(a.sleeps).toEqual([]); // no retry loop: the engine retries next round
+    await expect(relay.push('till-B', ops)).rejects.toThrow('own device');
+  });
+
+  it('pulls one page per call with a limit, and own ops only when asked', async () => {
+    const server = new FakeSyncServer();
+    const a = await client(server, 'till-A');
+    const b = await client(server, 'till-B');
+    const opsA = await chain('till-A', 1, 6);
+    for (let i = 0; i < 6; i += 2) await a.t.push(opsA.slice(0, i + 2));
+    await b.t.push(await chain('till-B', 1, 1));
+    const relay = asOpRelay(b.t);
+    const p1 = await relay.pull(null, 3);
+    expect(p1.ops.map((o) => o.seq)).toEqual([1, 2, 3, 4]); // whole batches
+    expect(p1.more).toBe(true);
+    const p2 = await relay.pull(p1.cursor, 3);
+    expect(p2.ops.map((o) => o.seq)).toEqual([5, 6]);
+    // Its own batch (cursor 4) is passed over in the same page.
+    expect(p2).toMatchObject({ more: false, cursor: '4' });
+    // A till restored from an older backup asks for its own later ops back.
+    const own = await relay.pull(null, 100, { includeOwnAfterSeq: 0 });
+    expect(own.ops.filter((o) => o.deviceId === 'till-B').map((o) => o.seq)).toEqual([1]);
+    const none = await relay.pull(null, 100, { includeOwnAfterSeq: 1 });
+    expect(none.ops.some((o) => o.deviceId === 'till-B')).toBe(false);
+  });
+});
+
 describe('subscribe', () => {
   function fakeSockets() {
     const made: (WebSocketLike & { url: string })[] = [];
@@ -272,7 +335,14 @@ describe('subscribe', () => {
     };
     return { made, factory };
   }
-  const tick = () => new Promise((r) => setTimeout(r, 0));
+  /** Waits (polling) until `cond` holds: WebCrypto finishes off the main thread. */
+  const until = async (cond: () => boolean, ms = 5000) => {
+    const end = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error('timed out waiting');
+      await new Promise((r) => setTimeout(r, 2));
+    }
+  };
 
   it('signs a WebSocket in with a ticket and reports new cursors once', async () => {
     const server = new FakeSyncServer();
@@ -280,7 +350,7 @@ describe('subscribe', () => {
     const a = await client(server, 'till-A', { webSocket: factory });
     const got: string[] = [];
     const stop = a.t.subscribe((c) => got.push(c));
-    await tick();
+    await until(() => made.length > 0);
     const ws = made[0];
     if (!ws) throw new Error('no socket');
     expect(ws.url).toMatch(/^wss:\/\/sync\.test\/v1\/sync\/ws\?t=lic_SYNCTEST0001&ticket=/);
@@ -306,10 +376,10 @@ describe('subscribe', () => {
       stop();
     });
     for (let i = 0; i < 3; i++) {
-      for (let n = 0; n < 20 && made.length <= i; n++) await tick();
+      await until(() => made.length > i);
       made[i]?.onclose?.({});
     }
-    for (let i = 0; i < 10 && got.length === 0; i++) await tick();
+    await until(() => got.length > 0);
     expect(made).toHaveLength(3);
     expect(got).toEqual(['1']);
     expect(server.requests.some((r) => r.path.startsWith('/v1/sync/wait?after=0'))).toBe(true);

@@ -104,6 +104,8 @@ export async function seal(
           f: header.f,
           to: header.to,
           n: header.n,
+          p: header.p,
+          h: header.h,
           dir: 'up',
           kid: keys.kid,
           iv: toB64u(iv),
@@ -218,7 +220,15 @@ export async function sealBatch(
   const body: BatchPlaintext = { v: 1, ops: [...ops], sig };
   return seal(
     keys,
-    { kind: 'ops', d: deviceId, f: link.fromSeq, to: link.toSeq, n: ops.length },
+    {
+      kind: 'ops',
+      d: deviceId,
+      f: link.fromSeq,
+      to: link.toSeq,
+      n: ops.length,
+      p: link.firstPrevHash,
+      h: link.lastHash,
+    },
     new TextEncoder().encode(JSON.stringify(body)),
   );
 }
@@ -257,7 +267,13 @@ export async function openBatch(
     throw new SyncCryptoError('bad_batch', 'The batch is not readable');
   }
   const link = checkLinkage(body.ops, keys.tenant, header.d);
-  if (link.fromSeq !== header.f || link.toSeq !== header.to || body.ops.length !== header.n) {
+  if (
+    link.fromSeq !== header.f ||
+    link.toSeq !== header.to ||
+    body.ops.length !== header.n ||
+    link.firstPrevHash !== header.p ||
+    link.lastHash !== header.h
+  ) {
     throw new SyncCryptoError('bad_batch', 'The batch does not match its header');
   }
   const pubKey = deviceKey(header.d);
