@@ -108,6 +108,7 @@ export async function seal(
           n: header.n,
           p: header.p,
           h: header.h,
+          ...(header.sc && header.sc.length > 0 ? { sc: [...header.sc] } : {}),
           dir: 'up',
           kid: keys.kid,
           iv: toB64u(iv),
@@ -231,15 +232,36 @@ function checkLinkage(
   };
 }
 
+/** Says whether the ledger holds this op scrubbed (an erased patient's, ADR-024). */
+export type ScrubbedCheck = (op: ChainedSyncOp) => boolean;
+
+/** Header offsets (from the first op) of the scrubbed ops; at most `maxScrubbedPerBatch`. */
+export function scrubbedOffsets(
+  ops: readonly ChainedSyncOp[],
+  isScrubbed: ScrubbedCheck | undefined,
+): number[] {
+  if (!isScrubbed) return [];
+  const out: number[] = [];
+  ops.forEach((op, i) => {
+    if (isScrubbed(op)) out.push(i);
+  });
+  if (out.length > SYNC_LIMITS.maxScrubbedPerBatch) {
+    throw new SyncCryptoError('bad_batch', 'Too many scrubbed ops for one batch');
+  }
+  return out;
+}
+
 /** Builds and seals one batch of this device's ops (seq-contiguous, hash-linked). */
 export async function sealBatch(
   keys: SyncKeys,
   deviceId: string,
   ops: readonly ChainedSyncOp[],
   sign: DeviceProofSigner,
+  isScrubbed?: ScrubbedCheck,
 ): Promise<Uint8Array> {
   if (ops.length > SYNC_LIMITS.maxOpsPerBatch) throw new Error('Too many ops for one batch');
   const link = checkLinkage(ops, deviceId);
+  const sc = scrubbedOffsets(ops, isScrubbed);
   const sig = await sign(
     SYNC_BATCH_SIG_PURPOSE,
     await batchSignatureBinding({ tenant: keys.tenant, deviceId, ...link }),
@@ -255,6 +277,7 @@ export async function sealBatch(
       n: ops.length,
       p: link.firstPrevHash,
       h: link.lastHash,
+      sc,
     },
     new TextEncoder().encode(JSON.stringify(body)),
   );
@@ -326,10 +349,13 @@ export async function openBatch(
   // The attestations must cover the ops exactly, end to end, each at real chain ends.
   let next = link.fromSeq;
   for (const a of atts) {
+    // Checked before any field is read: a null entry is a bad batch, not a TypeError.
+    if (a === null || typeof a !== 'object') {
+      throw new SyncCryptoError('bad_batch', 'The batch signatures do not cover it');
+    }
     const first = body.ops[a.f - link.fromSeq];
     const last = body.ops[a.to - link.fromSeq];
     if (
-      typeof a !== 'object' ||
       a.f !== next ||
       a.to < a.f ||
       !first ||
@@ -370,9 +396,11 @@ export async function sealSegment(
   deviceId: string,
   ops: readonly ChainedSyncOp[],
   atts: readonly Attestation[],
+  isScrubbed?: ScrubbedCheck,
 ): Promise<Uint8Array> {
   if (ops.length > SYNC_LIMITS.maxOpsPerBatch) throw new Error('Too many ops for one segment');
   const link = checkLinkage(ops, deviceId);
+  const sc = scrubbedOffsets(ops, isScrubbed);
   const body: BatchPlaintext = { v: 1, ops: [...ops], atts: [...atts] };
   return seal(
     keys,
@@ -384,6 +412,7 @@ export async function sealSegment(
       n: ops.length,
       p: link.firstPrevHash,
       h: link.lastHash,
+      sc,
     },
     new TextEncoder().encode(JSON.stringify(body)),
   );

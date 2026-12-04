@@ -33,8 +33,10 @@ ALLOW_TEST_LICENCE = "false"
 # again, set "false": every /v1/sync/ request then answers 503 before any Durable Object is touched.
 SYNC_ENABLED = "true"
 # Cloud sync quotas per pharmacy (ADR-026): stored MB, uploaded MB per UTC day, requests per minute.
+# The reference pharmacy (20,000 products, 2 years: 98,163 ops) is about 66 MB of sealed batches,
+# so its first full upload fits in one day.
 SYNC_TENANT_MAX_MB = "256"
-SYNC_DAILY_UPLOAD_MB = "64"
+SYNC_DAILY_UPLOAD_MB = "128"
 SYNC_RATE_PER_DEVICE_MINUTE = "60"
 SYNC_RATE_PER_TENANT_MINUTE = "240"
 

@@ -65,8 +65,26 @@ export const PAIRING_TTL_MS = 24 * 3600_000;
 const MAX_PAIRINGS = 5;
 /** An unfinished compaction is abandoned after this long. */
 export const STAGING_TTL_MS = 60 * 60_000;
+/**
+ * A rekey holds old-key writes back (retryable `rekey_in_progress`) while it shows signs of life:
+ * this long after its begin or its last part. Another till's compaction counts as under way
+ * (`compaction_busy`) for as long.
+ */
+export const REKEY_LEASE_MS = 5 * 60_000;
+/**
+ * Compaction budget (ADR-026, "Relay lifecycle"). Sized from the reference pharmacy (20,000
+ * products, 2 years of sales: 98,163 ops, about 66 MB as sealed batches): a base is at most what
+ * the pharmacy stores now plus a quarter plus `COMPACT_SLACK_BYTES`; a day allows three full
+ * bases (a compaction and two retries) and `COMPACT_BEGINS_PER_DAY` begins.
+ */
+export const COMPACT_BEGINS_PER_DAY = 8;
+export const COMPACT_SLACK_BYTES = 16 * 1024 * 1024;
+/** Erased ops the relay remembers (one erasure is a handful of ops). */
+export const MAX_ERASED = 10_000;
 /** Deleting an abandoned epoch: rows per alarm run, and the pause between runs. */
 const GC_BATCH = 512;
+/** Keys per storage delete call (the KV API's limit). */
+const DELETE_BATCH = 128;
 const GC_STEP_MS = 1_000;
 /** Housekeeping (expired counters, nonces, tickets, pairings) runs at most this often. */
 const PURGE_EVERY_MS = 15 * 60_000;
@@ -88,6 +106,15 @@ interface Meta {
   dayBytes: number;
   /** Epochs whose rows are being deleted (after a compaction, a rekey or a wipe). */
   garbage?: string[];
+  /** Compactions begun and base bytes uploaded on `day` (UTC). */
+  cday?: { day: string; begins: number; bytes: number };
+  /** The last committed compaction: a retried commit (a lost reply) gets the same answer. */
+  lastCommit?: { id: string; cursor: string; epoch: string };
+}
+
+/** Ops a compaction scrubbed (device, seq): kept across compactions and wipes. */
+interface ErasedRow {
+  list: [string, number][];
 }
 
 /** A compaction (or rekey) being uploaded: its base goes straight into `epoch`, unseen. */
@@ -102,7 +129,13 @@ interface StagingRow {
   /** Per device, where the base reached (seq and hash of its last op). */
   devices: Record<string, { to: number; h: string }>;
   bytes: number;
+  /** At most this many bytes of base (what the pharmacy stored at begin, plus room). */
+  cap: number;
   startedAt: number;
+  /** The last sign of life (begin or a part): the rekey lease and `compaction_busy` run from it. */
+  touchedAt: number;
+  /** The till compacting. */
+  device: string;
 }
 
 interface BatchRow {
@@ -171,6 +204,9 @@ const fail = (
   ...(high !== undefined ? { high } : {}),
   ...(highHash !== undefined ? { highHash } : {}),
 });
+
+const rekeyBusy = (): Fail =>
+  fail(409, 'rekey_in_progress', "The pharmacy's sync key is being changed. Try again shortly.");
 
 /** The `prevHash` of every device's first op (`@dawa/core` GENESIS_HASH). */
 const GENESIS_HASH = '0'.repeat(64);
@@ -259,6 +295,54 @@ export class TenantSyncCore {
     return u <= UNAUTH_PER_MINUTE;
   }
 
+  /**
+   * True while a rekey is under way (its staging is under another key than the pharmacy's and
+   * showed signs of life within `REKEY_LEASE_MS`): old-key writes wait, so the base cannot go
+   * stale under a till that keeps pushing. The lease lapses by itself if the rekeying till goes.
+   */
+  private async rekeyFrozen(tx: SyncStorage, meta: Meta, now: number): Promise<boolean> {
+    if (meta.kid === null) return false;
+    const st = await tx.get<StagingRow>('S');
+    return (
+      st !== undefined &&
+      st.kid !== meta.kid &&
+      now - st.touchedAt <= REKEY_LEASE_MS &&
+      now - st.startedAt <= STAGING_TTL_MS
+    );
+  }
+
+  /**
+   * A refusal if seqs `f..to` of `device` hold an op a compaction recorded as erased that the
+   * batch header does not list as scrubbed (`sc`): the sender has not ingested the erasure, and
+   * would upload the original again (after a wipe, or into a new base).
+   */
+  private async unlistedErased(
+    tx: SyncStorage,
+    device: string,
+    f: number,
+    to: number,
+    sc: readonly number[] | undefined,
+  ): Promise<Fail | null> {
+    const row = await tx.get<ErasedRow>('E');
+    if (!row || row.list.length === 0) return null;
+    const listed = new Set((sc ?? []).map((i) => f + i));
+    for (const [d, seq] of row.list) {
+      if (d === device && seq >= f && seq <= to && !listed.has(seq)) {
+        return fail(
+          409,
+          'erased_op',
+          'This batch holds data that was erased. Sync the erasure into this till first.',
+        );
+      }
+    }
+    return null;
+  }
+
+  /** The sync key id this pharmacy writes under (null until the first write). */
+  async kid(now: number): Promise<string | null> {
+    return (await this.meta(now)).kid;
+  }
+
   /** The head as a cursor string. */
   async head(now: number): Promise<string> {
     const m = await this.meta(now);
@@ -316,6 +400,7 @@ export class TenantSyncCore {
       if (meta.kid !== null && meta.kid !== h.kid) {
         return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
       }
+      if (await this.rekeyFrozen(tx, meta, now)) return rekeyBusy();
       const high = meta.heads[device] ?? 0;
       const highHash = meta.hashes?.[device];
       if (h.to <= high) {
@@ -358,6 +443,8 @@ export class TenantSyncCore {
       if (expected !== undefined && h.p !== expected) {
         return fail(409, 'fork', "This batch does not continue the device's chain", high, highHash);
       }
+      const unlisted = await this.unlistedErased(tx, device, h.f, h.to, h.sc);
+      if (unlisted !== null) return unlisted;
       if (meta.usedBytes + bytes.length > this.quotas.tenantMaxBytes) {
         return fail(413, 'quota_exceeded', 'The pharmacy has used all its cloud storage');
       }
@@ -510,6 +597,8 @@ export class TenantSyncCore {
     key: string,
     bytes: Uint8Array,
     now: number,
+    /** For a snapshot: the epoch its ledger has ingested through (null: unknown). */
+    ingestedEpoch: string | null = null,
   ): Promise<{ ok: true; size: number } | Fail> {
     if (!BLOB_KEY_RE.test(key)) return fail(400, 'invalid_request', 'Not a valid file name');
     if (bytes.length > SYNC_LIMITS.maxBlobBytes)
@@ -531,6 +620,20 @@ export class TenantSyncCore {
       const meta = await this.meta(now, tx);
       if (meta.kid !== null && meta.kid !== h.kid) {
         return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
+      }
+      if (await this.rekeyFrozen(tx, meta, now)) return rekeyBusy();
+      if (
+        key.startsWith('snapshot/') &&
+        ingestedEpoch !== meta.epoch &&
+        ((await tx.get<ErasedRow>('E'))?.list.length ?? 0) > 0
+      ) {
+        // Data was erased: a snapshot from a till that has not ingested this epoch (and so,
+        // perhaps, the erasure) may still hold it.
+        return fail(
+          409,
+          'erased_op',
+          "Catch up with the pharmacy's other tills before sending a snapshot",
+        );
       }
       const prior = await tx.get<BlobRow>(blobKey(key));
       if (prior && prior.d !== device) {
@@ -593,38 +696,72 @@ export class TenantSyncCore {
 
   // ------------------------------------------------------------ compaction, rekey, wipe
 
+  /** The pharmacy's compaction counters for today. */
+  private compactDay(meta: Meta): { day: string; begins: number; bytes: number } {
+    return meta.cday?.day === meta.day ? meta.cday : { day: meta.day, begins: 0, bytes: 0 };
+  }
+
+  /** The most one base may hold: what the pharmacy stores now, a quarter more, and some room. */
+  private baseCap(meta: Meta): number {
+    return Math.min(
+      this.quotas.tenantMaxBytes,
+      Math.ceil(meta.usedBytes * 1.25) + COMPACT_SLACK_BYTES,
+    );
+  }
+
+  /** Base bytes a pharmacy may upload in a day: three full bases (a compaction, two retries). */
+  private compactDayAllowance(meta: Meta): number {
+    return 3 * this.baseCap(meta);
+  }
+
   /**
-   * Starts a compaction (or a rekey): a till will upload a base that replaces this epoch's batches
-   * up to `upTo`, sealed under key `kid` (another kid is a rekey). Any earlier, unfinished one is
-   * abandoned. The base is written straight into a new epoch nobody sees until `commitCompaction`.
+   * Starts a compaction (or a rekey) by `device`: a till will upload a base that replaces this
+   * epoch's batches up to the current head (returned as `upTo`), sealed under key `kid` (another
+   * kid is a rekey: old-key writes wait from now on). The base is written straight into a new
+   * epoch nobody sees until `commitCompaction`. Another till's compaction still under way is
+   * left alone (`compaction_busy`, retryable); an abandoned one is dropped. At most
+   * `COMPACT_BEGINS_PER_DAY` a day.
    */
   async beginCompaction(
-    upToText: string,
+    device: string,
     kid: string,
     now: number,
-  ): Promise<{ ok: true; id: string } | Fail> {
+  ): Promise<{ ok: true; id: string; upTo: string } | Fail> {
     if (!KID_RE.test(kid)) return fail(400, 'invalid_request', 'Bad key id');
     const r = await this.store.transaction(async (tx) => {
       const meta = await this.meta(now, tx);
-      const upTo = parseCursor(upToText);
-      if (!upTo || (upTo.epoch !== null && upTo.epoch !== meta.epoch) || upTo.n > meta.head) {
-        return fail(409, 'cursor_ahead', 'This cursor is not from this relay');
+      const cday = this.compactDay(meta);
+      if (cday.begins >= COMPACT_BEGINS_PER_DAY) {
+        return fail(429, 'rate_limited', 'Too many compactions today. It continues tomorrow.');
       }
       const prior = await tx.get<StagingRow>('S');
-      if (prior) meta.garbage = [...(meta.garbage ?? []), prior.epoch];
+      if (
+        prior &&
+        prior.device !== device &&
+        now - prior.touchedAt <= REKEY_LEASE_MS &&
+        now - prior.startedAt <= STAGING_TTL_MS
+      ) {
+        return fail(409, 'compaction_busy', 'Another till is compacting. Try again shortly.');
+      }
+      // An abandoned staging that wrote nothing leaves nothing to delete.
+      if (prior && prior.next > 1) meta.garbage = [...(meta.garbage ?? []), prior.epoch];
       const row: StagingRow = {
         id: newEpoch() + newEpoch(),
         epoch: newEpoch(),
-        upTo: upTo.n,
+        upTo: meta.head,
         kid,
         next: 1,
         devices: {},
         bytes: 0,
+        cap: this.baseCap(meta),
         startedAt: now,
+        touchedAt: now,
+        device,
       };
+      meta.cday = { ...cday, begins: cday.begins + 1 };
       await tx.put('S', row);
       await tx.put('m', meta);
-      return { ok: true as const, id: row.id };
+      return { ok: true as const, id: row.id, upTo: formatCursor(meta.epoch, meta.head) };
     });
     await this.scheduleGc(now);
     return r;
@@ -639,7 +776,8 @@ export class TenantSyncCore {
   /**
    * One part of the base: a sealed segment of one device's ops (any device: the compacting till
    * re-seals everyone's, carrying the original device signatures inside). Per device the parts
-   * must continue the chain from genesis by seq and hash, exactly like batches.
+   * must continue the chain from genesis by seq and hash, exactly like batches. Counted against
+   * the base's cap and the day's compaction allowance.
    */
   async compactionPart(
     id: string,
@@ -660,8 +798,15 @@ export class TenantSyncCore {
       if (h.f !== prev.to + 1 || h.p !== prev.h) {
         return fail(409, 'fork', "The base does not continue this device's chain", prev.to);
       }
-      if (st.bytes + bytes.length > this.quotas.tenantMaxBytes) {
-        return fail(413, 'quota_exceeded', 'The pharmacy has used all its cloud storage');
+      const unlisted = await this.unlistedErased(tx, h.d, h.f, h.to, h.sc);
+      if (unlisted !== null) return unlisted;
+      if (st.bytes + bytes.length > st.cap) {
+        return fail(413, 'quota_exceeded', 'The base is larger than what the pharmacy stores');
+      }
+      const meta = await this.meta(now, tx);
+      const cday = this.compactDay(meta);
+      if (cday.bytes + bytes.length > this.compactDayAllowance(meta)) {
+        return fail(429, 'quota_exceeded', 'Too much was compacted today. It continues tomorrow.');
       }
       const n = st.next;
       const chunks = await this.writeChunks(tx, (k) => chunkKey(st.epoch, n, k), bytes);
@@ -679,7 +824,10 @@ export class TenantSyncCore {
       st.next = n + 1;
       st.devices = { ...st.devices, [h.d]: { to: h.to, h: h.h } };
       st.bytes += bytes.length;
+      st.touchedAt = now;
       await tx.put('S', st);
+      meta.cday = { ...cday, bytes: cday.bytes + bytes.length };
+      await tx.put('m', meta);
       return { ok: true as const, n };
     });
   }
@@ -688,17 +836,26 @@ export class TenantSyncCore {
    * Swaps the base in, in one transaction: checks that for every device the base ends exactly
    * where the chain continues (into the batches pushed since `upTo`, or at the device's head),
    * copies those later batches after the base, deletes every blob (they may hold erased data, or
-   * be under the old key), and flips to the new epoch. The old epoch's rows are deleted afterwards
-   * by the alarm. A rekey needs nothing pushed since it began (its tail would be under the old key).
+   * be under the old key), records the ops the base scrubbed (`erased`, so an unscrubbed copy is
+   * refused from now on), and flips to the new epoch. The old epoch's rows are deleted afterwards
+   * by the alarm. A rekey needs nothing pushed under the old key since it began (its lease holds
+   * such writes back while it is alive). A retried commit of the same id gets the same answer.
    */
   async commitCompaction(
     id: string,
+    erased: readonly { d: string; s: number }[],
     now: number,
   ): Promise<{ ok: true; cursor: string; epoch: string } | Fail> {
     const r = await this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
-      if (!st) return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
       const meta = await this.meta(now, tx);
+      if (!st) {
+        const last = meta.lastCommit;
+        if (last?.id === id && last.epoch === meta.epoch) {
+          return { ok: true as const, cursor: last.cursor, epoch: last.epoch };
+        }
+        return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
+      }
       const tailRows = [
         ...(
           await tx.list<BatchRow>({
@@ -728,6 +885,11 @@ export class TenantSyncCore {
           return stale("The base does not end at a device's head. Start again.");
         }
       }
+      for (const e of erased) {
+        if ((st.devices[e.d]?.to ?? 0) < e.s) {
+          return fail(400, 'invalid_request', 'An erased op is not in the base');
+        }
+      }
       let n = st.next;
       let bytes = st.bytes;
       for (const row of tailRows) {
@@ -750,6 +912,21 @@ export class TenantSyncCore {
         n++;
       }
       await this.deleteAllBlobs(tx);
+      if (erased.length > 0) {
+        const row = (await tx.get<ErasedRow>('E')) ?? { list: [] };
+        const seen = new Set(row.list.map(([d, q]) => `${d}\u0000${String(q)}`));
+        for (const e of erased) {
+          const k = `${e.d}\u0000${String(e.s)}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            row.list.push([e.d, e.s]);
+          }
+        }
+        // Bounded: the oldest records go first (they are the likeliest to be everywhere by now).
+        if (row.list.length > MAX_ERASED) row.list = row.list.slice(-MAX_ERASED);
+        await tx.put<ErasedRow>('E', row);
+      }
+      const cursor = formatCursor(st.epoch, n - 1);
       const next: Meta = {
         ...meta,
         epoch: st.epoch,
@@ -757,10 +934,11 @@ export class TenantSyncCore {
         usedBytes: bytes,
         kid: st.kid,
         garbage: [...(meta.garbage ?? []), meta.epoch],
+        lastCommit: { id, cursor, epoch: st.epoch },
       };
       await tx.put('m', next);
       await tx.delete('S');
-      return { ok: true as const, cursor: formatCursor(st.epoch, n - 1), epoch: st.epoch };
+      return { ok: true as const, cursor, epoch: st.epoch };
     });
     await this.scheduleGc(now);
     return r;
@@ -769,28 +947,33 @@ export class TenantSyncCore {
   /**
    * Wipes the pharmacy's cloud copy: every batch, blob, pairing and compaction in progress; the
    * storage is freed (by the alarm) and counted back at once. Kept: the licence revision mark and
-   * the newest licence (so a removed device stays out) and single-use nonces. A new epoch starts:
-   * tills start over, and pushing again from their ledgers rebuilds the copy.
+   * the newest licence (so a removed device stays out), single-use nonces, the record of erased
+   * ops (an unscrubbed copy is still refused) and the sync key id, unless `forgetKey` (the owner
+   * is pairing the tills with a new key). A new epoch starts: tills start over, and pushing again
+   * from their ledgers rebuilds the copy.
    */
-  async wipe(now: number): Promise<{ epoch: string }> {
+  async wipe(now: number, forgetKey = false): Promise<{ epoch: string }> {
     const r = await this.store.transaction(async (tx) => {
       const meta = await this.meta(now, tx);
       const garbage = [...(meta.garbage ?? []), meta.epoch];
       const st = await tx.get<StagingRow>('S');
-      if (st) garbage.push(st.epoch);
+      if (st && st.next > 1) garbage.push(st.epoch);
       await tx.delete('S');
       await this.deleteAllBlobs(tx);
       const pairings = [...(await tx.list({ prefix: 'P:' })).keys()];
-      if (pairings.length > 0) await tx.delete(pairings);
+      for (let i = 0; i < pairings.length; i += DELETE_BATCH) {
+        await tx.delete(pairings.slice(i, i + DELETE_BATCH));
+      }
       const fresh: Meta = {
         epoch: newEpoch(),
         head: 0,
         heads: {},
         usedBytes: 0,
-        kid: null,
+        kid: forgetKey ? null : meta.kid,
         day: meta.day,
         dayBytes: meta.dayBytes,
         garbage,
+        ...(meta.cday ? { cday: meta.cday } : {}),
       };
       await tx.put('m', fresh);
       return { epoch: fresh.epoch };
@@ -802,7 +985,9 @@ export class TenantSyncCore {
   private async deleteAllBlobs(tx: SyncStorage): Promise<void> {
     for (const prefix of ['B:', 'C:']) {
       const keys = [...(await tx.list({ prefix })).keys()];
-      for (let i = 0; i < keys.length; i += 128) await tx.delete(keys.slice(i, i + 128));
+      for (let i = 0; i < keys.length; i += DELETE_BATCH) {
+        await tx.delete(keys.slice(i, i + DELETE_BATCH));
+      }
     }
   }
 
@@ -829,8 +1014,9 @@ export class TenantSyncCore {
   }
 
   /**
-   * Deletes some rows of the oldest abandoned epoch. True while garbage remains. Also abandons a
-   * compaction that was started but never finished.
+   * Deletes up to `GC_BATCH` rows of abandoned epochs, oldest first (several small epochs in one
+   * run). True while garbage remains. Also abandons a compaction that was started but never
+   * finished.
    */
   async gcStep(now: number): Promise<boolean> {
     const st = await this.store.get<StagingRow>('S');
@@ -838,25 +1024,36 @@ export class TenantSyncCore {
     if (!meta) return false;
     const garbage = [...(meta.garbage ?? [])];
     if (st && now - st.startedAt > STAGING_TTL_MS) {
-      garbage.push(st.epoch);
+      if (st.next > 1) garbage.push(st.epoch);
       await this.store.delete('S');
     }
-    const e = garbage[0];
-    if (e === undefined) {
-      if (garbage.length !== (meta.garbage ?? []).length)
-        await this.store.put('m', { ...meta, garbage });
-      return false;
-    }
     let deleted = 0;
-    for (const prefix of [`b:${e}:`, `c:${e}:`, `r:${e}:`]) {
-      const keys = [...(await this.store.list({ prefix, limit: GC_BATCH - deleted })).keys()];
-      if (keys.length > 0) await this.store.delete(keys);
-      deleted += keys.length;
-      if (deleted >= GC_BATCH) break;
+    while (garbage.length > 0 && deleted < GC_BATCH) {
+      const e = garbage[0] as string;
+      let rest = false;
+      for (const prefix of [`b:${e}:`, `c:${e}:`, `r:${e}:`]) {
+        const want = GC_BATCH - deleted;
+        const keys = [...(await this.store.list({ prefix, limit: want })).keys()];
+        for (let i = 0; i < keys.length; i += DELETE_BATCH) {
+          await this.store.delete(keys.slice(i, i + DELETE_BATCH));
+        }
+        deleted += keys.length;
+        if (keys.length === want) {
+          rest = true;
+          break;
+        }
+      }
+      if (rest) break;
+      garbage.shift();
     }
-    if (deleted < GC_BATCH) garbage.shift();
-    const latest = (await this.store.get<Meta>('m')) ?? meta;
-    await this.store.put('m', { ...latest, garbage });
+    if (garbage.length !== (meta.garbage ?? []).length || deleted > 0) {
+      const latest = (await this.store.get<Meta>('m')) ?? meta;
+      // Only drop what this run finished: a compaction may have added an epoch meanwhile.
+      const finished = (meta.garbage ?? []).filter((e) => !garbage.includes(e));
+      const kept = (latest.garbage ?? []).filter((e) => !finished.includes(e));
+      const added = garbage.filter((e) => !kept.includes(e));
+      await this.store.put('m', { ...latest, garbage: [...kept, ...added] });
+    }
     return garbage.length > 0;
   }
 
@@ -990,7 +1187,9 @@ export class TenantSyncCore {
         if (row.exp !== null && row.exp <= now) dead.push(k);
         else if (row.exp !== null) left = true;
       }
-      for (let i = 0; i < dead.length; i += 128) await this.store.delete(dead.slice(i, i + 128));
+      for (let i = 0; i < dead.length; i += DELETE_BATCH) {
+        await this.store.delete(dead.slice(i, i + DELETE_BATCH));
+      }
     }
     return left ? now + PURGE_EVERY_MS : null;
   }

@@ -131,7 +131,7 @@ describe('compaction (purge of erased data from the relay)', () => {
     await a.push(await chain('dev-1', 1, 3));
     const heads = (await a.heads()) as HeadsResponse;
     const send = async (path: string, body: Uint8Array) =>
-      rig.send(await rig.req({ method: 'POST', path, body }));
+      rig.send(await rig.req({ method: 'POST', path, body, kid: keys.kid }));
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
     const keys = await (await import('@dawa/sync')).deriveSyncKeys(key, TENANT);
     const begin = await send('/v1/sync/compact/begin', json({ upTo: heads.head, kid: keys.kid }));
@@ -165,7 +165,7 @@ describe('compaction (purge of erased data from the relay)', () => {
     const heads = (await a.heads()) as HeadsResponse;
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
     const send = async (path: string, body: Uint8Array) =>
-      rig.send(await rig.req({ method: 'POST', path, body }));
+      rig.send(await rig.req({ method: 'POST', path, body, kid: keys.kid }));
     const { id } = (await (
       await send('/v1/sync/compact/begin', json({ upTo: heads.head, kid: keys.kid }))
     ).json()) as { id: string };
@@ -288,7 +288,8 @@ describe('head beacons (a relay withholding batches from one till)', () => {
     const key = newSyncKey();
     const a = await rig.client('dev-1', key);
     const b = await rig.client('dev-2', key);
-    const ops = await chain('dev-1', 1, 6);
+    const ops = await chain('dev-1', 1, 8);
+    await a.push(ops.slice(0, 6));
     await a.publishBeacon({ 'dev-1': { seq: 6, hash: ops[5]!.hash } });
     // Till B has dev-1 only to seq 4 (the relay held 5-6 back from it), and nothing is wrong yet.
     const localB = {
@@ -300,6 +301,12 @@ describe('head beacons (a relay withholding batches from one till)', () => {
     expect(await b.compareBeacons(localB)).toEqual([
       { kind: 'behind', device: 'dev-1', reportedBy: 'dev-1', seq: 6, mine: 4 },
     ]);
+    // Till A has ops it has not pushed (offline, over quota): the relay holds nothing more, so
+    // nothing is being withheld from B.
+    const localB6 = { ...localB, headOf: () => ({ seq: 6, hash: ops[5]!.hash }) };
+    await a.publishBeacon({ 'dev-1': { seq: 8, hash: ops[7]!.hash } });
+    rig.clock.now += 11 * 60_000;
+    expect(await b.compareBeacons(localB6)).toEqual([]);
     // Till B has a different op at seq 3 than till A saw: a fork.
     await a.publishBeacon({ 'dev-1': { seq: 3, hash: ops[2]!.hash } });
     const forked = {
@@ -314,5 +321,30 @@ describe('head beacons (a relay withholding batches from one till)', () => {
     await expect(
       b.putBlob(await beaconKeyFor('dev-1'), new TextEncoder().encode('{}'), Date.now()),
     ).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('head beacons: own beacon rolled back or gone', () => {
+  it('reports a missing own beacon, but not after a compaction deleted every blob', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const a = await rig.client('dev-1', newSyncKey());
+    const ops = await chain('dev-1', 1, 2);
+    await a.push(ops);
+    const local = {
+      headOf: () => ({ seq: 2, hash: ops[1]!.hash }),
+      hashAt: (_d: string, seq: number) => ops[seq - 1]!.hash,
+    };
+    await a.publishBeacon({ 'dev-1': { seq: 2, hash: ops[1]!.hash } });
+    expect(await a.compareBeacons(local)).toEqual([]);
+    // The relay drops it (or serves this till a view without it).
+    const map = rig.ns.states.get(NAME)!.map;
+    for (const k of [...map.keys()]) if (k.includes('beacon/')) map.delete(k);
+    expect(await a.compareBeacons(local)).toEqual([
+      { kind: 'missing', device: 'dev-1', reportedBy: 'dev-1', seq: 0 },
+    ]);
+    // A compaction deletes every blob on purpose: no finding until the till writes again.
+    await a.publishBeacon({ 'dev-1': { seq: 2, hash: ops[1]!.hash } });
+    await a.compact();
+    expect(await a.compareBeacons(local)).toEqual([]);
   });
 });

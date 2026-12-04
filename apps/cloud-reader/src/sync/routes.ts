@@ -37,7 +37,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   pairing: { methods: ['POST'], limit: 256 },
   'compact/begin': { methods: ['POST'], limit: 256 },
   'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
-  'compact/commit': { methods: ['POST'], limit: 0 },
+  'compact/commit': { methods: ['POST'], limit: 64 * 1024 },
   wipe: { methods: ['POST'], limit: 256 },
   blobs: { methods: ['GET'], limit: 0 },
 };
