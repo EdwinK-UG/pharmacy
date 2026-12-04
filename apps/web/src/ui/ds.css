@@ -2053,3 +2053,14 @@ button:hover:not(:disabled):is(
     box-shadow: none;
   }
 }
+
+/* UI2: surfaces added after the refresh proposal (batch-merge note): the same amber pair as the
+   warning button and status chips, readable in light and dark. */
+.border-amber-500,
+.border-amber-700 {
+  border-color: var(--st-low);
+}
+.bg-amber-700:not(.ds-dot) {
+  background-color: var(--button-warm-bg);
+  color: var(--button-warm-fg);
+}
