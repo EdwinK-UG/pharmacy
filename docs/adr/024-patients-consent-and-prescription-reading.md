@@ -34,7 +34,7 @@ Five ops (`packages/core/src/ops.ts`), all through the command bus, all in the a
 Projections: `patients` (one row, three consent flags each with who and when), `patient_contacts`,
 and `sales.patient_id` (migration 9). Rebuilding the projections from the ops gives the same rows.
 
-### 2. Permissions (PLAN §2.1; Q97)
+### 2. Permissions (PLAN §2.1; Q98)
 
 | | lookup | view | edit | erase |
 |---|---|---|---|---|

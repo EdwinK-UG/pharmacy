@@ -239,11 +239,13 @@ optional module (Phase 3). **[VALIDATE]** Use URA's current System-to-System gui
 | Cloud sync, owner mobile dashboard, multi-branch | Phase 3 | |
 | EFRIS, mobile money integration | Phase 3 | |
 | Assisted dispensing: guideline dosing, contraindications, duplicates, allergies, interactions (§9) | Phase 2 (priority drug list) | More packs, generated cited answers (Phase 4) |
+| Finance Lite (expenses, P&L, statement matching) and HR Lite, paid add-ons (§12.3) | Phase 5 (planned) | Payroll, live bank/MoMo sync |
 
 ### 2.3 Non-goals (for now)
 
-- Wholesale/distribution ERP, manufacturing, full accounting (export to accounting tools
-  instead), and hospital in-patient pharmacy.
+- Wholesale/distribution ERP, manufacturing, and hospital in-patient pharmacy. Full accounting
+  stays an export to accounting tools, but Finance Lite and HR Lite are planned paid add-ons
+  (§12.3).
 - Training our own foundation model. We use open-weight models and may fine-tune them.
 
 ---
@@ -1525,6 +1527,7 @@ rule("UG.cap206.s24.classified_book", {
 | SMS (alerts, refill reminders, receipts) | 2 | Gateway plugin interface (e.g. Africa's Talking or a local aggregator). Client's account or resold credits. |
 | Insurance/corporate schemes | 4 | Member capture, co-pay split, claim export |
 | Accounting export | 3 | CSV/Excel, QuickBooks-compatible |
+| Finance Lite and HR Lite add-ons | 5 | Licence-flag modules (`finance-lite`, `hr-lite`); builds on the Phase 1 MoMo statement import; live bank/MoMo sync later **[VALIDATE]** (§12.3) |
 | Supplier e-invoices | 4 | Publish an open JSON invoice schema so wholesalers can send structured invoices (or a QR on paper invoices). Once suppliers adopt it, no OCR is needed. **This is our long-term network effect.** |
 | WhatsApp Business orders | 3 | Meta WhatsApp Business Platform (Cloud API), the pharmacy's own number and Meta account. Messages arrive through our cloud relay into an Orders inbox in the app (§12.1). |
 | Pharmacy web shop on the pharmacy's own domain | 3 | One shared storefront service; each pharmacy publishes its catalogue and connects its own domain. Orders land in the same Orders inbox (§12.2). |
@@ -1594,6 +1597,70 @@ Owner request, December 2026. Planned for Phase 3, together with §12.1.
     sold online.
   - **[VALIDATE]** Check the NDA's position on online sale and advertising of medicines before
     launch.
+
+### 12.3 Planned add-on modules: Finance Lite and HR Lite
+
+The pilot pharmacists asked for a "360° ERP" with modules that clients pay for separately.
+Planned after cloud sync (phone + PC) and LAN/no-internet sync are in place.
+
+- **Delivery.**
+  - Each module is sold as a licence feature (§14.4) and unlocked per pharmacy by a `features`
+    flag, the same way as `cloud-reading` (granted with `--cloud-reading`, see
+    docs/pilot/LICENSING.md).
+  - Proposed names: `finance-lite` and `hr-lite`. Feature names are hyphenated in the code, so
+    the underscore examples in §14.4 are older and should be read that way.
+  - Each needs an issue-time option like `--cloud-reading`. `DEFAULT_FEATURES` stays unchanged.
+  - There is no separate installer. The module's screens and reports appear when the flag is set.
+- **Finance Lite.**
+  - Expenses with categories and a receipt photo.
+  - Daily and monthly profit and loss, using the batch-cost gross profit we already compute (§11.4).
+  - Money in and out by tender (cash, MoMo, bank), built on the shift/Z-report tender totals.
+  - Payables (suppliers) and receivables (customer and wholesale credit, §10) summaries.
+- **Statement matching.**
+  - **Core vs add-on.** The §12 Phase 1 MoMo item (record the reference and a basic statement
+    import for reconciliation) stays in core. Finance Lite adds bank statements, auto-matching
+    to takings and payments, and shortfall flags; it builds on that import.
+  - Import bank and MoMo statements as CSV/XLSX. Auto-match deposits to shift/day takings and
+    supplier payments. Flag unmatched items and shortfalls for a person to resolve. Nothing is
+    posted without a person's confirmation.
+  - **PDF/image statements are new work, not the current reader.** ADR-022's Worker has only
+    pack and invoice endpoints that take JPEG photos. Statements need:
+    - a new cloud-reader endpoint (PDF or page-image input) with its own prompt and its own
+      sanity checks (running balance adds up, dates in range);
+    - its own entitlement and allowance logic;
+    - a new ADR, or an ADR-022 amendment, **before it is built**.
+  - **Gating and consent.** Statement reading needs both `finance-lite` and `cloud-reading`.
+    It reuses ADR-022's privacy model (key on the Worker, nothing stored or logged by us,
+    offline switch), but unlike invoice reading, which is on by default with a one-time
+    notice, it is **opt-in and off until the owner turns it on**, with its own notice
+    (Anthropic processes the document; statements carry counterparty names and MoMo numbers,
+    which are third-party personal data, covered by the DPPA notice). Only the statement
+    document is sent, never Finance or HR data.
+- **Live bank sync.** Later, **[VALIDATE]**. Few Ugandan banks offer open APIs to SMEs, and each
+  needs its own agreement. The MTN MoMo and Airtel Money APIs are more realistic. Statement
+  import comes first.
+- **HR Lite.**
+  - Staff records.
+  - Attendance. At first it is only a hint derived from the user sign-ins and cash shifts the
+    app already records (these are not clock-in/out). An explicit clock-in/out comes later.
+  - Leave requests and balances.
+  - Reminders before a pharmacist's or staff member's professional (practising) licence expires.
+  - **Privacy.**
+    - Staff personal data falls under the DPPA. Access is limited by role (a new permission,
+      owner only by default).
+    - Reads of a staff record are audited the same way as reads of patient health fields (§13),
+      in the access log, since the ledger records changes only.
+- **Sync and retention.** Staff and finance data syncs through the planned encrypted cloud
+  sync like everything else, and is covered by the same DPPA notice and retention rules (§13).
+  It is not shown on the owner mobile dashboard unless the owner's role has the permission.
+- **Payroll.** Later, after HR Lite: gross-to-net with PAYE and NSSF, and payslips. The tax
+  rules and rates must be confirmed **[VALIDATE]** and the output signed off by an accountant
+  before release.
+- **Full accounting stays out of scope.** We export to QuickBooks/Xero (CSV/Excel, §12). A
+  vendor reports a Xero–EFRIS integration for Uganda (see Sources) **[VALIDATE]**, which could
+  serve clients who need a ledger.
+- **Order.** Finance Lite and statement matching, then HR Lite, then payroll.
+- **Pricing.** Per module, TBD **[VALIDATE]** (§17).
 
 ---
 
@@ -1778,6 +1845,7 @@ and it must include a way to collect those fixtures.
 | **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding; stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customer credit (retail patients arrived early, in PT1); **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
 | **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; **WhatsApp Business orders inbox (§12.1) and pharmacy web shop on own domain (§12.2)**; T2 local VLM; T3 hosted inference (opt-in); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
 | **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures; supplier e-invoice network; pill-counting R&D | |
+| **5: Paid add-on modules** | starts after cloud sync (Phase 3) and LAN sync (Phase 2); can run in parallel with Phase 4 | Finance Lite + statement matching, then HR Lite, then payroll, each unlocked by a licence feature flag (§12.3); new cloud-reader endpoint for PDF statements, after its ADR; live bank/MoMo sync **[VALIDATE]** | Pilot pharmacy reconciles a month of MoMo/bank statements to shift takings; module pricing agreed |
 
 ---
 
@@ -1878,6 +1946,8 @@ and it must include a way to collect those fixtures.
    NDA/NDHPA private-pharmacy GPP checklist, and any NDHPA 2026 regulations.
 8. **Product brand name and domain** (needed for the licensing service, cloud and trademark
    registration).
+9. **Add-on module pricing** (Finance Lite, HR Lite, payroll), and which banks and MoMo APIs to
+   integrate first (§12.3).
 
 ---
 
