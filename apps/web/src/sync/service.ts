@@ -1,0 +1,229 @@
+/**
+ * Keeps this device in step with the pharmacy's other devices (ADR-025): runs `SyncEngine` rounds
+ * when there is something to do, and publishes a status the header and the Devices screen show.
+ *
+ * When a round runs:
+ *  - soon after start, and every 20 s while the page is visible and online;
+ *  - when the browser comes back online, or the page becomes visible again;
+ *  - shortly after this device writes (`nudge()`, debounced), so a sale reaches the phone quickly;
+ *  - when the relay says another device sent something (`subscribe`, when the relay offers it).
+ *
+ * Nothing here decides what is applied: the engine and the core's verified ingest do. A failed round
+ * (no internet, the relay down) only marks the status "offline" and is retried; selling never waits.
+ */
+import type { CommandBus } from '@dawa/core';
+import { SyncEngine, type OpRelay, type SyncBlock } from '@dawa/sync';
+import { useSyncExternalStore } from 'react';
+
+export interface SyncStatus {
+  /** `off`: sync is not set up on this device (`reason` says why, in plain words). */
+  state: 'off' | 'idle' | 'syncing';
+  reason?: string;
+  /** Wall time (ms) of the last round that finished without a block. */
+  lastSyncedAt: number | null;
+  /** This device's changes the cloud does not have yet. */
+  pending: number;
+  /** The last round could not reach the cloud. */
+  offline: boolean;
+  block: SyncBlock | null;
+  /** Ops received in the round in progress (shown while a new device catches up). */
+  received: number;
+}
+
+/** A relay plus the optional "something new" signal (WebSocket). */
+export interface LiveRelay extends OpRelay {
+  subscribe?(onNew: () => void): () => void;
+}
+
+const OFF: SyncStatus = {
+  state: 'off',
+  reason: 'Not set up on this device',
+  lastSyncedAt: null,
+  pending: 0,
+  offline: false,
+  block: null,
+  received: 0,
+};
+
+const INTERVAL_MS = 20_000;
+const NUDGE_MS = 1_500;
+
+let status: SyncStatus = OFF;
+const listeners = new Set<() => void>();
+const changeListeners = new Set<() => void>();
+
+function publish(next: Partial<SyncStatus>): void {
+  status = { ...status, ...next };
+  for (const l of listeners) l();
+}
+
+export function getSyncStatus(): SyncStatus {
+  return status;
+}
+
+export function useSyncStatus(): SyncStatus {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getSyncStatus,
+    getSyncStatus,
+  );
+}
+
+/** Called after a round brought other devices' changes in (screens refresh stock and catalogue). */
+export function onRemoteChanges(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+/** Device ids that must never sync: the fixed fallback used when the browser keeps no data. */
+export function unsyncableDeviceId(deviceId: string): string | null {
+  if (deviceId === 'dev-web-local') {
+    return 'This browser does not let the app keep data, so this device cannot sync. Use a normal (not private) window, or the installed app.';
+  }
+  return null;
+}
+
+export interface SyncServiceDeps {
+  db: ConstructorParameters<typeof SyncEngine>[0];
+  bus: CommandBus;
+  deviceId: string;
+  relay: LiveRelay;
+  now?: () => number;
+  /** For tests: no timers or window listeners. */
+  manual?: boolean;
+}
+
+export class SyncService {
+  readonly engine: SyncEngine;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopFns: Array<() => void> = [];
+  private stopped = false;
+
+  constructor(private readonly deps: SyncServiceDeps) {
+    this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
+      ...(deps.now ? { now: deps.now } : {}),
+    });
+  }
+
+  start(): void {
+    publish({ ...OFF, state: 'idle', reason: undefined });
+    void this.refreshPending();
+    if (this.deps.manual) return;
+    this.timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) void this.run();
+    }, INTERVAL_MS);
+    const onOnline = () => void this.run();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void this.run();
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    this.stopFns.push(() => window.removeEventListener('online', onOnline));
+    this.stopFns.push(() => document.removeEventListener('visibilitychange', onVisible));
+    if (this.deps.relay.subscribe) this.stopFns.push(this.deps.relay.subscribe(() => this.nudge()));
+    void this.run();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
+    for (const f of this.stopFns.splice(0)) f();
+    publish(OFF);
+  }
+
+  /** Something changed here or there: sync soon (several calls in a burst make one round). */
+  nudge(): void {
+    if (this.stopped || this.deps.manual) return;
+    if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
+    this.nudgeTimer = setTimeout(() => void this.run(), NUDGE_MS);
+  }
+
+  /** One round now. Resolves when it is done; never throws. */
+  async run(): Promise<void> {
+    if (this.stopped) return;
+    publish({ state: 'syncing', received: 0 });
+    try {
+      const report = await this.engine.syncOnce();
+      publish({
+        state: 'idle',
+        offline: false,
+        block: report.blocked,
+        received: report.pulled,
+        ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
+      });
+      if (report.inserted > 0) for (const l of changeListeners) l();
+    } catch {
+      publish({ state: 'idle', offline: true });
+    }
+    await this.refreshPending();
+  }
+
+  private async refreshPending(): Promise<void> {
+    try {
+      publish({ pending: await this.engine.pendingCount() });
+    } catch {
+      // The database is busy or closing: the next round updates it.
+    }
+  }
+}
+
+let active: SyncService | null = null;
+
+/** The running service, if sync is set up on this device. */
+export function getSyncService(): SyncService | null {
+  return active;
+}
+
+export function startSyncService(deps: SyncServiceDeps): SyncService {
+  active?.stop();
+  const refusal = unsyncableDeviceId(deps.deviceId);
+  if (refusal) {
+    publish({ ...OFF, reason: refusal });
+    throw new Error(refusal);
+  }
+  active = new SyncService(deps);
+  active.start();
+  return active;
+}
+
+export function stopSyncService(): void {
+  active?.stop();
+  active = null;
+}
+
+/** Plain words for the header chip: "Synced 10 s ago", "Offline, 12 changes waiting", ... */
+export function describeSyncStatus(
+  s: SyncStatus,
+  nowMs: number,
+): { tone: 'ok' | 'low' | 'bad' | 'off'; label: string } {
+  if (s.state === 'off') return { tone: 'off', label: `Sync off: ${s.reason ?? 'not set up'}` };
+  if (s.block) return { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
+  const waiting =
+    s.pending === 1
+      ? '1 change waiting'
+      : s.pending > 1
+        ? `${String(s.pending)} changes waiting`
+        : '';
+  if (s.offline) return { tone: 'low', label: waiting ? `Offline, ${waiting}` : 'Offline' };
+  if (s.state === 'syncing') return { tone: 'ok', label: 'Syncing…' };
+  if (s.lastSyncedAt === null) return { tone: 'low', label: waiting || 'Not synced yet' };
+  return {
+    tone: waiting ? 'low' : 'ok',
+    label: `Synced ${ago(nowMs - s.lastSyncedAt)}${waiting ? `, ${waiting}` : ''}`,
+  };
+}
+
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${String(s)} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${String(m)} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${String(h)} h ago`;
+  return `${String(Math.round(h / 24))} days ago`;
+}

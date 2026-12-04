@@ -20,6 +20,15 @@ import { getAppLedger, getTauriInvoke } from '../db/client.js';
 import { isTauriRuntime } from '../pwa.js';
 import { getDevicePublicKey, getFingerprintHash, makeActivationRequestCode } from './device.js';
 import { setLicenceStatus } from './store.js';
+import { pendingJoin } from '../sync/sync-key.js';
+
+function licenceIdOf(json: string): string | null {
+  try {
+    return (JSON.parse(json) as { licenceId?: string }).licenceId ?? null;
+  } catch {
+    return null;
+  }
+}
 
 const POLL_MS = 60_000;
 /** Whoever installs the first licence is not a user yet (first-run order: licence, EULA, owner). */
@@ -196,6 +205,13 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
     async (input: string) => {
       try {
         const licenceJson = decodeLicenceInput(input);
+        // A device joining a pharmacy (ADR-025 §6) takes only that pharmacy's licence.
+        const join = pendingJoin();
+        if (join && licenceIdOf(licenceJson) !== join.licenceId) {
+          throw new Error(
+            `This licence is for another pharmacy than the one this device is joining${join.pharmacy ? ` (${join.pharmacy})` : ''}. Paste the licence DawaTill sent for this device, or choose "Use this device on its own".`,
+          );
+        }
         const { bus, deviceId: dev } = await getAppLedger();
         await bus.dispatch(
           {
@@ -251,7 +267,14 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
 
   // A fresh nonce after every install; stable while the screen is open.
   const requestCode = useMemo(
-    () => (deviceId ? makeActivationRequestCode(deviceId, licenceIdForRequest, requestSeq) : ''),
+    () =>
+      deviceId
+        ? makeActivationRequestCode(
+            deviceId,
+            licenceIdForRequest ?? pendingJoin()?.licenceId ?? null,
+            requestSeq,
+          )
+        : '',
     [deviceId, licenceIdForRequest, requestSeq],
   );
 

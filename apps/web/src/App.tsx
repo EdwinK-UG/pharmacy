@@ -48,6 +48,9 @@ const AlertsView = lazy(() =>
   import('./alerts/AlertsView.js').then((m) => ({ default: m.AlertsView })),
 );
 const AuditView = lazy(() => import('./auth/AuditView.js').then((m) => ({ default: m.AuditView })));
+const DevicesView = lazy(() =>
+  import('./sync/DevicesView.js').then((m) => ({ default: m.DevicesView })),
+);
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
 );
@@ -93,6 +96,9 @@ import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
+import { SyncProvider } from './sync/SyncProvider.js';
+import { SyncChip } from './sync/SyncChip.js';
+import { getSyncService, onRemoteChanges } from './sync/service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -109,7 +115,8 @@ type DeskMode =
   | 'audit'
   | 'reports'
   | 'licence'
-  | 'backup';
+  | 'backup'
+  | 'devices';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -153,11 +160,13 @@ export function App() {
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
-          <BackgroundServices>
-            <AuthProvider>
-              <AppShell />
-            </AuthProvider>
-          </BackgroundServices>
+          <SyncProvider>
+            <BackgroundServices>
+              <AuthProvider>
+                <AppShell />
+              </AuthProvider>
+            </BackgroundServices>
+          </SyncProvider>
         </LicenceGate>
       </LicenceProvider>
     </ToastProvider>
@@ -242,6 +251,20 @@ function AppShell() {
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
+  // Other devices' changes arrived (ADR-025): refresh stock, the catalogue and the till's index.
+  useEffect(
+    () =>
+      onRemoteChanges(() => {
+        setCatalogVersion((v) => v + 1);
+        getPosCatalogue().markStale();
+        onStockChanged();
+      }),
+    [onStockChanged],
+  );
+  // Something changed here: send it to the other devices soon.
+  useEffect(() => {
+    getSyncService()?.nudge();
+  }, [catalogVersion, stockVersion]);
   const [expiryReview, setExpiryReview] = useState<{
     tier: ExpiryBannerTier | null;
     n: number;
@@ -865,6 +888,13 @@ function AppShell() {
           },
         ]
       : []),
+    {
+      id: 'devices',
+      label: 'Devices & sync',
+      testId: 'nav-devices',
+      area: 'admin',
+      icon: 'cloud',
+    },
     { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
     ...(auth.can('audit.view')
       ? [
@@ -941,6 +971,7 @@ function AppShell() {
                 {auth.can('backup.manage') && (
                   <BackupChip onOpen={() => setDesk('backup')} refreshKey={stockVersion} />
                 )}
+                <SyncChip onOpen={() => setDesk('devices')} />
                 {offlineReady && (
                   <StatusDot tone="ok" testId="offline-badge" label="Offline-First Ready" />
                 )}
@@ -1113,6 +1144,8 @@ function AppShell() {
                     )
                   ) : desk === 'licence' ? (
                     <LicencePanel />
+                  ) : desk === 'devices' ? (
+                    <DevicesView />
                   ) : desk === 'backup' ? (
                     <BackupView onChanged={onStockChanged} />
                   ) : desk === 'receiving' ? (

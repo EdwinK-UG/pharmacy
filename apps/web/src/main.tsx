@@ -9,6 +9,7 @@ import { isTauriRuntime } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
 import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
 import { isPhoneLinkMode, swapToLinkManifest } from './phone-link/mode.js';
+import { consumeJoinLink } from './sync/sync-key.js';
 import './index.css';
 
 const PhoneCountApp = lazy(() =>
@@ -73,6 +74,9 @@ if (blocked) {
     </StrictMode>,
   );
 } else {
+  // Opened from an "add a device" QR code (ADR-025 §6): keep the sync key on this device and take
+  // it out of the address bar before anything else runs.
+  consumeJoinLink(window.location, window.history);
   const start = async () => {
     // Open the database (its worker loads the SQLite WASM and the file on its own thread) while this
     // thread is still loading and compiling the app's code, instead of after it (PERF1). A demo

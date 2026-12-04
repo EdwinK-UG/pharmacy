@@ -1,3 +1,4 @@
+import { pendingJoin } from '../sync/sync-key.js';
 import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
 import {
   createDawaDb,
@@ -152,7 +153,9 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         .select('id')
         .limit(1)
         .executeTakeFirst();
-      if (!existingGenerics) {
+      // A device joining an existing pharmacy (ADR-025 §6) gets the catalogue from the other
+      // devices: seeding its own copy would add thousands of duplicate ops to the shared ledger.
+      if (!existingGenerics && !pendingJoin()) {
         await seedBaseCatalogue(bus, {
           tenantId: 'ten-local',
           branchId: 'br-main',

@@ -6,6 +6,7 @@ import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
 import { activationRequestUrl } from './request-link.js';
+import { pendingJoin, setPendingJoin } from '../sync/sync-key.js';
 
 /**
  * The product's own name (or logo) for screens shown before any licence exists. It never shows the
@@ -233,6 +234,29 @@ function EulaStep() {
   );
 }
 
+/** A device opened from "Add a phone or another computer" on the PC (ADR-025 §6). */
+function JoinBanner({ pharmacy, onCancel }: { pharmacy: string; onCancel: () => void }) {
+  return (
+    <div data-testid="join-banner" className="space-y-2">
+      <h2 className="text-lg font-semibold">Add this device to {pharmacy || 'your pharmacy'}</h2>
+      <p className="text-sm text-slate-700">
+        Send the activation request below: DawaTill adds this device to your licence (one seat).
+        When they send the licence back, paste it here. This device then downloads the
+        pharmacy&rsquo;s products, stock, sales and users, and everyone signs in with their usual
+        PIN.
+      </p>
+      <button
+        type="button"
+        data-testid="cancel-join-activation"
+        onClick={onCancel}
+        className="text-xs text-slate-500 underline"
+      >
+        Not joining? Use this device on its own
+      </button>
+    </div>
+  );
+}
+
 /**
  * Shown before first-run setup and whenever the licence is missing or this device is not
  * activated. Data export is on this screen too: it works in every licence state.
@@ -240,6 +264,11 @@ function EulaStep() {
 export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
   const { status } = useLicence();
   const [restoring, setRestoring] = useState(false);
+  const [join, setJoinState] = useState(() => pendingJoin());
+  const setJoin = (j: null) => {
+    setPendingJoin(j);
+    setJoinState(j);
+  };
   if (restoring) {
     // A new computer for an existing pharmacy: the backup brings the whole ledger, including the
     // licence record, users and settings. The licence is then re-activated for THIS computer on
@@ -267,7 +296,11 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
         <ProductMark />
         {step === 'licence' ? (
           <>
-            <h2 className="text-lg font-semibold">This computer is not activated yet</h2>
+            {join ? (
+              <JoinBanner pharmacy={join.pharmacy} onCancel={() => setJoin(null)} />
+            ) : (
+              <h2 className="text-lg font-semibold">This computer is not activated yet</h2>
+            )}
             {status && (
               <p
                 data-testid="licence-state-message"

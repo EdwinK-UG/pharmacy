@@ -1,0 +1,245 @@
+/**
+ * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
+ * lists, and "Add a phone or another computer".
+ */
+import type { Licence } from '@dawa/licensing';
+import { useEffect, useMemo, useState } from 'react';
+import { renderSVG } from 'uqr';
+import { useAuth } from '../auth/context.js';
+import { getAppLedger } from '../db/client.js';
+import { useLicence } from '../licence/context.js';
+import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
+import { isTauriRuntime } from '../pwa.js';
+import { getActiveTenantIdentity } from '../tenant.js';
+import { Banner, Button, Modal } from '../ui/components.js';
+import { getRelayFactory, licenceIncludesSync } from './relay.js';
+import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
+import { useStorageSafety } from './storage.js';
+import { ensureSyncSecret, joinUrl } from './sync-key.js';
+
+interface DeviceRow {
+  deviceId: string;
+  activatedAt: string | null;
+  lastSeenMs: number | null;
+}
+
+/** Wall time of the newest op a device wrote, from its HLC (`<13-digit ms>-...`). */
+async function lastSeenByDevice(): Promise<Map<string, number>> {
+  const { db } = await getAppLedger();
+  const out = new Map<string, number>();
+  let after = '';
+  for (;;) {
+    const next = await db
+      .selectFrom('ops')
+      .select('device_id')
+      .where('device_id', '>', after)
+      .orderBy('device_id', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!next) return out;
+    const last = await db
+      .selectFrom('ops')
+      .select('hlc')
+      .where('device_id', '=', next.device_id)
+      .orderBy('seq', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    const ms = Number(last?.hlc.slice(0, 13));
+    if (Number.isFinite(ms)) out.set(next.device_id, ms);
+    after = next.device_id;
+  }
+}
+
+export function DevicesView() {
+  const auth = useAuth();
+  const { status, deviceId } = useLicence();
+  const sync = useSyncStatus();
+  const storage = useStorageSafety();
+  const [licence, setLicence] = useState<Licence | null>(null);
+  const [rows, setRows] = useState<DeviceRow[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const { bus } = await getAppLedger();
+      const l = (await bus.readLicence())?.licence ?? null;
+      setLicence(l);
+      const seen = await lastSeenByDevice();
+      setRows(
+        (l?.devices ?? []).map((d) => ({
+          deviceId: d.deviceId,
+          activatedAt: d.activatedAt,
+          lastSeenMs: seen.get(d.deviceId) ?? null,
+        })),
+      );
+    })();
+  }, [status?.licenceId, sync.lastSyncedAt]);
+
+  const available = licence !== null && licenceIncludesSync(licence) && getRelayFactory() !== null;
+  const d = describeSyncStatus(sync, now);
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5 p-4" data-testid="devices-view">
+      <header>
+        <h2 className="text-lg font-semibold text-fg-1">Devices &amp; sync</h2>
+        <p className="text-sm text-fg-2">
+          Every device of the pharmacy works offline and keeps the same stock, sales, products and
+          users once it is online again.
+        </p>
+      </header>
+
+      <section className="ds-card space-y-2 p-4">
+        <h3 className="text-sm font-semibold text-fg-1">This device</h3>
+        <p className="text-sm" data-testid="sync-status-text">
+          {d.label}
+        </p>
+        {sync.block && <Banner tone="expired">{sync.block.message}</Banner>}
+        {sync.state !== 'off' && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="sync-now"
+            onClick={() => void getSyncService()?.run()}
+          >
+            Sync now
+          </Button>
+        )}
+        {storage.warning && (
+          <Banner tone="low" data-testid="storage-warning">
+            {storage.warning}
+          </Banner>
+        )}
+        <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
+      </section>
+
+      <section className="ds-card space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-fg-1">
+            Devices on this licence ({rows.length} of {licence?.seats ?? '?'} seats)
+          </h3>
+          {auth.can('settings.manage') && (
+            <Button size="sm" data-testid="add-device" onClick={() => setAdding(true)}>
+              Add a phone or another computer
+            </Button>
+          )}
+        </div>
+        <ul className="divide-y divide-border-1 text-sm">
+          {rows.map((r) => (
+            <li key={r.deviceId} className="flex flex-wrap justify-between gap-2 py-2">
+              <span className="font-mono text-xs">
+                {r.deviceId}
+                {r.deviceId === deviceId ? ' (this device)' : ''}
+              </span>
+              <span className="text-xs text-fg-3">
+                {r.lastSeenMs
+                  ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
+                  : 'No changes received yet'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {adding && licence && (
+        <AddDeviceModal
+          licence={licence}
+          available={available}
+          fromDevice={deviceId ?? ''}
+          onClose={() => setAdding(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function AddDeviceModal({
+  licence,
+  available,
+  fromDevice,
+  onClose,
+}: {
+  licence: Licence;
+  available: boolean;
+  fromDevice: string;
+  onClose: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const url = useMemo(() => {
+    if (!available) return null;
+    try {
+      const secret = ensureSyncSecret(licence.licenceId);
+      return joinUrl(
+        phoneLinkBase(
+          window.location.origin,
+          isTauriRuntime(),
+          __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
+        ),
+        {
+          ...secret,
+          fromDevice,
+          pharmacy: getActiveTenantIdentity().tradingName,
+        },
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, [available, licence.licenceId, fromDevice]);
+  const qr = useMemo(() => (url ? renderSVG(url, { ecc: 'M', border: 2 }) : null), [url]);
+  const seatsFree = licence.seats - licence.devices.length;
+
+  return (
+    <Modal label="Add a phone or another computer" size="sm" data-testid="add-device-panel">
+      <div className="space-y-4">
+        {!available ? (
+          <Banner tone="low">
+            Cloud sync is not part of this licence yet. Ask DawaTill to add it, then come back here.
+          </Banner>
+        ) : (
+          <>
+            <div
+              className="mx-auto w-60 rounded-lg bg-white p-2"
+              role="img"
+              aria-label="QR code to add a device"
+              data-testid="add-device-qr"
+              // uqr renders plain SVG from the address; no user input reaches it unescaped.
+              dangerouslySetInnerHTML={{ __html: qr ?? '' }}
+            />
+            <ol className="list-decimal space-y-1 pl-5 text-sm text-fg-2">
+              <li>On the new phone or computer, scan this code with the camera.</li>
+              <li>
+                It shows its activation request. Press <strong>Send activation request</strong>{' '}
+                there: DawaTill adds the device to your licence.
+              </li>
+              <li>
+                When it is added, the device gets its licence and downloads the pharmacy&rsquo;s
+                data. Then everyone signs in there with their usual PIN.
+              </li>
+            </ol>
+            {seatsFree <= 0 && (
+              <Banner tone="low">
+                All {licence.seats} seats are in use. DawaTill can add a seat or remove an old
+                device.
+              </Banner>
+            )}
+            <Banner tone="brand">
+              This code holds your pharmacy&rsquo;s sync key. Show it only to your own devices.
+            </Banner>
+          </>
+        )}
+        {error && <Banner tone="expired">{error}</Banner>}
+        <div className="flex justify-end">
+          <Button variant="secondary" onClick={onClose} data-testid="add-device-close">
+            Close
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

@@ -1,0 +1,165 @@
+/**
+ * Sync on the web side (ADR-025 §6): the join link, the status words, and the service running real
+ * rounds between two in-memory ledgers over the in-memory relay. Made-up data only.
+ */
+import { CommandBus, type CommandContext } from '@dawa/core';
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
+import { MemoryRelay } from '@dawa/sync';
+import { describe, expect, it } from 'vitest';
+import {
+  describeSyncStatus,
+  getSyncStatus,
+  onRemoteChanges,
+  SyncService,
+  unsyncableDeviceId,
+  type SyncStatus,
+} from './service.js';
+import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
+
+describe('join link', () => {
+  it('carries the key only in the fragment and reads back exactly', () => {
+    const key = newSyncKey();
+    expect(isValidKey(key)).toBe(true);
+    const url = joinUrl('https://app.dawatill.app/', {
+      key,
+      licenceId: 'lic_TEST01',
+      fromDevice: 'dev-web-pc01',
+      pharmacy: 'Sim Pharmacy & Co',
+    });
+    const u = new URL(url);
+    expect(u.search).not.toContain(key);
+    expect(u.hash).toBe(`#k=${key}`);
+    expect(parseJoin(u.search, u.hash)).toEqual({
+      key,
+      licenceId: 'lic_TEST01',
+      fromDevice: 'dev-web-pc01',
+      pharmacy: 'Sim Pharmacy & Co',
+    });
+  });
+
+  it('refuses a damaged or missing key', () => {
+    expect(parseJoin('?join=lic_X', '#k=short')).toBeNull();
+    expect(parseJoin('?join=lic_X', '')).toBeNull();
+    expect(parseJoin('?other=1', `#k=${newSyncKey()}`)).toBeNull();
+  });
+});
+
+describe('sync status words', () => {
+  const base: SyncStatus = {
+    state: 'idle',
+    lastSyncedAt: 1_000_000,
+    pending: 0,
+    offline: false,
+    block: null,
+    received: 0,
+  };
+  it('says when it last synced and what is waiting', () => {
+    expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
+    expect(describeSyncStatus({ ...base, offline: true, pending: 12 }, 0).label).toBe(
+      'Offline, 12 changes waiting',
+    );
+    expect(describeSyncStatus({ ...base, pending: 1 }, 1_000_000).label).toBe(
+      'Synced 0 s ago, 1 change waiting',
+    );
+    expect(
+      describeSyncStatus(
+        { ...base, block: { reason: 'update_app', message: 'Update this device.' } },
+        0,
+      ),
+    ).toEqual({ tone: 'bad', label: 'Sync stopped: Update this device.' });
+  });
+
+  it('never syncs the fallback device id of a browser that keeps no data', () => {
+    expect(unsyncableDeviceId('dev-web-local')).toMatch(/cannot sync/);
+    expect(unsyncableDeviceId('dev-web-k3x9a2b1')).toBeNull();
+  });
+});
+
+async function ledger(deviceId: string) {
+  const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+  await runLedgerMigrations(db);
+  return { db, bus: await CommandBus.open(db, deviceId, 'unenforced') };
+}
+
+describe('SyncService', () => {
+  it('moves a product from the PC to the phone and reports the phone up to date', async () => {
+    const relay = new MemoryRelay();
+    const pc = await ledger('dev-web-pc000001');
+    const phone = await ledger('dev-web-ph000001');
+    try {
+      const ctx: CommandContext = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: 'dev-web-pc000001',
+        actorUserId: 'usr-1',
+      };
+      await pc.bus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-1', fields: { brandName: 'Sim Amoxicillin 250' } },
+        },
+        ctx,
+      );
+      const pcSync = new SyncService({
+        ...pc,
+        deviceId: ctx.deviceId,
+        relay: relay.view(ctx.deviceId),
+        manual: true,
+      });
+      pcSync.start();
+      expect(getSyncStatus().pending).toBeGreaterThanOrEqual(0);
+      await pcSync.run();
+      expect(getSyncStatus()).toMatchObject({ pending: 0, offline: false, block: null });
+
+      let changed = 0;
+      const off = onRemoteChanges(() => (changed += 1));
+      const phoneSync = new SyncService({
+        ...phone,
+        deviceId: 'dev-web-ph000001',
+        relay: relay.view('dev-web-ph000001'),
+        manual: true,
+      });
+      phoneSync.start();
+      await phoneSync.run();
+      off();
+      expect(changed).toBe(1);
+      const p = await phone.db
+        .selectFrom('products')
+        .select('brand_name')
+        .where('id', '=', 'prod-1')
+        .executeTakeFirst();
+      expect(p?.brand_name).toBe('Sim Amoxicillin 250');
+
+      relay.offline = true;
+      await phoneSync.run();
+      expect(getSyncStatus().offline).toBe(true);
+      phoneSync.stop();
+      expect(getSyncStatus().state).toBe('off');
+    } finally {
+      await pc.db.destroy();
+      await phone.db.destroy();
+    }
+  });
+});
+
+describe('storage safety words', () => {
+  it('warns an iPhone in Safari, not the desktop app or an installed app with kept data', async () => {
+    const { storageWarning, detectIos } = await import('./storage.js');
+    const ios = detectIos('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'iPhone', 5);
+    expect(ios).toBe(true);
+    expect(detectIos('Mozilla/5.0 (Linux; Android 14)', 'Linux armv8l', 5)).toBe(false);
+    expect(
+      storageWarning({ desktopShell: false, ios, standalone: false, persisted: null }),
+    ).toMatch(/Home Screen/);
+    expect(
+      storageWarning({ desktopShell: false, ios, standalone: true, persisted: true }),
+    ).toBeNull();
+    expect(
+      storageWarning({ desktopShell: false, ios: false, standalone: false, persisted: false }),
+    ).toMatch(/clear/);
+    expect(
+      storageWarning({ desktopShell: true, ios: false, standalone: false, persisted: false }),
+    ).toBeNull();
+  });
+});
