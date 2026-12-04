@@ -10,7 +10,8 @@ compatibility_date = "2026-11-01"
 # The Anthropic SDK references node:* modules for optional helpers; Cloudflare provides them.
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
-# Keep plain variables added in the dashboard when GitHub redeploys.
+# Keep plain variables added ONLY in the dashboard (not declared under [vars]) when GitHub
+# redeploys. Variables declared under [vars] below are reset to these values on every deploy.
 keep_vars = true
 
 [vars]
@@ -28,15 +29,35 @@ TRIAL_GLOBAL_DAILY_CAP = "300"
 # Production never accepts the public test licence key. Only a staging Worker sets this to "true".
 ALLOW_TEST_LICENCE = "false"
 
-# The usage counters. Create it once: Workers & Pages > KV > Create, then bind it here or in the
-# dashboard (Settings > Bindings > KV namespace, variable name USAGE).
-# Production namespace "dawatill-reader-usage" (the id is not a secret). Kept here so a deploy from
-# GitHub never drops the binding that the dashboard added.
+# The usage counters: the PRODUCTION namespace "dawatill-reader-usage" (the id is not a secret).
+# A deploy replaces the Worker's bindings with what this file declares, so the binding lives here.
 [[kv_namespaces]]
 binding = "USAGE"
 id = "d47df70793e446a395233f21815820bb"
 
-# A route on the dawatill.app zone, or attach the custom domain in the dashboard:
+# The production address. A deploy attaches it (Cloudflare creates the DNS record and certificate).
 [[routes]]
 pattern = "reader.dawatill.app"
 custom_domain = true
+
+# STAGING Worker (TEST builds; docs/hosting/CLOUDFLARE.md C5). Deploy with `--env staging`.
+# Nothing above under [vars], kv_namespaces or routes is inherited by an environment, so everything
+# is repeated here. It never binds the production namespace or claims reader.dawatill.app.
+[env.staging]
+name = "dawatill-cloud-reader-staging"
+workers_dev = true
+routes = [{ pattern = "reader-staging.dawatill.app", custom_domain = true }]
+# Until the staging namespace id is filled in (C5), staging has no USAGE binding and every read
+# fails closed with "not set up".
+# Replace with: kv_namespaces = [{ binding = "USAGE", id = "<dawatill-reader-usage-staging id>" }]
+kv_namespaces = []
+
+[env.staging.vars]
+PACK_MODEL = "claude-haiku-5-5"
+INVOICE_MODEL = "claude-sonnet-5-5"
+TRIAL_INVOICES_PER_MONTH = "10"
+TRIAL_PACKS_PER_MONTH = "30"
+RATE_LIMIT_PER_MINUTE = "20"
+DAILY_CEILING_PER_LICENCE = "600"
+TRIAL_GLOBAL_DAILY_CAP = "300"
+ALLOW_TEST_LICENCE = "true"

@@ -855,6 +855,9 @@ The free trial allowance and the limits below keep a mistake from running up a b
 
 1. **Workers & Pages** → **KV** → **Create a namespace** → name it `dawatill-reader-usage`
    (staging: `dawatill-reader-usage-staging`).
+2. The production namespace's **ID** (not a secret) is written in `apps/cloud-reader/wrangler.toml`
+   (`[[kv_namespaces]]`). If you ever create a new namespace, put its ID there: a deploy replaces the
+   Worker's bindings with what that file declares.
 
 ### C2. Create the Worker from GitHub (production)
 
@@ -879,27 +882,36 @@ Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
 | Type | Name | Value |
 |---|---|---|
 | **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. |
-| Text | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. |
-| Text (optional) | `PACK_MODEL`, `INVOICE_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices. Never use an older model. |
-| Text (optional) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
-| Text (optional) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
+| **Secret** (or Text) | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. It is not secret, but adding it as Secret guarantees a deploy never removes it. |
+| (in `wrangler.toml`) | `PACK_MODEL`, `INVOICE_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices. Never use an older model. |
+| (in `wrangler.toml`) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
+| (in `wrangler.toml`) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
 
-Then **Settings** → **Bindings** → **Add** → **KV namespace**: variable name **`USAGE`**, namespace
-`dawatill-reader-usage`. **Without it every read fails with "not set up"** (on purpose: an uncounted
+The limits and models in the last three rows are declared under `[vars]` in
+`apps/cloud-reader/wrangler.toml`, and **every deploy resets them to those values**: change them
+there, not in the dashboard.
+
+The **`USAGE`** KV binding to `dawatill-reader-usage` comes from `wrangler.toml` (C1), so a deploy
+adds it; check it under **Settings** → **Bindings**. **Without it every read fails with "not set up"** (on purpose: an uncounted
 free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
 
 ### C4. Give it its address
 
-Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain** → `reader.dawatill.app`.
-Cloudflare creates the DNS record and the certificate. Open
+`reader.dawatill.app` is declared in `wrangler.toml` (`[[routes]]`, `custom_domain = true`), so a
+deploy attaches it; if it is missing, add it in Worker → **Settings** → **Domains & Routes** →
+**Add** → **Custom domain**. Cloudflare creates the DNS record and the certificate. Open
 `https://reader.dawatill.app/health` in a browser: it answers `{"ok":true,...}`.
 
 ### C5. Staging Worker (for TEST builds)
 
-Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/phase-1`, domain
-`reader-staging.dawatill.app`, KV `dawatill-reader-usage-staging`, and these differences in C3:
+Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/phase-1`, and the
+**deploy command** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml --env staging`.
+The `[env.staging]` section of `wrangler.toml` sets the name, the domain
+`reader-staging.dawatill.app` and the staging limits; it never touches the production namespace or
+address. Put the ID of `dawatill-reader-usage-staging` in its `kv_namespaces` line (until then,
+staging reads fail with "not set up"). Differences in C3:
 
-- add the Text variable **`ALLOW_TEST_LICENCE`** = `true` (only here);
+- `ALLOW_TEST_LICENCE` = `true` is already set by `[env.staging.vars]` (only there);
 - `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
 - **use a separate Anthropic API key with a small spend limit.** The test licence's signing key is
   public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
@@ -907,7 +919,7 @@ Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/p
   always takes the free allowance, shared by every test build, under the global daily cap. A licence
   with any other id, signed with the test key, is refused. The allowance, the global cap and the
   spend limit together are the brake;
-- `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30`.
+- `TRIAL_INVOICES_PER_MONTH` = `10`, `TRIAL_PACKS_PER_MONTH` = `30` (set in `[env.staging.vars]`).
 
 TEST builds (staging and preview) already call `reader-staging.dawatill.app`; production and the
 desktop installer call `reader.dawatill.app`. To point a web build somewhere else (for example a
