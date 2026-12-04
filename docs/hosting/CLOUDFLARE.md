@@ -870,6 +870,8 @@ The free trial allowance and the limits below keep a mistake from running up a b
    **Deploy command:** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml`
 4. **Build variables** (this screen): `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0`.
 5. **Save and deploy.** The first build may need a **Retry** after step C3.
+6. **Settings** → **Build** → **Branch control**: turn **off** builds for non-production branches
+   (pull requests do not need a reader of their own; without `--config` those builds fail).
 
 > If the dashboard's Workers Git integration differs from this (it changes often), the maintainer
 > can deploy from a computer logged in to your Cloudflare account instead:
@@ -904,7 +906,8 @@ deploy attaches it; if it is missing, add it in Worker → **Settings** → **Do
 
 ### C5. Staging Worker (for TEST builds)
 
-Repeat C1 to C4 with: Worker name `dawatill-cloud-reader-staging`, branch `dev/phase-1`, and the
+Repeat C1 to C3 (C4 is automatic: the staging domain comes from `[env.staging]`) with: Worker name
+`dawatill-cloud-reader-staging`, branch `dev/phase-1`, and the
 **deploy command** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml --env staging`.
 The `[env.staging]` section of `wrangler.toml` sets the name, the domain
 `reader-staging.dawatill.app` and the staging limits; it never touches the production namespace or
