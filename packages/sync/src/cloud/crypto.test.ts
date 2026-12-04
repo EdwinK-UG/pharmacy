@@ -219,7 +219,9 @@ describe('scrubbed ops in the header (sc)', () => {
     const plain = await sealBatch(keys, 'till-A', ops, signerFor('till-A', devA.secretKeyHex));
     expect('sc' in parseEnvelope(plain)!.header).toBe(false);
     // Malformed: wrong length, no bit set, a bit past the last op, bad lists.
-    for (const sc of ['', 'AA', 'AAA', 'EA', 'Eg', [], [4], [2, 1], [1, 1], [-1], ['1'], 3]) {
+    // ('AR' decodes to the same byte as 'AQ' but sets stray padding bits: not canonical.)
+    expect(validateHeader({ ...header, sc: 'AQ' })).not.toBeNull();
+    for (const sc of ['', 'AA', 'AAA', 'EA', 'Eg', 'AR', [], [4], [2, 1], [1, 1], [-1], ['1'], 3]) {
       expect(validateHeader({ ...header, sc })).toBeNull();
     }
     // The first form (a list of offsets) is still read.

@@ -264,8 +264,9 @@ but the relay still held the original ciphertext. A **compaction** replaces the 
    readers, and answers `upTo`: the relay's head at that moment, where the base will end. Another
    till's compaction that is still alive (a part within five minutes, and begun less than 20 minutes
    ago) is left alone: `409 compaction_busy`, retryable. Begins count against the compaction budget (above).
-2. The till pulls every batch up to `upTo` (all devices, its own included), passes each op through
-   `scrub`, and re-seals them as **base segments**: whole original batches of one device packed
+2. The till pulls every batch (all devices, its own included; most of them **before** the begin,
+   the rest up to `upTo` after it), passes each op through `scrub`, and re-seals them as **base
+   segments**: whole original batches of one device packed
    together (≤ 1 MB, ≤ 500 ops), each carrying the **original batch signatures** as attestations
    `{f, to, p, h, sig}`. `POST compact/part` stores each; per device the parts must continue the
    chain from genesis by seq and hash, exactly like batches. Parts count against the budget.
@@ -307,11 +308,13 @@ sender says what it holds:
 
 - **The record.** The commit lists the ops the scrub changed (`erased`: ranges `[device, from, to]`;
   never content). The relay keeps them across later compactions and wipes and **never drops any**:
-  one storage row per device and block of 4,096 seqs, holding that block's erased seqs, so the
-  record has no size limit and a batch (at most 500 ops) reads at most two rows (tested with 12,000
+  one storage row per device and block of 4,096 seqs, holding that block's erased seqs as merged
+  ranges (the commit's ranges are merged first and handled per range and block, never per seq, so
+  huge or overlapping ranges cost nothing), so the record has no size limit and a batch (at most 500 ops) reads at most two rows (tested with 12,000
   ops of which 10,800 erased, the oldest still refused).
 - **Batches and base parts** carry `sc`, a bitmap of the ops the sender holds scrubbed (one bit an
-  op, 63 bytes for a full batch, in the header, so the AEAD binds it). The transport fills it from
+  op, 63 bytes for a full batch, in the header, so the AEAD binds it; canonical: exactly the bytes
+  needed, no bit past the last op, no stray padding bits). The transport fills it from
   the engine's `isScrubbed(op)` hook (the ledger knows), and in a compaction also from the pulled
   batches' own `sc` and from what the scrub changed. The relay refuses a batch or part that covers a
   recorded seq without marking it: `409 erased_op` ("sync the erasure into this till first"). So
@@ -361,8 +364,13 @@ device is refused at once), a remaining till runs `rekey(newSyncKey)`: a compact
 sealed under the new key, committed with the new `kid`. **While it runs the relay holds old-key
 writes back** (pushes and blob writes answer `409 rekey_in_progress`, retryable): a lease that runs
 five minutes from the begin or the last part, and **never longer than 20 minutes from the begin**
-however often it is renewed (the reference pharmacy's base, about 66 MB down and up again, takes
-about 9 minutes on a 2 Mbit/s line). A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
+however often it is renewed. To keep that hold short, the client **pulls, scrubs and seals the whole
+history before it begins** (nothing is held while it downloads); after the begin it reads only the
+few batches pushed since and uploads the parts. So the hold mainly covers the upload: the reference
+pharmacy's base, about 66 MB, goes up in about 4.5 minutes at 2 Mbit/s and in 20 minutes at about
+0.45 Mbit/s. Below that, with other tills pushing all the while, a rekey can go stale and use up the
+day's three. **The app should ask the owner to pause the other tills during a rekey** (SY3/engine
+UI); a paused pharmacy has nothing to make it stale however slow the line. A rekeying till that dies releases the pharmacy by itself. So a till that keeps pushing cannot make the base stale (tested: a till pushing one op after
 another during a rekey; the rekey finishes on its first begin). If the lease lapses and old-key
 batches arrive, the commit is stale and the client starts again. From then on the relay accepts
 only the new key id,
