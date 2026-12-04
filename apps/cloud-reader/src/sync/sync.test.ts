@@ -3,6 +3,7 @@ import {
   createDeviceProof,
   generateDeviceKeyPair,
   keyIdOf,
+  publicKeyFromSecret,
   type LicenceBody,
   signLicence,
   TEST_PUBLIC_KEY_HEX,
@@ -12,7 +13,10 @@ import { testSecretKeyHex } from '@dawa/licensing/test-issuer';
 import {
   SYNC_LICENCE_PURPOSE,
   SYNC_LIMITS,
+  checkPairingClaim,
   fetchLicenceForDevice,
+  pairingJoinProof,
+  pairingMac,
   sha256Hex,
   deriveSyncKeys,
   newSyncKey,
@@ -652,45 +656,72 @@ describe('licence fetch for a newly added device', () => {
     headers.set('content-length', String(body.length));
     return rig.send(new Request(r.url, { method: 'POST', headers, body }));
   };
+  const signerOf =
+    (rig: SyncRig, deviceId: string, secret: string) => (purpose: string, bind: string) =>
+      Promise.resolve(
+        createDeviceProof({
+          deviceId,
+          secretKeyHex: secret,
+          licenceId: TENANT,
+          purpose,
+          nowMs: rig.clock.now,
+          bind,
+        }),
+      );
   const fetchAs = (rig: SyncRig, deviceId: string, secret: string, token: string) =>
     fetchLicenceForDevice({
       baseUrl: 'https://reader.test',
       licenceId: TENANT,
       deviceId,
       pairingToken: token,
+      pubKey: publicKeyFromSecret(secret),
       kid: keys.kid,
-      signer: (purpose, bind) =>
-        Promise.resolve(
-          createDeviceProof({
-            deviceId,
-            secretKeyHex: secret,
-            licenceId: TENANT,
-            purpose,
-            nowMs: rig.clock.now,
-            bind,
-          }),
-        ),
+      signer: signerOf(rig, deviceId, secret),
       fetch: viaRig(rig),
     });
+  const install = async (rig: SyncRig, licence: string) =>
+    expect((await rig.send(await rig.req({ path: '/v1/sync/heads', licence }))).status).toBe(200);
 
-  it('needs a pairing token from a paired till, and serves only a device the revision lists', async () => {
+  it('a pairing token: claimed by the first device that signs for it, used up when it gets its licence', async () => {
     const rig = syncRig();
     const pc = await rig.client('dev-1', KEY);
     const token = await pc.createPairingToken();
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull(); // revision 1: no dev-3
-    const v2 = withDev3(2);
-    // The PC installed the new revision.
-    expect((await rig.send(await rig.req({ path: '/v1/sync/heads', licence: v2 }))).status).toBe(
-      200,
-    );
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
-    // No token, a made-up token, another key claiming dev-3, or an unlisted device: the same 404.
-    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, 'x'.repeat(32))).toBeNull();
-    expect(await fetchAs(rig, 'dev-3', device.secretKeyHex, token)).toBeNull();
-    expect(await fetchAs(rig, 'dev-9', dev3.secretKeyHex, token)).toBeNull();
-    // The token lasts 24 hours.
-    rig.clock.now += 25 * 3600_000;
+    expect(await pc.pairingStatus(token)).toEqual({ state: 'waiting', refused: 0 });
+    // The phone scans the code: not on the licence yet, but the token is now its own.
     expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+    expect(await pc.pairingStatus(token)).toEqual({
+      state: 'claimed',
+      device: 'dev-3',
+      refused: 0,
+    });
+    // Another device (its own key, a valid signature) with a photo of the code: refused, told so,
+    // and the PC that showed the code sees that someone else tried it.
+    const evil = generateDeviceKeyPair();
+    await expect(fetchAs(rig, 'dev-9', evil.secretKeyHex, token)).rejects.toMatchObject({
+      code: 'pairing_used',
+    });
+    expect(await pc.pairingStatus(token)).toMatchObject({ device: 'dev-3', refused: 1 });
+    // The same device id with another key: refused too (the claim is bound to the key).
+    await expect(fetchAs(rig, 'dev-3', evil.secretKeyHex, token)).rejects.toMatchObject({
+      code: 'pairing_used',
+    });
+    // The vendor takes a while: the claim outlives the 10 minutes an unclaimed code lasts.
+    rig.clock.now += 2 * 3600_000;
+    const v2 = withDev3(2);
+    await install(rig, v2);
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, 'x'.repeat(32))).toBeNull();
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(v2);
+    // The PC, on the new revision too, sees the code used by dev-3, and that others tried it.
+    const pcNow = await rig.client('dev-1', KEY, v2);
+    expect(await pcNow.pairingStatus(token)).toEqual({
+      state: 'used',
+      device: 'dev-3',
+      refused: 2,
+    });
+    // Used up, for the phone too.
+    await expect(fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).rejects.toMatchObject({
+      code: 'pairing_used',
+    });
     // The phone installs it and syncs normally.
     expect(
       (
@@ -706,17 +737,244 @@ describe('licence fetch for a newly added device', () => {
     ).toBe(200);
   });
 
+  it('a photographed code cannot be claimed without a valid signature: the real phone still joins', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const token = await pc.createPairingToken();
+    const evil = generateDeviceKeyPair();
+    const nonce = 'ab'.repeat(16);
+    const body = JSON.stringify({
+      licenceId: TENANT,
+      deviceId: 'dev-evil',
+      kid: keys.kid,
+      nonce,
+      mac: await pairingMac(await sha256Hex(token), TENANT, 'dev-evil', nonce),
+      pubKey: evil.publicKeyHex,
+    });
+    // A garbage signature, then one by another key than the one named: neither claims.
+    for (const proof of [
+      'dev-evil.1.2.3.4',
+      createDeviceProof({
+        deviceId: 'dev-evil',
+        secretKeyHex: dev3.secretKeyHex,
+        licenceId: TENANT,
+        purpose: SYNC_LICENCE_PURPOSE,
+        nowMs: rig.clock.now,
+        bind: await sha256Hex(new TextEncoder().encode(body)),
+      }),
+    ]) {
+      const res = await viaRig(rig)(
+        new Request('https://reader.test/v1/sync/licence', {
+          method: 'POST',
+          headers: { 'x-dawa-device': proof, 'content-type': 'application/json' },
+          body,
+        }),
+      );
+      expect(res.status).toBe(404);
+    }
+    expect(await pc.pairingStatus(token)).toEqual({ state: 'waiting', refused: 0 });
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+    expect(await pc.pairingStatus(token)).toMatchObject({ state: 'claimed', device: 'dev-3' });
+  });
+
+  it('a licence listing the device with another key is not handed to the claimant', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const token = await pc.createPairingToken();
+    // Someone with a photo claims first AS dev-3, with their own key...
+    const evil = generateDeviceKeyPair();
+    expect(await fetchAs(rig, 'dev-3', evil.secretKeyHex, token)).toBeNull();
+    // ...but the vendor signed the real phone's key: the claimant gets nothing.
+    await install(rig, withDev3(2));
+    expect(await fetchAs(rig, 'dev-3', evil.secretKeyHex, token)).toBeNull();
+    // The real phone is refused and the PC is warned: show a new code.
+    await expect(fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).rejects.toMatchObject({
+      code: 'pairing_used',
+    });
+    const pcNow = await rig.client('dev-1', KEY, withDev3(2));
+    expect(await pcNow.pairingStatus(token)).toMatchObject({ state: 'claimed', refused: 1 });
+    const fresh = await pcNow.createPairingToken();
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, fresh)).toBe(withDev3(2));
+  });
+
+  it("the vendor's check: only the claimant's key with a proof made from the code passes", async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const token = await pc.createPairingToken();
+    const tokenHash = await sha256Hex(token);
+    const check = async (deviceId: string, pubKey: string, joinProof: string) =>
+      checkPairingClaim({
+        baseUrl: 'https://reader.test',
+        licenceId: TENANT,
+        deviceId,
+        pubKey,
+        joinProof,
+        kid: keys.kid,
+        fetch: viaRig(rig),
+      });
+    const proof3 = await pairingJoinProof(tokenHash, TENANT, 'dev-3', dev3.publicKeyHex);
+    // Not claimed yet: no.
+    expect(await check('dev-3', dev3.publicKeyHex, proof3)).toEqual({
+      claimed: false,
+      used: false,
+      refused: 0,
+    });
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+    expect(await check('dev-3', dev3.publicKeyHex, proof3)).toEqual({
+      claimed: true,
+      used: false,
+      refused: 0,
+    });
+    // Another key, a proof not made from the code, another device: no.
+    const evil = generateDeviceKeyPair();
+    expect(
+      await check(
+        'dev-3',
+        evil.publicKeyHex,
+        await pairingJoinProof(tokenHash, TENANT, 'dev-3', evil.publicKeyHex),
+      ),
+    ).toEqual({ claimed: false, used: false, refused: 0 });
+    expect(await check('dev-3', dev3.publicKeyHex, 'ab'.repeat(32))).toEqual({
+      claimed: false,
+      used: false,
+      refused: 0,
+    });
+    expect(
+      await check(
+        'dev-9',
+        dev3.publicKeyHex,
+        await pairingJoinProof(tokenHash, TENANT, 'dev-9', dev3.publicKeyHex),
+      ),
+    ).toEqual({ claimed: false, used: false, refused: 0 });
+    // After the phone has its licence the answer is still yes (for a day), marked used.
+    await install(rig, withDev3(2));
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBe(withDev3(2));
+    expect(await check('dev-3', dev3.publicKeyHex, proof3)).toEqual({
+      claimed: true,
+      used: true,
+      refused: 0,
+    });
+  });
+
+  it("the vendor's check reports a contested code: someone else tried it after the claim (MUST-C)", async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const token = await pc.createPairingToken();
+    // A photographer claims first with their own key; the real phone is refused afterwards.
+    const evil = generateDeviceKeyPair();
+    expect(await fetchAs(rig, 'dev-evil', evil.secretKeyHex, token)).toBeNull();
+    await expect(fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).rejects.toMatchObject({
+      code: 'pairing_used',
+    });
+    const r = await checkPairingClaim({
+      baseUrl: 'https://reader.test',
+      licenceId: TENANT,
+      deviceId: 'dev-evil',
+      pubKey: evil.publicKeyHex,
+      joinProof: await pairingJoinProof(
+        await sha256Hex(token),
+        TENANT,
+        'dev-evil',
+        evil.publicKeyHex,
+      ),
+      kid: keys.kid,
+      fetch: viaRig(rig),
+    });
+    // Claimed by the photographer, but contested: the vendor's tool refuses it without the owner.
+    expect(r).toEqual({ claimed: true, used: false, refused: 1 });
+  });
+
+  it('two devices racing for one code: exactly one claims it, the other is refused and counted', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const token = await pc.createPairingToken();
+    const other = generateDeviceKeyPair();
+    const results = await Promise.allSettled([
+      fetchAs(rig, 'dev-3', dev3.secretKeyHex, token),
+      fetchAs(rig, 'dev-4', other.secretKeyHex, token),
+    ]);
+    const refused = results.filter(
+      (x) => x.status === 'rejected' && (x.reason as { code?: string }).code === 'pairing_used',
+    );
+    expect(refused).toHaveLength(1);
+    expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    const status = await pc.pairingStatus(token);
+    expect(status).toMatchObject({ state: 'claimed', refused: 1 });
+    expect(['dev-3', 'dev-4']).toContain(status.device);
+  });
+
+  it('an unclaimed code lasts 10 minutes', async () => {
+    const rig = syncRig();
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
+    await install(rig, withDev3(2));
+    rig.clock.now += 11 * 60_000;
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+  });
+
+  it('the token never travels: a request carries only a proof made with it', async () => {
+    const rig = syncRig();
+    const token = await (await rig.client('dev-1', KEY)).createPairingToken();
+    let sent = '';
+    await fetchLicenceForDevice({
+      baseUrl: 'https://reader.test',
+      licenceId: TENANT,
+      deviceId: 'dev-3',
+      pairingToken: token,
+      pubKey: dev3.publicKeyHex,
+      kid: keys.kid,
+      signer: signerOf(rig, 'dev-3', dev3.secretKeyHex),
+      fetch: async (r) => {
+        sent = await r.clone().text();
+        return viaRig(rig)(r);
+      },
+    });
+    expect(sent).not.toContain(token);
+    expect(JSON.parse(sent)).toMatchObject({ mac: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  });
+
+  it('a till whose copy is older fetches the newest with its own copy, no pairing token', async () => {
+    const rig = syncRig();
+    await rig.client('dev-1', KEY);
+    const v1 = syncLicence();
+    const v2 = withDev3(2);
+    await install(rig, v2);
+    const refresh = (current: string, deviceId: string, secret: string) =>
+      fetchLicenceForDevice({
+        baseUrl: 'https://reader.test',
+        licenceId: TENANT,
+        deviceId,
+        currentLicence: current,
+        kid: keys.kid,
+        signer: signerOf(rig, deviceId, secret),
+        fetch: viaRig(rig),
+      });
+    expect(await refresh(v1, 'dev-1', device.secretKeyHex)).toBe(v2);
+    // A device the copy does not list, the wrong key, or a copy that was altered: 404.
+    expect(await refresh(v1, 'dev-3', dev3.secretKeyHex)).toBeNull();
+    expect(await refresh(v1, 'dev-1', dev3.secretKeyHex)).toBeNull();
+    expect(
+      await refresh(v1.replace('"seats":2', '"seats":9'), 'dev-1', device.secretKeyHex),
+    ).toBeNull();
+  });
+
   it('a fetch request is single-use and bound to its body', async () => {
     const rig = syncRig();
     const token = await (await rig.client('dev-1', KEY)).createPairingToken();
     expect(
       (await rig.send(await rig.req({ path: '/v1/sync/heads', licence: withDev3(2) }))).status,
     ).toBe(200);
-    const bodyOf = (nonce: string) =>
+    const bodyOf = async (nonce: string) =>
       new TextEncoder().encode(
-        JSON.stringify({ licenceId: TENANT, deviceId: 'dev-3', kid: keys.kid, token, nonce }),
+        JSON.stringify({
+          licenceId: TENANT,
+          deviceId: 'dev-3',
+          kid: keys.kid,
+          nonce,
+          mac: await pairingMac(await sha256Hex(token), TENANT, 'dev-3', nonce),
+          pubKey: dev3.publicKeyHex,
+        }),
       );
-    const body = bodyOf('ab'.repeat(8));
+    const body = await bodyOf('ab'.repeat(8));
     const proofFor = async (b: Uint8Array<ArrayBuffer>) =>
       createDeviceProof({
         deviceId: 'dev-3',
@@ -736,9 +994,9 @@ describe('licence fetch for a newly added device', () => {
         }),
       );
     const proof = await proofFor(body);
+    expect((await send(await bodyOf('ef'.repeat(8)), proof)).status).toBe(404); // other body
     expect((await send(body, proof)).status).toBe(200);
-    expect((await send(body, proof)).status).toBe(404); // replay
-    expect((await send(bodyOf('ef'.repeat(8)), await proofFor(body))).status).toBe(404); // other body
+    expect((await send(body, proof)).status).toBe(404); // replay (and the token is used up)
     expect((await send(new TextEncoder().encode('{}'), proof)).status).toBe(400);
   });
 
@@ -797,9 +1055,14 @@ describe('licence fetch for a newly added device', () => {
     // Nor look up held batches: that only serves a push's overlap check.
     const held = await rig.send(await rig.req({ path: '/v1/sync/held?seq=1', licence: lapsed }));
     expect(held.status).toBe(401);
-    // Reading stays open to it.
+    // Reading stays open to it, including what became of a pairing code it showed.
     const heads = await rig.send(await rig.req({ path: '/v1/sync/heads', licence: lapsed }));
     expect(heads.status).toBe(200);
+    const status = await rig.send(
+      await rig.req({ method: 'POST', path: '/v1/sync/pairing/status', body, licence: lapsed }),
+    );
+    expect(status.status).toBe(200);
+    expect(await status.json()).toEqual({ state: 'expired', refused: 0 });
   });
 
   it('a vendor-signed revision handed over directly cuts off a removed device at once', async () => {

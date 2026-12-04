@@ -1,0 +1,627 @@
+/**
+ * Cloud sync (ADR-025 §6): a phone joins the pharmacy from the PC's "Add a device" code, gets its
+ * licence from the cloud, downloads the pharmacy, and the two devices then keep each other in step.
+ *
+ * The cloud relay is played by the transport's in-memory stand-in (same wire contract, no
+ * authentication; the real Worker has its own tests), behind Playwright's request routing. The ops
+ * travel end-to-end encrypted exactly as in production. Made-up data only.
+ */
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { pairingMac } from '../packages/sync/src/cloud/protocol.js';
+import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
+import { parseActivationRequestCode, type Licence } from '../packages/licensing/src/index.js';
+import { OWNER, openApp, openShiftOnPos, signInOwner } from './auth-helpers.js';
+import { addDeviceToLicence } from './licence-helpers.js';
+import { goTo } from './nav-helpers.js';
+
+const READER = 'https://reader.dawatill.app';
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': '*',
+  'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+};
+const FEATURES = ['pos', 'receiving', 'wholesale', 'alerts', 'cloud-sync'];
+
+/** The relay, plus the licence endpoint: the newest revision, to a device it lists. */
+/**
+ * Which device (id and key) claimed each pairing token (by its hash), how many others tried it, and
+ * whether it was used, as the cloud keeps them (#88).
+ */
+const claims = new Map<
+  string,
+  { device: string; pubKey: string; refused: number; used: boolean }
+>();
+
+async function routeRelay(
+  context: BrowserContext,
+  server: FakeSyncServer,
+  newest: { licence: Licence | null },
+  /** While `down` is true this device cannot reach the cloud (no data bundle). */
+  link: { down: boolean; noPairing?: boolean } = { down: false },
+): Promise<void> {
+  await context.route(`${READER}/**`, async (route) => {
+    const req = route.request();
+    if (link.down) return route.abort('internetdisconnected');
+    if (link.noPairing && req.url().includes('/sync/pairing')) {
+      return route.abort('internetdisconnected');
+    }
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const url = new URL(req.url());
+    if (url.pathname.endsWith('/sync/pairing/status')) {
+      const { hash } = JSON.parse(req.postData() ?? '{}') as { hash?: string };
+      const c = hash ? claims.get(hash) : undefined;
+      const live = hash !== undefined && server.pairings.has(hash);
+      return route.fulfill({
+        status: 200,
+        headers: { ...CORS, 'content-type': 'application/json' },
+        body: JSON.stringify(
+          c
+            ? { state: c.used ? 'used' : 'claimed', device: c.device, refused: c.refused }
+            : { state: live ? 'waiting' : 'expired', refused: 0 },
+        ),
+      });
+    }
+    if (url.pathname.endsWith('/sync/licence')) {
+      const body = JSON.parse(req.postData() ?? '{}') as {
+        licenceId?: string;
+        deviceId?: string;
+        nonce?: string;
+        mac?: string;
+        pubKey?: string;
+        current?: string;
+      };
+      const l = newest.licence;
+      // As the cloud (ADR-026, #88): a proof made with a pairing token a paired device registered,
+      // or a till's own older copy that lists it.
+      let allowed = false;
+      let usedBy: string | null = null;
+      let matched: string | null = null;
+      if (typeof body.mac === 'string') {
+        for (const hash of server.pairings) {
+          const mac = await pairingMac(
+            hash,
+            body.licenceId ?? '',
+            body.deviceId ?? '',
+            body.nonce ?? '',
+          );
+          if (mac !== body.mac) continue;
+          matched = hash;
+          // Claimed by the first device (id and key) that signs for it; another one is told it is
+          // used, and counted for the PC's warning. (The real relay checks the signature first.)
+          const claim = claims.get(hash);
+          if (!body.pubKey) usedBy = 'no key';
+          else if (
+            claim &&
+            (claim.device !== body.deviceId || claim.pubKey !== body.pubKey || claim.used)
+          ) {
+            usedBy = claim.device;
+            claim.refused += 1;
+          } else {
+            if (!claim) {
+              claims.set(hash, {
+                device: body.deviceId ?? '',
+                pubKey: body.pubKey,
+                refused: 0,
+                used: false,
+              });
+            }
+            allowed = true;
+          }
+        }
+      } else if (typeof body.current === 'string') {
+        const held = JSON.parse(body.current) as Licence;
+        allowed = held.devices.some((d) => d.deviceId === body.deviceId);
+      }
+      if (usedBy) {
+        return route.fulfill({
+          status: 409,
+          headers: { ...CORS, 'content-type': 'application/json' },
+          body: JSON.stringify({ error: { code: 'pairing_used', message: 'Used' } }),
+        });
+      }
+      const listed =
+        allowed &&
+        l?.devices.some(
+          (d) => d.deviceId === body.deviceId && (!body.pubKey || d.pubKey === body.pubKey),
+        );
+      // Used up once the device has its licence.
+      if (listed && matched) {
+        const c = claims.get(matched);
+        if (c) c.used = true;
+      }
+      return route.fulfill({
+        status: listed ? 200 : 404,
+        headers: { ...CORS, 'content-type': 'application/json' },
+        body: JSON.stringify(
+          listed ? { licence: JSON.stringify(l) } : { error: { code: 'not_found' } },
+        ),
+      });
+    }
+    if (!url.pathname.startsWith('/v1/sync/')) return route.abort();
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(await req.allHeaders())) headers.set(k, v);
+    const buf = req.postDataBuffer();
+    try {
+      const res = await server.fetch(
+        new Request(req.url(), {
+          method: req.method(),
+          headers,
+          ...(buf && req.method() !== 'GET' ? { body: new Uint8Array(buf) } : {}),
+        }),
+      );
+      return route.fulfill({
+        status: res.status,
+        headers: { ...CORS, 'content-type': res.headers.get('content-type') ?? 'application/json' },
+        body: Buffer.from(await res.arrayBuffer()),
+      });
+    } catch {
+      return route.abort();
+    }
+  });
+  // No socket in this stand-in: the client falls back to polling.
+  await context.routeWebSocket(/reader\.dawatill\.app/, (ws) => ws.close());
+}
+
+/** `SYNC_SHOTS=1` saves screenshots for the PR (docs/screenshots/sy3b). */
+async function shot(page: Page, name: string): Promise<void> {
+  if (!process.env['SYNC_SHOTS']) return;
+  await page.screenshot({ path: `docs/screenshots/sy3b/${name}.png` });
+}
+
+async function syncNow(page: Page): Promise<void> {
+  await goTo(page, 'nav-devices');
+  await page.getByTestId('sync-now').click();
+  await expect(page.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
+}
+
+test('a phone joins from the PC code, downloads the pharmacy, and changes flow both ways', async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const server = new FakeSyncServer();
+  const newest: { licence: Licence | null } = { licence: null };
+
+  // --- The PC: an activated pharmacy with stock and the cloud-sync feature. ---
+  const pcCtx = await browser.newContext();
+  await routeRelay(pcCtx, server, newest);
+  const pc = await pcCtx.newPage();
+  newest.licence = await openApp(pc, '/', { features: FEATURES });
+  await pc.evaluate(async () => {
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+
+  await goTo(pc, 'nav-devices');
+  await pc.getByTestId('add-device').click();
+  await expect(pc.getByTestId('add-device-qr').locator('svg')).toBeVisible({ timeout: 30_000 });
+  await shot(pc, '1-pc-add-device');
+  await pc.getByText('Cannot scan? Show the link').click();
+  await expect(pc.getByTestId('add-device-link')).toHaveValue(/&k=.+&p=/, { timeout: 30_000 });
+  const link = await pc.getByTestId('add-device-link').inputValue();
+  // Only the bare flag is in the query: licence, names, key and token are in the fragment.
+  expect(link).toMatch(/\?join#l=[^&]+&f=[^&]+&n=[^&]+&k=[A-Za-z0-9_-]{43}&p=[A-Za-z0-9_-]{32}$/);
+  // Making the key starts sync on the PC: everything it has goes up.
+  await expect.poll(() => server.batches.length, { timeout: 30_000 }).toBeGreaterThan(0);
+
+  // --- The phone opens the link. ---
+  const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
+  await routeRelay(phoneCtx, server, newest);
+  const phone = await phoneCtx.newPage();
+  await phone.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
+      pin: { N: 1024, r: 8, p: 1 },
+      password: { N: 1024, r: 8, p: 1 },
+    };
+  });
+  await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  await expect(phone.getByTestId('join-banner')).toContainText('Titanium Family Medicare');
+  await shot(phone, '2-phone-join');
+  // The key left the address bar at once.
+  expect(phone.url()).not.toContain('k=');
+
+  // Not added yet: the cloud has nothing for it.
+  await phone.getByTestId('join-get-licence').click();
+  await expect(phone.getByTestId('join-get-licence-note')).toContainText('Not ready yet');
+
+  // Opening the code claimed it for this phone: someone with a photo of it is told it is used.
+  const otherCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
+  await routeRelay(otherCtx, server, newest);
+  const other = await otherCtx.newPage();
+  await other.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  await expect(other.getByTestId('join-get-licence-note')).toContainText(
+    'already used by another device',
+    { timeout: 30_000 },
+  );
+  await otherCtx.close();
+  // The PC, still showing the code, hides it once the phone has claimed it, names the phone, and
+  // warns that another device tried it.
+  await expect(pc.getByTestId('add-device-claimed')).toContainText('Scanned by device', {
+    timeout: 30_000,
+  });
+  await expect(pc.getByTestId('add-device-qr')).toHaveCount(0);
+  await expect(pc.getByTestId('add-device-code-tried')).toContainText('someone may have');
+  await shot(pc, '1b-pc-code-claimed-and-tried');
+  await pc.getByTestId('add-device-close').click();
+  await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
+
+  // The vendor adds the phone (its request code) to the licence: the next revision. The request
+  // proves the phone scanned the code (the vendor's tool checks that with the relay, #88).
+  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+    timeout: 30_000,
+  });
+  const request = await phone.getByTestId('activation-request-code').inputValue();
+  expect(parseActivationRequestCode(request).join).toMatch(/^[0-9a-f]{64}$/);
+  if (!newest.licence) throw new Error('no licence');
+  newest.licence = addDeviceToLicence(newest.licence, request);
+  await phone.getByTestId('join-get-licence').click();
+  await phone.getByTestId('eula-agree').check();
+  await phone.getByTestId('eula-name').fill(OWNER.name);
+  await phone.getByTestId('eula-accept').click();
+
+  // It downloads the pharmacy, then offers sign-in with the PC's users (no first-run setup).
+  await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
+  await shot(phone, '3-phone-sign-in-after-download');
+  await signInOwner(phone);
+  await phone.getByTestId('nav-products').click();
+  await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
+
+  // --- A product made on the phone reaches the PC (which installs the newer licence by itself). ---
+  await phone.getByTestId('quick-add-product-btn').click();
+  await phone.getByTestId('qa-brand').fill('Sim Zinc Syrup');
+  await phone.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await phone.getByTestId('qa-strength').fill('20');
+  await phone.getByTestId('qa-price').fill('3000');
+  await phone.getByTestId('qa-submit').click();
+  await expect(phone.getByTestId('catalogue-list')).toContainText('Sim Zinc Syrup');
+  await syncNow(phone);
+
+  // The PC's first round meets a phone its licence does not list yet: it fetches the newer
+  // revision (which lists both), installs it and syncs again.
+  await goTo(pc, 'nav-devices');
+  await expect
+    .poll(
+      async () => {
+        await pc.getByTestId('sync-now').click();
+        const text = pc.getByTestId('sync-status-text');
+        await expect(text).not.toHaveText('Syncing…', { timeout: 30_000 });
+        return text.textContent();
+      },
+      { timeout: 90_000, intervals: [1_000] },
+    )
+    .toContain('Synced');
+  await pc.getByTestId('nav-products').click();
+  await expect(pc.getByTestId('catalogue-list')).toContainText('Sim Zinc Syrup', {
+    timeout: 30_000,
+  });
+
+  // Both devices list each other.
+  await goTo(pc, 'nav-devices');
+  await expect(pc.getByTestId('devices-view')).toContainText('2 of 3 seats');
+  await shot(pc, '4-pc-devices-synced');
+
+  await pcCtx.close();
+  await phoneCtx.close();
+});
+
+test('the join link with a damaged key does nothing; the app starts as usual', async ({ page }) => {
+  await page.goto('/?join#l=lic_X&f=dev&n=Sim&k=short');
+  await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('join-banner')).toHaveCount(0);
+});
+
+test('the PC cannot reach the cloud: the code says so, and the phone is told to paste the licence', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const server = new FakeSyncServer();
+  const newest: { licence: Licence | null } = { licence: null };
+  const pcCtx = await browser.newContext();
+  await routeRelay(pcCtx, server, newest, { down: false, noPairing: true });
+  const pc = await pcCtx.newPage();
+  newest.licence = await openApp(pc, '/', { features: FEATURES });
+  await goTo(pc, 'nav-devices');
+  await pc.getByTestId('add-device').click();
+  await expect(pc.getByTestId('add-device-offline')).toBeVisible({ timeout: 40_000 });
+  await pc.getByText('Cannot scan? Show the link').click();
+  const link = await pc.getByTestId('add-device-link').inputValue();
+  expect(link).not.toContain('&p=');
+  const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
+  await routeRelay(phoneCtx, server, newest);
+  const phone = await phoneCtx.newPage();
+  await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  await phone.getByTestId('join-get-licence').click();
+  await expect(phone.getByTestId('join-get-licence-note')).toContainText('Paste the licence');
+  await pcCtx.close();
+  await phoneCtx.close();
+});
+
+test('a join link is not followed on a device that has its own data, or another licence', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  // An activated till with its own owner and catalogue.
+  const mine = await openApp(page, '/', { features: FEATURES });
+  const k = 'A'.repeat(43);
+  // A link for another pharmacy: dropped before anything is shown.
+  await page.goto(`/?join#l=lic_SIM_OTHER&f=dev-x&n=Sim%20Other&k=${k}&p=${'p'.repeat(32)}`);
+  await expect(page.getByTestId('join-refused')).toContainText('another pharmacy', {
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId('join-catch-up')).toHaveCount(0);
+  // The sign-in screen is above it; signed in, the owner dismisses it.
+  await signInOwner(page);
+  await page.getByTestId('join-refused-ok').click();
+  // A link for its own licence: this device already has its own data, so it does not join.
+  await page.goto(`/?join#l=${mine.licenceId}&f=dev-x&n=Sim&k=${k}&p=${'p'.repeat(32)}`);
+  await expect(page.getByTestId('join-refused')).toContainText('already has its own data', {
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId('join-catch-up')).toHaveCount(0);
+  await ctx.close();
+});
+
+/** A PC with stock and a phone that joined it (a desktop-size phone, so the till fits). */
+async function joinedPair(browser: Browser) {
+  const server = new FakeSyncServer();
+  const newest: { licence: Licence | null } = { licence: null };
+  const pcLink = { down: false };
+  const phoneLink = { down: false };
+  const pcCtx = await browser.newContext();
+  await routeRelay(pcCtx, server, newest, pcLink);
+  const pc = await pcCtx.newPage();
+  newest.licence = await openApp(pc, '/', { features: FEATURES });
+  await pc.evaluate(async () => {
+    const win = window as unknown as {
+      __DAWA_TEST_SEED_POS__?: (o?: { openShift?: boolean }) => Promise<void>;
+    };
+    await win.__DAWA_TEST_SEED_POS__?.({ openShift: false });
+  });
+  await goTo(pc, 'nav-devices');
+  await pc.getByTestId('add-device').click();
+  await pc.getByText('Cannot scan? Show the link').click();
+  await expect(pc.getByTestId('add-device-link')).toHaveValue(/&k=.+&p=/, { timeout: 30_000 });
+  const link = await pc.getByTestId('add-device-link').inputValue();
+  await pc.getByTestId('add-device-close').click();
+  await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
+
+  const phoneCtx = await browser.newContext();
+  await routeRelay(phoneCtx, server, newest, phoneLink);
+  const phone = await phoneCtx.newPage();
+  await phone.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
+      pin: { N: 1024, r: 8, p: 1 },
+      password: { N: 1024, r: 8, p: 1 },
+    };
+    window.localStorage.setItem('dawa.reading.device', 'offline');
+  });
+  await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  // The code is built asynchronously (it may carry the join proof, #88).
+  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+    timeout: 30_000,
+  });
+  const request = await phone.getByTestId('activation-request-code').inputValue();
+  if (!newest.licence) throw new Error('no licence');
+  newest.licence = addDeviceToLicence(newest.licence, request);
+  await phone.getByTestId('join-get-licence').click();
+  await phone.getByTestId('eula-agree').check();
+  await phone.getByTestId('eula-name').fill(OWNER.name);
+  await phone.getByTestId('eula-accept').click();
+  await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
+  await signInOwner(phone);
+  return {
+    server,
+    pc,
+    phone,
+    pcLink,
+    phoneLink,
+    close: () => Promise.all([pcCtx.close(), phoneCtx.close()]),
+  };
+}
+
+/** Units on hand of the seeded paracetamol, as the till shows it. */
+async function onHand(page: Page): Promise<number> {
+  const search = page.getByTestId('pos-search-input');
+  let n = Number.NaN;
+  await expect(async () => {
+    await search.fill('');
+    await search.fill('pcm');
+    const text = (await page.getByTestId('pos-search-results').textContent()) ?? '';
+    const m = /(-?\d+) base in stock/.exec(text);
+    expect(m).not.toBeNull();
+    n = Number(m?.[1]);
+  }).toPass({ timeout: 20_000 });
+  await search.fill('');
+  return n;
+}
+
+async function sellOnePcm(page: Page): Promise<void> {
+  const search = page.getByTestId('pos-search-input');
+  await search.focus();
+  await search.fill('pcm');
+  await expect(page.getByTestId('pos-search-results')).toContainText('Panadol');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  await expect(async () => {
+    await page.keyboard.press('F9');
+    await expect(page.getByTestId('pos-status-banner')).toContainText('completed', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 20_000 });
+}
+
+/** Sync now on the Devices screen until a round finishes cleanly, then back to the till. */
+async function syncUntilClean(page: Page): Promise<void> {
+  await goTo(page, 'nav-devices');
+  await expect
+    .poll(
+      async () => {
+        await page.getByTestId('sync-now').click();
+        const text = page.getByTestId('sync-status-text');
+        await expect(text).not.toHaveText('Syncing…', { timeout: 30_000 });
+        return text.textContent();
+      },
+      { timeout: 90_000, intervals: [1_000] },
+    )
+    .toMatch(/^Synced/);
+  await page.keyboard.press('Alt+r');
+  await expect(page.getByTestId('pos-search-input')).toBeVisible();
+}
+
+test('both devices sell while offline; after sync both show the same stock (ADR-025 SY4)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  // The PC learns of the phone (newer licence) and both are in step.
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  const start = await onHand(pc);
+  expect(await onHand(phone)).toBe(start);
+
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+
+  // No data bundle on either: each sells one strip.
+  pair.pcLink.down = true;
+  pair.phoneLink.down = true;
+  await sellOnePcm(pc);
+  await sellOnePcm(phone);
+  const sold = start - (await onHand(pc));
+  expect(sold).toBeGreaterThan(0);
+  expect(await onHand(phone)).toBe(start - sold);
+  await goTo(phone, 'nav-devices');
+  await phone.getByTestId('sync-now').click();
+  await expect(phone.getByTestId('sync-status-text')).toContainText(
+    /Offline, \d+ changes? waiting/,
+    {
+      timeout: 30_000,
+    },
+  );
+  await phone.keyboard.press('Alt+r');
+
+  // Back online: both sales are on both devices.
+  pair.pcLink.down = false;
+  pair.phoneLink.down = false;
+  await syncUntilClean(phone);
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  await expect.poll(() => onHand(pc), { timeout: 30_000 }).toBe(start - 2 * sold);
+  await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - 2 * sold);
+  await pair.close();
+});
+
+async function quickAdd(page: Page, brand: string, barcode: string): Promise<void> {
+  await goTo(page, 'nav-products');
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill(brand);
+  await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await page.getByTestId('qa-strength').fill('250');
+  await page.getByTestId('qa-price').fill('1500');
+  await page.getByTestId('qa-barcode').fill(barcode);
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('catalogue-list')).toContainText(brand);
+}
+
+test('a barcode given to two products offline: the late change waits for the open cart, then both devices warn (ADR-025 SY4)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const CODE = '6009900000017';
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+
+  // Offline, the phone gives the code to one new product, then the PC to another.
+  pair.pcLink.down = true;
+  pair.phoneLink.down = true;
+  await quickAdd(phone, 'Sim Beta Syrup', CODE);
+  await quickAdd(pc, 'Sim Alpha Drops', CODE);
+
+  // The phone's change reaches the cloud; the PC has a customer at the till.
+  pair.phoneLink.down = false;
+  await syncUntilClean(phone);
+  await pc.keyboard.press('Alt+r');
+  await openShiftOnPos(pc);
+  const search = pc.getByTestId('pos-search-input');
+  await search.fill('pcm');
+  await expect(pc.getByTestId('pos-search-results')).toContainText('Panadol');
+  await pc.keyboard.press('Enter');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 2,500');
+
+  // Back online with the cart open: the phone's earlier claim arrives late and needs a replay,
+  // which must wait. The till keeps working and the dot says why the change is not shown yet.
+  pair.pcLink.down = false;
+  await expect(pc.getByTestId('sync-chip')).toHaveAttribute(
+    'aria-label',
+    'Changes from other devices show when the till is free',
+    { timeout: 60_000 },
+  );
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  await shot(pc, '5-pc-replay-waits-for-cart');
+  await expect(async () => {
+    await pc.keyboard.press('F9');
+    await expect(pc.getByTestId('pos-status-banner')).toContainText('completed', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 20_000 });
+
+  // The cart is closed: Sync now shows the phone's changes at once, and both list the clash.
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) {
+    await goTo(page, 'nav-devices');
+    const conflicts = page.getByTestId('sync-conflicts');
+    await expect(conflicts).toContainText(`Barcode ${CODE} was given to two products`, {
+      timeout: 30_000,
+    });
+    // The first claim (the phone's, made earlier) is kept.
+    await expect(conflicts).toContainText('Sim Beta Syrup keeps it');
+    await expect(conflicts).toContainText('Give Sim Alpha Drops its own barcode');
+  }
+  await shot(pc, '6-pc-conflict-listed');
+
+  // Scanning the contested code adds neither product, whichever form the scanner sends: the plain
+  // EAN-13, the same code as a 14-digit GTIN, or a GS1 DataMatrix string with expiry and batch.
+  const scans = [CODE, `0${CODE}`, `(01)0${CODE}(17)291231(10)SIM-LOT`];
+  const scan = async (page: Page, raw: string) => {
+    const box = page.getByTestId('pos-search-input');
+    await box.fill(raw);
+    await page.keyboard.press('Enter');
+  };
+  for (const page of [pc, phone]) {
+    await page.keyboard.press('Alt+r');
+    await expect(page.getByTestId('pos-search-input')).toBeVisible();
+    for (const raw of scans) {
+      await scan(page, raw);
+      await expect(page.getByTestId('pos-safety-alert')).toContainText(
+        'this barcode was given to two different products',
+      );
+      await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
+    }
+  }
+
+  // The owner fixes it on the PC (the losing product gets its own barcode): the PC's till scans the
+  // code again at once, without waiting for another device to send anything.
+  await goTo(pc, 'nav-products');
+  const loser = pc.getByTestId('catalogue-item').filter({ hasText: 'Sim Alpha Drops' });
+  await loser.getByTestId('item-more').click();
+  await pc.getByTestId('item-make-barcode').click();
+  await expect(loser.getByTestId('item-barcode')).toHaveText(/^2\d{12}$/);
+  await pc.keyboard.press('Alt+r');
+  await openShiftOnPos(pc);
+  // It now finds the product (Sim Beta Syrup has no stock, so the till asks for approval to sell
+  // it unallocated) instead of refusing the scan as contested.
+  await expect(async () => {
+    await scan(pc, CODE);
+    await expect(pc.getByText('Sim Beta Syrup has insufficient sellable stock')).toBeVisible({
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 20_000 });
+  await expect(
+    pc.getByTestId('pos-safety-alert').filter({ hasText: 'two different products' }),
+  ).toHaveCount(0);
+  await pair.close();
+});

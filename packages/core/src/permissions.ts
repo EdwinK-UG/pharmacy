@@ -352,6 +352,7 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     },
     'patient.consent_recorded': () => [need('patients.edit', "Record a patient's consent")],
     'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
+    'sync.device_code_shown': () => [need('settings.manage', 'Add a phone or another computer')],
     'patient.contacted': () => [need('patients.lookup', 'Contact a patient')],
     'patient.erased': () => [need('patients.erase', 'Erase a patient record')],
     'price_list.upserted': () => [need('catalogue.price', 'Edit a price list')],

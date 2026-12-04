@@ -28,6 +28,10 @@ export const SYNC_PATHS = {
   licence: '/v1/sync/licence',
   /** An authenticated till registers a pairing token (its hash) for that fetch. */
   pairing: '/v1/sync/pairing',
+  /** An authenticated till asks what became of its pairing token (claimed, used, refused others). */
+  pairingStatus: '/v1/sync/pairing/status',
+  /** The vendor's tool asks whether a device with this key claimed a pairing code (no licence). */
+  pairingCheck: '/v1/sync/pairing/check',
   /** Anyone may hand the relay a newer vendor-signed licence revision (cuts off removed devices). */
   revision: '/v1/sync/revision',
   /** `compact/begin`, `compact/part?id=`, `compact/commit?id=`: replace the history with a base. */
@@ -382,6 +386,50 @@ export function fromB64u(text: string): Uint8Array {
   return out;
 }
 
+/**
+ * Proof that a joining device holds the pairing token from the QR, without sending the token
+ * (#88): HMAC-SHA256 keyed with the token's SHA-256 (what the relay stores) over the request's
+ * licence, device and nonce. Lowercase hex.
+ */
+export async function pairingMac(
+  tokenHashHex: string,
+  licenceId: string,
+  deviceId: string,
+  nonce: string,
+): Promise<string> {
+  return hmacWithTokenHash(tokenHashHex, `dawa-pairing-v1|${licenceId}|${deviceId}|${nonce}`);
+}
+
+/**
+ * Proof, carried in a device's activation request, that it scanned a live pairing code of this
+ * pharmacy (#88): HMAC-SHA256 keyed with the token's SHA-256 over the licence, the device and its
+ * public key. The vendor's signing tool asks the relay (`pairing/check`) whether this device, with
+ * this key, claimed a code it checks against, before it signs the device into the licence.
+ */
+export async function pairingJoinProof(
+  tokenHashHex: string,
+  licenceId: string,
+  deviceId: string,
+  pubKey: string,
+): Promise<string> {
+  return hmacWithTokenHash(tokenHashHex, `dawa-join-v1|${licenceId}|${deviceId}|${pubKey}`);
+}
+
+async function hmacWithTokenHash(tokenHashHex: string, message: string): Promise<string> {
+  if (!/^[0-9a-f]{64}$/.test(tokenHashHex)) throw new Error('Not a pairing token hash');
+  const keyBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) keyBytes[i] = parseInt(tokenHashHex.slice(i * 2, i * 2 + 2), 16);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** Error codes the sync endpoints answer with (`{ error: { code, message, ... } }`). */
 export type SyncErrorCode =
   | 'invalid_request'
@@ -410,6 +458,8 @@ export type SyncErrorCode =
   | 'rekey_in_progress'
   /** The batch or snapshot holds an op the relay recorded as erased: ingest the erasure first. */
   | 'erased_op'
+  /** The pairing code was already claimed by another device (it works for one device only). */
+  | 'pairing_used'
   | 'not_enabled'
   | 'server';
 

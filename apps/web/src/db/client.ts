@@ -1,3 +1,4 @@
+import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
 import { CommandBus, rebuildProjections, seedBaseCatalogue } from '@dawa/core';
 import {
   createDawaDb,
@@ -151,12 +152,29 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         });
       const bus = await openBus();
 
+      // A join link is followed only on a fresh device, for its own licence (ADR-025 §6).
+      if (pendingJoin()) {
+        const own = await db
+          .selectFrom('ops')
+          .select(['type', 'actor_user_id'])
+          .where('device_id', '=', deviceId)
+          .execute();
+        const readout = await bus.readLicence().catch(() => null);
+        vetPendingJoin({
+          installedLicenceId: readout?.licence?.licenceId ?? null,
+          ownOps: own.map((o) => ({ type: o.type, actor: o.actor_user_id })),
+          canErase: !isTauriRuntime(),
+        });
+      }
+
       const existingGenerics = await db
         .selectFrom('generics')
         .select('id')
         .limit(1)
         .executeTakeFirst();
-      if (!existingGenerics) {
+      // A device joining an existing pharmacy (ADR-025 §6) gets the catalogue from the other
+      // devices: seeding its own copy would add thousands of duplicate ops to the shared ledger.
+      if (!existingGenerics && !pendingJoin()) {
         await seedBaseCatalogue(bus, {
           tenantId: 'ten-local',
           branchId: 'br-main',

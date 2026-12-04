@@ -1,0 +1,198 @@
+/**
+ * Runs sync for this device (ADR-025 §6), between the licence gate and the rest of the app.
+ *
+ * Sync starts when all of these hold: a licence verified for THIS device that includes cloud sync
+ * (the staging test licence always does), this device's sync key for that licence, and a relay
+ * (the cloud relay registers one). Otherwise the app works exactly as one device, as before.
+ *
+ * A device that is JOINING an existing pharmacy shows "Getting your pharmacy's data" until its first
+ * full round finished: before that it has no users, and the app would otherwise offer first-run setup
+ * (a second owner, a second catalogue) on a device that is about to receive the real ones.
+ */
+import { readStoredLicence } from '@dawa/core';
+import { useEffect, useState, type ReactNode } from 'react';
+import { getAppLedger } from '../db/client.js';
+import { useLicence } from '../licence/context.js';
+import { Banner, Button } from '../ui/components.js';
+import { getRelayFactory, licenceIncludesSync } from './relay.js';
+import { setJoiningActivity } from './activity.js';
+import { refreshContested } from './contested.js';
+import {
+  getSyncService,
+  onRemoteChanges,
+  startSyncService,
+  stopSyncService,
+  useSyncStatus,
+  unsyncableDeviceId,
+} from './service.js';
+import {
+  onSyncSecretChanged,
+  fromB64url,
+  loadSyncSecret,
+  pendingJoin,
+  saveSyncSecret,
+  setPendingJoin,
+} from './sync-key.js';
+import { JoinRefusalBanner } from './JoinRefusal.js';
+
+export function SyncProvider({ children }: { children: ReactNode }) {
+  const { status, install } = useLicence();
+  const [secretVersion, setSecretVersion] = useState(0);
+  // A newer licence revision installed by sync itself (same id and state): restart with it.
+  const [licenceVersion, setLicenceVersion] = useState(0);
+  const [joining, setJoining] = useState(() => pendingJoin());
+  const [problem, setProblem] = useState<string | null>(null);
+  const sync = useSyncStatus();
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      // Pull works on a read-only (lapsed) licence too: data is never held hostage.
+      if (!status?.licenceId) return;
+      // The cloud relay is loaded only on a device that may sync (its code is not in the till's
+      // start-up bundle). Tests register their own first.
+      const factory = getRelayFactory() ?? (await import('./cloud-relay.js')).createCloudRelay;
+      const handle = await getAppLedger();
+      const readout = await handle.bus.readLicence();
+      const licence = readout?.licence;
+      if (!licence || !licenceIncludesSync(licence)) return;
+      // A join for THIS licence turns into this device's sync key now that the licence is installed.
+      const join = pendingJoin();
+      if (join && join.licenceId === licence.licenceId && !loadSyncSecret(licence.licenceId)) {
+        saveSyncSecret({ key: join.key, licenceId: join.licenceId });
+      }
+      const secret = loadSyncSecret(licence.licenceId);
+      if (!secret) return;
+      const refusal = unsyncableDeviceId(handle.deviceId);
+      if (refusal) {
+        setProblem(refusal);
+        return;
+      }
+      // The licence exactly as installed: its signature is over those bytes.
+      const stored = await readStoredLicence(handle.db);
+      if (!stored) return;
+      const relay = await factory({
+        deviceId: handle.deviceId,
+        licence,
+        licenceJson: stored.rawJson,
+        syncKey: fromB64url(secret.key),
+      });
+      if (cancelled) return;
+      startSyncService({
+        db: handle.db,
+        bus: handle.bus,
+        deviceId: handle.deviceId,
+        relay,
+        onOldLicence: async () => {
+          // The cloud gives the newer revision to a till that proves it holds an older one (#88).
+          const { fetchNewerLicence } = await import('./cloud-relay.js');
+          const newer = await fetchNewerLicence({
+            licenceId: licence.licenceId,
+            deviceId: handle.deviceId,
+            currentLicence: stored.rawJson,
+            syncKey: secret.key,
+          }).catch(() => null);
+          if (!newer) return false;
+          await install(newer);
+          setLicenceVersion((v) => v + 1);
+          return true;
+        },
+      });
+    })().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+    return () => {
+      cancelled = true;
+      stopSyncService();
+    };
+    // Restart when the licence changes (a new revision, a renewal).
+  }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, licenceVersion, install]);
+
+  // Contested barcodes (the till warns on them): at start and whenever other devices' changes land.
+  useEffect(() => {
+    void refreshContested();
+    return onRemoteChanges(() => void refreshContested());
+  }, []);
+
+  // The first "Add a device" on this device makes the sync key: start syncing at once.
+  useEffect(() => onSyncSecretChanged(() => setSecretVersion((v) => v + 1)), []);
+
+  useEffect(() => {
+    setJoiningActivity(joining !== null);
+    return () => setJoiningActivity(false);
+  }, [joining]);
+
+  // The join is finished once a round completed with nothing blocking it.
+  useEffect(() => {
+    if (
+      joining &&
+      sync.state === 'idle' &&
+      sync.lastSyncedAt !== null &&
+      !sync.block &&
+      !sync.replayPending
+    ) {
+      setPendingJoin(null);
+      setJoining(null);
+    }
+  }, [joining, sync.state, sync.lastSyncedAt, sync.block, sync.replayPending]);
+
+  if (!joining) {
+    return (
+      <>
+        <JoinRefusalBanner />
+        {children}
+        {sync.replaying && (
+          // The database is busy for a few seconds: nothing can be sold meanwhile, so say so
+          // rather than let a scan hang (it only starts when no cart is open, ADR-025).
+          <div
+            role="status"
+            data-testid="sync-replaying"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
+          >
+            <div className="ds-glass rounded-xl p-5 text-sm font-medium text-fg-1" data-level="3">
+              Updating from other devices&hellip;
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+  return (
+    <div className="ds-fullscreen flex items-center justify-center p-4">
+      <div className="w-full max-w-md space-y-4" data-testid="join-catch-up">
+        <h1 className="text-lg font-semibold text-fg-1">
+          Getting {joining.pharmacy || 'your pharmacy'}&rsquo;s data
+        </h1>
+        <p className="text-sm text-fg-2">
+          This device is joining the pharmacy. It is downloading the products, stock, sales and
+          users from your other devices. Keep it online and the app open.
+        </p>
+        {sync.state === 'off' ? (
+          <Banner tone="brand">Starting&hellip;</Banner>
+        ) : (
+          <p className="text-sm text-fg-2" data-testid="join-progress" role="status">
+            {sync.offline
+              ? 'No internet. It continues when this device is online.'
+              : `${String(sync.received)} changes received so far…`}
+          </p>
+        )}
+        {(problem ?? sync.block) && (
+          <Banner tone="expired">{problem ?? sync.block?.message}</Banner>
+        )}
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => void getSyncService()?.run()}>
+            Try again now
+          </Button>
+          <Button
+            variant="ghost"
+            data-testid="cancel-join"
+            onClick={() => {
+              setPendingJoin(null);
+              setJoining(null);
+            }}
+          >
+            Use this device on its own
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -93,6 +93,9 @@ export async function searchProducts(
   ]);
   const genericById = new Map(generics.map((g) => [g.id, g.inn_name]));
   const onHand = new Map(stock.map((s) => [s.product_id, Number(s.qty)]));
+  // Who holds each code. A unit's own barcode field is only a fallback for display: when another
+  // product holds that code (two devices gave it to two products, ADR-025), this one has none.
+  const holderOf = new Map(barcodes.map((b) => [b.code, b.product_id]));
   return products.map((p) => {
     const primary = units
       .filter((u) => u.product_id === p.id)
@@ -100,7 +103,9 @@ export async function searchProducts(
     const mine = barcodes.filter((b) => b.product_id === p.id);
     // A manufacturer's code is the one to show; the shop's own only when it is all there is.
     const bc = mine.find((b) => !isInternalBarcode(b.code)) ?? mine[0];
-    const code = bc?.code ?? primary?.barcode ?? null;
+    const unitCode =
+      primary?.barcode && (holderOf.get(primary.barcode) ?? p.id) === p.id ? primary.barcode : null;
+    const code = bc?.code ?? unitCode;
     return {
       id: p.id,
       brandName: p.brand_name,

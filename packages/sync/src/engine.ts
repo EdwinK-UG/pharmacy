@@ -20,7 +20,7 @@ import {
   finishPendingErasures,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { ChainedSyncOp, OpRelay } from './index.js';
 
 export type SyncBlockReason =
@@ -198,26 +198,41 @@ export class SyncEngine {
       .select('patient_id')
       .executeTakeFirst();
     if (!owed) return;
-    // The pharmacy and branch this device writes under: from its own newest op, else any op.
-    const ref =
-      (await this.db
-        .selectFrom('ops')
-        .select(['tenant_id', 'branch_id'])
-        .where('device_id', '=', this.deviceId)
-        .orderBy('seq', 'desc')
-        .limit(1)
-        .executeTakeFirst()) ??
-      (await this.db
-        .selectFrom('ops')
-        .select(['tenant_id', 'branch_id'])
-        .limit(1)
-        .executeTakeFirst());
-    if (!ref) return;
+    // Each follow-up erase is written under the pharmacy and branch of the patient's own ops: its
+    // erase if this device holds one, else its earliest record. One pass over those patients' ops.
+    const owedIds = (
+      await this.db.selectFrom('pending_erasures').select('patient_id').execute()
+    ).map((r) => r.patient_id);
+    const rows = await this.db
+      .selectFrom('ops')
+      .select(['tenant_id', 'branch_id', 'type', 'hlc', 'payload'])
+      .where('type', 'in', ['patient.erased', 'patient.upserted'])
+      .where(sql<boolean>`json_extract(payload, '$.patientId') IN (${sql.join(owedIds)})`)
+      .orderBy('hlc', 'asc')
+      .execute();
+    const scopes = new Map<string, { tenantId: string; branchId: string; erase: boolean }>();
+    for (const r of rows) {
+      const pid = (JSON.parse(r.payload) as { patientId?: string }).patientId;
+      if (!pid) continue;
+      const erase = r.type === 'patient.erased';
+      const have = scopes.get(pid);
+      if (!have || (erase && !have.erase)) {
+        scopes.set(pid, { tenantId: r.tenant_id, branchId: r.branch_id, erase });
+      }
+    }
+    const scopeOf = (patientId: string) => Promise.resolve(scopes.get(patientId) ?? null);
+    const fallback = await this.db
+      .selectFrom('ops')
+      .select(['tenant_id', 'branch_id'])
+      .limit(1)
+      .executeTakeFirst();
+    if (!fallback) return;
     await finishPendingErasures(this.db, this.bus, {
-      tenantId: ref.tenant_id,
-      branchId: ref.branch_id,
+      tenantId: fallback.tenant_id,
+      branchId: fallback.branch_id,
       deviceId: this.deviceId,
       nowMs: this.now(),
+      scopeOf,
     });
   }
 

@@ -37,6 +37,7 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  pairingMac,
   scrubbedOffsetsOf,
   sha256Hex,
   syncRequestBinding,
@@ -191,6 +192,14 @@ interface Ready {
   deviceKey: DeviceKeyLookup;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
+}
+
+export interface PairingStatus {
+  state: 'waiting' | 'claimed' | 'used' | 'expired';
+  /** The device that claimed it. */
+  device?: string;
+  /** Other devices refused after the claim. */
+  refused: number;
 }
 
 export interface PushResult {
@@ -1150,6 +1159,28 @@ export class CloudSyncTransport implements SyncTransport {
     return token;
   }
 
+  /**
+   * What became of a pairing token this till registered (#88): `waiting` (nobody claimed it yet),
+   * `claimed` by a device (with its id) that has no licence yet, `used` (that device got its
+   * licence), or `expired`. `refused` counts other devices that tried it after the claim: more than
+   * none means someone else had the code (a photo of the screen).
+   */
+  async pairingStatus(token: string): Promise<PairingStatus> {
+    const body = new TextEncoder().encode(JSON.stringify({ hash: await sha256Hex(token) }));
+    const r = (await (await this.send('POST', SYNC_PATHS.pairingStatus, body)).json()) as {
+      state?: unknown;
+      device?: unknown;
+      refused?: unknown;
+    };
+    const state =
+      r.state === 'claimed' || r.state === 'used' || r.state === 'waiting' ? r.state : 'expired';
+    return {
+      state,
+      ...(typeof r.device === 'string' ? { device: r.device } : {}),
+      refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
+    };
+  }
+
   // ---------------------------------------------------------------- blobs
 
   /**
@@ -1314,33 +1345,59 @@ export async function relayIdOf(baseUrl: string, licenceId: string, kid: string)
 }
 
 /**
- * For a device the vendor has just added (a phone joining): fetches the newest licence revision
- * that lists it, proving it holds its device key AND the pairing token from the pairing QR.
- * Returns the licence JSON text, or null when the server has none listing this device (or the
- * token is unknown or expired). Install it only after verifying it as usual.
+ * The newest licence revision for a device that cannot authenticate the normal way (#88): a
+ * device the vendor has just added (a phone joining) proves it holds the pairing token from the QR
+ * (`pairingToken`; only a proof made with it is sent), or a till whose copy is older sends that copy
+ * (`currentLicence`). Either way the request is signed with the device key. Returns the licence
+ * JSON text, or null when the server has none listing this device yet (or the token is unknown or
+ * expired). Throws `SyncHttpError` `pairing_used` when another device already used the code.
+ * Install it only after verifying it as usual.
  */
-export async function fetchLicenceForDevice(input: {
-  baseUrl: string;
-  licenceId: string;
-  deviceId: string;
-  /** From the pairing QR (`createPairingToken` on a paired till). */
-  pairingToken: string;
-  /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`). */
-  kid: string;
-  signer: DeviceProofSigner;
-  fetch?: (request: Request) => Promise<Response>;
-}): Promise<string | null> {
+export async function fetchLicenceForDevice(
+  input: {
+    baseUrl: string;
+    licenceId: string;
+    deviceId: string;
+    /** The sync key's id (`deriveSyncKeys(syncKey, licenceId).kid`): routes test-licence tenants. */
+    kid: string;
+    signer: DeviceProofSigner;
+    fetch?: (request: Request) => Promise<Response>;
+  } & (
+    | {
+        pairingToken: string;
+        /**
+         * This device's public key (hex). The relay checks the request's signature against it
+         * BEFORE the code is claimed, and binds the claim to it: only a licence listing this
+         * device with this key is handed out (#88).
+         */
+        pubKey: string;
+      }
+    | { currentLicence: string }
+  ),
+): Promise<string | null> {
   if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
   const nonceBytes = new Uint8Array(16);
   crypto.getRandomValues(nonceBytes);
   const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const how =
+    'pairingToken' in input
+      ? {
+          mac: await pairingMac(
+            await sha256Hex(input.pairingToken),
+            input.licenceId,
+            input.deviceId,
+            nonce,
+          ),
+          pubKey: input.pubKey,
+        }
+      : { current: input.currentLicence };
   const body = new TextEncoder().encode(
     JSON.stringify({
       licenceId: input.licenceId,
       deviceId: input.deviceId,
       kid: input.kid,
-      token: input.pairingToken,
       nonce,
+      ...how,
     }),
   );
   const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
@@ -1358,6 +1415,9 @@ export async function fetchLicenceForDevice(input: {
     throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
   }
   if (res.status === 404) return null;
+  if (res.status === 409) {
+    throw new SyncHttpError(409, 'pairing_used', 'This code was already used by another device');
+  }
   if (!res.ok) {
     throw new SyncHttpError(
       res.status,
@@ -1366,6 +1426,57 @@ export async function fetchLicenceForDevice(input: {
     );
   }
   return ((await res.json()) as { licence: string }).licence;
+}
+
+/**
+ * For the vendor's signing tool (#88): did this device, with this public key, claim a pairing code
+ * of this pharmacy that its activation request's `joinProof` (`pairingJoinProof`) was made with?
+ * No licence is needed: the answer says nothing a stranger could use. `kid` routes test licences.
+ */
+export async function checkPairingClaim(input: {
+  baseUrl: string;
+  licenceId: string;
+  deviceId: string;
+  pubKey: string;
+  joinProof: string;
+  kid?: string;
+  fetch?: (request: Request) => Promise<Response>;
+}): Promise<{ claimed: boolean; used: boolean; refused: number }> {
+  const doFetch = input.fetch ?? ((r: Request) => fetch(r));
+  const body = JSON.stringify({
+    licenceId: input.licenceId,
+    deviceId: input.deviceId,
+    pubKey: input.pubKey,
+    join: input.joinProof,
+    ...(input.kid ? { kid: input.kid } : {}),
+  });
+  let res: Response;
+  try {
+    res = await doFetch(
+      new Request(new URL(SYNC_PATHS.pairingCheck, input.baseUrl).toString(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      }),
+    );
+  } catch {
+    throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
+  }
+  if (res.status === 404) return { claimed: false, used: false, refused: 0 };
+  if (!res.ok) {
+    throw new SyncHttpError(
+      res.status,
+      res.status >= 500 ? 'server' : 'invalid_request',
+      'The pairing check failed',
+    );
+  }
+  const r = (await res.json()) as { claimed?: unknown; used?: unknown; refused?: unknown };
+  return {
+    claimed: r.claimed === true,
+    used: r.used === true,
+    // Other devices tried the code: do not sign without the owner (#88).
+    refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
+  };
 }
 
 export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {
