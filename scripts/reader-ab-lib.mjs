@@ -473,9 +473,14 @@ export function damerauLevenshtein(a, b) {
   return d[n][m];
 }
 
-/** Two supplier tokens match when they are within 1 edit, or 2 when both are 7+ characters long. */
+/**
+ * Two supplier tokens match when they are within 1 edit, or 2 when both are 7+ characters long;
+ * a token shorter than 4 characters must match exactly.
+ */
 export function supplierTokensMatch(x, y) {
   if (x === y) return true;
+  // A token shorter than 4 characters ("abc" vs "abd") must match exactly: one edit changes too much.
+  if (x.length < 4 || y.length < 4) return false;
   const allowed = Math.min(x.length, y.length) >= 7 ? 2 : 1;
   return damerauLevenshtein(x, y) <= allowed;
 }

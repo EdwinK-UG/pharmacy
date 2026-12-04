@@ -928,3 +928,15 @@ test('supplier: a misprint copied from the invoice still matches the corrected t
   // A token of the longer name is not matched twice.
   assert.ok(!supplierMatches('Zorbex Zorbes Quillon', 'Zorbex Medical Supplies Kitoro'));
 });
+
+test('supplier tokens shorter than 4 characters must match exactly', () => {
+  assert.equal(damerauLevenshtein('abc', 'abd'), 1);
+  assert.ok(!supplierTokensMatch('abc', 'abd'));
+  assert.ok(!supplierTokensMatch('abc', 'abcd')); // one edit, but one side is short
+  assert.ok(supplierTokensMatch('abc', 'abc'));
+  // From 4 characters the one-edit tolerance applies again.
+  assert.ok(supplierTokensMatch('abcd', 'abce'));
+  // So a short name differing by a letter is a different supplier (made-up).
+  assert.ok(!supplierMatches('Zob Pharmacy', 'Zod Pharmacy'));
+  assert.ok(supplierMatches('Zorbex Pharmacy', 'Zorbex Phamracy'));
+});
