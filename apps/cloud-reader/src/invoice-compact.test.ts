@@ -3,9 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { readSettings } from './env.js';
 import type { Env } from './env.js';
 import { handleRequest } from './index.js';
-import { MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
+import { COMPACT_COLUMNS, MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
 import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
-import { INVOICE_PROMPT, INVOICE_PROMPT_COMPACT, PROMPT_VERSION } from './prompts.js';
+import {
+  COMPACT_FIELDS,
+  INVOICE_PROMPT,
+  INVOICE_PROMPT_COMPACT,
+  PROMPT_VERSION,
+} from './prompts.js';
 import { buildMessageParams, createAnthropicProvider, thinkingOffFor } from './provider.js';
 import { normalizeInvoicePage, toNumber } from './sanity.js';
 import { JPEG, NOW, form, harness, post, vendor } from './test-helpers.js';
@@ -53,10 +58,9 @@ const PAGE = {
 /** The compact text a model would write for a JSON page (synthetic data; `-` for null). */
 function toCompact(p: typeof PAGE): string {
   const c = (v: unknown) => (v === null || v === undefined ? '-' : String(v));
+  // The columns come from the SAME list the prompt is built from, in the prompt's order.
   const rows = p.lines.map((l) =>
-    [l.description, l.pack, l.qty, l.free_qty, l.batch, l.expiry, l.unit_price, l.amount]
-      .map(c)
-      .join('|'),
+    COMPACT_COLUMNS.map((name) => c((l as Record<string, unknown>)[name])).join('|'),
   );
   return [
     `supplier: ${p.supplier}`,
@@ -79,6 +83,37 @@ const normalised = (text: string, format: 'json' | 'compact') => {
   const r = parseInvoiceReply(text, format);
   return r ? normalizeInvoicePage(r.answer, NOW) : null;
 };
+
+describe('compact column order and pack', () => {
+  it('the prompt asks for the columns in the order the parser reads them', () => {
+    const asked = COMPACT_FIELDS.map(([name]) => name);
+    expect(asked).toEqual([...COMPACT_COLUMNS]);
+    // The prompt lists each column with its type, in that order, joined by |.
+    const spec = COMPACT_FIELDS.map(([name, type]) => `${name} (${type})`).join('|');
+    expect(INVOICE_PROMPT_COMPACT).toContain(spec);
+    // Every column the JSON prompt's schema names is a column here.
+    for (const [name] of COMPACT_FIELDS) expect(INVOICE_PROMPT).toContain(`"${name}"`);
+  });
+
+  it('the example row in the prompt reads back with its pack in the pack field', () => {
+    const from = INVOICE_PROMPT_COMPACT.indexOf('For example: ') + 'For example: '.length;
+    const row = INVOICE_PROMPT_COMPACT.slice(
+      from,
+      INVOICE_PROMPT_COMPACT.indexOf('. Write a single'),
+    );
+    const r = parseCompactInvoice(`rows:\n${row}\nend`);
+    expect(r?.badRows).toBe(0);
+    const page = normalizeInvoicePage(r?.answer ?? {}, NOW);
+    expect(page.lines[0]).toMatchObject({ packText: 'btl', qty: 5, batchNo: 'AB123' });
+  });
+
+  it('every pack value survives the round trip, and none is empty', () => {
+    const viaCompact = normalised(toCompact(PAGE), 'compact');
+    const packs = viaCompact?.lines.map((l) => l.packText);
+    expect(packs).toEqual(['10x10', '', '100s']);
+    expect(packs).toEqual(normalised(JSON.stringify(PAGE), 'json')?.lines.map((l) => l.packText));
+  });
+});
 
 describe('compact invoice parser', () => {
   it('yields exactly what the JSON path yields for the same content', () => {

@@ -18,6 +18,25 @@ export const INVOICE_PROMPT =
  * are about 90% of the cost of an invoice read). Parsed back into the SAME shape by
  * invoice-compact.ts. Column order and the `-` null token are part of the contract.
  */
+/**
+ * The columns of a compact item line, in order, with what each holds (the same types as the JSON
+ * prompt's schema). ONE list: the prompt text above and the parser (invoice-compact.ts) are both
+ * built from it, so the order the model is asked for is the order that is read back.
+ */
+export const COMPACT_FIELDS = [
+  ['description', 'text'],
+  ['pack', 'text, or -'],
+  ['qty', 'number'],
+  ['free_qty', 'number, or -'],
+  ['batch', 'text, or -'],
+  ['expiry', 'YYYY-MM, or -'],
+  ['unit_price', 'number'],
+  ['amount', 'number'],
+] as const;
+
+/** One made-up row in the right order, to show the shape (not real data). */
+const COMPACT_EXAMPLE_ROW = 'EXAMPLE SYRUP 100ML|btl|5|-|AB123|2028-09|12000|60000';
+
 export const INVOICE_PROMPT_COMPACT =
   'This is one page of a pharmaceutical supplier invoice from Uganda (amounts in UGX). Read the table of items. Reply with ONLY this block of plain text, with no code fence and nothing before or after it:\n' +
   'supplier: <text>\n' +
@@ -27,7 +46,7 @@ export const INVOICE_PROMPT_COMPACT =
   'rows:\n' +
   '<one line per item row>\n' +
   'end\n' +
-  'Each item line has exactly 8 fields separated by the | character, in this order: description|pack|qty|free_qty|batch|expiry|unit_price|amount. pack, free_qty, batch and expiry may be missing; qty, unit_price and amount are numbers. expiry is YYYY-MM. Write a single - for any value that is not on this page (never leave a field empty). The | character separates fields, so if a value itself contains one, write / in its place. One line per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. Finish with the line end.';
+  `Each item line has exactly ${String(COMPACT_FIELDS.length)} fields separated by the | character, in this order: ${COMPACT_FIELDS.map(([name, type]) => `${name} (${type})`).join('|')}. For example: ${COMPACT_EXAMPLE_ROW}. Write a single - for any value that is not on this page (never leave a field empty). The | character separates fields, so if a value itself contains one, write / in its place. One line per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. Finish with the line end.`;
 
 /**
  * Output budget: a pack answer is a few tokens, but the cap also has to cover any reasoning the
