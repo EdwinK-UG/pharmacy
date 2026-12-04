@@ -82,6 +82,8 @@ export async function activateThroughScreen(
   page: Page,
   opts: TestLicenceOptions = {},
 ): Promise<Licence> {
+  // The code is built asynchronously (it may carry the join proof, #88).
+  await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
   const requestCode = await page.getByTestId('activation-request-code').inputValue();
   expect(requestCode).toMatch(/^DAWA-REQ-/);
   const licence = issueForRequest(requestCode, opts);

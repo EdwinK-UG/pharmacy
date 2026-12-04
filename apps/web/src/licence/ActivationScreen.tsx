@@ -78,17 +78,20 @@ export function LicenceInstallForm({ compact = false }: { compact?: boolean }) {
             type="button"
             data-testid="send-activation-request"
             onClick={onSendRequest}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white"
+            // The code is built a moment after the screen opens (it may carry the join proof).
+            disabled={!requestCode}
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
           >
             Send activation request
           </button>
           <button
             type="button"
             data-testid="copy-activation-code"
+            disabled={!requestCode}
             onClick={() => {
               void navigator.clipboard?.writeText(requestCode).then(() => setCopied(true));
             }}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
           >
             {copied ? 'Copied' : 'Copy code'}
           </button>

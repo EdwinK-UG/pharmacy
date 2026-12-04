@@ -179,9 +179,12 @@ vendor key and lists `deviceId` with exactly the claimed `pubKey`; the token is 
 of it with `POST pairing/status` `{ hash }` (authenticated): `waiting`, `claimed` or `used` with the
 device id, and the number of refused attempts (`pairingStatus(token)`). The vendor's signing tool
 asks `POST pairing/check` `{ licenceId, deviceId, pubKey, join }` (no licence; per-IP and per-pharmacy
-limits): 200 `{ claimed, used }` only when that device and key claimed a live or just-used token
-that `join = pairingJoinProof(sha256(token), licenceId, deviceId, pubKey)` was made with, else 404
-(`checkPairingClaim`). A till whose copy is older (the vendor
+limits): 200 `{ claimed, used, refused }` only when that device and key claimed a live or just-used
+token that `join = pairingJoinProof(sha256(token), licenceId, deviceId, pubKey)` was made with, else
+404 (`checkPairingClaim`); `refused` counts other devices that tried the token after the claim (the
+tool does not sign a contested code without the owner). The claim itself is one storage transaction
+on the token's row (`claimOrRefusePairing`): two devices racing for a code cannot both claim it, and
+the loser is counted. `pairing/status` is a read, open to a read-only (lapsed) licence. A till whose copy is older (the vendor
 re-issued it) sends `{ licenceId, deviceId, kid, nonce, current }` instead, `current` being its own
 vendor-signed copy that lists it, and its proof verifies against that copy; it gets the newest
 revision if that lists it too. Every other case is the same 404. The licence is not secret; this

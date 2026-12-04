@@ -162,6 +162,8 @@ test.describe('M12 backup & restore', () => {
     // signed in as the owner, on the licence recovery screen (the licence is bound to the old PC)
     await expect(fresh.getByTestId('recovery-screen')).toBeVisible();
     await expect(fresh.getByTestId('recovery-screen')).toContainText(OWNER.name);
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(fresh.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
     const request = await fresh.getByTestId('activation-request-code').inputValue();
     const reissued = issueForRequest(request, { licenceId: licence.licenceId });
     await fresh.getByTestId('licence-input').fill(JSON.stringify(reissued));

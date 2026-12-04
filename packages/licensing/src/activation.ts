@@ -235,14 +235,28 @@ export function decodeLicenceInput(input: string): string {
 export const CLOUD_SYNC_LICENCE_FEATURE = 'cloud-sync';
 
 /**
- * Whether adding this device to the licence needs the relay's pairing check (#88): a further
- * device of a cloud-sync licence, unless it is already listed with this very key (a re-sign). The
- * first device of a pharmacy is set up without a code.
+ * What signing this request would do to the licence, for the vendor's checks (#88):
+ * - `resign`: the device is already listed with this very key (nothing changes hands);
+ * - `first`: the licence lists no device yet (a pharmacy's first computer, set up without a code);
+ * - `replace`: the device id is listed with ANOTHER key. Signing would hand that device's seat to
+ *   whoever holds the new key, and a device id is not secret (it is in every pairing code);
+ * - `new`: a further device.
+ */
+export type ActivationKind = 'resign' | 'first' | 'replace' | 'new';
+
+export function activationKind(licence: Licence, request: ActivationRequest): ActivationKind {
+  const listed = licence.devices.find((d) => d.deviceId === request.deviceId);
+  if (listed) return listed.pubKey === request.pubKey ? 'resign' : 'replace';
+  return licence.devices.length === 0 ? 'first' : 'new';
+}
+
+/**
+ * Whether signing this request needs the relay's pairing check (#88): a further device of a
+ * cloud-sync licence. (A key replacement needs the explicit `--replace-device-key` instead.)
  */
 export function pairingCheckNeeded(licence: Licence, request: ActivationRequest): boolean {
-  if (!licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE)) return false;
-  if (licence.devices.some((d) => d.deviceId === request.deviceId && d.pubKey === request.pubKey)) {
-    return false;
-  }
-  return licence.devices.some((d) => d.deviceId !== request.deviceId);
+  return (
+    licence.features.includes(CLOUD_SYNC_LICENCE_FEATURE) &&
+    activationKind(licence, request) === 'new'
+  );
 }

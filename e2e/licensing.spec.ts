@@ -85,6 +85,8 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(screen.getByTestId('brand-wordmark')).toBeVisible();
     await expect(screen.getByTestId('copy-activation-code')).toHaveText('Copy code');
 
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
     const code = await page.getByTestId('activation-request-code').inputValue();
     await screen.getByTestId('send-activation-request').click();
     const opened = await page.evaluate(
@@ -104,6 +106,8 @@ test.describe('M11 licensing, activation and branding', () => {
     // Export is offered even before a licence exists.
     await expect(page.getByTestId('export-data')).toBeVisible();
     // The offline activation code is a signed request, not a bare id.
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
     expect(await page.getByTestId('activation-request-code').inputValue()).toMatch(/^DAWA-REQ-/);
 
     // Junk and a licence from another vendor key are refused.
@@ -173,6 +177,8 @@ test.describe('M11 licensing, activation and branding', () => {
 
   test('the draft agreement text is marked for legal review', async ({ page }) => {
     await page.goto('/');
+    // The code is built asynchronously (it may carry the join proof, #88).
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
     const requestCode = await page.getByTestId('activation-request-code').inputValue();
     await page.getByTestId('licence-input').fill(JSON.stringify(issueForRequest(requestCode)));
     await page.getByTestId('licence-install').click();

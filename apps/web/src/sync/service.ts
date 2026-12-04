@@ -289,12 +289,13 @@ export class SyncService {
     return Number.isFinite(since) ? Math.max(0, (this.deps.now ?? Date.now)() - since) : 0;
   }
 
-  /** A pairing token for the "Add a device" QR code, or null when the relay cannot make one. */
+  /** What became of a pairing token this till showed (#88), or null without a relay. */
   async pairingStatus(token: string): Promise<PairingStatus | null> {
     if (this.stopped || !this.deps.relay.pairingStatus) return null;
     return this.deps.relay.pairingStatus(token);
   }
 
+  /** A pairing token for the "Add a device" QR code, or null when the relay cannot make one. */
   async createPairingToken(): Promise<string | null> {
     if (this.stopped || !this.deps.relay.createPairingToken) return null;
     return this.deps.relay.createPairingToken();

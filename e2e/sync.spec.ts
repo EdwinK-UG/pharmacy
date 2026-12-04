@@ -395,6 +395,8 @@ async function joinedPair(browser: Browser) {
     window.localStorage.setItem('dawa.reading.device', 'offline');
   });
   await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+  // The code is built asynchronously (it may carry the join proof, #88).
+  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
   const request = await phone.getByTestId('activation-request-code').inputValue();
   if (!newest.licence) throw new Error('no licence');
   newest.licence = addDeviceToLicence(newest.licence, request);
