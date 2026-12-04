@@ -877,3 +877,51 @@ describe('test builds: the PC adds the joining device to the test licence (ADR-0
     expect(await testLicenceWithJoinedDevice(real, phone, 3_000_000)).toBeNull();
   });
 });
+
+describe('test builds: a failed hand-over to the relay is retried (review #108)', () => {
+  it('installs once, and posts again on the next try even though the licence already lists the device', async () => {
+    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const { generateDeviceKeyPair } = await import('@dawa/licensing');
+    const { joinTestDevice } = await import('./test-join.js');
+    let current = issueTestLicenceForDevice(
+      {
+        deviceId: 'dev-web-pc000001',
+        pubKey: generateDeviceKeyPair().publicKeyHex,
+        fingerprintHash: 'a'.repeat(64),
+      },
+      1_000_000,
+    );
+    const phone = { deviceId: 'dev-web-ph000002', pubKey: generateDeviceKeyPair().publicKeyHex };
+    const installed: string[] = [];
+    const posted: string[] = [];
+    let relayUp = false;
+    const run = () =>
+      joinTestDevice({
+        current,
+        device: phone,
+        nowMs: 2_000_000,
+        install: (json) => {
+          installed.push(json);
+          current = JSON.parse(json) as typeof current;
+          return Promise.resolve();
+        },
+        post: (json) => {
+          if (!relayUp) return Promise.reject(new Error('offline'));
+          posted.push(json);
+          return Promise.resolve();
+        },
+      });
+    // The install works, the hand-over fails (offline).
+    await expect(run()).rejects.toThrow('offline');
+    expect(installed).toHaveLength(1);
+    expect(posted).toEqual([]);
+    // Next try: nothing to re-sign, but the licence that lists the phone is handed over.
+    relayUp = true;
+    expect(await run()).toBe('posted-again');
+    expect(installed).toHaveLength(1);
+    expect(posted).toEqual([JSON.stringify(current)]);
+    expect(
+      (JSON.parse(posted[0] ?? '{}') as typeof current).devices.map((d) => d.deviceId),
+    ).toContain('dev-web-ph000002');
+  });
+});

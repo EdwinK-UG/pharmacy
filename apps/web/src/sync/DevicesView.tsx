@@ -410,18 +410,21 @@ function AddDeviceModal({
     testJoined.current = `${claim.device}|${claim.pubKey}`;
     const device = { deviceId: claim.device, pubKey: claim.pubKey };
     void (async () => {
-      const { testLicenceWithJoinedDevice } = await import('./test-join.js');
-      const next = await testLicenceWithJoinedDevice(licence, device, Date.now());
-      if (!next) return;
-      const json = JSON.stringify(next);
-      await install(json);
+      const { joinTestDevice } = await import('./test-join.js');
       const { postLicenceRevision } = await import('./cloud-relay.js');
-      await postLicenceRevision({
-        licenceJson: json,
-        licenceId: next.licenceId,
-        syncKey: secret.key,
+      const outcome = await joinTestDevice({
+        current: licence,
+        device,
+        nowMs: Date.now(),
+        install,
+        post: (json) =>
+          postLicenceRevision({
+            licenceJson: json,
+            licenceId: licence.licenceId,
+            syncKey: secret.key,
+          }),
       });
-      restartSync();
+      if (outcome === 'added') restartSync();
     })().catch((e: unknown) => {
       testJoined.current = null;
       setError(
