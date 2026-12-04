@@ -186,15 +186,30 @@ building from the same ops holds.
     op, stored or in the same delivery, names it AND it is a `patient.upserted` of that erase's own
     patient. An erase naming anything else (a sale, another patient's record: forged or damaged)
     vouches for nothing;
-  - an op that is exactly the placeholder but has no voucher yet (its erase is later in another
-    device's chain, in a later page, or in a compacted relay's base, ADR-026) is stored, checked by
-    link, and recorded as **scrub pending** (`sync_local`); the erase that names it clears it. Once
-    a round has pulled everything the relay holds, any pending one stops sync with a `chain` block
-    naming the op. A placeholder carries no personal data, and a device that already holds the
-    original skips the placeholder as the same op (same id and hash), so a forged erase or a
-    blanked op can never empty a record a device holds. The integrity check accepts a recorded
-    pending scrub by link, so a download interrupted mid-way is not reported as tampering;
-    restores (no `pendingScrubs` option) refuse it;
+  - an op of ANOTHER device that is exactly the placeholder but has no voucher yet (its erase is
+    later in that device's chain, in a later page, or in a compacted relay's base, ADR-026) is
+    stored, checked by link, and recorded as **scrub pending** in `sync_local` with its device and
+    stored hash; the erase that names it clears it. Once a round has pulled everything the relay
+    holds, any pending one stops sync with a `chain` block naming the op. A placeholder of this
+    device's own chain is refused outright. A placeholder carries no personal data, and a device
+    that already holds the original skips it as the same op (same id and hash), so neither a forged
+    erase nor a blanked op can empty a record a device holds;
+  - a pending scrub is **never counted as valid**: `verifyLedgerIntegrity` reports it apart
+    (`pendingScrubs`, "waiting for another device" in the audit screen) and is not `valid` until
+    the erase arrives. `sync_local` is a device-local table anyone with the file can write, so it
+    vouches for nothing: only a chained `patient.erased` op does (#82's rule). Only a restore
+    accepts a backup with pending scrubs (sync starts over and still stops if the erase never
+    comes);
+  - **an edit concurrent with the erase** (the phone adds an address offline while the PC
+    erases) is not listed by that erase, which could not know it. Whenever a device holds a
+    `patient.upserted` of an erased patient that no erase lists, it records the patient as owed in
+    `pending_erasures`; upkeep (`finishPendingErasures`, the system principal, also run by the sync
+    engine after each pull and before its push) writes a follow-up `patient.erased` that lists and
+    scrubs it. The guard allows such a follow-up only for an owed patient. Two devices writing one
+    each is harmless: both list the same placeholders, and the erased time stays the first erase's.
+    Because the engine finishes it before pushing, the editing device's original never reaches the
+    relay; an edit pushed before the erase was written is on the relay until compaction (SY2b);
+  - a contact made on another device that sorts after the erase is not linked to the record;
   - an erase arriving from another device re-applies the scrub on the receiving device, and an
     original that arrives after its erase is scrubbed on arrival, before any projection reads it.
     The erase also drops the patient's field times, so the eraser, every other device and a
@@ -202,7 +217,9 @@ building from the same ops holds.
   - withdrawing the "keep records" consent clears each health field as a last-writer-wins write of
     that field (ADR-024 §3): an older edit from another device cannot bring the data back;
   - tests: `packages/sync/src/engine.test.ts` (offline erase across pages, erase in a later round,
-    no erase, two forged erases, consent withdrawal against an offline edit);
+    no erase, two forged erases, an edit concurrent with the erase, a contact after it, consent
+    withdrawal against an offline edit) and `packages/core/src/sync-erasure.test.ts` (a
+    `sync_local` row never vouches; an own-chain placeholder is refused);
   - the cloud relay still holds the original ops in ciphertext; only the pharmacy's devices hold the
     key.
   - **Blocking: cloud sync is not switched on for any pharmacy until** the relay re-uploads or
@@ -256,8 +273,14 @@ verify; such a device is set up again from the cloud instead, SY3/SY4). Network 
 
 Position per device and **relay** is in the new **`sync_state`** table (migration 10: `device_id`,
 `relay_id`, `transport`, `pull_cursor`, `pushed_seq`, `synced_at`). A cursor is a position in ONE
-relay's log, so it is keyed by the relay's identity (`OpRelay.id`: `cloud:<url>:<licenceId>`, a
-hub's id), never by transport kind: two hubs, or a recreated cloud log, never share a position. It
+relay's log, so it is keyed by the relay's identity (`OpRelay.relayId`: for the cloud, 32 hex from
+the server, licence and sync key id, ADR-026; a hub's id), never by transport kind: two hubs, or a
+recreated cloud log, never share a position. Cursors are opaque. The relay's answers (ADR-026): a
+pull whose cursor belongs to an older log comes back from the start marked `reset`, and the engine
+keeps ingesting (it skips what it holds) and asks the relay with an empty push how much of this
+device's chain it holds, moving the pushed position back if less; a push is judged only by the
+relay's `conflict`: `fork` stops with a fork block, `gap` moves the pushed position back to what the
+relay holds and sends again. It
 is device-local, not a projection (a rebuild leaves it), and keyed by device because a backup copies
 every table: a ledger restored onto another device starts its own position (a restore also clears
 the table, SY4). `sync_local` holds the other device-local facts: `replay_due` and this device's

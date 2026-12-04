@@ -73,7 +73,8 @@ export async function finishPendingErasures(
       .select('erased_at')
       .where('id', '=', patient_id)
       .executeTakeFirst();
-    if (row && row.erased_at === null) {
+    // Live again after a restore, or erased but holding an edit no erase lists (sync).
+    if (row && (row.erased_at === null || (await hasUnlistedUpserts(db, patient_id)))) {
       await bus.dispatch(
         {
           type: 'patient.erased',
@@ -98,6 +99,30 @@ export async function finishPendingErasures(
   }
   if (pending.length > 0) await checkpointAfterErasure(db);
   return reapplied;
+}
+
+/** True when this ledger holds a `patient.upserted` of the patient that no erase lists. */
+async function hasUnlistedUpserts(db: Db, patientId: string): Promise<boolean> {
+  const erases = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('type', '=', 'patient.erased')
+    .where(sql<boolean>`json_extract(payload, '$.patientId') = ${patientId}`)
+    .execute();
+  const listed = new Set(
+    erases.flatMap((e) =>
+      Object.keys(
+        (JSON.parse(e.payload) as { scrubbedOps?: Record<string, string> }).scrubbedOps ?? {},
+      ),
+    ),
+  );
+  const upserts = await db
+    .selectFrom('ops')
+    .select('id')
+    .where('type', '=', 'patient.upserted')
+    .where(sql<boolean>`json_extract(payload, '$.patientId') = ${patientId}`)
+    .execute();
+  return upserts.some((u) => !listed.has(u.id));
 }
 
 export interface PatientRecordExport {

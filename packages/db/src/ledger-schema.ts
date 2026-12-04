@@ -1867,7 +1867,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
   {
     id: 10,
     name: 'sync_state, sync_local and the sync_conflicts projection (SY1, ADR-025)',
-    up: addSyncState,
+    // A preview build of SY1 once numbered this step 9: such a test database never ran PT1's
+    // step, so make sure of it here (every statement of it is repeatable).
+    up: async (trx) => {
+      await addPatients(trx);
+      await addSyncState(trx);
+    },
     // Sync made some projection rules order-free (alert, expiry-answer and backup ties; a
     // customer's creation time is always an ISO time): rebuild once so this device holds exactly
     // what a device building from the same ops holds.

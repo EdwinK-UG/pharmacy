@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import {
   checkBatchSellable,
   SafetyBlockError,
@@ -54,7 +54,12 @@ import {
   type LedgerOpType,
   type Op,
 } from './ops.js';
-import { applyOpToProjections, replayProjections, scrubPatientOps } from './projections.js';
+import {
+  applyOpToProjections,
+  parsePendingScrub,
+  replayProjections,
+  scrubPatientOps,
+} from './projections.js';
 import { canonicalJson } from './canonical.js';
 import { isScrubPlaceholder } from './patients.js';
 import {
@@ -645,7 +650,10 @@ export class CommandBus {
       .select(['key', 'value'])
       .where('key', 'like', `${SCRUB_PENDING_PREFIX}%`)
       .execute();
-    return rows.map((r) => ({ opId: r.key.slice(SCRUB_PENDING_PREFIX.length), deviceId: r.value }));
+    return rows.map((r) => ({
+      opId: r.key.slice(SCRUB_PENDING_PREFIX.length),
+      deviceId: parsePendingScrub(r.value)?.deviceId ?? '?',
+    }));
   }
 
   /** True when stored ops wait for a projection replay (`ingestRemoteOps` with `replay: 'defer'`). */
@@ -771,7 +779,11 @@ export class CommandBus {
       const pendingScrubs = await unvouchedPlaceholders(newOps, scrubbedOps);
       if (pendingScrubs.length > 0) {
         const first = pendingScrubs[0] as Op;
-        if (!options.pendingScrubs) throw new UnvouchedScrubError(first.id, first.deviceId);
+        // Never this device's own op (it would have the original), and only when allowed (sync).
+        const own = pendingScrubs.find((o) => o.deviceId === this.deviceId);
+        if (!options.pendingScrubs || own) {
+          throw new UnvouchedScrubError((own ?? first).id, (own ?? first).deviceId);
+        }
         // Its erase may come later (another device's chain, a later page, a compacted relay):
         // checked by link now, and recorded until an erase vouches for it (`pendingScrubs()`).
         for (const op of pendingScrubs) {
@@ -839,11 +851,25 @@ export class CommandBus {
       for (const op of pendingScrubs) {
         await trx
           .insertInto('sync_local')
-          .values({ key: `${SCRUB_PENDING_PREFIX}${op.id}`, value: op.deviceId })
+          .values({
+            key: `${SCRUB_PENDING_PREFIX}${op.id}`,
+            value: JSON.stringify({ deviceId: op.deviceId, hash: op.hash }),
+          })
           .onConflict((oc) => oc.column('key').doNothing())
           .execute();
       }
       if (newErases.length > 0) await clearVouchedScrubs(trx, newErases);
+      // An edit made on another device while (or before) this patient was erased elsewhere is not
+      // listed by that erase, so nothing scrubs it: record the patient as owed, and upkeep writes a
+      // follow-up erase that lists it (ADR-024 section 6, ADR-025 §2).
+      const touchedPatients = new Set<string>();
+      for (const op of newOps) {
+        if (op.type === 'patient.upserted' || op.type === 'patient.erased') {
+          const pid = (op.payload as { patientId?: unknown }).patientId;
+          if (typeof pid === 'string') touchedPatients.add(pid);
+        }
+      }
+      if (touchedPatients.size > 0) await recordOwedErasures(trx, touchedPatients);
       // An original that reaches this device after its erase (two relays, a late device): the
       // personal data is scrubbed on arrival, before any projection or replay reads it.
       const newIds = new Set(newOps.map((o) => o.id));
@@ -925,6 +951,47 @@ async function unvouchedPlaceholders(
   }
   return out;
 }
+
+/**
+ * Patients erased here (an erase is stored) of whom this ledger holds a `patient.upserted` that no
+ * erase lists: owed a follow-up erase (`pending_erasures`, finished by `finishPendingErasures`).
+ */
+export async function recordOwedErasures(
+  trx: Transaction<LedgerDatabase>,
+  patientIds: ReadonlySet<string>,
+): Promise<void> {
+  for (const pid of patientIds) {
+    const erases = await trx
+      .selectFrom('ops')
+      .select('payload')
+      .where('type', '=', 'patient.erased')
+      .where(sql<boolean>`json_extract(payload, '$.patientId') = ${pid}`)
+      .execute();
+    if (erases.length === 0) continue;
+    const listed = new Set<string>();
+    for (const e of erases) {
+      for (const id of Object.keys((JSON.parse(e.payload) as ErasePayload).scrubbedOps)) {
+        listed.add(id);
+      }
+    }
+    const upserts = await trx
+      .selectFrom('ops')
+      .select('id')
+      .where('type', '=', 'patient.upserted')
+      .where(sql<boolean>`json_extract(payload, '$.patientId') = ${pid}`)
+      .execute();
+    if (upserts.some((u) => !listed.has(u.id))) {
+      await trx
+        .insertInto('pending_erasures')
+        .values({ patient_id: pid, restore_id: OWED_BY_SYNC })
+        .onConflict((oc) => oc.column('patient_id').doNothing())
+        .execute();
+    }
+  }
+}
+
+/** `pending_erasures.restore_id` of an erasure owed because of sync, not a restore. */
+export const OWED_BY_SYNC = 'sync';
 
 /** Pending scrubs that a newly arrived erase vouches for (its own patient, the stored digest). */
 async function clearVouchedScrubs(

@@ -17,6 +17,7 @@ import {
   unfinishedRestoreIds,
   type CommandBus,
   type Op,
+  finishPendingErasures,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
@@ -183,9 +184,41 @@ export class SyncEngine {
       };
       return report;
     }
+    // An edit of a patient another device erased meanwhile is owed a follow-up erase: write it
+    // before pushing, so this device's original never leaves it (ADR-024 section 6, ADR-025 §2).
+    await this.finishOwedErasures();
     report.blocked = await this.push(report);
     if (!report.blocked) await this.savePosition({ syncedAt: new Date(this.now()).toISOString() });
     return report;
+  }
+
+  private async finishOwedErasures(): Promise<void> {
+    const owed = await this.db
+      .selectFrom('pending_erasures')
+      .select('patient_id')
+      .executeTakeFirst();
+    if (!owed) return;
+    // The pharmacy and branch this device writes under: from its own newest op, else any op.
+    const ref =
+      (await this.db
+        .selectFrom('ops')
+        .select(['tenant_id', 'branch_id'])
+        .where('device_id', '=', this.deviceId)
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirst()) ??
+      (await this.db
+        .selectFrom('ops')
+        .select(['tenant_id', 'branch_id'])
+        .limit(1)
+        .executeTakeFirst());
+    if (!ref) return;
+    await finishPendingErasures(this.db, this.bus, {
+      tenantId: ref.tenant_id,
+      branchId: ref.branch_id,
+      deviceId: this.deviceId,
+      nowMs: this.now(),
+    });
   }
 
   private async pull(report: SyncReport): Promise<SyncBlock | null> {
@@ -457,6 +490,16 @@ function classifyIngestError(err: unknown): SyncBlock {
     return {
       reason: 'clock',
       message: `Changes from device ${named.deviceId ?? '?'} are dated more than a day ahead of this device's clock. Check the date and time on both devices.`,
+      ...(named.opId ? { opId: named.opId } : {}),
+      ...(named.deviceId ? { deviceId: named.deviceId } : {}),
+    };
+  }
+  if (named?.name === 'UnvouchedScrubError') {
+    // This device's own patient record came back emptied with no erase: never accepted.
+    return {
+      reason: 'chain',
+      message:
+        'A patient record came back from the cloud emptied without an erase that allows it. Contact support.',
       ...(named.opId ? { opId: named.opId } : {}),
       ...(named.deviceId ? { deviceId: named.deviceId } : {}),
     };

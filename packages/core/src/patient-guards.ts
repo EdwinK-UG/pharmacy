@@ -103,9 +103,11 @@ export async function guardPatientOp<T extends LedgerOpType>(
     }
     case 'patient.erased': {
       const p = payload as LedgerOpPayloadMap['patient.erased'];
+      let followUp = false;
       if (isSystemPrincipal(actorUserId)) {
-        // Upkeep may only finish an erasure a restore recorded as owed (ADR-024 section 6): it can
-        // never erase a patient on its own initiative.
+        // Upkeep may only finish an erasure recorded as owed (ADR-024 section 6): by a restore, or
+        // by sync when an edit from another device reached an already erased patient (ADR-025).
+        // It can never erase a patient on its own initiative.
         const owed = await trx
           .selectFrom('pending_erasures')
           .select('patient_id')
@@ -117,8 +119,20 @@ export async function guardPatientOp<T extends LedgerOpType>(
             'The system principal may only erase a patient that a restore recorded as erased on this computer',
           );
         }
+        followUp = true;
       }
-      await requireLivePatient(trx, p.patientId);
+      if (followUp) {
+        // A follow-up erase of a patient already erased: it scrubs what the first one could not
+        // list. Two devices writing one each is harmless (each lists the same placeholders).
+        const known = await trx
+          .selectFrom('patients')
+          .select('id')
+          .where('id', '=', p.patientId)
+          .executeTakeFirst();
+        if (!known) throw new PatientStateError('Unknown patient.', 'unknown_patient');
+      } else {
+        await requireLivePatient(trx, p.patientId);
+      }
       const ops = await trx
         .selectFrom('ops')
         .select(['id', 'payload'])

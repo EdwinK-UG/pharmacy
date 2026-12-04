@@ -2368,6 +2368,13 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'patient.contacted': {
       const p = validateOpPayload('patient.contacted', op.payload);
+      // A contact from another device that sorts after the erase is not linked to the record.
+      const contacted = await trx
+        .selectFrom('patients')
+        .select('erased_at')
+        .where('id', '=', p.patientId)
+        .executeTakeFirst();
+      if (contacted?.erased_at) return;
       await trx
         .insertInto('patient_contacts')
         .values({
@@ -2412,7 +2419,8 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           consent_contact: 0,
           consent_cloud_reading: 0,
           active: 0,
-          erased_at: p.erasedAt,
+          // The first erase's time: a follow-up erase (sync, ADR-025) does not move it.
+          erased_at: sql<string>`COALESCE(erased_at, ${p.erasedAt})`,
         })
         .where('id', '=', p.patientId)
         .execute();
@@ -2923,6 +2931,12 @@ export interface LedgerIntegrityReport {
   /** Restores whose database was replaced but whose `ledger.restored` op is not appended yet. */
   unfinishedRestores: number;
   hashChainErrors: HashChainError[];
+  /**
+   * Patient records another device emptied (an erasure) whose erase has not arrived here yet:
+   * linked correctly but unproven, so the ledger is not reported valid. Sync stops with a `chain`
+   * block if the erase never comes. Shown as "waiting for another device", not as tampering.
+   */
+  pendingScrubs: Array<{ opId: string; deviceId: string }>;
   stockMismatches: Array<{
     batchId: string;
     projectedQtyBase: number;
@@ -2933,8 +2947,12 @@ export interface LedgerIntegrityReport {
 /** The hash-chain half of the integrity check (ops only; no projections are read). */
 export async function verifyOpChain(
   db: Kysely<LedgerDatabase>,
-  options: VerifyChainOptions = {},
-): Promise<Awaited<ReturnType<typeof verifyHashChain>>> {
+  options: VerifyChainOptions & { localDeviceId?: string } = {},
+): Promise<
+  Awaited<ReturnType<typeof verifyHashChain>> & {
+    pendingScrubs: Array<{ opId: string; deviceId: string }>;
+  }
+> {
   const opRows = await db
     .selectFrom('ops')
     .selectAll()
@@ -2984,27 +3002,36 @@ export async function verifyOpChain(
       if (ownUpsert) scrubbedOps.set(id, digest);
     }
   }
-  // A scrubbed op that sync stored before its erase arrived (ADR-025): checked by link while it
-  // waits. It holds only the placeholder (no data can be slipped in this way), and sync itself
-  // stops with a `chain` block if no erase vouches for it once everything has been pulled.
+  // A scrubbed op of ANOTHER device that sync stored before its erase arrived (ADR-025): its link
+  // to the chain is still checked, but it is never counted as valid. It is reported apart as
+  // waiting for that erase. The row must name the op's own device and stored hash, and an op of
+  // this device is never accepted this way (a row anyone could write must not vouch for anything).
+  const pendingScrubs: Array<{ opId: string; deviceId: string }> = [];
   const pending = await db
     .selectFrom('sync_local')
-    .select('key')
+    .select(['key', 'value'])
     .where('key', 'like', `${SCRUB_PENDING_PREFIX}%`)
     .execute();
-  for (const { key } of pending) {
+  for (const { key, value } of pending) {
     const id = key.slice(SCRUB_PENDING_PREFIX.length);
     const named = byId.get(id);
+    const row = parsePendingScrub(value);
     if (
       named?.type === 'patient.upserted' &&
+      row &&
+      row.deviceId === named.deviceId &&
+      row.hash === named.hash &&
+      named.deviceId !== options.localDeviceId &&
       !scrubbedOps.has(id) &&
       isScrubPlaceholder(named.payload)
     ) {
       scrubbedOps.set(id, await sha256Hex(canonicalJson(named.payload)));
+      pendingScrubs.push({ opId: id, deviceId: named.deviceId });
     }
   }
   for (const [id, digest] of options.linkOnlyOps ?? []) linkOnlyOps.set(id, digest);
-  return verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });
+  const result = await verifyHashChain(chainedOps, undefined, { linkOnlyOps, scrubbedOps });
+  return { ...result, pendingScrubs };
 }
 
 /**
@@ -3016,6 +3043,13 @@ export async function verifyLedgerIntegrity(
   options: VerifyChainOptions & {
     /** The restore itself calls this before it can append its record. */
     allowUnfinishedRestore?: boolean;
+    /** This device: its own ops are never accepted as waiting for an erase. */
+    localDeviceId?: string;
+    /**
+     * A restore: records waiting for another device's erase do not make the backup unusable (sync
+     * starts over after a restore and still stops with `chain` if the erase never comes).
+     */
+    allowPendingScrubs?: boolean;
   } = {},
 ): Promise<LedgerIntegrityReport> {
   const chainResult = await verifyOpChain(db, options);
@@ -3047,14 +3081,28 @@ export async function verifyLedgerIntegrity(
   return {
     valid:
       chainResult.valid &&
+      (chainResult.pendingScrubs.length === 0 || options.allowPendingScrubs === true) &&
       stockMismatches.length === 0 &&
       (unfinishedRestores === 0 || options.allowUnfinishedRestore === true),
     checkedOps: chainResult.checkedCount,
     linkOnlyOps: chainResult.linkOnlyCount,
     unfinishedRestores,
     hashChainErrors: chainResult.errors,
+    pendingScrubs: chainResult.pendingScrubs,
     stockMismatches,
   };
+}
+
+/** A `scrub_pending:` row's value: the op's device and its stored hash (ADR-025). */
+export function parsePendingScrub(value: string): { deviceId: string; hash: string } | null {
+  try {
+    const v = JSON.parse(value) as { deviceId?: unknown; hash?: unknown };
+    return typeof v.deviceId === 'string' && typeof v.hash === 'string'
+      ? { deviceId: v.deviceId, hash: v.hash }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
