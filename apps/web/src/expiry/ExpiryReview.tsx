@@ -6,6 +6,7 @@ import {
   type ExpiryBannerTier,
 } from '@dawa/core';
 import { useState } from 'react';
+import { formatKampala } from '../alerts/format.js';
 import { useAuth } from '../auth/context.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { Icon } from '../ui/Icon.js';
@@ -150,7 +151,7 @@ export function ExpiryReview({
               {b.ack && (
                 <p className="text-xs text-fg-3" data-testid={`expiry-ack-${b.batchId}`}>
                   {b.needsResponse ? 'Last answer' : 'Answered'}: {ACTION_LABEL[b.ack.action]} ·{' '}
-                  {b.ack.at.slice(0, 16).replace('T', ' ')}
+                  {formatKampala(b.ack.at)}
                   {` · by ${b.ack.byName ?? b.ack.by}`}
                 </p>
               )}

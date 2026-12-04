@@ -2,6 +2,7 @@ import {
   acknowledgeExpiry,
   ExpiryAckError,
   generateUlid,
+  removeBatchStock,
   type BannerBatch,
   type CommandContext,
   type ExpiryAckAction,
@@ -23,7 +24,7 @@ export async function answerExpiry(
   action: ExpiryAckAction,
   approverUserId: string | null,
 ): Promise<void> {
-  const { bus, deviceId } = await getAppLedger();
+  const { db, bus, deviceId } = await getAppLedger();
   const nowMs = Date.now();
   const ctx: CommandContext = {
     tenantId: 'ten-local',
@@ -47,24 +48,20 @@ export async function answerExpiry(
       ctx,
     );
   } else if (action === 'return_to_supplier' || action === 'write_off') {
-    await bus.dispatch(
-      {
-        type: 'stock.moved',
-        payload: {
-          movementId: `mov-${generateUlid()}`,
-          batchId: batch.batchId,
-          productId: batch.productId,
-          qtyBase: -batch.qtyBase,
-          movementType: action === 'write_off' ? 'expire_writeoff' : 'return_supplier',
-          refType: 'expiry_banner',
-          refId: batch.batchId,
-          reason:
-            action === 'write_off'
-              ? `${what}: written off`
-              : `${what}: returned to ${batch.supplier ?? 'supplier'}`,
-        },
-      },
+    // The quantity is read now, inside the core helper, not taken from the banner's snapshot.
+    await removeBatchStock(
+      db,
+      bus,
       { ...ctx, nowMs: nowMs + 1 },
+      {
+        batchId: batch.batchId,
+        movementType: action === 'write_off' ? 'expire_writeoff' : 'return_supplier',
+        movementId: `mov-${generateUlid()}`,
+        reason:
+          action === 'write_off'
+            ? `${what}: written off`
+            : `${what}: returned to ${batch.supplier ?? 'supplier'}`,
+      },
     );
   }
   try {

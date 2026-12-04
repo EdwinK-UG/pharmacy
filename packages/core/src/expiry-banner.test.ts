@@ -2,8 +2,11 @@ import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import {
   acknowledgeExpiry,
+  removeBatchStock,
+  TIER_TEXT,
   allowedActions,
   bannerSummary,
+  bannerToday,
   bannerTierOf,
   ExpiryAckError,
   loadExpiryBanner,
@@ -24,7 +27,7 @@ const leads = (...days: number[]) => days.map((d) => ({ days: d, severity: 'warn
 
 describe('expiry banner tiers', () => {
   it('uses 1, 2 and 3 calendar months by default, inclusive at each boundary', () => {
-    const c = tierCutoffs('2026-11-28', null);
+    const c = tierCutoffs('2026-11-28');
     expect(c).toEqual({ urgent: '2026-12-28', soon: '2027-01-28', watch: '2027-02-28' });
     const tier = (d: string) => bannerTierOf(d, '2026-11-28', c);
     expect(tier('2026-11-27')).toBe('expired');
@@ -38,39 +41,13 @@ describe('expiry banner tiers', () => {
   });
 
   it('clamps to the end of a short month', () => {
-    expect(tierCutoffs('2026-12-31', null).urgent).toBe('2027-01-31');
-    expect(tierCutoffs('2026-11-30', null).soon).toBe('2027-01-30');
-    expect(tierCutoffs('2027-01-31', null).urgent).toBe('2027-02-28');
-  });
-
-  it("follows the owner's lead times (180/90/30 days)", () => {
-    const c = tierCutoffs('2026-11-28', leads(180, 90, 30));
-    expect(c).toEqual({ urgent: '2026-12-28', soon: '2027-02-26', watch: '2027-05-27' });
-    expect(bannerTierOf('2026-12-28', '2026-11-28', c)).toBe('urgent');
-    expect(bannerTierOf('2026-12-29', '2026-11-28', c)).toBe('soon');
-    expect(bannerTierOf('2027-02-27', '2026-11-28', c)).toBe('watch');
-    expect(bannerTierOf('2027-05-27', '2026-11-28', c)).toBe('watch');
-    expect(bannerTierOf('2027-05-28', '2026-11-28', c)).toBeNull();
-  });
-
-  it('copes with fewer or more lead times than three', () => {
-    expect(tierCutoffs('2026-11-28', leads(60))).toEqual({
-      urgent: '2027-01-27',
-      soon: '2027-01-27',
-      watch: '2027-01-27',
-    });
-    const two = tierCutoffs('2026-11-28', leads(60, 14));
-    expect(two.urgent).toBe('2026-12-12');
-    expect(two.soon).toBe('2027-01-27');
-    expect(two.watch).toBe('2027-01-27');
-    const four = tierCutoffs('2026-11-28', leads(365, 180, 90, 30));
-    expect(four.urgent).toBe('2026-12-28');
-    expect(four.soon).toBe('2027-02-26');
-    expect(four.watch).toBe('2027-11-28');
+    expect(tierCutoffs('2026-12-31').urgent).toBe('2027-01-31');
+    expect(tierCutoffs('2026-11-30').soon).toBe('2027-01-30');
+    expect(tierCutoffs('2027-01-31').urgent).toBe('2027-02-28');
   });
 
   it('never tiers a batch with no expiry date', () => {
-    expect(bannerTierOf('9999-12-31', '2026-11-28', tierCutoffs('2026-11-28', null))).toBeNull();
+    expect(bannerTierOf('9999-12-31', '2026-11-28', tierCutoffs('2026-11-28'))).toBeNull();
   });
 
   it('expired stock always needs an answer; others until answered at that tier or higher', () => {
@@ -103,9 +80,47 @@ describe('expiry banner tiers', () => {
     expect(bannerSummary({ expired: 3, urgent: 5, soon: 12, watch: 0 })).toBe(
       '3 batches expired · 5 expire within 1 month · 12 within 2 months',
     );
-    expect(bannerSummary({ expired: 1, urgent: 1, soon: 0, watch: 4 }, '6 months')).toBe(
-      '1 batch expired · 1 expires within 1 month · 4 within 6 months',
+    expect(bannerSummary({ expired: 1, urgent: 1, soon: 0, watch: 4 })).toBe(
+      '1 batch expired · 1 expires within 1 month · 4 within 3 months',
     );
+  });
+
+  it('words every tier with its real limit', () => {
+    expect(TIER_TEXT.expired.word).toBe('Expired');
+    expect(TIER_TEXT.urgent.word).toBe('Within 1 month');
+    expect(TIER_TEXT.soon.word).toBe('Within 2 months');
+    expect(TIER_TEXT.watch.word).toBe('Within 3 months');
+    expect(TIER_TEXT.urgent.headline).toMatch(/within 1 month/);
+    expect(TIER_TEXT.soon.headline).toMatch(/within 2 months/);
+    expect(TIER_TEXT.watch.headline).toMatch(/3 months/);
+    // The summary, for one batch in each tier, says exactly the same limits.
+    expect(bannerSummary({ expired: 1, urgent: 0, soon: 0, watch: 0 })).toBe('1 batch expired');
+    expect(bannerSummary({ expired: 0, urgent: 1, soon: 0, watch: 0 })).toBe(
+      '1 expires within 1 month',
+    );
+    expect(bannerSummary({ expired: 0, urgent: 0, soon: 1, watch: 0 })).toBe('1 within 2 months');
+    expect(bannerSummary({ expired: 0, urgent: 0, soon: 0, watch: 1 })).toBe('1 within 3 months');
+  });
+
+  it('keeps the tier at its words wherever the date falls (each side of every limit)', () => {
+    const c = tierCutoffs('2026-11-28');
+    const at = (d: string) => bannerTierOf(d, '2026-11-28', c);
+    const check = (d: string, tier: 'expired' | 'urgent' | 'soon' | 'watch' | null) => {
+      expect(at(d), d).toBe(tier);
+    };
+    check('2026-12-28', 'urgent'); // "within 1 month": the last day
+    check('2026-12-29', 'soon');
+    check('2027-01-28', 'soon'); // "within 2 months": the last day
+    check('2027-01-29', 'watch');
+    check('2027-02-28', 'watch'); // "within 3 months": the last day
+    check('2027-03-01', null);
+  });
+
+  it('takes "today" in Africa/Kampala, which is already tomorrow at 21:30 UTC', () => {
+    expect(bannerToday(Date.UTC(2026, 10, 28, 20, 59))).toBe('2026-11-28');
+    expect(bannerToday(Date.UTC(2026, 10, 28, 21, 0))).toBe('2026-11-29');
+    expect(bannerToday(Date.UTC(2026, 10, 28, 21, 30))).toBe('2026-11-29');
+    expect(bannerToday(Date.UTC(2026, 11, 31, 21, 30))).toBe('2027-01-01');
   });
 });
 
@@ -173,30 +188,44 @@ describe('loadExpiryBanner', () => {
     }
   });
 
-  it("uses the owner's expiry rule for that product, and a muted product stays quiet unless expired", async () => {
+  it("ignores the owner's alert lead times: the tiers are fixed months", async () => {
     const h = await setupHarness();
     try {
       await seed(h);
-      // p-b: 400/200/100 days -> its Feb batch (74 days away) is `urgent`? No: 74 <= 100 yes.
-      await h.bus.dispatch(
-        {
-          type: 'alert_rule.set',
-          payload: {
-            kind: 'expiry',
-            scopeType: 'product',
-            scopeId: 'p-b',
-            active: true,
-            params: { leads: leads(400, 200, 100) },
+      for (const [scopeId, days] of [
+        ['p-b', [400, 200, 100]],
+        ['p-a', [30]],
+      ] as const) {
+        await h.bus.dispatch(
+          {
+            type: 'alert_rule.set',
+            payload: {
+              kind: 'expiry',
+              scopeType: 'product',
+              scopeId,
+              active: true,
+              params: { leads: leads(...days) },
+            },
           },
-        },
-        h.ctx(),
-      );
-      let s = await loadExpiryBanner(h.db, { asOfDateIso: TEST_ASOF });
-      expect(s.batches.find((b) => b.batchId === 'b-watch')?.tier).toBe('urgent');
-      expect(s.batches.find((b) => b.batchId === 'b-soon')?.tier).toBe('urgent');
-      // 2028-06-01 is 551 days away: beyond the widest lead.
-      expect(s.batches.some((b) => b.batchId === 'b-far')).toBe(false);
+          h.ctx(),
+        );
+      }
+      const s = await loadExpiryBanner(h.db, { asOfDateIso: TEST_ASOF });
+      expect(s.batches.map((b) => [b.batchId, b.tier])).toEqual([
+        ['b-exp', 'expired'],
+        ['b-urg', 'urgent'],
+        ['b-soon', 'soon'],
+        ['b-watch', 'watch'],
+      ]);
+    } finally {
+      h.close();
+    }
+  });
 
+  it('a muted product stays quiet unless its stock is expired', async () => {
+    const h = await setupHarness();
+    try {
+      await seed(h);
       await h.bus.dispatch(
         {
           type: 'alert_rule.set',
@@ -210,11 +239,18 @@ describe('loadExpiryBanner', () => {
         },
         h.ctx(),
       );
-      s = await loadExpiryBanner(h.db, { asOfDateIso: TEST_ASOF });
-      // muted p-a: the expired batch still shows (safety), the near one does not.
+      const s = await loadExpiryBanner(h.db, { asOfDateIso: TEST_ASOF });
       expect(s.batches.filter((b) => b.productId === 'p-a').map((b) => b.batchId)).toEqual([
         'b-exp',
       ]);
+      // and an answer for the muted, near-expiry batch is refused
+      await expect(
+        acknowledgeExpiry(h.bus, h.ctx(), {
+          batchId: 'b-urg',
+          tier: 'urgent',
+          action: 'leave_on_shelf',
+        }),
+      ).rejects.toThrow(/switched off/);
     } finally {
       h.close();
     }
@@ -387,6 +423,93 @@ describe('expiry.acknowledged', () => {
     }
   });
 
+  it('refuses to answer for a batch that is not on the shelf, except how it left', async () => {
+    const h = await setupHarness();
+    try {
+      await seed(h);
+      await h.bus.dispatch(
+        { type: 'batch.status_changed', payload: { batchId: 'b-urg', status: 'quarantined' } },
+        h.ctx(),
+      );
+      await expect(
+        acknowledgeExpiry(h.bus, h.ctx(), {
+          batchId: 'b-urg',
+          tier: 'urgent',
+          action: 'leave_on_shelf',
+        }),
+      ).rejects.toThrow(/no longer on the shelf/);
+      // the record of the quarantine itself is accepted
+      expect(
+        await acknowledgeExpiry(h.bus, h.ctx(), {
+          batchId: 'b-urg',
+          tier: 'urgent',
+          action: 'quarantine',
+        }),
+      ).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('returns or writes off the stock on hand NOW, not a stale count', async () => {
+    const h = await setupHarness();
+    try {
+      await seed(h);
+      // 30 units are sold elsewhere after the screen was loaded
+      await h.bus.dispatch(
+        {
+          type: 'stock.moved',
+          payload: {
+            movementId: 'm-sold',
+            batchId: 'b-urg',
+            productId: 'p-a',
+            qtyBase: -30,
+            movementType: 'adjust',
+            reason: 'sold elsewhere',
+          },
+        },
+        h.ctx(),
+      );
+      const moved = await removeBatchStock(h.db, h.bus, h.ctx(), {
+        batchId: 'b-urg',
+        movementType: 'return_supplier',
+        movementId: 'm-ret',
+        reason: 'returned',
+      });
+      expect(moved).toBe(70);
+      const level = await h.db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', 'b-urg')
+        .executeTakeFirstOrThrow();
+      expect(level.qty_base).toBe(0);
+      // nothing left: a second return is refused rather than going negative
+      await expect(
+        removeBatchStock(h.db, h.bus, h.ctx(), {
+          batchId: 'b-urg',
+          movementType: 'return_supplier',
+          movementId: 'm-ret2',
+          reason: 'again',
+        }),
+      ).rejects.toThrow(/no stock left/);
+      // a quarantined batch is not on sale either
+      await h.bus.dispatch(
+        { type: 'batch.status_changed', payload: { batchId: 'b-exp', status: 'quarantined' } },
+        h.ctx(),
+      );
+      await expect(
+        removeBatchStock(h.db, h.bus, h.ctx(), {
+          batchId: 'b-exp',
+          movementType: 'expire_writeoff',
+          movementId: 'm-wo',
+          reason: 'x',
+        }),
+      ).rejects.toThrow(/not on sale/);
+    } finally {
+      h.close();
+    }
+  });
+
   it('needs the stock.adjust permission', () => {
     const reqs = requiredPermissions('expiry.acknowledged', {});
     expect(reqs.map((r) => r.permission)).toEqual(['stock.adjust']);
@@ -413,7 +536,7 @@ describe('expiry.acknowledged', () => {
 });
 
 describe('expiry banner performance (PLAN §4.1)', () => {
-  it('reads 20,000 batches with the expiry index in place, well inside a frame budget', async () => {
+  it('reads 20,000 batches in well under half a second (index in place)', async () => {
     const h = await setupHarness();
     try {
       await addProduct(h, 'p-big');
@@ -441,8 +564,8 @@ describe('expiry banner performance (PLAN §4.1)', () => {
       const s = await loadExpiryBanner(h.db, { asOfDateIso: TEST_ASOF });
       const ms = performance.now() - t0;
       expect(s.batches.length).toBeGreaterThan(0);
-      // Node here, with plenty of headroom for a 4x slower PC; the real guard is the cold-start test.
-      expect(ms).toBeLessThan(1500);
+      // Measured at about 50 ms in Node; the real guard is the cold-start test.
+      expect(ms).toBeLessThan(500);
     } finally {
       h.close();
     }

@@ -2141,6 +2141,7 @@ button:hover:not(:disabled):is(
   --ex-edge: var(--ex-watch-edge);
 }
 .ds-expiry {
+  --ex-compact-h: 36px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2154,8 +2155,13 @@ button:hover:not(:disabled):is(
   font-size: var(--fs-sm);
 }
 .ds-expiry[data-compact='true'] {
-  min-height: 34px;
-  padding: 3px 10px;
+  height: var(--ex-compact-h);
+  min-height: 0;
+  padding: 0 10px;
+}
+.ds-expiry-slot {
+  --ex-compact-h: 36px;
+  height: var(--ex-compact-h);
 }
 .ds-expiry-icon {
   flex: none;

@@ -264,6 +264,7 @@ function AppShell() {
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_NOEXPIRY__?: () => Promise<void>;
       __DAWA_TEST_SEED_EXPIRY__?: (tiers?: string[]) => Promise<void>;
+      __DAWA_TEST_EXPIRY_CLEAR__?: (batchId: string) => Promise<void>;
       __DAWA_TEST_SEED_USERS__?: () => Promise<void>;
       __DAWA_TEST_LEDGER_STATS__?: () => Promise<{
         sales: number;
@@ -676,6 +677,21 @@ function AppShell() {
       }
       setCatalogVersion((v) => v + 1);
     };
+    // EX1 tests: takes a seeded expiry batch off the shelf from outside the screen (a sale or a
+    // quarantine on another till), so a test can see the banner clear while someone is on Sell.
+    win.__DAWA_TEST_EXPIRY_CLEAR__ = async (batchId) => {
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        { type: 'batch.status_changed', payload: { batchId, status: 'quarantined' } },
+        {
+          tenantId: 'ten-local',
+          branchId: 'br-main',
+          deviceId,
+          actorUserId: actorIdOr('usr-e2e-seed'),
+        },
+      );
+      onStockChanged();
+    };
     // P1c: a non-medicine (gloves) holding stock with no expiry, to try changing its kind.
     win.__DAWA_TEST_SEED_NOEXPIRY__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -720,6 +736,7 @@ function AppShell() {
     return () => {
       delete win.__DAWA_TEST_SEED_NOEXPIRY__;
       delete win.__DAWA_TEST_SEED_EXPIRY__;
+      delete win.__DAWA_TEST_EXPIRY_CLEAR__;
       delete win.__DAWA_TEST_SEED_POS__;
       delete win.__DAWA_TEST_SEED_WHOLESALE__;
       delete win.__DAWA_TEST_SEED_ALERTS__;
@@ -728,7 +745,7 @@ function AppShell() {
       delete win.__DAWA_TEST_LEDGER_STATS__;
       delete win.__DAWA_TEST_BATCHES__;
     };
-  }, [auth]);
+  }, [auth, onStockChanged]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

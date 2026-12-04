@@ -385,6 +385,8 @@ export {
   ExpiryAckError,
   loadExpiryBanner,
   needsResponse,
+  removeBatchStock,
+  TIER_TEXT,
   tierCutoffs,
   type BannerBatch,
   type ExpiryAck,

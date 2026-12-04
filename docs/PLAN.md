@@ -865,10 +865,10 @@ in **under 3 hours without closing**. The pharmacy does mostly cycle counts afte
   If both a user minimum and a forecast reorder point exist, the higher one wins.
 - **Expiry banner (EX1).** While stock with quantity on hand is expiring, a warning shows on
   **every screen**, coloured by the most urgent tier: **expired** (solid deep red), **within 1
-  month** (red), **within 2 months** (amber), **within the outer lead time** (yellow, 3 months).
-  The tiers follow the owner's expiry rule for that product (the shortest lead time is the red
-  tier, the next the amber, the longest the outer one; 180/90/30 days gives yellow to 180, amber
-  to 90, red to 30), else 1, 2 and 3 months. It states counts per tier and has a Review button
+  month** (red), **within 2 months** (amber), **within 3 months** (yellow).
+  The tiers are **fixed calendar months** (1, 2 and 3, clamped to month ends, in Africa/Kampala)
+  and do not depend on the owner's alert-rule lead days; the alert rules stay separate (a rule
+  switched off for a product also keeps it off the banner, except for expired stock). It states counts per tier and has a Review button
   (Alerts, "Expiry review"). It stays until someone with `stock.adjust` answers it, **per batch
   and per tier**, as an `expiry.acknowledged` op (who and when are in the ledger and the audit
   log): return to supplier, quarantine, discount to clear (recorded; the price is set in

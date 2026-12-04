@@ -251,9 +251,10 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
       <p className="text-sm text-slate-600">
         With no expiry rule, alerts start {defaultMonths} months before expiry. Stock alerts need a
         minimum; there is no default. The most specific rule applies: product, then category, then
-        all products. The warning banner shown on every screen uses the same months: the shortest is
-        red, the next amber, the longest yellow (with no rule: 1, 2 and 3 months), and expired stock
-        is always deep red.
+        all products. The warning banner shown on every screen is separate: it always uses fixed
+        tiers (within 1 month red, 2 months orange, 3 months yellow; expired stock deep red),
+        whatever rules you set here. A rule switched off for a product also keeps that product off
+        the banner, except for expired stock.
       </p>
 
       <div className="space-y-3 rounded border border-slate-200 p-4">

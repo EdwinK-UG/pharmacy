@@ -1,6 +1,6 @@
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely, Transaction } from 'kysely';
-import { loadRules, qtyLabel, resolveRule, unitsByProduct, type ExpiryLead } from './alerts.js';
+import { loadRules, qtyLabel, resolveRule, unitsByProduct } from './alerts.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import { EXPIRY_TIER_RANK, type LedgerOpPayloadMap, type LedgerOpType } from './ops.js';
@@ -40,28 +40,17 @@ export interface TierCutoffs {
 export const DEFAULT_BANNER_MONTHS = { urgent: 1, soon: 2, watch: 3 } as const;
 
 /**
- * The tier boundaries for one batch, as dates.
- *
- * With no owner rule (`leads` null) they are 1, 2 and 3 calendar months from `asOf`. With the
- * owner's lead times (days), sorted shortest first: the shortest is `urgent`, the next `soon`, and
- * the longest is the outer `watch` limit. One lead time means only `urgent`; two mean `urgent` and
- * `soon`. (180/90/30 gives watch 180, soon 90, urgent 30.)
+ * The tier boundaries, as dates: FIXED calendar months from `asOf` (1, 2 and 3), whatever the owner's
+ * alert rules say. The owner asked for these tiers, and the words on the banner say "1 month",
+ * "2 months" and "3 months", so the cutoffs must be exactly those. The alert rules (lead days for
+ * notifications) are separate; the only thing a rule does here is mute a product.
  */
-export function tierCutoffs(asOfIso: string, leads: readonly ExpiryLead[] | null): TierCutoffs {
-  if (!leads || leads.length === 0) {
-    return {
-      urgent: addMonthsIso(asOfIso, DEFAULT_BANNER_MONTHS.urgent),
-      soon: addMonthsIso(asOfIso, DEFAULT_BANNER_MONTHS.soon),
-      watch: addMonthsIso(asOfIso, DEFAULT_BANNER_MONTHS.watch),
-    };
-  }
-  const days = [...new Set(leads.map((l) => l.days))].sort((a, b) => a - b);
-  const plus = (n: number): string =>
-    new Date(Date.parse(`${asOfIso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-  const first = days[0] ?? 0;
-  const second = days[1] ?? first;
-  const last = days[days.length - 1] ?? first;
-  return { urgent: plus(first), soon: plus(second), watch: plus(last) };
+export function tierCutoffs(asOfIso: string): TierCutoffs {
+  return {
+    urgent: addMonthsIso(asOfIso, DEFAULT_BANNER_MONTHS.urgent),
+    soon: addMonthsIso(asOfIso, DEFAULT_BANNER_MONTHS.soon),
+    watch: addMonthsIso(asOfIso, DEFAULT_BANNER_MONTHS.watch),
+  };
 }
 
 /**
@@ -105,6 +94,20 @@ export function needsResponse(tier: ExpiryBannerTier, ack: ExpiryAck | null): bo
   if (!ack) return true;
   return EXPIRY_TIER_RANK[ack.tier] < EXPIRY_TIER_RANK[tier];
 }
+
+/**
+ * The words for each tier. They state the real limits (the tiers ARE fixed calendar months), and
+ * the banner, the review and the headline counts all read them from here.
+ */
+export const TIER_TEXT: Record<ExpiryBannerTier, { word: string; headline: string }> = {
+  expired: { word: 'Expired', headline: 'Expired stock on the shelf' },
+  urgent: { word: 'Within 1 month', headline: 'Stock expires within 1 month' },
+  soon: { word: 'Within 2 months', headline: 'Stock expires within 2 months' },
+  watch: { word: 'Within 3 months', headline: 'Stock is nearing expiry (within 3 months)' },
+};
+
+/** The answers that take the stock off the shelf. */
+const EXIT_ACTIONS: readonly ExpiryAckAction[] = ['return_to_supplier', 'quarantine', 'write_off'];
 
 /** Actions allowed for a tier: expired stock cannot be left on the shelf or discounted. */
 export function allowedActions(tier: ExpiryBannerTier): ExpiryAckAction[] {
@@ -157,26 +160,14 @@ const TIER_BY_RANK = Object.fromEntries(
   Object.entries(EXPIRY_TIER_RANK).map(([k, v]) => [v, k]),
 ) as Record<number, ExpiryBannerTier>;
 
-interface RuleLeadsRow {
-  params_json: string;
-}
-const leadsOf = (r: RuleLeadsRow): ExpiryLead[] =>
-  (JSON.parse(r.params_json) as { leads: ExpiryLead[] }).leads;
-
 type Db = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
-/**
- * The lead times that apply to a product, from the owner's rules (product, then category, then
- * global; a rule that is switched off mutes that scope), else null for the defaults.
- */
-async function leadsFor(
+/** A product whose expiry alerts the owner switched off stays quiet (except expired stock). */
+const isMuted = (
   rules: Awaited<ReturnType<typeof loadRules>>,
   productId: string,
   category: string | null,
-): Promise<{ leads: ExpiryLead[] | null; muted: boolean }> {
-  const { rule, muted } = resolveRule(rules, productId, category);
-  return { leads: rule ? leadsOf(rule) : null, muted };
-}
+): boolean => resolveRule(rules, productId, category).muted;
 
 /**
  * What the banner shows: batches with stock on hand (qty > 0) in a tier, from the projections with
@@ -190,13 +181,8 @@ export async function loadExpiryBanner(
 ): Promise<ExpiryBannerState> {
   const { asOfDateIso } = opts;
   const rules = await loadRules(db as Kysely<LedgerDatabase>, 'expiry');
-  // Nothing is listed beyond the widest outer lead time of any rule (or the 3-month default).
-  let horizon = tierCutoffs(asOfDateIso, null).watch;
-  for (const r of rules.values()) {
-    if (r.active !== 1) continue;
-    const w = tierCutoffs(asOfDateIso, leadsOf(r)).watch;
-    if (w > horizon) horizon = w;
-  }
+  const cutoffs = tierCutoffs(asOfDateIso);
+  const horizon = cutoffs.watch;
 
   const rows = await db
     .selectFrom('batches as b')
@@ -232,10 +218,9 @@ export async function loadExpiryBanner(
 
   const batches: BannerBatch[] = [];
   for (const r of rows) {
-    const { leads, muted } = await leadsFor(rules, r.product_id, r.therapeutic_class);
-    const tier = bannerTierOf(r.expiry_date, asOfDateIso, tierCutoffs(asOfDateIso, leads));
+    const tier = bannerTierOf(r.expiry_date, asOfDateIso, cutoffs);
     if (!tier) continue;
-    if (muted && tier !== 'expired') continue;
+    if (tier !== 'expired' && isMuted(rules, r.product_id, r.therapeutic_class)) continue;
     const ack: ExpiryAck | null =
       r.ack_tier !== null && r.ack_action !== null && r.ack_by !== null && r.ack_at !== null
         ? {
@@ -287,7 +272,7 @@ export async function loadExpiryBanner(
 }
 
 /** "3 batches expired · 5 expire within 1 month · 12 within 2 months" (the banner's headline). */
-export function bannerSummary(pending: TierCounts, outerLabel = '3 months'): string {
+export function bannerSummary(pending: TierCounts): string {
   const parts: string[] = [];
   if (pending.expired > 0) {
     parts.push(`${String(pending.expired)} batch${pending.expired === 1 ? '' : 'es'} expired`);
@@ -296,7 +281,7 @@ export function bannerSummary(pending: TierCounts, outerLabel = '3 months'): str
     parts.push(`${String(pending.urgent)} expire${pending.urgent === 1 ? 's' : ''} within 1 month`);
   }
   if (pending.soon > 0) parts.push(`${String(pending.soon)} within 2 months`);
-  if (pending.watch > 0) parts.push(`${String(pending.watch)} within ${outerLabel}`);
+  if (pending.watch > 0) parts.push(`${String(pending.watch)} within 3 months`);
   return parts.join(' · ');
 }
 
@@ -324,13 +309,18 @@ export async function guardExpiryAck(
   const row = await trx
     .selectFrom('batches as b')
     .innerJoin('products as p', 'p.id', 'b.product_id')
-    .select(['b.expiry_date', 'p.id as product_id', 'p.therapeutic_class'])
+    .leftJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
+    .select([
+      'b.expiry_date',
+      'b.status',
+      'p.id as product_id',
+      'p.therapeutic_class',
+      'sl.qty_base',
+    ])
     .where('b.id', '=', payload.batchId)
     .executeTakeFirst();
   if (!row) throw new ExpiryAckError(`Unknown batch: ${payload.batchId}`);
-  const rules = await loadRules(trx, 'expiry');
-  const { leads } = await leadsFor(rules, row.product_id, row.therapeutic_class);
-  const actual = bannerTierOf(row.expiry_date, asOfDateIso, tierCutoffs(asOfDateIso, leads));
+  const actual = bannerTierOf(row.expiry_date, asOfDateIso, tierCutoffs(asOfDateIso));
   if (actual !== payload.tier) {
     throw new ExpiryAckError(
       actual
@@ -344,6 +334,20 @@ export async function guardExpiryAck(
         ? 'Expired stock cannot be left on the shelf or discounted: quarantine, return or write it off'
         : 'Write-off is only for expired stock',
     );
+  }
+  // The banner only lists batches that are on the shelf (stock on hand, still on sale). An answer
+  // for one that is not is refused, with one exception: how it LEFT the shelf (quarantine, return,
+  // write-off) is recorded just after the stock change itself, so those three are accepted.
+  const onShelf =
+    (row.qty_base ?? 0) > 0 && (row.status === 'available' || row.status === 'expired');
+  if (!onShelf && !EXIT_ACTIONS.includes(payload.action)) {
+    throw new ExpiryAckError('This batch is no longer on the shelf, so there is nothing to answer');
+  }
+  if (onShelf && payload.tier !== 'expired') {
+    const rules = await loadRules(trx, 'expiry');
+    if (isMuted(rules, row.product_id, row.therapeutic_class)) {
+      throw new ExpiryAckError('Expiry alerts are switched off for this product');
+    }
   }
   const prior = await trx
     .selectFrom('expiry_acks')
@@ -402,3 +406,49 @@ export async function acknowledgeExpiry(
 
 /** Today in Africa/Kampala, for callers that do not carry a context date. */
 export const bannerToday = (nowMs: number = Date.now()): string => toKampalaIsoDate(nowMs);
+
+/**
+ * Takes a whole batch off the shelf by returning it to the supplier or writing it off, using the
+ * quantity ON HAND NOW (read here, not the banner's snapshot): a sale on this or another till since
+ * the last refresh cannot make the batch go negative or leave stock behind. Refused when the batch
+ * has no stock or is no longer on sale. Returns the base units moved.
+ */
+export async function removeBatchStock(
+  db: Kysely<LedgerDatabase>,
+  bus: CommandBus,
+  ctx: CommandContext,
+  input: {
+    batchId: string;
+    movementType: 'return_supplier' | 'expire_writeoff';
+    movementId: string;
+    reason: string;
+  },
+): Promise<number> {
+  const row = await db
+    .selectFrom('batches as b')
+    .innerJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
+    .select(['b.status', 'b.product_id', 'sl.qty_base'])
+    .where('b.id', '=', input.batchId)
+    .executeTakeFirst();
+  if (!row || row.qty_base <= 0) throw new ExpiryAckError('This batch has no stock left');
+  if (row.status !== 'available' && row.status !== 'expired') {
+    throw new ExpiryAckError(`This batch is ${row.status}, not on sale: nothing to move`);
+  }
+  await bus.dispatch(
+    {
+      type: 'stock.moved',
+      payload: {
+        movementId: input.movementId,
+        batchId: input.batchId,
+        productId: row.product_id,
+        qtyBase: -row.qty_base,
+        movementType: input.movementType,
+        refType: 'expiry_banner',
+        refId: input.batchId,
+        reason: input.reason,
+      },
+    },
+    ctx,
+  );
+  return row.qty_base;
+}

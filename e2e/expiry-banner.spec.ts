@@ -99,6 +99,47 @@ test.describe('EX1 expiry banner', () => {
     await expect(banner(page)).toHaveCount(0);
   });
 
+  test('the till does not move when the banner clears, and a cart survives Review', async ({
+    page,
+  }) => {
+    await boot(page, ['urgent']);
+    await page.evaluate(async () => {
+      const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+      await win.__DAWA_TEST_SEED_POS__?.();
+    });
+    await expect(banner(page)).toHaveAttribute('data-tier', 'urgent', { timeout: 20_000 });
+    const search = page.getByTestId('pos-search-input');
+    await expect(async () => {
+      await search.fill('pcm');
+      await expect(page.getByTestId('pos-search-results')).toContainText('Panadol', {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 15_000 });
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+
+    // Review from Sell, then back to Sell: the cart in progress is still there.
+    await page.getByTestId('expiry-banner-review').click();
+    await expect(page.getByTestId('expiry-review')).toBeVisible();
+    await goTo(page, 'nav-retail-pos');
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+
+    // The banner clears (the batch leaves the shelf elsewhere) without moving the search box.
+    const before = (await page.getByTestId('pos-search-input').boundingBox())?.y;
+    await page.evaluate(async () => {
+      const win = window as unknown as {
+        __DAWA_TEST_EXPIRY_CLEAR__?: (id: string) => Promise<void>;
+      };
+      await win.__DAWA_TEST_EXPIRY_CLEAR__?.('batch-ex-urgent');
+    });
+    await expect(banner(page)).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByTestId('expiry-banner-slot')).toHaveCount(1);
+    const after = (await page.getByTestId('pos-search-input').boundingBox())?.y;
+    expect(before).toBeDefined();
+    expect(after).toBe(before);
+    await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  });
+
   test('a cashier sees the banner but cannot answer it', async ({ page }) => {
     await boot(page, ['urgent']);
     await expect(banner(page)).toHaveAttribute('data-tier', 'urgent', { timeout: 20_000 });
