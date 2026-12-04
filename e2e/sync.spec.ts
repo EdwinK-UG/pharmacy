@@ -217,6 +217,7 @@ async function joinedPair(browser: Browser) {
   await goTo(pc, 'nav-devices');
   await pc.getByTestId('add-device').click();
   await pc.getByText('Cannot scan? Show the link').click();
+  await expect(pc.getByTestId('add-device-link')).toHaveValue(/#k=.+&p=/, { timeout: 30_000 });
   const link = await pc.getByTestId('add-device-link').inputValue();
   await pc.getByTestId('add-device-close').click();
   await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
