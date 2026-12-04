@@ -217,6 +217,35 @@ visible in the new **GRN record** (Receive screen, "Recent Posted GRNs", *Open t
 The audit found no missing field. The gaps filled were *visibility* (there was no way to read a
 single GRN's lines, receiver and date in the app) and an *export of one GRN*.
 
+### Invoice reply format (decided 2026-12-04)
+
+The Worker reads invoices with `INVOICE_FORMAT = "compact"` (a four-line header and one
+pipe-separated row per item; `src/prompts.ts`, parsed by `src/invoice-compact.ts` into the same
+shape). The A/B exam (`scripts/reader-ab-eval.mjs`) was pre-registered on a private, held-out set of
+57 real supplier invoices (80 pages), three arms, three repeats each, Batch API, Sonnet 5.5,
+invoice-clustered bootstrap with one-sided alpha 0.025 and a +0.5 pp non-inferiority margin per field.
+Aggregate results (error rates; no invoice content):
+
+| | json + adaptive (old) | compact + adaptive (chosen) | compact + thinking off |
+|---|---|---|---|
+| all cells | 11.9% | 5.4% | 6.0% |
+| pages fully correct | 20% | 40% | 38% |
+| pack | 49.4% | 10.7% | 11.6% |
+| unit price | 16.0% | 6.3% | 8.6% |
+| description | 6.8% | 6.9% | 7.0% |
+| expiry | 1.7% | 2.0% | 2.4% |
+| extra lines | 0.14% | 0.37% | 0.28% |
+| output tokens per page | 821 | 415 | 415 |
+| cost per page | $0.0137 | $0.0099 | $0.0099 |
+
+Under the pre-registered rule neither compact arm passed: the upper confidence bounds for
+description (+0.73 pp), expiry (+0.84 pp) and extra lines (+0.95 pp) were above the +0.5 pp margin,
+though each point difference was +0.1 to +0.3 pp and each interval included zero. The owner chose
+compact anyway (a recorded deviation from the pre-registered decision), weighing about half the
+total errors and 27% lower cost against a possible loss of up to about one percentage point on those
+three fields. Thinking off was rejected: no extra saving, and its expiry error was significantly
+higher (+0.77 pp, interval above zero). Rollback is one variable (`INVOICE_FORMAT = "json"`).
+
 ## Deviations from PLAN.md
 
 - PLAN §5.2 T3 describes **our own hosted open-weight model, opt-in, with no third-party AI
