@@ -66,7 +66,8 @@ describe('compaction budget (review MUST 1)', () => {
     const rig = syncRig({ SYNC_TENANT_MAX_MB: '1', SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const key = newSyncKey();
     const a = await rig.client('dev-1', key);
-    await a.push(await chain('dev-1', 1, 1));
+    // A base holds only what the relay holds: dev-1 up to seq 6.
+    await a.push(await chain('dev-1', 1, 6));
     const keys = await deriveSyncKeys(key, TENANT);
     const t = raw(rig, keys.kid);
     const ops = await bigOps('dev-1', 3, 290_000);
@@ -278,7 +279,9 @@ describe('erased data does not come back (review SHOULD 5)', () => {
 
   it('records the scrubbed ops; after a wipe the original is refused, the scrubbed copy accepted', async () => {
     const { rig, key, ops, scrubbed, a } = await erasedRig();
-    expect(rig.ns.states.get(NAME)!.map.get('E')).toEqual({ list: [['dev-1', 2]] });
+    expect(rig.ns.states.get(NAME)!.map.get(`E:dev-1\u0000${'0'.repeat(10)}`)).toEqual({
+      r: [[2, 2]],
+    });
     await a.wipe();
     // A till that never ingested the erasure re-pushes its ledger: refused.
     const lagging = await rig.client('dev-1', key);

@@ -6,6 +6,7 @@ import {
   formatCursor,
   parseCursor,
   parseEnvelope,
+  scrubbedOffsetsOf,
   toB64u,
   type HeadsResponse,
   type PullResponse,
@@ -72,6 +73,14 @@ export const STAGING_TTL_MS = 60 * 60_000;
  */
 export const REKEY_LEASE_MS = 5 * 60_000;
 /**
+ * However often it is renewed, a staging holds writes back (rekey) or other tills off
+ * (`compaction_busy`) for at most this long after its begin. Sized for the reference pharmacy's
+ * base (about 66 MB down and up again) on a 2 Mbit/s line, about 9 minutes, with room.
+ */
+export const STAGING_LEASE_MAX_MS = 20 * 60_000;
+/** Rekeys a pharmacy may begin per UTC day (counted apart from compactions): one and two retries. */
+export const REKEYS_PER_DAY = 3;
+/**
  * Compaction budget (ADR-026, "Relay lifecycle"). Sized from the reference pharmacy (20,000
  * products, 2 years of sales: 98,163 ops, about 66 MB as sealed batches): a base is at most what
  * the pharmacy stores now plus a quarter plus `COMPACT_SLACK_BYTES`; a day allows three full
@@ -79,8 +88,15 @@ export const REKEY_LEASE_MS = 5 * 60_000;
  */
 export const COMPACT_BEGINS_PER_DAY = 8;
 export const COMPACT_SLACK_BYTES = 16 * 1024 * 1024;
-/** Erased ops the relay remembers (one erasure is a handful of ops). */
-export const MAX_ERASED = 10_000;
+/**
+ * The record of erased ops is kept per device in blocks of this many seqs (one storage row per
+ * block holding its erased seqs): unbounded in total, and a batch (at most 500 ops) reads at most
+ * two rows.
+ */
+export const ERASED_BLOCK = 4096;
+/** Erased ranges one commit may report, and the largest commit body (about 30 bytes a range). */
+export const MAX_ERASED_RANGES = 20_000;
+export const COMMIT_BODY_BYTES = 1024 * 1024;
 /** Deleting an abandoned epoch: rows per alarm run, and the pause between runs. */
 const GC_BATCH = 512;
 /** Keys per storage delete call (the KV API's limit). */
@@ -106,16 +122,45 @@ interface Meta {
   dayBytes: number;
   /** Epochs whose rows are being deleted (after a compaction, a rekey or a wipe). */
   garbage?: string[];
-  /** Compactions begun and base bytes uploaded on `day` (UTC). */
-  cday?: { day: string; begins: number; bytes: number };
+  /** Compactions (and, among them, rekeys) begun and base bytes uploaded on `day` (UTC). */
+  cday?: { day: string; begins: number; bytes: number; rekeys?: number };
+  /** True once a compaction recorded an erased op (kept across compactions and wipes). */
+  erased?: boolean;
   /** The last committed compaction: a retried commit (a lost reply) gets the same answer. */
   lastCommit?: { id: string; cursor: string; epoch: string };
 }
 
-/** Ops a compaction scrubbed (device, seq): kept across compactions and wipes. */
-interface ErasedRow {
+/** The first, bounded form of the erased record (a single row); read and folded into blocks. */
+interface LegacyErasedRow {
   list: [string, number][];
 }
+
+/**
+ * Erased seqs of one device in one block, as sorted, disjoint ranges. Rows `E:<device>\0<block>`.
+ * (The form before was a plain list of seqs; it is still read.)
+ */
+type ErasedBlock = { r: [number, number][] } | number[];
+
+function rangesOf(row: ErasedBlock | undefined): [number, number][] {
+  if (!row) return [];
+  if (Array.isArray(row)) return mergeRanges(row.map((q) => [q, q] as [number, number]));
+  return row.r;
+}
+
+/** Sorted, merged (overlapping or adjacent ranges joined). */
+function mergeRanges(list: readonly (readonly [number, number])[]): [number, number][] {
+  const sorted = [...list].sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [x, y] of sorted) {
+    const last = out[out.length - 1];
+    if (last && x <= last[1] + 1) last[1] = Math.max(last[1], y);
+    else out.push([x, y]);
+  }
+  return out;
+}
+
+const erasedKey = (d: string, block: number): string =>
+  `E:${d}\u0000${String(block).padStart(10, '0')}`;
 
 /** A compaction (or rekey) being uploaded: its base goes straight into `epoch`, unseen. */
 interface StagingRow {
@@ -307,8 +352,81 @@ export class TenantSyncCore {
       st !== undefined &&
       st.kid !== meta.kid &&
       now - st.touchedAt <= REKEY_LEASE_MS &&
-      now - st.startedAt <= STAGING_TTL_MS
+      now - st.startedAt <= STAGING_LEASE_MAX_MS
     );
+  }
+
+  /**
+   * Whether `cursor` is in the current epoch and at or after the last compaction's commit (the
+   * base, which holds the erase ops, has been ingested).
+   */
+  private ingestedLastCommit(meta: Meta, cursor: string | null): boolean {
+    const c = cursor === null ? null : parseCursor(cursor);
+    if (!c || c.epoch !== meta.epoch || c.n > meta.head) return false;
+    const last = meta.lastCommit?.epoch === meta.epoch ? parseCursor(meta.lastCommit.cursor) : null;
+    return c.n >= (last?.n ?? 0);
+  }
+
+  /** Whether any op was ever recorded as erased (the flag, or the first form of the record). */
+  private async anyErased(tx: SyncStorage, meta: Meta): Promise<boolean> {
+    return meta.erased === true || ((await tx.get<LegacyErasedRow>('E'))?.list.length ?? 0) > 0;
+  }
+
+  /** The recorded erased ranges of `device`, clipped to `f..to`. */
+  private async erasedBetween(
+    tx: SyncStorage,
+    device: string,
+    f: number,
+    to: number,
+  ): Promise<[number, number][]> {
+    const out: [number, number][] = [];
+    for (let b = Math.floor(f / ERASED_BLOCK); b <= Math.floor(to / ERASED_BLOCK); b++) {
+      for (const [x, y] of rangesOf(await tx.get<ErasedBlock>(erasedKey(device, b)))) {
+        if (y >= f && x <= to) out.push([Math.max(x, f), Math.min(y, to)]);
+      }
+    }
+    for (const [d, seq] of (await tx.get<LegacyErasedRow>('E'))?.list ?? []) {
+      if (d === device && seq >= f && seq <= to) out.push([seq, seq]);
+    }
+    return out;
+  }
+
+  /**
+   * Adds erased ranges `[device, from, to]` to the record (never drops any). Ranges are merged
+   * first and stored as ranges per block, so the work is per range and block, never per seq.
+   */
+  private async recordErased(
+    tx: SyncStorage,
+    ranges: readonly (readonly [string, number, number])[],
+  ): Promise<void> {
+    const perDevice = new Map<string, [number, number][]>();
+    const add = (d: string, x: number, y: number) => {
+      let list = perDevice.get(d);
+      if (!list) perDevice.set(d, (list = []));
+      list.push([x, y]);
+    };
+    for (const [d, f, t] of ranges) add(d, f, t);
+    // The first, single-row form is folded in once.
+    const legacy = await tx.get<LegacyErasedRow>('E');
+    if (legacy) {
+      for (const [d, q] of legacy.list) add(d, q, q);
+      await tx.delete('E');
+    }
+    const blocks = new Map<string, [number, number][]>();
+    for (const [d, list] of perDevice) {
+      for (const [x, y] of mergeRanges(list)) {
+        for (let b = Math.floor(x / ERASED_BLOCK); b <= Math.floor(y / ERASED_BLOCK); b++) {
+          const k = erasedKey(d, b);
+          const lo = Math.max(x, b * ERASED_BLOCK);
+          const hi = Math.min(y, (b + 1) * ERASED_BLOCK - 1);
+          blocks.set(k, [...(blocks.get(k) ?? []), [lo, hi]]);
+        }
+      }
+    }
+    for (const [k, list] of blocks) {
+      const merged = mergeRanges([...rangesOf(await tx.get<ErasedBlock>(k)), ...list]);
+      await tx.put<ErasedBlock>(k, { r: merged });
+    }
   }
 
   /**
@@ -323,17 +441,18 @@ export class TenantSyncCore {
     to: number,
     sc: readonly number[] | undefined,
   ): Promise<Fail | null> {
-    const row = await tx.get<ErasedRow>('E');
-    if (!row || row.list.length === 0) return null;
     const listed = new Set((sc ?? []).map((i) => f + i));
-    for (const [d, seq] of row.list) {
-      if (d === device && seq >= f && seq <= to && !listed.has(seq)) {
-        return fail(
-          409,
-          'erased_op',
-          'This batch holds data that was erased. Sync the erasure into this till first.',
-        );
-      }
+    // Clipped to the batch: at most its (500) ops are looked at.
+    const missing = (await this.erasedBetween(tx, device, f, to)).some(([x, y]) => {
+      for (let q = x; q <= y; q++) if (!listed.has(q)) return true;
+      return false;
+    });
+    if (missing) {
+      return fail(
+        409,
+        'erased_op',
+        'This batch holds data that was erased. Sync the erasure into this till first.',
+      );
     }
     return null;
   }
@@ -443,7 +562,7 @@ export class TenantSyncCore {
       if (expected !== undefined && h.p !== expected) {
         return fail(409, 'fork', "This batch does not continue the device's chain", high, highHash);
       }
-      const unlisted = await this.unlistedErased(tx, device, h.f, h.to, h.sc);
+      const unlisted = await this.unlistedErased(tx, device, h.f, h.to, scrubbedOffsetsOf(h));
       if (unlisted !== null) return unlisted;
       if (meta.usedBytes + bytes.length > this.quotas.tenantMaxBytes) {
         return fail(413, 'quota_exceeded', 'The pharmacy has used all its cloud storage');
@@ -597,8 +716,8 @@ export class TenantSyncCore {
     key: string,
     bytes: Uint8Array,
     now: number,
-    /** For a snapshot: the epoch its ledger has ingested through (null: unknown). */
-    ingestedEpoch: string | null = null,
+    /** For a snapshot: the cursor its ledger has ingested through (null: unknown). */
+    ingestedCursor: string | null = null,
   ): Promise<{ ok: true; size: number } | Fail> {
     if (!BLOB_KEY_RE.test(key)) return fail(400, 'invalid_request', 'Not a valid file name');
     if (bytes.length > SYNC_LIMITS.maxBlobBytes)
@@ -624,11 +743,11 @@ export class TenantSyncCore {
       if (await this.rekeyFrozen(tx, meta, now)) return rekeyBusy();
       if (
         key.startsWith('snapshot/') &&
-        ingestedEpoch !== meta.epoch &&
-        ((await tx.get<ErasedRow>('E'))?.list.length ?? 0) > 0
+        !this.ingestedLastCommit(meta, ingestedCursor) &&
+        (await this.anyErased(tx, meta))
       ) {
-        // Data was erased: a snapshot from a till that has not ingested this epoch (and so,
-        // perhaps, the erasure) may still hold it.
+        // Data was erased: a snapshot from a till that has not ingested the last compaction's
+        // base (and so, perhaps, the erasure) may still hold it.
         return fail(
           409,
           'erased_op',
@@ -697,7 +816,7 @@ export class TenantSyncCore {
   // ------------------------------------------------------------ compaction, rekey, wipe
 
   /** The pharmacy's compaction counters for today. */
-  private compactDay(meta: Meta): { day: string; begins: number; bytes: number } {
+  private compactDay(meta: Meta): NonNullable<Meta['cday']> {
     return meta.cday?.day === meta.day ? meta.cday : { day: meta.day, begins: 0, bytes: 0 };
   }
 
@@ -734,12 +853,16 @@ export class TenantSyncCore {
       if (cday.begins >= COMPACT_BEGINS_PER_DAY) {
         return fail(429, 'rate_limited', 'Too many compactions today. It continues tomorrow.');
       }
+      const rekey = meta.kid !== null && kid !== meta.kid;
+      if (rekey && (cday.rekeys ?? 0) >= REKEYS_PER_DAY) {
+        return fail(429, 'rate_limited', 'Too many key changes today. It continues tomorrow.');
+      }
       const prior = await tx.get<StagingRow>('S');
       if (
         prior &&
         prior.device !== device &&
         now - prior.touchedAt <= REKEY_LEASE_MS &&
-        now - prior.startedAt <= STAGING_TTL_MS
+        now - prior.startedAt <= STAGING_LEASE_MAX_MS
       ) {
         return fail(409, 'compaction_busy', 'Another till is compacting. Try again shortly.');
       }
@@ -758,7 +881,11 @@ export class TenantSyncCore {
         touchedAt: now,
         device,
       };
-      meta.cday = { ...cday, begins: cday.begins + 1 };
+      meta.cday = {
+        ...cday,
+        begins: cday.begins + 1,
+        ...(rekey ? { rekeys: (cday.rekeys ?? 0) + 1 } : {}),
+      };
       await tx.put('S', row);
       await tx.put('m', meta);
       return { ok: true as const, id: row.id, upTo: formatCursor(meta.epoch, meta.head) };
@@ -794,16 +921,22 @@ export class TenantSyncCore {
       const st = await this.staging(tx, id, now);
       if (!st) return fail(409, 'compaction_stale', 'No compaction in progress. Start again.');
       if (h.kid !== st.kid) return fail(409, 'wrong_key', 'The part is sealed under another key');
+      const meta = await this.meta(now, tx);
+      // A base holds only what the relay holds: devices it knows, up to their heads. (So a till
+      // cannot keep a staging, and a rekey's hold on writes, alive with made-up parts.)
+      const known = meta.heads[h.d];
+      if (known === undefined || h.to > known) {
+        return fail(409, 'wrong_device', 'The base holds ops the relay does not hold');
+      }
       const prev = st.devices[h.d] ?? { to: 0, h: GENESIS_HASH };
       if (h.f !== prev.to + 1 || h.p !== prev.h) {
         return fail(409, 'fork', "The base does not continue this device's chain", prev.to);
       }
-      const unlisted = await this.unlistedErased(tx, h.d, h.f, h.to, h.sc);
+      const unlisted = await this.unlistedErased(tx, h.d, h.f, h.to, scrubbedOffsetsOf(h));
       if (unlisted !== null) return unlisted;
       if (st.bytes + bytes.length > st.cap) {
         return fail(413, 'quota_exceeded', 'The base is larger than what the pharmacy stores');
       }
-      const meta = await this.meta(now, tx);
       const cday = this.compactDay(meta);
       if (cday.bytes + bytes.length > this.compactDayAllowance(meta)) {
         return fail(429, 'quota_exceeded', 'Too much was compacted today. It continues tomorrow.');
@@ -843,7 +976,8 @@ export class TenantSyncCore {
    */
   async commitCompaction(
     id: string,
-    erased: readonly { d: string; s: number }[],
+    /** Ranges `[device, from, to]` of ops the base scrubbed. */
+    erased: readonly (readonly [string, number, number])[],
     now: number,
   ): Promise<{ ok: true; cursor: string; epoch: string } | Fail> {
     const r = await this.store.transaction(async (tx) => {
@@ -885,8 +1019,8 @@ export class TenantSyncCore {
           return stale("The base does not end at a device's head. Start again.");
         }
       }
-      for (const e of erased) {
-        if ((st.devices[e.d]?.to ?? 0) < e.s) {
+      for (const [d, f, t] of erased) {
+        if (f < 1 || t < f || (st.devices[d]?.to ?? 0) < t) {
           return fail(400, 'invalid_request', 'An erased op is not in the base');
         }
       }
@@ -912,20 +1046,8 @@ export class TenantSyncCore {
         n++;
       }
       await this.deleteAllBlobs(tx);
-      if (erased.length > 0) {
-        const row = (await tx.get<ErasedRow>('E')) ?? { list: [] };
-        const seen = new Set(row.list.map(([d, q]) => `${d}\u0000${String(q)}`));
-        for (const e of erased) {
-          const k = `${e.d}\u0000${String(e.s)}`;
-          if (!seen.has(k)) {
-            seen.add(k);
-            row.list.push([e.d, e.s]);
-          }
-        }
-        // Bounded: the oldest records go first (they are the likeliest to be everywhere by now).
-        if (row.list.length > MAX_ERASED) row.list = row.list.slice(-MAX_ERASED);
-        await tx.put<ErasedRow>('E', row);
-      }
+      // Never trimmed: dropping a record would let the original be uploaded again.
+      if (erased.length > 0) await this.recordErased(tx, erased);
       const cursor = formatCursor(st.epoch, n - 1);
       const next: Meta = {
         ...meta,
@@ -935,6 +1057,7 @@ export class TenantSyncCore {
         kid: st.kid,
         garbage: [...(meta.garbage ?? []), meta.epoch],
         lastCommit: { id, cursor, epoch: st.epoch },
+        ...(erased.length > 0 || meta.erased ? { erased: true } : {}),
       };
       await tx.put('m', next);
       await tx.delete('S');
@@ -974,6 +1097,7 @@ export class TenantSyncCore {
         dayBytes: meta.dayBytes,
         garbage,
         ...(meta.cday ? { cday: meta.cday } : {}),
+        ...(meta.erased ? { erased: true } : {}),
       };
       await tx.put('m', fresh);
       return { epoch: fresh.epoch };
