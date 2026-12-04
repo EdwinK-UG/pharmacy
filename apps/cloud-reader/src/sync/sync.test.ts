@@ -28,6 +28,8 @@ import {
 import { chain } from '@dawa/sync/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { device, licenceBody } from '../test-helpers.js';
+import { TenantSyncCore } from './core.js';
+import { readQuotas } from './tenant.js';
 import {
   TENANT,
   SECRETS,
@@ -329,8 +331,49 @@ describe('sync pull', () => {
   it("pages by cursor, oldest first, skipping the puller's own batches", async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const total = SYNC_LIMITS.pullPageBatches + 6;
+    // Fill the store directly (cheap on slow CI runners): the server sees only the framing, so
+    // framed envelopes with made-up ciphertext and chain ends are what it would hold. Pushing
+    // through the Worker (auth, signatures) is covered by the tests above.
+    rig.ns.get(rig.ns.idFromName(`tenant:${TENANT}`));
+    const st = rig.ns.states.get(`tenant:${TENANT}`)!.storage;
+    const direct = new TenantSyncCore(
+      {
+        get: (k) => st.get(k),
+        put: (k, v) => st.put(k, v),
+        delete: async (k) => {
+          await st.delete(k);
+        },
+        list: (o) => st.list(o),
+        setAlarm: (t) => st.setAlarm(t),
+        getAlarm: () => st.getAlarm(),
+      },
+      TENANT,
+      readQuotas(rig.env),
+    );
+    const hashOf = (i: number) => i.toString(16).padStart(64, '0');
     for (let i = 1; i <= total; i++) {
-      expect((await push(rig, await batch(rig, 'dev-1', i, 1))).status).toBe(200);
+      const header = new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          kind: 'ops',
+          t: TENANT,
+          d: 'dev-1',
+          f: i,
+          to: i,
+          n: 1,
+          p: hashOf(i - 1),
+          h: hashOf(i),
+          dir: 'up',
+          kid: keys.kid,
+          iv: 'A'.repeat(16),
+        }),
+      );
+      const r = await direct.push(
+        'dev-1',
+        encodeEnvelope(header, new Uint8Array(32)),
+        rig.clock.now,
+      );
+      expect(r.ok).toBe(true);
     }
     const page = async (after: string, deviceId = 'dev-2') =>
       (await (
