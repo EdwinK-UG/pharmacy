@@ -12,7 +12,7 @@
  * (no internet, the relay down) only marks the status "offline" and is retried; selling never waits.
  */
 import type { CommandBus } from '@dawa/core';
-import { SyncEngine, type OpRelay, type SyncBlock } from '@dawa/sync';
+import { SyncEngine, type OpRelay, type SyncBlock, type PairingStatus } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
 
@@ -43,6 +43,8 @@ export interface LiveRelay extends OpRelay {
   subscribe?(onNew: () => void): () => void;
   /** Registers a one-day pairing token for a device joining with the QR code (ADR-026). */
   createPairingToken?(): Promise<string>;
+  /** What became of a pairing token this till registered (#88). */
+  pairingStatus?(token: string): Promise<PairingStatus>;
 }
 
 const OFF: SyncStatus = {
@@ -288,6 +290,11 @@ export class SyncService {
   }
 
   /** A pairing token for the "Add a device" QR code, or null when the relay cannot make one. */
+  async pairingStatus(token: string): Promise<PairingStatus | null> {
+    if (this.stopped || !this.deps.relay.pairingStatus) return null;
+    return this.deps.relay.pairingStatus(token);
+  }
+
   async createPairingToken(): Promise<string | null> {
     if (this.stopped || !this.deps.relay.createPairingToken) return null;
     return this.deps.relay.createPairingToken();

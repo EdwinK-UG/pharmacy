@@ -9,7 +9,7 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { pairingMac } from '../packages/sync/src/cloud/protocol.js';
 import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
-import type { Licence } from '../packages/licensing/src/index.js';
+import { parseActivationRequestCode, type Licence } from '../packages/licensing/src/index.js';
 import { OWNER, openApp, openShiftOnPos, signInOwner } from './auth-helpers.js';
 import { addDeviceToLicence } from './licence-helpers.js';
 import { goTo } from './nav-helpers.js';
@@ -23,8 +23,14 @@ const CORS = {
 const FEATURES = ['pos', 'receiving', 'wholesale', 'alerts', 'cloud-sync'];
 
 /** The relay, plus the licence endpoint: the newest revision, to a device it lists. */
-/** Which device claimed each pairing token (by its hash), as the cloud keeps it (#88). */
-const claims = new Map<string, string>();
+/**
+ * Which device (id and key) claimed each pairing token (by its hash), how many others tried it, and
+ * whether it was used, as the cloud keeps them (#88).
+ */
+const claims = new Map<
+  string,
+  { device: string; pubKey: string; refused: number; used: boolean }
+>();
 
 async function routeRelay(
   context: BrowserContext,
@@ -41,12 +47,27 @@ async function routeRelay(
     }
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
     const url = new URL(req.url());
+    if (url.pathname.endsWith('/sync/pairing/status')) {
+      const { hash } = JSON.parse(req.postData() ?? '{}') as { hash?: string };
+      const c = hash ? claims.get(hash) : undefined;
+      const live = hash !== undefined && server.pairings.has(hash);
+      return route.fulfill({
+        status: 200,
+        headers: { ...CORS, 'content-type': 'application/json' },
+        body: JSON.stringify(
+          c
+            ? { state: c.used ? 'used' : 'claimed', device: c.device, refused: c.refused }
+            : { state: live ? 'waiting' : 'expired', refused: 0 },
+        ),
+      });
+    }
     if (url.pathname.endsWith('/sync/licence')) {
       const body = JSON.parse(req.postData() ?? '{}') as {
         licenceId?: string;
         deviceId?: string;
         nonce?: string;
         mac?: string;
+        pubKey?: string;
         current?: string;
       };
       const l = newest.licence;
@@ -65,11 +86,25 @@ async function routeRelay(
           );
           if (mac !== body.mac) continue;
           matched = hash;
-          // Claimed by the first device that proves it; another one is told it is used.
+          // Claimed by the first device (id and key) that signs for it; another one is told it is
+          // used, and counted for the PC's warning. (The real relay checks the signature first.)
           const claim = claims.get(hash);
-          if (claim && claim !== body.deviceId) usedBy = claim;
-          else {
-            claims.set(hash, body.deviceId ?? '');
+          if (!body.pubKey) usedBy = 'no key';
+          else if (
+            claim &&
+            (claim.device !== body.deviceId || claim.pubKey !== body.pubKey || claim.used)
+          ) {
+            usedBy = claim.device;
+            claim.refused += 1;
+          } else {
+            if (!claim) {
+              claims.set(hash, {
+                device: body.deviceId ?? '',
+                pubKey: body.pubKey,
+                refused: 0,
+                used: false,
+              });
+            }
             allowed = true;
           }
         }
@@ -84,9 +119,16 @@ async function routeRelay(
           body: JSON.stringify({ error: { code: 'pairing_used', message: 'Used' } }),
         });
       }
-      const listed = allowed && l?.devices.some((d) => d.deviceId === body.deviceId);
+      const listed =
+        allowed &&
+        l?.devices.some(
+          (d) => d.deviceId === body.deviceId && (!body.pubKey || d.pubKey === body.pubKey),
+        );
       // Used up once the device has its licence.
-      if (listed && matched) server.pairings.delete(matched);
+      if (listed && matched) {
+        const c = claims.get(matched);
+        if (c) c.used = true;
+      }
       return route.fulfill({
         status: listed ? 200 : 404,
         headers: { ...CORS, 'content-type': 'application/json' },
@@ -158,10 +200,8 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   const link = await pc.getByTestId('add-device-link').inputValue();
   // Only the bare flag is in the query: licence, names, key and token are in the fragment.
   expect(link).toMatch(/\?join#l=[^&]+&f=[^&]+&n=[^&]+&k=[A-Za-z0-9_-]{43}&p=[A-Za-z0-9_-]{32}$/);
-  await pc.getByTestId('add-device-close').click();
   // Making the key starts sync on the PC: everything it has goes up.
-  await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
-  expect(server.batches.length).toBeGreaterThan(0);
+  await expect.poll(() => server.batches.length, { timeout: 30_000 }).toBeGreaterThan(0);
 
   // --- The phone opens the link. ---
   const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
@@ -193,9 +233,22 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
     { timeout: 30_000 },
   );
   await otherCtx.close();
+  // The PC, still showing the code, hides it once the phone has claimed it, names the phone, and
+  // warns that another device tried it.
+  await expect(pc.getByTestId('add-device-claimed')).toContainText('Scanned by device', {
+    timeout: 30_000,
+  });
+  await expect(pc.getByTestId('add-device-qr')).toHaveCount(0);
+  await expect(pc.getByTestId('add-device-code-tried')).toContainText('someone may have');
+  await shot(pc, '1b-pc-code-claimed-and-tried');
+  await pc.getByTestId('add-device-close').click();
+  await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
 
-  // The vendor adds the phone (its request code) to the licence: the next revision.
+  // The vendor adds the phone (its request code) to the licence: the next revision. The request
+  // proves the phone scanned the code (the vendor's tool checks that with the relay, #88).
+  await expect(phone.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
   const request = await phone.getByTestId('activation-request-code').inputValue();
+  expect(parseActivationRequestCode(request).join).toMatch(/^[0-9a-f]{64}$/);
   if (!newest.licence) throw new Error('no licence');
   newest.licence = addDeviceToLicence(newest.licence, request);
   await phone.getByTestId('join-get-licence').click();

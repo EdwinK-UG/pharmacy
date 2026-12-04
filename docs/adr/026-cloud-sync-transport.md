@@ -167,13 +167,21 @@ PC; the phone itself has no licence file listing it, so it cannot authenticate. 
 newest licence revision any authenticated request (or `POST revision`) used. A paired till registers a
 **pairing token** (`createPairingToken()`: 24 random bytes, only its SHA-256 is stored, at most five
 live) and puts it in the pairing QR next to the sync key. It lasts **10 minutes** until a device
-claims it, and is single use (#88): the phone sends `{ licenceId, deviceId, kid, nonce, mac }`, where
-`mac = pairingMac(sha256(token), licenceId, deviceId, nonce)` (HMAC-SHA256 keyed with the stored hash:
-the token itself never travels), with a device proof (purpose `dawa-sync-licence-v1`) over the exact
-body. The first device whose `mac` matches claims the token (it then lasts 7 days for that device
-only, the vendor's turnaround); another device gets 409 `pairing_used`. The answer is the licence
-text only if the licence verifies with the vendor key and lists `deviceId` with the public key that
-signed, and the proof is new; the token is then used up. A till whose copy is older (the vendor
+claims it, and is single use (#88): the phone sends `{ licenceId, deviceId, kid, nonce, mac, pubKey }`,
+where `mac = pairingMac(sha256(token), licenceId, deviceId, nonce)` (HMAC-SHA256 keyed with the stored
+hash: the token itself never travels), with a device proof (purpose `dawa-sync-licence-v1`) over the
+exact body. The proof is verified against `pubKey` **before** the token is looked at, and the nonce is
+used once; only then does a matching `mac` claim the token, for that device id and key (it then lasts
+7 days for them, the vendor's turnaround). Another device or key gets 409 `pairing_used`, and the
+refusal is counted on the token. The answer is the licence text only if the licence verifies with the
+vendor key and lists `deviceId` with exactly the claimed `pubKey`; the token is then marked used
+(kept a day for its till to read, then purged). The till that registered the token reads what became
+of it with `POST pairing/status` `{ hash }` (authenticated): `waiting`, `claimed` or `used` with the
+device id, and the number of refused attempts (`pairingStatus(token)`). The vendor's signing tool
+asks `POST pairing/check` `{ licenceId, deviceId, pubKey, join }` (no licence; per-IP and per-pharmacy
+limits): 200 `{ claimed, used }` only when that device and key claimed a live or just-used token
+that `join = pairingJoinProof(sha256(token), licenceId, deviceId, pubKey)` was made with, else 404
+(`checkPairingClaim`). A till whose copy is older (the vendor
 re-issued it) sends `{ licenceId, deviceId, kid, nonce, current }` instead, `current` being its own
 vendor-signed copy that lists it, and its proof verifies against that copy; it gets the newest
 revision if that lists it too. Every other case is the same 404. The licence is not secret; this
@@ -437,7 +445,7 @@ records), its snapshots, and the integrity of what each till applies.
 | A hostile till runs a compaction | Upload garbage, or a base that drops ops | The relay checks every device's chain by seq and hash and that each base reaches the head; readers check the original signatures over each range and the ops' hashes, and refuse what does not verify (and stop: recovery as in the row above). It cannot drop ops silently or forge another till's. |
 | A till that has not ingested an erasure | Upload the erased original again (a re-push after a wipe, a new base, a snapshot) | The relay's record of erased ops refuses batches and parts that do not list them as scrubbed, and snapshots from a till behind the current epoch (`erased_op`); the residual gaps are listed under "Erased data must not come back". |
 | Someone probing `POST licence` | Nothing | Needs a proof of a live, unclaimed (or self-claimed) pairing token from the QR and the private key of a device the newest revision lists, or a licensed till's own copy and key; a uniform 404 otherwise; per-IP and per-pharmacy limits that never touch the tills' budget. |
-| Someone who photographed the pairing QR | The sync key, and the token until a device claims it | The joining device claims the token as soon as it opens the code (10 minutes at most, single use); the photographer is then told it was already used, and the owner sees it on the phone. With the key alone they still need the vendor to add their device to the licence (a seat): the vendor confirms each new device with the owner. Showing the code is recorded in the audit trail. |
+| Someone who photographed the pairing QR | The sync key, and the token until a device claims it | A claim needs a request signed by the key it names (checked before the claim), so a garbage proof claims nothing. The joining device claims the token as soon as it opens the code (10 minutes at most, single use); a later attempt is refused and counted, and the PC showing the code warns the owner. A photographer who claims first with their own key gets no licence: the vendor's tool signs a further device only when the relay confirms that this device and key claimed the code its activation request proves it scanned (`pairing/check`); the real phone is told to use a new code. They keep the sync key but no seat, so the relay serves them nothing; the owner should rekey (ADR-025 §6). Showing the code is recorded in the audit trail (and is not shown if that record fails). |
 | Another pharmacy | Nothing | Its licence routes to its own object; a header naming another tenant is refused; the key is per tenant (HKDF info includes the licence id). |
 | Test key holders (it is public by design, ADR-016) | Use staging sync with the one test licence | Production never trusts the test key (build check); staging Workers have their own objects, never production's; test tenants are split by sync key id. |
 | Flood / cost attack | Burn the free allowance | Licence signature or ticket HMAC checked before an object wakes; per-IP limit for licence-less calls; per-till and per-pharmacy rate limits; daily upload and storage quotas; no request held open; the optional WAF rule (CLOUDFLARE.md C6). |

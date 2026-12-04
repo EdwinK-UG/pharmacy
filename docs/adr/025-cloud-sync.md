@@ -373,8 +373,31 @@ use and short lived: 10 minutes until a device first uses it; from then on it wo
 only (for as long as the vendor may take to add it) and is used up when the device gets its
 licence. A device that opens the code claims it at once, so a photograph of the screen is of no use
 afterwards: anyone else is told the code was already used. The token itself never travels: the new
-device sends a proof made with it (`pairingMac`). The code hides itself after the 10 minutes, and
-once the licence lists one more device; "Show a new code" makes a fresh one. If this device cannot
+device sends a proof made with it (`pairingMac`), signed with its own device key, and the cloud
+checks that signature against the key named in the request **before** the code is claimed, then
+binds the claim to that device id and key: a photographer without a valid signature cannot claim it
+and lock the real phone out, and one who claims first with their own key never gets a licence (the
+vendor signs the real phone's key; the real phone is told the code was used and the owner shows a
+new one). The PC asks the cloud what became of the code while it is shown (`pairing/status`): once
+a device claims it the code is hidden and the PC names that device; if another device tried it
+too, the PC warns that someone may have photographed the screen. The code also hides itself after
+the 10 minutes, and once the licence lists one more device; "Show a new code" makes a fresh one.
+
+**Binding the seat to the scan.** The new device's activation request carries a `join` proof
+(`pairingJoinProof`: HMAC keyed with the token's hash over the licence, device id and public key,
+signed with the rest of the request). Before signing a further device into a cloud-sync licence, the
+vendor's tool (`dawa-licence sign-activation --relay`) asks the relay (`POST pairing/check`) whether
+that device, with that key, claimed a code the proof was made with; otherwise it refuses. A request
+without a proof (a device set up without a code) is signed only with `--no-pairing-check`, after the
+owner confirmed by phone. A photo of the code plus a made-up activation request therefore gets no
+seat.
+
+**Change the sync key after a removal or a photographed code.** Every code carries the same
+pharmacy sync key: a new token is made each time, but the key is permanent until a rekey (ADR-026).
+After a device is removed from the licence, or after the PC warned that another device tried a code,
+the owner should change the sync key (rekey) once the devices they want are added; until a rekey,
+the photographer holds the key but no seat, so the relay refuses them and they can read nothing it
+serves them. The PC's warning says so. If this device cannot
 reach the cloud within 15 s, the code is shown without a token (and says so), and the new device's
 licence has to be pasted.
 

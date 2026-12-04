@@ -170,6 +170,14 @@ interface Ready {
   isScrubbed?: ScrubbedCheck;
 }
 
+export interface PairingStatus {
+  state: 'waiting' | 'claimed' | 'used' | 'expired';
+  /** The device that claimed it. */
+  device?: string;
+  /** Other devices refused after the claim. */
+  refused: number;
+}
+
 export interface PushResult {
   /** The highest seq of this device the server holds (as a string, per `SyncTransport`). */
   acceptedUpTo: string;
@@ -1101,6 +1109,28 @@ export class CloudSyncTransport implements SyncTransport {
     return token;
   }
 
+  /**
+   * What became of a pairing token this till registered (#88): `waiting` (nobody claimed it yet),
+   * `claimed` by a device (with its id) that has no licence yet, `used` (that device got its
+   * licence), or `expired`. `refused` counts other devices that tried it after the claim: more than
+   * none means someone else had the code (a photo of the screen).
+   */
+  async pairingStatus(token: string): Promise<PairingStatus> {
+    const body = new TextEncoder().encode(JSON.stringify({ hash: await sha256Hex(token) }));
+    const r = (await (await this.send('POST', SYNC_PATHS.pairingStatus, body)).json()) as {
+      state?: unknown;
+      device?: unknown;
+      refused?: unknown;
+    };
+    const state =
+      r.state === 'claimed' || r.state === 'used' || r.state === 'waiting' ? r.state : 'expired';
+    return {
+      state,
+      ...(typeof r.device === 'string' ? { device: r.device } : {}),
+      refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
+    };
+  }
+
   // ---------------------------------------------------------------- blobs
 
   /**
@@ -1282,7 +1312,18 @@ export async function fetchLicenceForDevice(
     kid: string;
     signer: DeviceProofSigner;
     fetch?: (request: Request) => Promise<Response>;
-  } & ({ pairingToken: string } | { currentLicence: string }),
+  } & (
+    | {
+        pairingToken: string;
+        /**
+         * This device's public key (hex). The relay checks the request's signature against it
+         * BEFORE the code is claimed, and binds the claim to it: only a licence listing this
+         * device with this key is handed out (#88).
+         */
+        pubKey: string;
+      }
+    | { currentLicence: string }
+  ),
 ): Promise<string | null> {
   if (!KID_RE.test(input.kid)) throw new Error('Not a key id');
   const nonceBytes = new Uint8Array(16);
@@ -1297,6 +1338,7 @@ export async function fetchLicenceForDevice(
             input.deviceId,
             nonce,
           ),
+          pubKey: input.pubKey,
         }
       : { current: input.currentLicence };
   const body = new TextEncoder().encode(
@@ -1334,6 +1376,52 @@ export async function fetchLicenceForDevice(
     );
   }
   return ((await res.json()) as { licence: string }).licence;
+}
+
+/**
+ * For the vendor's signing tool (#88): did this device, with this public key, claim a pairing code
+ * of this pharmacy that its activation request's `joinProof` (`pairingJoinProof`) was made with?
+ * No licence is needed: the answer says nothing a stranger could use. `kid` routes test licences.
+ */
+export async function checkPairingClaim(input: {
+  baseUrl: string;
+  licenceId: string;
+  deviceId: string;
+  pubKey: string;
+  joinProof: string;
+  kid?: string;
+  fetch?: (request: Request) => Promise<Response>;
+}): Promise<{ claimed: boolean; used: boolean }> {
+  const doFetch = input.fetch ?? ((r: Request) => fetch(r));
+  const body = JSON.stringify({
+    licenceId: input.licenceId,
+    deviceId: input.deviceId,
+    pubKey: input.pubKey,
+    join: input.joinProof,
+    ...(input.kid ? { kid: input.kid } : {}),
+  });
+  let res: Response;
+  try {
+    res = await doFetch(
+      new Request(new URL(SYNC_PATHS.pairingCheck, input.baseUrl).toString(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      }),
+    );
+  } catch {
+    throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
+  }
+  if (res.status === 404) return { claimed: false, used: false };
+  if (!res.ok) {
+    throw new SyncHttpError(
+      res.status,
+      res.status >= 500 ? 'server' : 'invalid_request',
+      'The pairing check failed',
+    );
+  }
+  const r = (await res.json()) as { claimed?: unknown; used?: unknown };
+  return { claimed: r.claimed === true, used: r.used === true };
 }
 
 export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {

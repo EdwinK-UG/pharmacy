@@ -89,6 +89,14 @@ Two cautions:
    ```
 
    It prints the updated licence as a `DAWA-LIC-…` code as well as writing the file.
+
+   **A further device of a cloud-sync licence** (a phone or another computer added with the PC's
+   QR code) is signed only when the relay confirms that this device, with this key, scanned a live
+   code the owner showed (#88). Add `--relay https://reader.dawatill.app` (or set
+   `DAWA_SYNC_RELAY`); the tool refuses a request whose device did not claim a code. A device set up
+   without a code (the PC was offline when the code was shown) needs `--no-pairing-check`: use it
+   only after the owner confirmed by phone that they are adding that device. The pharmacy's first
+   computer needs neither.
 3. The pharmacy pastes the file text or code into the same screen and accepts the agreement
    (the draft text is `[DRAFT — LEGAL REVIEW REQUIRED]` until counsel replaces it).
 

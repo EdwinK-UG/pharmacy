@@ -18,7 +18,12 @@ import { LicenceContext, type LicenceContextValue } from './context.js';
 import { getCurrentUser } from '../auth/session.js';
 import { getAppLedger, getTauriInvoke } from '../db/client.js';
 import { isTauriRuntime } from '../pwa.js';
-import { getDevicePublicKey, getFingerprintHash, makeActivationRequestCode } from './device.js';
+import {
+  getDevicePublicKey,
+  getFingerprintHash,
+  joinProofFor,
+  makeActivationRequestCode,
+} from './device.js';
 import { setLicenceStatus } from './store.js';
 import { pendingJoin } from '../sync/sync-key.js';
 
@@ -265,18 +270,31 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
     [refresh],
   );
 
-  // A fresh nonce after every install; stable while the screen is open.
-  const requestCode = useMemo(
-    () =>
-      deviceId
-        ? makeActivationRequestCode(
-            deviceId,
-            licenceIdForRequest ?? pendingJoin()?.licenceId ?? null,
-            requestSeq,
-          )
-        : '',
-    [deviceId, licenceIdForRequest, requestSeq],
-  );
+  // A fresh nonce after every install; stable while the screen is open. A device that scanned the
+  // pharmacy's code proves it in the request (#88), so the vendor can check it with the relay.
+  const [requestCode, setRequestCode] = useState('');
+  useEffect(() => {
+    if (!deviceId) {
+      setRequestCode('');
+      return;
+    }
+    let live = true;
+    const join = pendingJoin();
+    const licenceId = licenceIdForRequest ?? join?.licenceId ?? null;
+    void (async () => {
+      let joinProof: string | undefined;
+      if (join?.pairing && licenceId === join.licenceId) {
+        joinProof = await joinProofFor(join.pairing, join.licenceId, deviceId).catch(
+          () => undefined,
+        );
+      }
+      if (live)
+        setRequestCode(makeActivationRequestCode(deviceId, licenceId, requestSeq, joinProof));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [deviceId, licenceIdForRequest, requestSeq]);
 
   const value = useMemo<LicenceContextValue>(
     () => ({

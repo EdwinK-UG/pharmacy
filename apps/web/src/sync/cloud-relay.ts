@@ -92,6 +92,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // "Something new": the relay's socket, or a poll when there is none (ADR-026).
     subscribe: (onNew) => relay.subscribe(() => onNew()),
     createPairingToken: () => transport.createPairingToken(),
+    pairingStatus: (token) => transport.pairingStatus(token),
   };
 }
 
@@ -113,6 +114,8 @@ export async function fetchJoinLicence(input: {
     licenceId: input.licenceId,
     deviceId: input.deviceId,
     pairingToken: input.pairingToken,
+    // The relay checks the request against this key before the code is claimed (#88).
+    pubKey: getDeviceKeys().publicKeyHex,
     kid,
     signer: signerFor(input.deviceId, input.licenceId),
     fetch: (request) => fetch(request),

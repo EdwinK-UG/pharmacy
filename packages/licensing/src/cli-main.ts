@@ -7,6 +7,7 @@ import {
   decodeLicenceInput,
   encodeLicenceCode,
   parseActivationRequestCode,
+  pairingCheckNeeded,
   removeDevice,
   reissue,
 } from './activation.js';
@@ -28,7 +29,13 @@ export interface CliIo {
   /** Overridable for tests. */
   nowMs?: number;
   env?: Record<string, string | undefined>;
+  /** For `runCliAsync`'s relay check (default: global fetch). */
+  fetch?: (request: Request) => Promise<Response>;
 }
+
+/** Set by `runCliAsync` once the relay confirmed the pairing for this request. */
+const PAIRING_CHECKED = Symbol('pairingChecked');
+type CheckedIo = CliIo & { [PAIRING_CHECKED]?: string };
 
 const USAGE = `dawa-licence <command> [options]
 
@@ -41,6 +48,11 @@ const USAGE = `dawa-licence <command> [options]
                    [--features a,b,c] [--cloud-reading] --out <file>
   verify           --pub <public-key-or-file> <licence-file-or-code>
   sign-activation  --key <secret-file> --licence <file> --request <code-or-file> --out <file>
+                   [--relay <url>] [--no-pairing-check]
+                   A further device of a cloud-sync licence is signed only when the relay confirms
+                   that this device, with this key, scanned a live code the owner showed
+                   (--relay, or DAWA_SYNC_RELAY). --no-pairing-check skips that, for a device set up
+                   without a code: only after confirming with the owner by phone.
   remove-device    --key <secret-file> --licence <file> --device-id <id> --out <file>
   renew            --key <secret-file> --licence <file> [--maintenance-until D | --valid-until D] --out <file>
 
@@ -99,7 +111,7 @@ function loadLicenceFile(path: string, publicKeyHex: string): Licence {
   return v.licence;
 }
 
-export function runCli(argv: readonly string[], io: CliIo): number {
+export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
   const nowMs = io.nowMs ?? Date.now();
   const [command, ...rest] = argv;
   try {
@@ -233,12 +245,25 @@ export function runCli(argv: readonly string[], io: CliIo): number {
             licence: { type: 'string' },
             request: { type: 'string' },
             out: { type: 'string' },
+            relay: { type: 'string' },
+            'no-pairing-check': { type: 'boolean' },
           },
         });
         const secret = readHexKey(values.key, io.env, 'secret');
         const pub = publicKeyFromSecret(secret);
         const licence = loadLicenceFile(required(values, 'licence'), pub);
         const request = parseActivationRequestCode(readTextOrFile(required(values, 'request')));
+        if (pairingCheckNeeded(licence, request)) {
+          if (values['no-pairing-check']) {
+            io.err(
+              `Warning: ${request.deviceId} signed WITHOUT the pairing check. Only do this after the owner confirmed by phone that they are adding this device.`,
+            );
+          } else if ((io as CheckedIo)[PAIRING_CHECKED] !== request.pubKey) {
+            throw new Error(
+              'This device must be checked with the relay first: run `dawa-licence sign-activation` with --relay (it asks the relay before signing).',
+            );
+          }
+        }
         const next = activateDevice(licence, request, secret, { nowMs, signerPublicKeyHex: pub });
         writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
         io.out(
@@ -312,4 +337,68 @@ export function runCli(argv: readonly string[], io: CliIo): number {
     );
     return 1;
   }
+}
+
+/**
+ * `runCli`, plus the relay check `sign-activation` needs for a further device of a cloud-sync
+ * licence (#88): the relay must confirm that this device, with this key, claimed a live pairing
+ * code its activation request proves it scanned. Otherwise a photo of the code plus a made-up
+ * activation request would get a stranger's device signed into the pharmacy.
+ */
+export async function runCliAsync(argv: readonly string[], io: CliIo): Promise<number> {
+  const [command, ...rest] = argv;
+  if (command !== 'sign-activation') return runCli(argv, io);
+  let checked: string | undefined;
+  try {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        key: { type: 'string' },
+        licence: { type: 'string' },
+        request: { type: 'string' },
+        out: { type: 'string' },
+        relay: { type: 'string' },
+        'no-pairing-check': { type: 'boolean' },
+      },
+    });
+    const secret = readHexKey(values.key, io.env, 'secret');
+    const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
+    const request = parseActivationRequestCode(readTextOrFile(required(values, 'request')));
+    if (pairingCheckNeeded(licence, request) && !values['no-pairing-check']) {
+      if (!request.join) {
+        throw new Error(
+          `${request.deviceId} did not join with the pharmacy's code, so nothing proves the owner is adding it. Ask the owner to show the code (More → Devices & sync → Add a phone or another computer, with internet) and scan it with this device, then send the new request. If the owner confirmed by phone that this device is theirs, pass --no-pairing-check.`,
+        );
+      }
+      const relay = values.relay ?? io.env?.['DAWA_SYNC_RELAY'];
+      if (!relay)
+        throw new Error('--relay <url> (or DAWA_SYNC_RELAY) is needed for the pairing check');
+      const doFetch = io.fetch ?? ((r: Request) => fetch(r));
+      const res = await doFetch(
+        new Request(new URL('/v1/sync/pairing/check', relay).toString(), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            licenceId: licence.licenceId,
+            deviceId: request.deviceId,
+            pubKey: request.pubKey,
+            join: request.join,
+          }),
+        }),
+      );
+      const ok = res.ok && ((await res.json()) as { claimed?: unknown }).claimed === true;
+      if (!ok) {
+        throw new Error(
+          res.status === 404 || res.ok
+            ? `The relay has no record that ${request.deviceId}, with this key, scanned a live code of ${licence.licenceId}. Do not sign it: ask the owner to show a new code and scan it with this device.`
+            : `The pairing check failed (HTTP ${String(res.status)}). Try again later.`,
+        );
+      }
+      checked = request.pubKey;
+    }
+  } catch (e) {
+    io.err(e instanceof Error ? `Error: ${e.message}` : 'Unknown error');
+    return 1;
+  }
+  return runCli(argv, checked ? ({ ...io, [PAIRING_CHECKED]: checked } as CheckedIo) : io);
 }

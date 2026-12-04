@@ -5,6 +5,7 @@ import {
   beaconKeyFor,
   formatCursor,
   parseCursor,
+  pairingJoinProof,
   pairingMac,
   parseEnvelope,
   scrubbedOffsetsOf,
@@ -230,9 +231,25 @@ interface LicenceRow {
 
 interface PairingRow {
   exp: number;
-  /** The device that claimed it (its first valid proof), once one has. */
+  /** The device that claimed it (its first request signed by `pubKey`), once one has. */
   device?: string;
+  /** That device's public key: only a licence listing the device with this key is handed out. */
+  pubKey?: string;
+  /** The device got its licence: kept a day so its till can see what became of the code. */
+  used?: boolean;
+  /** Other devices that tried the code after it was claimed (a photo of the screen). */
+  refused?: number;
 }
+
+/** What a pairing token became, as its till sees it (`pairingStatus`). */
+export interface PairingState {
+  state: 'waiting' | 'claimed' | 'used' | 'expired';
+  device?: string;
+  refused: number;
+}
+
+/** A used pairing is kept this long so its till can still read what became of it. */
+export const PAIRING_USED_KEEP_MS = 24 * 60 * 60 * 1000;
 
 /** Equal hex strings, compared without an early exit. */
 function timingSafeEqualHex(a: string, b: string): boolean {
@@ -1244,26 +1261,67 @@ export class TenantSyncCore {
     deviceId: string,
     nonce: string,
     now: number,
-  ): Promise<{ key: string; device: string | null } | null> {
+  ): Promise<{ key: string; row: PairingRow } | null> {
     if (!/^[0-9a-f]{64}$/.test(mac)) return null;
     const rows = await this.store.list<PairingRow>({ prefix: 'P:' });
     for (const [key, row] of rows) {
       if (row.exp <= now) continue;
       const expect = await pairingMac(key.slice(2), licenceId, deviceId, nonce);
-      if (timingSafeEqualHex(expect, mac)) return { key, device: row.device ?? null };
+      if (timingSafeEqualHex(expect, mac)) return { key, row };
     }
     return null;
   }
 
-  /** The first device to prove the token claims it: from now on it works for that device only. */
-  async claimPairing(key: string, device: string, now: number): Promise<void> {
-    await this.store.put<PairingRow>(key, { exp: now + PAIRING_CLAIMED_TTL_MS, device });
+  /**
+   * The first device to sign a request for the token with its own key claims it: from now on it
+   * works for that device and key only. Its request signature was checked before this is called.
+   */
+  async claimPairing(key: string, device: string, pubKey: string, now: number): Promise<void> {
+    await this.store.put<PairingRow>(key, { exp: now + PAIRING_CLAIMED_TTL_MS, device, pubKey });
     await this.schedulePurge(now);
   }
 
-  /** Used up: the device has its licence. */
-  async consumePairing(key: string): Promise<void> {
-    await this.store.delete([key]);
+  /** Another device tried a claimed or used code: counted, so its till can warn the owner. */
+  async refusePairing(key: string, row: PairingRow): Promise<void> {
+    await this.store.put<PairingRow>(key, { ...row, refused: (row.refused ?? 0) + 1 });
+  }
+
+  /** Used up: the device has its licence. Kept a day for `pairingStatus`, then purged. */
+  async consumePairing(key: string, row: PairingRow, now: number): Promise<void> {
+    await this.store.put<PairingRow>(key, { ...row, used: true, exp: now + PAIRING_USED_KEEP_MS });
+    await this.schedulePurge(now);
+  }
+
+  /** What became of the pairing token with this hash (its till asks). */
+  async pairingStatus(hash: string, now: number): Promise<PairingState> {
+    const row = await this.store.get<PairingRow>(`P:${hash}`);
+    if (!row || row.exp <= now) return { state: 'expired', refused: 0 };
+    const refused = row.refused ?? 0;
+    if (row.device === undefined) return { state: 'waiting', refused };
+    return { state: row.used ? 'used' : 'claimed', device: row.device, refused };
+  }
+
+  /**
+   * For the vendor's signing tool: did `deviceId` with `pubKey` claim a live (or just used)
+   * pairing whose token the activation request's join proof was made with?
+   */
+  async checkPairingClaim(
+    join: string,
+    licenceId: string,
+    deviceId: string,
+    pubKey: string,
+    now: number,
+  ): Promise<{ claimed: boolean; used: boolean }> {
+    if (!/^[0-9a-f]{64}$/.test(join)) return { claimed: false, used: false };
+    const rows = await this.store.list<PairingRow>({ prefix: 'P:' });
+    for (const [key, row] of rows) {
+      if (row.exp <= now) continue;
+      const expect = await pairingJoinProof(key.slice(2), licenceId, deviceId, pubKey);
+      if (!timingSafeEqualHex(expect, join)) continue;
+      const mine = row.device === deviceId && row.pubKey === pubKey;
+      return { claimed: mine, used: mine && row.used === true };
+    }
+    return { claimed: false, used: false };
   }
 
   // ------------------------------------------------------------ WebSocket tickets (single use)

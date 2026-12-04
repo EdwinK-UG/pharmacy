@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runCli } from './cli-main.js';
+import { runCli, runCliAsync } from './cli-main.js';
 import {
   computeFingerprintHash,
   createActivationRequestCode,
@@ -254,5 +254,137 @@ describe('licence issuer CLI (offline)', () => {
     expect(viaEnv.code).toBe(0);
     expect(cli(['issue', '--type', 'perpetual']).code).toBe(1);
     expect(cli(['nonsense']).code).toBe(2);
+  });
+});
+
+describe('sign-activation for a further device of a cloud-sync licence (#88)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dawa-licence-pair-'));
+  const kp = generateDeviceKeyPair(); // the vendor's signing key (test only)
+  const secret = join(dir, 'secret.hex');
+  writeFileSync(secret, kp.secretKeyHex);
+  const issued = join(dir, 'licence.json');
+  const one = join(dir, 'licence.1.json');
+
+  const requestFor = (deviceId: string, key: { secretKeyHex: string }, joinProof?: string) =>
+    createActivationRequestCode(
+      {
+        deviceId,
+        secretKeyHex: key.secretKeyHex,
+        fingerprintHash: computeFingerprintHash([deviceId]),
+      },
+      {
+        licenceId: (JSON.parse(readFileSync(issued, 'utf8')) as { licenceId: string }).licenceId,
+        nowMs: NOW,
+        nonceHex: '2222222222222222',
+        ...(joinProof ? { joinProof } : {}),
+      },
+    );
+  const run = async (args: string[], relay?: (body: unknown) => Response) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const asked: unknown[] = [];
+    const code = await runCliAsync(args, {
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      nowMs: NOW,
+      env: {},
+      fetch: async (r) => {
+        const body: unknown = await r.json();
+        asked.push(body);
+        return relay ? relay(body) : new Response('{}', { status: 404 });
+      },
+    });
+    return { code, out: out.join('\n'), err: err.join('\n'), asked };
+  };
+
+  it('signs only a device the relay saw claim a code; the first PC needs no code', async () => {
+    expect(
+      cli([
+        'issue',
+        '--key',
+        secret,
+        '--type',
+        'perpetual',
+        '--legal-name',
+        'SIM TEST LTD',
+        '--trading-name',
+        'Sim Test',
+        '--premises-licence-no',
+        'NDA/SIM/1',
+        '--address',
+        'Kampala',
+        '--profile',
+        'drug_shop',
+        '--seats',
+        '3',
+        '--features',
+        'pos,cloud-sync',
+        '--out',
+        issued,
+      ]).err,
+    ).toBe('');
+    // The pharmacy's first computer: no code, no check.
+    const pc = generateDeviceKeyPair();
+    const first = await run([
+      'sign-activation',
+      '--key',
+      secret,
+      '--licence',
+      issued,
+      '--request',
+      requestFor('dev-pc', pc),
+      '--out',
+      one,
+    ]);
+    expect(first.code).toBe(0);
+    expect(first.asked).toEqual([]);
+
+    const phone = generateDeviceKeyPair();
+    const proof = 'ab'.repeat(32);
+    const signPhone = (request: string, extra: string[] = []) => [
+      'sign-activation',
+      '--key',
+      secret,
+      '--licence',
+      one,
+      '--request',
+      request,
+      '--out',
+      join(dir, 'licence.2.json'),
+      ...extra,
+    ];
+
+    // No proof in the request: refused, with what to do.
+    const bare = await run(signPhone(requestFor('dev-phone', phone)));
+    expect(bare.code).toBe(1);
+    expect(bare.err).toMatch(/did not join with the pharmacy's code/);
+    // A proof, but the relay has no such claim (a photo + a made-up request): refused.
+    const unclaimed = await run(
+      signPhone(requestFor('dev-phone', phone, proof), ['--relay', 'https://relay.test']),
+    );
+    expect(unclaimed.code).toBe(1);
+    expect(unclaimed.err).toMatch(/Do not sign it/);
+    expect(unclaimed.asked).toEqual([
+      {
+        licenceId: expect.any(String),
+        deviceId: 'dev-phone',
+        pubKey: expect.stringMatching(/^[0-9a-f]{64}$/),
+        join: proof,
+      },
+    ]);
+    // The sync form (no relay check at all) refuses rather than skipping it.
+    expect(cli(signPhone(requestFor('dev-phone', phone, proof))).code).toBe(1);
+    // The relay confirms: signed.
+    const ok = await run(
+      signPhone(requestFor('dev-phone', phone, proof), ['--relay', 'https://relay.test']),
+      () => new Response(JSON.stringify({ claimed: true, used: false }), { status: 200 }),
+    );
+    expect(ok.code).toBe(0);
+    expect(ok.out).toMatch(/Activated dev-phone/);
+    // The owner confirmed by phone (a device set up without a code): signed, with a warning.
+    const other = generateDeviceKeyPair();
+    const confirmed = await run(signPhone(requestFor('dev-pc-2', other), ['--no-pairing-check']));
+    expect(confirmed.code).toBe(0);
+    expect(confirmed.err).toMatch(/WITHOUT the pairing check/);
   });
 });
