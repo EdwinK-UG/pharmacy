@@ -69,6 +69,7 @@ export {
   asOpRelay,
   SyncHttpError,
   createCloudTransport,
+  fetchLicenceForDevice,
   memoryStateStore,
   type CloudInit,
   type CloudTransportOptions,

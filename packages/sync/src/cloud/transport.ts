@@ -22,10 +22,12 @@ import {
   CURSOR_RE,
   SYNC_DEVICE_HEADER,
   SYNC_LICENCE_HEADER,
+  SYNC_LICENCE_PURPOSE,
   SYNC_LIMITS,
   SYNC_PATHS,
   SYNC_PROOF_PURPOSE,
   fromB64u,
+  sha256Hex,
   syncRequestBinding,
   toB64u,
   type HeadsResponse,
@@ -661,6 +663,55 @@ export class CloudSyncTransport implements SyncTransport {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
   }
+}
+
+/**
+ * For a device the vendor has just added (a phone joining): fetches the newest licence revision
+ * that lists it, proving it holds its device key. Returns the licence JSON text, or null when the
+ * server has no revision listing this device yet. Install it only after verifying it as usual.
+ */
+export async function fetchLicenceForDevice(input: {
+  baseUrl: string;
+  licenceId: string;
+  deviceId: string;
+  signer: DeviceProofSigner;
+  fetch?: (request: Request) => Promise<Response>;
+  now?: () => number;
+}): Promise<string | null> {
+  const nonceBytes = new Uint8Array(16);
+  crypto.getRandomValues(nonceBytes);
+  const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const body = new TextEncoder().encode(
+    JSON.stringify({
+      licenceId: input.licenceId,
+      deviceId: input.deviceId,
+      nonce,
+      at: (input.now ?? Date.now)(),
+    }),
+  );
+  const proof = await input.signer(SYNC_LICENCE_PURPOSE, await sha256Hex(body));
+  const doFetch = input.fetch ?? ((r: Request) => fetch(r));
+  let res: Response;
+  try {
+    res = await doFetch(
+      new Request(new URL(SYNC_PATHS.licence, input.baseUrl).toString(), {
+        method: 'POST',
+        headers: { [SYNC_DEVICE_HEADER]: proof, 'content-type': 'application/json' },
+        body,
+      }),
+    );
+  } catch {
+    throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new SyncHttpError(
+      res.status,
+      res.status >= 500 ? 'server' : 'invalid_request',
+      'The licence could not be fetched',
+    );
+  }
+  return ((await res.json()) as { licence: string }).licence;
 }
 
 export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTransport {

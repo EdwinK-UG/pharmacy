@@ -6,11 +6,14 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
+  SYNC_LICENCE_PURPOSE,
   SYNC_PROOF_PURPOSE,
   fromB64u,
+  sha256Hex,
   syncRequestBinding,
   type SyncErrorCode,
 } from '@dawa/sync';
+import { verifyDeviceProof, verifyLicence } from '@dawa/licensing';
 import { authenticate } from '../entitlement.js';
 import { readSettings, type Env } from '../env.js';
 import { kvUsageStore } from '../usage.js';
@@ -161,6 +164,7 @@ export class TenantSync {
     const op = url.pathname.slice(SYNC_PATHS.prefix.length);
     try {
       if (op === 'ws' && request.method === 'GET') return await this.upgrade(request, url, core);
+      if (op === 'licence' && request.method === 'POST') return await this.licence(request, core);
       return await this.authed(request, url, op, core);
     } catch {
       return refuse(500, 'server', 'Sync failed. It will try again.');
@@ -201,6 +205,8 @@ export class TenantSync {
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
+    const licenceText = decodeLicence(request.headers.get(SYNC_LICENCE_HEADER));
+    if (licenceText) await core.rememberLicence(licenceText, who.licence.revision);
     if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
     }
@@ -267,6 +273,57 @@ export class TenantSync {
       }
     }
     return refuse(400, 'invalid_request', 'Unknown address');
+  }
+
+  /**
+   * A device the vendor has just added (a phone joining, SY3) has no licence file that lists it, so
+   * it cannot authenticate the normal way. It proves it holds its device key, over the exact body;
+   * the answer is the newest licence revision this pharmacy has used, and only if that revision
+   * lists the device with the key that signed. Anything else is the same 404, so the endpoint says
+   * nothing about which devices or pharmacies exist. The licence is not secret; this only keeps it
+   * to devices the vendor really added.
+   */
+  private async licence(request: Request, core: TenantSyncCore): Promise<Response> {
+    const notFound = () => refuse(404, 'not_found', 'No licence for this device yet');
+    const now = this.now();
+    const body = await readLimited(request, 1024);
+    if (!body) return refuse(413, 'too_large', 'The request is too large');
+    let req: { licenceId?: unknown; deviceId?: unknown; nonce?: unknown; at?: unknown };
+    try {
+      req = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as typeof req;
+    } catch {
+      return refuse(400, 'invalid_request', 'The request could not be read');
+    }
+    if (
+      req.licenceId !== core.tenant ||
+      typeof req.deviceId !== 'string' ||
+      typeof req.nonce !== 'string' ||
+      !/^[0-9a-f]{16,64}$/.test(req.nonce) ||
+      typeof req.at !== 'number'
+    ) {
+      return refuse(400, 'invalid_request', 'The request is not valid');
+    }
+    if (!core.hit(`licence:${req.deviceId}`, now)) {
+      return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    }
+    const json = await core.newestLicence();
+    if (!json) return notFound();
+    const settings = readSettings(this.env);
+    const v = verifyLicence(json, settings.licenceKeys, {
+      allowTestLicence: settings.allowTestLicence,
+    });
+    if (!v.ok) return notFound();
+    const proof = verifyDeviceProof(
+      request.headers.get(SYNC_DEVICE_HEADER) ?? '',
+      v.licence,
+      SYNC_LICENCE_PURPOSE,
+      now,
+      await sha256Hex(body),
+    );
+    if (!proof.ok || proof.deviceId !== req.deviceId) return notFound();
+    const usage = core.usageStore(this.now, null, () => undefined);
+    if ((await usage.incr(`nonce:${core.tenant}:${proof.nonce}`, 600)) > 1) return notFound();
+    return reply(200, { licence: json });
   }
 
   /** Long-poll: answers as soon as the cursor passes `after`, or after the wait. */

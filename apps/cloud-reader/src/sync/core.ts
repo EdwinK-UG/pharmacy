@@ -91,6 +91,11 @@ interface CounterRow {
   exp: number | null;
 }
 
+interface LicenceRow {
+  rev: number;
+  json: string;
+}
+
 interface TicketRow {
   d: string;
   exp: number;
@@ -353,6 +358,21 @@ export class TenantSyncCore {
     const row = await this.store.get<BlobRow>(blobKey(key));
     if (!row) return null;
     return this.readChunks((n) => blobChunkKey(key, n), row.size, row.chunks);
+  }
+
+  // ------------------------------------------------------------ newest licence revision
+
+  /**
+   * Keeps the newest licence revision this pharmacy has authenticated with (verified by the caller).
+   * Written only when the revision rises, so it costs one read per request.
+   */
+  async rememberLicence(json: string, revision: number): Promise<void> {
+    const row = await this.store.get<LicenceRow>('L');
+    if (!row || revision > row.rev) await this.store.put<LicenceRow>('L', { rev: revision, json });
+  }
+
+  async newestLicence(): Promise<string | null> {
+    return (await this.store.get<LicenceRow>('L'))?.json ?? null;
   }
 
   // ------------------------------------------------------------ tickets (WebSocket sign-in)

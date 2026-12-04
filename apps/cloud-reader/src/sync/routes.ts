@@ -70,6 +70,33 @@ export async function handleSync(
     return withCors(res);
   }
 
+  if (op === 'licence') {
+    // The one call without a licence file: the caller is a device the vendor just added. Route by
+    // the licence id in the (small) body; the Durable Object checks the device's proof.
+    if (request.method !== 'POST') return fail(400, 'invalid_request', 'Unknown address');
+    const declared = request.headers.get('content-length');
+    if (declared === null || !/^\d{1,4}$/.test(declared) || Number(declared) > 1024) {
+      log(413);
+      return fail(413, 'too_large', 'The request is too large');
+    }
+    const text = await request.text();
+    let licenceId: unknown;
+    try {
+      licenceId = (JSON.parse(text) as { licenceId?: unknown }).licenceId;
+    } catch {
+      licenceId = null;
+    }
+    if (typeof licenceId !== 'string' || !LICENCE_ID_RE.test(licenceId) || text.length > 1024) {
+      return fail(400, 'invalid_request', 'The request is not valid');
+    }
+    const headers = new Headers(request.headers);
+    headers.set(TENANT_HEADER, licenceId);
+    const stub = env.SYNC.get(env.SYNC.idFromName(`tenant:${licenceId}`));
+    const res = await stub.fetch(new Request(request.url, { method: 'POST', headers, body: text }));
+    log(res.status);
+    return withCors(res);
+  }
+
   const spec = op.startsWith('blob/')
     ? { methods: ['GET', 'PUT'], limit: request.method === 'PUT' ? SYNC_LIMITS.maxBlobBytes : 0 }
     : OPS[op];

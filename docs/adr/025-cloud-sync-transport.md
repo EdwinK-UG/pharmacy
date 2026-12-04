@@ -32,7 +32,7 @@ service.
 - Endpoints under `/v1/sync/`: `POST push` (one sealed batch), `GET pull?after=<cursor>` (paged),
   `GET heads`, `PUT|GET blob/<key>` (sealed snapshots for a new till; photos later),
   `POST ticket` + `GET ws?t=<licenceId>&ticket=…` (WebSocket "something new" notice) and
-  `GET wait?after=<cursor>` (25-second long-poll fallback).
+  `GET wait?after=<cursor>` (25-second long-poll fallback), and `POST licence` (below).
 - Client: `CloudSyncTransport` in `@dawa/sync` (`createCloudTransport`, then
   `init({ syncKey, licenceJson, licence, deviceId, signer })`, `push`, `pull`, `commitCursor`,
   `subscribe`, `putBlob`, `getBlob`, `heads`). It implements `SyncTransport`.
@@ -114,6 +114,18 @@ authenticated `POST ticket`, stored hashed, single-use, valid 60 seconds. When t
 licence revision it closes every socket (a till may have been removed); tills reconnect with fresh,
 fully checked tickets.
 
+### A device the vendor just added (`POST licence`)
+
+A phone joining (SY3) is added by the vendor in a new licence revision, which the owner installs on a
+PC; the phone itself has no licence file listing it, so it cannot authenticate. The object keeps the
+newest licence revision any authenticated request used (raised, never lowered). The phone sends
+`{ licenceId, deviceId, nonce, at }` with a device proof (purpose `dawa-sync-licence-v1`) over the
+exact body. The answer is that licence text only if it verifies with the vendor key and lists
+`deviceId` with the public key that signed; the proof is single-use. Every other case is the same 404,
+so the endpoint does not reveal which pharmacies or devices exist. The licence is not secret; this
+only keeps it to devices the vendor actually added. The phone verifies it as usual before installing
+it, then syncs normally. Client: `fetchLicenceForDevice(...)`.
+
 ### Ordering, cursors and offline
 
 - Each accepted batch gets the next **cursor**, a per-pharmacy integer that only goes up.
@@ -161,6 +173,7 @@ records), its snapshots, and the integrity of what each till applies.
 | A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | After re-issue, from the first request with the new revision the old one is refused everywhere (revision mark) and sockets are closed. **It keeps the sync key**: rotating the key on removal is a later step (key rotation). Its old batches stay verifiable. |
 | A legitimate till turned hostile (malware on a pharmacy PC) | Write wrong ops under its own name | Cannot write as another till (signature). Its ops are attributed to it and hash-chained; this is the same trust as a LAN till. |
 | A mis-paired till (wrong key) | Fill the stream with unreadable batches | Refused by key id; told to pair again. |
+| Someone probing `POST licence` | Nothing | Needs the private key of a device the newest revision lists; a uniform 404 otherwise; rate-limited. |
 | Another pharmacy | Nothing | Its licence routes to its own object; a header naming another tenant is refused; the key is per tenant (HKDF info includes the licence id). |
 | Test key holders (it is public by design, ADR-016) | Use staging sync with the one test licence | Production never trusts the test key (build check); staging Workers have their own objects, never production's. |
 | Flood / cost attack | Burn the free allowance | Licence signature checked before an object wakes; per-till and per-pharmacy rate limits; daily upload and storage quotas; the optional WAF rule (CLOUDFLARE.md C6). |

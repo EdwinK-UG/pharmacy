@@ -1,14 +1,19 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import {
   createDeviceProof,
+  generateDeviceKeyPair,
   keyIdOf,
+  type LicenceBody,
   signLicence,
   TEST_PUBLIC_KEY_HEX,
   TEST_LICENCE_ID,
 } from '@dawa/licensing';
 import { testSecretKeyHex } from '@dawa/licensing/test-issuer';
 import {
+  SYNC_LICENCE_PURPOSE,
   SYNC_LIMITS,
+  fetchLicenceForDevice,
+  sha256Hex,
   deriveSyncKeys,
   newSyncKey,
   parseEnvelope,
@@ -442,6 +447,125 @@ describe('sync notifications and blobs', () => {
       }),
     );
     expect(huge.status).toBe(413);
+  });
+});
+
+describe('licence fetch for a newly added device', () => {
+  const dev3 = generateDeviceKeyPair();
+  const withDev3 = (rev: number) => {
+    const base = JSON.parse(syncLicence()) as { devices: LicenceBody['devices'] };
+    return syncLicence({
+      revision: rev,
+      seats: 3,
+      devices: [
+        ...base.devices,
+        {
+          deviceId: 'dev-3',
+          pubKey: dev3.publicKeyHex,
+          fingerprintHash: 'c'.repeat(64),
+          activatedAt: '2026-12-04T08:00:00Z',
+        },
+      ],
+    });
+  };
+  const fetchAs = (rig: SyncRig, deviceId: string, secret: string) =>
+    fetchLicenceForDevice({
+      baseUrl: 'https://reader.test',
+      licenceId: TENANT,
+      deviceId,
+      now: () => rig.clock.now,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId,
+            secretKeyHex: secret,
+            licenceId: TENANT,
+            purpose,
+            nowMs: rig.clock.now,
+            bind,
+          }),
+        ),
+      fetch: async (r) => {
+        const body = new Uint8Array(await r.arrayBuffer());
+        const headers = new Headers(r.headers);
+        headers.set('content-length', String(body.length));
+        return rig.send(new Request(r.url, { method: 'POST', headers, body }));
+      },
+    });
+
+  it('serves the newest revision only to a device it lists, proven by that device key', async () => {
+    const rig = syncRig();
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex)).toBeNull(); // nothing seen yet
+    await rig.send(await rig.req({ path: '/v1/sync/heads' })); // revision 1: no dev-3
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex)).toBeNull();
+    const v2 = withDev3(2);
+    // The PC installed it.
+    expect((await rig.send(await rig.req({ path: '/v1/sync/heads', licence: v2 }))).status).toBe(
+      200,
+    );
+    expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex)).toBe(v2);
+    // Another key claiming dev-3, or an unlisted device: the same "nothing".
+    expect(await fetchAs(rig, 'dev-3', device.secretKeyHex)).toBeNull();
+    expect(await fetchAs(rig, 'dev-9', dev3.secretKeyHex)).toBeNull();
+    // The phone installs it and syncs normally.
+    expect(
+      (
+        await rig.send(
+          await rig.req({
+            path: '/v1/sync/heads',
+            licence: v2,
+            deviceId: 'dev-3',
+            secret: dev3.secretKeyHex,
+          }),
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it('a fetch request is single-use and bound to its body', async () => {
+    const rig = syncRig();
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', licence: withDev3(2) }))).status,
+    ).toBe(200);
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        licenceId: TENANT,
+        deviceId: 'dev-3',
+        nonce: 'ab'.repeat(8),
+        at: rig.clock.now,
+      }),
+    );
+    const proofFor = async (b: Uint8Array<ArrayBuffer>) =>
+      createDeviceProof({
+        deviceId: 'dev-3',
+        secretKeyHex: dev3.secretKeyHex,
+        licenceId: TENANT,
+        purpose: SYNC_LICENCE_PURPOSE,
+        nowMs: rig.clock.now,
+        bind: await sha256Hex(b),
+        nonce: 'cd'.repeat(12),
+      });
+    const send = async (b: Uint8Array<ArrayBuffer>, proof: string) =>
+      rig.send(
+        new Request('https://reader.test/v1/sync/licence', {
+          method: 'POST',
+          headers: { 'x-dawa-device': proof, 'content-length': String(b.length) },
+          body: b,
+        }),
+      );
+    const proof = await proofFor(body);
+    expect((await send(body, proof)).status).toBe(200);
+    expect((await send(body, proof)).status).toBe(404); // replay
+    const other = new TextEncoder().encode(
+      JSON.stringify({
+        licenceId: TENANT,
+        deviceId: 'dev-3',
+        nonce: 'ef'.repeat(8),
+        at: rig.clock.now,
+      }),
+    );
+    expect((await send(other, await proofFor(body))).status).toBe(404); // bound to another body
+    expect((await send(new TextEncoder().encode('{}'), proof)).status).toBe(400);
   });
 });
 

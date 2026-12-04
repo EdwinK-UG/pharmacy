@@ -22,12 +22,16 @@ export const SYNC_PATHS = {
   ws: '/v1/sync/ws',
   /** Long-poll fallback: answers when the tenant's cursor passes `after`, or after a timeout. */
   wait: '/v1/sync/wait',
+  /** A device the vendor just added fetches the newest licence revision (it has none listing it). */
+  licence: '/v1/sync/licence',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
 export const SYNC_PROOF_PURPOSE = 'dawa-sync-v1';
 /** The producing device signs each op batch for this purpose (verified by the receiving devices). */
 export const SYNC_BATCH_SIG_PURPOSE = 'dawa-sync-batch-v1';
+/** What a device signs to fetch the newest licence revision that lists it. */
+export const SYNC_LICENCE_PURPOSE = 'dawa-sync-licence-v1';
 /** The licence feature that enables cloud sync (the staging test licence does not need it). */
 export const CLOUD_SYNC_FEATURE = 'cloud-sync';
 
