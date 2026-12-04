@@ -8,7 +8,7 @@ export interface VisionRequest {
   imageBase64: string;
   maxTokens: number;
   timeoutMs: number;
-  /** Send `thinking: { type: 'disabled' }`: a pack read needs no reasoning, and it would eat the budget. */
+  /** Turn thinking off (spelled per model, see thinkingOffFor): a pack read needs no reasoning, and it would eat the budget. */
   disableThinking?: boolean;
 }
 
@@ -27,6 +27,16 @@ export interface VisionProvider {
 }
 
 /**
+ * How "thinking off" is spelled for a model. Sonnet 5.5 rejects `{type: 'disabled'}` with a 400
+ * and turns thinking off with `{type: 'between_tools'}` (valid only at effort `high` or below;
+ * this Worker always sends `low`). Haiku 5.5 (the pack read) and any other model keep `disabled`.
+ */
+export function thinkingOffFor(model: string): Anthropic.ThinkingConfigParam {
+  const sonnet55 = model === 'claude-sonnet-5-5' || model.startsWith('claude-sonnet-5-5-');
+  return sonnet55 ? { type: 'between_tools' } : { type: 'disabled' };
+}
+
+/**
  * The request body for one read. Shared with the A/B eval (scripts/reader-ab-eval.mjs), so the
  * eval sends exactly what the Worker sends. `output_config.effort` is "low" (the measured
  * setting); no temperature is sent.
@@ -36,7 +46,7 @@ export function buildMessageParams(req: VisionRequest): Anthropic.MessageCreateP
     model: req.model,
     max_tokens: req.maxTokens,
     output_config: { effort: 'low' },
-    ...(req.disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
+    ...(req.disableThinking ? { thinking: thinkingOffFor(req.model) } : {}),
     messages: [
       {
         role: 'user',

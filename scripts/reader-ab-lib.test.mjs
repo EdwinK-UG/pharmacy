@@ -17,6 +17,7 @@ import {
   truthHeader,
   withHeader,
   loadTruthDir,
+  normalizeTruthImages,
   makeRng,
   perInvoiceAverages,
   runToRunNoise,
@@ -568,4 +569,68 @@ test('the eval resizes exactly like the app (pinned to apps/web/src/reading/resi
     assert.ok(norm(evalSrc).includes(norm(inEval)), `eval: ${piece}`);
   }
   assert.ok(app.includes('quality = 0.85'));
+});
+
+test('truth images may be objects {file, page, role}: ordered by page, duplicates skipped', () => {
+  assert.deepEqual(
+    normalizeTruthImages([
+      { file: 'b.jpg', page: 2, role: 'page' },
+      { file: 'a.jpg', page: 1, role: 'page' },
+      { file: 'a-copy.jpg', page: 1, role: 'duplicate of a.jpg' },
+      { file: 'c.jpg', page: 3 },
+    ]),
+    ['a.jpg', 'b.jpg', 'c.jpg'],
+  );
+  // Strings still work, alone or mixed with objects, in their order.
+  assert.deepEqual(normalizeTruthImages(['x.jpg', 'y.jpg']), ['x.jpg', 'y.jpg']);
+  assert.deepEqual(
+    normalizeTruthImages(['x.jpg', { file: 'y.jpg', role: 'Duplicate' }, { file: 'z.jpg' }]),
+    ['x.jpg', 'z.jpg'],
+  );
+  // Malformed entries are ignored, never a crash.
+  assert.deepEqual(normalizeTruthImages([null, 7, { page: 1 }, { file: 'ok.jpg' }]), ['ok.jpg']);
+});
+
+test('loading truth with object images: duplicates skipped, null-page lines on a single image go to page 1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ab-truth-img-'));
+  writeFileSync(
+    join(dir, 'a.json'),
+    JSON.stringify({
+      images: [
+        { file: 'one.jpg', page: 1, role: 'page' },
+        { file: 'one-again.jpg', page: 1, role: 'duplicate-of-1' },
+      ],
+      line_items_status: 'fully transcribed',
+      line_items: [
+        { page: null, row_no: 2, description: 'SECOND' },
+        { page: null, row_no: 1, description: 'FIRST' },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(dir, 'b.json'),
+    JSON.stringify({
+      images: [
+        { file: 'p2.jpg', page: 2 },
+        { file: 'p1.jpg', page: 1 },
+      ],
+      line_items_status: 'partly transcribed',
+      line_items: [
+        { page: 1, row_no: 1, description: 'ON P1' },
+        { page: 2, row_no: 1, description: 'ON P2' },
+      ],
+    }),
+  );
+  const { invoices } = loadTruthDir(dir);
+  assert.deepEqual(invoices[0].images, ['one.jpg']);
+  const single = truthLinesByImage(invoices[0]);
+  assert.equal(single.unscorable, 0);
+  assert.deepEqual(
+    single.by.get(0).map((l) => l.description),
+    ['FIRST', 'SECOND'],
+  );
+  assert.deepEqual(invoices[1].images, ['p1.jpg', 'p2.jpg']);
+  const two = truthLinesByImage(invoices[1]);
+  assert.equal(two.by.get(0)[0].description, 'ON P1');
+  assert.equal(two.by.get(1)[0].description, 'ON P2');
 });

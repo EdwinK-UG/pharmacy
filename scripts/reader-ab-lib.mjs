@@ -136,6 +136,56 @@ export function uncertainFields(line) {
   return out;
 }
 
+/**
+ * The truth's `images` as a plain list of relative paths, in page order. An entry is a string or
+ * an object `{ file, page, role }`: objects are ordered by `page` (entries without one, and
+ * strings, keep their place), and one whose `role` starts with "duplicate" is skipped. Line
+ * `page` numbers then count in this filtered, ordered list.
+ */
+export function normalizeTruthImages(images) {
+  const entries = [];
+  images.forEach((img, order) => {
+    if (typeof img === 'string') {
+      entries.push({ file: img, page: null, order });
+      return;
+    }
+    if (!img || typeof img !== 'object' || typeof img.file !== 'string') return;
+    if (
+      String(img.role ?? '')
+        .trim()
+        .toLowerCase()
+        .startsWith('duplicate')
+    )
+      return;
+    const page = Number(img.page);
+    entries.push({
+      file: img.file,
+      page: img.page === null || img.page === undefined || !Number.isFinite(page) ? null : page,
+      order,
+    });
+  });
+  // Entries with a page sort by it; the rest keep their original position among them.
+  const withPage = entries
+    .filter((e) => e.page !== null)
+    .sort((a, b) => a.page - b.page || a.order - b.order);
+  if (withPage.length === 0) return entries.map((e) => e.file);
+  if (withPage.length === entries.length) return withPage.map((e) => e.file);
+  // Mixed: place paged entries by page, others in the remaining slots in original order.
+  const rest = entries.filter((e) => e.page === null);
+  const out = [];
+  let r = 0;
+  let w = 0;
+  for (let slot = 0; slot < entries.length; slot++) {
+    const next = withPage[w];
+    if (next && next.page - 1 <= slot) {
+      out.push(next.file);
+      w++;
+    } else if (r < rest.length) out.push(rest[r++].file);
+    else out.push(withPage[w++].file);
+  }
+  return out;
+}
+
 /** Reads every `*.json` of a folder (sorted). Errors name the index, never the file. */
 export function loadTruthDir(dir, limit = null) {
   const names = readdirSync(dir)
@@ -164,7 +214,7 @@ export function loadTruthDir(dir, limit = null) {
       skipped[k] = (skipped[k] ?? 0) + 1;
       continue;
     }
-    out.push(t);
+    out.push({ ...t, images: normalizeTruthImages(t.images) });
     if (limit !== null && out.length >= limit) break;
   }
   return { invoices: out, skipped, unreadable };

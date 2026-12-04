@@ -6,7 +6,7 @@ import { handleRequest } from './index.js';
 import { MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
 import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
 import { INVOICE_PROMPT, INVOICE_PROMPT_COMPACT, PROMPT_VERSION } from './prompts.js';
-import { buildMessageParams } from './provider.js';
+import { buildMessageParams, createAnthropicProvider, thinkingOffFor } from './provider.js';
 import { normalizeInvoicePage, toNumber } from './sanity.js';
 import { JPEG, NOW, form, harness, post, vendor } from './test-helpers.js';
 
@@ -257,6 +257,77 @@ describe('toNumber', () => {
   });
 });
 
+describe('thinking off, per model', () => {
+  it('Sonnet 5.5 uses between_tools; Haiku 5.5 and others keep disabled', () => {
+    expect(thinkingOffFor('claude-sonnet-5-5')).toEqual({ type: 'between_tools' });
+    expect(thinkingOffFor('claude-sonnet-5-5-20261201')).toEqual({ type: 'between_tools' });
+    expect(thinkingOffFor('claude-haiku-5-5')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('claude-sonnet-5-50')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('some-other-model')).toEqual({ type: 'disabled' });
+  });
+
+  it('the pack request body is exactly what it was (Haiku, thinking disabled, effort low)', () => {
+    expect(
+      buildMessageParams({
+        model: 'claude-haiku-5-5',
+        prompt: 'P',
+        imageBase64: 'QUJD',
+        maxTokens: 2000,
+        timeoutMs: 1,
+        disableThinking: true,
+      }),
+    ).toEqual({
+      model: 'claude-haiku-5-5',
+      max_tokens: 2000,
+      output_config: { effort: 'low' },
+      thinking: { type: 'disabled' },
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
+            { type: 'text', text: 'P' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('the wire request carries the right thinking for each model', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const f = ((_u: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 'm',
+            type: 'message',
+            role: 'assistant',
+            model: 'x',
+            content: [{ type: 'text', text: '{}' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    }) as typeof fetch;
+    const provider = createAnthropicProvider('test-key', f);
+    const req = {
+      prompt: 'P',
+      imageBase64: 'QQ==',
+      maxTokens: 10,
+      timeoutMs: 1000,
+      disableThinking: true,
+    };
+    await provider.read({ ...req, model: 'claude-sonnet-5-5' });
+    await provider.read({ ...req, model: 'claude-haiku-5-5' });
+    expect(seen[0]?.thinking).toEqual({ type: 'between_tools' });
+    expect(seen[1]?.thinking).toEqual({ type: 'disabled' });
+  });
+});
+
 describe('invoice format and thinking config', () => {
   it('defaults stay json + adaptive; only the exact values switch', () => {
     expect(readSettings({})).toMatchObject({ invoiceFormat: 'json', invoiceThinking: 'adaptive' });
@@ -283,8 +354,16 @@ describe('invoice format and thinking config', () => {
     expect(adaptive.output_config).toEqual({ effort: 'low' });
     expect(adaptive).not.toHaveProperty('thinking');
     expect(adaptive.max_tokens).toBe(8000);
-    expect(buildMessageParams({ ...base, disableThinking: true })).toMatchObject({
+    expect(
+      buildMessageParams({ ...base, model: 'claude-haiku-5-5', disableThinking: true }),
+    ).toMatchObject({
       thinking: { type: 'disabled' },
+      output_config: { effort: 'low' },
+    });
+    expect(
+      buildMessageParams({ ...base, model: 'claude-sonnet-5-5', disableThinking: true }),
+    ).toMatchObject({
+      thinking: { type: 'between_tools' },
       output_config: { effort: 'low' },
     });
   });

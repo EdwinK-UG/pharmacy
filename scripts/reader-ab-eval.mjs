@@ -21,6 +21,9 @@
  *                        for a partial one only its truth rows count (an extra predicted line is not
  *                        an error). `page` matches the image order (1-based, or 0-based if a 0 occurs).
  *                        `uncertain` (array of field names, or true) excludes those fields.
+ *                        `images` entries may also be objects { file, page, role }: ordered by
+ *                        `page`, and one whose `role` starts with "duplicate" is skipped. Lines
+ *                        without a `page` on a single-image invoice are put on page 1.
  *   --images-root <dir>  folder the truth image paths are relative to (required unless --dry-run)
  *   --arms A,B,C         arms to run; A is always needed (default A,B,C)
  *   --repeats N          calls per invoice page per arm (default 3)
