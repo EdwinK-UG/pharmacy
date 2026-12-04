@@ -16,9 +16,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run src --passWithNoTests"
+    "test": "vitest run src"
   },
   "dependencies": {
-    "@dawa/licensing": "workspace:*"
+    "@dawa/core": "workspace:*",
+    "@dawa/db": "workspace:*",
+    "@dawa/licensing": "workspace:*",
+    "kysely": "0.29.9"
   }
 }

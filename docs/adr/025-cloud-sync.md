@@ -1,0 +1,447 @@
+# ADR-025: Cloud sync (one pharmacy on the PC and the owner's phone)
+
+- **Status:** Accepted (SY1: the sync engine). The SY3, SY4 and LAN sections are the plan they implement.
+- **Date:** 2026-12-04
+- **Milestone:** SY1 (engine), SY2 (cloud relay), SY3 (adding a device), SY4 (hardening)
+- **PLAN references:** §3.1 (principles 1, 4), §3.3 (Cloudflare Durable Objects), §3.4 (op record,
+  merge rules, transports, encryption), §4.1 (performance), §13 (security), §14.3–§14.4 (seats,
+  device activation); ADR-002, ADR-011 (backup, redaction), ADR-013 (migrations), ADR-016 and
+  ADR-022 (Worker, device proof, staging), ADR-023 (phone link relay), ADR-024 (patients: erasure), ADR-026 (cloud transport)
+
+## Context
+
+The owner wants the same pharmacy, on the same licence, as the full app on their phone (Android
+Chrome or iPhone Safari PWA) and on the PC (Chrome PWA or the Windows app). Stock, sales, receiving,
+products and users must stay in step through our Cloudflare cloud. Every device keeps working
+offline and catches up when it is online again. Stock and money must be exactly right.
+
+The ledger already had most of what sync needs (PLAN §3.4): ULID + HLC + a per-device hash chain on
+every op, projections updated in the op's transaction, a rebuild that replays all ops in
+`(hlc, id)` order, per-field last-writer-wins registers (`entity_field_hlc`), per-device document
+number series, and `CommandBus.ingestRemoteOps` (verifies each device's chain from its stored head,
+skips ops it already has). Backup restore (ADR-011) used it to apply Drive op segments.
+
+What was missing, found by a randomised multi-device test written for this milestone:
+
+1. **Projections depended on arrival order.** `ingestRemoteOps` applied ops in the order they
+   arrived. Several projections are not commutative, so two devices that received the same ops in
+   different orders ended up different, and different from a rebuild. Seen in the test: no-stock
+   sales (Q06) settled against a different delivery; a void applied before the sale it voids
+   (delivery across two device chains is not causal) and then overwritten by the late sale;
+   `customers.created_at` taken from whichever op arrived first.
+2. **Two UNIQUE constraints could stop sync forever.** `product_barcodes.code` and
+   `locations(branch_id, code)`: two devices giving one barcode (or shelf code) to two products (or
+   shelves) while offline made the second insert throw, in the ingest AND in a rebuild.
+3. **A rebuild is too slow to run on every out-of-order arrival.** Measured in Node on a ledger of
+   one year at 100 sales a day (2,000 products, 45,452 ops): **17.3 s**. In the browser on the 4 GB
+   pilot PC, and on a phone, expect several times that, with the database write-locked.
+4. **Document numbers** use the last 4 characters of the device id (`RCP-AB12-000001`). Two devices
+   whose ids end alike would print the same receipt numbers.
+5. **Nothing stopped one device from closing another device's shift** (the UI never does it).
+
+## Decision
+
+### 1. The canonical order, and when an op may be applied out of it (core, SY1)
+
+Projections are defined as "every op applied in `(hlc, id)` order", which is what
+`rebuildProjections` does. `ingestRemoteOps`, the one door every remote op goes through (sync and
+backup segments alike), now:
+
+1. refuses an op from a **newer app**: an unknown type or `schemaVersion > OP_SCHEMA_VERSION`
+   (`OpFromNewerAppError`). There is no per-type version, so **any change to what an existing op
+   means must bump `OP_SCHEMA_VERSION`**;
+2. with a bound (sync passes 24 h; a restore none), refuses an op dated further ahead of this
+   device's clock (`OpFromFutureError`, reported as a `clock` block naming the device);
+3. skips an op it already has, also when the same op comes twice in one delivery; two different
+   ops at one device position are a fork, never "tampering";
+4. verifies the chains as before (seq continuity and SHA-256 per device, from the stored heads);
+5. sorts the new ops by `(hlc, id)`, and finds the **late** ones: those sorting before the newest op
+   already stored;
+6. applies them in place only if each late op **commutes** with every op already applied after it.
+   Otherwise the projections must be **replayed**: either now, in the same transaction (restore,
+   tests, tools), or, with `replay: 'defer'` (what sync uses), the ops are stored without being
+   applied and `replay_due` is written to `sync_local` in the same transaction, so a power cut
+   cannot lose it. While a replay is due, further remote ops are stored without being applied too.
+   `CommandBus.replayIfDue()` runs it (one transaction); any rebuild also clears it. The rows of a
+   restore that is still being finished (no `ledger.restored` op yet) are kept across a replay.
+
+A local op is never late: `dispatch` checks in its transaction that the new op sorts after every
+stored op and re-seeds the clock if not (a second bus on the file, or a restore under it, could
+otherwise slip one in without the check). Ops that arrive in order (the normal case when devices
+are online) are applied incrementally, as a local op is. By induction every device's projections
+equal a rebuild of its ops (once any due replay has run).
+
+**Commutation is decided from footprints** (`sync-order.ts`, `opFootprint`): the projection state
+each op touches, as keys with a mode:
+
+| Mode | Meaning | Commutes with |
+|---|---|---|
+| `create` | inserts the row if missing, then last-writer-wins fields | `create`, `add` |
+| `need` | updates a row another op creates (nothing happens if it is not there yet) | `need`, `add` |
+| `add` | a commutative contribution: a movement into a sum, a write to an LWW register, a maximum | `create`, `need`, `add` |
+| `rw` | reads state and writes from what it read (first wins, settle what is open) | nothing |
+
+Footprints over-approximate. An op type that is not listed is `global` and never commutes, so a late
+one always replays. The listed ones, and why:
+
+| Op | Footprint |
+|---|---|
+| `product/generic/supplier/customer/price_list.upserted` | `create` own row (+ `add lifecycle:P` when `product.upserted` sets `active`) |
+| `location.upserted` | `create` own row; `rw loccodes` when it sets a code or a branch |
+| `product.discontinued` / `reactivated` | `need product:P`, `add lifecycle:P` |
+| `product.removed` | `need product:P`, `rw lifecycle:P` (removed is sticky), `rw barcodes:P`, `rw barcode-codes` (frees its codes) |
+| `product_unit.upserted` | `add unit:P:L` (+ `add barcodes:P` with a barcode) |
+| `product_barcode.upserted` | `add barcodes:P`, `rw barcode-codes` |
+| `setting.changed`, `notification_pref.set`, `alert_rule.*`, `price_list_item.set` | `add` on its own register |
+| `batch.status_changed` | `need batch:B`, `add status:B` |
+| `stock.moved` | `add inflow:B` when positive, nothing when negative |
+| `batch.received` | `create batch:B`, `add status:B`, `add inflow:B`, `rw unalloc:P` (settles no-stock sales) |
+| `grn.posted` | per line: `create batch:B`, `add status:B`, `rw inflow:B` (cost merge averages over inflow), `rw unalloc:P`; `rw unit:P:L` with a price suggestion |
+| `sale.completed` | `create sale:S`; `add unalloc:P` per no-stock line (a line from a batch touches nothing order-sensitive) |
+| `sale.voided` / `sale.refunded` | `need sale:S`, `rw reversal:S` (first reversal wins), `add inflow:B` per batch line, `rw unalloc:P` per no-stock line |
+| `wholesale.invoice_issued` | `create sale:S`, `create doc:D` (+ `add unalloc:P` per no-stock line) |
+| `wholesale.payment_received` | per allocation `need doc:D`, `add docpaid:D` (the status is recomputed from totals) |
+| `alert.raised` | `add alert:K` (highest tier, then earliest HLC: a maximum); a `downgraded` refresh `rw` |
+| `alert.resolved` / `alert.dismissed` | `rw alert:K` |
+| `alert.read` | `rw read:A:U` (the first read time is kept) |
+| `outbox.queued` | `create outbox:O`, `rw outbox-dedupe:K` (one message per key, first wins) |
+| `outbox.status_changed` | `need outbox:O`, `add outboxstatus:O` |
+| `expiry.acknowledged` | `add expack:B` (highest tier, latest time, then op id: a maximum) |
+| `backup.completed` | `add backup:<destination>` (latest, ties by backup id: a maximum) |
+| `eula.accepted` | nothing (its own row) |
+| `duty.started` / `duty.ended` | `create` / `need duty:D` (+ `rw dutyend:D`) |
+| `shift.opened` / `shift.closed` | `create` / `need shift:H` |
+| `patient.upserted` / `patient.consent_recorded` / `patient.erased` | `rw patient:P` (the first upsert creates the row; an erase wipes it and blocks later data) |
+| `patient.contacted` | `add patient:P` (its own contact row, a maximum of the last contact) |
+| `patient.accessed` | nothing (audit only) |
+| everything else (wholesale returns, users, roles, licence, restores, counts, ...) | `global` |
+
+**Unique codes take one coarse key per domain** (`barcode-codes`, `loccodes`): an op can free a code
+its payload does not name (a barcode row re-pointed, a shelf renamed, a product removed), so a
+per-code key cannot see the conflict (review #84, MUST). These ops are rare.
+
+To make more ops commutative, three projection rules became maxima, with tie-breaks on ids rather
+than on arrival: two raises of one alert keep the highest tier, then the **earliest** HLC (on one
+device the earliest raise was also the first, so nothing changes there); expiry answers break a tie
+on the op id; backups on the backup id. A customer's creation time is the earliest, always as an
+ISO time. Migration 10 rebuilds the projections once, so an updated PC holds exactly what a phone
+building from the same ops holds.
+
+**How it is tested.**
+- `sync-convergence.test.ts` (simulation in `sync-random.testkit.ts`): 2 and 3 simulated devices
+  (real ledgers, real commands and guards), random actions, random offline periods and random
+  delivery interleavings that keep each device's chain in order. Actions: sales with and without a
+  batch, voids and refunds of any device's sales, deliveries (`batch.received` and GRNs, also into
+  an existing batch), product edits, prices and price lists, barcodes and shelves competing for a
+  small shared pool of codes (re-pointed and renamed), stock moves, batch status, customers,
+  settings, discontinue / reactivate / remove, shifts, alerts raised on every device's cycle and
+  resolved, dismissed and read, expiry answers, backups, wholesale invoices on account and payments.
+  Profiles: `mixed`, `counter` (only commuting ops, for the in-place path), `skewed` (clocks hours
+  apart) and `day` (a trading day). 100 scenarios; every device must equal every other AND a rebuild.
+- `sync-conflicts.test.ts` (scenarios in `sync-scenarios.testkit.ts`): one test per known conflict,
+  including the review's barcode re-point, shelf rename and three-device removal, an alert
+  escalated on one device while resolved on another, a wholesale payment arriving before its
+  invoice, one outbox dedupe key queued on two devices, a duty end arriving before its start (and
+  two ends), and a patient edit arriving before the patient's creation.
+- **`sync-controls.test.ts`: the negative controls, automated.** Each control weakens one footprint
+  entry (an `rw` or `need` made `add`, or a key dropped), runs every scenario and 24 random runs with
+  that table, and fails unless at least one of them diverges. Covered: delivery `rw unalloc`, sale
+  reversal `rw reversal` and `need sale`, the no-stock line's `unalloc`, removal's order keys,
+  discontinue's `need product`, GRN `rw inflow`, `rw barcode-codes`, `rw loccodes`, alert status
+  `rw`, a payment's `need doc`, `rw outbox-dedupe`, a duty end's `need duty` and `rw dutyend`, and
+  `rw patient`. Kept without a control because they are covered twice: removal's `rw lifecycle` alone (also
+  protected by `need product`) and removal's `rw barcode-codes` alone (claims are `rw` themselves);
+  `need batch` on a status change and `need shift` on a close cannot be reached (a status change and
+  a close always follow what they update on the same device's chain, which arrives in order).
+
+### 2. Other conflict rules (PLAN §3.4)
+
+- **Stock** is a sum of movements: concurrent sales commute. **Oversell across devices is
+  allowed** and shows as negative stock on every device (the existing variance and stock reports
+  show it); nothing is refused after the fact, because the goods have physically left.
+- **Credit limits** are checked on the device that writes the invoice, against what it knows: two
+  devices selling on account to one customer while offline can together pass the limit, as with
+  oversell. The receivables report shows it.
+- **Entity attributes**: per-field last-writer-wins by HLC (unchanged).
+- **Reversals**: the earliest void or refund of a sale (in ledger order) wins everywhere; the other
+  op stays in the ledger (and in the audit) but changes nothing. Two devices reversing the same sale
+  at once is a real-world mistake the audit shows.
+- **Unique codes**: the earliest claim in ledger order keeps a barcode or shelf code; the later
+  claim stays in the ledger, is not applied, and is recorded in the **`sync_conflicts`** projection
+  (kind, code, winner, loser), derived from the ops like any projection. `listSyncConflicts` returns
+  the ones still open, keyed by the losing **product** (its losing barcode never got a row): open
+  until that product holds a barcode written after the clash (a new one, the losing barcode
+  re-pointed, or the winner's moved to it) or is removed; a losing shelf stays open while it still
+  carries its id as its code; SY3b lists them under Devices & sync and the till warns when a contested code is
+  scanned, because scanning it now finds the OTHER product. No ingest or rebuild can throw on a
+  clash any more.
+- **Shifts**: a shift is closed only by its own till (`guardShiftClosed`, new). All ops on a shift
+  then sit on one device's chain, which always arrives in order. Carry-over: an owner-only "close an
+  abandoned shift" op (`global`) for a till that died or was replaced.
+- **Erasure on request** (ADR-024, patients): `patient.erased` scrubs the payloads of earlier
+  `patient.upserted` ops in place, keeping their stored hashes, and lists them with the digest of
+  the placeholder; only a chained erase op vouches for a scrubbed op. Under sync:
+  - a device pushes ops as stored, so a scrubbed op can reach another device. The ingest
+    (`ingestRemoteOps`) verifies it by chain link and the placeholder digest when a `patient.erased`
+    op, stored or in the same delivery, names it AND it is a `patient.upserted` of that erase's own
+    patient. An erase naming anything else (a sale, another patient's record: forged or damaged)
+    vouches for nothing;
+  - an op of ANOTHER device that is exactly the placeholder but has no voucher yet (its erase is
+    later in that device's chain, in a later page, or in a compacted relay's base, ADR-026) is
+    stored, checked by link, and recorded as **scrub pending** in `sync_local` with its device and
+    stored hash; the erase that names it clears it. Once a round has pulled everything the relay
+    holds, any pending one stops sync with a `chain` block naming the op. A placeholder of this
+    device's own chain is refused outright. A placeholder carries no personal data, and a device
+    that already holds the original skips it as the same op (same id and hash), so neither a forged
+    erase nor a blanked op can empty a record a device holds;
+  - a pending scrub is **never counted as valid**: `verifyLedgerIntegrity` reports it apart
+    (`pendingScrubs`, "waiting for another device" in the audit screen) and is not `valid` until
+    the erase arrives. `sync_local` is a device-local table anyone with the file can write, so it
+    vouches for nothing: only a chained `patient.erased` op does (#82's rule). Only a restore
+    accepts a backup with pending scrubs (sync starts over and still stops if the erase never
+    comes);
+  - **an edit concurrent with the erase** (the phone adds an address offline while the PC
+    erases) is not listed by that erase, which could not know it. Whenever a device holds a
+    `patient.upserted` of an erased patient that no erase lists, it records the patient as owed in
+    `pending_erasures`; upkeep (`finishPendingErasures`, the system principal, also run by the sync
+    engine after each pull and before its push) writes a follow-up `patient.erased` that lists and
+    scrubs it. The guard allows such a follow-up only for an owed patient. Two devices writing one
+    each is harmless: both list the same placeholders, and the erased time stays the first erase's.
+    Because the engine finishes it before pushing, the editing device's original never reaches the
+    relay; an edit pushed before the erase was written is on the relay until compaction (SY2b);
+  - a contact made on another device that sorts after the erase is not linked to the record;
+  - an erase arriving from another device re-applies the scrub on the receiving device, and an
+    original that arrives after its erase is scrubbed on arrival, before any projection reads it.
+    The erase also drops the patient's field times, so the eraser, every other device and a
+    rebuild hold the same rows;
+  - withdrawing the "keep records" consent clears each health field as a last-writer-wins write of
+    that field (ADR-024 §3): an older edit from another device cannot bring the data back;
+  - tests: `packages/sync/src/engine.test.ts` (offline erase across pages, erase in a later round,
+    no erase, two forged erases, an edit concurrent with the erase, a contact after it, consent
+    withdrawal against an offline edit) and `packages/core/src/sync-erasure.test.ts` (a
+    `sync_local` row never vouches; an own-chain placeholder is refused);
+  - the cloud relay still holds the original ops in ciphertext; only the pharmacy's devices hold the
+    key.
+  - **Blocking: cloud sync is not switched on for any pharmacy until** the relay re-uploads or
+    compacts erased ranges (ADR-026, SY2b). The scrubbed-op verification has shipped here.
+- **Document numbers**: still `<TYPE>-<4 chars of the device id>-<seq>`. When the ledger shows
+  another device whose id ends in the same 4 characters, the device switches to its last 8
+  (`documentPrefix`). Device ids are now 8 base-36 characters from the crypto generator; the odds of
+  two of a pharmacy's devices sharing 4 are about 1 in 1.7 million. Numbers printed before two such
+  devices first synced can still repeat; sale ids (not numbers) are what everything links to, and a
+  refund looked up by number must handle two hits (SY3b).
+
+### 2a. Clocks
+
+HLC wall times are 13 digits, always (`formatHlc` refuses more): the ledger order compares HLC
+strings, and a 14-digit time would sort before every op. A remote op dated more than 24 h ahead of
+this device's clock is refused with a `clock` block naming the device (fix the date on either
+device; nothing is skipped). Within that bound HLC adopts the remote time as usual. The licence
+screen's "your clock is behind" warning now compares with the latest PHYSICAL time this device
+itself wrote an op at (`sync_local`), so a phone with a fast clock does not make the PC look wound
+back. The simulation's `skewed` profile runs devices hours apart.
+
+### 3. The sync engine (packages/sync, SY1)
+
+`SyncEngine` moves ops between the ledger and an **`OpRelay`**: a store-and-forward service every
+device pushes its own chain to and pulls everyone's ops from, in the order the relay accepted them.
+That order keeps causality (a device pushes an op only after pulling what it depends on), so in
+normal operation late ops are rare. The engine does not rely on it: the ingest above is correct for
+any delivery order.
+
+One round is **pull, then push**:
+- **Pull** pages from the stored cursor. Before the ingest it admits the longest prefix of the page
+  (in relay order) that is safe: a known op type and envelope version (the ingest checks again), the
+  same pharmacy (`tenantId` of this ledger's ops; all devices of a pharmacy share it), and no gap in
+  any device's seq. The cursor moves in the SAME transaction as the ops and only past a whole page,
+  so nothing is ever skipped: a block stops the round and the next round starts again from the same
+  place. The ingest runs with `replay: 'defer'` and the 24 h clock bound; the round reports
+  `replayDue`, and **at most one replay** runs afterwards, when the till is idle (below).
+- **Push** this device's own ops after the acknowledged position, in batches. The relay acks the
+  highest seq it holds for the device; it accepts an op only if it continues the chain it holds
+  (seq and `prevHash`). An ack below what was sent is a fork only if the relay took none of the
+  batch; a relay that took part of it (a size cap) is sent the rest.
+- Pull comes first so that a device whose ledger is behind its own chain on the relay (restored from
+  an older backup, or reinstalled) gets its own later ops back before it can write a conflicting op
+  with the same seq. If it already did, the relay refuses it and the round reports **fork**.
+
+Blocks are reported, never skipped: `update_app`, `wrong_pharmacy`, `chain` (tamper check failed),
+`fork`, `gap`, `clock`, `invalid`, `restore_unfinished`, and `restored_ledger` (this device's own ops include
+credential ops with the placeholder payload from a backup, ADR-011 §4, which no other device could
+verify; such a device is set up again from the cloud instead, SY3/SY4). Network errors are thrown
+(offline is not a block). Concurrent `syncOnce()` calls share the round in progress.
+
+Position per device and **relay** is in the new **`sync_state`** table (migration 10: `device_id`,
+`relay_id`, `transport`, `pull_cursor`, `pushed_seq`, `synced_at`). A cursor is a position in ONE
+relay's log, so it is keyed by the relay's identity (`OpRelay.relayId`: for the cloud, 32 hex from
+the server, licence and sync key id, ADR-026; a hub's id), never by transport kind: two hubs, or a
+recreated cloud log, never share a position. Cursors are opaque. The relay's answers (ADR-026): a
+pull whose cursor belongs to an older log comes back from the start marked `reset`, and the engine
+keeps ingesting (it skips what it holds) and asks the relay with an empty push how much of this
+device's chain it holds, moving the pushed position back if less; a push is judged only by the
+relay's `conflict`: `fork` stops with a fork block, `gap` moves the pushed position back to what the
+relay holds and sends again. It
+is device-local, not a projection (a rebuild leaves it), and keyed by device because a backup copies
+every table: a ledger restored onto another device starts its own position (a restore also clears
+the table, SY4). `sync_local` holds the other device-local facts: `replay_due` and this device's
+physical clock high mark. Own ops seen in a pull count as pushed, so a re-bootstrapped
+device does not resend its chain.
+
+Pushing sends each op's stored payload bytes as hashed, never a re-validated copy (a schema default
+would change the bytes and break the chain for everyone else).
+
+`MemoryRelay` implements the relay rules in memory; the engine tests and later the cloud relay's
+conformance tests use it.
+
+### 4. Cloud relay (SY2)
+
+Designed and built in SY2; the transport, encryption and threat model are in
+[ADR-026](026-cloud-sync-transport.md) (in PR #83). What this ADR requires of it:
+
+- It implements `OpRelay` through `asOpRelay(transport)`: pull pages after an opaque cursor in
+  acceptance order, push a device's own chain once (no second queue), ack the highest seq held for
+  the device (also on a gap, an overlap or a fork, so the engine decides).
+- It continues a device's chain only by seq **and** `prevHash` (the hashes travel in the clear
+  header; they reveal nothing about content), so a second history for one device is refused at the
+  relay (fork), not discovered later by every receiver.
+- A device can get its own ops back (`includeOwnAfterSeq`): a reinstalled or restored device must
+  catch up with its own chain before writing. Other pulls leave own ops out.
+- The first op of a device chain must link to the genesis hash.
+- The ledger is the push queue: no second copy of ops outside the ledger.
+- Zero knowledge: ops are encrypted on the device with the pharmacy's sync key (AES-256-GCM, AAD
+  binding licence, device, seq range and key id); the server never sees the key or payloads.
+- Licence feature `cloud-sync` (hyphenated like the shipped `cloud-reading`; PLAN §14.4's
+  `cloud_sync` was an example). Pull works on a lapsed licence (data is never held hostage), push
+  needs a writable licence.
+
+### 5. No-internet sync on the pharmacy's own network (LAN, planned after SY4)
+
+Many pharmacies use a MiFi or a phone hotspot that often has no data bundle. The devices are then on
+one Wi-Fi network with no internet. The engine is already transport-agnostic: a LAN relay is one more
+`OpRelay` (same rules as `MemoryRelay`), so nothing above it changes. Design notes, not built yet:
+
+- **The Windows app is the hub** (PLAN §3.4 `lan-hub`): it runs the relay in the Tauri shell (Rust,
+  axum), holding the same encrypted batches as the cloud, and forwards them to the cloud when there
+  is internet. Each device keeps one cursor per relay (`sync_state` is keyed by relay id).
+- **The phone PWA is served over https** (`app.dawatill.app`) and is a secure context. Browsers
+  block a secure page from calling `http://192.168.x.x` (mixed content; Chrome's Private Network
+  Access rules add a preflight on top). Camera, service worker and OPFS need a secure context too,
+  so serving the app itself over plain http from the hub is not an option either.
+- **Options, to be validated:**
+  1. **WebRTC data channel** between the phone and the hub (or another phone), with the
+     offer/answer exchanged by **QR code** (the hub shows a QR, the phone scans it and shows its
+     answer as a QR the hub's webcam reads, or a short code typed in). WebRTC works from a secure
+     page to a LAN peer with no server and no certificate. ICE host candidates on a hotspot with
+     no internet need no STUN. [VALIDATE] Android Chrome and iOS Safari now hide host IPs behind
+     mDNS `.local` names: do they resolve on a phone hotspot with no internet? Does iOS allow mDNS
+     on a personal hotspot?
+  2. **A hub with a real TLS certificate** for a name like `hub-<id>.lan.dawatill.app` that
+     resolves to the hub's LAN address. This needs DNS, which a hotspot with no data cannot
+     resolve, and certificate renewal needs internet. [VALIDATE] whether a DNS entry cached on the
+     phone is enough; probably not reliable. Rejected as the primary path.
+  3. **Pairing issued by the hub**: once a phone has paired over QR, it keeps the hub's identity
+     (a public key) and a pairing secret, so later sessions reconnect with WebRTC signalling over
+     a channel that still works offline. [VALIDATE] which channel: the PWA cannot open raw sockets.
+- **Phones with no hub PC**: two phones can sync directly over a WebRTC data channel opened by QR
+  (each acts as the relay for the other: the one with the higher (deviceId) holds the log). The
+  ops and merge rules are the same; the encrypted batches can be relayed to the cloud later by
+  whichever device gets internet first. [VALIDATE] battery and background limits: a PWA only syncs
+  while it is open.
+- **Security**: the same sync key and device proofs as the cloud. A LAN peer is just another relay:
+  it can delay or withhold ops, but cannot forge or alter them (hash chains, AAD, device proofs).
+
+### 6. Adding a device (SY3, planned)
+
+- On the PC, **Add a phone or another computer** shows a QR code for
+  `https://app.dawatill.app/?join=<pairing id>#<sync key>` (the key is in the fragment only, as in
+  ADR-023). The new device stores the key, then gets its own seat: its activation request is shown
+  (code and QR) for the vendor to sign, the same way any device is activated today (ADR-010); when
+  the vendor has signed it, the licence is pasted or fetched.
+- A joining device **does not seed the base catalogue** (every device does on first open today):
+  it bootstraps from the relay (an encrypted snapshot plus later ops), so it has the pharmacy's
+  catalogue, users, PINs and roles.
+- A sync status indicator ("Synced 10 s ago", "Offline, 12 changes waiting", blocks in plain words),
+  `navigator.storage.persist()`, an iOS storage-eviction warning, and phone layouts for Sell,
+  Receive and Stock.
+
+### 7. Hardening (SY4, planned)
+
+Two browser contexts in Playwright (a sale on each offline, then sync, identical stock), backup and
+restore with sync (a restored device re-bootstraps; `restored_ledger` and `fork` paths), a licence
+revision that removes a device cuts it off at the relay, performance budgets, documentation
+(`docs/hosting/CLOUDFLARE.md`, `docs/pilot/RUNBOOK.md`, `docs/pilot/LICENSING.md` seat note).
+
+## Deviations from PLAN.md
+
+Implements PLAN §3.4 as written, with these refinements:
+- The `SyncTransport.push/pull` interface stays for file and Drive transports; relays (cloud, later
+  the LAN hub) implement the narrower `OpRelay` (push own chain, pull pages after a cursor), which
+  the engine needs for exact cursors and acknowledgements.
+- Cloud zero-knowledge is the only mode (PLAN called it optional); there is no reason for the
+  server to read pharmacy data.
+- The LAN hub transport is planned on WebRTC rather than the plain HTTP/WebSocket hub PLAN §3.4
+  describes, because a PWA served over https cannot call an http LAN address (§5).
+- PLAN's conflict table is unchanged; this ADR adds the canonical-order rule, footprints, and the
+  first-claim rules for unique codes and reversals.
+
+## Alternatives Considered
+
+- **Always rebuild after a sync.** Simple and correct, but 17 s in Node for one year of a busy
+  pharmacy (far more in a browser, with writes blocked). Kept only as the fallback.
+- **Make every projection commutative.** The ideal, but Q06 settlement and the GRN cost merge are
+  order-defined by design; making them order-free would change what the owner sees. Footprints keep
+  today's meaning and replay only when the order really matters.
+- **"Order-free op types" without footprints** (the first version written here). Correct only with
+  a pair rule ("late op AND everything after it order-free"), which replays whenever any delivery or
+  reversal was posted meanwhile: about twice as many replays in the randomised test.
+- **PowerSync / ElectricSQL** (PLAN §3.3): a server component and a vendor roadmap we don't control.
+  Our data is already a ledger.
+
+## Consequences
+
+### Positive
+- Every device converges to exactly what a rebuild of the same ops gives, whatever the delivery
+  order, with an incremental path for the normal case.
+- Nothing is skipped silently; every refusal is a named block that the status indicator can explain.
+- Two latent multi-device crashes (unique barcode and shelf codes) and the cross-device shift close
+  are fixed.
+
+### Negative / Trade-offs
+- A real conflict on a large ledger replays all projections in one write transaction (17 s in Node
+  at 45k ops). So sync never replays in the middle of selling:
+  - at most **one replay per round**, deferred (`replay_due`), however many pages needed one;
+  - it runs only when the till is **idle**: no open cart, no shift close in progress, no input for
+    30 s. It shows "Updating from other devices…" while it runs. Until then the other devices'
+    changes wait (the status says so) and this device keeps selling on what it shows;
+  - a replay is never started while a cart is open, however long it has been due; a till that is
+    never idle gets it at the next shift close;
+  - thresholds to confirm on the pilot PC and phone (SY4): a replay under 2 s may run after 5 s idle;
+    anything longer needs the 30 s idle gate;
+  - measured with the `day` profile (two devices, a trading day of mostly sales from batches, alert
+    cycles, deliveries, wholesale, a few no-stock sales and voids, syncing every few actions):
+    **6 % of deliveries** need a replay (17 of 281). The test fails above 25 %;
+  - SY4 considers periodic projection checkpoints, so a replay starts from the checkpoint before
+    the earliest late op instead of from op 1.
+- Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
+  tests; a wrong footprint would make devices diverge. The randomised test and the automated
+  negative controls are the guard.
+- Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
+  a test; a wrong footprint would make devices diverge. The randomised test and the negative
+  controls are the guard.
+- The two numbering edge cases above (numbers printed before two look-alike devices first synced).
+
+### Follow-up / Validation
+- SY2 (ADR-026): cloud relay and encryption; conformance tests run the engine against it as
+  against `MemoryRelay`.
+- LAN: after SY4; the [VALIDATE] items in §5 first, on a real hotspot with no data, with an Android
+  phone and an iPhone.
+- SY3: a joining device must skip `seedBaseCatalogue`. `getOrCreateDeviceId` falls back to the fixed
+  id `dev-web-local` when storage is unavailable; two such devices would share one chain, so sync
+  must refuse that id (SY3). SY3 also runs the deferred replay at idle moments, lists
+  `listSyncConflicts`, and warns at the till when a contested barcode is scanned.
+- Carry-overs: an owner-only "close an abandoned shift" op; refund lookup by a receipt number that
+  two devices printed; stock-take counts must carry the counted quantity and a snapshot HLC (not a
+  delta), or concurrent sales elsewhere are counted twice.
+- SY4: replay timing in the browser; restore and sync together; licence revision cut-off.
+- Phase 2 (M10 carry-over): per-field LWW for user fields and the last-owner rule under concurrent
+  edits stay `global` (users and roles always replay when late) until reviewed.

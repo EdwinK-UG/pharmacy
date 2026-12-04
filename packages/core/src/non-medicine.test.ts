@@ -115,13 +115,14 @@ describe('product kind', () => {
   it('migration 6 adds the column to a version-5 database and every old product is a medicine', async () => {
     const h = await setup();
     try {
-      const { runLedgerMigrations, readSchemaVersion, LATEST_SCHEMA_VERSION } =
+      const { runLedgerMigrations, readSchemaVersion, LEDGER_MIGRATIONS } =
         await import('@dawa/db');
       await sql`ALTER TABLE products DROP COLUMN kind`.execute(h.db);
       await sql`PRAGMA user_version = 5`.execute(h.db);
-      const r = await runLedgerMigrations(h.db);
-      expect(r.applied).toHaveLength(LATEST_SCHEMA_VERSION - 5);
-      expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
+      // Up to migration 8: this checks step 6's own effect (migration 10 rebuilds from the ops).
+      const r = await runLedgerMigrations(h.db, { migrations: LEDGER_MIGRATIONS.slice(0, 8) });
+      expect(r.applied).toHaveLength(3);
+      expect(await readSchemaVersion(h.db)).toBe(8);
       const rows = await h.db.selectFrom('products').select(['id', 'kind']).orderBy('id').execute();
       expect(rows.every((x) => x.kind === 'medicine')).toBe(true);
       // The rebuild gives the kinds back from the ops.

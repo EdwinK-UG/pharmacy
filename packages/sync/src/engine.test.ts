@@ -1,0 +1,870 @@
+/**
+ * SyncEngine over the in-memory relay (ADR-025). Made-up data only.
+ */
+import {
+  canonicalJson,
+  CommandBus,
+  computeOpHash,
+  patientScrubDigest,
+  rebuildProjections,
+  scrubbedUpsertPayload,
+  verifyLedgerIntegrity,
+  type CommandContext,
+  type LedgerCommand,
+  type LedgerOpType,
+} from '@dawa/core';
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
+import { sql, type Kysely } from 'kysely';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SyncEngine } from './engine.js';
+import type { ChainedSyncOp } from './index.js';
+import { MemoryRelay } from './memory-relay.js';
+
+interface Device {
+  id: string;
+  db: Kysely<LedgerDatabase>;
+  bus: CommandBus;
+  engine: SyncEngine;
+  clockMs: number;
+  shiftId: string;
+  n: number;
+}
+
+const T0 = Date.UTC(2026, 10, 3, 6, 0, 0);
+const open: Device[] = [];
+
+afterEach(async () => {
+  await Promise.all(open.splice(0).map((d) => d.db.destroy()));
+});
+
+async function device(id: string, relay: MemoryRelay, clockMs = T0): Promise<Device> {
+  const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+  await runLedgerMigrations(db);
+  const bus = await CommandBus.open(db, id, 'unenforced');
+  const d: Device = {
+    id,
+    db,
+    bus,
+    clockMs,
+    shiftId: `shift-${id}`,
+    n: 0,
+    engine: new SyncEngine(db, bus, id, relay.view(id), {
+      pageSize: 7,
+      pushBatch: 5,
+      now: () => d.clockMs,
+    }),
+  };
+  open.push(d);
+  return d;
+}
+
+function ctx(d: Device): CommandContext {
+  return {
+    tenantId: 'ten-sync',
+    branchId: 'br-1',
+    deviceId: d.id,
+    actorUserId: 'usr-1',
+    nowMs: d.clockMs,
+  };
+}
+
+async function run<T extends LedgerOpType>(d: Device, cmd: LedgerCommand<T>) {
+  d.clockMs += 1_000;
+  return d.bus.dispatch(cmd, ctx(d));
+}
+
+async function tryRun<T extends LedgerOpType>(d: Device, cmd: LedgerCommand<T>) {
+  try {
+    return await run(d, cmd);
+  } catch {
+    return null;
+  }
+}
+
+async function seedShop(d: Device): Promise<void> {
+  for (const p of ['prod-a', 'prod-b']) {
+    await run(d, {
+      type: 'product.upserted',
+      payload: { productId: p, fields: { brandName: `Sim ${p}`, regClass: 'OTC' } },
+    });
+    await run(d, {
+      type: 'batch.received',
+      payload: {
+        batchId: `b-${p}`,
+        productId: p,
+        batchNo: `BN-${p}`,
+        expiryDate: '2029-01-31',
+        costPerBaseUnit: 100,
+        receivedAt: new Date(d.clockMs).toISOString(),
+        qtyBase: 100,
+        movementId: `m-rcv-${p}`,
+      },
+    });
+  }
+}
+
+async function openShift(d: Device): Promise<void> {
+  await run(d, {
+    type: 'shift.opened',
+    payload: {
+      shiftId: d.shiftId,
+      userId: 'usr-1',
+      openingFloatUgx: 0,
+      openedAt: new Date(d.clockMs).toISOString(),
+    },
+  });
+}
+
+async function sell(d: Device, productId: string, qty: number, batchId: string | null) {
+  d.n += 1;
+  const id = `${d.id}-${String(d.n)}`;
+  return tryRun(d, {
+    type: 'sale.completed',
+    payload: {
+      saleId: `s-${id}`,
+      number: `RCP-${id}`,
+      channel: 'retail',
+      cashierId: 'usr-1',
+      shiftId: d.shiftId,
+      subtotalUgx: qty * 500,
+      discountUgx: 0,
+      taxUgx: 0,
+      totalUgx: qty * 500,
+      roundingUgx: 0,
+      createdAt: new Date(d.clockMs).toISOString(),
+      lines: [
+        {
+          lineId: `l-${id}`,
+          productId,
+          batchId,
+          movementId: `m-${id}`,
+          unitLevel: 'tab',
+          qty,
+          qtyBase: qty,
+          unitPriceUgx: 500,
+          discountUgx: 0,
+          costBaseUgx: 100,
+        },
+      ],
+      payments: [{ paymentId: `p-${id}`, method: 'cash', amountUgx: qty * 500 }],
+    },
+  });
+}
+
+async function stockOf(d: Device, batchId: string): Promise<number> {
+  const r = await d.db
+    .selectFrom('stock_levels')
+    .select('qty_base')
+    .where('batch_id', '=', batchId)
+    .executeTakeFirst();
+  return r?.qty_base ?? 0;
+}
+
+async function snapshot(db: Kysely<LedgerDatabase>): Promise<Record<string, string[]>> {
+  const tables = await sql<{ name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_'
+  `.execute(db);
+  const out: Record<string, string[]> = {};
+  for (const { name } of tables.rows) {
+    if (['sync_state', 'sync_local', 'parked_carts'].includes(name)) continue;
+    const rows = await sql<Record<string, unknown>>`SELECT * FROM ${sql.table(name)}`.execute(db);
+    out[name] = rows.rows.map((r) => JSON.stringify(r)).sort();
+  }
+  return out;
+}
+
+async function expectSame(a: Device, b: Device): Promise<void> {
+  expect(await snapshot(b.db)).toEqual(await snapshot(a.db));
+}
+
+describe('SyncEngine (ADR-025)', () => {
+  it('a phone joins, both sell offline, both sync: identical stock and sales, nothing waiting', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 333);
+    await seedShop(pc);
+    await openShift(pc);
+    expect((await pc.engine.syncOnce()).pushed).toBe(5);
+    const first = await phone.engine.syncOnce();
+    expect(first).toMatchObject({ pulled: 5, inserted: 5, blocked: null });
+    await openShift(phone);
+
+    relay.offline = true;
+    await sell(pc, 'prod-a', 7, 'b-prod-a');
+    await sell(pc, 'prod-b', 2, 'b-prod-b');
+    await sell(phone, 'prod-a', 5, 'b-prod-a');
+    await expect(phone.engine.syncOnce()).rejects.toThrow(/offline/);
+    expect(await phone.engine.pendingCount()).toBe(2);
+
+    relay.offline = false;
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    expect(await stockOf(pc, 'b-prod-a')).toBe(88);
+    expect(await stockOf(phone, 'b-prod-a')).toBe(88);
+    await expectSame(pc, phone);
+    expect(await pc.engine.pendingCount()).toBe(0);
+    expect(await phone.engine.pendingCount()).toBe(0);
+    expect((await verifyLedgerIntegrity(phone.db)).valid).toBe(true);
+    expect((await phone.engine.position()).syncedAt).not.toBeNull();
+  });
+
+  for (const seed of [11, 29, 47, 83, 101]) {
+    it(`three devices, random offline work and sync rounds (seed ${String(seed)}): all converge to the rebuild`, async () => {
+      let s = seed;
+      const r = () => {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        return s / 2147483648;
+      };
+      const relay = new MemoryRelay();
+      const ds = [
+        await device('dev-a', relay, T0),
+        await device('dev-b', relay, T0 + 50_000),
+        await device('dev-c', relay, T0 - 40_000),
+      ];
+      const [a] = ds as [Device];
+      await seedShop(a);
+      for (const d of ds) {
+        await d.engine.syncOnce();
+        await openShift(d);
+      }
+      for (let step = 0; step < 80; step += 1) {
+        const d = ds[Math.floor(r() * ds.length)] as Device;
+        const roll = r();
+        const productId = r() < 0.5 ? 'prod-a' : 'prod-b';
+        if (roll < 0.15) {
+          await d.engine.syncOnce();
+        } else if (roll < 0.55) {
+          await sell(d, productId, 1 + Math.floor(r() * 5), r() < 0.8 ? `b-${productId}` : null);
+        } else if (roll < 0.7) {
+          d.n += 1;
+          await tryRun(d, {
+            type: 'batch.received',
+            payload: {
+              batchId: `b-${d.id}-${String(d.n)}`,
+              productId,
+              batchNo: `BN-${String(d.n)}`,
+              expiryDate: '2028-12-31',
+              costPerBaseUnit: 120,
+              receivedAt: new Date(d.clockMs).toISOString(),
+              qtyBase: 10,
+              movementId: `m-r-${d.id}-${String(d.n)}`,
+            },
+          });
+        } else if (roll < 0.85) {
+          await tryRun(d, {
+            type: 'product.upserted',
+            payload: { productId, fields: { brandName: `Sim ${productId} v${String(step)}` } },
+          });
+        } else {
+          await tryRun(d, {
+            type: 'product_unit.upserted',
+            payload: {
+              productId,
+              level: 'tab',
+              name: 'Tablet',
+              baseQty: 1,
+              sellPriceUgx: 100 * (1 + Math.floor(r() * 9)),
+              splittable: false,
+            },
+          });
+        }
+      }
+      for (let round = 0; round < 2; round += 1) {
+        for (const d of ds) {
+          const rep = await d.engine.syncOnce();
+          expect(rep.blocked, `seed ${String(seed)}`).toBeNull();
+        }
+      }
+      // Replays were deferred during the rounds (never mid-sale); the idle moment comes now.
+      for (const d of ds) await d.bus.replayIfDue();
+      const [x, y, z] = ds as [Device, Device, Device];
+      await expectSame(x, y);
+      await expectSame(x, z);
+      const before = await snapshot(x.db);
+      await rebuildProjections(x.db);
+      expect(await snapshot(x.db), `seed ${String(seed)}: rebuild`).toEqual(before);
+      for (const d of ds) expect(await d.engine.pendingCount()).toBe(0);
+    }, 30_000);
+  }
+
+  it('an op from a newer app stops the pull before it; the cursor waits there', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const last = relay.log[relay.log.length - 1] as ChainedSyncOp;
+    relay.log.push({ ...last, id: 'op-future', seq: last.seq + 1, type: 'future.thing' });
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'update_app', opId: 'op-future' });
+    expect(rep.inserted).toBe(4);
+    expect((await phone.engine.position()).pullCursor).toBeNull();
+    // Again: the same stop, nothing new, nothing skipped.
+    const again = await phone.engine.syncOnce();
+    expect(again.blocked?.reason).toBe('update_app');
+    expect(again.inserted).toBe(0);
+  });
+
+  it('an edited op (stock changed on the server) is refused by the chain check', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const i = relay.log.findIndex((o) => o.type === 'batch.received');
+    const op = relay.log[i] as ChainedSyncOp;
+    relay.log[i] = { ...op, payload: { ...(op.payload as object), qtyBase: 100000 } };
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked?.reason).toBe('chain');
+    expect(await stockOf(phone, 'b-prod-a')).toBe(0);
+  });
+
+  it("another pharmacy's ops are refused", async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(phone); // the phone already belongs to its own pharmacy
+    await seedShop(pc);
+    relay.log.splice(0);
+    await pc.engine.syncOnce();
+    for (const o of relay.log) Object.assign(o, { tenantId: 'ten-other' });
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked?.reason).toBe('wrong_pharmacy');
+    expect(rep.inserted).toBe(0);
+  });
+
+  it('a gap in a device chain stops the pull before the gap', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    relay.log.splice(1, 1); // the relay lost op 2
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked?.reason).toBe('gap');
+    expect(rep.inserted).toBe(1);
+  });
+
+  it('a push cut off part way resumes without duplicates', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await openShift(pc);
+    for (let i = 0; i < 8; i += 1) await sell(pc, 'prod-a', 1, 'b-prod-a');
+    const realPush = relay.push.bind(relay);
+    let calls = 0;
+    relay.push = async (deviceId, ops) => {
+      calls += 1;
+      if (calls === 2) throw new Error('connection reset');
+      return realPush(deviceId, ops);
+    };
+    await expect(pc.engine.syncOnce()).rejects.toThrow(/reset/);
+    expect((await pc.engine.position()).pushedSeq).toBe(5);
+    await pc.engine.syncOnce();
+    expect(relay.log.map((o) => o.seq)).toEqual(Array.from({ length: 13 }, (_, i) => i + 1));
+    expect(await pc.engine.pendingCount()).toBe(0);
+  });
+
+  it('a device whose ledger is behind its own chain on the relay gets its own ops back first', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await openShift(pc);
+    await sell(pc, 'prod-a', 3, 'b-prod-a');
+    await pc.engine.syncOnce();
+    // The same device id on a fresh ledger holding only its first two ops (an older backup).
+    const back = await device('dev-pc', relay, pc.clockMs);
+    await back.bus.ingestRemoteOps(
+      relay.log
+        .slice(0, 2)
+        .map((o) => ({ ...o, approverUserId: o.approverUserId ?? null }) as never),
+    );
+    const rep = await back.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(4);
+    // Its next op continues the chain the relay holds (seq 7), it does not fork it.
+    const next = await run(back, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-a', fields: { dosageForm: 'tablet' } },
+    });
+    expect(next.seq).toBe(7);
+    const after = await back.engine.syncOnce();
+    expect(after).toMatchObject({ pushed: 1, blocked: null });
+    expect(relay.log[relay.log.length - 1]?.id).toBe(next.id);
+  });
+
+  it('two different histories for one device are reported as a fork, not merged', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const twin = await device('dev-pc', relay, pc.clockMs + 5_000);
+    await run(twin, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-z', fields: { brandName: 'Sim Z' } },
+    });
+    const rep = await twin.engine.syncOnce();
+    expect(rep.blocked?.reason).toBe('fork');
+    // Nothing of the twin's was accepted by the relay.
+    expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(4);
+  });
+
+  it('a replay is deferred: the ops are stored, shown only after replayIfDue, and the mark survives', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await seedShop(pc);
+    await openShift(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await openShift(phone);
+    // Both offline: the phone sells with no stock record (order-sensitive), the PC receives later.
+    relay.offline = true;
+    await sell(phone, 'prod-a', 3, null);
+    pc.clockMs += 60_000;
+    await tryRun(pc, {
+      type: 'batch.received',
+      payload: {
+        batchId: 'b-late',
+        productId: 'prod-a',
+        batchNo: 'BN-LATE',
+        expiryDate: '2029-01-31',
+        costPerBaseUnit: 100,
+        receivedAt: new Date(pc.clockMs).toISOString(),
+        qtyBase: 10,
+        movementId: 'm-late',
+      },
+    });
+    relay.offline = false;
+    await phone.engine.syncOnce();
+    const rep = await pc.engine.syncOnce();
+    expect(rep).toMatchObject({ replayDue: true, replays: 0, blocked: null });
+    expect(await pc.bus.replayDue()).toBe(true);
+    // Stored but not shown yet: the PC's projections still lack the phone's sale.
+    expect(
+      await pc.db.selectFrom('sales').select('id').where('device_id', '=', 'dev-phone').execute(),
+    ).toEqual([]);
+    expect(await pc.bus.replayIfDue()).toBe(true);
+    expect(await pc.bus.replayDue()).toBe(false);
+    expect(
+      await pc.db.selectFrom('sales').select('id').where('device_id', '=', 'dev-phone').execute(),
+    ).toHaveLength(1);
+    const before = await snapshot(pc.db);
+    await rebuildProjections(pc.db);
+    expect(await snapshot(pc.db)).toEqual(before);
+  });
+
+  it('an op dated more than a day ahead stops the pull with a clock block naming the device', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay, T0 + 3 * 24 * 3600_000);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'clock', deviceId: 'dev-pc' });
+    expect(rep.inserted).toBe(0);
+  });
+
+  it('the same op twice in one page is not taken for tampering', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    relay.log.splice(2, 0, relay.log[1] as ChainedSyncOp);
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(4);
+  });
+
+  it('a relay that takes part of a push (a size cap) is not reported as a fork', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    const real = relay.push.bind(relay);
+    relay.push = (deviceId, ops) => real(deviceId, ops.slice(0, 2));
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(relay.log).toHaveLength(4);
+  });
+});
+
+describe('relay rebuilt or lost data (ADR-026 reset and gap)', () => {
+  it('a relay rebuilt in a new epoch: the pull starts again and nothing is lost or doubled', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    const before = await snapshot(phone.db);
+    relay.rebuild();
+    await run(pc, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-n', fields: { brandName: 'Sim N' } },
+    });
+    expect((await pc.engine.syncOnce()).blocked).toBeNull();
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(1); // the rest was already here
+    expect(await snapshot(phone.db)).not.toEqual(before);
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it("a relay that lost the end of this device's chain gets it sent again (push gap)", async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    expect((await pc.engine.position()).pushedSeq).toBe(4);
+    // The relay comes back from its own backup holding only the PC's first two ops.
+    relay.rebuild((o) => o.seq <= 2);
+    await run(pc, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-n', fields: { brandName: 'Sim N' } },
+    });
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(relay.log.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect((await phone.engine.syncOnce()).blocked).toBeNull();
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it("a relay holding a different op at this device's next position is a fork", async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const twin = await device('dev-pc', relay, pc.clockMs + 5_000);
+    await run(twin, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-z', fields: { brandName: 'Sim Z' } },
+    });
+    expect((await twin.engine.syncOnce()).blocked?.reason).toBe('fork');
+  });
+});
+
+describe('erasure on request over sync (ADR-024 section 6, ADR-025)', () => {
+  const NAME = 'Sim Patient Nakato';
+
+  async function addPatient(d: Device, id: string, name: string): Promise<void> {
+    await run(d, {
+      type: 'patient.upserted',
+      payload: {
+        patientId: id,
+        createdAt: new Date(d.clockMs).toISOString(),
+        fields: { name, phone: '+256700000001' },
+      },
+    });
+    await run(d, {
+      type: 'patient.upserted',
+      payload: { patientId: id, fields: { address: 'Sim Road 1' } },
+    });
+  }
+
+  async function erase(d: Device, id: string): Promise<void> {
+    await run(d, {
+      type: 'patient.erased',
+      payload: {
+        patientId: id,
+        erasedAt: new Date(d.clockMs).toISOString(),
+        basis: 'patient_request',
+        scrubbedOps: {},
+      },
+    });
+  }
+
+  async function opsText(d: Device): Promise<string> {
+    const rows = await d.db.selectFrom('ops').select('payload').execute();
+    return rows.map((r) => r.payload).join('\n');
+  }
+
+  it('a patient erased while offline reaches the phone scrubbed, vouched by the erase in a later page', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc); // 4 ops, so the patient ops and the erase fall on different pages of 7
+    await addPatient(pc, 'pat-1', NAME);
+    for (let i = 0; i < 6; i += 1) {
+      await run(pc, {
+        type: 'product.upserted',
+        payload: { productId: `prod-x${String(i)}`, fields: { brandName: `Sim X${String(i)}` } },
+      });
+    }
+    await erase(pc, 'pat-1');
+    expect(await opsText(pc)).not.toContain('Nakato');
+    expect((await pc.engine.syncOnce()).blocked).toBeNull();
+    // Only the scrubbed payloads ever left the PC.
+    expect(JSON.stringify(relay.log)).not.toContain('Nakato');
+
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(relay.log.length);
+    expect(await opsText(phone)).not.toContain('Nakato');
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+    const before = await snapshot(phone.db);
+    await rebuildProjections(phone.db);
+    expect(await snapshot(phone.db)).toEqual(before);
+    // The eraser, a device that only saw the scrubbed ops, and a rebuild all agree.
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+    const pcBefore = await snapshot(pc.db);
+    await rebuildProjections(pc.db);
+    expect(await snapshot(pc.db)).toEqual(pcBefore);
+  });
+
+  it('a phone that holds the original scrubs it when the erase arrives', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    expect(await opsText(phone)).toContain('Nakato');
+    await erase(pc, 'pat-1');
+    await pc.engine.syncOnce();
+    expect((await phone.engine.syncOnce()).blocked).toBeNull();
+    expect(await opsText(phone)).not.toContain('Nakato');
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+  });
+
+  it('a scrubbed op with no erase at all is refused as tampering once everything is pulled', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    // Someone empties the patient's record on the relay without an erase.
+    const first = relay.log.find((o) => o.type === 'patient.upserted') as ChainedSyncOp;
+    const p = first.payload as { createdAt?: string };
+    first.payload = scrubbedUpsertPayload('pat-1', p.createdAt);
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'chain', opId: first.id, deviceId: 'dev-pc' });
+    // Stored as a placeholder (it holds no data) while waiting; the block stays every round.
+    expect((await phone.engine.syncOnce()).blocked).toMatchObject({ reason: 'chain' });
+  });
+
+  it('an erase that arrives in a later round clears a scrub that waited for it', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await erase(pc, 'pat-1');
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    // The relay hands out the PC's chain only up to before the erase (as a relay mid-compaction).
+    const at = relay.log.findIndex((o) => o.type === 'patient.erased');
+    const tail = relay.log.splice(at);
+    expect((await phone.engine.syncOnce()).blocked).toMatchObject({ reason: 'chain' });
+    expect(await phone.bus.pendingScrubs()).toHaveLength(2); // both upserts of the patient
+    // A device stopped mid-download is not reported as tampered, nor as valid: it is waiting.
+    const waiting = await verifyLedgerIntegrity(phone.db, { localDeviceId: 'dev-phone' });
+    expect(waiting).toMatchObject({ valid: false, hashChainErrors: [] });
+    expect(waiting.pendingScrubs.map((p) => p.deviceId)).toEqual(['dev-pc', 'dev-pc']);
+    relay.log.push(...tail);
+    expect((await phone.engine.syncOnce()).blocked).toBeNull();
+    expect(await phone.bus.pendingScrubs()).toEqual([]);
+    expect(await verifyLedgerIntegrity(phone.db)).toMatchObject({ valid: true });
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it('a forged erase cannot empty another patient: it vouches only for its own patient', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await addPatient(pc, 'pat-2', 'Sim Patient Okello');
+    await erase(pc, 'pat-1');
+    await pc.engine.syncOnce();
+    // Forge: the erase of pat-1 also names pat-2's record, which is emptied; the erase and every
+    // later op are re-hashed so each op's own hash and every link are consistent.
+    const log = relay.log;
+    const victim = log.find(
+      (o) =>
+        o.type === 'patient.upserted' &&
+        (o.payload as { patientId: string; createdAt?: string }).patientId === 'pat-2' &&
+        (o.payload as { createdAt?: string }).createdAt,
+    ) as ChainedSyncOp;
+    const createdAt = (victim.payload as { createdAt?: string }).createdAt;
+    victim.payload = scrubbedUpsertPayload('pat-2', createdAt);
+    const at = log.findIndex((o) => o.type === 'patient.erased');
+    const forged = log[at] as ChainedSyncOp;
+    const fp = forged.payload as { scrubbedOps: Record<string, string> };
+    fp.scrubbedOps[victim.id] = await patientScrubDigest('pat-2', createdAt);
+    for (let i = at; i < log.length; i += 1) {
+      const op = log[i] as ChainedSyncOp;
+      if (i > at) op.prevHash = (log[i - 1] as ChainedSyncOp).hash;
+      op.hash = await computeOpHash(op);
+    }
+    expect(canonicalJson(victim.payload)).not.toContain('Okello');
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'chain', opId: victim.id });
+  });
+
+  it('a forged erase cannot empty a record a device already holds', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await addPatient(pc, 'pat-1', NAME);
+    await addPatient(pc, 'pat-2', 'Sim Patient Okello');
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await erase(pc, 'pat-1');
+    await pc.engine.syncOnce();
+    const log = relay.log;
+    const victim = log.find(
+      (o) =>
+        o.type === 'patient.upserted' && (o.payload as { patientId: string }).patientId === 'pat-2',
+    ) as ChainedSyncOp;
+    const at = log.findIndex((o) => o.type === 'patient.erased');
+    const forged = log[at] as ChainedSyncOp;
+    (forged.payload as { scrubbedOps: Record<string, string> }).scrubbedOps[victim.id] =
+      await patientScrubDigest('pat-2', (victim.payload as { createdAt?: string }).createdAt);
+    forged.hash = await computeOpHash(forged);
+    await phone.engine.syncOnce();
+    const kept = await phone.db
+      .selectFrom('patients')
+      .select('name')
+      .where('id', '=', 'pat-2')
+      .executeTakeFirstOrThrow();
+    expect(kept.name).toBe('Sim Patient Okello');
+    expect(
+      (
+        await phone.db
+          .selectFrom('ops')
+          .select('payload')
+          .where('id', '=', victim.id)
+          .executeTakeFirstOrThrow()
+      ).payload,
+    ).toContain('Okello');
+  });
+
+  it('an edit made offline while the patient was erased elsewhere is erased too, before it is sent', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    // Offline: the phone adds an address while the PC erases the patient.
+    await run(phone, {
+      type: 'patient.upserted',
+      payload: { patientId: 'pat-1', fields: { address: 'Sim Secret Lane 9' } },
+    });
+    await erase(pc, 'pat-1');
+    for (const d of [pc, phone, pc, phone]) {
+      expect((await d.engine.syncOnce()).blocked).toBeNull();
+    }
+    for (const d of [pc, phone]) {
+      expect(await opsText(d)).not.toContain('Secret Lane');
+      expect(await verifyLedgerIntegrity(d.db, { localDeviceId: d.id })).toMatchObject({
+        valid: true,
+        pendingScrubs: [],
+      });
+      const row = await d.db
+        .selectFrom('patients')
+        .select(['name', 'address'])
+        .where('id', '=', 'pat-1')
+        .executeTakeFirstOrThrow();
+      expect(row).toEqual({ name: 'Erased patient', address: null });
+      expect(await d.db.selectFrom('pending_erasures').selectAll().execute()).toEqual([]);
+    }
+    // The phone erased its own edit before sending it: the relay never held the address.
+    expect(JSON.stringify(relay.log)).not.toContain('Secret Lane');
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+
+  it('a contact made on another device after the erase is not linked to the erased record', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await run(pc, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId: 'pat-1',
+        kind: 'contact',
+        granted: true,
+        how: 'verbal',
+        recordedAt: new Date(pc.clockMs).toISOString(),
+      },
+    });
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await erase(pc, 'pat-1');
+    phone.clockMs = pc.clockMs + 60_000; // sorts after the erase
+    await run(phone, {
+      type: 'patient.contacted',
+      payload: {
+        patientId: 'pat-1',
+        channel: 'sms',
+        templateId: 'general',
+        at: new Date(phone.clockMs).toISOString(),
+      },
+    });
+    for (const d of [pc, phone, pc]) await d.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+    for (const d of [pc, phone]) {
+      expect(await d.db.selectFrom('patient_contacts').selectAll().execute()).toEqual([]);
+      const row = await d.db
+        .selectFrom('patients')
+        .select('last_contacted_at')
+        .where('id', '=', 'pat-1')
+        .executeTakeFirstOrThrow();
+      expect(row.last_contacted_at).toBeNull();
+    }
+  });
+
+  it('withdrawing consent clears health data on every device, whatever order edits arrive in', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await addPatient(pc, 'pat-1', NAME);
+    await run(pc, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId: 'pat-1',
+        kind: 'records',
+        granted: true,
+        how: 'verbal',
+        recordedAt: new Date(pc.clockMs).toISOString(),
+      },
+    });
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    // Offline: the phone notes an allergy, then (later) the PC records the withdrawal.
+    await run(phone, {
+      type: 'patient.upserted',
+      payload: { patientId: 'pat-1', fields: { allergiesText: 'Sim penicillin' } },
+    });
+    pc.clockMs = phone.clockMs + 60_000;
+    await run(pc, {
+      type: 'patient.consent_recorded',
+      payload: {
+        patientId: 'pat-1',
+        kind: 'records',
+        granted: false,
+        how: 'verbal',
+        recordedAt: new Date(pc.clockMs).toISOString(),
+      },
+    });
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+    for (const d of [pc, phone]) {
+      const row = await d.db
+        .selectFrom('patients')
+        .select('allergies_text')
+        .where('id', '=', 'pat-1')
+        .executeTakeFirstOrThrow();
+      expect(row.allergies_text).toBeNull();
+    }
+    expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
+  });
+});

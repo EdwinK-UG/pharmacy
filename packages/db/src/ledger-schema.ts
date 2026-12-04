@@ -724,7 +724,66 @@ export interface RedactedOpsTable {
   payload_digest: string;
 }
 
+/**
+ * Where this device stands with one sync transport (ADR-025). Device-local state, NOT a projection:
+ * a rebuild leaves it alone. Keyed by device as well, because a backup copies every table: a
+ * ledger restored onto another device must not inherit the first device's push position.
+ */
+export interface SyncStateTable {
+  device_id: string;
+  /**
+   * Which relay (one log): `cloud:<url>:<licenceId>`, a LAN hub's id, ... A cursor is a position in
+   * ONE relay's log, so positions are kept per relay, never per transport kind.
+   */
+  relay_id: string;
+  /** `cloud`, `lan-hub`, ... (SyncTransport.kind), for display. */
+  transport: string;
+  /** The relay's opaque position after the last page fully applied here; null = from the start. */
+  pull_cursor: string | null;
+  /** Highest seq of THIS device's own chain the relay has accepted. */
+  pushed_seq: number;
+  /** ISO time of the last completed push and pull round. */
+  synced_at: string | null;
+}
+
+/**
+ * Device-local bookkeeping for sync (ADR-025), one row per key, not a projection:
+ *  - `replay_due`: other devices' ops were stored but the projections must be replayed to show
+ *    them (a replay is deferred to an idle moment); value = ISO time it became due.
+ *  - `clock_high:<deviceId>`: the highest PHYSICAL clock reading this device has written an op at
+ *    (ms). Remote ops raise the HLC, not this, so a phone with a fast clock does not make the PC
+ *    look wound back.
+ */
+export interface SyncLocalTable {
+  key: string;
+  value: string;
+}
+
+/**
+ * A clash two devices made while offline that sync resolved by rule, for the owner to check
+ * (ADR-025): two products given one barcode, two shelves given one code. A projection: derived from
+ * the ops in ledger order, rebuilt with them.
+ */
+export interface SyncConflictsTable {
+  /** The op that lost. */
+  op_id: string;
+  kind: 'barcode_code' | 'shelf_code';
+  /** The contested value (the barcode, the shelf code). */
+  code: string;
+  /** The row that keeps the code (barcode id, location id) and its product, if any. */
+  winner_id: string;
+  winner_product_id: string | null;
+  /** The row that did not get it. */
+  loser_id: string;
+  loser_product_id: string | null;
+  device_id: string;
+  at_hlc: string;
+}
+
 export interface LedgerDatabase {
+  sync_conflicts: SyncConflictsTable;
+  sync_state: SyncStateTable;
+  sync_local: SyncLocalTable;
   backup_status: BackupStatusTable;
   ledger_restores: LedgerRestoresTable;
   redacted_ops: RedactedOpsTable;
@@ -1644,6 +1703,41 @@ async function addShiftCashEvents(trx: Trx): Promise<void> {
   );
 }
 
+/** Sync position per device and relay, and sync bookkeeping (ADR-025). Device-local; no rebuild. */
+async function addSyncState(trx: Trx): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_state (
+      device_id TEXT NOT NULL,
+      relay_id TEXT NOT NULL,
+      transport TEXT NOT NULL,
+      pull_cursor TEXT,
+      pushed_seq INTEGER NOT NULL DEFAULT 0,
+      synced_at TEXT,
+      PRIMARY KEY (device_id, relay_id)
+    )
+  `.execute(trx);
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_local (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    )
+  `.execute(trx);
+  // A projection, but no ledger written before sync can hold a clash: no rebuild needed.
+  await sql`
+    CREATE TABLE IF NOT EXISTS sync_conflicts (
+      op_id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      code TEXT NOT NULL,
+      winner_id TEXT NOT NULL,
+      winner_product_id TEXT,
+      loser_id TEXT NOT NULL,
+      loser_product_id TEXT,
+      device_id TEXT NOT NULL,
+      at_hlc TEXT NOT NULL
+    )
+  `.execute(trx);
+}
+
 /**
  * PT1: retail patients, their contact log and `sales.patient_id` (ADR-024). New tables and one new
  * nullable column, so every step is repeatable. No old op is a patient op, so nothing to backfill.
@@ -1769,6 +1863,20 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     name: 'patients, patient_contacts and sales.patient_id (PT1)',
     up: addPatients,
     // No old op is a patient op or carries a patient id, so there is nothing to replay.
+  },
+  {
+    id: 10,
+    name: 'sync_state, sync_local and the sync_conflicts projection (SY1, ADR-025)',
+    // A preview build of SY1 once numbered this step 9: such a test database never ran PT1's
+    // step, so make sure of it here (every statement of it is repeatable).
+    up: async (trx) => {
+      await addPatients(trx);
+      await addSyncState(trx);
+    },
+    // Sync made some projection rules order-free (alert, expiry-answer and backup ties; a
+    // customer's creation time is always an ISO time): rebuild once so this device holds exactly
+    // what a device building from the same ops holds.
+    rebuildProjections: true,
   },
 ];
 
