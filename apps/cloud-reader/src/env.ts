@@ -31,6 +31,13 @@ export interface Env {
   USAGE?: KvLike;
   /** Phone link sessions (ADR-023): one SQLite-backed Durable Object per session. */
   LINKS?: DurableObjectNamespaceLike;
+  /** Cloud sync (ADR-025): one SQLite-backed Durable Object per pharmacy (licence id). */
+  SYNC?: DurableObjectNamespaceLike;
+  /** Cloud sync quotas (whole numbers; defaults sized for the free plan, see sync/tenant.ts). */
+  SYNC_TENANT_MAX_MB?: string;
+  SYNC_DAILY_UPLOAD_MB?: string;
+  SYNC_RATE_PER_DEVICE_MINUTE?: string;
+  SYNC_RATE_PER_TENANT_MINUTE?: string;
 }
 
 export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';

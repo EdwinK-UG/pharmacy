@@ -13,6 +13,7 @@ import {
   type CloudReadKind,
   requestBinding,
 } from '@dawa/cloud-reading';
+import { SYNC_PATHS } from '@dawa/sync';
 import { authorize, type Denied, type Granted } from './entitlement.js';
 import { readSettings, type Env, type Settings } from './env.js';
 import { INVOICE_PROMPT, MAX_TOKENS, PACK_PROMPT, PROMPT_VERSION } from './prompts.js';
@@ -32,6 +33,7 @@ import {
 } from './sanity.js';
 import { CORS, json } from './http.js';
 import { handleLink } from './link/routes.js';
+import { handleSync } from './sync/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
@@ -278,6 +280,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   }
   const settings = readSettings(env);
   try {
+    if (url.pathname.startsWith(SYNC_PATHS.prefix)) {
+      return await handleSync(request, env, settings, deps);
+    }
     if (url.pathname.startsWith(LINK_PATHS.prefix)) {
       return await handleLink(request, env, settings, deps);
     }
@@ -310,3 +315,5 @@ export default {
 
 /** The phone link's Durable Object class must be exported from the Worker's entry module. */
 export { LinkSession } from './link/session.js';
+/** Cloud sync's Durable Object class (ADR-025), likewise. */
+export { TenantSync } from './sync/tenant.js';

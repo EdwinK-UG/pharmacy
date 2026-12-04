@@ -35,24 +35,52 @@ if (!/compatibility_flags\s*=\s*\[[^\]]*"nodejs_compat"/.test(wranglerToml)) {
   );
   process.exit(1);
 }
-// The phone link's Durable Object (ADR-023) must be declared (binding and SQLite migration) for
-// production AND staging, and the class must be exported by the entry module.
+// The Durable Objects (phone link ADR-023, cloud sync ADR-025) must be declared (binding and
+// SQLite migration) for production AND staging, and each class must be exported by the entry module.
+const OBJECTS = [
+  { binding: 'LINKS', className: 'LinkSession', tag: 'v1-phone-link' },
+  { binding: 'SYNC', className: 'TenantSync', tag: 'v2-tenant-sync' },
+];
 for (const section of ['', 'env.staging.']) {
-  const bind = new RegExp(
-    `\\[\\[${section.replace('.', '\\.')}durable_objects\\.bindings\\]\\][^\\[]*name\\s*=\\s*"LINKS"[^\\[]*class_name\\s*=\\s*"LinkSession"`,
-  );
-  const migr = new RegExp(
-    `\\[\\[${section.replace('.', '\\.')}migrations\\]\\][^\\[]*new_sqlite_classes\\s*=\\s*\\[[^\\]]*"LinkSession"`,
-  );
-  if (!bind.test(wranglerToml) || !migr.test(wranglerToml)) {
-    console.error(
-      `[cloud-reader] FAILED: wrangler.toml must declare the LINKS Durable Object binding and its new_sqlite_classes migration under [${section || 'top level'}]`,
+  const esc = section.replace('.', '\\.');
+  for (const o of OBJECTS) {
+    const bind = new RegExp(
+      `\\[\\[${esc}durable_objects\\.bindings\\]\\][^\\[]*name\\s*=\\s*"${o.binding}"[^\\[]*class_name\\s*=\\s*"${o.className}"`,
     );
+    const migr = new RegExp(
+      `\\[\\[${esc}migrations\\]\\][^\\[]*tag\\s*=\\s*"${o.tag}"[^\\[]*new_sqlite_classes\\s*=\\s*\\[[^\\]]*"${o.className}"`,
+    );
+    if (!bind.test(wranglerToml) || !migr.test(wranglerToml)) {
+      console.error(
+        `[cloud-reader] FAILED: wrangler.toml must declare the ${o.binding} Durable Object binding and its ${o.tag} new_sqlite_classes migration under [${section || 'top level'}]`,
+      );
+      process.exit(1);
+    }
+  }
+}
+for (const o of OBJECTS) {
+  if (!new RegExp(`export\\s*{[^}]*${o.className}`).test(code)) {
+    console.error(`[cloud-reader] FAILED: the bundle does not export the ${o.className} class`);
     process.exit(1);
   }
 }
-if (!/export\s*{[^}]*LinkSession/.test(code)) {
-  console.error('[cloud-reader] FAILED: the bundle does not export the LinkSession class');
+// Production must never accept the test licence; staging never binds
+// production resources (the production KV namespace id appears once, outside [env.staging]).
+const stagingAt = wranglerToml.indexOf('[env.staging]');
+const prodPart = wranglerToml.slice(0, stagingAt);
+const stagingPart = wranglerToml.slice(stagingAt);
+if (!/^ALLOW_TEST_LICENCE\s*=\s*"false"/m.test(prodPart)) {
+  console.error('[cloud-reader] FAILED: production must set ALLOW_TEST_LICENCE = "false"');
+  process.exit(1);
+}
+for (const id of prodPart.match(/\bid\s*=\s*"([0-9a-f]{32})"/g) ?? []) {
+  if (stagingPart.includes(id.replace(/^.*"([0-9a-f]{32})"$/, '$1'))) {
+    console.error('[cloud-reader] FAILED: staging binds a production KV namespace');
+    process.exit(1);
+  }
+}
+if (/pattern\s*=\s*"reader\.dawatill\.app"/.test(stagingPart)) {
+  console.error('[cloud-reader] FAILED: staging claims the production address');
   process.exit(1);
 }
 if (/sk-ant-[A-Za-z0-9_-]{10,}/.test(code)) {

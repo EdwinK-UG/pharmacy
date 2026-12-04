@@ -1,0 +1,286 @@
+import {
+  createDeviceProof,
+  generateDeviceKeyPair,
+  newProofNonce,
+  type LicenceBody,
+} from '@dawa/licensing';
+import {
+  SYNC_DEVICE_HEADER,
+  SYNC_LICENCE_HEADER,
+  SYNC_PROOF_PURPOSE,
+  createCloudTransport,
+  memoryStateStore,
+  syncRequestBinding,
+  toB64u,
+  type CloudSyncTransport,
+} from '@dawa/sync';
+import type { DurableObjectNamespaceLike, Env } from '../env.js';
+import { handleRequest } from '../index.js';
+import {
+  NOW,
+  device,
+  harness,
+  licenceBody,
+  signed,
+  vendor,
+  type Harness,
+} from '../test-helpers.js';
+import { TenantSync, type SyncDurableObjectState, type SyncSocketLike } from './tenant.js';
+
+export const TENANT = 'lic_PILOTONE0001';
+export const device2 = generateDeviceKeyPair();
+export const SECRETS: Record<string, string> = {
+  'dev-1': device.secretKeyHex,
+  'dev-2': device2.secretKeyHex,
+};
+
+/** A licence with cloud sync and two tills (made-up pharmacy). */
+export function syncLicence(over: Partial<LicenceBody> = {}): string {
+  const base = licenceBody();
+  return signed({
+    features: ['pos', 'cloud-sync'],
+    devices: [
+      ...base.devices,
+      {
+        deviceId: 'dev-2',
+        pubKey: device2.publicKeyHex,
+        fingerprintHash: 'b'.repeat(64),
+        activatedAt: '2026-12-01T08:00:00Z',
+      },
+    ],
+    ...over,
+  });
+}
+
+export type FakeSocket = SyncSocketLike & {
+  sent: Record<string, unknown>[];
+  closed: string | null;
+};
+
+/** A Map-backed Durable Object state with ordered `list({ prefix, start, limit })`. */
+export function fakeSyncState(): SyncDurableObjectState & {
+  map: Map<string, unknown>;
+  alarm: number | null;
+  sockets: FakeSocket[];
+} {
+  const map = new Map<string, unknown>();
+  const sockets: FakeSocket[] = [];
+  const state = {
+    map,
+    alarm: null as number | null,
+    sockets,
+    storage: {
+      get: <T>(k: string) => Promise.resolve(map.get(k) as T | undefined),
+      put: <T>(k: string, v: T) => {
+        map.set(k, v);
+        return Promise.resolve();
+      },
+      delete: (k: string | string[]) => {
+        for (const key of Array.isArray(k) ? k : [k]) map.delete(key);
+        return Promise.resolve();
+      },
+      list: <T>(o: { prefix: string; start?: string; limit?: number }) => {
+        const rows = [...map.entries()]
+          .filter(([k]) => k.startsWith(o.prefix) && (o.start === undefined || k >= o.start))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .slice(0, o.limit ?? Infinity) as [string, T][];
+        return Promise.resolve(new Map(rows));
+      },
+      setAlarm: (t: number) => {
+        state.alarm = t;
+        return Promise.resolve();
+      },
+      getAlarm: () => Promise.resolve(state.alarm),
+    },
+    acceptWebSocket: (ws: SyncSocketLike) => void sockets.push(ws as FakeSocket),
+    getWebSockets: () => sockets.filter((s) => s.closed === null),
+  };
+  return state;
+}
+
+export function fakeSocket(): FakeSocket {
+  let att: unknown = null;
+  const s: FakeSocket = {
+    sent: [],
+    closed: null,
+    send: (d: string) => void s.sent.push(JSON.parse(d) as Record<string, unknown>),
+    close: (_c?: number, reason?: string) => void (s.closed = reason ?? 'closed'),
+    serializeAttachment: (v: unknown) => void (att = v),
+    deserializeAttachment: () => att,
+  };
+  return s;
+}
+
+/** `new WebSocketPair()` for tests: [client, server]. */
+export function installWebSocketPair(): void {
+  (globalThis as Record<string, unknown>).WebSocketPair = function WebSocketPair() {
+    return { 0: fakeSocket(), 1: fakeSocket() };
+  };
+}
+
+export interface SyncNamespace extends DurableObjectNamespaceLike {
+  objects: Map<string, TenantSync>;
+  states: Map<string, ReturnType<typeof fakeSyncState>>;
+  /** Resolves pending long-polls instead of waiting 25 seconds. */
+  timers: (() => void)[];
+}
+
+export function fakeSyncNamespace(clock: { now: number }, env: () => Env): SyncNamespace {
+  const objects = new Map<string, TenantSync>();
+  const states = new Map<string, ReturnType<typeof fakeSyncState>>();
+  const timers: (() => void)[] = [];
+  return {
+    objects,
+    states,
+    timers,
+    idFromName: (name) => name,
+    get(id) {
+      const name = id as string;
+      let o = objects.get(name);
+      if (!o) {
+        const st = fakeSyncState();
+        states.set(name, st);
+        o = new TenantSync(
+          st,
+          env(),
+          () => clock.now,
+          () => new Promise<void>((r) => timers.push(r)),
+          () => new Response(null, { status: 200, headers: { 'x-switched': 'websocket' } }),
+        );
+        objects.set(name, o);
+      }
+      const obj = o;
+      return { fetch: (r: Request) => obj.fetch(r) };
+    },
+  };
+}
+
+export interface SyncRig {
+  h: Harness;
+  clock: { now: number };
+  ns: SyncNamespace;
+  env: Env;
+  /** Sends a request through the Worker entry, adding content-length like a real client. */
+  send(request: Request): Promise<Response>;
+  /** A signed sync request. */
+  req(opts: SignedOpts): Promise<Request>;
+  /** A cloud transport for `deviceId`, talking to this Worker in-process. */
+  client(
+    deviceId: 'dev-1' | 'dev-2',
+    syncKey: Uint8Array,
+    licence?: string,
+  ): Promise<CloudSyncTransport>;
+}
+
+export interface SignedOpts {
+  method?: string;
+  path: string;
+  body?: Uint8Array;
+  licence?: string | null;
+  deviceId?: string;
+  secret?: string;
+  at?: number;
+  nonce?: string;
+  /** Sign for a different body or path than the one sent. */
+  bindTo?: { path?: string; body?: Uint8Array };
+  /** Leave the proof out. */
+  noProof?: boolean;
+  /** Leave content-length out (a chunked body). */
+  chunked?: boolean;
+}
+
+export function syncRig(over: Partial<Env> = {}): SyncRig {
+  const clock = { now: NOW };
+  const h = harness();
+  h.deps.now = () => clock.now;
+  let env: Env = {};
+  const ns = fakeSyncNamespace(clock, () => env);
+  env = { LICENCE_PUBLIC_KEYS: vendor.publicKeyHex, SYNC: ns, ...over };
+  const send = (request: Request) => handleRequest(request, env, h.deps);
+  const req = async (o: SignedOpts): Promise<Request> => {
+    const method = o.method ?? 'GET';
+    const body = o.body;
+    const deviceId = o.deviceId ?? 'dev-1';
+    const headers: Record<string, string> = {};
+    const licence = o.licence === undefined ? syncLicence() : o.licence;
+    if (licence !== null) headers[SYNC_LICENCE_HEADER] = toB64u(new TextEncoder().encode(licence));
+    if (!o.noProof) {
+      const bind = await syncRequestBinding(
+        method,
+        o.bindTo?.path ?? o.path,
+        o.bindTo?.body ?? body ?? new Uint8Array(0),
+      );
+      headers[SYNC_DEVICE_HEADER] = createDeviceProof({
+        deviceId,
+        secretKeyHex: o.secret ?? SECRETS[deviceId] ?? device.secretKeyHex,
+        licenceId: (JSON.parse(licence ?? '{}') as { licenceId?: string }).licenceId ?? TENANT,
+        purpose: SYNC_PROOF_PURPOSE,
+        nowMs: o.at ?? clock.now,
+        bind,
+        nonce: o.nonce ?? newProofNonce(),
+      });
+    }
+    if (body && !o.chunked) headers['content-length'] = String(body.length);
+    const init: RequestInit & { duplex?: 'half' } = { method, headers };
+    if (body) {
+      init.body = o.chunked
+        ? new ReadableStream({
+            start(c) {
+              c.enqueue(body);
+              c.close();
+            },
+          })
+        : (body as Uint8Array<ArrayBuffer>);
+      if (o.chunked) init.duplex = 'half';
+    }
+    return new Request(`https://reader.test${o.path}`, init);
+  };
+  return {
+    h,
+    clock,
+    ns,
+    get env() {
+      return env;
+    },
+    send,
+    req,
+    async client(deviceId, syncKey, licence = syncLicence()) {
+      const t = createCloudTransport({
+        baseUrl: 'https://reader.test',
+        state: memoryStateStore(),
+        fetch: async (r) => {
+          // Add the length a real client sends on the wire.
+          const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
+          const headers = new Headers(r.headers);
+          if (body) headers.set('content-length', String(body.length));
+          const init: RequestInit = { method: r.method, headers };
+          if (body) init.body = body as Uint8Array<ArrayBuffer>;
+          return send(new Request(r.url, init));
+        },
+        now: () => clock.now,
+        sleep: () => Promise.resolve(),
+        autoRetry: false,
+        maxAttempts: 1,
+      });
+      const parsed = JSON.parse(licence) as LicenceBody;
+      await t.init({
+        syncKey,
+        licenceJson: licence,
+        licence: parsed,
+        deviceId,
+        signer: (purpose, bind) =>
+          Promise.resolve(
+            createDeviceProof({
+              deviceId,
+              secretKeyHex: SECRETS[deviceId] ?? '',
+              licenceId: parsed.licenceId,
+              purpose,
+              nowMs: clock.now,
+              bind,
+            }),
+          ),
+      });
+      return t;
+    },
+  };
+}

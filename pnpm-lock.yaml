@@ -232,6 +232,9 @@ importers:
       '@dawa/licensing':
         specifier: workspace:*
         version: link:../../packages/licensing
+      '@dawa/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
 
   apps/desktop:
     devDependencies:
@@ -431,7 +434,11 @@ importers:
 
   packages/search: {}
 
-  packages/sync: {}
+  packages/sync:
+    dependencies:
+      '@dawa/licensing':
+        specifier: workspace:*
+        version: link:../licensing
 
   packages/ui: {}
 
