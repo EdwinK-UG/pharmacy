@@ -7,6 +7,8 @@ import {
   quickAddProduct,
   searchPatients,
   ROLE_LABELS,
+  dropCheckpoint,
+  takeCheckpoint,
   toKampalaIsoDate,
   verifyLedgerIntegrity,
   type ExpiryBannerTier,
@@ -306,7 +308,13 @@ function AppShell() {
       >;
       __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
       __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
-      __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{ ops: number; ms: number }>;
+      __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
+        ops: number;
+        ms: number;
+        fullMs: number;
+        checkpointMs: number;
+        fromCheckpointMs: number;
+      }>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
@@ -577,14 +585,26 @@ function AppShell() {
         .selectFrom('ops')
         .select((eb) => eb.fn.countAll<number>().as('n'))
         .executeTakeFirstOrThrow();
-      await db
-        .insertInto('sync_local')
-        .values({ key: 'replay_due', value: new Date().toISOString() })
-        .onConflict((oc) => oc.column('key').doNothing())
-        .execute();
-      const t0 = performance.now();
+      const markDue = () =>
+        db
+          .insertInto('sync_local')
+          .values({ key: 'replay_due', value: new Date().toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      // A full replay (no checkpoint), then taking a checkpoint, then a replay from it.
+      await db.transaction().execute((trx) => dropCheckpoint(trx));
+      await markDue();
+      let t0 = performance.now();
       await bus.replayIfDue();
-      return { ops: Number(ops.n), ms: Math.round(performance.now() - t0) };
+      const fullMs = Math.round(performance.now() - t0);
+      t0 = performance.now();
+      await takeCheckpoint(db);
+      const checkpointMs = Math.round(performance.now() - t0);
+      await markDue();
+      t0 = performance.now();
+      await bus.replayIfDue();
+      const fromCheckpointMs = Math.round(performance.now() - t0);
+      return { ops: Number(ops.n), ms: fullMs, fullMs, checkpointMs, fromCheckpointMs };
     };
     win.__DAWA_TEST_SEED_20K__ = async (o) => {
       const handle = await getAppLedger();

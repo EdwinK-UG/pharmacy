@@ -451,15 +451,33 @@ PR).
 - **Erasure on request** over sync: see §2 (scrubbed ops vouched by their erase, kept as pending
   until it arrives, a forged erase refused).
 - **Replay timing.** The deferred replay runs at an idle moment (§6), after **Sync now** when no
-  cart is open, and after each shift close. `e2e/performance.spec.ts` (opt-in performance job)
-  times one full replay of the 20,000-product, two-year reference ledger in the browser and prints
-  `[PERF_SYNC_REPLAY]`. The pilot PC and phone figures go in RUNBOOK §16 [VALIDATE]; if a replay
-  on the phone is longer than a customer can wait, the next step is checkpointed replay (below).
-- **Checkpointed replay: not built.** A replay starting from a projection snapshot before the
-  earliest late op needs a copy of every projection table per checkpoint (written while selling,
-  and as large as the projections themselves) and a second code path that must equal a full rebuild.
-  With late non-commuting ops at about 6 % of deliveries and every replay held for an idle till, the
-  measured cost does not justify that yet. Revisit if the pilot measurements say otherwise.
+  cart is open, and after each shift close. Measured in Chromium on the 20,000-product, two-year
+  reference ledger (98,321 ops; `e2e/performance.spec.ts`, `[PERF_SYNC_REPLAY]`, in a slow CI-like
+  container): a **full** replay took **252 s**. Far over the budget even at an idle moment, so a
+  replay normally starts from a checkpoint (below). __CKPT_NUMBERS__ The pilot PC and phone figures
+  go in RUNBOOK §16 [VALIDATE].
+- **Checkpointed replay (blocking for switching sync on).** A checkpoint is a copy of every
+  projection table (`PROJECTION_TABLES`, as `ckpt_<table>`), taken in one transaction at an idle
+  moment once 300 ops have been written since the last (and after each shift close), never while a
+  replay is due. Its record in `sync_local` holds the (hlc, id) of the newest op it reflects, that
+  op's stored hash, the schema version and the projection-rules version (`PROJECTION_VERSION`,
+  bumped with any change to how an op is applied). A replay puts the copy back and re-applies only
+  the ops after its position; it falls back to a full replay whenever the copy cannot be vouched
+  for. Rules:
+  - **Equivalence**: an op that sorts before the checkpoint's position is missing from it, so its
+    arrival drops the checkpoint. `sync-checkpoint.test.ts` runs the random sim (three profiles,
+    one with patients, consent and erasures; replay now and deferred; 10 seeds each) with
+    checkpoints taken at random moments and checks every device equals a full rebuild, and that
+    the checkpoint path ran. A negative control (not dropping it on an earlier op) fails it.
+  - **Erasure**: a `patient.erased` or a withdrawn "keep records" consent newer than the checkpoint
+    drops it (tables and record), so no copy of the projections outlives an erasure; the test
+    erases, takes a newer checkpoint, forces a replay from it and finds the data in no table.
+  - **Invalidation**: a backup restore drops it; another schema version or projection version, a
+    missing table, or a different op or hash at its position makes it unusable (dropped, full
+    replay); a relay `reset` drops it. Backups never include `ckpt_*` tables.
+  - **Integrity**: the checkpoint is local state and is never read by the integrity check, which
+    always verifies the whole chain and recomputes stock from the movements. A copy can only change
+    where a replay starts, never what counts as valid.
 - **Documentation:** RUNBOOK §16 (adding a phone, every day, troubleshooting), LICENSING.md
   (cloud sync and seats).
 
@@ -512,7 +530,8 @@ Implements PLAN §3.4 as written, with these refinements:
   - measured with the `day` profile (two devices, a trading day of mostly sales from batches, alert
     cycles, deliveries, wholesale, a few no-stock sales and voids, syncing every few actions):
     **6 % of deliveries** need a replay (17 of 281). The test fails above 25 %;
-  - periodic projection checkpoints were considered in SY4 and not built (§7).
+  - a replay normally starts from a projection checkpoint taken at an idle moment, so it re-applies
+    only the ops since then (§7).
 - Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
   tests; a wrong footprint would make devices diverge. The randomised test and the automated
   negative controls are the guard.

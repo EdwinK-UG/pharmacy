@@ -37,7 +37,13 @@ declare global {
       days: number;
       salesPerDay: number;
     }) => Promise<{ name: string; barcode: string }[]>;
-    __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{ ops: number; ms: number }>;
+    __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
+      ops: number;
+      ms: number;
+      fullMs: number;
+      checkpointMs: number;
+      fromCheckpointMs: number;
+    }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
     __perfScan?: (codes: string[]) => Promise<number[]>;
   }

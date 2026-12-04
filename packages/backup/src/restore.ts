@@ -1,4 +1,5 @@
 import {
+  dropCheckpoint,
   finishPendingErasures,
   rebuildProjections,
   SYSTEM_PRINCIPAL_ID,
@@ -76,6 +77,8 @@ export async function replaceDatabase(
     // relay holds, even of this device's own chain): sync starts over, which is idempotent
     // (ADR-025 §7). Written after the backup's digest was checked, in the same transaction.
     await trx.deleteFrom('sync_state').execute();
+    // A projection checkpoint of the replaced ledger must never be a starting point here.
+    await dropCheckpoint(trx);
     if (record) await writeRestoreRows(trx, snap.meta, record);
   };
   let summary!: Omit<ReplaceSummary, 'integrity'> & { integrity: LedgerIntegrityReport | null };

@@ -1405,7 +1405,12 @@ export function RetailPos({
     await loadPosView();
     // A till that is never idle for long still shows the other devices' changes at each shift
     // close (ADR-025): the Z report is done and no cart is open.
-    void getSyncService()?.replayIfIdle(true);
+    void (async () => {
+      const service = getSyncService();
+      if (!service) return;
+      await service.replayIfIdle(true);
+      await service.checkpointIfIdle(true);
+    })();
   };
 
   const requestVoidSale = (sale: RecentSaleRecord) => {

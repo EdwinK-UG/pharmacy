@@ -11,7 +11,7 @@
  * Nothing here decides what is applied: the engine and the core's verified ingest do. A failed round
  * (no internet, the relay down) only marks the status "offline" and is retried; selling never waits.
  */
-import type { CommandBus } from '@dawa/core';
+import { checkpointPosition, takeCheckpoint, type CommandBus } from '@dawa/core';
 import { SyncEngine, type OpRelay, type SyncBlock } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
@@ -60,6 +60,8 @@ const OFF: SyncStatus = {
 const INTERVAL_MS = 20_000;
 /** A deferred replay older than this runs at the next moment with no open cart. */
 export const STALE_REPLAY_MS = 15 * 60_000;
+/** A new projection checkpoint is taken at an idle moment once this many ops are past the last. */
+export const CHECKPOINT_EVERY_OPS = 300;
 const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
@@ -158,7 +160,9 @@ export class SyncService {
       if (document.visibilityState === 'visible' && navigator.onLine) void this.run();
     }, INTERVAL_MS);
     // A due replay is checked often: it waits for the till to be free, not for the next round.
-    const replayTimer = setInterval(() => void this.replayIfIdle(), 5_000);
+    const replayTimer = setInterval(() => {
+      void this.replayIfIdle().then((ran) => (ran ? undefined : this.checkpointIfIdle()));
+    }, 5_000);
     this.stopFns.push(() => clearInterval(replayTimer));
     const onOnline = () => void this.run();
     const onVisible = () => {
@@ -276,6 +280,29 @@ export class SyncService {
     } finally {
       publish({ replaying: false, replayPending: false });
     }
+  }
+
+  /**
+   * Takes a projection checkpoint at an idle moment when the last one is missing or far behind
+   * (ADR-025 §7), so a later replay re-applies hours of ops, not the whole ledger. Returns true when
+   * it took one.
+   */
+  async checkpointIfIdle(asked = false): Promise<boolean> {
+    if (this.stopped) return false;
+    const idle = this.deps.isIdle ?? (asked ? () => !cartIsOpen() : tillIsIdle);
+    if (!idle()) return false;
+    const at = await checkpointPosition(this.deps.db);
+    if (at) {
+      const behind = await this.deps.db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .where((eb) =>
+          eb.or([eb('hlc', '>', at.hlc), eb.and([eb('hlc', '=', at.hlc), eb('id', '>', at.id)])]),
+        )
+        .executeTakeFirstOrThrow();
+      if (Number(behind.n) < CHECKPOINT_EVERY_OPS) return false;
+    }
+    return takeCheckpoint(this.deps.db);
   }
 
   /** How long the deferred replay has been due (0 when none is). */

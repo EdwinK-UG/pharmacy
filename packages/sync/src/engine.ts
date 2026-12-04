@@ -235,6 +235,8 @@ export class SyncEngine {
       });
       report.pulled += page.ops.length;
       if (page.reset) {
+        // A rebuilt or compacted relay: start future replays from scratch too (ADR-025 §7).
+        await this.bus.discardCheckpoint();
         // Another log (the relay was compacted or rebuilt): what it holds of this device's chain
         // may be less than this device last sent. An empty push asks; send again from there.
         const { acceptedSeq } = await this.relay.push(this.deviceId, []);

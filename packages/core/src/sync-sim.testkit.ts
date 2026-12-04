@@ -97,7 +97,15 @@ export async function allOps(db: Kysely<LedgerDatabase>): Promise<Op[]> {
 }
 
 /** Tables that are device-local state, not projections of the ledger. */
-const NOT_PROJECTIONS = new Set(['ops', 'parked_carts', 'sync_state', 'sync_local']);
+// Device-local state, not derived from the ops: positions, marks, the upkeep queue of owed
+// erasures, and the projection checkpoint (`ckpt_*`, a local copy).
+const NOT_PROJECTIONS = new Set([
+  'ops',
+  'parked_carts',
+  'sync_state',
+  'sync_local',
+  'pending_erasures',
+]);
 
 /**
  * Every projection table, every row, sorted: two devices that converged give equal snapshots.
@@ -112,7 +120,7 @@ export async function projectionSnapshot(
   `.execute(db);
   const out: Record<string, string[]> = {};
   for (const { name } of tables.rows) {
-    if (NOT_PROJECTIONS.has(name)) continue;
+    if (NOT_PROJECTIONS.has(name) || name.startsWith('ckpt_')) continue;
     const rows = await sql<Record<string, unknown>>`SELECT * FROM ${sql.table(name)}`.execute(db);
     out[name] = rows.rows.map((r) => JSON.stringify(r)).sort();
   }

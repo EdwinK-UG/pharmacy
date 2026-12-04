@@ -16,7 +16,7 @@ import {
   normaliseSearchName,
   scrubbedUpsertPayload,
 } from './patients.js';
-import { SCRUB_PENDING_PREFIX } from './sync-order.js';
+import { compareOpOrder, SCRUB_PENDING_PREFIX } from './sync-order.js';
 import {
   EXPIRY_TIER_RANK,
   validateOpPayload,
@@ -2331,6 +2331,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .where('erased_at', 'is', null)
         .execute();
       if (p.kind === 'records' && !p.granted) {
+        await dropCheckpointIfOlderThan(trx, op);
         // Withdrawing "keep my records" stops the processing of health data: the four health
         // fields are cleared in the same step. Each clear is a last-writer-wins write of its own
         // field (ADR-025): an older edit from another device that arrives later cannot bring the
@@ -2425,6 +2426,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .where('id', '=', p.patientId)
         .execute();
       await trx.deleteFrom('patient_contacts').where('patient_id', '=', p.patientId).execute();
+      await dropCheckpointIfOlderThan(trx, op);
       // The field times came from the original payloads here but from the placeholders on a
       // device that only ever saw them scrubbed (and on a rebuild): drop them so every device
       // holds the same. An erased patient takes no further edits, so nothing needs them.
@@ -2835,74 +2837,234 @@ export async function rebuildProjections(
  * caller's transaction. `rebuildProjections` and the sync ingest (when ops arrive out of order,
  * ADR-025) share it, so there is exactly one canonical order.
  */
-export async function replayProjections(trx: Transaction<LedgerDatabase>): Promise<number> {
-  {
-    await trx.deleteFrom('sync_conflicts').execute();
-    await trx.deleteFrom('redacted_ops').execute();
-    await trx.deleteFrom('ledger_restores').execute();
-    await trx.deleteFrom('backup_status').execute();
-    await trx.deleteFrom('eula_acceptances').execute();
-    await trx.deleteFrom('licence_state').execute();
-    await trx.deleteFrom('duty_sessions').execute();
-    await trx.deleteFrom('role_permissions').execute();
-    await trx.deleteFrom('users').execute();
-    await trx.deleteFrom('notification_outbox_alerts').execute();
-    await trx.deleteFrom('notification_outbox').execute();
-    await trx.deleteFrom('notification_prefs').execute();
-    await trx.deleteFrom('alert_reads').execute();
-    await trx.deleteFrom('expiry_acks').execute();
-    await trx.deleteFrom('patient_contacts').execute();
-    await trx.deleteFrom('patients').execute();
-    await trx.deleteFrom('alerts').execute();
-    await trx.deleteFrom('alert_rules').execute();
-    await trx.deleteFrom('shift_cash_events').execute();
-    await trx.deleteFrom('wholesale_cash_refunds').execute();
-    await trx.deleteFrom('compliance_overrides').execute();
-    await trx.deleteFrom('signed_orders').execute();
-    await trx.deleteFrom('customer_ledger').execute();
-    await trx.deleteFrom('credit_note_lines').execute();
-    await trx.deleteFrom('sales_documents').execute();
-    await trx.deleteFrom('price_list_items').execute();
-    await trx.deleteFrom('price_lists').execute();
-    await trx.deleteFrom('customers').execute();
-    await trx.deleteFrom('settings').execute();
-    await trx.deleteFrom('supplier_payables').execute();
-    await trx.deleteFrom('supplier_import_templates').execute();
-    await trx.deleteFrom('supplier_aliases').execute();
-    await trx.deleteFrom('grn_lines').execute();
-    await trx.deleteFrom('grns').execute();
-    await trx.deleteFrom('shifts').execute();
-    await trx.deleteFrom('payments').execute();
-    await trx.deleteFrom('sale_lines').execute();
-    await trx.deleteFrom('sales').execute();
-    await trx.deleteFrom('opening_count_entries').execute();
-    await trx.deleteFrom('opening_count_sections').execute();
-    await trx.deleteFrom('unallocated_stock_movements').execute();
-    await trx.deleteFrom('stock_levels').execute();
-    await trx.deleteFrom('stock_movements').execute();
-    await trx.deleteFrom('batches').execute();
-    await trx.deleteFrom('product_barcodes').execute();
-    await trx.deleteFrom('product_units').execute();
-    await trx.deleteFrom('products').execute();
-    await trx.deleteFrom('generics').execute();
-    await trx.deleteFrom('suppliers').execute();
-    await trx.deleteFrom('locations').execute();
-    await trx.deleteFrom('entity_field_hlc').execute();
-
-    const rows = await trx
-      .selectFrom('ops')
-      .selectAll()
-      .orderBy('hlc', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
-
-    for (const row of rows) {
-      await applyOpToProjections(trx, rowToOp(row));
-    }
-    // Every stored op is now shown: a replay sync deferred is no longer due.
-    await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
-    return rows.length;
+export async function replayProjections(
+  trx: Transaction<LedgerDatabase>,
+  options: {
+    /**
+     * Start from the projection checkpoint when it is usable (sync's deferred replay, ADR-025 §7),
+     * instead of from op 1. A full rebuild never does.
+     */
+    fromCheckpoint?: boolean;
+  } = {},
+): Promise<number> {
+  const from = options.fromCheckpoint ? await restoreCheckpoint(trx) : null;
+  if (!from) {
+    for (const t of PROJECTION_TABLES) await trx.deleteFrom(t).execute();
   }
+  let q = trx.selectFrom('ops').selectAll();
+  if (from) {
+    q = q.where((eb) =>
+      eb.or([eb('hlc', '>', from.hlc), eb.and([eb('hlc', '=', from.hlc), eb('id', '>', from.id)])]),
+    );
+  }
+  const rows = await q.orderBy('hlc', 'asc').orderBy('id', 'asc').execute();
+  for (const row of rows) {
+    await applyOpToProjections(trx, rowToOp(row));
+  }
+  // Every stored op is now shown: a replay sync deferred is no longer due.
+  await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
+  return rows.length;
+}
+
+/**
+ * Every projection table, in the order a full replay empties them (dependents first). A projection
+ * checkpoint copies exactly these (ADR-025 §7).
+ */
+export const PROJECTION_TABLES = [
+  'sync_conflicts',
+  'redacted_ops',
+  'ledger_restores',
+  'backup_status',
+  'eula_acceptances',
+  'licence_state',
+  'duty_sessions',
+  'role_permissions',
+  'users',
+  'notification_outbox_alerts',
+  'notification_outbox',
+  'notification_prefs',
+  'alert_reads',
+  'expiry_acks',
+  'patient_contacts',
+  'patients',
+  'alerts',
+  'alert_rules',
+  'shift_cash_events',
+  'wholesale_cash_refunds',
+  'compliance_overrides',
+  'signed_orders',
+  'customer_ledger',
+  'credit_note_lines',
+  'sales_documents',
+  'price_list_items',
+  'price_lists',
+  'customers',
+  'settings',
+  'supplier_payables',
+  'supplier_import_templates',
+  'supplier_aliases',
+  'grn_lines',
+  'grns',
+  'shifts',
+  'payments',
+  'sale_lines',
+  'sales',
+  'opening_count_entries',
+  'opening_count_sections',
+  'unallocated_stock_movements',
+  'stock_levels',
+  'stock_movements',
+  'batches',
+  'product_barcodes',
+  'product_units',
+  'products',
+  'generics',
+  'suppliers',
+  'locations',
+  'entity_field_hlc',
+] as const;
+
+/**
+ * The version of the projection rules. Bump it whenever how an op is applied changes: a checkpoint
+ * stamped with another version is never used (other rules built it).
+ */
+export const PROJECTION_VERSION = 1;
+
+const CHECKPOINT_KEY = 'projection_checkpoint';
+
+/** How many replays started from a checkpoint in this process (tests check the path ran). */
+export const checkpointStats = { restores: 0 };
+
+interface CheckpointMeta {
+  hlc: string;
+  id: string;
+  /** The stored hash of the op at that position: if it changed, the checkpoint is not trusted. */
+  hash: string;
+  schemaVersion: number;
+  projectionVersion: number;
+  takenAt: string;
+}
+
+const ckptTable = (t: string) => sql.table(`ckpt_${t}`);
+
+async function readCheckpointMeta(trx: DbOrTrx): Promise<CheckpointMeta | null> {
+  const row = await trx
+    .selectFrom('sync_local')
+    .select('value')
+    .where('key', '=', CHECKPOINT_KEY)
+    .executeTakeFirst();
+  if (!row) return null;
+  try {
+    return JSON.parse(row.value) as CheckpointMeta;
+  } catch {
+    return null;
+  }
+}
+
+/** Where the checkpoint stands (its (hlc, id)), or null when there is none. */
+export async function checkpointPosition(
+  trx: DbOrTrx,
+): Promise<{ hlc: string; id: string } | null> {
+  const m = await readCheckpointMeta(trx);
+  return m ? { hlc: m.hlc, id: m.id } : null;
+}
+
+/** Removes the checkpoint: its tables (zeroed on disk by `secure_delete`) and its record. */
+export async function dropCheckpoint(trx: DbOrTrx): Promise<void> {
+  for (const t of PROJECTION_TABLES) {
+    await sql`DROP TABLE IF EXISTS ${ckptTable(t)}`.execute(trx);
+  }
+  await trx.deleteFrom('sync_local').where('key', '=', CHECKPOINT_KEY).execute();
+}
+
+/**
+ * Drops the checkpoint when it is older than `op`. An erasure or a withdrawn consent must not
+ * survive in a copy of the projections taken before it (ADR-024 section 6).
+ */
+async function dropCheckpointIfOlderThan(trx: DbOrTrx, op: Pick<Op, 'hlc' | 'id'>): Promise<void> {
+  const at = await checkpointPosition(trx);
+  if (at && compareOpOrder(at, op) < 0) await dropCheckpoint(trx);
+}
+
+/**
+ * Copies every projection table as it is now, with the position of the newest op it reflects.
+ * Taken at an idle moment in one transaction (ADR-025 §7). Nothing is taken while a replay is due
+ * (the projections do not show every stored op then). Returns false when nothing was taken.
+ */
+export async function takeCheckpoint(db: Kysely<LedgerDatabase>): Promise<boolean> {
+  return db.transaction().execute(async (trx) => {
+    const due = await trx
+      .selectFrom('sync_local')
+      .select('key')
+      .where('key', '=', 'replay_due')
+      .executeTakeFirst();
+    if (due) return false;
+    const head = await trx
+      .selectFrom('ops')
+      .select(['hlc', 'id', 'hash'])
+      .orderBy('hlc', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!head) return false;
+    for (const t of PROJECTION_TABLES) {
+      await sql`DROP TABLE IF EXISTS ${ckptTable(t)}`.execute(trx);
+      await sql`CREATE TABLE ${ckptTable(t)} AS SELECT * FROM ${sql.table(t)}`.execute(trx);
+    }
+    const version = await sql<{ user_version: number }>`PRAGMA user_version`.execute(trx);
+    const meta: CheckpointMeta = {
+      hlc: head.hlc,
+      id: head.id,
+      hash: head.hash,
+      schemaVersion: Number(version.rows[0]?.user_version ?? 0),
+      projectionVersion: PROJECTION_VERSION,
+      takenAt: new Date().toISOString(),
+    };
+    await trx
+      .insertInto('sync_local')
+      .values({ key: CHECKPOINT_KEY, value: JSON.stringify(meta) })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value: JSON.stringify(meta) }))
+      .execute();
+    return true;
+  });
+}
+
+/**
+ * Puts the projections back as the checkpoint holds them and returns its position, or returns
+ * null (and drops it) when it cannot be trusted: another schema or projection version, or the op
+ * at its position is gone or no longer has the hash it had. The caller then replays everything.
+ */
+async function restoreCheckpoint(
+  trx: Transaction<LedgerDatabase>,
+): Promise<{ hlc: string; id: string } | null> {
+  const m = await readCheckpointMeta(trx);
+  if (!m) return null;
+  const version = await sql<{ user_version: number }>`PRAGMA user_version`.execute(trx);
+  const op = await trx
+    .selectFrom('ops')
+    .select(['hlc', 'hash'])
+    .where('id', '=', m.id)
+    .executeTakeFirst();
+  const tables = await sql<{ name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 5) = 'ckpt_'
+  `.execute(trx);
+  const have = new Set(tables.rows.map((r) => r.name));
+  const usable =
+    m.projectionVersion === PROJECTION_VERSION &&
+    m.schemaVersion === Number(version.rows[0]?.user_version ?? 0) &&
+    op?.hlc === m.hlc &&
+    op.hash === m.hash &&
+    PROJECTION_TABLES.every((t) => have.has(`ckpt_${t}`));
+  if (!usable) {
+    await dropCheckpoint(trx);
+    return null;
+  }
+  for (const t of PROJECTION_TABLES) {
+    await trx.deleteFrom(t).execute();
+    await sql`INSERT INTO ${sql.table(t)} SELECT * FROM ${ckptTable(t)}`.execute(trx);
+  }
+  checkpointStats.restores += 1;
+  return { hlc: m.hlc, id: m.id };
 }
 
 /**
