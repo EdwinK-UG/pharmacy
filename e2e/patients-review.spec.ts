@@ -152,16 +152,17 @@ test.describe('PT1 review fixes', () => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     const queries = ['bulk patient 19', 'patient 1999', '0771 000', 'bulk', 'zzz nobody', '4567'];
-    // Two passes, the faster of each query: other tests share this machine, and a noisy neighbour
+    // A warm-up, then five passes, the fastest of each query (the budgets below are unchanged): other tests share this machine, and a noisy neighbour
     // must not fail a budget check (a solo run measures 9 to 20 ms for these six).
     const times = await page.evaluate(async (qs) => {
       const w = window as unknown as {
         __DAWA_TEST_PATIENT_SEARCH_MS__?: (q: string[]) => Promise<number[]>;
       };
       await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(['warm up']);
-      const one = (await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(qs)) ?? [];
-      const two = (await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(qs)) ?? [];
-      return one.map((t, i) => Math.min(t, two[i] ?? t));
+      const passes: number[][] = [];
+      for (let k = 0; k < 5; k += 1)
+        passes.push((await w.__DAWA_TEST_PATIENT_SEARCH_MS__?.(qs)) ?? []);
+      return qs.map((_, i) => Math.min(...passes.map((p) => p[i] ?? Infinity)));
     }, queries);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     if (process.env['DAWA_SHOW_TIMES'])
