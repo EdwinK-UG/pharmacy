@@ -41,9 +41,11 @@ till must keep working offline and catch up later; no third-party runtime servic
 - Endpoints under `/v1/sync/`, with a licence and device proof: `POST push` (one sealed batch),
   `GET pull?after=<cursor>[&limit][&own][&only=own]` (paged), `GET heads`, `PUT|GET blob/<key>`
   (sealed, signed snapshots for a new till; photos later), `POST ticket` (a WebSocket ticket),
-  `GET wait?after=<cursor>` (answers at once: the polling fallback), `POST pairing` (registers a
-  pairing token), `GET blobs?prefix=` (names, writers, versions), `POST compact/begin|part|commit`
-  and `POST wipe` (relay lifecycle, below). Without a licence: `GET ws?ticket=…`, `POST licence`, `POST revision` (below).
+  `GET wait?after=<cursor>` (answers at once: the polling fallback), `GET held?seq=` (the caller's
+  own batch holding a seq), `POST pairing` (registers a pairing token; a write, so a read-only
+  licence cannot), `GET blobs?prefix=` (names, writers, versions), `POST compact/begin|part|commit`
+  and `POST wipe` (relay lifecycle, below). Without a licence: `GET ws?ticket=…`, `POST licence`,
+  `POST revision` (below).
 - Client: `CloudSyncTransport` in `@dawa/sync` (`createCloudTransport`, then
   `init({ syncKey, licenceJson, licence, deviceId, signer })`, `push`, `pull`, `commitCursor`,
   `subscribe`, `putBlob`, `getBlob`/`getBlobVerified`, `heads`, `createPairingToken`, `relayId`). It
@@ -137,9 +139,11 @@ single-use device proof** (`x-dawa-device`, purpose `dawa-sync-v1`) bound to
    request), for this pharmacy (`header.t` = licence id).
 
 **Calls without a licence** (`ws`, `licence`, `revision`) first pass a **per-IP limit at the Worker**
-(the Workers rate-limiting binding `SYNC_UNAUTH_LIMIT`, 20 a minute; a per-isolate counter if it is
-missing), then have their **own small bucket in the object** (10 a minute, counted before any storage
-read) that never touches the tills' per-device or per-pharmacy rate. A flood of them therefore never
+(the Workers rate-limiting binding `SYNC_UNAUTH_LIMIT`, 20 a minute, declared for production and
+staging; if it were missing, a fallback counter in each isolate's memory would only slow a flood,
+since every isolate counts on its own), then have their **own small buckets in the object** (10 a
+minute each for `licence` and for `revision`, counted before any storage read) that never touch the
+tills' per-device or per-pharmacy rate, nor each other. A flood of them therefore never
 makes a pharmacy's tills wait (tested).
 
 - **WebSocket:** a browser cannot sign one, so an authenticated `POST ticket` returns a ticket: an
@@ -203,11 +207,14 @@ GB-s a day against the free plan's 13,000 for the whole account.
   is `409 seq_gap`, a partial overlap `409 seq_overlap`, a different chain `409 fork`, each with the
   server's high mark. A push is stored **in one storage transaction** (the chunks, the batch row, the
   range index and the meta) or not at all.
-- **Overlap handling on the client:** after `seq_overlap` (e.g. the reply to 1–3 was lost and the
-  engine re-sends 1–6) the transport reads its own batch holding the last overlapping seq back from
-  the relay (`only=own`) and compares that op's hash; the chain commits to everything before it. Same
-  chain: it continues from `high + 1` and delivers the rest. Different chain: `conflict: 'fork'`, even
-  when the relay's mark is above what was sent.
+- **Overlap handling on the client:** a `409` for `seq_overlap`, `seq_gap` or `fork` carries the
+  server's mark `high` and **`highHash`**, the hash of the device's op at `high`. After an overlap
+  (e.g. the reply to 1–3 was lost and the engine re-sends 1–6) the transport compares its own op at
+  `high` with `highHash`, locally, in one step however long the history; the chain commits to
+  everything before it. Only when the re-send stops below `high` does it ask `GET held?seq=` for its
+  own batch holding its last op (one reverse lookup in the device's range index) and compare that.
+  Same chain: it continues from `high + 1` and delivers the rest. Different chain:
+  `conflict: 'fork'`, even when the relay's mark is above what was sent.
 - **Nothing of an op is stored outside the ledger.** The `SyncTransport.push` path keeps unsent ops in
   memory only (offline: retried with exponential backoff and jitter, to 30 s per step, then in the
   background); after a restart the app pushes again from the ledger, and `readOwnOps` lets the

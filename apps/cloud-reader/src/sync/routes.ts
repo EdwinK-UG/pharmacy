@@ -31,6 +31,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   push: { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
   pull: { methods: ['GET'], limit: 0 },
   heads: { methods: ['GET'], limit: 0 },
+  held: { methods: ['GET'], limit: 0 },
   ticket: { methods: ['POST'], limit: 0 },
   wait: { methods: ['GET'], limit: 0 },
   pairing: { methods: ['POST'], limit: 256 },
@@ -48,8 +49,11 @@ let fallbackMinute = -1;
 
 /**
  * Before any Durable Object is woken for a call that carries no licence (WebSocket, licence fetch,
- * revision hand-over): a per-IP limit. The Workers rate-limiting binding when deployed with one;
- * otherwise a per-isolate counter (weaker: each isolate counts on its own).
+ * revision hand-over): a per-IP limit. The Workers rate-limiting binding `SYNC_UNAUTH_LIMIT`
+ * (declared in wrangler.toml for production and staging) is the real limit. Without it, a
+ * fallback counter in this isolate's memory applies: each isolate (Cloudflare runs many) counts on
+ * its own, so it slows a flood but does not bound it; and a request without `cf-connecting-ip`
+ * (only in tests) counts as one address, 'unknown'.
  */
 async function ipAllowed(env: Env, request: Request, now: number): Promise<boolean> {
   const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';

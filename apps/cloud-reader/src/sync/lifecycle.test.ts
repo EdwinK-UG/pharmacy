@@ -81,6 +81,21 @@ describe('compaction (purge of erased data from the relay)', () => {
     expect(own.ops.map((o) => o.id)).toEqual(opsB.map((o) => o.id));
   });
 
+  it("still finds a till's own batch for an overlap check after the epoch changes", async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const a = await rig.client('dev-1', newSyncKey());
+    await a.push(await chain('dev-1', 1, 4));
+    const done = await a.compact({ scrub: (op: ChainedSyncOp) => op });
+    await collect(rig);
+    const res = await rig.send(await rig.req({ path: '/v1/sync/held?seq=3' }));
+    expect(res.status).toBe(200);
+    const { batch } = (await res.json()) as { batch: { cursor: string; device: string } | null };
+    expect(batch).toMatchObject({ device: 'dev-1' });
+    expect(batch!.cursor.startsWith(`${done.epoch}:`)).toBe(true);
+    const none = await rig.send(await rig.req({ path: '/v1/sync/held?seq=9' }));
+    expect(((await none.json()) as { batch: unknown }).batch).toBeNull();
+  });
+
   it('keeps what was pushed while it ran, after the base', async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const key = newSyncKey();

@@ -28,8 +28,14 @@ export interface SyncStorage {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
   delete(keys: string | string[]): Promise<void>;
-  /** Keys in order. `start` is inclusive. */
-  list<T>(options: { prefix: string; start?: string; limit?: number }): Promise<Map<string, T>>;
+  /** Keys in order (`reverse`: last first). `start` is inclusive, `end` exclusive. */
+  list<T>(options: {
+    prefix: string;
+    start?: string;
+    end?: string;
+    reverse?: boolean;
+    limit?: number;
+  }): Promise<Map<string, T>>;
   setAlarm(atMs: number): Promise<void>;
   getAlarm(): Promise<number | null>;
   /** Runs `fn` with all its writes committed together or not at all. */
@@ -147,14 +153,23 @@ export type Fail = {
   code: SyncErrorCode;
   message: string;
   high?: number;
+  /** The hash of the device's op at `high` (so a till can check an overlap is its own chain). */
+  highHash?: string;
   head?: string;
 };
-const fail = (status: number, code: Fail['code'], message: string, high?: number): Fail => ({
+const fail = (
+  status: number,
+  code: Fail['code'],
+  message: string,
+  high?: number,
+  highHash?: string,
+): Fail => ({
   ok: false,
   status,
   code,
   message,
   ...(high !== undefined ? { high } : {}),
+  ...(highHash !== undefined ? { highHash } : {}),
 });
 
 /** The `prevHash` of every device's first op (`@dawa/core` GENESIS_HASH). */
@@ -235,10 +250,12 @@ export class TenantSyncCore {
    * Counts one unauthenticated call, in its own bucket: a stranger can never use up what the
    * pharmacy's own tills may do. Counted before any storage is read.
    */
-  hitUnauthenticated(now: number): boolean {
+  hitUnauthenticated(kind: 'licence' | 'revision', now: number): boolean {
     this.tick(now);
-    const u = (this.rate.get('u') ?? 0) + 1;
-    this.rate.set('u', u);
+    // One bucket per kind: a flood of one never blocks the other (a phone's licence fetch).
+    const key = `u:${kind}`;
+    const u = (this.rate.get(key) ?? 0) + 1;
+    this.rate.set(key, u);
     return u <= UNAUTH_PER_MINUTE;
   }
 
@@ -313,19 +330,33 @@ export class TenantSyncCore {
               high,
             };
           }
-          return fail(409, 'fork', 'The server holds different ops for this range', high);
+          return fail(409, 'fork', 'The server holds different ops for this range', high, highHash);
         }
-        return fail(409, 'seq_overlap', 'The server already holds some of these ops', high);
+        return fail(
+          409,
+          'seq_overlap',
+          'The server already holds some of these ops',
+          high,
+          highHash,
+        );
       }
-      if (h.f > high + 1) return fail(409, 'seq_gap', 'Ops are missing before this batch', high);
+      if (h.f > high + 1) {
+        return fail(409, 'seq_gap', 'Ops are missing before this batch', high, highHash);
+      }
       if (h.f <= high) {
-        return fail(409, 'seq_overlap', 'The server already holds some of these ops', high);
+        return fail(
+          409,
+          'seq_overlap',
+          'The server already holds some of these ops',
+          high,
+          highHash,
+        );
       }
       // The chain continues by seq AND hash (ADR-025): anything else is a fork of this device.
       // A device's first batch starts from the genesis hash (a forged "first" batch cannot).
       const expected = high === 0 ? GENESIS_HASH : highHash;
       if (expected !== undefined && h.p !== expected) {
-        return fail(409, 'fork', "This batch does not continue the device's chain", high);
+        return fail(409, 'fork', "This batch does not continue the device's chain", high, highHash);
       }
       if (meta.usedBytes + bytes.length > this.quotas.tenantMaxBytes) {
         return fail(413, 'quota_exceeded', 'The pharmacy has used all its cloud storage');
@@ -431,6 +462,31 @@ export class TenantSyncCore {
       more: full || next < meta.head,
       head,
     };
+  }
+
+  /**
+   * The caller's own batch that holds `seq` (one reverse lookup in the device's range index), so
+   * a till can check an overlap against what the relay holds without scanning the history.
+   */
+  async heldBatch(device: string, seq: number): Promise<PulledBatch | null> {
+    const meta = await this.store.get<Meta>('m');
+    if (!meta) return null;
+    const rows = await this.store.list<RangeRow>({
+      prefix: `r:${meta.epoch}:${device}\u0000`,
+      end: rangeKey(meta.epoch, device, seq + 1),
+      reverse: true,
+      limit: 1,
+    });
+    const range = [...rows.values()][0];
+    if (!range || range.to < seq || range.cursor > meta.head) return null;
+    const row = await this.store.get<BatchRow>(batchKey(meta.epoch, range.cursor));
+    if (!row) return null;
+    const data = await this.readChunks(
+      (n) => chunkKey(meta.epoch, row.cursor, n),
+      row.size,
+      row.chunks,
+    );
+    return { cursor: formatCursor(meta.epoch, row.cursor), device: row.d, data: toB64u(data) };
   }
 
   async heads(now: number): Promise<HeadsResponse> {

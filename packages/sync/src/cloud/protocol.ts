@@ -14,6 +14,8 @@ export const SYNC_PATHS = {
   push: '/v1/sync/push',
   pull: '/v1/sync/pull',
   heads: '/v1/sync/heads',
+  /** `GET held?seq=N`: the caller's own batch holding seq N (checking an overlap). */
+  held: '/v1/sync/held',
   /** `/v1/sync/blob/<key>` */
   blob: '/v1/sync/blob/',
   /** A single-use ticket for the WebSocket (a browser cannot send headers on a WebSocket). */
@@ -338,7 +340,14 @@ export type SyncErrorCode =
   | 'server';
 
 export interface SyncErrorBody {
-  error: { code: SyncErrorCode; message: string; high?: number; head?: string };
+  error: {
+    code: SyncErrorCode;
+    message: string;
+    high?: number;
+    /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
+    highHash?: string;
+    head?: string;
+  };
 }
 
 export interface PushResponse {

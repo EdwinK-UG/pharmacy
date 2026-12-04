@@ -140,6 +140,13 @@ export class FakeSyncServer {
         quotaBytes: 1,
       });
     }
+    if (op === 'held') {
+      const seq = Number(url.searchParams.get('seq'));
+      const b = this.batches.find((x) => x.d === device && x.f <= seq && seq <= x.to);
+      return this.json(200, {
+        batch: b ? { cursor: this.c(b.cursor), device: b.d, data: toB64u(b.bytes) } : null,
+      });
+    }
     if (op === 'ticket') return this.json(200, { ticket: toB64u(new Uint8Array(24)) });
     if (op === 'wait') return this.json(200, { head: this.c(this.batches.length) });
     if (op === 'pairing') {
@@ -178,11 +185,18 @@ export class FakeSyncServer {
         return this.json(200, { cursor: this.c(prior.cursor), duplicate: true, high });
       }
       const code = prior ? 'fork' : 'seq_overlap';
-      return this.json(409, { error: { code, message: code, high } });
+      return this.json(409, {
+        error: { code, message: code, high, highHash: this.hashes.get(device) },
+      });
     }
     if (h.f !== high + 1) {
       return this.json(409, {
-        error: { code: h.f > high + 1 ? 'seq_gap' : 'seq_overlap', message: 'seq', high },
+        error: {
+          code: h.f > high + 1 ? 'seq_gap' : 'seq_overlap',
+          message: 'seq',
+          high,
+          highHash: this.hashes.get(device),
+        },
       });
     }
     const prevHash = high === 0 ? '0'.repeat(64) : this.hashes.get(device);
