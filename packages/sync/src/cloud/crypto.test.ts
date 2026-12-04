@@ -13,7 +13,7 @@ import {
   sealSegment,
   type DeviceProofSigner,
 } from './crypto.js';
-import { encodeEnvelope, parseEnvelope } from './protocol.js';
+import { SYNC_LIMITS, encodeEnvelope, parseEnvelope, validateHeader } from './protocol.js';
 import { TEST_TENANT as TENANT, chain } from './testkit.js';
 
 const NOW = Date.UTC(2026, 11, 4, 9, 0, 0);
@@ -191,6 +191,42 @@ describe('base segments (compaction)', () => {
         deviceKeysFrom(DEVICES),
       ),
     ).rejects.toMatchObject({ code: 'bad_signature' });
+  });
+});
+
+describe('scrubbed ops in the header (sc)', () => {
+  it('lists the scrubbed ops as offsets, and a validator refuses a malformed list', async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const ops = await chain('till-A', 5, 4);
+    const sealed = await sealBatch(
+      keys,
+      'till-A',
+      ops,
+      signerFor('till-A', devA.secretKeyHex),
+      (op) => op.seq === 6 || op.seq === 8,
+    );
+    const header = parseEnvelope(sealed)!.header;
+    expect(header).toMatchObject({ f: 5, sc: [1, 3] });
+    // None scrubbed: no field at all (the header is as before).
+    const plain = await sealBatch(keys, 'till-A', ops, signerFor('till-A', devA.secretKeyHex));
+    expect('sc' in parseEnvelope(plain)!.header).toBe(false);
+    for (const sc of [[], [4], [2, 1], [1, 1], [-1], ['1']]) {
+      expect(validateHeader({ ...header, sc })).toBeNull();
+    }
+    const tooMany = Array.from({ length: SYNC_LIMITS.maxScrubbedPerBatch + 1 }, () => true);
+    const many = await chain('till-A', 1, tooMany.length);
+    await expect(
+      sealBatch(keys, 'till-A', many, signerFor('till-A', devA.secretKeyHex), () => true),
+    ).rejects.toMatchObject({ code: 'bad_batch' });
+  });
+
+  it('a null attestation is a bad batch, not a crash', async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const ops = await chain('till-A', 1, 2);
+    const sealed = await sealSegment(keys, 'till-A', ops, [null as never]);
+    await expect(openBatch(keys, sealed, deviceKeysFrom(DEVICES))).rejects.toMatchObject({
+      code: 'bad_batch',
+    });
   });
 });
 

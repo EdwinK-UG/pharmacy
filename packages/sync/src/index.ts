@@ -58,11 +58,13 @@ export {
   sealBatch,
   sealBlob,
   sealSegment,
+  scrubbedOffsets,
   type Attestation,
   type BatchPlaintext,
   type DeviceKeyLookup,
   type DeviceProofSigner,
   type OpenedBlob,
+  type ScrubbedCheck,
   type SyncCryptoErrorCode,
   type SyncKeys,
 } from './cloud/crypto.js';

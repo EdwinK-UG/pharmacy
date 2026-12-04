@@ -1,4 +1,4 @@
-import type { Licence, LicenceDevice } from '@dawa/licensing';
+import { TEST_LICENCE_ID, type Licence, type LicenceDevice } from '@dawa/licensing';
 import {
   isChainedSyncOp,
   type ChainedSyncOp,
@@ -18,6 +18,7 @@ import {
   type DeviceKeyLookup,
   type DeviceProofSigner,
   type OpenedBlob,
+  type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
 import {
@@ -111,6 +112,12 @@ export interface CloudInit {
   formerDevices?: readonly LicenceDevice[];
   /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
   readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
+  /**
+   * Says whether the ledger holds an op scrubbed (an erased patient's, ADR-024). Batches list
+   * such ops in their header; the relay refuses a batch that covers an op it recorded as erased
+   * without listing it, so a till that has not ingested an erasure cannot upload the original.
+   */
+  isScrubbed?: ScrubbedCheck;
 }
 
 export class SyncHttpError extends Error {
@@ -127,6 +134,8 @@ export class SyncHttpError extends Error {
   }
   get retryable(): boolean {
     if (this.code === 'not_enabled') return false;
+    // Another till is compacting, or the key is being changed: both clear within minutes.
+    if (this.code === 'compaction_busy' || this.code === 'rekey_in_progress') return true;
     return this.code === 'network' || this.status === 429 || this.status >= 500;
   }
 }
@@ -156,6 +165,7 @@ interface Ready {
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
   readOwnOps?: CloudInit['readOwnOps'];
+  isScrubbed?: ScrubbedCheck;
 }
 
 export interface PushResult {
@@ -191,6 +201,8 @@ interface OpenedPulled {
   device: string;
   ops: ChainedSyncOp[];
   atts: Attestation[];
+  /** Ids of the ops its header lists as scrubbed. */
+  scrubbed: Set<string>;
 }
 
 interface BeaconBody {
@@ -208,7 +220,13 @@ export interface Beacon {
 }
 
 export interface HeadFinding {
-  kind: 'fork' | 'behind' | 'rollback';
+  /**
+   * `fork`: another till saw a different hash at `seq`. `behind`: the relay holds the device
+   * further than this till has (by another till's beacon) for longer than the grace period, so
+   * the relay may be withholding it from this till. `rollback`: this till's own beacon is older
+   * than it last wrote. `missing`: this till's own beacon is gone after it wrote one.
+   */
+  kind: 'fork' | 'behind' | 'rollback' | 'missing';
   /** The device whose chain the finding is about. */
   device: string;
   /** The till whose beacon showed it. */
@@ -251,7 +269,9 @@ export class CloudSyncTransport implements SyncTransport {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
   private closed = false;
-  private lastBeaconAt: number | null = null;
+  /** When this till last wrote its beacon (kept in the state store: survives a restart). */
+  private lastBeaconAt: { at: number; epoch: string } | null = null;
+  private beaconLoaded = false;
 
   constructor(private readonly opts: CloudTransportOptions) {
     this.fetchFn = opts.fetch ?? ((r) => fetch(r));
@@ -274,7 +294,10 @@ export class CloudSyncTransport implements SyncTransport {
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
+      ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
     };
+    this.lastBeaconAt = null;
+    this.beaconLoaded = false;
     this.outbox = [];
     this.acked = null;
     this.ackedLoaded = false;
@@ -301,7 +324,7 @@ export class CloudSyncTransport implements SyncTransport {
     return this.ready;
   }
 
-  private key(name: 'pullCursor' | 'ackedSeq'): string {
+  private key(name: 'pullCursor' | 'ackedSeq' | 'beaconAt'): string {
     return `cloud.${this.r.relayId}.${name}.v2`;
   }
 
@@ -387,7 +410,13 @@ export class CloudSyncTransport implements SyncTransport {
 
   /** Seals and sends one contiguous run. Returns the server's high mark for this device. */
   private async sendChunk(chunk: readonly ChainedSyncOp[], attempts: number): Promise<number> {
-    const sealed = await sealBatch(this.r.keys, this.r.deviceId, chunk, this.r.signer);
+    const sealed = await sealBatch(
+      this.r.keys,
+      this.r.deviceId,
+      chunk,
+      this.r.signer,
+      this.r.isScrubbed,
+    );
     const res = (await (
       await this.send('POST', SYNC_PATHS.push, sealed, attempts)
     ).json()) as PushResponse;
@@ -589,14 +618,19 @@ export class CloudSyncTransport implements SyncTransport {
   private takeChunk(queue: readonly ChainedSyncOp[]): ChainedSyncOp[] {
     const out: ChainedSyncOp[] = [];
     let bytes = 0;
+    let scrubbed = 0;
     for (const op of queue) {
       const size = new TextEncoder().encode(JSON.stringify(op)).length + 1;
+      const sc = this.r.isScrubbed?.(op) ? 1 : 0;
       if (
         out.length > 0 &&
-        (bytes + size > BATCH_PLAINTEXT_BUDGET || out.length >= SYNC_LIMITS.maxOpsPerBatch)
+        (bytes + size > BATCH_PLAINTEXT_BUDGET ||
+          out.length >= SYNC_LIMITS.maxOpsPerBatch ||
+          scrubbed + sc > SYNC_LIMITS.maxScrubbedPerBatch)
       ) {
         break;
       }
+      scrubbed += sc;
       if (size > BATCH_PLAINTEXT_BUDGET) {
         throw new SyncHttpError(413, 'too_large', `Op ${op.id} is too large to sync`);
       }
@@ -661,7 +695,16 @@ export class CloudSyncTransport implements SyncTransport {
         if (opened.header.d !== b.device) {
           throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
         }
-        batches.push({ cursor: b.cursor, device: b.device, ops: opened.ops, atts: opened.atts });
+        const scrubbed = new Set(
+          (opened.header.sc ?? []).map((i) => opened.ops[i]?.id).filter((x) => x !== undefined),
+        );
+        batches.push({
+          cursor: b.cursor,
+          device: b.device,
+          ops: opened.ops,
+          atts: opened.atts,
+          scrubbed,
+        });
       } catch (e) {
         if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
         throw e;
@@ -688,6 +731,11 @@ export class CloudSyncTransport implements SyncTransport {
       newSyncKey?: Uint8Array;
     } = {},
   ): Promise<{ epoch: string; cursor: string }> {
+    if (opts.newSyncKey && this.r.keys.tenant === TEST_LICENCE_ID) {
+      // Test-licence pharmacies are told apart by their key id (ADR-026): a new key would be a
+      // new, empty relay, and the rekeyed base would be left where nobody can reach it.
+      throw new Error('A test licence cannot change its sync key. Pair again with a new key.');
+    }
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
@@ -724,23 +772,32 @@ export class CloudSyncTransport implements SyncTransport {
     target: SyncKeys,
     scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
   ): Promise<{ epoch: string; cursor: string }> {
-    const heads = await this.heads();
-    const upTo = parseCursor(heads.head)?.n ?? 0;
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
-    const { id } = (await (
-      await this.send(
-        'POST',
-        `${SYNC_PATHS.compact}begin`,
-        json({ upTo: heads.head, kid: target.kid }),
-      )
-    ).json()) as { id: string };
-    const buffers = new Map<string, { ops: ChainedSyncOp[]; atts: Attestation[]; bytes: number }>();
+    // The relay fixes where the base ends (its head when the compaction begins): from then on,
+    // during a rekey, it holds old-key writes back, so nothing can make the base stale.
+    const begun = (await (
+      await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
+    ).json()) as { id: string; upTo: string };
+    const { id } = begun;
+    const upTo = parseCursor(begun.upTo)?.n ?? 0;
+    interface Buf {
+      ops: ChainedSyncOp[];
+      atts: Attestation[];
+      bytes: number;
+      scrubbed: Set<string>;
+    }
+    const empty = (): Buf => ({ ops: [], atts: [], bytes: 0, scrubbed: new Set() });
+    const buffers = new Map<string, Buf>();
+    /** Ops the scrub changed: the relay records them as erased (ADR-024). */
+    const erased: { d: string; s: number }[] = [];
     const flush = async (device: string) => {
       const buf = buffers.get(device);
       if (!buf || buf.ops.length === 0) return;
-      const sealed = await sealSegment(target, device, buf.ops, buf.atts);
+      const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
+        buf.scrubbed.has(op.id),
+      );
       await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
-      buffers.set(device, { ops: [], atts: [], bytes: 0 });
+      buffers.set(device, empty());
     };
     let after: string | null = null;
     let done = upTo === 0;
@@ -752,6 +809,7 @@ export class CloudSyncTransport implements SyncTransport {
           break;
         }
         const ops: ChainedSyncOp[] = [];
+        const scrubbedHere = new Set<string>();
         for (const op of b.ops) {
           const kept = scrub ? await scrub(op) : op;
           if (
@@ -764,22 +822,29 @@ export class CloudSyncTransport implements SyncTransport {
           ) {
             throw new Error('scrub may change an op payload only, never its id, place or hash');
           }
+          const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
+          if (changed) erased.push({ d: op.deviceId, s: op.seq });
+          if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
+            scrubbedHere.add(op.id);
+          }
           ops.push(kept);
         }
         const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
-        const buf = buffers.get(b.device) ?? { ops: [], atts: [], bytes: 0 };
+        const buf = buffers.get(b.device) ?? empty();
         if (
           buf.ops.length > 0 &&
           (buf.bytes + size > BATCH_PLAINTEXT_BUDGET ||
-            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch)
+            buf.ops.length + ops.length > SYNC_LIMITS.maxOpsPerBatch ||
+            buf.scrubbed.size + scrubbedHere.size > SYNC_LIMITS.maxScrubbedPerBatch)
         ) {
           buffers.set(b.device, buf);
           await flush(b.device);
         }
-        const cur = buffers.get(b.device) ?? { ops: [], atts: [], bytes: 0 };
+        const cur = buffers.get(b.device) ?? empty();
         cur.ops.push(...ops);
         cur.atts.push(...b.atts);
         cur.bytes += size;
+        for (const x of scrubbedHere) cur.scrubbed.add(x);
         buffers.set(b.device, cur);
       }
       if (!page.more) done = true;
@@ -787,16 +852,23 @@ export class CloudSyncTransport implements SyncTransport {
     }
     for (const device of buffers.keys()) await flush(device);
     return (await (
-      await this.send('POST', `${SYNC_PATHS.compact}commit?id=${id}`, new Uint8Array(0))
+      await this.send('POST', `${SYNC_PATHS.compact}commit?id=${id}`, json({ erased }))
     ).json()) as { epoch: string; cursor: string };
   }
 
   /**
    * Deletes the pharmacy's whole cloud copy (all tills start over; each pushes its ledger again,
-   * which rebuilds the copy). The storage is freed. Kept: the licence revision mark.
+   * which rebuilds the copy). The storage is freed. Kept: the licence revision mark, the sync key
+   * id (only the same key may write afterwards; `forgetKey` lets a newly paired key in) and the
+   * record of erased ops (an unscrubbed copy is still refused).
    */
-  async wipe(): Promise<{ epoch: string }> {
-    const body = new TextEncoder().encode(JSON.stringify({ confirm: this.r.keys.tenant }));
+  async wipe(options: { forgetKey?: boolean } = {}): Promise<{ epoch: string }> {
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        confirm: this.r.keys.tenant,
+        ...(options.forgetKey ? { forgetKey: true } : {}),
+      }),
+    );
     const res = (await (await this.send('POST', SYNC_PATHS.wipe, body)).json()) as {
       epoch: string;
     };
@@ -817,13 +889,27 @@ export class CloudSyncTransport implements SyncTransport {
     view: Readonly<Record<string, { seq: number; hash: string }>>,
   ): Promise<void> {
     const at = this.now();
+    const { epoch } = await this.heads();
     const beacon: BeaconBody = { v: 1, at, devices: { ...view } };
     await this.putBlob(
       await beaconKeyFor(this.r.deviceId),
       new TextEncoder().encode(JSON.stringify(beacon)),
       at,
     );
-    this.lastBeaconAt = at;
+    this.lastBeaconAt = { at, epoch };
+    this.beaconLoaded = true;
+    await this.opts.state.set(this.key('beaconAt'), `${String(at)}:${epoch}`);
+  }
+
+  /** When (and in which relay epoch) this till last wrote its beacon. */
+  private async loadBeaconAt(): Promise<{ at: number; epoch: string } | null> {
+    if (!this.beaconLoaded) {
+      const raw = await this.opts.state.get(this.key('beaconAt'));
+      const m = raw === null ? null : /^(\d{1,15}):([0-9a-f]{16})$/.exec(raw);
+      this.lastBeaconAt = m ? { at: Number(m[1]), epoch: m[2] as string } : null;
+      this.beaconLoaded = true;
+    }
+    return this.lastBeaconAt;
   }
 
   /** Every till's latest beacon, each verified (signed by the till its name belongs to). */
@@ -856,11 +942,14 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /**
-   * Compares the other tills' beacons with this till's ledger (`local`): a `fork` is a device
-   * whose op at some seq has another hash there than here; `behind` is a device another till saw
-   * further than this till has, for longer than `graceMs` (the relay may be withholding batches
-   * from this till); `rollback` is this till's own beacon served older than it last wrote. The
-   * engine shows the owner what it finds.
+   * Compares the other tills' beacons with this till's ledger (`local`) and the relay's heads.
+   * A `fork` is a device whose op at some seq has another hash there than here. `behind` is a
+   * device another till saw further than this till has, for longer than `graceMs`, although the
+   * relay says it holds it that far: the relay may be withholding batches from this till. (A
+   * beacon past the relay's own head is a producer that has not pushed yet: offline or over
+   * quota, nothing withheld.) `rollback` is this till's own beacon served older than it last
+   * wrote, and `missing` that beacon gone; both survive a restart. The engine shows the owner
+   * what it finds.
    */
   async compareBeacons(
     local: {
@@ -872,9 +961,16 @@ export class CloudSyncTransport implements SyncTransport {
     const grace = options.graceMs ?? 10 * 60_000;
     const now = this.now();
     const findings: HeadFinding[] = [];
-    for (const b of await this.readBeacons()) {
+    const mine0 = await this.loadBeaconAt();
+    const beacons = await this.readBeacons();
+    const relay = await this.heads();
+    // A compaction or wipe deletes every blob: a beacon from an earlier epoch is not owed.
+    const mineAt = mine0 !== null && mine0.epoch === relay.epoch ? mine0.at : null;
+    let sawOwn = false;
+    for (const b of beacons) {
       if (b.deviceId === this.r.deviceId) {
-        if (this.lastBeaconAt !== null && b.at < this.lastBeaconAt) {
+        sawOwn = true;
+        if (mineAt !== null && b.at < mineAt) {
           findings.push({ kind: 'rollback', device: b.deviceId, reportedBy: b.deviceId, seq: 0 });
         }
         continue;
@@ -888,6 +984,7 @@ export class CloudSyncTransport implements SyncTransport {
             findings.push({ kind: 'fork', device, reportedBy: b.deviceId, seq: seen.seq });
           }
         } else if (now - b.at > grace) {
+          if ((relay.devices[device] ?? 0) < seen.seq) continue;
           findings.push({
             kind: 'behind',
             device,
@@ -897,6 +994,14 @@ export class CloudSyncTransport implements SyncTransport {
           });
         }
       }
+    }
+    if (!sawOwn && mineAt !== null) {
+      findings.push({
+        kind: 'missing',
+        device: this.r.deviceId,
+        reportedBy: this.r.deviceId,
+        seq: 0,
+      });
     }
     return findings;
   }
@@ -968,11 +1073,29 @@ export class CloudSyncTransport implements SyncTransport {
    * Stores a blob sealed and signed by this device. `version` (default: now) must not go down for
    * one name; a snapshot is `snapshot/<this device>`.
    */
-  async putBlob(key: string, data: Uint8Array, version: number = this.now()): Promise<void> {
+  /**
+   * Stores a sealed blob. A snapshot (`snapshot/…`) states the cursor its ledger has ingested
+   * through (`ingestedCursor`, default the saved pull cursor): once the relay has recorded an
+   * erasure, it refuses a snapshot from a till that has not ingested the current epoch (its
+   * ledger may still hold the erased data).
+   */
+  async putBlob(
+    key: string,
+    data: Uint8Array,
+    version: number = this.now(),
+    options: { ingestedCursor?: string | null } = {},
+  ): Promise<void> {
     if (!BLOB_KEY_RE.test(key)) throw new Error('Not a valid file name');
     const sealed = await sealBlob(this.r.keys, this.r.deviceId, key, data, version, this.r.signer);
     if (sealed.length > SYNC_LIMITS.maxBlobBytes) throw new Error('The file is too large to sync');
-    await this.send('PUT', `${SYNC_PATHS.blob}${key}`, sealed);
+    let path = `${SYNC_PATHS.blob}${key}`;
+    if (key.startsWith('snapshot/')) {
+      const through =
+        options.ingestedCursor !== undefined ? options.ingestedCursor : await this.savedCursor();
+      const epoch = through === null ? null : parseCursor(through)?.epoch;
+      if (epoch) path += `?epoch=${epoch}`;
+    }
+    await this.send('PUT', path, sealed);
   }
 
   /** The blob's bytes, its writer verified (`getBlobVerified` also says who and which version). */

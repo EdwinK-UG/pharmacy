@@ -68,6 +68,8 @@ export const SYNC_LIMITS = {
   maxBlobs: 64,
   /** The cleartext envelope header. */
   maxHeaderBytes: 1024,
+  /** Scrubbed ops one batch may list in its header (`sc`); a sender splits batches to fit. */
+  maxScrubbedPerBatch: 32,
   /** The licence header (base64url of the signed licence JSON). */
   maxLicenceHeaderBytes: 24 * 1024,
   /** Batches returned by one pull page, and their total size. */
@@ -116,6 +118,12 @@ export interface BatchHeader extends HeaderBase {
    */
   p: string;
   h: string;
+  /**
+   * Offsets (from `f`) of the ops the sender holds scrubbed (an erased patient's, ADR-024).
+   * Absent when none. The relay refuses a batch that covers an op it recorded as erased without
+   * listing it: a till that has not yet ingested the erasure cannot upload the original again.
+   */
+  sc?: number[];
 }
 
 export interface BlobHeader extends HeaderBase {
@@ -198,7 +206,27 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
     if (o.to < o.f || o.n !== o.to - o.f + 1 || o.n > SYNC_LIMITS.maxOpsPerBatch) return null;
     if (typeof o.p !== 'string' || !HASH_RE.test(o.p)) return null;
     if (typeof o.h !== 'string' || !HASH_RE.test(o.h)) return null;
-    const keys = Object.keys(o).sort().join(',');
+    if (o.sc !== undefined) {
+      const sc = o.sc;
+      if (
+        !Array.isArray(sc) ||
+        sc.length === 0 ||
+        sc.length > SYNC_LIMITS.maxScrubbedPerBatch ||
+        !sc.every(
+          (x, i) =>
+            Number.isSafeInteger(x) &&
+            (x as number) >= 0 &&
+            (x as number) < (o.n as number) &&
+            (i === 0 || (x as number) > (sc[i - 1] as number)),
+        )
+      ) {
+        return null;
+      }
+    }
+    const keys = Object.keys(o)
+      .filter((k) => k !== 'sc')
+      .sort()
+      .join(',');
     if (keys !== 'd,dir,f,h,iv,kid,kind,n,p,t,to,v') return null;
     return o as unknown as BatchHeader;
   }
@@ -336,6 +364,12 @@ export type SyncErrorCode =
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'
+  /** Another till's compaction is under way: try again in a few minutes (retryable). */
+  | 'compaction_busy'
+  /** The pharmacy's sync key is being changed: old-key writes wait (retryable). */
+  | 'rekey_in_progress'
+  /** The batch or snapshot holds an op the relay recorded as erased: ingest the erasure first. */
+  | 'erased_op'
   | 'not_enabled'
   | 'server';
 
