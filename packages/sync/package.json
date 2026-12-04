@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testkit": {
+      "types": "./dist/cloud/testkit.d.ts",
+      "import": "./dist/cloud/testkit.js"
     }
   },
   "scripts": {
@@ -17,6 +21,7 @@
   "dependencies": {
     "@dawa/core": "workspace:*",
     "@dawa/db": "workspace:*",
+    "@dawa/licensing": "workspace:*",
     "kysely": "0.29.9"
   }
 }

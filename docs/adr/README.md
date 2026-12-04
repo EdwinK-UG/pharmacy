@@ -35,3 +35,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [023](023-phone-link.md) | Phone link: the phone as the PC's camera and barcode scanner (end-to-end encrypted relay, Durable Object) | Accepted | PL1 |
 | [024](024-patients-consent-and-prescription-reading.md) | Patients (retail clients), consent, access log, erasure on request, WhatsApp/SMS from the staff phone; prescription reading (part B) | Accepted | PT1 |
 | [025](025-cloud-sync.md) | Cloud sync: canonical order, op footprints, sync engine and relay; cloud relay, adding a device (planned) | Accepted (SY1) | SY1–SY4 |
+| [026](026-cloud-sync-transport.md) | Cloud sync transport: end-to-end encrypted batches, one Durable Object per pharmacy, threat model | Proposed | SY2 |
