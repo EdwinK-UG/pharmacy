@@ -928,6 +928,33 @@ TEST builds (staging and preview) already call `reader-staging.dawatill.app`; pr
 desktop installer call `reader.dawatill.app`. To point a web build somewhere else (for example a
 Worker preview address) set `VITE_CLOUD_READER_URL` in that Pages project.
 
+### C5a. The phone link's Durable Object (nothing to do)
+
+The **phone link** ([ADR-023](../adr/023-phone-link.md)) is part of the same Worker. It uses one
+**Durable Object** class, `LinkSession`, to hold a photo or barcode for a moment between a phone and
+the computer. **You do not create it.** The Durable Object binding (`LINKS`) and its migration
+(`new_sqlite_classes = ["LinkSession"]`) are declared in `apps/cloud-reader/wrangler.toml`, for
+production **and** under `[env.staging]`, so the normal deploy (C2 and C5) creates the class. There is
+no dashboard step, no extra variable and no extra secret. SQLite-backed Durable Objects are available
+on the free plan.
+
+- After the first deploy, **Workers & Pages → your Worker → Bindings** shows `LINKS` as a Durable
+  Object. If it is missing the deploy used an old `wrangler.toml`: redeploy from the branch.
+- **Staging** has its own, separate Durable Objects (a link made on a TEST build never reaches
+  production). Staging needs nothing new: the `[env.staging]` section already declares the same binding
+  and migration. A link on staging works only with the public test licence (the same rule as reading).
+- Never edit the migration tag (`v1-phone-link`) once it has been deployed; a later change to the
+  class needs a new migration entry (a new tag).
+- Photos and barcodes are scrambled on the phone and only opened on the computer; the Worker cannot
+  read them, deletes each one when the computer has taken it, and in any case after 15 minutes. A
+  link ends after 12 hours or when the computer chooses **Disconnect phone**.
+- Free-plan Durable Object allowances (check them on Cloudflare's pricing page before relying on a
+  number): 100,000 requests and 13,000 GB-seconds of duration a day, and 5 GB of storage. A linked
+  computer that is idle costs almost nothing (the object sleeps). One busy morning of photographing
+  invoices is a few hundred requests.
+- Limits in the code: 12 links per licence per hour, 120 items a minute and 40 items (32 MB) waiting
+  per link, 8 MB per item.
+
 ### C6. Optional: a rate-limit rule in front
 
 **dawatill.app → Security → WAF → Rate limiting rules → Create**: if the URI path starts with

@@ -1,4 +1,6 @@
 import { CameraScanButton } from '../ui/CameraScanner.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { describeSaved, saveFile } from '../files/save-file.js';
 import {
   divRoundHalfUpUgx,
@@ -757,6 +759,46 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     }
   }
 
+  // Phone link (ADR-023): what the phone sends lands here as if it were typed or chosen on this
+  // computer. Latest-closure refs, so a handler registered once always runs the current code.
+  const phoneRefs = useRef({
+    photoUpload: handlePhotoUpload,
+    scanToTick: handleScanToTick,
+    readPack: photo.read,
+  });
+  phoneRefs.current = {
+    photoUpload: handlePhotoUpload,
+    scanToTick: handleScanToTick,
+    readPack: photo.read,
+  };
+  // The line a pack photo from the phone is for: set by "Use my phone" on that line.
+  const phonePackRow = useRef<string | null>(null);
+  const phoneInvoiceChain = useRef<Promise<void>>(Promise.resolve());
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (text) => {
+          phoneRefs.current.scanToTick(text);
+        },
+        invoice: (file, meta) => {
+          // Pages arrive in order; each is read after the one before has finished and the screen has
+          // shown it, so a later page is appended to the invoice and never starts a new one.
+          phoneInvoiceChain.current = phoneInvoiceChain.current.then(async () => {
+            await phoneRefs.current.photoUpload(file, (meta.page ?? 1) > 1);
+            await new Promise((r) => setTimeout(r, 150));
+          });
+        },
+        pack: (file) => {
+          const row = phonePackRow.current;
+          if (!row) return false;
+          setPhotoRow(row);
+          void phoneRefs.current.readPack(file);
+          return true;
+        },
+      }),
+    [],
+  );
+
   function attachInvoicePhoto(file: File) {
     return file.arrayBuffer().then((buf) => {
       setAttachedFile({
@@ -1490,6 +1532,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Read invoice photo
           </button>
+          <PhoneLinkButton size="sm" testId="grn-phone-link" label="Use my phone" />
           <ReadingToggle testId="grn-reading" />
           {(photoSession || cloudSession) && (
             <>
@@ -1784,6 +1827,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               className="w-full"
               label="Scan with camera"
               onDetected={(text) => handleScanToTick(text)}
+            />
+            <PhoneLinkButton
+              size="sm"
+              testId="grn-scan-phone"
+              className="w-full"
+              label="Scan with my phone"
             />
           </div>
         </div>
@@ -2152,6 +2201,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               busy={photo.busy}
                               label="Photo"
                               reading="chip"
+                              onUsePhone={() => {
+                                const id = line.rowId ?? generateUlid();
+                                if (!line.rowId) updateLine(idx, { rowId: id });
+                                phonePackRow.current = id;
+                                void phoneHub.drain();
+                              }}
                               onFile={(f) => {
                                 const id = line.rowId ?? generateUlid();
                                 if (!line.rowId) updateLine(idx, { rowId: id });

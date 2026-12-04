@@ -132,6 +132,41 @@ function countManifestPlugin(): Plugin {
 }
 
 /**
+ * The home-screen icon of the phone link page (ADR-023). Like the counting page, it swaps in its own
+ * manifest so "Add to Home screen" installs a small camera/scanner app, not the whole till. Its
+ * start address carries no session (that secret lives only in the QR code), so a reopened icon says
+ * "scan the QR code on the computer again".
+ */
+function linkManifestPlugin(): Plugin {
+  return {
+    name: 'dawa-link-manifest',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'link.webmanifest',
+        source: `${JSON.stringify(
+          {
+            name: `${appDisplayName} Phone link`,
+            short_name: `${appShortName} Link`,
+            description:
+              'Use this phone as the camera and barcode scanner for your pharmacy computer.',
+            id: '/?link=start',
+            start_url: '/?link=start',
+            scope: '/',
+            display: 'standalone',
+            background_color: brand.colors.background,
+            theme_color: brand.colors.primary,
+            icons: MANIFEST_ICONS,
+          },
+          null,
+          2,
+        )}\n`,
+      });
+    },
+  };
+}
+
+/**
  * Writes `dawa-build.json` (environment and test-mode flag, never a key or secret) into the build,
  * so `scripts/check-dist-no-external-urls.mjs --expect <env>` can prove WHAT was built before it is
  * deployed: a production build must not contain the test licence issuer or the sample-data loader.
@@ -216,6 +251,7 @@ export default defineConfig({
     ortCpuOnlyForPagesPlugin(),
     buildInfoPlugin(),
     countManifestPlugin(),
+    linkManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
     {
       name: 'dawa-brand-html',

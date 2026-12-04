@@ -35,6 +35,26 @@ if (!/compatibility_flags\s*=\s*\[[^\]]*"nodejs_compat"/.test(wranglerToml)) {
   );
   process.exit(1);
 }
+// The phone link's Durable Object (ADR-023) must be declared (binding and SQLite migration) for
+// production AND staging, and the class must be exported by the entry module.
+for (const section of ['', 'env.staging.']) {
+  const bind = new RegExp(
+    `\\[\\[${section.replace('.', '\\.')}durable_objects\\.bindings\\]\\][^\\[]*name\\s*=\\s*"LINKS"[^\\[]*class_name\\s*=\\s*"LinkSession"`,
+  );
+  const migr = new RegExp(
+    `\\[\\[${section.replace('.', '\\.')}migrations\\]\\][^\\[]*new_sqlite_classes\\s*=\\s*\\[[^\\]]*"LinkSession"`,
+  );
+  if (!bind.test(wranglerToml) || !migr.test(wranglerToml)) {
+    console.error(
+      `[cloud-reader] FAILED: wrangler.toml must declare the LINKS Durable Object binding and its new_sqlite_classes migration under [${section || 'top level'}]`,
+    );
+    process.exit(1);
+  }
+}
+if (!/export\s*{[^}]*LinkSession/.test(code)) {
+  console.error('[cloud-reader] FAILED: the bundle does not export the LinkSession class');
+  process.exit(1);
+}
 if (/sk-ant-[A-Za-z0-9_-]{10,}/.test(code)) {
   console.error('[cloud-reader] FAILED: the bundle contains something that looks like an API key');
   process.exit(1);
