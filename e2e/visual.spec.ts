@@ -138,6 +138,18 @@ for (const mode of ['light', 'dark'] as const) {
 }
 
 /**
+ * The Alerts screen prints the time of its last check ("Last checked 12:10:41 PM"). Its width depends
+ * on the second and on the machine's locale, which moves the line breaks and made the 390px baseline
+ * differ by a few percent. Pin the text before the screenshot.
+ */
+async function freezeClockText(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="alerts-last-run"]');
+    if (el) el.textContent = 'Last checked 12:00:00 PM.';
+  });
+}
+
+/**
  * Every other screen, so a change to the shared look shows up in one place. Light and dark at 1280,
  * light at 390 (the phone layout: bottom bar and stacked cards).
  */
@@ -165,6 +177,7 @@ for (const [width, mode] of [
     for (const [name, testId] of SCREENS) {
       await goTo(page, testId);
       await page.waitForTimeout(400);
+      await freezeClockText(page);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
