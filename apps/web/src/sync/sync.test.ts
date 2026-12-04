@@ -5,16 +5,19 @@
 import { CommandBus, type CommandContext } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
-import { MemoryRelay } from '@dawa/sync';
+import { MemoryRelay, type HeadFinding } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
 import {
   describeSyncStatus,
   getSyncStatus,
+  HEADS_EVERY_MS,
   onRemoteChanges,
+  REMOVED_DEVICE_MESSAGE,
   SyncService,
   unsyncableDeviceId,
   type SyncStatus,
 } from './service.js';
+import { describeHeadFindings, ledgerHeads } from './heads.js';
 import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
 
 describe('join link', () => {
@@ -82,6 +85,8 @@ describe('sync status words', () => {
     received: 0,
     replayPending: false,
     replaying: false,
+    replayProgress: null,
+    headWarning: null,
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
@@ -196,6 +201,97 @@ describe('storage safety words', () => {
   });
 });
 
+describe('devices of earlier licence revisions', () => {
+  it('lists a till removed since, from verified revisions only', async () => {
+    const lic = await import('@dawa/licensing');
+    const { formerDevicesFromLedger } = await import('./cloud-relay.js');
+    const vendor = lic.generateKeyPair();
+    const forger = lic.generateKeyPair();
+    const dev = (id: string) => ({
+      deviceId: id,
+      pubKey: lic.generateKeyPair().publicKeyHex,
+      fingerprintHash: 'a'.repeat(64),
+      activatedAt: '2026-12-01T08:00:00.000Z',
+    });
+    const pcDev = dev('dev-web-pc000001');
+    const oldTill = dev('dev-web-till0001');
+    const v1 = lic.issueLicence(
+      {
+        type: 'perpetual',
+        tenant: {
+          legalName: 'SIM PHARMACY LTD',
+          tradingName: 'Sim Pharmacy',
+          premisesLicenceNo: 'SIM/0001',
+          address: 'Sim Road',
+          tin: null,
+        },
+        licenceProfile: 'retail_pharmacy',
+        seats: 3,
+        maintenanceUntil: '2099-12-31',
+        nowMs: Date.UTC(2026, 11, 1),
+      },
+      vendor.secretKeyHex,
+    );
+    const withTill = lic.reissue(
+      v1,
+      { devices: [pcDev, oldTill] },
+      vendor.secretKeyHex,
+      Date.UTC(2026, 11, 2),
+    );
+    const current = lic.reissue(
+      withTill,
+      { devices: [pcDev] },
+      vendor.secretKeyHex,
+      Date.UTC(2026, 11, 3),
+    );
+    const forged = lic.reissue(
+      withTill,
+      { devices: [pcDev, dev('dev-web-evil0001')] },
+      forger.secretKeyHex,
+      Date.UTC(2026, 11, 4),
+    );
+
+    const { db } = await ledger('dev-web-pc000001');
+    try {
+      let seq = 0;
+      for (const l of [withTill, current, forged]) {
+        seq += 1;
+        await db
+          .insertInto('ops')
+          .values({
+            id: `op-${String(seq)}`,
+            tenant_id: 'ten-local',
+            branch_id: 'br-main',
+            device_id: 'dev-web-pc000001',
+            seq,
+            hlc: `${String(1_764_000_000_000 + seq)}-0000-dev-web-pc000001`,
+            actor_user_id: 'usr-1',
+            approver_user_id: null,
+            type: 'licence.installed',
+            payload: JSON.stringify({
+              licenceJson: JSON.stringify(l),
+              installedAt: '2026-12-03T08:00:00.000Z',
+            }),
+            schema_version: 1,
+            prev_hash: '0'.repeat(64),
+            hash: '0'.repeat(64),
+          })
+          .execute();
+      }
+      const former = await formerDevicesFromLedger(
+        db,
+        current.devices,
+        current.licenceId,
+        [vendor.publicKeyHex],
+        false,
+      );
+      expect(former.map((d) => d.deviceId)).toEqual(['dev-web-till0001']);
+    } finally {
+      await db.destroy();
+    }
+  });
+});
+
 describe('deferred replay at idle moments', () => {
   it('waits while the till is busy, then shows the other devices changes', async () => {
     const relay = new MemoryRelay();
@@ -250,7 +346,20 @@ describe('deferred replay at idle moments', () => {
       expect(getSyncStatus().replayPending).toBe(true);
       expect(await pcSync.replayIfIdle()).toBe(false); // a cart is open
       idle = true;
+      // The overlay shows how far the replay is: the service publishes each step it reports.
+      const seen: Array<{ done: number; total: number } | null> = [];
+      const replay = pc.bus.replayIfDue.bind(pc.bus);
+      pc.bus.replayIfDue = (onProgress) =>
+        replay((done, total) => {
+          onProgress?.(done, total);
+          seen.push(getSyncStatus().replayProgress);
+        });
       expect(await pcSync.replayIfIdle()).toBe(true);
+      expect(seen.length).toBeGreaterThanOrEqual(2);
+      expect(seen[0]).toMatchObject({ done: 0 });
+      const last = seen.at(-1);
+      expect(last?.done).toBe(last?.total);
+      expect(getSyncStatus().replayProgress).toBeNull();
       const p = await pc.db
         .selectFrom('products')
         .select('lifecycle')
@@ -261,6 +370,52 @@ describe('deferred replay at idle moments', () => {
       pcSync.stop();
     } finally {
       await pc.db.destroy();
+      await phone.db.destroy();
+    }
+  });
+});
+
+describe('licence cut-off', () => {
+  it('a device removed from the licence stops with plain words and keeps its unsent changes', async () => {
+    const phone = await ledger('dev-web-ph000003');
+    try {
+      await phone.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: 'p9', fields: { brandName: 'Sim C' } } },
+        {
+          tenantId: 'ten-local',
+          branchId: 'br-main',
+          deviceId: 'dev-web-ph000003',
+          actorUserId: 'usr-1',
+        },
+      );
+      const refused = (): never => {
+        const err = new Error(
+          'This computer has an old copy of the licence. Load the current licence file.',
+        ) as Error & { status: number };
+        err.name = 'SyncHttpError';
+        err.status = 403;
+        throw err;
+      };
+      let asked = 0;
+      const sync = new SyncService({
+        ...phone,
+        deviceId: 'dev-web-ph000003',
+        relay: { relayId: 'cloud:test', kind: 'cloud', push: refused, pull: refused },
+        manual: true,
+        // The newest revision does not list this phone: nothing to install.
+        onOldLicence: async () => {
+          asked += 1;
+          return false;
+        },
+      });
+      sync.start();
+      await sync.run();
+      expect(asked).toBe(1);
+      expect(getSyncStatus().block).toEqual({ reason: 'licence', message: REMOVED_DEVICE_MESSAGE });
+      expect(getSyncStatus().pending).toBe(1);
+      expect(await phone.db.selectFrom('ops').select('id').execute()).toHaveLength(1);
+      sync.stop();
+    } finally {
       await phone.db.destroy();
     }
   });
@@ -490,6 +645,78 @@ describe('an open cart holds a replay back, on either desk (no isIdle override)'
       sync.stop();
     } finally {
       setCartOpen(false);
+      await pc.db.destroy();
+    }
+  });
+});
+
+describe('head beacons (ADR-026)', () => {
+  it('a clean round checks the beacons at most every 10 minutes and shows what they found', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const relay = new MemoryRelay();
+      const view = relay.view('dev-web-pc000001');
+      let checks = 0;
+      let findings: HeadFinding[] = [];
+      let now = 1_000_000;
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: {
+          ...view,
+          checkHeads: () => {
+            checks += 1;
+            return Promise.resolve(findings);
+          },
+        },
+        manual: true,
+        now: () => now,
+      });
+      sync.start();
+      await sync.run();
+      expect(checks).toBe(1);
+      expect(getSyncStatus().headWarning).toBeNull();
+      findings = [
+        { kind: 'fork', device: 'dev-web-ph000002', reportedBy: 'dev-web-ph000002', seq: 3 },
+      ];
+      now += 60_000;
+      await sync.run();
+      expect(checks).toBe(1); // not due yet
+      now += HEADS_EVERY_MS;
+      await sync.run();
+      expect(checks).toBe(2);
+      expect(getSyncStatus().headWarning).toMatch(/different changes/);
+      expect(describeSyncStatus(getSyncStatus(), now)).toMatchObject({ tone: 'bad' });
+      sync.stop();
+    } finally {
+      await pc.db.destroy();
+    }
+  });
+
+  it('the ledger side names each device head and the hash at a position another till saw', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      for (const b of ['Sim A', 'Sim B']) {
+        await pc.bus.dispatch(
+          { type: 'product.upserted', payload: { productId: 'p1', fields: { brandName: b } } },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId: 'dev-web-pc000001',
+            actorUserId: 'usr-1',
+          },
+        );
+      }
+      const ops = await pc.db.selectFrom('ops').select(['seq', 'hash']).orderBy('seq').execute();
+      const heads = await ledgerHeads(pc.db, [{ device: 'dev-web-pc000001', seq: 1 }]);
+      const [first, second] = ops.map((o) => o.hash);
+      expect(heads.view).toEqual({ 'dev-web-pc000001': { seq: 2, hash: second } });
+      expect(heads.hashAt('dev-web-pc000001', 1)).toBe(first);
+      expect(heads.hashAt('dev-web-pc000001', 2)).toBe(second);
+      expect(heads.hashAt('dev-web-pc000001', 5)).toBeNull();
+      expect(heads.headOf('dev-other')).toBeNull();
+      expect(describeHeadFindings([])).toBeNull();
+    } finally {
       await pc.db.destroy();
     }
   });

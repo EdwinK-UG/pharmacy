@@ -71,9 +71,17 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       // The licence exactly as installed: its signature is over those bytes.
       const stored = await readStoredLicence(handle.db);
       if (!stored) return;
+      const { formerDevicesFromLedger } = await import('./cloud-relay.js');
+      const former = await formerDevicesFromLedger(
+        handle.db,
+        licence.devices,
+        licence.licenceId,
+        handle.trustedKeys,
+      );
       const relay = await factory({
         deviceId: handle.deviceId,
         licence,
+        formerDevices: former,
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
       });
@@ -92,7 +100,19 @@ export function SyncProvider({ children }: { children: ReactNode }) {
             currentLicence: stored.rawJson,
             syncKey: secret.key,
           }).catch(() => null);
-          if (!newer) return false;
+          if (!newer) {
+            // No newer revision, but the ledger may since hold an older one listing a till that
+            // was removed (its old batches still verify): start again with that list.
+            const now = await formerDevicesFromLedger(
+              handle.db,
+              licence.devices,
+              licence.licenceId,
+              handle.trustedKeys,
+            );
+            if (now.length <= former.length) return false;
+            setLicenceVersion((v) => v + 1);
+            return true;
+          }
           await install(newer);
           setLicenceVersion((v) => v + 1);
           return true;
@@ -147,8 +167,24 @@ export function SyncProvider({ children }: { children: ReactNode }) {
             data-testid="sync-replaying"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
           >
-            <div className="ds-glass rounded-xl p-5 text-sm font-medium text-fg-1" data-level="3">
-              Updating from other devices&hellip;
+            <div
+              className="ds-glass w-64 space-y-3 rounded-xl p-5 text-sm font-medium text-fg-1"
+              data-level="3"
+            >
+              <p>Updating from other devices&hellip;</p>
+              {sync.replayProgress && sync.replayProgress.total > 0 && (
+                <>
+                  <progress
+                    className="h-2 w-full"
+                    data-testid="sync-replay-progress"
+                    max={sync.replayProgress.total}
+                    value={sync.replayProgress.done}
+                  />
+                  <p className="text-xs font-normal text-fg-2">
+                    {Math.floor((100 * sync.replayProgress.done) / sync.replayProgress.total)}%
+                  </p>
+                </>
+              )}
             </div>
           </div>
         )}

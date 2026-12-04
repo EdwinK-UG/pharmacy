@@ -1,12 +1,14 @@
 import {
   AuthService,
   AttemptLimiter,
+  checkpointPosition,
   CommandBus,
   hasUsableCredentialHash,
   hashSecret,
   LOCKED_CREDENTIAL_HASH,
   rebuildProjections,
   scrubbedUpsertPayload,
+  takeCheckpoint,
   verifyLedgerIntegrity,
 } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
@@ -29,7 +31,7 @@ import {
   runDriveCycle,
 } from './service.js';
 import { GDriveTransport, MemoryDriveApi } from './drive.js';
-import { createSnapshot, dbContentDigest, parseSnapshot } from './snapshot.js';
+import { createSnapshot, dbContentDigest, listTables, parseSnapshot } from './snapshot.js';
 import { CHEAP_KDF, newLedger, populate, type Ledger } from './testkit.js';
 
 const PASS = 'a long backup passphrase';
@@ -188,6 +190,22 @@ describe('restore on a fresh install', () => {
     );
     // The fresh install is left as it was.
     expect(await target.db.selectFrom('ops').select('id').execute()).toEqual([]);
+  });
+
+  it("projection checkpoints are never backed up, and a restore drops the target's (ADR-025 §7)", async () => {
+    const { l, keys } = await source();
+    expect(await takeCheckpoint(l.db)).toBe(true);
+    const taken = await backupOf(l, keys);
+    expect((await listTables(l.db)).some((t) => t.name.startsWith('ckpt_'))).toBe(false);
+    const target = await freshInstall();
+    await target.bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 5 } },
+      target.ctx(),
+    );
+    expect(await takeCheckpoint(target.db)).toBe(true);
+    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(result.summary.integrity.valid).toBe(true);
+    expect(await checkpointPosition(target.db)).toBeNull();
   });
 
   it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {

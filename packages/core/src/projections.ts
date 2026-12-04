@@ -16,7 +16,7 @@ import {
   normaliseSearchName,
   scrubbedUpsertPayload,
 } from './patients.js';
-import { SCRUB_PENDING_PREFIX } from './sync-order.js';
+import { compareOpOrder, SCRUB_PENDING_PREFIX } from './sync-order.js';
 import {
   EXPIRY_TIER_RANK,
   validateOpPayload,
@@ -2331,6 +2331,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .where('erased_at', 'is', null)
         .execute();
       if (p.kind === 'records' && !p.granted) {
+        await dropCheckpointIfOlderThan(trx, op);
         // Withdrawing "keep my records" stops the processing of health data: the four health
         // fields are cleared in the same step. Each clear is a last-writer-wins write of its own
         // field (ADR-025): an older edit from another device that arrives later cannot bring the
@@ -2431,6 +2432,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .where('id', '=', p.patientId)
         .execute();
       await trx.deleteFrom('patient_contacts').where('patient_id', '=', p.patientId).execute();
+      await dropCheckpointIfOlderThan(trx, op);
       // The field times came from the original payloads here but from the placeholders on a
       // device that only ever saw them scrubbed (and on a rebuild): drop them so every device
       // holds the same. An erased patient takes no further edits, so nothing needs them.
@@ -2836,79 +2838,451 @@ export async function rebuildProjections(
   });
 }
 
+/** How often (in ops) a replay reports its progress. */
+export const REPLAY_PROGRESS_EVERY = 500;
+
 /**
  * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
  * caller's transaction. `rebuildProjections` and the sync ingest (when ops arrive out of order,
  * ADR-025) share it, so there is exactly one canonical order.
  */
-export async function replayProjections(trx: Transaction<LedgerDatabase>): Promise<number> {
-  {
-    await trx.deleteFrom('sync_conflicts').execute();
-    await trx.deleteFrom('redacted_ops').execute();
-    await trx.deleteFrom('ledger_restores').execute();
-    await trx.deleteFrom('backup_status').execute();
-    await trx.deleteFrom('eula_acceptances').execute();
-    await trx.deleteFrom('licence_state').execute();
-    await trx.deleteFrom('duty_sessions').execute();
-    await trx.deleteFrom('role_permissions').execute();
-    await trx.deleteFrom('users').execute();
-    await trx.deleteFrom('notification_outbox_alerts').execute();
-    await trx.deleteFrom('notification_outbox').execute();
-    await trx.deleteFrom('notification_prefs').execute();
-    await trx.deleteFrom('alert_reads').execute();
-    await trx.deleteFrom('expiry_acks').execute();
-    await trx.deleteFrom('patient_contacts').execute();
-    await trx.deleteFrom('patients').execute();
-    await trx.deleteFrom('alerts').execute();
-    await trx.deleteFrom('alert_rules').execute();
-    await trx.deleteFrom('shift_cash_events').execute();
-    await trx.deleteFrom('wholesale_cash_refunds').execute();
-    await trx.deleteFrom('compliance_overrides').execute();
-    await trx.deleteFrom('signed_orders').execute();
-    await trx.deleteFrom('customer_ledger').execute();
-    await trx.deleteFrom('credit_note_lines').execute();
-    await trx.deleteFrom('sales_documents').execute();
-    await trx.deleteFrom('price_list_items').execute();
-    await trx.deleteFrom('price_lists').execute();
-    await trx.deleteFrom('customers').execute();
-    await trx.deleteFrom('settings').execute();
-    await trx.deleteFrom('supplier_payables').execute();
-    await trx.deleteFrom('supplier_import_templates').execute();
-    await trx.deleteFrom('supplier_aliases').execute();
-    await trx.deleteFrom('grn_lines').execute();
-    await trx.deleteFrom('grns').execute();
-    await trx.deleteFrom('shifts').execute();
-    await trx.deleteFrom('payments').execute();
-    await trx.deleteFrom('sale_lines').execute();
-    await trx.deleteFrom('sales').execute();
-    await trx.deleteFrom('opening_count_entries').execute();
-    await trx.deleteFrom('opening_count_sections').execute();
-    await trx.deleteFrom('unallocated_stock_movements').execute();
-    await trx.deleteFrom('stock_levels').execute();
-    await trx.deleteFrom('stock_movements').execute();
-    await trx.deleteFrom('batches').execute();
-    await trx.deleteFrom('product_barcodes').execute();
-    await trx.deleteFrom('product_units').execute();
-    await trx.deleteFrom('products').execute();
-    await trx.deleteFrom('generics').execute();
-    await trx.deleteFrom('suppliers').execute();
-    await trx.deleteFrom('locations').execute();
-    await trx.deleteFrom('entity_field_hlc').execute();
-
-    const rows = await trx
-      .selectFrom('ops')
-      .selectAll()
-      .orderBy('hlc', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
-
-    for (const row of rows) {
-      await applyOpToProjections(trx, rowToOp(row));
-    }
-    // Every stored op is now shown: a replay sync deferred is no longer due.
-    await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
-    return rows.length;
+export async function replayProjections(
+  trx: Transaction<LedgerDatabase>,
+  options: {
+    /**
+     * Start from the projection checkpoint when it is usable (sync's deferred replay, ADR-025 §7),
+     * instead of from op 1. A full rebuild never does.
+     */
+    fromCheckpoint?: boolean;
+    /**
+     * Called with (ops applied, ops to apply) before the first op, then every `PROGRESS_EVERY`
+     * ops and at the end, so a long replay can show how far it is.
+     */
+    onProgress?: (done: number, total: number) => void;
+  } = {},
+): Promise<number> {
+  const from = options.fromCheckpoint ? await restoreCheckpoint(trx) : null;
+  if (!from) {
+    // A replay from op 1 rebuilds everything: no journal of it is kept (the checkpoint goes).
+    await dropCheckpoint(trx);
+    for (const t of PROJECTION_TABLES) await trx.deleteFrom(t).execute();
   }
+  let q = trx.selectFrom('ops').selectAll();
+  if (from) {
+    q = q.where((eb) =>
+      eb.or([eb('hlc', '>', from.hlc), eb.and([eb('hlc', '=', from.hlc), eb('id', '>', from.id)])]),
+    );
+  }
+  const rows = await q.orderBy('hlc', 'asc').orderBy('id', 'asc').execute();
+  const report = options.onProgress;
+  report?.(0, rows.length);
+  let done = 0;
+  for (const row of rows) {
+    await applyOpToProjections(trx, rowToOp(row));
+    done += 1;
+    if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, rows.length);
+  }
+  if (report && rows.length % REPLAY_PROGRESS_EVERY !== 0) report(rows.length, rows.length);
+  // Every stored op is now shown: a replay sync deferred is no longer due.
+  await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
+  return rows.length;
+}
+
+/**
+ * Every projection table, in the order a full replay empties them (dependents first). A projection
+ * checkpoint copies exactly these (ADR-025 §7).
+ */
+export const PROJECTION_TABLES = [
+  'sync_conflicts',
+  'redacted_ops',
+  'ledger_restores',
+  'backup_status',
+  'eula_acceptances',
+  'licence_state',
+  'duty_sessions',
+  'role_permissions',
+  'users',
+  'notification_outbox_alerts',
+  'notification_outbox',
+  'notification_prefs',
+  'alert_reads',
+  'expiry_acks',
+  'patient_contacts',
+  'patients',
+  'alerts',
+  'alert_rules',
+  'shift_cash_events',
+  'wholesale_cash_refunds',
+  'compliance_overrides',
+  'signed_orders',
+  'customer_ledger',
+  'credit_note_lines',
+  'sales_documents',
+  'price_list_items',
+  'price_lists',
+  'customers',
+  'settings',
+  'supplier_payables',
+  'supplier_import_templates',
+  'supplier_aliases',
+  'grn_lines',
+  'grns',
+  'shifts',
+  'payments',
+  'sale_lines',
+  'sales',
+  'opening_count_entries',
+  'opening_count_sections',
+  'unallocated_stock_movements',
+  'stock_levels',
+  'stock_movements',
+  'batches',
+  'product_barcodes',
+  'product_units',
+  'products',
+  'generics',
+  'suppliers',
+  'locations',
+  'entity_field_hlc',
+] as const;
+
+/**
+ * The version of the projection rules. Bump it whenever how an op is applied changes: a checkpoint
+ * stamped with another version is never used (other rules built it).
+ */
+export const PROJECTION_VERSION = 1;
+
+const CHECKPOINT_KEY = 'projection_checkpoint';
+
+/**
+ * At most this many journal rows (row images and new-row marks) are kept after a checkpoint. Past
+ * it the journal stops and the checkpoint is spoilt: the next replay is a full one, and the app
+ * sets a new checkpoint at its next idle moment (it moves it well before this, ADR-025 §7).
+ */
+export const CHECKPOINT_JOURNAL_CAP_ROWS = 100_000;
+
+/** How many replays started from a checkpoint in this process (tests check the path ran). */
+export const checkpointStats = { restores: 0 };
+
+interface CheckpointMeta {
+  hlc: string;
+  id: string;
+  /** The stored hash of the op at that position: if it changed, the checkpoint is not trusted. */
+  hash: string;
+  schemaVersion: number;
+  projectionVersion: number;
+  takenAt: string;
+}
+
+/*
+ * The checkpoint is an UNDO JOURNAL (ADR-025 §7), not a copy: while a checkpoint stands, triggers on
+ * every projection table record, the first time a row changes after it, the row as it was
+ * (`ckpt_old_<table>`, keyed by rowid) or that the row is new (`ckpt_new`). Rolling back puts back
+ * just those rows, so its cost follows the changes since the checkpoint, not the ledger's size.
+ * `ckpt_ctl` switches the triggers on and off and records the schema they were built for.
+ */
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function ident(name: string): string {
+  if (!IDENT.test(name)) throw new Error(`Unexpected table or column name: ${name}`);
+  return `"${name}"`;
+}
+
+async function userVersion(trx: DbOrTrx): Promise<number> {
+  const v = await sql<{ user_version: number }>`PRAGMA user_version`.execute(trx);
+  return Number(v.rows[0]?.user_version ?? 0);
+}
+
+async function columnsOf(trx: DbOrTrx, table: string): Promise<string[]> {
+  const info = await sql<{ name: string; cid: number }>`${sql.raw(
+    `PRAGMA table_info(${ident(table)})`,
+  )}`.execute(trx);
+  return [...info.rows].sort((a, b) => a.cid - b.cid).map((c) => c.name);
+}
+
+async function dropJournalObjects(trx: DbOrTrx): Promise<void> {
+  const objs = await sql<{ type: string; name: string }>`
+    SELECT type, name FROM sqlite_master
+    WHERE type IN ('trigger', 'table') AND substr(name, 1, 5) = 'ckpt_'
+  `.execute(trx);
+  for (const o of objs.rows.filter((r) => r.type === 'trigger')) {
+    await sql.raw(`DROP TRIGGER IF EXISTS ${ident(o.name)}`).execute(trx);
+  }
+  for (const o of objs.rows.filter((r) => r.type === 'table')) {
+    await sql.raw(`DROP TABLE IF EXISTS ${ident(o.name)}`).execute(trx);
+  }
+}
+
+/**
+ * Builds the journal tables and triggers for the current schema, once (and again after a schema or
+ * projection-rules change, which also discards any checkpoint). Called when the bus opens.
+ */
+export async function ensureCheckpointJournal(trx: DbOrTrx): Promise<void> {
+  const version = await userVersion(trx);
+  const ctlExists = await sql<{ n: number }>`
+    SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'ckpt_ctl'
+  `.execute(trx);
+  if (Number(ctlExists.rows[0]?.n ?? 0) > 0) {
+    // A journal of an earlier format (no `cap` column) is not current either.
+    const ctl = await sql<{ schema_version: number; projection_version: number }>`
+      SELECT schema_version, projection_version, cap FROM ckpt_ctl WHERE id = 1
+    `
+      .execute(trx)
+      .catch(() => ({ rows: [] as Array<{ schema_version: number; projection_version: number }> }));
+    const row = ctl.rows[0];
+    if (
+      row &&
+      Number(row.schema_version) === version &&
+      Number(row.projection_version) === PROJECTION_VERSION
+    ) {
+      return;
+    }
+  }
+  await dropJournalObjects(trx);
+  await trx.deleteFrom('sync_local').where('key', '=', CHECKPOINT_KEY).execute();
+  await sql`
+    CREATE TABLE ckpt_ctl (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      active INTEGER NOT NULL,
+      schema_version INTEGER NOT NULL,
+      projection_version INTEGER NOT NULL,
+      rows INTEGER NOT NULL DEFAULT 0,
+      cap INTEGER NOT NULL,
+      overflow INTEGER NOT NULL DEFAULT 0
+    )
+  `.execute(trx);
+  await sql`
+    INSERT INTO ckpt_ctl (id, active, schema_version, projection_version, cap)
+    VALUES (1, 0, ${version}, ${PROJECTION_VERSION}, ${CHECKPOINT_JOURNAL_CAP_ROWS})
+  `.execute(trx);
+  await sql`
+    CREATE TABLE ckpt_new (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid))
+  `.execute(trx);
+  const on = `(SELECT active FROM ckpt_ctl WHERE id = 1) = 1`;
+  for (const t of PROJECTION_TABLES) {
+    const cols = await columnsOf(trx, t);
+    const old = ident(`ckpt_old_${t}`);
+    // Untyped columns: the values come back exactly as they were stored.
+    await sql
+      .raw(`CREATE TABLE ${old} (__rid INTEGER PRIMARY KEY, ${cols.map(ident).join(', ')})`)
+      .execute(trx);
+    // No OR IGNORE: an outer statement's conflict clause would override it inside a trigger.
+    // Each new journal row is counted; at the cap the journal stops and the checkpoint is
+    // spoilt (a full replay instead), so a till that is never idle cannot grow it without bound.
+    const count = `UPDATE ckpt_ctl SET rows = rows + changes() WHERE id = 1;
+      UPDATE ckpt_ctl SET active = 0, overflow = 1 WHERE id = 1 AND rows >= cap;`;
+    const capture = `INSERT INTO ${old} (__rid, ${cols.map(ident).join(', ')})
+      SELECT OLD.rowid, ${cols.map((c) => `OLD.${ident(c)}`).join(', ')}
+      WHERE NOT EXISTS (SELECT 1 FROM ${old} WHERE __rid = OLD.rowid); ${count}`;
+    const notNew = `NOT EXISTS (SELECT 1 FROM ckpt_new WHERE tbl = '${t}' AND rid = OLD.rowid)`;
+    await sql
+      .raw(
+        `CREATE TRIGGER ${ident(`ckpt_${t}_upd`)} BEFORE UPDATE ON ${ident(t)}
+         WHEN ${on} AND ${notNew} BEGIN ${capture} END`,
+      )
+      .execute(trx);
+    await sql
+      .raw(
+        `CREATE TRIGGER ${ident(`ckpt_${t}_del`)} BEFORE DELETE ON ${ident(t)}
+         WHEN ${on} AND ${notNew} BEGIN ${capture} END`,
+      )
+      .execute(trx);
+    // A row that did not exist at the checkpoint (no old image) is new: a rollback removes it.
+    await sql
+      .raw(
+        `CREATE TRIGGER ${ident(`ckpt_${t}_ins`)} AFTER INSERT ON ${ident(t)}
+         WHEN ${on} AND NOT EXISTS (SELECT 1 FROM ${old} WHERE __rid = NEW.rowid)
+         BEGIN INSERT INTO ckpt_new (tbl, rid) SELECT '${t}', NEW.rowid
+           WHERE NOT EXISTS (SELECT 1 FROM ckpt_new WHERE tbl = '${t}' AND rid = NEW.rowid);
+           ${count} END`,
+      )
+      .execute(trx);
+  }
+}
+
+async function setJournal(trx: DbOrTrx, active: boolean): Promise<void> {
+  await sql`UPDATE ckpt_ctl SET active = ${active ? 1 : 0} WHERE id = 1`.execute(trx);
+}
+
+async function clearJournal(trx: DbOrTrx): Promise<void> {
+  await sql`UPDATE ckpt_ctl SET rows = 0, overflow = 0 WHERE id = 1`.execute(trx);
+  await sql`DELETE FROM ckpt_new`.execute(trx);
+  for (const t of PROJECTION_TABLES) {
+    await sql.raw(`DELETE FROM ${ident(`ckpt_old_${t}`)}`).execute(trx);
+  }
+}
+
+async function readCheckpointMeta(trx: DbOrTrx): Promise<CheckpointMeta | null> {
+  const row = await trx
+    .selectFrom('sync_local')
+    .select('value')
+    .where('key', '=', CHECKPOINT_KEY)
+    .executeTakeFirst();
+  if (!row) return null;
+  try {
+    return JSON.parse(row.value) as CheckpointMeta;
+  } catch {
+    return null;
+  }
+}
+
+/** Where the checkpoint stands (its (hlc, id)), or null when there is none. */
+export async function checkpointPosition(
+  trx: DbOrTrx,
+): Promise<{ hlc: string; id: string } | null> {
+  const m = await readCheckpointMeta(trx);
+  return m ? { hlc: m.hlc, id: m.id } : null;
+}
+
+/** Rows the journal holds since the checkpoint (what a rollback would put back). */
+export async function checkpointJournalSize(trx: DbOrTrx): Promise<number> {
+  if (!(await checkpointPosition(trx)) || !(await journalExists(trx))) return 0;
+  const r = await sql<{ rows: number }>`SELECT rows FROM ckpt_ctl WHERE id = 1`.execute(trx);
+  return Number(r.rows[0]?.rows ?? 0);
+}
+
+async function journalExists(trx: DbOrTrx): Promise<boolean> {
+  const r = await sql<{ n: number }>`
+    SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'ckpt_ctl'
+  `.execute(trx);
+  return Number(r.rows[0]?.n ?? 0) > 0;
+}
+
+/**
+ * When the bus opens: a journal built for another schema or projection rules is discarded (it is
+ * built again, for this schema, when the next checkpoint is taken).
+ */
+export async function discardStaleCheckpointJournal(trx: DbOrTrx): Promise<void> {
+  if (!(await journalExists(trx))) return;
+  const ctl = await sql<{ schema_version: number; projection_version: number }>`
+    SELECT schema_version, projection_version, cap FROM ckpt_ctl WHERE id = 1
+  `
+    .execute(trx)
+    .catch(() => ({ rows: [] as Array<{ schema_version: number; projection_version: number }> }));
+  const row = ctl.rows[0];
+  if (
+    row &&
+    Number(row.schema_version) === (await userVersion(trx)) &&
+    Number(row.projection_version) === PROJECTION_VERSION
+  ) {
+    return;
+  }
+  await dropJournalObjects(trx);
+  await trx.deleteFrom('sync_local').where('key', '=', CHECKPOINT_KEY).execute();
+}
+
+/** Removes the checkpoint: the journal is emptied (zeroed on disk by `secure_delete`) and stopped. */
+export async function dropCheckpoint(trx: DbOrTrx): Promise<void> {
+  if (await journalExists(trx)) {
+    await setJournal(trx, false);
+    await clearJournal(trx);
+  }
+  await trx.deleteFrom('sync_local').where('key', '=', CHECKPOINT_KEY).execute();
+}
+
+/**
+ * Drops the checkpoint when it is older than `op`. An erasure or a withdrawn consent must not
+ * survive as an old row image in the journal (ADR-024 section 6).
+ */
+async function dropCheckpointIfOlderThan(trx: DbOrTrx, op: Pick<Op, 'hlc' | 'id'>): Promise<void> {
+  const at = await checkpointPosition(trx);
+  if (at && compareOpOrder(at, op) < 0) await dropCheckpoint(trx);
+}
+
+/**
+ * Sets the checkpoint at the newest op the projections show: the journal is emptied and started.
+ * Milliseconds, whatever the ledger's size (ADR-025 §7). Not while a replay is due (the
+ * projections do not show every stored op then). Returns false when nothing was set.
+ */
+export async function takeCheckpoint(db: Kysely<LedgerDatabase>): Promise<boolean> {
+  return db.transaction().execute(async (trx) => {
+    await ensureCheckpointJournal(trx);
+    const due = await trx
+      .selectFrom('sync_local')
+      .select('key')
+      .where('key', '=', 'replay_due')
+      .executeTakeFirst();
+    if (due) return false;
+    const head = await trx
+      .selectFrom('ops')
+      .select(['hlc', 'id', 'hash'])
+      .orderBy('hlc', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!head) return false;
+    await setJournal(trx, false);
+    await clearJournal(trx);
+    const meta: CheckpointMeta = {
+      hlc: head.hlc,
+      id: head.id,
+      hash: head.hash,
+      schemaVersion: await userVersion(trx),
+      projectionVersion: PROJECTION_VERSION,
+      takenAt: new Date().toISOString(),
+    };
+    await trx
+      .insertInto('sync_local')
+      .values({ key: CHECKPOINT_KEY, value: JSON.stringify(meta) })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value: JSON.stringify(meta) }))
+      .execute();
+    await setJournal(trx, true);
+    return true;
+  });
+}
+
+/**
+ * Rolls the projections back to the checkpoint and returns its position, or returns null (and
+ * drops it) when it cannot be trusted: another schema or projection version, or the op at its
+ * position is gone or no longer has the hash it had. The caller then replays everything. The
+ * journal is left running, so the ops re-applied after the position are journaled again and the
+ * checkpoint stays usable for the next late op.
+ */
+async function restoreCheckpoint(
+  trx: Transaction<LedgerDatabase>,
+): Promise<{ hlc: string; id: string } | null> {
+  const m = await readCheckpointMeta(trx);
+  if (!m) return null;
+  if (!(await journalExists(trx))) {
+    await dropCheckpoint(trx);
+    return null;
+  }
+  const op = await trx
+    .selectFrom('ops')
+    .select(['hlc', 'hash'])
+    .where('id', '=', m.id)
+    .executeTakeFirst();
+  const ctl = await sql<{ overflow: number }>`SELECT overflow FROM ckpt_ctl WHERE id = 1`.execute(
+    trx,
+  );
+  const usable =
+    Number(ctl.rows[0]?.overflow ?? 1) === 0 &&
+    m.projectionVersion === PROJECTION_VERSION &&
+    m.schemaVersion === (await userVersion(trx)) &&
+    op?.hlc === m.hlc &&
+    op.hash === m.hash &&
+    (await checkpointPosition(trx)) !== null;
+  if (!usable) {
+    await dropCheckpoint(trx);
+    return null;
+  }
+  await setJournal(trx, false);
+  for (const t of PROJECTION_TABLES) {
+    const old = ident(`ckpt_old_${t}`);
+    const cols = (await columnsOf(trx, t)).map(ident).join(', ');
+    await sql
+      .raw(
+        `DELETE FROM ${ident(t)} WHERE rowid IN (SELECT rid FROM ckpt_new WHERE tbl = '${t}')
+           OR rowid IN (SELECT __rid FROM ${old})`,
+      )
+      .execute(trx);
+    await sql
+      .raw(`INSERT INTO ${ident(t)} (rowid, ${cols}) SELECT __rid, ${cols} FROM ${old}`)
+      .execute(trx);
+  }
+  await clearJournal(trx);
+  await setJournal(trx, true);
+  checkpointStats.restores += 1;
+  return { hlc: m.hlc, id: m.id };
 }
 
 /**

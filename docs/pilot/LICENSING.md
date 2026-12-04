@@ -76,6 +76,24 @@ Two cautions:
 `--key <file>` takes a file holding the key (or set `DAWA_LICENCE_SECRET_KEY`); the tool refuses
 `--key <64 hex characters>` so the key cannot end up in the shell history.
 
+## Cloud sync and seats
+
+The owner's phone and extra computers keep one pharmacy in step through the cloud (ADR-025,
+[RUNBOOK §16](RUNBOOK.md#16-the-owners-phone-and-other-devices-cloud-sync)). This needs:
+
+- **the `cloud-sync` feature** in the licence: `--features pos,receiving,wholesale,alerts,cloud-sync`
+  (add `cloud-reading` too if the pharmacy has it);
+- **one seat per device**, the phone included. A phone is activated like a computer: its activation
+  request code goes through `sign-activation`. Three seats are often not enough once the owner's
+  phone is added (PC, phone, spare or restore-test PC). Issue four or five for a pharmacy that
+  will sync.
+
+Every `sign-activation` makes a new **revision**. The cloud then refuses the older revision, but a
+device holding it fetches the newest one by itself and installs it, so sending the file to every
+device is not needed. A device you **remove** (`remove-device`) cannot fetch it: the cloud refuses
+it from its next sync, and its selling is not affected. Its changes made before removal stay in the
+ledger and still verify on the other devices.
+
 ## Activate a computer (offline code exchange)
 
 1. On the PC, open the app: the activation screen shows an **activation request code**
@@ -98,7 +116,7 @@ Two cautions:
    only after the owner confirmed by phone that they are adding that device. The pharmacy's first
    computer needs neither. If another device also tried the code (the owner's PC warned about it),
    the tool refuses and names the device: confirm that device id with the owner by phone (it is on
-   the new device's activation screen), then use `--no-pairing-check`, and have the owner change the
+   the new device's activation screen), then use `--accept-contested-code`, and have the owner change the
    sync key afterwards.
 
    **A new key for a device already on the licence** (a reinstalled computer) is refused unless you

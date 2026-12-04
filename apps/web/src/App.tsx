@@ -7,6 +7,8 @@ import {
   quickAddProduct,
   searchPatients,
   ROLE_LABELS,
+  dropCheckpoint,
+  takeCheckpoint,
   toKampalaIsoDate,
   verifyLedgerIntegrity,
   type ExpiryBannerTier,
@@ -315,6 +317,16 @@ function AppShell() {
       >;
       __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
       __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
+      __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
+        ops: number;
+        ms: number;
+        fullMs: number;
+        checkpointMs: number;
+        editsAfter: number;
+        editsOffMs: number;
+        editsMs: number;
+        fromCheckpointMs: number;
+      }>;
       __DAWA_TEST_SEED_20K__?: (o: {
         products: number;
         days: number;
@@ -577,6 +589,72 @@ function AppShell() {
     // Performance CI (M14): fills the app's own ledger with the §4.1 reference pharmacy (20,000
     // products with stock; optionally sales history) through the same projections the app uses, then
     // hands back a few stocked products with barcodes for the measurements to scan and search for.
+    // Performance CI (SY4): one deferred sync replay of the whole ledger, as a late op from another
+    // device triggers it (ADR-025 §Consequences), timed in this browser.
+    win.__DAWA_TEST_SYNC_REPLAY__ = async () => {
+      const { db, bus } = await getAppLedger();
+      const ops = await db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirstOrThrow();
+      const markDue = () =>
+        db
+          .insertInto('sync_local')
+          .values({ key: 'replay_due', value: new Date().toISOString() })
+          .onConflict((oc) => oc.column('key').doNothing())
+          .execute();
+      // A full replay (no checkpoint), then taking a checkpoint, then a replay from it.
+      await db.transaction().execute((trx) => dropCheckpoint(trx));
+      await markDue();
+      let t0 = performance.now();
+      await bus.replayIfDue();
+      const fullMs = Math.round(performance.now() - t0);
+      const products = await db.selectFrom('products').select('id').limit(300).execute();
+      // The edits are made as the owner: once the pharmacy has users, a made-up actor is refused.
+      const owner = await db
+        .selectFrom('users')
+        .select('id')
+        .where('role', '=', 'owner')
+        .where('active', '=', 1)
+        .executeTakeFirst();
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: (await getAppLedger()).deviceId,
+        actorUserId: actorIdOr(owner?.id ?? 'usr-e2e-seed'),
+      };
+      const edit = async (vatCode: 'A' | 'B') => {
+        const t = performance.now();
+        for (const p of products) {
+          await bus.dispatch(
+            { type: 'product.upserted', payload: { productId: p.id, fields: { vatCode } } },
+            ctx,
+          );
+        }
+        return Math.round(performance.now() - t);
+      };
+      // The same 300 edits with the journal off (no checkpoint) and on: what journaling costs.
+      const editsOffMs = await edit('A');
+      t0 = performance.now();
+      await takeCheckpoint(db);
+      const checkpointMs = Math.round(performance.now() - t0);
+      // Work after the checkpoint (300 edits, journaled), then a replay that starts from it.
+      const editsMs = await edit('B');
+      await markDue();
+      t0 = performance.now();
+      await bus.replayIfDue();
+      const fromCheckpointMs = Math.round(performance.now() - t0);
+      return {
+        ops: Number(ops.n),
+        ms: fullMs,
+        fullMs,
+        checkpointMs,
+        editsAfter: products.length,
+        editsOffMs,
+        editsMs,
+        fromCheckpointMs,
+      };
+    };
     win.__DAWA_TEST_SEED_20K__ = async (o) => {
       const handle = await getAppLedger();
       await generateDemoCatalogueAndSales(handle.db, {

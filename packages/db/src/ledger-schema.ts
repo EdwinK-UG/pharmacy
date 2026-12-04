@@ -1890,6 +1890,30 @@ export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length 
  * A database that is NEWER than this build (someone installed an older app over newer data) is
  * refused: running old code over a schema it does not know risks silent corruption.
  */
+/**
+ * The projection checkpoint's journal (ADR-025 §7: `ckpt_*` tables and triggers, built by the core
+ * from the current schema) is dropped before any schema step runs, so no step trips over a trigger
+ * naming an old column. The core rebuilds it when the bus opens; the checkpoint is gone with it.
+ */
+async function dropCheckpointJournal(db: Kysely<LedgerDatabase>): Promise<void> {
+  const objs = await sql<{ type: string; name: string }>`
+    SELECT type, name FROM sqlite_master
+    WHERE type IN ('trigger', 'table') AND substr(name, 1, 5) = 'ckpt_'
+  `.execute(db);
+  for (const o of objs.rows.filter((r) => r.type === 'trigger')) {
+    await sql.raw(`DROP TRIGGER IF EXISTS "${o.name.replace(/"/g, '')}"`).execute(db);
+  }
+  for (const o of objs.rows.filter((r) => r.type === 'table')) {
+    await sql.raw(`DROP TABLE IF EXISTS "${o.name.replace(/"/g, '')}"`).execute(db);
+  }
+  const local = await sql<{ n: number }>`
+    SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'sync_local'
+  `.execute(db);
+  if (Number(local.rows[0]?.n ?? 0) > 0) {
+    await sql`DELETE FROM sync_local WHERE key = 'projection_checkpoint'`.execute(db);
+  }
+}
+
 export async function runLedgerMigrations(
   db: Kysely<LedgerDatabase>,
   options: MigrationOptions = {},
@@ -1908,6 +1932,7 @@ export async function runLedgerMigrations(
   }
   const applied: string[] = [];
   const pending = list.slice(from);
+  if (pending.length > 0) await dropCheckpointJournal(db);
   // A ledger with no ops has nothing to replay, so a step that changes projections needs no rebuild
   // function on a new database (the tests and the first start). Asked when first needed: on a new
   // database the `ops` table only exists once the baseline step has run.

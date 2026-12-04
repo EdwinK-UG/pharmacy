@@ -325,6 +325,14 @@ export {
 } from './pos-rules.js';
 export {
   applyOpToProjections,
+  checkpointJournalSize,
+  checkpointPosition,
+  discardStaleCheckpointJournal,
+  dropCheckpoint,
+  ensureCheckpointJournal,
+  PROJECTION_TABLES,
+  PROJECTION_VERSION,
+  takeCheckpoint,
   rebuildProjections,
   listSyncConflicts,
   replayProjections,

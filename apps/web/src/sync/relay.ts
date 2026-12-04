@@ -12,6 +12,8 @@ export interface RelayContext {
   licenceJson: string;
   /** The pharmacy's 32-byte sync key. */
   syncKey: Uint8Array;
+  /** Devices of earlier licence revisions (removed since), whose old batches must still verify. */
+  formerDevices?: readonly import('@dawa/licensing').LicenceDevice[];
 }
 
 export type RelayFactory = (ctx: RelayContext) => Promise<LiveRelay>;

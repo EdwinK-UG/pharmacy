@@ -56,6 +56,9 @@ import {
 } from './ops.js';
 import {
   applyOpToProjections,
+  checkpointPosition,
+  discardStaleCheckpointJournal,
+  dropCheckpoint,
   parsePendingScrub,
   replayProjections,
   scrubPatientOps,
@@ -161,6 +164,8 @@ export class CommandBus {
   ): Promise<CommandBus> {
     const bus = new CommandBus(db, deviceId, licence);
     await bus.seedClockFromDb(db);
+    // A projection checkpoint journal built for another schema is not kept (ADR-025 §7).
+    await db.transaction().execute((trx) => discardStaleCheckpointJournal(trx));
     return bus;
   }
 
@@ -656,6 +661,11 @@ export class CommandBus {
     }));
   }
 
+  /** Discards the projection checkpoint (the relay's log was reset, ADR-025 §7). */
+  async discardCheckpoint(): Promise<void> {
+    await this.db.transaction().execute((trx) => dropCheckpoint(trx));
+  }
+
   /**
    * Throws `PermissionDeniedError` when `ctx` may not write `cmd` now, exactly as `dispatch` would,
    * without writing anything. For an action that must be allowed before it starts and recorded with
@@ -689,11 +699,11 @@ export class CommandBus {
    * Runs the deferred replay, if one is due: one transaction, so the till waits for it. Callers
    * run it at an idle moment (no open cart). Returns true when it replayed.
    */
-  async replayIfDue(): Promise<boolean> {
+  async replayIfDue(onProgress?: (done: number, total: number) => void): Promise<boolean> {
     return this.db.transaction().execute(async (trx) => {
       if (!(await isReplayDue(trx))) return false;
       const pendingRestore = await readPendingRestoreRows(trx);
-      await replayProjections(trx);
+      await replayProjections(trx, { fromCheckpoint: true, ...(onProgress ? { onProgress } : {}) });
       if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
       return true;
     });
@@ -825,6 +835,10 @@ export class CommandBus {
         .limit(1)
         .executeTakeFirst();
       newOps.sort(compareOpOrder);
+      // The projection checkpoint holds what was applied when it was taken: an op sorting before
+      // its position is missing from it, so it can no longer be a starting point (ADR-025 §7).
+      const ckpt = await checkpointPosition(trx);
+      if (ckpt && newOps.some((o) => compareOpOrder(o, ckpt) < 0)) await dropCheckpoint(trx);
       const lateOps = frontier ? newOps.filter((op) => compareOpOrder(op, frontier) < 0) : [];
       const footprintOf = options.footprint ?? opFootprint;
       // Projections already wait for a replay: these ops join it rather than being applied to a
@@ -898,7 +912,7 @@ export class CommandBus {
         }
       }
       if (replay) {
-        await replayProjections(trx);
+        await replayProjections(trx, { fromCheckpoint: true });
         if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
       } else if (deferReplay && !alreadyDue) {
         // Durable, in the same transaction as the ops: a power cut cannot leave ops that no

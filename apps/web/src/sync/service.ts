@@ -11,10 +11,22 @@
  * Nothing here decides what is applied: the engine and the core's verified ingest do. A failed round
  * (no internet, the relay down) only marks the status "offline" and is retried; selling never waits.
  */
-import type { CommandBus } from '@dawa/core';
-import { SyncEngine, type OpRelay, type SyncBlock, type PairingStatus } from '@dawa/sync';
+import {
+  checkpointJournalSize,
+  checkpointPosition,
+  takeCheckpoint,
+  type CommandBus,
+} from '@dawa/core';
+import {
+  SyncEngine,
+  type HeadFinding,
+  type OpRelay,
+  type PairingStatus,
+  type SyncBlock,
+} from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
+import { describeHeadFindings } from './heads.js';
 
 export interface SyncStatus {
   /** `off`: sync is not set up on this device (`reason` says why, in plain words). */
@@ -36,6 +48,10 @@ export interface SyncStatus {
   replayPending: boolean;
   /** Showing them now (the database is busy for a few seconds). */
   replaying: boolean;
+  /** How far the replay in progress is: ops applied of ops to apply (null when none runs). */
+  replayProgress: { done: number; total: number } | null;
+  /** What the other tills' head beacons showed that is wrong (ADR-026); null when nothing. */
+  headWarning: string | null;
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -43,6 +59,8 @@ export interface LiveRelay extends OpRelay {
   subscribe?(onNew: () => void): () => void;
   /** Registers a one-day pairing token for a device joining with the QR code (ADR-026). */
   createPairingToken?(): Promise<string>;
+  /** Publishes this till's head beacon and compares the others' with the ledger (ADR-026). */
+  checkHeads?(): Promise<HeadFinding[]>;
   /** What became of a pairing token this till registered (#88). */
   pairingStatus?(token: string): Promise<PairingStatus>;
 }
@@ -57,11 +75,15 @@ const OFF: SyncStatus = {
   received: 0,
   replayPending: false,
   replaying: false,
+  replayProgress: null,
+  headWarning: null,
 };
 
 const INTERVAL_MS = 20_000;
 /** A deferred replay older than this runs at the next moment with no open cart. */
 export const STALE_REPLAY_MS = 15 * 60_000;
+/** The checkpoint moves at an idle moment once its journal holds this many rows (bounds a rollback). */
+export const CHECKPOINT_JOURNAL_MAX_ROWS = 20_000;
 const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
@@ -133,12 +155,20 @@ function httpRefusal(err: unknown): { status: number; message: string } | null {
     : null;
 }
 
+/** Shown on a device the vendor removed from the licence (ADR-025 §7, licence cut-off). */
+/** How often a till publishes and compares head beacons (ADR-026). */
+export const HEADS_EVERY_MS = 10 * 60_000;
+
+export const REMOVED_DEVICE_MESSAGE =
+  "This device is no longer on the pharmacy's licence, so it cannot sync. Changes made here and not yet sent stay on this device. To use it again, add it from another device with Add a phone or another computer, or ask DawaTill.";
+
 export class SyncService {
   readonly engine: SyncEngine;
   private timer: ReturnType<typeof setInterval> | null = null;
   private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   private stopFns: Array<() => void> = [];
   private stopped = false;
+  private headsCheckedAt: number | null = null;
 
   constructor(private readonly deps: SyncServiceDeps) {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
@@ -156,7 +186,9 @@ export class SyncService {
       if (document.visibilityState === 'visible' && navigator.onLine) void this.run();
     }, INTERVAL_MS);
     // A due replay is checked often: it waits for the till to be free, not for the next round.
-    const replayTimer = setInterval(() => void this.replayIfIdle(), 5_000);
+    const replayTimer = setInterval(() => {
+      void this.replayIfIdle().then((ran) => (ran ? undefined : this.checkpointIfIdle()));
+    }, 5_000);
     this.stopFns.push(() => clearInterval(replayTimer));
     const onOnline = () => void this.run();
     const onVisible = () => {
@@ -204,6 +236,7 @@ export class SyncService {
         ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
       });
       if (report.inserted > 0 && !replayPending) for (const l of changeListeners) l();
+      if (!report.blocked) await this.checkHeadsIfDue();
     } catch (err) {
       const batch = batchError(err);
       if (batch) {
@@ -226,15 +259,18 @@ export class SyncService {
       const refusal = httpRefusal(err);
       if (refusal && (refusal.status === 401 || refusal.status === 402 || refusal.status === 403)) {
         // The newer revision lists this device too: install it, and the provider restarts sync.
-        if (/old copy of the licence/i.test(refusal.message) && (await this.tryNewerLicence())) {
-          return;
-        }
+        const oldCopy = /old copy of the licence/i.test(refusal.message);
+        if (oldCopy && (await this.tryNewerLicence())) return;
         publish({
           state: 'idle',
           offline: false,
           block: {
             reason: 'licence',
-            message: `The cloud refused this device: ${refusal.message}`,
+            // No newer revision lists this device: it was removed from the licence (a lost or
+            // replaced till). Its changes not yet sent stay on it; nothing is deleted.
+            message: oldCopy
+              ? REMOVED_DEVICE_MESSAGE
+              : `The cloud refused this device: ${refusal.message}`,
           },
         });
       } else {
@@ -246,6 +282,25 @@ export class SyncService {
       }
     }
     await this.refreshPending();
+  }
+
+  /**
+   * After a clean round, at most every `HEADS_EVERY_MS`: publish this till's head beacon and compare
+   * the other tills' with the ledger (ADR-026). What it finds is shown, never blocks selling; a
+   * failure (offline, an old relay) is left for the next time.
+   */
+  private async checkHeadsIfDue(): Promise<void> {
+    const check = this.deps.relay.checkHeads;
+    if (!check) return;
+    const now = (this.deps.now ?? Date.now)();
+    if (this.headsCheckedAt !== null && now - this.headsCheckedAt < HEADS_EVERY_MS) return;
+    this.headsCheckedAt = now;
+    try {
+      const findings = await check.call(this.deps.relay);
+      publish({ headWarning: describeHeadFindings(findings) });
+    } catch {
+      // Not now: the next due check tries again.
+    }
   }
 
   /**
@@ -265,17 +320,35 @@ export class SyncService {
     // whatever `isIdle` (the 30 s quiet test) says.
     const idle = asked || stale ? () => !cartIsOpen() : (this.deps.isIdle ?? tillIsIdle);
     if (!idle()) return false;
-    publish({ replaying: true });
+    publish({ replaying: true, replayProgress: null });
     let ran = false;
     try {
-      ran = await this.deps.bus.replayIfDue();
+      ran = await this.deps.bus.replayIfDue((done, total) =>
+        publish({ replayProgress: { done, total } }),
+      );
       if (ran) for (const l of changeListeners) l();
       return ran;
     } finally {
       // Still pending if it did not run (another caller ran it meanwhile, or it failed).
       const pending = ran ? false : await this.deps.bus.replayDue().catch(() => due);
-      publish({ replaying: false, replayPending: pending });
+      publish({ replaying: false, replayPending: pending, replayProgress: null });
     }
+  }
+
+  /**
+   * Sets the projection checkpoint (ADR-025 §7) at an idle moment when there is none, at a shift
+   * close (`asked`), or when its journal has grown large. It is milliseconds to set, but a late op
+   * sorting before it then needs a full replay, so it is not moved more often than that: a phone
+   * offline earlier in the day replays only the day. Returns true when it set one.
+   */
+  async checkpointIfIdle(asked = false): Promise<boolean> {
+    if (this.stopped) return false;
+    const idle = this.deps.isIdle ?? (asked ? () => !cartIsOpen() : tillIsIdle);
+    if (!idle()) return false;
+    if (!asked && (await checkpointPosition(this.deps.db))) {
+      if ((await checkpointJournalSize(this.deps.db)) < CHECKPOINT_JOURNAL_MAX_ROWS) return false;
+    }
+    return takeCheckpoint(this.deps.db);
   }
 
   /** How long the deferred replay has been due (0 when none is). */
@@ -362,6 +435,7 @@ export function describeSyncStatus(
 ): { tone: 'ok' | 'low' | 'bad' | 'off'; label: string } {
   if (s.state === 'off') return { tone: 'off', label: `Sync off: ${s.reason ?? 'not set up'}` };
   if (s.block) return { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
+  if (s.headWarning) return { tone: 'bad', label: `Sync warning: ${s.headWarning}` };
   const waiting =
     s.pending === 1
       ? '1 change waiting'

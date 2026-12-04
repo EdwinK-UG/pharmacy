@@ -444,8 +444,19 @@ describe('sign-activation for a further device of a cloud-sync licence (#88)', (
     expect(contested.err).toMatch(/contested: 2 other device\(s\) tried it/);
     expect(contested.err).toMatch(/dev-phone-2/);
     expect(contested.err).toMatch(/change the pharmacy's sync key/);
-    // The owner confirmed by phone: the explicit override.
-    expect((await run(args('https://relay.test', ['--no-pairing-check']))).code).toBe(0);
+    const contestedAnswer = () =>
+      new Response(JSON.stringify({ claimed: true, used: false, refused: 2 }), { status: 200 });
+    // --no-pairing-check is only for a device without a code: it does not skip this check.
+    const skipped = await run(args('https://relay.test', ['--no-pairing-check']), contestedAnswer);
+    expect(skipped.code).toBe(1);
+    expect(skipped.err).toMatch(/joined with a code|contested/);
+    // The owner confirmed by phone: the explicit override, with a warning.
+    const accepted = await run(
+      args('https://relay.test', ['--accept-contested-code']),
+      contestedAnswer,
+    );
+    expect(accepted.code).toBe(0);
+    expect(accepted.err).toMatch(/WARNING: signing dev-phone-2 although its code was contested/);
     // A plain-http relay is refused before anything is sent.
     const http = await run(args('http://relay.test'));
     expect(http.code).toBe(1);

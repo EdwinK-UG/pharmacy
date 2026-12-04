@@ -390,8 +390,9 @@ vendor's tool (`dawa-licence sign-activation --relay`) asks the relay (`POST pai
 that device, with that key, claimed a code the proof was made with; otherwise it refuses. It also refuses a
 code that was **contested** (another device tried it after the claim: whoever claimed first may be
 the photographer), printing the device id to confirm with the owner. A request without a proof (a
-device set up without a code), or a contested one the owner confirmed by phone, is signed only with
-`--no-pairing-check`. A request with a **new key for a device id the licence already lists** is
+device set up without a code) is signed only with `--no-pairing-check` (refused for a request that
+carries a code: that one is always checked), and a contested code the owner confirmed by phone only
+with `--accept-contested-code`, followed by a rekey. A request with a **new key for a device id the licence already lists** is
 refused outright unless `--replace-device-key` (with a loud warning): a device id is not secret (it
 is in every code), and signing would hand that device's seat, and the pharmacy's data, to the new
 key. A photo of the code plus a made-up activation request therefore gets no seat.
@@ -481,12 +482,77 @@ syncs: two such devices would share one chain.
 first download is too slow on a phone), and phone layouts for Sell, Receive and Stock (SY3a, another
 PR).
 
-### 7. Hardening (SY4, planned)
+### 7. Hardening (SY4)
 
-Two browser contexts in Playwright (a sale on each offline, then sync, identical stock), backup and
-restore with sync (a restored device re-bootstraps; `restored_ledger` and `fork` paths), a licence
-revision that removes a device cuts it off at the relay, performance budgets, documentation
-(`docs/hosting/CLOUDFLARE.md`, `docs/pilot/RUNBOOK.md`, `docs/pilot/LICENSING.md` seat note).
+- **Two devices in Playwright** (`e2e/sync.spec.ts`, a PC and a joined phone over the transport's
+  in-memory server): both sell offline, then sync, and show the same stock; a barcode given to two
+  products offline, where the late change waits while the PC's cart is open ("Changes from other
+  devices show when the till is free"), then both devices list the clash and a scan of the code adds
+  neither product.
+- **Backup and restore.** A restore clears `sync_state`: positions described the replaced ledger,
+  so sync starts over, which is idempotent. A restored ledger whose credential ops are placeholders
+  does not resend what the relay already holds; a placeholder the relay never received stops the
+  push with `restored_ledger` (it could not be verified anywhere else).
+- **Licence cut-off.** The cloud refuses an older licence revision. A device that is refused fetches
+  the newest revision; when that no longer lists it (the vendor removed it), sync stops with "This
+  device is no longer on the pharmacy's licence…". Its unsent changes stay on it, nothing is
+  deleted, and it can be added again with the QR code. Devices of earlier revisions (a till
+  removed since) still verify, so their old ops keep syncing.
+- **Erasure on request** over sync: see §2 (scrubbed ops vouched by their erase, kept as pending
+  until it arrives, a forged erase refused).
+- **Replay timing.** The deferred replay runs at an idle moment (§6), after **Sync now** when no
+  cart is open, and after each shift close. Measured in Chromium on the 20,000-product, two-year
+  reference ledger (98,321 ops; `e2e/performance.spec.ts`, `[PERF_SYNC_REPLAY]`, in a slow CI-like
+  container): a **full** replay took **252 s**. Far over the budget even at an idle moment, so a
+  replay normally starts from a checkpoint (below). With the undo journal (below), on the same ledger
+  (98,241 ops, Chromium, 4 December 2026 run): full replay 161 s; setting a checkpoint 153 ms; 300
+  product edits after it 24.8 s with the journal on vs 21.4 s off (+16 %, about 11 ms per edit in the
+  browser); the replay from the checkpoint 1.29 s, within the 2 s budget. A full replay is now only
+  the fallback (no checkpoint, an op older than it, an erasure, a restore, a migration). The pilot PC and phone figures
+  go in RUNBOOK §16 [VALIDATE].
+- **Checkpointed replay (blocking for switching sync on): a row-level undo journal.** A first
+  design copied every projection table at the checkpoint; on the reference ledger the copy took
+  6.9 s to take and 48 s to put back, so it was replaced. Now, while a checkpoint is set, triggers on
+  every projection table (`PROJECTION_TABLES`, 51 tables) record what changes after it: the first
+  old image of a row updated or deleted (`ckpt_old_<table>`, keyed by rowid) and the rowid of a row
+  inserted (`ckpt_new`). Taking a checkpoint is clearing the journal and writing its record in
+  `sync_local`: the (hlc, id) of the newest op it reflects, that op's stored hash, the schema
+  version and the projection-rules version (`PROJECTION_VERSION`, bumped with any change to how an
+  op is applied). A replay rolls back (deletes the inserted and changed rowids, re-inserts the old
+  images with their rowids), then re-applies only the ops after the position, journaling again. It
+  falls back to a full replay whenever the journal cannot be vouched for. A checkpoint is set at an
+  idle moment when there is none, at each shift close, and when the journal has grown past 20,000
+  rows; never while a replay is due. Rules:
+  - **Coverage**: a schema test fails when a table is neither a journaled projection (three
+    triggers each) nor a listed device-local table (`ops`, `parked_carts`, `pending_erasures`,
+    `sync_state`, `sync_local`), and when any table is `WITHOUT ROWID` or virtual (the journal
+    keys on rowid). A test deletes a row, lets a new row reuse its rowid, and gets both back exactly.
+  - **Cap**: the journal counts its rows; at 100,000 it stops and spoils the checkpoint (the next
+    replay is full, then a new checkpoint is set at idle), so a till that is never idle cannot grow
+    it without bound.
+  - **Equivalence**: an op that sorts before the checkpoint's position is missing from it, so its
+    arrival drops the checkpoint. `sync-checkpoint.test.ts` runs the random sim (three profiles,
+    one with patients, consent and erasures; replay now and deferred; 10 seeds each) with
+    checkpoints taken at random moments and checks every device equals a full rebuild, and that
+    the checkpoint path ran. Negative controls (not dropping it on an earlier op, not journaling a
+    table) fail it.
+  - **Erasure**: a `patient.erased` or a withdrawn "keep records" consent newer than the checkpoint
+    drops it (record and journal), so no old image outlives an erasure; the test erases, takes a
+    newer checkpoint, forces a replay from it and finds the data in no table.
+  - **Invalidation**: a backup restore drops it; migrations drop every `ckpt_*` table before they
+    run; another schema version or projection version, a journal that overflowed or is missing, or
+    a different op or hash at its position makes it unusable (dropped, full replay); a relay
+    `reset` drops it. Backups never include `ckpt_*` tables.
+  - **Integrity**: the checkpoint is local state and is never read by the integrity check, which
+    always verifies the whole chain and recomputes stock from the movements. A journal can only
+    change where a replay starts, never what counts as valid.
+  - **Cost on the sale path** (`sync-checkpoint-perf.test.ts`, `[PERF]`): a 3-line cash sale, journal
+    off vs on, p50 1.52 vs 1.70 ms and p95 2.26 vs 2.93 ms (Node SQLite); asserted p95 < 50 ms and
+    the median under twice the unjournaled one.
+  - **Progress**: a replay reports how far it is every 500 ops; the "Updating from other
+    devices…" overlay shows a bar and a percentage. It starts only with no cart open on either desk.
+- **Documentation:** RUNBOOK §16 (adding a phone, every day, troubleshooting), LICENSING.md
+  (cloud sync and seats).
 
 ## Deviations from PLAN.md
 
@@ -532,19 +598,16 @@ Implements PLAN §3.4 as written, with these refinements:
     changes wait (the status says so) and this device keeps selling on what it shows;
   - a replay is never started while a cart is open, however long it has been due; a till that is
     never idle gets it at the next shift close;
-  - thresholds to confirm on the pilot PC and phone (SY4): a replay under 2 s may run after 5 s idle;
-    anything longer needs the 30 s idle gate;
+  - every replay waits for the 30 s idle gate (or Sync now, or a shift close); the pilot PC and
+    phone timings (§7) decide whether a shorter gate is safe for small ledgers;
   - measured with the `day` profile (two devices, a trading day of mostly sales from batches, alert
     cycles, deliveries, wholesale, a few no-stock sales and voids, syncing every few actions):
     **6 % of deliveries** need a replay (17 of 281). The test fails above 25 %;
-  - SY4 considers periodic projection checkpoints, so a replay starts from the checkpoint before
-    the earliest late op instead of from op 1.
+  - a replay normally starts from a projection checkpoint taken at an idle moment, so it re-applies
+    only the ops since then (§7).
 - Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
   tests; a wrong footprint would make devices diverge. The randomised test and the automated
   negative controls are the guard.
-- Footprints are hand-written. A new op type is `global` (safe) until someone adds a footprint and
-  a test; a wrong footprint would make devices diverge. The randomised test and the negative
-  controls are the guard.
 - The two numbering edge cases above (numbers printed before two look-alike devices first synced).
 
 ### Follow-up / Validation

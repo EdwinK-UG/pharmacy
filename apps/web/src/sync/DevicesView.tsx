@@ -5,7 +5,7 @@
 import { listSyncConflicts } from '@dawa/core';
 import type { Licence } from '@dawa/licensing';
 import type { PairingStatus } from '@dawa/sync';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { renderSVG } from 'uqr';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
@@ -82,6 +82,29 @@ async function describeConflicts(): Promise<string[]> {
   return out;
 }
 
+/** A code shown here was tried by another device (#88): kept until the owner dismisses it. */
+const CONTESTED_KEY = 'dawa.sync.contestedCode';
+interface ContestedNote {
+  at: string;
+  claimedBy?: string;
+}
+function readContested(): ContestedNote | null {
+  try {
+    const raw = localStorage.getItem(CONTESTED_KEY);
+    return raw ? (JSON.parse(raw) as ContestedNote) : null;
+  } catch {
+    return null;
+  }
+}
+function writeContested(note: ContestedNote | null): void {
+  try {
+    if (note) localStorage.setItem(CONTESTED_KEY, JSON.stringify(note));
+    else localStorage.removeItem(CONTESTED_KEY);
+  } catch {
+    // Private window: the warning shows only while the code is open.
+  }
+}
+
 export function DevicesView() {
   const auth = useAuth();
   const { status, deviceId } = useLicence();
@@ -92,6 +115,8 @@ export function DevicesView() {
   const [adding, setAdding] = useState(false);
   const [conflicts, setConflicts] = useState<string[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const [contested, setContested] = useState<ContestedNote | null>(() => readContested());
+  const onContested = useCallback(() => setContested(readContested()), []);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 5_000);
@@ -157,6 +182,33 @@ export function DevicesView() {
         )}
       </section>
 
+      {contested && (
+        <Banner tone="expired" data-testid="sync-contested-code">
+          <p>
+            On {new Date(contested.at).toLocaleString()} another device tried a code shown here
+            {contested.claimedBy ? (
+              <>
+                {' '}
+                (it had been scanned by <span className="font-mono">{contested.claimedBy}</span>)
+              </>
+            ) : null}
+            . Someone may have photographed the screen. Ask DawaTill to change the pharmacy&rsquo;s
+            sync key once the devices you want are added.
+          </p>
+          <Button
+            size="sm"
+            className="mt-2"
+            data-testid="sync-contested-dismiss"
+            onClick={() => {
+              writeContested(null);
+              setContested(null);
+            }}
+          >
+            Done, the key was changed
+          </Button>
+        </Banner>
+      )}
+
       {conflicts.length > 0 && (
         <section className="ds-card space-y-2 p-4" data-testid="sync-conflicts">
           <h3 className="text-sm font-semibold text-fg-1">Needs attention</h3>
@@ -206,6 +258,7 @@ export function DevicesView() {
           available={available}
           fromDevice={deviceId ?? ''}
           onClose={() => setAdding(false)}
+          onContested={onContested}
         />
       )}
     </div>
@@ -222,11 +275,14 @@ function AddDeviceModal({
   available,
   fromDevice,
   onClose,
+  onContested,
 }: {
   licence: Licence;
   available: boolean;
   fromDevice: string;
   onClose: () => void;
+  /** Another device tried the code: the page shows the stored warning too. */
+  onContested: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [secret, setSecret] = useState<SyncSecret | null>(null);
@@ -325,6 +381,16 @@ function AddDeviceModal({
     };
   }, [pairing]);
   const claimed = claim !== null && (claim.state === 'claimed' || claim.state === 'used');
+  // Kept beyond this dialog: the owner may close it before reading the warning.
+  useEffect(() => {
+    if (claim && claim.refused > 0) {
+      writeContested({
+        at: new Date().toISOString(),
+        ...(claim.device ? { claimedBy: claim.device } : {}),
+      });
+      onContested();
+    }
+  }, [claim, onContested]);
   const url = useMemo(() => {
     if (!secret || pairing === null || expired || claimed) return null;
     return joinUrl(
