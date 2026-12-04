@@ -889,6 +889,31 @@ in **under 3 hours without closing**. The pharmacy does mostly cycle counts afte
 | **SMS** | Short summaries ("7 items low, 3 batches expire in 30 days — check email/app"). The urgent ones are a controlled drug running out, a fridge out of range, or a recall. | An SMS gateway is unavoidable, built as a plugin with the client's own account or credits we resell. Candidates: Africa's Talking and local aggregators. **[VALIDATE]** Check pricing and sender-ID rules. |
 | WhatsApp digest | The owner's daily summary is opened in WhatsApp through the share sheet, so the owner taps Send | None |
 
+#### 8.2.1 Planned: phone alerts without buying SMS credits
+
+**Status: planned, not started.** Agreed with the owner on 2026-12-04, to follow the expiry banner.
+Running our own SMS network is not realistic: it needs a UCC licence and contracts with MTN and
+Airtel. These channels reach the owner's phone for free or nearly free instead, in this order:
+
+1. **App notifications (free).** Desktop and PWA push from the existing outbox.
+2. **Telegram bot (free).** An official bot: the owner taps a link once to connect. It is sent from
+   our Cloudflare Worker, so it works from the PWA and the desktop app. The bot token is a Worker
+   secret, never in the app.
+3. **Official WhatsApp alerts (about US$0.004, roughly UGX 15, per message).** These are utility
+   template messages from the WhatsApp Business Platform, sent to the owner and staff about their
+   own stock. They are not sales, so Meta's medicines commerce ban does not apply, but recheck the
+   policy before building. Unofficial WhatsApp libraries are never used, because of the risk of the
+   number being banned.
+4. **Plain SMS through the pharmacy's own Android phone (SIM bundle cost only).** An open-source
+   SMS-gateway app on a cheap Android phone with an MTN or Airtel SIM. DawaTill hands the message to
+   the phone, which sends a normal SMS. It is for owners who want plain SMS; the phone must stay on,
+   and it is meant for low volume (owner and staff alerts, not bulk).
+5. **Bought SMS credits** (Africa's Talking or a local aggregator, through the `SmsGateway` plugin
+   seam in `packages/notify/src/sms.ts`). Only for clients who ask for it.
+
+Every channel reuses the existing preferences, quiet hours, minimum severity and outbox. Messages
+never carry patient data.
+
 - **Preferences are per user and per alert type.** Each user picks:
   - a channel
   - immediate delivery or a digest (daily at a chosen time, or weekly)
