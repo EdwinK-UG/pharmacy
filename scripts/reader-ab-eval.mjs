@@ -32,10 +32,12 @@
  *   --dry-run            print the request count and an estimated cost; no image is read, no call made
  *   --desc-threshold x   description counts as right at token similarity >= x (default 0.8)
  *   --debug-file <path>  per-line debug rows (INVOICE CONTENT: private; refused inside this repo)
+ *   --base-url <url>    API address (default https://api.anthropic.com; ANTHROPIC_BASE_URL is ignored)
  *   --chromium <path>    Chromium used to resize the images (default: Playwright's)
  *
  * Environment: the API key is read from DAWA_CLAUDE_TEST_KEY, else ANTHROPIC_API_KEY; it is never
- * printed or written. (ANTHROPIC_BASE_URL is honoured by the SDK, e.g. for a local fake.)
+ * printed or written. Any non-empty value works when a network proxy injects the real key. The
+ * client always gets an explicit baseURL, so a stray ANTHROPIC_BASE_URL is not used.
  *
  * It bundles the Worker's own modules (apps/cloud-reader/src/eval-entry.ts) with esbuild, so the
  * prompts, the request body (effort low, max_tokens, thinking), the compact parser and the
@@ -110,6 +112,7 @@ function parseArgs(argv) {
     else if (k === '--dry-run') a.dryRun = true;
     else if (k === '--desc-threshold') a.descThreshold = Number(v());
     else if (k === '--debug-file') a.debugFile = v();
+    else if (k === '--base-url') a.baseUrl = v();
     else if (k === '--chromium') a.chromium = v();
     else if (k === '--help' || k === '-h') a.help = true;
     else throw new Error(`Unknown option ${k}`);
@@ -339,7 +342,11 @@ async function main() {
   let resizer;
   try {
     const W = await loadWorker(tmp);
-    const client = new W.Anthropic({ apiKey: key, maxRetries: 3 });
+    const client = new W.Anthropic({
+      apiKey: key,
+      baseURL: args.baseUrl ?? 'https://api.anthropic.com',
+      maxRetries: 3,
+    });
     const model = W.DEFAULT_INVOICE_MODEL;
     const longEdge = W.CLOUD_IMAGE_LONG_EDGE.invoice;
     resizer = await startResizer(args.chromium);
