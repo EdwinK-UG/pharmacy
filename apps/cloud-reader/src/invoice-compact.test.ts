@@ -88,9 +88,10 @@ describe('compact column order and pack', () => {
   it('the prompt asks for the columns in the order the parser reads them', () => {
     const asked = COMPACT_FIELDS.map(([name]) => name);
     expect(asked).toEqual([...COMPACT_COLUMNS]);
-    // The prompt lists each column with its type, in that order, joined by |.
-    const spec = COMPACT_FIELDS.map(([name, type]) => `${name} (${type})`).join('|');
-    expect(INVOICE_PROMPT_COMPACT).toContain(spec);
+    // The prompt names the columns, in that order, exactly as the JSON keys, joined by |.
+    expect(INVOICE_PROMPT_COMPACT).toContain(`: ${asked.join('|')}.`);
+    // ... and says what each holds (the JSON schema's types), pack included.
+    expect(INVOICE_PROMPT_COMPACT).toContain('pack text, or -');
     // Every column the JSON prompt's schema names is a column here.
     for (const [name] of COMPACT_FIELDS) expect(INVOICE_PROMPT).toContain(`"${name}"`);
   });
@@ -296,9 +297,25 @@ describe('thinking off, per model', () => {
   it('Sonnet 5.5 uses between_tools; Haiku 5.5 and others keep disabled', () => {
     expect(thinkingOffFor('claude-sonnet-5-5')).toEqual({ type: 'between_tools' });
     expect(thinkingOffFor('claude-sonnet-5-5-20261201')).toEqual({ type: 'between_tools' });
+    expect(thinkingOffFor('claude-sonnet-5-5-something')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('claude-sonnet-5-5-2026120')).toEqual({ type: 'disabled' });
+    expect(thinkingOffFor('xclaude-sonnet-5-5')).toEqual({ type: 'disabled' });
     expect(thinkingOffFor('claude-haiku-5-5')).toEqual({ type: 'disabled' });
     expect(thinkingOffFor('claude-sonnet-5-50')).toEqual({ type: 'disabled' });
     expect(thinkingOffFor('some-other-model')).toEqual({ type: 'disabled' });
+  });
+
+  it('effort never exceeds high when between_tools is used', () => {
+    const body = buildMessageParams({
+      model: 'claude-sonnet-5-5',
+      prompt: 'P',
+      imageBase64: 'QQ==',
+      maxTokens: 10,
+      timeoutMs: 1,
+      disableThinking: true,
+    });
+    expect(body.thinking).toEqual({ type: 'between_tools' });
+    expect(['low', 'medium', 'high']).toContain(body.output_config?.effort);
   });
 
   it('the pack request body is exactly what it was (Haiku, thinking disabled, effort low)', () => {

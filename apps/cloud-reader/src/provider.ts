@@ -32,8 +32,10 @@ export interface VisionProvider {
  * this Worker always sends `low`). Haiku 5.5 (the pack read) and any other model keep `disabled`.
  */
 export function thinkingOffFor(model: string): Anthropic.ThinkingConfigParam {
-  const sonnet55 = model === 'claude-sonnet-5-5' || model.startsWith('claude-sonnet-5-5-');
-  return sonnet55 ? { type: 'between_tools' } : { type: 'disabled' };
+  // `claude-sonnet-5-5`, optionally with an 8-digit date; nothing else is that model.
+  return /^claude-sonnet-5-5(-\d{8})?$/.test(model)
+    ? { type: 'between_tools' }
+    : { type: 'disabled' };
 }
 
 /**

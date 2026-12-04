@@ -103,6 +103,7 @@ import {
   estimateCost,
   isPartialStatus,
   loadTruthDir,
+  resolveImagePath,
   headerCounts,
   pageHeaderStates,
   placebo,
@@ -401,10 +402,8 @@ async function main() {
         images.set(
           k,
           (async () => {
-            const path = resolve(imagesRoot, invoices[ii].images[pi]);
-            if (relative(imagesRoot, path).startsWith('..')) {
-              throw new EvalError(`Image path of invoice #${ii} leaves --images-root`);
-            }
+            const path = resolveImagePath(imagesRoot, invoices[ii].images[pi]);
+            if (!path) throw new EvalError(`Image path of invoice #${ii} leaves --images-root`);
             try {
               return await resizer.resize(readFileSync(path), mimeOf(path), longEdge);
             } catch {
@@ -720,6 +719,9 @@ function printSummary(report, arms) {
       `\nINCOMPLETE: ${report.counts.calls_missing_after_retries} call(s) never completed after retries. No verdict. Re-run with --resume.`,
     );
     return;
+  }
+  for (const a of arms) {
+    for (const w of report.analysis.arms[a].warnings ?? []) console.log(`\nWARNING arm ${a}: ${w}`);
   }
   for (const a of arms) {
     const v = report.analysis.arms[a].vs_reference;

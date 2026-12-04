@@ -5,7 +5,7 @@
  * except `scorePage().debug`, which the CLI writes only when `--debug-file` is given.
  */
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
 // ------------------------------------------------------------------ constants (pre-registered)
 
@@ -17,6 +17,8 @@ export const BOOTSTRAP_SEED = 20261204;
 export const NON_INFERIORITY_MARGIN_PP = 0.5;
 export const DEFAULT_DESCRIPTION_THRESHOLD = 0.8;
 /** Below this a predicted line is not the same line as a truth line, whatever the order. */
+/** An arm is flagged when its pack is empty on more than this share of lines that have one. */
+export const PACK_DROPPED_WARN_PCT = 90;
 export const ALIGN_MIN_SCORE = 0.4;
 
 export const ARMS = {
@@ -73,6 +75,7 @@ export const METRICS = [
   'parse_failure',
   'refusal',
   'pages_not_fully_correct',
+  'pack_dropped',
 ];
 
 // ------------------------------------------------------------------ truth
@@ -137,53 +140,58 @@ export function uncertainFields(line) {
 }
 
 /**
- * The truth's `images` as a plain list of relative paths, in page order. An entry is a string or
- * an object `{ file, page, role }`: objects are ordered by `page` (entries without one, and
- * strings, keep their place), and one whose `role` starts with "duplicate" is skipped. Line
- * `page` numbers then count in this filtered, ordered list.
+ * The truth's `images` as a plain list of relative paths in page order, or `{ error }` when the
+ * list cannot be put in order without guessing (the invoice is then unscorable, never realigned
+ * silently). An entry is a string or an object `{ file, page, role }`; an object whose `role`
+ * starts with "duplicate" is skipped. Rules, after the duplicates are gone:
+ * - a malformed entry (not a string, or an object without a `file`, or a `page` that is not an
+ *   integer) is an error;
+ * - one image: fine, whatever `page` says;
+ * - several images, all plain strings: their order is the page order;
+ * - several images with any object: EVERY entry needs a `page`, the pages must be distinct and
+ *   exactly 1..n (or 0..n-1), and the list is ordered by them.
+ * Line `page` numbers then count in the returned list.
  */
 export function normalizeTruthImages(images) {
+  if (!Array.isArray(images)) return { error: 'malformed' };
   const entries = [];
-  images.forEach((img, order) => {
+  for (const img of images) {
     if (typeof img === 'string') {
-      entries.push({ file: img, page: null, order });
-      return;
+      if (img.trim() === '') return { error: 'malformed' };
+      entries.push({ file: img, page: null, plain: true });
+      continue;
     }
-    if (!img || typeof img !== 'object' || typeof img.file !== 'string') return;
-    if (
-      String(img.role ?? '')
-        .trim()
-        .toLowerCase()
-        .startsWith('duplicate')
-    )
-      return;
-    const page = Number(img.page);
-    entries.push({
-      file: img.file,
-      page: img.page === null || img.page === undefined || !Number.isFinite(page) ? null : page,
-      order,
-    });
-  });
-  // Entries with a page sort by it; the rest keep their original position among them.
-  const withPage = entries
-    .filter((e) => e.page !== null)
-    .sort((a, b) => a.page - b.page || a.order - b.order);
-  if (withPage.length === 0) return entries.map((e) => e.file);
-  if (withPage.length === entries.length) return withPage.map((e) => e.file);
-  // Mixed: place paged entries by page, others in the remaining slots in original order.
-  const rest = entries.filter((e) => e.page === null);
-  const out = [];
-  let r = 0;
-  let w = 0;
-  for (let slot = 0; slot < entries.length; slot++) {
-    const next = withPage[w];
-    if (next && next.page - 1 <= slot) {
-      out.push(next.file);
-      w++;
-    } else if (r < rest.length) out.push(rest[r++].file);
-    else out.push(withPage[w++].file);
+    if (!img || typeof img !== 'object' || typeof img.file !== 'string' || img.file.trim() === '') {
+      return { error: 'malformed' };
+    }
+    const role = String(img.role ?? '')
+      .trim()
+      .toLowerCase();
+    let page = null;
+    if (img.page !== null && img.page !== undefined) {
+      page = typeof img.page === 'number' ? img.page : Number.NaN;
+      if (!Number.isInteger(page)) return { error: 'malformed' };
+    }
+    if (role.startsWith('duplicate')) continue;
+    entries.push({ file: img.file, page, plain: false });
   }
-  return out;
+  if (entries.length === 0) return { error: 'no_images' };
+  if (entries.length === 1) return { files: [entries[0].file] };
+  if (entries.every((e) => e.plain)) return { files: entries.map((e) => e.file) };
+  if (entries.some((e) => e.page === null)) return { error: 'missing_page' };
+  const pages = entries.map((e) => e.page).sort((x, y) => x - y);
+  const from = pages[0];
+  const consecutive = pages.every((p, i) => p === from + i);
+  if (!consecutive || (from !== 0 && from !== 1)) return { error: 'bad_pages' };
+  return { files: [...entries].sort((x, y) => x.page - y.page).map((e) => e.file) };
+}
+
+/** `rel` under `root` as an absolute path, or null if it is empty, absolute or climbs out of `root`. */
+export function resolveImagePath(root, rel) {
+  if (typeof rel !== 'string' || rel.trim() === '' || isAbsolute(rel)) return null;
+  const full = resolve(root, rel);
+  const up = relative(root, full);
+  return up === '' || up.startsWith('..') || isAbsolute(up) ? null : full;
 }
 
 /** Reads every `*.json` of a folder (sorted). Errors name the index, never the file. */
@@ -214,7 +222,12 @@ export function loadTruthDir(dir, limit = null) {
       skipped[k] = (skipped[k] ?? 0) + 1;
       continue;
     }
-    out.push({ ...t, images: normalizeTruthImages(t.images) });
+    const imgs = normalizeTruthImages(t.images);
+    if (imgs.error) {
+      skipped.unscorable_images = (skipped.unscorable_images ?? 0) + 1;
+      continue;
+    }
+    out.push({ ...t, images: imgs.files });
     if (limit !== null && out.length >= limit) break;
   }
   return { invoices: out, skipped, unreadable };
@@ -464,6 +477,8 @@ export function scorePage(
     missed: truthLines.length - pairs.length,
     extra: full && predLines ? predLines.length - pairs.length : 0,
     extraDen: full ? truthLines.length : 0,
+    // Matched lines whose truth has a pack but the answer's pack is empty (a dropped column).
+    packDropped: { e: 0, n: 0 },
     pageCorrect: false,
     /** truth index -> { field: boolean (correct) } for the run-to-run noise measure. */
     perLine: new Map(),
@@ -494,6 +509,10 @@ export function scorePage(
       line[f] = ok[f];
       if (f !== 'batch_lenient' && !ok[f]) allCorrect = false;
     }
+    if (p && !skip.has('pack') && packKey(t.pack) !== '') {
+      res.packDropped.n++;
+      if (packKey(p.packText) === '') res.packDropped.e++;
+    }
     res.perLine.set(ti, line);
     if (p) res.debug.push({ truthIndex: ti, predIndex: predOf.get(ti), ok, truth: t, pred: p });
   });
@@ -517,6 +536,7 @@ export function callCounts({ page, status }) {
   c.parse_failure = { e: status === 'parse_failure' ? 1 : 0, n: 1 };
   c.refusal = { e: status === 'refusal' ? 1 : 0, n: 1 };
   c.pages_not_fully_correct = { e: page.pageCorrect ? 0 : 1, n: 1 };
+  c.pack_dropped = { ...page.packDropped };
   return c;
 }
 
@@ -668,7 +688,15 @@ export function analyse(averages, { reference = 'A', margin = NON_INFERIORITY_MA
       const { rate, cells } = pooledRate(averages[arm], m);
       rates[m] = { rate_pct: rate, cells };
     }
-    const entry = { rates, vs_reference: null };
+    const entry = { rates, vs_reference: null, warnings: [] };
+    // An arm whose pack column is empty on nearly every line that has a pack in the truth has lost
+    // the column (a prompt or parser problem), whatever the other numbers say.
+    const dropped = rates.pack_dropped;
+    if (dropped.cells > 0 && dropped.rate_pct > PACK_DROPPED_WARN_PCT) {
+      entry.warnings.push(
+        `pack column empty on ${Math.round(dropped.rate_pct)}% of lines where the truth has a pack`,
+      );
+    }
     if (arm !== reference && ref) {
       const shared = Object.keys(averages[arm]).filter((i) => ref[i]);
       const metrics = {};

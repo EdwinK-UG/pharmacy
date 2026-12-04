@@ -18,6 +18,7 @@ import {
   withHeader,
   loadTruthDir,
   normalizeTruthImages,
+  resolveImagePath,
   makeRng,
   perInvoiceAverages,
   runToRunNoise,
@@ -579,16 +580,99 @@ test('truth images may be objects {file, page, role}: ordered by page, duplicate
       { file: 'a-copy.jpg', page: 1, role: 'duplicate of a.jpg' },
       { file: 'c.jpg', page: 3 },
     ]),
-    ['a.jpg', 'b.jpg', 'c.jpg'],
+    { files: ['a.jpg', 'b.jpg', 'c.jpg'] },
   );
-  // Strings still work, alone or mixed with objects, in their order.
-  assert.deepEqual(normalizeTruthImages(['x.jpg', 'y.jpg']), ['x.jpg', 'y.jpg']);
+  // Plain strings (the older format) keep their order; a single image needs no page.
+  assert.deepEqual(normalizeTruthImages(['x.jpg', 'y.jpg']), { files: ['x.jpg', 'y.jpg'] });
+  assert.deepEqual(normalizeTruthImages([{ file: 'solo.jpg' }]), { files: ['solo.jpg'] });
   assert.deepEqual(
-    normalizeTruthImages(['x.jpg', { file: 'y.jpg', role: 'Duplicate' }, { file: 'z.jpg' }]),
-    ['x.jpg', 'z.jpg'],
+    normalizeTruthImages([
+      { file: 'x.jpg', page: 1 },
+      { file: 'y.jpg', role: 'Duplicate' },
+    ]),
+    { files: ['x.jpg'] },
   );
-  // Malformed entries are ignored, never a crash.
-  assert.deepEqual(normalizeTruthImages([null, 7, { page: 1 }, { file: 'ok.jpg' }]), ['ok.jpg']);
+  // 0-based pages work too.
+  assert.deepEqual(
+    normalizeTruthImages([
+      { file: 'q.jpg', page: 1 },
+      { file: 'p.jpg', page: 0 },
+    ]),
+    { files: ['p.jpg', 'q.jpg'] },
+  );
+});
+
+test('truth images that cannot be ordered without guessing are an error, never realigned', () => {
+  const err = (images) => normalizeTruthImages(images).error;
+  // Several images, an object entry without a page (or a string mixed with objects).
+  assert.equal(err([{ file: 'a.jpg', page: 1 }, { file: 'b.jpg' }]), 'missing_page');
+  assert.equal(err(['a.jpg', { file: 'b.jpg', page: 2 }]), 'missing_page');
+  // Malformed entries.
+  assert.equal(err([null, { file: 'a.jpg' }]), 'malformed');
+  assert.equal(err([7]), 'malformed');
+  assert.equal(err([{ page: 1 }]), 'malformed');
+  assert.equal(
+    err([
+      { file: 'a.jpg', page: 'two' },
+      { file: 'b.jpg', page: 1 },
+    ]),
+    'malformed',
+  );
+  assert.equal(err([{ file: 'a.jpg', page: 1.5 }]), 'malformed');
+  assert.equal(err(['']), 'malformed');
+  assert.equal(err('nope'), 'malformed');
+  // Sparse or duplicate page numbers.
+  assert.equal(
+    err([
+      { file: 'a.jpg', page: 1 },
+      { file: 'c.jpg', page: 3 },
+    ]),
+    'bad_pages',
+  );
+  assert.equal(
+    err([
+      { file: 'a.jpg', page: 1 },
+      { file: 'b.jpg', page: 1 },
+    ]),
+    'bad_pages',
+  );
+  assert.equal(
+    err([
+      { file: 'a.jpg', page: 2 },
+      { file: 'b.jpg', page: 3 },
+    ]),
+    'bad_pages',
+  );
+  // Nothing left after the duplicates.
+  assert.equal(err([{ file: 'a.jpg', role: 'duplicate' }]), 'no_images');
+});
+
+test('an invoice whose images cannot be ordered is skipped and counted, not scored', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ab-truth-bad-'));
+  const inv = (images) =>
+    JSON.stringify({ images, line_items_status: 'fully transcribed', line_items: [] });
+  writeFileSync(join(dir, '1.json'), inv([{ file: 'a.jpg', page: 1 }, { file: 'b.jpg' }]));
+  writeFileSync(
+    join(dir, '2.json'),
+    inv([
+      { file: 'a.jpg', page: 1 },
+      { file: 'c.jpg', page: 3 },
+    ]),
+  );
+  writeFileSync(join(dir, '3.json'), inv([{ file: 'ok.jpg', page: 1 }]));
+  const r = loadTruthDir(dir);
+  assert.equal(r.invoices.length, 1);
+  assert.equal(r.skipped.unscorable_images, 2);
+});
+
+test('an image path that leaves --images-root is rejected by the path guard', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ab-root-'));
+  assert.equal(resolveImagePath(root, '../x'), null);
+  assert.equal(resolveImagePath(root, 'a/../../x.jpg'), null);
+  assert.equal(resolveImagePath(root, '/etc/passwd'), null);
+  assert.equal(resolveImagePath(root, ''), null);
+  assert.equal(resolveImagePath(root, '.'), null);
+  assert.equal(resolveImagePath(root, 'sub/ok.jpg'), join(root, 'sub', 'ok.jpg'));
 });
 
 test('loading truth with object images: duplicates skipped, null-page lines on a single image go to page 1', () => {
@@ -633,4 +717,31 @@ test('loading truth with object images: duplicates skipped, null-page lines on a
   const two = truthLinesByImage(invoices[1]);
   assert.equal(two.by.get(0)[0].description, 'ON P1');
   assert.equal(two.by.get(1)[0].description, 'ON P2');
+});
+
+test('an arm whose pack column is empty on >90% of lines that have a pack is flagged', () => {
+  const withPack = [
+    T('ALPHAZOL 500MG CAPS', 5, 60000, { pack: 'btls' }),
+    T('BETAMED SYRUP 100ML', 3, 24000, { pack: 'amps' }),
+  ];
+  const good = scorePage(
+    withPack,
+    withPack.map((t) => P(t.description, t.qty, t.amount, { packText: t.pack })),
+    { full: true },
+  );
+  const lost = scorePage(
+    withPack,
+    withPack.map((t) => P(t.description, t.qty, t.amount, { packText: '' })),
+    { full: true },
+  );
+  assert.deepEqual(good.packDropped, { e: 0, n: 2 });
+  assert.deepEqual(lost.packDropped, { e: 2, n: 2 });
+  const runs = [0, 1, 2].flatMap((invoice) => [
+    { invoice, arm: 'A', repeat: 0, counts: callCounts({ page: good, status: 'ok' }) },
+    { invoice, arm: 'B', repeat: 0, counts: callCounts({ page: lost, status: 'ok' }) },
+  ]);
+  const res = analyse(perInvoiceAverages(runs));
+  assert.deepEqual(res.arms.A.warnings, []);
+  assert.match(res.arms.B.warnings[0], /pack column empty on 100% of lines/);
+  assert.equal(res.arms.B.vs_reference.verdict, 'FAIL');
 });
