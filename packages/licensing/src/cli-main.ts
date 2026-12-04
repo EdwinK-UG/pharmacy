@@ -50,11 +50,14 @@ const USAGE = `dawa-licence <command> [options]
                    [--features a,b,c] [--cloud-reading] --out <file>
   verify           --pub <public-key-or-file> <licence-file-or-code>
   sign-activation  --key <secret-file> --licence <file> --request <code-or-file> --out <file>
-                   [--relay <https-url>] [--no-pairing-check] [--replace-device-key]
+                   [--relay <https-url>] [--no-pairing-check] [--accept-contested-code]
+                   [--replace-device-key]
                    A further device of a cloud-sync licence is signed only when the relay confirms
                    that this device, with this key, scanned a live code the owner showed
                    (--relay, or DAWA_SYNC_RELAY). --no-pairing-check skips that, for a device set up
-                   without a code: only after confirming with the owner by phone. A request for a
+                   without a code: only after confirming with the owner by phone. A code that other
+                   devices also tried is refused unless --accept-contested-code (owner confirmed
+                   by phone; then rekey). A request for a
                    device id the licence lists with ANOTHER key is refused unless
                    --replace-device-key (it hands that device's seat to the new key).
   remove-device    --key <secret-file> --licence <file> --device-id <id> --out <file>
@@ -251,6 +254,7 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
             out: { type: 'string' },
             relay: { type: 'string' },
             'no-pairing-check': { type: 'boolean' },
+            'accept-contested-code': { type: 'boolean' },
             'replace-device-key': { type: 'boolean' },
           },
         });
@@ -270,6 +274,11 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
             `WARNING: this REPLACES the key of ${request.deviceId}. The old key stops working with the next licence. Make sure the owner confirmed it by phone.`,
           );
         } else if (pairingCheckNeeded(licence, request)) {
+          if (values['no-pairing-check'] && request.join) {
+            throw new Error(
+              `${request.deviceId} joined with a code: it is checked with the relay, not skipped (--no-pairing-check is only for a device set up without a code).`,
+            );
+          }
           if (values['no-pairing-check']) {
             io.err(
               `Warning: ${request.deviceId} signed WITHOUT the pairing check. Only do this after the owner confirmed by phone that they are adding this device.`,
@@ -375,16 +384,19 @@ export async function runCliAsync(argv: readonly string[], io: CliIo): Promise<n
         out: { type: 'string' },
         relay: { type: 'string' },
         'no-pairing-check': { type: 'boolean' },
+        'accept-contested-code': { type: 'boolean' },
         'replace-device-key': { type: 'boolean' },
       },
     });
     const secret = readHexKey(values.key, io.env, 'secret');
     const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
     const request = parseActivationRequestCode(readTextOrFile(required(values, 'request')));
+    // A request that carries a code is always checked with the relay; --no-pairing-check is only
+    // for one without (runCli refuses the flag with a code).
     if (
       activationKind(licence, request) !== 'replace' &&
       pairingCheckNeeded(licence, request) &&
-      !values['no-pairing-check']
+      (request.join !== undefined || !values['no-pairing-check'])
     ) {
       if (!request.join) {
         throw new Error(
@@ -422,8 +434,13 @@ export async function runCliAsync(argv: readonly string[], io: CliIo): Promise<n
       const refused = typeof answer.refused === 'number' ? answer.refused : 0;
       if (refused > 0) {
         // The owner's PC warned about this code too: whoever claimed it first may not be them.
-        throw new Error(
-          `The code ${request.deviceId} used was contested: ${String(refused)} other device(s) tried it too, so someone else may have had it. Do not sign until the owner confirms by phone that ${request.deviceId} (shown on the new device's activation screen) is theirs; then pass --no-pairing-check, and have the owner change the pharmacy's sync key.`,
+        if (!values['accept-contested-code']) {
+          throw new Error(
+            `The code ${request.deviceId} used was contested: ${String(refused)} other device(s) tried it too, so someone else may have had it. Do not sign until the owner confirms by phone that ${request.deviceId} (shown on the new device's activation screen) is theirs; then pass --accept-contested-code, and have the owner change the pharmacy's sync key.`,
+          );
+        }
+        io.err(
+          `WARNING: signing ${request.deviceId} although its code was contested (${String(refused)} other device(s) tried it). Have the owner change the pharmacy's sync key.`,
         );
       }
       checked = request.pubKey;

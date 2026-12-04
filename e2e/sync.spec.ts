@@ -242,6 +242,8 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await expect(pc.getByTestId('add-device-code-tried')).toContainText('someone may have');
   await shot(pc, '1b-pc-code-claimed-and-tried');
   await pc.getByTestId('add-device-close').click();
+  // The warning stays on Devices & sync after the code is closed, until the owner dismisses it.
+  await expect(pc.getByTestId('sync-contested-code')).toContainText('another device tried');
   await expect(pc.getByTestId('sync-status-text')).toContainText('Synced', { timeout: 30_000 });
 
   // The vendor adds the phone (its request code) to the licence: the next revision. The request

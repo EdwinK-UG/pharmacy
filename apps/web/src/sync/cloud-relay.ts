@@ -11,6 +11,8 @@ import {
   deriveSyncKeys,
   fetchLicenceForDevice,
   memoryStateStore,
+  opfsOrMemorySpool,
+  sweepOpfsSpool,
   type ChainedSyncOp,
   type DeviceProofSigner,
   type HeadFinding,
@@ -104,7 +106,15 @@ export async function formerDevicesFromLedger(
   return [...out.values()];
 }
 
+let swept = false;
+
 export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
+  if (!swept) {
+    swept = true;
+    // Parts a crashed compaction left on disk (up to 256 MB) are deleted once per app start, when
+    // sync starts; this skips itself while another tab is compacting (#98).
+    void sweepOpfsSpool().catch(() => undefined);
+  }
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
     // The engine keeps the cursor and the pushed position in the ledger; nothing is stored here.
@@ -112,6 +122,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // Bound: a browser refuses `fetch` called on another object ("Illegal invocation").
     fetch: (request) => fetch(request),
     webSocket: (url) => new WebSocket(url) as never,
+    // A compaction or rekey buffers its parts on disk (OPFS), not in memory: the sealed history
+    // can reach 256 MB (#98).
+    spool: opfsOrMemorySpool,
   });
   await transport.init({
     syncKey: ctx.syncKey,
