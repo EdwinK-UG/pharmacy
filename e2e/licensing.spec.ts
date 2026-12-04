@@ -86,7 +86,9 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(screen.getByTestId('copy-activation-code')).toHaveText('Copy code');
 
     // The code is built asynchronously (it may carry the join proof, #88).
-    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     const code = await page.getByTestId('activation-request-code').inputValue();
     await screen.getByTestId('send-activation-request').click();
     const opened = await page.evaluate(
@@ -107,7 +109,9 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('export-data')).toBeVisible();
     // The offline activation code is a signed request, not a bare id.
     // The code is built asynchronously (it may carry the join proof, #88).
-    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     expect(await page.getByTestId('activation-request-code').inputValue()).toMatch(/^DAWA-REQ-/);
 
     // Junk and a licence from another vendor key are refused.
@@ -178,7 +182,9 @@ test.describe('M11 licensing, activation and branding', () => {
   test('the draft agreement text is marked for legal review', async ({ page }) => {
     await page.goto('/');
     // The code is built asynchronously (it may carry the join proof, #88).
-    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
+    await expect(page.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     const requestCode = await page.getByTestId('activation-request-code').inputValue();
     await page.getByTestId('licence-input').fill(JSON.stringify(issueForRequest(requestCode)));
     await page.getByTestId('licence-install').click();

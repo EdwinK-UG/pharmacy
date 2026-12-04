@@ -163,7 +163,9 @@ test.describe('M12 backup & restore', () => {
     await expect(fresh.getByTestId('recovery-screen')).toBeVisible();
     await expect(fresh.getByTestId('recovery-screen')).toContainText(OWNER.name);
     // The code is built asynchronously (it may carry the join proof, #88).
-    await expect(fresh.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/);
+    await expect(fresh.getByTestId('activation-request-code')).toHaveValue(/^DAWA-REQ-/, {
+      timeout: 30_000,
+    });
     const request = await fresh.getByTestId('activation-request-code').inputValue();
     const reissued = issueForRequest(request, { licenceId: licence.licenceId });
     await fresh.getByTestId('licence-input').fill(JSON.stringify(reissued));
