@@ -27,7 +27,7 @@ export const INVOICE_PROMPT_COMPACT =
   'rows:\n' +
   '<one line per item row>\n' +
   'end\n' +
-  'Each item line has exactly 8 fields separated by the | character, in this order: description|pack|qty|free_qty|batch|expiry|unit_price|amount. pack, free_qty, batch and expiry may be missing; qty, unit_price and amount are numbers. expiry is YYYY-MM. Write a single - for any value that is not on this page or that you cannot read (never leave a field empty). The | character separates fields, so if a value itself contains one, write / in its place. One line per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. Finish with the line end.';
+  'Each item line has exactly 8 fields separated by the | character, in this order: description|pack|qty|free_qty|batch|expiry|unit_price|amount. pack, free_qty, batch and expiry may be missing; qty, unit_price and amount are numbers. expiry is YYYY-MM. Write a single - for any value that is not on this page (never leave a field empty). The | character separates fields, so if a value itself contains one, write / in its place. One line per item row, in order, skipping header, subtotal and total rows. Copy batch numbers exactly. Numbers without thousands separators. Finish with the line end.';
 
 /**
  * Output budget: a pack answer is a few tokens, but the cap also has to cover any reasoning the

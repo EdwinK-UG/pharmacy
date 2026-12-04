@@ -25,8 +25,10 @@ export const ARMS = {
   C: { format: 'compact', thinking: 'disabled' },
 };
 
+/** Per-line fields. `batch_lenient` (case/space-insensitive batch) is reported, not gated. */
 export const FIELDS = [
   'description',
+  'pack',
   'qty',
   'free_qty',
   'batch',
@@ -35,9 +37,12 @@ export const FIELDS = [
   'unit_price',
   'amount',
 ];
-/** The cells that make up "overall" (batch counted once, exact). */
+/** Per-invoice header fields, taken from the pages' merge exactly as the app does. */
+export const HEADER_FIELDS = ['supplier', 'invoice_number', 'invoice_date', 'total'];
+/** The cells that make up "overall" (batch counted once, exact; the header is separate). */
 const OVERALL_FIELDS = [
   'description',
+  'pack',
   'qty',
   'free_qty',
   'batch',
@@ -45,27 +50,28 @@ const OVERALL_FIELDS = [
   'unit_price',
   'amount',
 ];
-/** Metrics that decide PASS/FAIL. batch_lenient, extra lines, parse failures, page rate: reported only. */
+/**
+ * Metrics that decide PASS/FAIL. Not gated, reported only: batch_lenient, parse_failure, refusal,
+ * pages_not_fully_correct. Every gated rate has the SAME denominator in every arm (all truth
+ * cells / truth lines / calls), so an arm cannot look better by failing on hard pages.
+ */
 export const GATING = [
-  'description',
-  'qty',
-  'free_qty',
-  'batch',
-  'expiry',
-  'unit_price',
-  'amount',
+  ...OVERALL_FIELDS,
+  ...HEADER_FIELDS,
   'overall',
   'missed_lines',
+  'extra_lines',
   'truncation',
 ];
 export const METRICS = [
   ...FIELDS,
+  ...HEADER_FIELDS,
   'overall',
   'missed_lines',
   'extra_lines',
   'truncation',
   'parse_failure',
-  'api_error',
+  'refusal',
   'pages_not_fully_correct',
 ];
 
@@ -86,6 +92,9 @@ export const isPartialStatus = (status) =>
 const FIELD_ALIASES = {
   description: 'description',
   desc: 'description',
+  pack: 'pack',
+  packtext: 'pack',
+  pack_text: 'pack',
   qty: 'qty',
   quantity: 'qty',
   free_qty: 'free_qty',
@@ -258,25 +267,136 @@ export function alignLines(truthLines, predLines) {
 
 const emptyCells = () => Object.fromEntries(FIELDS.map((f) => [f, { e: 0, n: 0 }]));
 
-/** The pages of the truth, as 0-based image indexes (a truth file may count pages from 0 or 1). */
+const pageNumber = (v) => {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = typeof v === 'number' ? v : Number(String(v).trim());
+  return Number.isInteger(n) ? n : null;
+};
+
+/**
+ * The truth lines of each image (0-based index -> lines sorted by row_no), plus how many truth
+ * lines could not be placed: a missing/odd `page`, or one outside the images. A page counts from
+ * 0 only if some line says 0 (null is NOT 0); a single-image invoice puts page-less lines on
+ * that image.
+ */
 export function truthLinesByImage(invoice) {
   const lines = invoice.line_items;
-  const zeroBased = lines.some((l) => Number(l.page) === 0);
+  const pages = lines.map((l) => pageNumber(l.page));
+  const zeroBased = pages.some((p) => p === 0);
+  const single = invoice.images.length === 1;
   const by = new Map();
-  for (const l of lines) {
-    const idx = Number(l.page) - (zeroBased ? 0 : 1);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= invoice.images.length) continue;
+  let unscorable = 0;
+  lines.forEach((l, k) => {
+    let idx = pages[k] === null ? (single ? 0 : null) : pages[k] - (zeroBased ? 0 : 1);
+    if (idx === null || idx < 0 || idx >= invoice.images.length) {
+      unscorable++;
+      return;
+    }
     if (!by.has(idx)) by.set(idx, []);
-    by.get(idx).push(l);
+    by.get(idx).push({ line: l, order: k });
+  });
+  const sorted = new Map();
+  for (const [idx, list] of by) {
+    const rowNo = (e) =>
+      Number.isFinite(Number(e.line.row_no)) && e.line.row_no !== null
+        ? Number(e.line.row_no)
+        : Infinity;
+    list.sort((x, y) => rowNo(x) - rowNo(y) || x.order - y.order);
+    sorted.set(
+      idx,
+      list.map((e) => e.line),
+    );
   }
-  return by;
+  return { by: sorted, unscorable };
+}
+
+// ------------------------------------------------------------------ header
+
+const textOf = (v) => (v === null || v === undefined ? '' : String(v).trim());
+
+/** The truth header values that can be scored (missing ones are left out). */
+export function truthHeader(invoice) {
+  const h = {};
+  if (textOf(invoice.supplier) !== '') h.supplier = textOf(invoice.supplier);
+  if (textOf(invoice.invoice_number) !== '') h.invoice_number = textOf(invoice.invoice_number);
+  if (textOf(invoice.invoice_date) !== '') h.invoice_date = textOf(invoice.invoice_date);
+  const t = invoice.totals;
+  const candidates =
+    t !== null && typeof t === 'object'
+      ? [t.total, t.grand_total, t.invoice_total, t.amount_due, t.gross_total]
+      : [t];
+  for (const c of candidates) {
+    const n = typeof c === 'string' ? Number(c.replace(/,/g, '')) : c;
+    if (c !== null && c !== undefined && c !== '' && Number.isFinite(n)) {
+      h.total = Math.round(n);
+      break;
+    }
+  }
+  return h;
 }
 
 /**
+ * One page's header against the truth: per scorable field 'match', 'mismatch' or 'empty' (the
+ * page gave nothing for it; the app merges pages, so another page may supply it). `pred` is the
+ * page's `normalizeInvoicePage().header`, or null when the call gave nothing.
+ */
+export function pageHeaderStates(
+  truthH,
+  pred,
+  { descThreshold = DEFAULT_DESCRIPTION_THRESHOLD } = {},
+) {
+  const out = {};
+  for (const f of Object.keys(truthH)) {
+    const v = pred
+      ? {
+          supplier: pred.supplier,
+          invoice_number: pred.invoiceNo,
+          invoice_date: pred.invoiceDate,
+          total: pred.total,
+        }[f]
+      : null;
+    if (v === null || v === undefined || textOf(v) === '') {
+      out[f] = 'empty';
+      continue;
+    }
+    const ok =
+      f === 'supplier'
+        ? descSimilarity(truthH.supplier, v) >= descThreshold
+        : f === 'invoice_number'
+          ? textOf(v) === truthH.invoice_number
+          : f === 'invoice_date'
+            ? textOf(v) === truthH.invoice_date
+            : numEq(truthH.total, v);
+    out[f] = ok ? 'match' : 'mismatch';
+  }
+  return out;
+}
+
+/**
+ * The invoice's header result from its pages' states, merged as the app does (the first page
+ * with a value wins; for the total, the last). Returns { field: {e, n} } for the scorable fields;
+ * a field no page supplied is an error.
+ */
+export function headerCounts(truthH, statesInPageOrder) {
+  const c = Object.fromEntries(HEADER_FIELDS.map((f) => [f, { e: 0, n: 0 }]));
+  for (const f of Object.keys(truthH)) {
+    const filled = statesInPageOrder.map((s) => s[f]).filter((s) => s && s !== 'empty');
+    const chosen = f === 'total' ? filled[filled.length - 1] : filled[0];
+    c[f].n = 1;
+    if (chosen !== 'match') c[f].e = 1;
+  }
+  return c;
+}
+
+const packKey = (v) => textOf(v).toLowerCase().replace(/\s+/g, '');
+
+/**
  * Scores the lines the app received for one page (`predLines` are `normalizeInvoicePage` lines)
- * against the truth lines of that page. `predLines` null = the call gave nothing usable (every
- * truth line is then missed). `full`: extra predicted lines count only for a fully transcribed
- * invoice (a partial truth cannot say a line is extra).
+ * against the truth lines of that page. Every non-uncertain truth cell is in the denominator of
+ * every arm: a truth line the prediction did not match (or a call that gave nothing usable,
+ * `predLines` null) is an ERROR in every field, not a dropped cell. `full`: extra predicted
+ * lines count only for a fully transcribed invoice (a partial truth cannot say a line is extra),
+ * over that invoice's truth lines.
  */
 export function scorePage(
   truthLines,
@@ -284,38 +404,38 @@ export function scorePage(
   { full, descThreshold = DEFAULT_DESCRIPTION_THRESHOLD },
 ) {
   const cells = emptyCells();
+  const pairs = predLines ? alignLines(truthLines, predLines) : [];
+  const predOf = new Map(pairs);
   const res = {
     cells,
     truthLines: truthLines.length,
     predLines: predLines ? predLines.length : 0,
-    matched: 0,
-    missed: truthLines.length,
-    extra: 0,
+    matched: pairs.length,
+    missed: truthLines.length - pairs.length,
+    extra: full && predLines ? predLines.length - pairs.length : 0,
+    extraDen: full ? truthLines.length : 0,
     pageCorrect: false,
     /** truth index -> { field: boolean (correct) } for the run-to-run noise measure. */
     perLine: new Map(),
     debug: [],
   };
-  if (!predLines) return res;
-  const pairs = alignLines(truthLines, predLines);
-  res.matched = pairs.length;
-  res.missed = truthLines.length - pairs.length;
-  res.extra = full ? predLines.length - pairs.length : 0;
-  let allCorrect = res.missed === 0 && res.extra === 0;
-  for (const [ti, pi] of pairs) {
-    const t = truthLines[ti];
-    const p = predLines[pi];
+  let allCorrect = predLines !== null && res.missed === 0 && res.extra === 0;
+  truthLines.forEach((t, ti) => {
     const skip = uncertainFields(t);
-    const ok = {
-      description: descSimilarity(t.description, p.description) >= descThreshold,
-      qty: numEq(t.qty, p.qty),
-      free_qty: numEq(t.free_qty, p.freeQty),
-      batch: batchExact(t.batch, p.batchNo),
-      batch_lenient: batchLenient(t.batch, p.batchNo),
-      expiry: expiryEq(t.expiry, p.expiryDate),
-      unit_price: numEq(t.unit_price, p.unitCost),
-      amount: numEq(t.amount, p.lineTotal),
-    };
+    const p = predOf.has(ti) ? predLines[predOf.get(ti)] : null;
+    const ok = p
+      ? {
+          description: descSimilarity(t.description, p.description) >= descThreshold,
+          pack: packKey(t.pack) === packKey(p.packText),
+          qty: numEq(t.qty, p.qty),
+          free_qty: numEq(t.free_qty, p.freeQty),
+          batch: batchExact(t.batch, p.batchNo),
+          batch_lenient: batchLenient(t.batch, p.batchNo),
+          expiry: expiryEq(t.expiry, p.expiryDate),
+          unit_price: numEq(t.unit_price, p.unitCost),
+          amount: numEq(t.amount, p.lineTotal),
+        }
+      : Object.fromEntries(FIELDS.map((f) => [f, false]));
     const line = {};
     for (const f of FIELDS) {
       if (skip.has(f)) continue;
@@ -325,29 +445,36 @@ export function scorePage(
       if (f !== 'batch_lenient' && !ok[f]) allCorrect = false;
     }
     res.perLine.set(ti, line);
-    res.debug.push({ truthIndex: ti, predIndex: pi, ok, truth: t, pred: p });
-  }
+    if (p) res.debug.push({ truthIndex: ti, predIndex: predOf.get(ti), ok, truth: t, pred: p });
+  });
   res.pageCorrect = allCorrect;
   return res;
 }
 
 /** The additive counts of one model call, in the shape the aggregator wants. */
 export function callCounts({ page, status }) {
-  // status: 'ok' | 'truncated' | 'parse_failure' | 'api_error'
+  // status: 'ok' | 'truncated' | 'parse_failure' | 'refusal'. (An infrastructure failure is never
+  // scored: the CLI retries it, and a run that still lacks it is INCOMPLETE.)
   const c = Object.fromEntries(METRICS.map((m) => [m, { e: 0, n: 0 }]));
   for (const f of FIELDS) c[f] = { ...page.cells[f] };
-  c.overall = { e: 0, n: 0 };
   for (const f of OVERALL_FIELDS) {
     c.overall.e += page.cells[f].e;
     c.overall.n += page.cells[f].n;
   }
   c.missed_lines = { e: page.missed, n: page.truthLines };
-  c.extra_lines = { e: page.extra, n: page.predLines };
+  c.extra_lines = { e: page.extra, n: page.extraDen };
   c.truncation = { e: status === 'truncated' ? 1 : 0, n: 1 };
   c.parse_failure = { e: status === 'parse_failure' ? 1 : 0, n: 1 };
-  c.api_error = { e: status === 'api_error' ? 1 : 0, n: 1 };
+  c.refusal = { e: status === 'refusal' ? 1 : 0, n: 1 };
   c.pages_not_fully_correct = { e: page.pageCorrect ? 0 : 1, n: 1 };
   return c;
+}
+
+/** Adds the invoice's header counts (from headerCounts) to the counts of one run. */
+export function withHeader(counts, header) {
+  const out = { ...counts };
+  for (const f of HEADER_FIELDS) out[f] = { ...header[f] };
+  return out;
 }
 
 // ------------------------------------------------------------------ cost
@@ -478,7 +605,13 @@ function pooledRate(perInv, metric) {
 export function analyse(averages, { reference = 'A', margin = NON_INFERIORITY_MARGIN_PP } = {}) {
   const arms = Object.keys(averages);
   const ref = averages[reference];
-  const result = { reference, margin_pp: margin, arms: {} };
+  const result = {
+    reference,
+    margin_pp: margin,
+    // The upper bound of a two-sided 95% percentile interval is a ONE-SIDED test at alpha = 0.025.
+    test: 'non-inferiority, one-sided alpha = 0.025 (upper bound of the two-sided 95% percentile CI)',
+    arms: {},
+  };
   for (const arm of arms) {
     const rates = {};
     for (const m of METRICS) {
@@ -501,6 +634,7 @@ export function analyse(averages, { reference = 'A', margin = NON_INFERIORITY_MA
         metrics[m] = {
           diff_pp: round(ci.estimate),
           ci95_pp: [round(ci.lo), round(ci.hi)],
+          resamples_used: ci.resamples,
           gating,
           non_inferior: gating && !noData ? ok : null,
           ...(noData ? { no_data: true } : {}),
@@ -570,4 +704,27 @@ export function estimateCost({ calls, linesPerCall, arm, batch }) {
   const inputTokens = calls * (IMAGE_TOKENS + PROMPT_TOKENS);
   const outputTokens = calls * (overhead + linesPerCall * perLine + thinking);
   return { inputTokens, outputTokens, usd: callCost({ inputTokens, outputTokens }, batch) };
+}
+
+/**
+ * A-vs-A placebo in the same units as the verdict: the reference arm's repeat 0 against its
+ * repeat 1 through the same paired cluster bootstrap. It shows how far two runs of the SAME
+ * configuration drift apart next to the margin. Null when there are fewer than 2 repeats.
+ * `runs`: { invoice, arm, repeat, counts }.
+ */
+export function placebo(runs, { reference = 'A' } = {}) {
+  const by = new Map();
+  for (const r of runs) {
+    if (r.arm !== reference || r.repeat > 1) continue;
+    if (!by.has(r.invoice)) by.set(r.invoice, {});
+    by.get(r.invoice)[r.repeat] = r.counts;
+  }
+  const both = [...by.values()].filter((x) => x[0] && x[1]);
+  if (both.length === 0) return null;
+  const metrics = {};
+  for (const m of METRICS) {
+    const ci = bootstrapDiff(both.map((x) => ({ a: x[0][m], b: x[1][m] })));
+    metrics[m] = { diff_pp: round(ci.estimate), ci95_pp: [round(ci.lo), round(ci.hi)] };
+  }
+  return { description: `${reference} repeat 1 minus repeat 0`, invoices: both.length, metrics };
 }

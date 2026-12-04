@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  FIELDS,
   alignLines,
   analyse,
   bootstrapDiff,
   callCost,
   callCounts,
   descSimilarity,
+  headerCounts,
+  pageHeaderStates,
+  placebo,
+  truthHeader,
+  withHeader,
   loadTruthDir,
   makeRng,
   perInvoiceAverages,
@@ -135,11 +141,38 @@ test('description threshold is applied', () => {
   assert.equal(scorePage(t, pred, { full: false, descThreshold: 0.95 }).cells.description.e, 1);
 });
 
-test('truth pages: 1-based by default, 0-based when a 0 occurs; out of range ignored', () => {
+test('truth pages: 1-based, 0-based only if a real 0 occurs, null is not 0, odd pages counted', () => {
+  const keys = (inv) => [...truthLinesByImage(inv).by.keys()];
   const inv = { images: ['a', 'b'], line_items: [{ page: 1 }, { page: 2 }, { page: 9 }] };
-  assert.deepEqual([...truthLinesByImage(inv).keys()], [0, 1]);
+  assert.deepEqual(keys(inv), [0, 1]);
+  assert.equal(truthLinesByImage(inv).unscorable, 1);
   const zero = { images: ['a', 'b'], line_items: [{ page: 0 }, { page: 1 }] };
-  assert.deepEqual([...truthLinesByImage(zero).keys()], [0, 1]);
+  assert.deepEqual(keys(zero), [0, 1]);
+  // A null page must not flip a 1-based invoice to 0-based, and is counted, not dropped silently.
+  const withNull = { images: ['a', 'b'], line_items: [{ page: null }, { page: 1 }, { page: 2 }] };
+  assert.deepEqual(keys(withNull), [0, 1]);
+  assert.equal(truthLinesByImage(withNull).unscorable, 1);
+  // A single-image invoice puts page-less lines on its one image.
+  const single = { images: ['a'], line_items: [{ description: 'x' }, { page: null }] };
+  assert.equal(truthLinesByImage(single).by.get(0).length, 2);
+  assert.equal(truthLinesByImage(single).unscorable, 0);
+});
+
+test('truth lines are sorted by row_no inside a page before alignment', () => {
+  const inv = {
+    images: ['a'],
+    line_items: [
+      { page: 1, row_no: 3, description: 'C' },
+      { page: 1, row_no: 1, description: 'A' },
+      { page: 1, row_no: 2, description: 'B' },
+    ],
+  };
+  assert.deepEqual(
+    truthLinesByImage(inv)
+      .by.get(0)
+      .map((l) => l.description),
+    ['A', 'B', 'C'],
+  );
 });
 
 test('truth loading keeps only fully / partly transcribed invoices', () => {
@@ -216,25 +249,14 @@ test('same seed, same interval; identical arms give exactly 0', () => {
 
 const counts = (page, status = 'ok') => callCounts({ page: fakePage(page), status });
 const fakePage = ({ errs = 0, cells = 20, missed = 0, truthLines = 10 }) => {
-  const mk = () => ({ e: 0, n: 0 });
-  const c = Object.fromEntries(
-    [
-      'description',
-      'qty',
-      'free_qty',
-      'batch',
-      'batch_lenient',
-      'expiry',
-      'unit_price',
-      'amount',
-    ].map((f) => [f, mk()]),
-  );
+  const c = Object.fromEntries(FIELDS.map((f) => [f, { e: 0, n: 0 }]));
   c.qty = { e: errs, n: cells };
   return {
     cells: c,
     missed,
     truthLines,
     extra: 0,
+    extraDen: truthLines,
     predLines: truthLines,
     pageCorrect: errs === 0 && missed === 0,
   };
@@ -328,4 +350,222 @@ test('run-to-run noise counts disagreements between repeats of one arm', () => {
   // invoice 0: 1 of 4 cells disagrees; invoice 1: 0 of 2. Pooled 1/6.
   assert.ok(Math.abs(noise.A.disagreement_pct - 100 / 6) < 0.01);
   assert.equal(noise.A.invoices, 2);
+});
+
+// ---- review fixes
+
+test('a failed/truncated page counts every truth cell as an error: denominators match across arms', () => {
+  const ok = scorePage(
+    truth,
+    truth.map((t) => P(t.description, t.qty, t.amount)),
+    { full: true },
+  );
+  const failed = scorePage(truth, null, { full: true });
+  for (const f of [
+    'description',
+    'pack',
+    'qty',
+    'free_qty',
+    'batch',
+    'expiry',
+    'unit_price',
+    'amount',
+  ]) {
+    assert.equal(failed.cells[f].n, ok.cells[f].n, f);
+    assert.equal(failed.cells[f].e, failed.cells[f].n, f);
+  }
+  const a = callCounts({ page: ok, status: 'ok' });
+  const c = callCounts({ page: failed, status: 'truncated' });
+  assert.equal(c.overall.n, a.overall.n);
+  assert.equal(c.overall.e, c.overall.n);
+  assert.equal(c.truncation.e, 1);
+  assert.equal(c.extra_lines.n, a.extra_lines.n);
+});
+
+test('an arm that truncates on one invoice is worse, not better, per field', () => {
+  const page = scorePage(
+    truth,
+    truth.map((t) => P(t.description, t.qty, t.amount)),
+    { full: true },
+  );
+  const bad = scorePage(truth, null, { full: true });
+  const runs = [];
+  for (let inv = 0; inv < 4; inv++) {
+    runs.push({ invoice: inv, arm: 'A', repeat: 0, counts: callCounts({ page, status: 'ok' }) });
+    runs.push({
+      invoice: inv,
+      arm: 'C',
+      repeat: 0,
+      counts:
+        inv === 0
+          ? callCounts({ page: bad, status: 'truncated' })
+          : callCounts({ page, status: 'ok' }),
+    });
+  }
+  const res = analyse(perInvoiceAverages(runs));
+  const m = res.arms.C.vs_reference.metrics;
+  assert.ok(m.qty.diff_pp > 0, `qty ${m.qty.diff_pp}`);
+  assert.ok(m.overall.diff_pp > 0);
+  assert.equal(res.arms.C.vs_reference.verdict, 'FAIL');
+});
+
+test('pack is scored per line (case and spaces ignored)', () => {
+  const t = [T('ALPHAZOL 500MG CAPS', 5, 60000, { pack: '10 x 10' })];
+  assert.deepEqual(
+    scorePage(t, [P('ALPHAZOL 500MG CAPS', 5, 60000, { packText: '10X10' })], { full: true }).cells
+      .pack,
+    { e: 0, n: 1 },
+  );
+  assert.deepEqual(
+    scorePage(t, [P('ALPHAZOL 500MG CAPS', 5, 60000, { packText: '' })], { full: true }).cells.pack,
+    { e: 1, n: 1 },
+  );
+});
+
+test('header fields: supplier similarity, number exact, date and rounded total; merged like the app', () => {
+  const th = truthHeader({
+    supplier: 'Test Supplies Ltd',
+    invoice_number: ' T-0001 ',
+    invoice_date: '2026-11-30',
+    totals: { total: '98,000' },
+  });
+  assert.deepEqual(th, {
+    supplier: 'Test Supplies Ltd',
+    invoice_number: 'T-0001',
+    invoice_date: '2026-11-30',
+    total: 98000,
+  });
+  const good = {
+    supplier: 'TEST SUPPLIES LTD',
+    invoiceNo: 'T-0001',
+    invoiceDate: '2026-11-30',
+    total: 98000,
+  };
+  assert.deepEqual(Object.values(pageHeaderStates(th, good)), ['match', 'match', 'match', 'match']);
+  const bad = {
+    supplier: 'Other Co',
+    invoiceNo: 't-0001',
+    invoiceDate: '2026-11-01',
+    total: 98001,
+  };
+  assert.deepEqual(Object.values(pageHeaderStates(th, bad)), [
+    'mismatch',
+    'mismatch',
+    'mismatch',
+    'mismatch',
+  ]);
+  // Page 2 supplies the total (the LAST total wins); page 1 supplies the rest.
+  const p1 = pageHeaderStates(th, { ...good, total: null });
+  const p2 = pageHeaderStates(th, { supplier: '', invoiceNo: '', invoiceDate: null, total: 98000 });
+  const merged = headerCounts(th, [p1, p2]);
+  for (const f of ['supplier', 'invoice_number', 'invoice_date', 'total']) {
+    assert.deepEqual(merged[f], { e: 0, n: 1 }, f);
+  }
+  // Nothing readable at all: every scorable header field is an error.
+  const none = headerCounts(th, [pageHeaderStates(th, null)]);
+  assert.deepEqual(none.total, { e: 1, n: 1 });
+  // A truth without a header field leaves that field unscored.
+  assert.deepEqual(headerCounts(truthHeader({}), [{}]).supplier, { e: 0, n: 0 });
+  const counts = withHeader(
+    callCounts({ page: scorePage(truth, null, { full: true }), status: 'ok' }),
+    none,
+  );
+  assert.deepEqual(counts.supplier, { e: 1, n: 1 });
+});
+
+test('a compact arm that garbles the header fails the header gate', () => {
+  const th = truthHeader({
+    supplier: 'S One',
+    invoice_number: 'N1',
+    invoice_date: '2026-01-01',
+    totals: 100,
+  });
+  const page = scorePage(
+    truth,
+    truth.map((t) => P(t.description, t.qty, t.amount)),
+    { full: true },
+  );
+  const mk = (arm, inv, good) => ({
+    invoice: inv,
+    arm,
+    repeat: 0,
+    counts: withHeader(
+      callCounts({ page, status: 'ok' }),
+      headerCounts(th, [
+        pageHeaderStates(
+          th,
+          good
+            ? { supplier: 'S One', invoiceNo: 'N1', invoiceDate: '2026-01-01', total: 100 }
+            : { supplier: 'S One', invoiceNo: 'N1', invoiceDate: '2026-01-01', total: 10 },
+        ),
+      ]),
+    ),
+  });
+  const runs = [];
+  for (let i = 0; i < 20; i++) runs.push(mk('A', i, true), mk('B', i, false));
+  const res = analyse(perInvoiceAverages(runs));
+  assert.equal(res.arms.B.vs_reference.metrics.total.non_inferior, false);
+  assert.equal(res.arms.B.vs_reference.verdict, 'FAIL');
+});
+
+test('extra lines are gated over truth lines of fully transcribed invoices', () => {
+  const full = scorePage(
+    truth,
+    [...truth.map((t) => P(t.description, t.qty, t.amount)), P('SUBTOTAL ROW XYZ', 1, 5)],
+    { full: true },
+  );
+  assert.equal(full.extra, 1);
+  assert.equal(callCounts({ page: full, status: 'ok' }).extra_lines.n, 3);
+  const part = scorePage(truth, [P('SUBTOTAL ROW XYZ', 1, 5)], { full: false });
+  assert.equal(callCounts({ page: part, status: 'ok' }).extra_lines.n, 0);
+});
+
+test('weighting: pooled ratio of sums, not the mean of per-invoice rates', () => {
+  // Invoice 1: 1000 cells, b errs 10 more than a (1 pp). Invoice 2: 10 cells, b errs 5 more (50 pp).
+  // Ratio of sums: 15 / 1010 = 1.485 pp. Mean of rates would be 25.5 pp.
+  const u = [
+    { a: { e: 0, n: 1000 }, b: { e: 10, n: 1000 } },
+    { a: { e: 0, n: 10 }, b: { e: 5, n: 10 } },
+  ];
+  const r = bootstrapDiff(u, { resamples: 10 });
+  assert.ok(Math.abs(r.estimate - (100 * 15) / 1010) < 1e-9, String(r.estimate));
+});
+
+test('placebo: A repeat 0 vs repeat 1 in pp; null with one repeat', () => {
+  const mk = (repeat, errs) => ({ invoice: 0, arm: 'A', repeat, counts: counts({ errs }) });
+  const runs = [];
+  for (let i = 0; i < 20; i++) {
+    runs.push({ ...mk(0, i % 2), invoice: i }, { ...mk(1, (i + 1) % 2), invoice: i });
+  }
+  const pl = placebo(runs);
+  assert.equal(pl.invoices, 20);
+  assert.ok(Math.abs(pl.metrics.qty.diff_pp) < 1e-9);
+  assert.equal(placebo(runs.filter((r) => r.repeat === 0)), null);
+});
+
+test('the analysis states the one-sided alpha and the resamples used', () => {
+  const runs = [0, 1, 2].flatMap((i) => [
+    { invoice: i, arm: 'A', repeat: 0, counts: counts({ errs: 1 }) },
+    { invoice: i, arm: 'B', repeat: 0, counts: counts({ errs: 1 }) },
+  ]);
+  const res = analyse(perInvoiceAverages(runs));
+  assert.match(res.test, /one-sided alpha = 0\.025/);
+  assert.equal(res.arms.B.vs_reference.metrics.qty.resamples_used, 10000);
+});
+
+test('the eval resizes exactly like the app (pinned to apps/web/src/reading/resize.ts)', () => {
+  const app = readFileSync(new URL('../apps/web/src/reading/resize.ts', import.meta.url), 'utf8');
+  const evalSrc = readFileSync(new URL('./reader-ab-eval.mjs', import.meta.url), 'utf8');
+  const norm = (s) => s.replace(/\s+/g, '').replace(/longEdge/g, 'edge');
+  for (const piece of [
+    'const scale = Math.min(1, longEdge / Math.max(bitmap.width, bitmap.height));',
+    'const w = Math.max(1, Math.round(bitmap.width * scale));',
+    'const h = Math.max(1, Math.round(bitmap.height * scale));',
+    "{ type: 'image/jpeg', quality }",
+  ]) {
+    assert.ok(norm(app).includes(norm(piece)), `app: ${piece}`);
+    const inEval = piece.replace('quality }', 'quality: 0.85 }');
+    assert.ok(norm(evalSrc).includes(norm(inEval)), `eval: ${piece}`);
+  }
+  assert.ok(app.includes('quality = 0.85'));
 });

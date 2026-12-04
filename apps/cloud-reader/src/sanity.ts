@@ -18,7 +18,14 @@ const CONF_CHECK = 0.5;
 export function toNumber(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string') return null;
-  const cleaned = v.replace(/UGX|USH|\/=|,|\s/gi, '');
+  const trimmed = v.trim();
+  // A decimal comma ("1,5", "2,50": one or two digits after the only comma) is a decimal point;
+  // a thousands comma is always followed by three digits.
+  const decimalComma = /^-?\d+,\d{1,2}$/.test(trimmed);
+  const cleaned = (decimalComma ? trimmed.replace(',', '.') : trimmed).replace(
+    /UGX|USH|\/=|,|\s/gi,
+    '',
+  );
   if (cleaned === '' || !/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
   return Number(cleaned);
 }

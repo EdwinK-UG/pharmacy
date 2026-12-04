@@ -5,7 +5,7 @@
  *
  *   node scripts/reader-ab-eval.mjs --truth <dir> --images-root <dir> --out report.json \
  *        [--arms A,B,C] [--repeats 3] [--limit N] [--batch | --sync] [--dry-run] \
- *        [--desc-threshold 0.8] [--debug-file <path outside the repo>]
+ *        [--desc-threshold 0.8] [--resume] [--debug-file <path outside the repo>]
  *
  * Arms (what the Worker would be configured with):
  *   A = INVOICE_FORMAT json,    INVOICE_THINKING adaptive   (today; the reference)
@@ -29,13 +29,17 @@
  *                        description, batch, price or file name is ever written to it or to stdout.
  *   --batch | --sync     Message Batches API (50% cheaper, minutes to hours) or one call at a time
  *                        (default --sync)
+ *   --resume             continue a run from <out>.state.json (batch ids and content-free scores of
+ *                        finished calls; written next to --out), so paid results are never lost.
+ *                        Without it an existing state file is an error.
  *   --dry-run            print the request count and an estimated cost; no image is read, no call made
  *   --desc-threshold x   description counts as right at token similarity >= x (default 0.8)
- *   --debug-file <path>  per-line debug rows (INVOICE CONTENT: private; refused inside this repo)
+ *   --debug-file <path>  per-line debug rows (INVOICE CONTENT: private; refused inside this repo;
+ *                        calls restored by --resume are not in it)
  *   --base-url <url>    API address (default https://api.anthropic.com; ANTHROPIC_BASE_URL is ignored)
  *   --chromium <path>    Chromium used to resize the images (default: Playwright's)
  *
- * Environment: the API key is read from DAWA_CLAUDE_TEST_KEY, else ANTHROPIC_API_KEY; it is never
+ * Environment: DAWA_AB_POLL_MS shortens the batch poll interval (default 30000; for tests). The API key is read from DAWA_CLAUDE_TEST_KEY, else ANTHROPIC_API_KEY; it is never
  * printed or written. Any non-empty value works when a network proxy injects the real key. The
  * client always gets an explicit baseURL, so a stray ANTHROPIC_BASE_URL is not used.
  *
@@ -45,17 +49,41 @@
  * CLOUD_IMAGE_LONG_EDGE.invoice = 1600 px, JPEG quality 0.85) in headless Chromium, with the same
  * canvas code as apps/web/src/reading/resize.ts. Model: claude-sonnet-5-5.
  *
+ * Scoring: every non-uncertain truth cell is in the denominator of EVERY arm. A truth line the
+ * model did not give (unmatched, or the call was truncated / unparsable / refused) is an error in
+ * every field, so failing on hard pages can never look better. Per line: description, pack, qty,
+ * free_qty, batch (exact, and a case/space-insensitive score), expiry, unit_price, amount. Per
+ * invoice, merged across pages as the app does: supplier (similarity), invoice_number (exact after
+ * trim), invoice_date, total (numeric).
+ *
+ * Infrastructure failures (errored/expired/canceled batch requests, network errors) are retried
+ * (batch, batch again, then sync, bounded) and are never scored as a model miss. If any call is
+ * still missing the run is INCOMPLETE: the report says so, has no verdict, and the exit code is 2.
+ * A refusal is a model outcome and is scored.
+ *
  * Statistics (pre-registered; scripts/reader-ab-lib.mjs): per field and overall the paired
  * difference in error rate (arm - A) in percentage points, 95% CI by cluster bootstrap over
- * invoices (10,000 resamples, fixed seed 20261204, repeats averaged within an invoice).
- * Non-inferiority margin 0.5 pp: an arm PASSES if the upper CI bound is below +0.5 pp for every
- * field (description, qty, free_qty, batch exact, expiry, unit_price, amount, overall) AND for the
- * missed-line and truncation rates. Reported but not gating: case/space-insensitive batch, extra
- * lines, parse failures, pages not fully correct. Also reported: run-to-run noise of every arm.
+ * invoices (10,000 resamples, fixed seed 20261204, repeats averaged within an invoice). The
+ * upper bound of that two-sided 95% interval is a ONE-SIDED non-inferiority test at alpha = 0.025.
+ * Margin 0.5 pp: an arm PASSES if the upper bound is below +0.5 pp for every gated metric:
+ * description, pack, qty, free_qty, batch (exact), expiry, unit_price, amount, overall, supplier,
+ * invoice_number, invoice_date, total, missed lines, extra lines (over the truth lines of fully
+ * transcribed invoices) and truncation. Reported, not gated: case/space-insensitive batch, parse
+ * failures, refusals, pages not fully correct. Also reported: an A-vs-A placebo (repeat 0 vs 1) in
+ * pp, the run-to-run disagreement of every arm, and the resamples used per metric.
  */
 /* global createImageBitmap, OffscreenCanvas -- used inside the headless browser page */
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -66,19 +94,26 @@ import {
   DEFAULT_DESCRIPTION_THRESHOLD,
   NON_INFERIORITY_MARGIN_PP,
   RATES,
-  addCells,
   analyse,
   callCost,
   callCounts,
   estimateCost,
   isPartialStatus,
   loadTruthDir,
+  headerCounts,
+  pageHeaderStates,
+  placebo,
+  truthHeader,
+  withHeader,
   perInvoiceAverages,
   runToRunNoise,
   scorePage,
   truthLinesByImage,
   METRICS,
 } from './reader-ab-lib.mjs';
+
+/** An error whose message is ours (safe to print). Anything else prints as a bare failure. */
+class EvalError extends Error {}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -94,7 +129,7 @@ function parseArgs(argv) {
     const k = argv[i];
     const v = () => {
       const x = argv[++i];
-      if (x === undefined) throw new Error(`${k} needs a value`);
+      if (x === undefined) throw new EvalError(`${k} needs a value`);
       return x;
     };
     if (k === '--truth') a.truth = v();
@@ -110,31 +145,32 @@ function parseArgs(argv) {
     else if (k === '--batch') a.batch = true;
     else if (k === '--sync') a.batch = false;
     else if (k === '--dry-run') a.dryRun = true;
+    else if (k === '--resume') a.resume = true;
     else if (k === '--desc-threshold') a.descThreshold = Number(v());
     else if (k === '--debug-file') a.debugFile = v();
     else if (k === '--base-url') a.baseUrl = v();
     else if (k === '--chromium') a.chromium = v();
     else if (k === '--help' || k === '-h') a.help = true;
-    else throw new Error(`Unknown option ${k}`);
+    else throw new EvalError(`Unknown option ${k}`);
   }
   return a;
 }
 
 function validate(a) {
-  if (!a.truth) throw new Error('--truth <dir> is required');
-  if (!a.dryRun && !a.imagesRoot) throw new Error('--images-root <dir> is required');
-  if (!a.dryRun && !a.out) throw new Error('--out <file> is required');
-  for (const arm of a.arms) if (!ARMS[arm]) throw new Error(`Unknown arm ${arm} (use A, B, C)`);
-  if (!a.arms.includes('A')) throw new Error('Arm A (the reference) must be included');
-  if (!Number.isInteger(a.repeats) || a.repeats < 1) throw new Error('--repeats must be >= 1');
+  if (!a.truth) throw new EvalError('--truth <dir> is required');
+  if (!a.dryRun && !a.imagesRoot) throw new EvalError('--images-root <dir> is required');
+  if (!a.dryRun && !a.out) throw new EvalError('--out <file> is required');
+  for (const arm of a.arms) if (!ARMS[arm]) throw new EvalError(`Unknown arm ${arm} (use A, B, C)`);
+  if (!a.arms.includes('A')) throw new EvalError('Arm A (the reference) must be included');
+  if (!Number.isInteger(a.repeats) || a.repeats < 1) throw new EvalError('--repeats must be >= 1');
   if (a.limit !== null && (!Number.isInteger(a.limit) || a.limit < 1))
-    throw new Error('--limit must be >= 1');
+    throw new EvalError('--limit must be >= 1');
   if (!(a.descThreshold > 0 && a.descThreshold <= 1))
-    throw new Error('--desc-threshold must be in (0, 1]');
+    throw new EvalError('--desc-threshold must be in (0, 1]');
   if (a.debugFile) {
     const rel = relative(root, resolve(a.debugFile));
     if (!rel.startsWith('..') && !isAbsolute(rel)) {
-      throw new Error('--debug-file holds invoice content: write it outside this repository');
+      throw new EvalError('--debug-file holds invoice content: write it outside this repository');
     }
   }
 }
@@ -170,9 +206,14 @@ async function loadWorker(dir) {
 /** The app's resizeToJpeg, run in headless Chromium (same canvas code, quality 0.85). */
 async function startResizer(chromiumPath) {
   const { chromium } = await import('@playwright/test');
-  const browser = await chromium.launch(
-    chromiumPath ? { executablePath: chromiumPath, args: ['--no-sandbox'] } : {},
-  );
+  let browser;
+  try {
+    browser = await chromium.launch(
+      chromiumPath ? { executablePath: chromiumPath, args: ['--no-sandbox'] } : {},
+    );
+  } catch {
+    throw new EvalError('Could not start Chromium to resize the images (try --chromium <path>)');
+  }
   const page = await browser.newPage();
   await page.goto('about:blank');
   return {
@@ -211,84 +252,37 @@ const MIME = {
 };
 const mimeOf = (p) => MIME[p.slice(p.lastIndexOf('.')).toLowerCase()] ?? 'image/jpeg';
 
-/** Runs `tasks` (async functions) with at most `limit` at a time. */
-async function pool(tasks, limit) {
-  let next = 0;
-  const worker = async () => {
-    while (next < tasks.length) await tasks[next++]();
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
-}
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** One reply -> { status, text, usage }. Never throws; never carries the provider's error text. */
+/** One reply -> { status, text, usage }. Never carries the provider's error text. */
 function fromMessage(message) {
   const usage = {
     inputTokens: message.usage?.input_tokens ?? 0,
     outputTokens: message.usage?.output_tokens ?? 0,
   };
   if (message.stop_reason === 'max_tokens') return { status: 'truncated', text: '', usage };
-  if (message.stop_reason === 'refusal') return { status: 'api_error', text: '', usage };
+  if (message.stop_reason === 'refusal') return { status: 'refusal', text: '', usage };
   const text = (message.content ?? [])
     .map((b) => (b.type === 'text' ? b.text : ''))
     .join('')
     .trim();
   return { status: text ? 'ok' : 'parse_failure', text, usage };
 }
-const failed = () => ({
-  status: 'api_error',
-  text: '',
-  usage: { inputTokens: 0, outputTokens: 0 },
-});
-
-async function runSync(client, jobs) {
-  const results = new Array(jobs.length);
-  let done = 0;
-  await pool(
-    jobs.map((job, i) => async () => {
-      try {
-        results[i] = fromMessage(await client.messages.create(job.params, { timeout: 180_000 }));
-      } catch {
-        results[i] = failed();
-      }
-      done++;
-      if (done % 10 === 0 || done === jobs.length)
-        process.stderr.write(`  ${done}/${jobs.length} calls\r`);
-    }),
-    4,
-  );
-  process.stderr.write('\n');
-  return results;
-}
-
-async function runBatch(client, jobs) {
-  const results = new Array(jobs.length);
-  const CHUNK = 150; // keeps each batch well under the request-size limit
-  for (let from = 0; from < jobs.length; from += CHUNK) {
-    const slice = jobs.slice(from, from + CHUNK);
-    const batch = await client.messages.batches.create({
-      requests: slice.map((job, i) => ({ custom_id: `r${String(from + i)}`, params: job.params })),
-    });
-    process.stderr.write(
-      `  batch ${String(from / CHUNK + 1)} submitted (${String(slice.length)} requests)\n`,
-    );
-    for (;;) {
-      await sleep(30_000);
-      const b = await client.messages.batches.retrieve(batch.id);
-      if (b.processing_status === 'ended') break;
-      process.stderr.write(`  waiting: ${String(b.request_counts.processing)} still processing\r`);
-    }
-    for await (const item of await client.messages.batches.results(batch.id)) {
-      const idx = Number(String(item.custom_id).slice(1));
-      results[idx] = item.result.type === 'succeeded' ? fromMessage(item.result.message) : failed();
-    }
-  }
-  process.stderr.write('\n');
-  return jobs.map((_, i) => results[i] ?? failed());
-}
 
 const fmt = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x) ? 'n/a' : x.toFixed(d));
+
+/** Writes JSON atomically (a crash never leaves half a state file). */
+function writeJson(path, value) {
+  mkdirSync(dirname(resolve(path)), { recursive: true });
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value));
+  renameSync(tmp, path);
+}
+
+const CHUNK = 150; // requests per batch, well under the batch size limits
+const SYNC_CONCURRENCY = 4;
+const INFRA_ATTEMPTS = { batchRounds: 3, syncRounds: 2 };
+const POLL_MS = Number(process.env.DAWA_AB_POLL_MS) || 30_000;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -302,17 +296,25 @@ async function main() {
   }
   validate(args);
   const { invoices, skipped, unreadable } = loadTruthDir(args.truth, args.limit);
-  if (invoices.length === 0) throw new Error('No scorable invoice in the truth folder');
-  const pagesOf = (inv) =>
-    isPartialStatus(inv.line_items_status) ? truthLinesByImage(inv).size : inv.images.length;
-  const callsPerArm = invoices.reduce((s, inv) => s + pagesOf(inv), 0) * args.repeats;
-  const truthLineCount = invoices.reduce((s, inv) => s + inv.line_items.length, 0);
+  if (invoices.length === 0) throw new EvalError('No scorable invoice in the truth folder');
+  const layouts = invoices.map((inv) => truthLinesByImage(inv));
+  const unscorableTruthLines = layouts.reduce((s, l) => s + l.unscorable, 0);
+  const pagesToCall = (ii) => {
+    const inv = invoices[ii];
+    const all = [...Array(inv.images.length).keys()];
+    return isPartialStatus(inv.line_items_status) ? all.filter((p) => layouts[ii].by.has(p)) : all;
+  };
+  const callsPerArm = invoices.reduce((s, _, ii) => s + pagesToCall(ii).length, 0) * args.repeats;
+  const truthLineCount = layouts.reduce(
+    (s, l) => s + [...l.by.values()].reduce((t, lines) => t + lines.length, 0),
+    0,
+  );
 
   if (args.dryRun) {
     const linesPerCall = truthLineCount / Math.max(1, callsPerArm / args.repeats);
     let total = 0;
     console.log(
-      `Invoices to score: ${invoices.length} (skipped by status: ${JSON.stringify(skipped)}, unreadable: ${unreadable})`,
+      `Invoices to score: ${invoices.length} (skipped by status: ${JSON.stringify(skipped)}, unreadable: ${unreadable}, truth lines without a usable page: ${unscorableTruthLines})`,
     );
     console.log(
       `Requests: ${callsPerArm * args.arms.length} (${callsPerArm} per arm x ${args.arms.length} arms; ${args.repeats} repeats)`,
@@ -336,7 +338,34 @@ async function main() {
   }
 
   const key = process.env.DAWA_CLAUDE_TEST_KEY || process.env.ANTHROPIC_API_KEY;
-  if (!key) throw new Error('Set DAWA_CLAUDE_TEST_KEY (or ANTHROPIC_API_KEY)');
+  if (!key) throw new EvalError('Set DAWA_CLAUDE_TEST_KEY (or ANTHROPIC_API_KEY)');
+
+  const statePath = `${args.out}.state.json`;
+  const fingerprint = createHash('sha256')
+    .update(
+      JSON.stringify({
+        invoices,
+        arms: args.arms,
+        repeats: args.repeats,
+        thr: args.descThreshold,
+        batch: args.batch,
+      }),
+    )
+    .digest('hex');
+  let state = { version: 1, fingerprint, batches: [], records: {} };
+  if (existsSync(statePath)) {
+    if (!args.resume) {
+      throw new EvalError(`${statePath} exists: use --resume to continue that run, or delete it`);
+    }
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (saved.fingerprint !== fingerprint) {
+      throw new EvalError('The state file belongs to a different truth set or options');
+    }
+    state = saved;
+  } else if (args.resume) {
+    throw new EvalError(`--resume: ${statePath} does not exist`);
+  }
+  const saveState = () => writeJson(statePath, state);
 
   const tmp = mkdtempSync(resolve(tmpdir(), 'reader-ab-'));
   let resizer;
@@ -350,93 +379,79 @@ async function main() {
     const model = W.DEFAULT_INVOICE_MODEL;
     const longEdge = W.CLOUD_IMAGE_LONG_EDGE.invoice;
     resizer = await startResizer(args.chromium);
-
-    // Resize once per image; the same bytes go to every arm and repeat.
     const imagesRoot = resolve(args.imagesRoot);
+
+    // The job list: (invoice, page, arm, repeat), in a fixed order. Images are resized lazily, once.
     const jobs = [];
     for (let ii = 0; ii < invoices.length; ii++) {
-      const inv = invoices[ii];
-      const truthPages = truthLinesByImage(inv);
-      const partial = isPartialStatus(inv.line_items_status);
-      for (let pi = 0; pi < inv.images.length; pi++) {
-        if (partial && !truthPages.has(pi)) continue;
-        const path = resolve(imagesRoot, inv.images[pi]);
-        if (relative(imagesRoot, path).startsWith('..'))
-          throw new Error(`Image path of invoice #${ii} leaves --images-root`);
-        let b64;
-        try {
-          b64 = await resizer.resize(readFileSync(path), mimeOf(path), longEdge);
-        } catch {
-          throw new Error(`Image ${pi} of invoice #${ii} could not be read or decoded`);
-        }
+      for (const pi of pagesToCall(ii)) {
         for (const arm of args.arms) {
-          const cfg = ARMS[arm];
-          for (let rep = 0; rep < args.repeats; rep++) {
-            jobs.push({
-              invoice: ii,
-              page: pi,
-              arm,
-              repeat: rep,
-              params: W.buildMessageParams({
-                model,
-                prompt: W.invoicePromptFor(cfg.format),
-                imageBase64: b64,
-                maxTokens: W.MAX_TOKENS.invoice,
-                timeoutMs: 0,
-                disableThinking: cfg.thinking === 'disabled',
-              }),
-            });
-          }
+          for (let rep = 0; rep < args.repeats; rep++)
+            jobs.push({ invoice: ii, page: pi, arm, repeat: rep });
         }
       }
     }
-    console.log(
-      `Invoices: ${invoices.length}; requests: ${jobs.length} (${args.batch ? 'batch' : 'sync'}); model ${model}`,
-    );
-    const replies = await (args.batch ? runBatch(client, jobs) : runSync(client, jobs));
-
-    // Score every call.
-    const nowMs = Date.now();
-    const runsByKey = new Map(); // arm|invoice|repeat -> { counts summed over pages }
-    const cellRuns = {};
-    const usage = {};
-    const debug = [];
-    jobs.forEach((job, i) => {
-      const inv = invoices[job.invoice];
-      const reply = replies[i];
+    const images = new Map();
+    const imageB64 = (ii, pi) => {
+      const k = `${ii}:${pi}`;
+      if (!images.has(k)) {
+        images.set(
+          k,
+          (async () => {
+            const path = resolve(imagesRoot, invoices[ii].images[pi]);
+            if (relative(imagesRoot, path).startsWith('..')) {
+              throw new EvalError(`Image path of invoice #${ii} leaves --images-root`);
+            }
+            try {
+              return await resizer.resize(readFileSync(path), mimeOf(path), longEdge);
+            } catch {
+              throw new EvalError(`Image ${pi} of invoice #${ii} could not be read or decoded`);
+            }
+          })(),
+        );
+      }
+      return images.get(k);
+    };
+    const paramsOf = async (job) => {
       const cfg = ARMS[job.arm];
-      let predLines = null;
+      return W.buildMessageParams({
+        model,
+        prompt: W.invoicePromptFor(cfg.format),
+        imageBase64: await imageB64(job.invoice, job.page),
+        maxTokens: W.MAX_TOKENS.invoice,
+        timeoutMs: 0,
+        disableThinking: cfg.thinking === 'disabled',
+      });
+    };
+
+    // A call's reply is scored AT ONCE into a record with no invoice content in it (counts,
+    // positions, usage), so the state file can hold every paid result safely.
+    const nowMs = Date.now();
+    const debug = [];
+    const score = (idx, reply) => {
+      const job = jobs[idx];
+      const inv = invoices[job.invoice];
+      const cfg = ARMS[job.arm];
+      const truthH = truthHeader(inv);
+      let predPage = null;
       let status = reply.status;
       if (status === 'ok') {
         const parsed = W.parseInvoiceReply(reply.text, cfg.format);
-        if (parsed) predLines = W.normalizeInvoicePage(parsed.answer, nowMs).lines;
+        if (parsed) predPage = W.normalizeInvoicePage(parsed.answer, nowMs);
         else status = 'parse_failure';
       }
-      const truthLines = truthLinesByImage(inv).get(job.page) ?? [];
-      const page = scorePage(truthLines, predLines, {
-        full: !isPartialStatus(inv.line_items_status),
-        descThreshold: args.descThreshold,
-      });
-      const counts = callCounts({ page, status });
-      const k = `${job.arm}|${job.invoice}|${job.repeat}`;
-      let run = runsByKey.get(k);
-      if (!run) {
-        run = {
-          invoice: job.invoice,
-          arm: job.arm,
-          repeat: job.repeat,
-          counts: null,
-          cells: new Map(),
-        };
-        runsByKey.set(k, run);
+      const page = scorePage(
+        layouts[job.invoice].by.get(job.page) ?? [],
+        predPage ? predPage.lines : null,
+        {
+          full: !isPartialStatus(inv.line_items_status),
+          descThreshold: args.descThreshold,
+        },
+      );
+      const cells = [];
+      for (const [ti, fields] of page.perLine) {
+        for (const [f, ok] of Object.entries(fields)) cells.push([`${job.page}:${ti}:${f}`, ok]);
       }
-      run.counts = run.counts ? sumCounts(run.counts, counts) : counts;
-      addCells(run.cells, job.page, page.perLine);
-      const u = (usage[job.arm] ??= { calls: 0, inputTokens: 0, outputTokens: 0, usd: 0 });
-      u.calls++;
-      u.inputTokens += reply.usage.inputTokens;
-      u.outputTokens += reply.usage.outputTokens;
-      u.usd += callCost(reply.usage, args.batch);
       if (args.debugFile) {
         debug.push({
           invoice: job.invoice,
@@ -447,18 +462,178 @@ async function main() {
           lines: page.debug,
         });
       }
+      return {
+        status,
+        usage: reply.usage,
+        counts: callCounts({ page, status }),
+        cells,
+        header: pageHeaderStates(truthH, predPage ? predPage.header : null, {
+          descThreshold: args.descThreshold,
+        }),
+      };
+    };
+    const missing = () => jobs.map((_, i) => i).filter((i) => !state.records[i]);
+
+    const syncRound = async (idxs) => {
+      let next = 0;
+      let done = 0;
+      const worker = async () => {
+        while (next < idxs.length) {
+          const idx = idxs[next++];
+          try {
+            const message = await client.messages.create(await paramsOf(jobs[idx]), {
+              timeout: 180_000,
+            });
+            state.records[idx] = score(idx, fromMessage(message));
+          } catch (err) {
+            if (err instanceof EvalError) throw err;
+            // An infrastructure failure: the call stays missing and is retried.
+          }
+          done++;
+          if (done % 10 === 0 || done === idxs.length) {
+            saveState();
+            process.stderr.write(`  ${done}/${idxs.length} calls\r`);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(SYNC_CONCURRENCY, idxs.length) }, worker));
+      process.stderr.write('\n');
+    };
+
+    /** Submits `idxs` as batches (all chunks at once), then waits for every unfinished batch. */
+    const batchRound = async (idxs) => {
+      const chunks = [];
+      for (let from = 0; from < idxs.length; from += CHUNK)
+        chunks.push(idxs.slice(from, from + CHUNK));
+      await Promise.all(
+        chunks.map(async (chunk) => {
+          try {
+            const requests = [];
+            for (const idx of chunk)
+              requests.push({ custom_id: `j${String(idx)}`, params: await paramsOf(jobs[idx]) });
+            const b = await client.messages.batches.create({ requests });
+            state.batches.push({ id: b.id, idxs: chunk, done: false });
+            saveState();
+            process.stderr.write(`  batch submitted (${chunk.length} requests)\n`);
+          } catch (err) {
+            if (err instanceof EvalError) throw err;
+            // Submission failed: these stay missing and go into the next round.
+          }
+        }),
+      );
+      await pollBatches();
+    };
+
+    const pollBatches = async () => {
+      let errors = 0;
+      for (;;) {
+        const open = state.batches.filter((b) => !b.done);
+        if (open.length === 0) return;
+        let progressed = false;
+        for (const b of open) {
+          try {
+            const info = await client.messages.batches.retrieve(b.id);
+            if (info.processing_status !== 'ended') continue;
+            for await (const item of await client.messages.batches.results(b.id)) {
+              const idx = Number(String(item.custom_id).slice(1));
+              // errored / expired / canceled: no record, so the call is retried, never scored.
+              if (item.result.type === 'succeeded' && jobs[idx]) {
+                state.records[idx] = score(idx, fromMessage(item.result.message));
+              }
+            }
+            b.done = true;
+            progressed = true;
+            saveState();
+            errors = 0;
+          } catch {
+            errors++;
+          }
+        }
+        if (state.batches.some((b) => !b.done)) {
+          const wait = Math.min(POLL_MS * 2 ** Math.min(errors, 4), 600_000);
+          if (errors >= 20)
+            throw new EvalError('Polling the batches kept failing; use --resume later');
+          process.stderr.write(
+            `  waiting for ${state.batches.filter((b) => !b.done).length} batch(es)\r`,
+          );
+          if (!progressed) await sleep(wait);
+        }
+      }
+    };
+
+    console.log(
+      `Invoices: ${invoices.length}; requests: ${jobs.length} (${args.batch ? 'batch' : 'sync'}); model ${model}; already scored: ${jobs.length - missing().length}`,
+    );
+    if (args.batch) {
+      await pollBatches(); // batches of an earlier (resumed) run first
+      for (let round = 0; round < INFRA_ATTEMPTS.batchRounds && missing().length > 0; round++) {
+        await batchRound(missing());
+      }
+    }
+    for (
+      let round = 0;
+      round < INFRA_ATTEMPTS.syncRounds + (args.batch ? 0 : 1) && missing().length > 0;
+      round++
+    ) {
+      if (round > 0) await sleep(5000 * round);
+      await syncRound(missing());
+    }
+    saveState();
+    const stillMissing = missing().length;
+
+    // Per (arm, invoice, repeat): sum the pages' counts, merge the header like the app.
+    const runsByKey = new Map();
+    jobs.forEach((job, i) => {
+      const rec = state.records[i];
+      if (!rec) return;
+      const k = `${job.arm}|${job.invoice}|${job.repeat}`;
+      let run = runsByKey.get(k);
+      if (!run) {
+        run = {
+          invoice: job.invoice,
+          arm: job.arm,
+          repeat: job.repeat,
+          counts: null,
+          cells: new Map(),
+          headers: [],
+        };
+        runsByKey.set(k, run);
+      }
+      run.counts = run.counts ? sumCounts(run.counts, rec.counts) : rec.counts;
+      for (const [ck, ok] of rec.cells) run.cells.set(ck, ok);
+      run.headers.push([job.page, rec.header]);
     });
     const runs = [...runsByKey.values()];
     for (const r of runs) {
-      ((cellRuns[r.arm] ??= {})[r.invoice] ??= []).push(r.cells);
+      r.headers.sort((x, y) => x[0] - y[0]);
+      r.counts = withHeader(
+        r.counts,
+        headerCounts(
+          truthHeader(invoices[r.invoice]),
+          r.headers.map((h) => h[1]),
+        ),
+      );
     }
-    const averages = perInvoiceAverages(runs);
-    const analysis = analyse(averages);
-    const noise = runToRunNoise(cellRuns);
+    const cellRuns = {};
+    for (const r of runs) ((cellRuns[r.arm] ??= {})[r.invoice] ??= []).push(r.cells);
 
+    const usage = {};
+    jobs.forEach((job, i) => {
+      const rec = state.records[i];
+      if (!rec) return;
+      const u = (usage[job.arm] ??= { calls: 0, inputTokens: 0, outputTokens: 0, usd: 0 });
+      u.calls++;
+      u.inputTokens += rec.usage.inputTokens;
+      u.outputTokens += rec.usage.outputTokens;
+      u.usd += callCost(rec.usage, args.batch);
+    });
+
+    const complete = stillMissing === 0;
     const report = {
       kind: 'reader-ab-eval',
       aggregates_only: true,
+      complete,
+      verdict: complete ? undefined : 'INCOMPLETE',
       model,
       mode: args.batch ? 'batch' : 'sync',
       arms: Object.fromEntries(args.arms.map((a) => [a, ARMS[a]])),
@@ -482,12 +657,14 @@ async function main() {
         skipped_by_status: skipped,
         unreadable_truth_files: unreadable,
         truth_lines: truthLineCount,
+        unscorable_truth_lines: unscorableTruthLines,
         calls: jobs.length,
         calls_per_arm: callsPerArm,
+        calls_missing_after_retries: stillMissing,
       },
       cost: Object.fromEntries(
         args.arms.map((a) => {
-          const u = usage[a];
+          const u = usage[a] ?? { calls: 0, inputTokens: 0, outputTokens: 0, usd: 0 };
           return [
             a,
             {
@@ -501,17 +678,19 @@ async function main() {
           ];
         }),
       ),
-      analysis,
-      run_to_run_noise: noise,
+      analysis: complete ? analyse(perInvoiceAverages(runs)) : null,
+      placebo_A: complete ? placebo(runs) : null,
+      run_to_run_noise: complete ? runToRunNoise(cellRuns) : null,
     };
-    mkdirSync(dirname(resolve(args.out)), { recursive: true });
-    writeFileSync(args.out, `${JSON.stringify(report, null, 2)}\n`);
+    if (complete) delete report.verdict;
+    writeJson(args.out, report);
     if (args.debugFile) {
       mkdirSync(dirname(resolve(args.debugFile)), { recursive: true });
-      writeFileSync(args.debugFile, debug.map((d) => JSON.stringify(d)).join('\n') + '\n');
+      writeFileSync(args.debugFile, `${debug.map((d) => JSON.stringify(d)).join('\n')}\n`);
       console.log('Debug file written (invoice content: keep private).');
     }
     printSummary(report, args.arms);
+    if (!complete) process.exitCode = 2;
   } finally {
     await resizer?.close();
     rmSync(tmp, { recursive: true, force: true });
@@ -533,29 +712,49 @@ function printSummary(report, arms) {
       `  ${a}: $${fmt(c.usd, 4)} total, ${c.mean_output_tokens_per_call} output tokens/call, ${c.input_tokens} in / ${c.output_tokens} out`,
     );
   }
+  if (!report.complete) {
+    console.log(
+      `\nINCOMPLETE: ${report.counts.calls_missing_after_retries} call(s) never completed after retries. No verdict. Re-run with --resume.`,
+    );
+    return;
+  }
   for (const a of arms) {
     const v = report.analysis.arms[a].vs_reference;
     if (!v) continue;
     console.log(
-      `\nArm ${a} vs A (difference in error rate, percentage points; margin +${report.design.non_inferiority_margin_pp}) -> ${v.verdict}`,
+      `\nArm ${a} vs A (difference in error rate, percentage points; one-sided alpha 0.025, margin +${report.design.non_inferiority_margin_pp}) -> ${v.verdict}`,
     );
     for (const [m, r] of Object.entries(v.metrics)) {
-      const flag = r.gating ? (r.non_inferior ? 'ok  ' : 'FAIL') : '    ';
+      const flag = r.gating ? (r.non_inferior === false ? 'FAIL' : 'ok  ') : '    ';
+      const short =
+        r.resamples_used < BOOTSTRAP_RESAMPLES ? `  (${r.resamples_used} resamples)` : '';
       console.log(
-        `  ${flag} ${m.padEnd(24)} ${fmt(r.diff_pp, 3).padStart(8)}  [${fmt(r.ci95_pp[0], 3)}, ${fmt(r.ci95_pp[1], 3)}]`,
+        `  ${flag} ${m.padEnd(24)} ${fmt(r.diff_pp, 3).padStart(8)}  [${fmt(r.ci95_pp[0], 3)}, ${fmt(r.ci95_pp[1], 3)}]${short}`,
       );
     }
   }
-  console.log('\nRun-to-run disagreement (% of cells, two repeats of the same arm)');
-  for (const [a, n] of Object.entries(report.run_to_run_noise)) {
+  if (report.placebo_A) {
+    const m = report.placebo_A.metrics.overall;
     console.log(
-      `  ${a}: ${fmt(n.disagreement_pct, 3)}  [${fmt(n.ci95_pct[0], 3)}, ${fmt(n.ci95_pct[1], 3)}]`,
+      `\nPlacebo (A repeat 1 - repeat 0), overall: ${fmt(m.diff_pp, 3)} pp [${fmt(m.ci95_pp[0], 3)}, ${fmt(m.ci95_pp[1], 3)}] (margin +${report.design.non_inferiority_margin_pp})`,
     );
+  }
+  if (report.run_to_run_noise) {
+    console.log('\nRun-to-run disagreement (% of cells, two repeats of the same arm)');
+    for (const [a, n] of Object.entries(report.run_to_run_noise)) {
+      console.log(
+        `  ${a}: ${fmt(n.disagreement_pct, 3)}  [${fmt(n.ci95_pct[0], 3)}, ${fmt(n.ci95_pct[1], 3)}]`,
+      );
+    }
   }
 }
 
 main().catch((err) => {
-  // Never print a stack or a provider message: they can carry the key's tail or invoice text.
-  console.error(`reader-ab-eval: ${err instanceof Error ? err.message : 'failed'}`);
+  // Only messages written in this file are printed. A provider error can carry the account, the
+  // key's tail or invoice text, so for one only its HTTP status is shown.
+  if (err instanceof EvalError) console.error(`reader-ab-eval: ${err.message}`);
+  else if (typeof err?.status === 'number')
+    console.error(`reader-ab-eval: API error (status ${err.status})`);
+  else console.error('reader-ab-eval: failed');
   process.exit(1);
 });

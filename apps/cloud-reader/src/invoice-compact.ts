@@ -27,6 +27,7 @@ export const COMPACT_NULL = '-';
 export const MAX_COMPACT_ROWS = 300;
 const MAX_REPLY_CHARS = 120_000;
 const MAX_LINE_CHARS = 1_000;
+const MAX_DESCRIPTION_CHARS = 200;
 
 export interface CompactParse {
   /** The object `normalizeInvoicePage` takes (the JSON reply's shape). */
@@ -39,6 +40,18 @@ const cell = (s: string): string | null => {
   const t = s.trim();
   return t === '' || t === COMPACT_NULL ? null : t;
 };
+
+/** A Markdown table's `---|:---:|---` line: every cell is only dashes and colons, one has 3+. */
+function isSeparatorRow(parts: string[]): boolean {
+  let long = false;
+  for (const raw of parts) {
+    const p = raw.trim();
+    if (p === '') continue;
+    for (const ch of p) if (ch !== '-' && ch !== ':') return false;
+    if (p.length >= 3) long = true;
+  }
+  return long;
+}
 
 const HEADER_KEYS = ['supplier', 'invoice_number', 'invoice_date', 'total'] as const;
 
@@ -78,8 +91,12 @@ export function parseCompactInvoice(text: string): CompactParse | null {
       closed = true;
       break;
     }
-    if (line === '' || line.startsWith('```')) continue;
-    const parts = line.split('|');
+    if (line === '' || line.startsWith('```') || line.startsWith('~~~')) continue;
+    // A Markdown-style row ("| a | b | ... |") has an empty first and last cell: drop those.
+    let parts = line.split('|');
+    if (parts.length > 1 && line.startsWith('|')) parts = parts.slice(1);
+    if (parts.length > 1 && line.endsWith('|')) parts = parts.slice(0, -1);
+    if (isSeparatorRow(parts)) continue;
     if (
       parts.length === COMPACT_COLUMNS.length &&
       parts[0]?.trim().toLowerCase() === 'description'
@@ -92,7 +109,10 @@ export function parseCompactInvoice(text: string): CompactParse | null {
     }
     if (parts.length !== COMPACT_COLUMNS.length) {
       badRows++;
-      rows.push({ description: cell(parts[0] ?? '') });
+      // Never lose the item: its first filled field (or the line itself) becomes the description,
+      // and every number is missing, so it shows amber.
+      const first = parts.map((p) => p.trim()).find((p) => p !== '' && p !== COMPACT_NULL);
+      rows.push({ description: (first ?? line).slice(0, MAX_DESCRIPTION_CHARS) });
       continue;
     }
     const row: Record<string, unknown> = {};

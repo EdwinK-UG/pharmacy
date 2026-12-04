@@ -7,7 +7,7 @@ import { MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
 import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
 import { INVOICE_PROMPT, INVOICE_PROMPT_COMPACT, PROMPT_VERSION } from './prompts.js';
 import { buildMessageParams } from './provider.js';
-import { normalizeInvoicePage } from './sanity.js';
+import { normalizeInvoicePage, toNumber } from './sanity.js';
 import { JPEG, NOW, form, harness, post, vendor } from './test-helpers.js';
 
 // Synthetic invoices only: invented names, batches and prices.
@@ -156,6 +156,41 @@ describe('compact invoice parser', () => {
     expect(page.lines[1]?.description).toBe('BETAMED SYRUP 100ML');
   });
 
+  it('a Markdown-style row with leading and trailing pipes is read, not lost', () => {
+    const md = toCompact(PAGE)
+      .split('\n')
+      .map((l, i) => (i >= 5 && l !== 'end' ? `| ${l.split('|').join(' | ')} |` : l))
+      .join('\n');
+    expect(normalised(md, 'compact')).toEqual(normalised(JSON.stringify(PAGE), 'json'));
+  });
+
+  it('a malformed row whose first field is empty still survives, amber and counted', () => {
+    const r = parseCompactInvoice('rows:\n|ITEM|10s|2|\n||||||\n-|-|3|-|-|-|1|1\nend');
+    expect(r?.badRows).toBeGreaterThanOrEqual(1);
+    const page = normalizeInvoicePage(r?.answer ?? {}, NOW);
+    expect(page.lines.some((l) => l.description === 'ITEM' && l.uncertain.includes('qty'))).toBe(
+      true,
+    );
+    // The all-empty line is kept visible too (as its own text), never silently dropped.
+    expect(page.lines.length).toBe(3);
+  });
+
+  it('separator and fence lines are not items', () => {
+    const text = [
+      'supplier: S',
+      'rows:',
+      '~~~',
+      '|---|:---:|---|---|---|---|---|---|',
+      '---|---|---|---|---|---|---|---',
+      'A|-|1|-|-|-|1|1',
+      '~~~',
+      'end',
+    ].join('\n');
+    const r = parseCompactInvoice(text);
+    expect(r?.badRows).toBe(0);
+    expect((r?.answer.lines as unknown[]).length).toBe(1);
+  });
+
   it('too few fields and non-numeric numbers are flagged, never a crash', () => {
     const r = parseCompactInvoice('rows:\nONLY|THREE|FIELDS\nDRUG|-|many|-|-|2027-99|ten|N/A\nend');
     expect(r?.badRows).toBe(1);
@@ -207,6 +242,18 @@ describe('compact invoice parser', () => {
       expect(() => parseCompactInvoice(s)).not.toThrow();
     }
     expect(Date.now() - t).toBeLessThan(2000);
+  });
+});
+
+describe('toNumber', () => {
+  it('reads a decimal comma as a decimal point and keeps thousands commas', () => {
+    expect(toNumber('1,5')).toBe(1.5);
+    expect(toNumber('2,50')).toBe(2.5);
+    expect(toNumber('1,500')).toBe(1500);
+    expect(toNumber('12,345,678')).toBe(12345678);
+    expect(toNumber('UGX 12,000')).toBe(12000);
+    expect(toNumber('3.5')).toBe(3.5);
+    expect(toNumber('x,5')).toBeNull();
   });
 });
 
