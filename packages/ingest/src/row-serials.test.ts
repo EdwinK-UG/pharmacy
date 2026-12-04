@@ -108,6 +108,22 @@ describe('stripRowSerials', () => {
     expect(r.every((x) => x.stripped)).toBe(true);
   });
 
+  it('keeps real names even in a small invoice sorted so that they form a run', () => {
+    const cases = [
+      ['2 Way Foley Catheter 16Fr', '3 Way Foley Catheter 18Fr', '4 Way Tap'],
+      [
+        '1 Step Pregnancy Test',
+        '2 Way Foley Catheter 16Fr',
+        '3 Way Foley Catheter 18Fr',
+        'Amoxil Caps',
+        'Panadol Tabs',
+      ],
+      ['1 Litre Spirit', '5 Ltr Jik', '20 Pcs Gloves', '24 Bottles Water'],
+      ['1 Vial Quillex', '2 Sachets Zedomol', '3 Packs Brantil'],
+    ];
+    for (const names of cases) expect(stripRowSerials(names)).toEqual(names);
+  });
+
   it('leaves a single line alone', () => {
     expect(stripRowSerials(['1 Zedomol Tabs'])).toEqual(['1 Zedomol Tabs']);
     expect(stripRowSerials(['13 Zedomol Tabs'])).toEqual(['13 Zedomol Tabs']);
