@@ -2051,3 +2051,41 @@ button:hover:not(:disabled):is(
   background-color: var(--button-warm-bg);
   color: var(--button-warm-fg);
 }
+
+/* RX1: receiving grid cells size to their content, so batch, expiry, pack, quantities and cost show
+   in full without clicking into them. `--fit` is the value's length in characters (set per input);
+   engines with `field-sizing: content` let the browser do it. Look, radii and colours unchanged. */
+.rcv-fit {
+  box-sizing: border-box;
+  width: calc(var(--fit, 8) * 1ch + 1.25rem);
+  max-width: 100%;
+}
+.rcv-num {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.rcv-num::-webkit-outer-spin-button,
+.rcv-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.rcv-desc {
+  display: block;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+@supports (field-sizing: content) {
+  .rcv-fit {
+    field-sizing: content;
+    width: auto;
+    min-width: calc(var(--fit-min, 6) * 1ch + 1.25rem);
+    max-width: min(100%, calc(var(--fit-max, 32) * 1ch + 1.25rem));
+  }
+  .rcv-desc {
+    field-sizing: content;
+    width: 100%;
+    min-height: 0;
+  }
+}
