@@ -86,7 +86,7 @@ function declaredOver(request: Request, limit: number): boolean {
 
 /**
  * Cloud sync's front door (ADR-026). It only routes, and refuses early:
- *  - everything, when `SYNC_ENABLED` is not "true" (production until its separate switch commit);
+ *  - everything, when `SYNC_ENABLED` is not "true" (the emergency off switch);
  *  - a request whose licence signature does not verify (pure, no storage), so a stranger cannot
  *    make Durable Objects spring up for made-up tenants;
  *  - the calls that carry no licence (WebSocket, licence fetch, revision) beyond a per-IP limit,

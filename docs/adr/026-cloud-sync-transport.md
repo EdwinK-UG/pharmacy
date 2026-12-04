@@ -36,8 +36,8 @@ till must keep working offline and catch up later; no third-party runtime servic
   only) is split by sync key id, `tenant:<testLicenceId>:<kid>`, so testers who paired separately
   never share a test tenant (nobody can pin its key for everyone else).
 - **Switch:** `SYNC_ENABLED`. Anything but `"true"` answers every `/v1/sync/` request with
-  `503 not_enabled` before any object is touched. Production `"false"` (asserted by
-  `check-bundle.mjs`), staging `"true"`.
+  `503 not_enabled` before any object is touched. Production and staging `"true"` (the production
+  switch is its own commit); `check-bundle.mjs` requires production to set it explicitly.
 - Endpoints under `/v1/sync/`, with a licence and device proof: `POST push` (one sealed batch),
   `GET pull?after=<cursor>[&limit][&own][&only=own]` (paged), `GET heads`, `PUT|GET blob/<key>`
   (sealed, signed snapshots for a new till; photos later), `POST ticket` (a WebSocket ticket),
@@ -348,7 +348,7 @@ records), its snapshots, and the integrity of what each till applies.
   it keys its sync state by `relayId` and branches on `conflict` and `reset`.
 - The Worker gained a second Durable Object class, a new migration tag and a rate-limiting binding;
   `check-bundle.mjs` checks both objects are declared for production and staging, that production
-  refuses the test licence and keeps `SYNC_ENABLED = "false"`, and that staging binds no production
+  refuses the test licence and sets `SYNC_ENABLED` explicitly, and that staging binds no production
   namespace or address.
 - Free-plan headroom (once enabled) is roughly 15 to 30 pharmacies (CLOUDFLARE.md C5b); the Workers
   Paid plan lifts it.
