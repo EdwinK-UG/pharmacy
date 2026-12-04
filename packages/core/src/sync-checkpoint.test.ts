@@ -285,3 +285,112 @@ describe('a checkpoint that cannot be vouched for is not used', () => {
     }
   });
 });
+
+describe('the journal covers every projection table, and only those can change by replay', () => {
+  it('every table is either a projection (journaled, replayed) or a known device-local one', async () => {
+    const d = await newSimDevice('dev0', T0);
+    try {
+      // Device-local state that no op derives: never replayed, never journaled.
+      const DEVICE_LOCAL = ['ops', 'parked_carts', 'pending_erasures', 'sync_state', 'sync_local'];
+      const tables = await sql<{ name: string; sql: string }>`
+        SELECT name, sql FROM sqlite_master
+        WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 5) <> 'ckpt_'
+      `.execute(d.db);
+      const names = tables.rows.map((r) => r.name).sort();
+      // A new table must be added to PROJECTION_TABLES (or here, if it is truly device-local):
+      // otherwise a replay would not rebuild it and the journal would not cover it.
+      expect(names).toEqual([...PROJECTION_TABLES, ...DEVICE_LOCAL].sort());
+      // The journal keys rows by rowid, and triggers cannot sit on virtual tables.
+      for (const t of tables.rows) {
+        expect(t.sql, t.name).not.toMatch(/WITHOUT\s+ROWID/i);
+        expect(t.sql, t.name).not.toMatch(/^CREATE\s+VIRTUAL/i);
+      }
+      // Once a checkpoint is set, each projection table has its three triggers.
+      await simDispatch(d, {
+        type: 'product.upserted',
+        payload: { productId: 'p-1', fields: { brandName: 'Sim One' } },
+      });
+      expect(await takeCheckpoint(d.db)).toBe(true);
+      const triggers = await sql<{ tbl_name: string }>`
+        SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, 5) = 'ckpt_'
+      `.execute(d.db);
+      for (const t of PROJECTION_TABLES) {
+        expect(
+          triggers.rows.filter((r) => r.tbl_name === t),
+          t,
+        ).toHaveLength(3);
+      }
+    } finally {
+      await d.db.destroy();
+    }
+  });
+
+  it('a row deleted and its rowid reused by a new row comes back exactly', async () => {
+    const d = await newSimDevice('dev0', T0);
+    try {
+      for (const [key, value] of [
+        ['pos.receiptFooter', 'Sim footer'],
+        ['security.autoLockMinutes', 5],
+      ] as const) {
+        await simDispatch(d, { type: 'setting.changed', payload: { key, value } });
+      }
+      expect(await takeCheckpoint(d.db)).toBe(true);
+      const before = await projectionSnapshot(d.db);
+      const last = await sql<{ rid: number; key: string }>`
+        SELECT rowid AS rid, key FROM settings ORDER BY rowid DESC LIMIT 1
+      `.execute(d.db);
+      const rid = Number(last.rows[0]?.rid);
+      // Delete the newest row; a new row then takes the same rowid.
+      await sql`DELETE FROM settings WHERE rowid = ${rid}`.execute(d.db);
+      await sql`INSERT INTO settings (key, value_json) VALUES ('sim.other', '"x"')`.execute(d.db);
+      const reused = await sql<{ rid: number }>`
+        SELECT rowid AS rid FROM settings WHERE key = 'sim.other'
+      `.execute(d.db);
+      expect(Number(reused.rows[0]?.rid)).toBe(rid);
+      // A replay from the checkpoint (nothing to re-apply after it) puts the row back as it was.
+      await d.db
+        .insertInto('sync_local')
+        .values({ key: 'replay_due', value: new Date(T0).toISOString() })
+        .execute();
+      const used = checkpointStats.restores;
+      expect(await d.bus.replayIfDue()).toBe(true);
+      expect(checkpointStats.restores - used).toBe(1);
+      expect(firstDifference(before, await projectionSnapshot(d.db))).toBeNull();
+    } finally {
+      await d.db.destroy();
+    }
+  });
+
+  it('past its cap the journal stops and the checkpoint is not used: a full replay, still correct', async () => {
+    const d = await patientWithData();
+    const other = await newSimDevice('dev1', T0 - 60_000);
+    try {
+      expect(await takeCheckpoint(d.db)).toBe(true);
+      await sql`UPDATE ckpt_ctl SET cap = 3 WHERE id = 1`.execute(d.db);
+      for (let i = 0; i < 4; i += 1) {
+        await simDispatch(d, {
+          type: 'product.upserted',
+          payload: { productId: `p-cap-${String(i)}`, fields: { brandName: `Sim ${String(i)}` } },
+        });
+      }
+      const ctl = await sql<{ active: number; overflow: number }>`
+        SELECT active, overflow FROM ckpt_ctl WHERE id = 1
+      `.execute(d.db);
+      expect(ctl.rows[0]).toEqual({ active: 0, overflow: 1 });
+      await d.db
+        .insertInto('sync_local')
+        .values({ key: 'replay_due', value: new Date(T0).toISOString() })
+        .execute();
+      const used = checkpointStats.restores;
+      expect(await d.bus.replayIfDue()).toBe(true);
+      expect(checkpointStats.restores - used).toBe(0);
+      expect(await checkpointPosition(d.db)).toBeNull();
+      const snap = await projectionSnapshot(d.db);
+      await rebuildProjections(d.db);
+      expect(firstDifference(snap, await projectionSnapshot(d.db))).toBeNull();
+      void other;
+    } finally {
+      await Promise.all([d.db.destroy(), other.db.destroy()]);
+    }
+  });
+});

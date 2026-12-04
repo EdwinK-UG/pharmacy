@@ -2940,6 +2940,13 @@ export const PROJECTION_VERSION = 1;
 
 const CHECKPOINT_KEY = 'projection_checkpoint';
 
+/**
+ * At most this many journal rows (row images and new-row marks) are kept after a checkpoint. Past
+ * it the journal stops and the checkpoint is spoilt: the next replay is a full one, and the app
+ * sets a new checkpoint at its next idle moment (it moves it well before this, ADR-025 §7).
+ */
+export const CHECKPOINT_JOURNAL_CAP_ROWS = 100_000;
+
 /** How many replays started from a checkpoint in this process (tests check the path ran). */
 export const checkpointStats = { restores: 0 };
 
@@ -3001,9 +3008,12 @@ export async function ensureCheckpointJournal(trx: DbOrTrx): Promise<void> {
     SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'ckpt_ctl'
   `.execute(trx);
   if (Number(ctlExists.rows[0]?.n ?? 0) > 0) {
+    // A journal of an earlier format (no `cap` column) is not current either.
     const ctl = await sql<{ schema_version: number; projection_version: number }>`
-      SELECT schema_version, projection_version FROM ckpt_ctl WHERE id = 1
-    `.execute(trx);
+      SELECT schema_version, projection_version, cap FROM ckpt_ctl WHERE id = 1
+    `
+      .execute(trx)
+      .catch(() => ({ rows: [] as Array<{ schema_version: number; projection_version: number }> }));
     const row = ctl.rows[0];
     if (
       row &&
@@ -3020,10 +3030,16 @@ export async function ensureCheckpointJournal(trx: DbOrTrx): Promise<void> {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       active INTEGER NOT NULL,
       schema_version INTEGER NOT NULL,
-      projection_version INTEGER NOT NULL
+      projection_version INTEGER NOT NULL,
+      rows INTEGER NOT NULL DEFAULT 0,
+      cap INTEGER NOT NULL,
+      overflow INTEGER NOT NULL DEFAULT 0
     )
   `.execute(trx);
-  await sql`INSERT INTO ckpt_ctl VALUES (1, 0, ${version}, ${PROJECTION_VERSION})`.execute(trx);
+  await sql`
+    INSERT INTO ckpt_ctl (id, active, schema_version, projection_version, cap)
+    VALUES (1, 0, ${version}, ${PROJECTION_VERSION}, ${CHECKPOINT_JOURNAL_CAP_ROWS})
+  `.execute(trx);
   await sql`
     CREATE TABLE ckpt_new (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid))
   `.execute(trx);
@@ -3036,9 +3052,13 @@ export async function ensureCheckpointJournal(trx: DbOrTrx): Promise<void> {
       .raw(`CREATE TABLE ${old} (__rid INTEGER PRIMARY KEY, ${cols.map(ident).join(', ')})`)
       .execute(trx);
     // No OR IGNORE: an outer statement's conflict clause would override it inside a trigger.
+    // Each new journal row is counted; at the cap the journal stops and the checkpoint is
+    // spoilt (a full replay instead), so a till that is never idle cannot grow it without bound.
+    const count = `UPDATE ckpt_ctl SET rows = rows + changes() WHERE id = 1;
+      UPDATE ckpt_ctl SET active = 0, overflow = 1 WHERE id = 1 AND rows >= cap;`;
     const capture = `INSERT INTO ${old} (__rid, ${cols.map(ident).join(', ')})
       SELECT OLD.rowid, ${cols.map((c) => `OLD.${ident(c)}`).join(', ')}
-      WHERE NOT EXISTS (SELECT 1 FROM ${old} WHERE __rid = OLD.rowid);`;
+      WHERE NOT EXISTS (SELECT 1 FROM ${old} WHERE __rid = OLD.rowid); ${count}`;
     const notNew = `NOT EXISTS (SELECT 1 FROM ckpt_new WHERE tbl = '${t}' AND rid = OLD.rowid)`;
     await sql
       .raw(
@@ -3058,7 +3078,8 @@ export async function ensureCheckpointJournal(trx: DbOrTrx): Promise<void> {
         `CREATE TRIGGER ${ident(`ckpt_${t}_ins`)} AFTER INSERT ON ${ident(t)}
          WHEN ${on} AND NOT EXISTS (SELECT 1 FROM ${old} WHERE __rid = NEW.rowid)
          BEGIN INSERT INTO ckpt_new (tbl, rid) SELECT '${t}', NEW.rowid
-           WHERE NOT EXISTS (SELECT 1 FROM ckpt_new WHERE tbl = '${t}' AND rid = NEW.rowid); END`,
+           WHERE NOT EXISTS (SELECT 1 FROM ckpt_new WHERE tbl = '${t}' AND rid = NEW.rowid);
+           ${count} END`,
       )
       .execute(trx);
   }
@@ -3069,6 +3090,7 @@ async function setJournal(trx: DbOrTrx, active: boolean): Promise<void> {
 }
 
 async function clearJournal(trx: DbOrTrx): Promise<void> {
+  await sql`UPDATE ckpt_ctl SET rows = 0, overflow = 0 WHERE id = 1`.execute(trx);
   await sql`DELETE FROM ckpt_new`.execute(trx);
   for (const t of PROJECTION_TABLES) {
     await sql.raw(`DELETE FROM ${ident(`ckpt_old_${t}`)}`).execute(trx);
@@ -3099,17 +3121,9 @@ export async function checkpointPosition(
 
 /** Rows the journal holds since the checkpoint (what a rollback would put back). */
 export async function checkpointJournalSize(trx: DbOrTrx): Promise<number> {
-  if (!(await checkpointPosition(trx))) return 0;
-  let n = Number(
-    (await sql<{ n: number }>`SELECT count(*) AS n FROM ckpt_new`.execute(trx)).rows[0]?.n ?? 0,
-  );
-  for (const t of PROJECTION_TABLES) {
-    const r = await sql<{ n: number }>`${sql.raw(
-      `SELECT count(*) AS n FROM ${ident(`ckpt_old_${t}`)}`,
-    )}`.execute(trx);
-    n += Number(r.rows[0]?.n ?? 0);
-  }
-  return n;
+  if (!(await checkpointPosition(trx)) || !(await journalExists(trx))) return 0;
+  const r = await sql<{ rows: number }>`SELECT rows FROM ckpt_ctl WHERE id = 1`.execute(trx);
+  return Number(r.rows[0]?.rows ?? 0);
 }
 
 async function journalExists(trx: DbOrTrx): Promise<boolean> {
@@ -3126,8 +3140,10 @@ async function journalExists(trx: DbOrTrx): Promise<boolean> {
 export async function discardStaleCheckpointJournal(trx: DbOrTrx): Promise<void> {
   if (!(await journalExists(trx))) return;
   const ctl = await sql<{ schema_version: number; projection_version: number }>`
-    SELECT schema_version, projection_version FROM ckpt_ctl WHERE id = 1
-  `.execute(trx);
+    SELECT schema_version, projection_version, cap FROM ckpt_ctl WHERE id = 1
+  `
+    .execute(trx)
+    .catch(() => ({ rows: [] as Array<{ schema_version: number; projection_version: number }> }));
   const row = ctl.rows[0];
   if (
     row &&
@@ -3221,7 +3237,11 @@ async function restoreCheckpoint(
     .select(['hlc', 'hash'])
     .where('id', '=', m.id)
     .executeTakeFirst();
+  const ctl = await sql<{ overflow: number }>`SELECT overflow FROM ckpt_ctl WHERE id = 1`.execute(
+    trx,
+  );
   const usable =
+    Number(ctl.rows[0]?.overflow ?? 1) === 0 &&
     m.projectionVersion === PROJECTION_VERSION &&
     m.schemaVersion === (await userVersion(trx)) &&
     op?.hlc === m.hlc &&
