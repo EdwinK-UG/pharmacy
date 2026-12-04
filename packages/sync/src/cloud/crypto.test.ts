@@ -131,15 +131,19 @@ describe('op batches', () => {
     await expect(
       sealBatch(keys, 'till-A', [...ops, ...(await chain('till-B', 4, 1, ops[2]!.hash))], sign),
     ).rejects.toMatchObject({ code: 'bad_batch' });
-    // The ops' own tenantId is the app's ('ten-local'), not the licence id: accepted. One batch
-    // mixing two tenant ids is refused.
-    await expect(
-      sealBatch(keys, 'till-A', await chain('till-A', 1, 1, undefined, 'ten-local'), sign),
-    ).resolves.toBeInstanceOf(Uint8Array);
-    const mixed = await chain('till-A', 1, 2, undefined, 'ten-local');
+    const mixed = await chain('till-A', 1, 2);
     await expect(
       sealBatch(keys, 'till-A', [mixed[0]!, { ...mixed[1]!, tenantId: 'ten-other' }], sign),
-    ).rejects.toMatchObject({ code: 'wrong_tenant' });
+    ).rejects.toMatchObject({ code: 'bad_batch' });
+  });
+
+  it("carries the app's ledger tenant id ('ten-local'), which is not the licence id", async () => {
+    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+    const ops = await chain('till-A', 1, 3, undefined, 'ten-local');
+    const sealed = await sealBatch(keys, 'till-A', ops, signerFor('till-A', devA.secretKeyHex));
+    expect(parseEnvelope(sealed)?.header.t).toBe(TENANT);
+    const opened = await openBatch(keys, sealed, deviceKeysFrom(DEVICES));
+    expect(opened.ops.every((o) => o.tenantId === 'ten-local')).toBe(true);
   });
 });
 

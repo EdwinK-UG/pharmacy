@@ -161,6 +161,7 @@ describe('restore on a fresh install', () => {
       .values({
         device_id: 'dev-anything',
         transport: 'cloud',
+        relay_id: 'cloud:test',
         pull_cursor: '42',
         pushed_seq: 7,
         synced_at: '2026-12-01T10:00:00.000Z',
@@ -173,6 +174,7 @@ describe('restore on a fresh install', () => {
       .values({
         device_id: 'dev-target',
         transport: 'cloud',
+        relay_id: 'cloud:test',
         pull_cursor: '9',
         pushed_seq: 3,
         synced_at: null,

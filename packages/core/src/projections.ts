@@ -7,6 +7,7 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
+import { parseHlc } from './hlc.js';
 import {
   EXPIRY_TIER_RANK,
   validateOpPayload,
@@ -454,6 +455,31 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
   }
 }
 
+/** Two shelves were given one code (ADR-025): kept for the owner to rename one. */
+async function recordShelfClash(
+  trx: DbOrTrx,
+  op: Op,
+  code: string,
+  winnerId: string,
+  loserId: string,
+): Promise<void> {
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: 'shelf_code',
+      code,
+      winner_id: winnerId,
+      winner_product_id: null,
+      loser_id: loserId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+}
+
 /**
  * Applies a single validated Op to SQLite projection tables inside an existing transaction.
  * Designed to be idempotent and order-independent (per-field LWW for attributes + commutative
@@ -699,12 +725,28 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       // not applied (it is still in the ledger and shows in the audit).
       const holder = await trx
         .selectFrom('product_barcodes')
-        .select('id')
+        .select(['id', 'product_id'])
         .where('code', '=', p.code)
         .where('id', '!=', p.barcodeId)
         .executeTakeFirst();
       if (holder) {
         await trx.deleteFrom('product_barcodes').where('id', '=', p.barcodeId).execute();
+        // Recorded for the owner: scanning this code now finds the OTHER product.
+        await trx
+          .insertInto('sync_conflicts')
+          .values({
+            op_id: op.id,
+            kind: 'barcode_code',
+            code: p.code,
+            winner_id: holder.id,
+            winner_product_id: holder.product_id,
+            loser_id: p.barcodeId,
+            loser_product_id: p.productId,
+            device_id: op.deviceId,
+            at_hlc: op.hlc,
+          })
+          .onConflict((oc) => oc.column('op_id').doNothing())
+          .execute();
         return;
       }
 
@@ -800,6 +842,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('branch_id', '=', branchId)
           .where('code', '=', wanted)
           .executeTakeFirst();
+        if (codeTaken) await recordShelfClash(trx, op, wanted, codeTaken.id, p.locationId);
         await trx
           .insertInto('locations')
           .values({
@@ -855,7 +898,10 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('code', '=', updates.code as string)
           .where('id', '!=', p.locationId)
           .executeTakeFirst();
-        if (taken) delete updates.code;
+        if (taken) {
+          await recordShelfClash(trx, op, String(updates.code), taken.id, p.locationId);
+          delete updates.code;
+        }
       }
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('locations').set(updates).where('id', '=', p.locationId).execute();
@@ -1491,13 +1537,13 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
             min_shelf_life_months: p.fields.minShelfLifeMonths ?? null,
             rep_user_id: p.fields.repUserId ?? null,
             active: p.fields.active === false ? 0 : 1,
-            created_at: p.createdAt ?? op.hlc,
+            created_at: p.createdAt ?? new Date(parseHlc(op.hlc).wallMs).toISOString(),
           })
           .onConflict((oc) => oc.column('id').doNothing())
           .execute();
       } else {
         // The earliest creation time wins, so ops arriving in any order give the same row (ADR-025).
-        const createdAt = p.createdAt ?? op.hlc;
+        const createdAt = p.createdAt ?? new Date(parseHlc(op.hlc).wallMs).toISOString();
         await trx
           .updateTable('customers')
           .set({ created_at: createdAt })
@@ -2046,9 +2092,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           await trx.updateTable('alerts').set(body).where('dedupe_key', '=', p.dedupeKey).execute();
           return;
         }
-        // Two devices may raise the same alert before they sync: the first one wins, and only a
-        // strictly higher tier changes an open alert.
-        if (p.tier <= existing.tier) return;
+        // Two devices may raise the same alert before they sync: a strictly higher tier changes an
+        // open alert, and at the same tier the earliest raise (by HLC) is kept. That is a maximum,
+        // so raises arriving in any order give the same row (ADR-025); on one device the earliest
+        // raise is also the first, as before.
+        if (p.tier < existing.tier) return;
+        if (p.tier === existing.tier && (existing.raised_hlc ?? '') <= op.hlc) return;
       }
       await trx
         .insertInto('alerts')
@@ -2128,7 +2177,9 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           tier = excluded.tier, action = excluded.action, ack_by = excluded.ack_by,
           ack_at = excluded.ack_at, note = excluded.note, op_id = excluded.op_id
         WHERE excluded.tier > expiry_acks.tier
-           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at >= expiry_acks.ack_at)
+           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at > expiry_acks.ack_at)
+           OR (excluded.tier = expiry_acks.tier AND excluded.ack_at = expiry_acks.ack_at
+               AND excluded.op_id > expiry_acks.op_id)
       `.execute(trx);
       return;
     }
@@ -2378,11 +2429,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       const p = validateOpPayload('backup.completed', op.payload);
       const existing = await trx
         .selectFrom('backup_status')
-        .select('last_at')
+        .select(['last_at', 'backup_id'])
         .where('destination', '=', p.destination)
         .executeTakeFirst();
-      // Latest snapshot wins, by the time it was taken; a replay in any order gives the same row.
-      if (!existing || existing.last_at <= p.at) {
+      // Latest snapshot wins, by the time it was taken, ties by backup id: a maximum, so a replay
+      // in any order gives the same row (ADR-025).
+      if (
+        !existing ||
+        existing.last_at < p.at ||
+        (existing.last_at === p.at && existing.backup_id < p.backupId)
+      ) {
         await trx
           .insertInto('backup_status')
           .values({
@@ -2510,6 +2566,7 @@ export async function rebuildProjections(
  */
 export async function replayProjections(trx: Transaction<LedgerDatabase>): Promise<number> {
   {
+    await trx.deleteFrom('sync_conflicts').execute();
     await trx.deleteFrom('redacted_ops').execute();
     await trx.deleteFrom('ledger_restores').execute();
     await trx.deleteFrom('backup_status').execute();
@@ -2569,6 +2626,8 @@ export async function replayProjections(trx: Transaction<LedgerDatabase>): Promi
     for (const row of rows) {
       await applyOpToProjections(trx, rowToOp(row));
     }
+    // Every stored op is now shown: a replay sync deferred is no longer due.
+    await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
     return rows.length;
   }
 }
@@ -2694,4 +2753,37 @@ export async function verifyLedgerIntegrity(
     hashChainErrors: chainResult.errors,
     stockMismatches,
   };
+}
+
+/**
+ * Clashes sync resolved by rule that still matter (ADR-025): a barcode whose losing product has
+ * not been given another code of its own, a shelf still carrying its id instead of a code. Newest
+ * first. The owner fixes them on the Products / shelves screens; a fix makes the row drop out.
+ */
+export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sync_conflicts'][]> {
+  const rows = await db
+    .selectFrom('sync_conflicts')
+    .selectAll()
+    .orderBy('at_hlc', 'desc')
+    .execute();
+  const open: LedgerDatabase['sync_conflicts'][] = [];
+  for (const r of rows) {
+    if (r.kind === 'barcode_code') {
+      // Still open while the code belongs to the winner and the loser has no barcode row now.
+      const loser = await db
+        .selectFrom('product_barcodes')
+        .select('id')
+        .where('id', '=', r.loser_id)
+        .executeTakeFirst();
+      if (!loser) open.push(r);
+    } else {
+      const shelf = await db
+        .selectFrom('locations')
+        .select('code')
+        .where('id', '=', r.loser_id)
+        .executeTakeFirst();
+      if (shelf?.code === r.loser_id) open.push(r);
+    }
+  }
+  return open;
 }

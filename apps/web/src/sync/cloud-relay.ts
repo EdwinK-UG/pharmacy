@@ -117,10 +117,15 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     formerDevices: ctx.formerDevices ?? [],
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
   });
-  // Not wired yet: the transport's notifications wait after ITS OWN cursor, which the engine path
-  // never advances, so they fire continuously. Until the transport can wait after the engine's
-  // cursor, the service's timer (20 s) and the nudge after a local change keep devices in step.
-  return asOpRelay(transport);
+  const relay = asOpRelay(transport);
+  return {
+    ...relay,
+    // One log per pharmacy per Worker: the engine keeps its position per relay id (ADR-025 §3).
+    id: `cloud:${relayBaseUrl()}:${ctx.licence.licenceId}`,
+    // "Something new": a long-poll after the cursor this relay's last pull returned, backing off
+    // while nothing changes (ADR-026).
+    subscribe: (onNew) => relay.subscribe(() => onNew()),
+  };
 }
 
 /**

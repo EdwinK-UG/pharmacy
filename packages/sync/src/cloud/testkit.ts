@@ -23,7 +23,8 @@ export async function chain(
   from: number,
   count: number,
   prev = '0'.repeat(64),
-  tenant = TEST_TENANT,
+  /** The ops' ledger tenant id: what the app writes ('ten-local'), not the licence id. */
+  tenant = 'ten-local',
 ): Promise<ChainedSyncOp[]> {
   const ops: ChainedSyncOp[] = [];
   let prevHash = prev;

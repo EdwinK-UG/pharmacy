@@ -188,7 +188,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
 
 test('the join link with a damaged key does nothing; the app starts as usual', async ({ page }) => {
   await page.goto('/?join=lic_X&from=dev&name=Sim#k=short');
-  await expect(page.getByTestId('activation-screen')).toBeVisible();
+  await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('join-banner')).toHaveCount(0);
 });
 

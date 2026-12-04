@@ -1,3 +1,5 @@
+import { setCartOpen } from '../sync/activity.js';
+import { isContestedBarcode } from '../sync/contested.js';
 import {
   calculateTenderSummary,
   checkBatchSellable,
@@ -199,6 +201,11 @@ export function RetailPos({
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
 
   const [cart, setCart] = useState<CartLine[]>([]);
+  // Sync replays other devices' changes only while no cart is open (ADR-025).
+  useEffect(() => {
+    setCartOpen(cart.length > 0);
+    return () => setCartOpen(false);
+  }, [cart.length]);
   const [selectedLineIdx, setSelectedLineIdx] = useState(0);
   const [parkedCarts, setParkedCarts] = useState<ParkedCartRecord[]>([]);
 
@@ -594,6 +601,13 @@ export function RetailPos({
             (parsed.gtin14 ? barcodeToProductId.get(parsed.gtin14) : undefined) ??
             (parsed.ean13 ? barcodeToProductId.get(parsed.ean13) : undefined);
 
+          const gs1Code = parsed.gtin14 ?? parsed.ean13;
+          if (prodId && gs1Code && isContestedBarcode(gs1Code)) {
+            setSafetyAlert(
+              `Check the product: this barcode was given to two different products on two devices. It now finds ${productsById.get(prodId)?.brandName ?? 'another product'}. Search the product by name to sell it; the owner fixes the barcode on Devices & sync.`,
+            );
+            return;
+          }
           if (!prodId) {
             const off =
               (parsed.gtin14 ? discontinuedBarcodes.get(parsed.gtin14) : undefined) ??
@@ -647,6 +661,13 @@ export function RetailPos({
         }
 
         const prodId = barcodeToProductId.get(parsed.code);
+        if (prodId && isContestedBarcode(parsed.code)) {
+          // Two devices gave this code to two products (ADR-025): it may be the wrong one.
+          setSafetyAlert(
+            `Check the product: this barcode was given to two different products on two devices. It now finds ${productsById.get(prodId)?.brandName ?? 'another product'}. Search the product by name to sell it; the owner fixes the barcode on Devices & sync.`,
+          );
+          return;
+        }
         if (!prodId) {
           const off = discontinuedBarcodes.get(parsed.code);
           setSafetyAlert(

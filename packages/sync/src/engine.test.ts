@@ -163,7 +163,7 @@ async function snapshot(db: Kysely<LedgerDatabase>): Promise<Record<string, stri
   `.execute(db);
   const out: Record<string, string[]> = {};
   for (const { name } of tables.rows) {
-    if (['sync_state', 'parked_carts'].includes(name)) continue;
+    if (['sync_state', 'sync_local', 'parked_carts'].includes(name)) continue;
     const rows = await sql<Record<string, unknown>>`SELECT * FROM ${sql.table(name)}`.execute(db);
     out[name] = rows.rows.map((r) => JSON.stringify(r)).sort();
   }
@@ -273,6 +273,8 @@ describe('SyncEngine (ADR-025)', () => {
           expect(rep.blocked, `seed ${String(seed)}`).toBeNull();
         }
       }
+      // Replays were deferred during the rounds (never mid-sale); the idle moment comes now.
+      for (const d of ds) await d.bus.replayIfDue();
       const [x, y, z] = ds as [Device, Device, Device];
       await expectSame(x, y);
       await expectSame(x, z);
@@ -443,5 +445,84 @@ describe('SyncEngine (ADR-025)', () => {
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked?.reason).toBe('restored_ledger');
     expect(relay.log).toHaveLength(0);
+  });
+
+  it('a replay is deferred: the ops are stored, shown only after replayIfDue, and the mark survives', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await seedShop(pc);
+    await openShift(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await openShift(phone);
+    // Both offline: the phone sells with no stock record (order-sensitive), the PC receives later.
+    relay.offline = true;
+    await sell(phone, 'prod-a', 3, null);
+    pc.clockMs += 60_000;
+    await tryRun(pc, {
+      type: 'batch.received',
+      payload: {
+        batchId: 'b-late',
+        productId: 'prod-a',
+        batchNo: 'BN-LATE',
+        expiryDate: '2029-01-31',
+        costPerBaseUnit: 100,
+        receivedAt: new Date(pc.clockMs).toISOString(),
+        qtyBase: 10,
+        movementId: 'm-late',
+      },
+    });
+    relay.offline = false;
+    await phone.engine.syncOnce();
+    const rep = await pc.engine.syncOnce();
+    expect(rep).toMatchObject({ replayDue: true, replays: 0, blocked: null });
+    expect(await pc.bus.replayDue()).toBe(true);
+    // Stored but not shown yet: the PC's projections still lack the phone's sale.
+    expect(
+      await pc.db.selectFrom('sales').select('id').where('device_id', '=', 'dev-phone').execute(),
+    ).toEqual([]);
+    expect(await pc.bus.replayIfDue()).toBe(true);
+    expect(await pc.bus.replayDue()).toBe(false);
+    expect(
+      await pc.db.selectFrom('sales').select('id').where('device_id', '=', 'dev-phone').execute(),
+    ).toHaveLength(1);
+    const before = await snapshot(pc.db);
+    await rebuildProjections(pc.db);
+    expect(await snapshot(pc.db)).toEqual(before);
+  });
+
+  it('an op dated more than a day ahead stops the pull with a clock block naming the device', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay, T0 + 3 * 24 * 3600_000);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toMatchObject({ reason: 'clock', deviceId: 'dev-pc' });
+    expect(rep.inserted).toBe(0);
+  });
+
+  it('the same op twice in one page is not taken for tampering', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    relay.log.splice(2, 0, relay.log[1] as ChainedSyncOp);
+    const rep = await phone.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(rep.inserted).toBe(4);
+  });
+
+  it('a relay that takes part of a push (a size cap) is not reported as a fork', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    await seedShop(pc);
+    const real = relay.push.bind(relay);
+    relay.push = (deviceId, ops) => real(deviceId, ops.slice(0, 2));
+    const rep = await pc.engine.syncOnce();
+    expect(rep.blocked).toBeNull();
+    expect(relay.log).toHaveLength(4);
   });
 });

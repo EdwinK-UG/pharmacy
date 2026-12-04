@@ -326,6 +326,7 @@ export {
 export {
   applyOpToProjections,
   rebuildProjections,
+  listSyncConflicts,
   replayProjections,
   rowToOp,
   verifyLedgerIntegrity,

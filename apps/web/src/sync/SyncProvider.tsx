@@ -15,8 +15,11 @@ import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
 import { Banner, Button } from '../ui/components.js';
 import { getRelayFactory, licenceIncludesSync } from './relay.js';
+import { setJoiningActivity } from './activity.js';
+import { refreshContested } from './contested.js';
 import {
   getSyncService,
+  onRemoteChanges,
   startSyncService,
   stopSyncService,
   useSyncStatus,
@@ -118,18 +121,54 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     // Restart when the licence changes (a new revision, a renewal).
   }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, licenceVersion, install]);
 
+  // Contested barcodes (the till warns on them): at start and whenever other devices' changes land.
+  useEffect(() => {
+    void refreshContested();
+    return onRemoteChanges(() => void refreshContested());
+  }, []);
+
   // The first "Add a device" on this device makes the sync key: start syncing at once.
   useEffect(() => onSyncSecretChanged(() => setSecretVersion((v) => v + 1)), []);
 
+  useEffect(() => {
+    setJoiningActivity(joining !== null);
+    return () => setJoiningActivity(false);
+  }, [joining]);
+
   // The join is finished once a round completed with nothing blocking it.
   useEffect(() => {
-    if (joining && sync.state === 'idle' && sync.lastSyncedAt !== null && !sync.block) {
+    if (
+      joining &&
+      sync.state === 'idle' &&
+      sync.lastSyncedAt !== null &&
+      !sync.block &&
+      !sync.replayPending
+    ) {
       setPendingJoin(null);
       setJoining(null);
     }
-  }, [joining, sync.state, sync.lastSyncedAt, sync.block]);
+  }, [joining, sync.state, sync.lastSyncedAt, sync.block, sync.replayPending]);
 
-  if (!joining) return <>{children}</>;
+  if (!joining) {
+    return (
+      <>
+        {children}
+        {sync.replaying && (
+          // The database is busy for a few seconds: nothing can be sold meanwhile, so say so
+          // rather than let a scan hang (it only starts when no cart is open, ADR-025).
+          <div
+            role="status"
+            data-testid="sync-replaying"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
+          >
+            <div className="ds-glass rounded-xl p-5 text-sm font-medium text-fg-1" data-level="3">
+              Updating from other devices&hellip;
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
   return (
     <div className="ds-fullscreen flex items-center justify-center p-4">
       <div className="w-full max-w-md space-y-4" data-testid="join-catch-up">
