@@ -741,6 +741,56 @@ interface Extractor {
 - Phase 4: run a LoRA fine-tune of the chosen small VLM on Ugandan pharmacy invoices and pack
   photos, then ship it as a model update. This costs little compared with training from scratch.
 
+#### 5.5.1 Planned: invoice training-data collection (after phone sync)
+
+**Status:** planned. Build it after cloud sync to the phone, before LAN sync if time allows. It
+is about one week of work. Training itself stays in Phase 4. Collection starts early because
+the data's value grows every month.
+
+**What is kept.** One record per confirmed invoice page:
+- the page photo as the cloud reader received it (1600 px long edge, JPEG);
+- the lines the pharmacist confirmed on the GRN;
+- which fields the pharmacist corrected;
+- the supplier template id.
+
+It holds no user names and nothing about patients. **Prescriptions are never collected.**
+
+**Consent.**
+- Opt-in per pharmacy and off by default. It is a licence feature (`training-data`) plus an
+  in-app switch, recorded in the audit log and named in the DPPA privacy notice.
+- Withdrawing consent deletes all of that pharmacy's records. They are stored under one prefix
+  per licence, so this is a single delete.
+
+**Where it is stored: Cloudflare R2, not Google Drive.**
+- **R2** is a private bucket in our existing Cloudflare account, written only by the reader
+  Worker. Its free tier covers 10 GB, which is about 20,000–30,000 pages, and it charges no
+  download fees. Beyond that it costs about US$0.015 per GB a month. The Worker stops collecting
+  at 9 GB and raises an alert, so the free tier is never exceeded without a decision.
+  **[VALIDATE]** Cloudflare may ask for a card on file to switch R2 on.
+- **Google Drive was rejected.**
+  - The server would need a standing login to the owner's personal Drive, which is broad access
+    to personal files.
+  - The free 15 GB is shared with Gmail.
+  - It would hold other pharmacies' records in a personal account.
+  - The pharmacy's *own* backups to its *own* Drive (Phase 1) are a different case and stay as
+    they are.
+
+**Test set.**
+- Before any training, a held-out set is frozen and never trained on.
+- Every new model is accepted only if it passes the same statistical "no worse than the
+  current reader" test as the invoice reply-format change: the reader A/B harness, paired
+  invoice-clustered bootstrap, non-inferiority margin.
+
+**Training plan (Phase 4).**
+- First LoRA fine-tune of a small open-weight vision model at about 1,000 confirmed pages,
+  then monthly or at about +20% data.
+- Deploy as a hybrid: our model reads first; the cloud reader is the fallback when arithmetic
+  checks fail or confidence is low.
+- Hosting a GPU model costs more than the cloud reader until volume is high (roughly 50–100+
+  busy pharmacies), so the switch is a cost decision made on measured numbers.
+- **[VALIDATE]** the AI provider's terms on training with its outputs. Pharmacist-corrected
+  labels are the pharmacy's own.
+
 ### 5.6 Phase-0 evaluation harness (must exist before choosing models)
 
 - Collect **at least 40 real invoices from at least 6 Ugandan suppliers**, mostly from the pilot
