@@ -64,8 +64,11 @@ header = { v:1, kind:"ops", t:<licenceId>, d:<deviceId>, f:<fromSeq>, to:<toSeq>
 - A fresh random 96-bit nonce per envelope. With at most a few million envelopes per key in a
   pharmacy's life, the random-nonce collision bound for AES-GCM (2^-32 at 2^32 messages) is not
   approached.
-- Plaintext of an op batch: `{ v:1, ops: ChainedSyncOp[], sig }`. The ops are one device's,
-  seq-contiguous and hash-linked (checked before sealing and after opening).
+- Plaintext of an op batch: `{ v:1, ops: ChainedSyncOp[], sig }`. The ops are one device's, one
+  `tenantId`, seq-contiguous and hash-linked (checked before sealing and after opening). An op's
+  `tenantId` is the ledger's own id (`ten-local` in every app so far, and hashed into the chain), not
+  the licence id: the pharmacy is bound by the header's `t`, the key derivation and the licence check,
+  and the engine compares ops' `tenantId` with its own ledger.
 - **Batch signature:** `sig` is a device proof (Ed25519 with the device key that never leaves the till,
   the same mechanism as ADR-022) for purpose `dawa-sync-batch-v1` over
   `sha256("dawa-sync-batch-v1\n" tenant \n device \n from \n to \n firstPrevHash \n lastHash)`. The
