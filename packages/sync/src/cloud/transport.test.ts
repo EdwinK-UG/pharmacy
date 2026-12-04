@@ -38,6 +38,8 @@ async function client(
     webSocket?: (url: string) => WebSocketLike;
     readOwnOps?: (after: number, limit: number) => Promise<ChainedSyncOp[]>;
     syncKey?: Uint8Array;
+    /** Sleeps resolve at once for the first N calls, then never (stops background loops). */
+    sleepsAllowed?: number;
   } = {},
 ): Promise<{
   t: CloudSyncTransport;
@@ -52,7 +54,9 @@ async function client(
     fetch: server.fetch,
     sleep: (ms) => {
       sleeps.push(ms);
-      return Promise.resolve();
+      return sleeps.length <= (over.sleepsAllowed ?? Infinity)
+        ? Promise.resolve()
+        : new Promise<void>(() => undefined);
     },
     random: () => 0.5,
     autoRetry: false,
@@ -361,6 +365,27 @@ describe('subscribe', () => {
     ws.onmessage?.({ data: 'garbage' });
     ws.onmessage?.({ data: JSON.stringify({ op: 'new', cursor: '4' }) });
     expect(got).toEqual(['3', '4']);
+    stop();
+  });
+
+  it('long-polls after the caller cursor and backs off when nothing is new', async () => {
+    const server = new FakeSyncServer(); // its `wait` never holds: the worst case
+    const b = await client(server, 'till-B');
+    await b.t.push(await chain('till-B', 1, 2));
+    await b.t.push(await chain('till-B', 1, 4));
+    const a = await client(server, 'till-A', { sleepsAllowed: 4 });
+    const relay = asOpRelay(a.t);
+    const page = await relay.pull(null, 100);
+    expect(page.cursor).toBe('2');
+    const got: string[] = [];
+    const stop = relay.subscribe((c) => got.push(c));
+    await until(() => a.sleeps.length >= 5);
+    // Already pulled to the head: nothing to announce, and no tight loop.
+    expect(got).toEqual([]);
+    expect(a.sleeps).toEqual([1000, 2000, 4000, 8000, 16000]);
+    const waits = server.requests.filter((r) => r.path.startsWith('/v1/sync/wait'));
+    expect(waits).toHaveLength(5);
+    expect(waits.every((r) => r.path === '/v1/sync/wait?after=2')).toBe(true);
     stop();
   });
 

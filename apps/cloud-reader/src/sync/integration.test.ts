@@ -35,8 +35,8 @@ describe('two tills through the Worker, in-process', () => {
     const a = await rig.client('dev-1', key);
     const b = await rig.client('dev-2', key);
 
-    const opsA = await chain('dev-1', 1, 7, undefined, TENANT);
-    const opsB = await chain('dev-2', 1, 3, undefined, TENANT);
+    const opsA = await chain('dev-1', 1, 7);
+    const opsB = await chain('dev-2', 1, 3);
     expect(await a.push(opsA.slice(0, 4))).toEqual({ acceptedUpTo: '4', queued: 0 });
     expect(await b.push(opsB)).toEqual({ acceptedUpTo: '3', queued: 0 });
     expect(await a.push(opsA)).toEqual({ acceptedUpTo: '7', queued: 0 });
@@ -70,7 +70,7 @@ describe('two tills through the Worker, in-process', () => {
     const stop = b.subscribe((c) => heard.push(c));
     await until(() => heard.length > 0);
     expect(heard).toEqual(['3']); // already past where it started
-    const more = await chain('dev-1', 8, 2, opsA[6]!.hash, TENANT);
+    const more = await chain('dev-1', 8, 2, opsA[6]!.hash);
     await a.push(more);
     await until(() => heard.length >= 2);
     expect(heard).toEqual(['3', '4']);
@@ -83,10 +83,10 @@ describe('two tills through the Worker, in-process', () => {
     const rig = syncRig();
     const key = newSyncKey();
     const a = await rig.client('dev-1', key);
-    await a.push(await chain('dev-1', 1, 2, undefined, TENANT));
+    await a.push(await chain('dev-1', 1, 2));
     // dev-2 was paired with a different key: the server refuses its batches by key id ...
     const stray = await rig.client('dev-2', newSyncKey());
-    await expect(stray.push(await chain('dev-2', 1, 1, undefined, TENANT))).rejects.toMatchObject({
+    await expect(stray.push(await chain('dev-2', 1, 1))).rejects.toMatchObject({
       code: 'wrong_key',
     });
     // ... and it cannot read anyone else's.

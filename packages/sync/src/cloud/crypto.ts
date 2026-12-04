@@ -175,9 +175,14 @@ export interface BatchPlaintext {
   sig: string;
 }
 
+/**
+ * One device, contiguous seq, linked by prevHash, one tenantId throughout. The ops' tenantId is
+ * the ledger's own id (the app has always written 'ten-local', and it is hashed into the chain),
+ * not the licence id: the pharmacy is bound by the header `t` (AAD), the key derivation and the
+ * server's licence check; the engine compares ops' tenantId with its own ledger.
+ */
 function checkLinkage(
   ops: readonly ChainedSyncOp[],
-  tenant: string,
   deviceId: string,
 ): { fromSeq: number; toSeq: number; firstPrevHash: string; lastHash: string } {
   const first = ops[0];
@@ -185,8 +190,8 @@ function checkLinkage(
   if (!first || !last) throw new SyncCryptoError('bad_batch', 'An empty batch');
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i] as ChainedSyncOp;
-    if (op.tenantId !== tenant) {
-      throw new SyncCryptoError('wrong_tenant', 'An op belongs to another pharmacy');
+    if (op.tenantId !== first.tenantId) {
+      throw new SyncCryptoError('bad_batch', 'A batch mixes tenants');
     }
     if (op.deviceId !== deviceId) {
       throw new SyncCryptoError('bad_batch', 'A batch mixes devices');
@@ -212,7 +217,7 @@ export async function sealBatch(
   sign: DeviceProofSigner,
 ): Promise<Uint8Array> {
   if (ops.length > SYNC_LIMITS.maxOpsPerBatch) throw new Error('Too many ops for one batch');
-  const link = checkLinkage(ops, keys.tenant, deviceId);
+  const link = checkLinkage(ops, deviceId);
   const sig = await sign(
     SYNC_BATCH_SIG_PURPOSE,
     await batchSignatureBinding({ tenant: keys.tenant, deviceId, ...link }),
@@ -266,7 +271,7 @@ export async function openBatch(
   if (body.v !== 1 || !Array.isArray(body.ops) || typeof body.sig !== 'string') {
     throw new SyncCryptoError('bad_batch', 'The batch is not readable');
   }
-  const link = checkLinkage(body.ops, keys.tenant, header.d);
+  const link = checkLinkage(body.ops, header.d);
   if (
     link.fromSeq !== header.f ||
     link.toSeq !== header.to ||

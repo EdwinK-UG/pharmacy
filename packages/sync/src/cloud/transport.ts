@@ -576,26 +576,48 @@ export class CloudSyncTransport implements SyncTransport {
    * from an authenticated request, since a browser cannot sign a WebSocket); after repeated
    * failures, or with no WebSocket, it long-polls. The message carries a cursor number only.
    */
-  subscribe(onNew: (cursor: string) => void): () => void {
+  subscribe(
+    onNew: (cursor: string) => void,
+    options: {
+      /** Where the caller has pulled to (the engine's own cursor); news is anything past it. */
+      after?: () => string | null;
+    } = {},
+  ): () => void {
     let stopped = false;
     let socket: WebSocketLike | null = null;
     let failures = 0;
     let last = '0';
-    const notify = (cursor: unknown) => {
-      if (typeof cursor !== 'string' || !CURSOR_RE.test(cursor)) return;
-      if (BigInt(cursor) <= BigInt(last)) return;
+    /** The later of what was already announced and what the caller has pulled. */
+    const floor = (): string => {
+      const a = options.after?.() ?? null;
+      return a !== null && CURSOR_RE.test(a) && BigInt(a) > BigInt(last) ? a : last;
+    };
+    const notify = (cursor: unknown): boolean => {
+      if (typeof cursor !== 'string' || !CURSOR_RE.test(cursor)) return false;
+      if (BigInt(cursor) <= BigInt(floor())) return false;
       last = cursor;
       onNew(cursor);
+      return true;
     };
     const longPoll = async () => {
       let attempt = 0;
+      let idle = 0;
       while (!stopped && !this.closed) {
         try {
+          const started = this.now();
           const res = (await (
-            await this.once('GET', `${SYNC_PATHS.wait}?after=${last}`)
+            await this.once('GET', `${SYNC_PATHS.wait}?after=${floor()}`)
           ).json()) as { head: string };
           attempt = 0;
-          notify(res.head);
+          if (notify(res.head)) {
+            idle = 0;
+          } else if (this.now() - started < 5_000) {
+            // Nothing new, and the server did not hold the request (an old server, a proxy that
+            // cuts long requests): never ask again at once. 1 s, 2 s, ... up to 30 s.
+            await this.sleep(Math.min(30_000, 1_000 * 2 ** idle++));
+          } else {
+            idle = 0;
+          }
         } catch (e) {
           if (e instanceof SyncHttpError && !e.retryable) return;
           await this.sleep(this.backoffMs(Math.min(attempt++, 6)));
@@ -723,6 +745,11 @@ export function createCloudTransport(opts: CloudTransportOptions): CloudSyncTran
  * its own ledger table, in the same transaction as the ingest, so this adapter keeps no state.
  */
 export interface CloudOpRelay {
+  /**
+   * Calls `onNew(cursor)` when the relay holds something past the cursor this relay last
+   * returned from `pull` (WebSocket, else long-poll with backoff). Returns the unsubscribe.
+   */
+  subscribe(onNew: (cursor: string) => void): () => void;
   readonly kind: 'cloud';
   /** Highest seq of THIS device the relay now holds (below what was sent on a gap or fork). */
   push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<{ acceptedSeq: number }>;
@@ -735,8 +762,10 @@ export interface CloudOpRelay {
 
 /** Wraps an initialised cloud transport for the engine: one shot, no queue, nothing persisted. */
 export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
+  let pulledTo: string | null = null;
   return {
     kind: 'cloud',
+    subscribe: (onNew) => transport.subscribe(onNew, { after: () => pulledTo }),
     push: (deviceId, ops) => {
       if (deviceId !== transport.deviceId) {
         return Promise.reject(new Error('The relay pushes only its own device'));
@@ -750,6 +779,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
           ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
           : {}),
       });
+      if (pulledTo === null || BigInt(page.cursor) > BigInt(pulledTo)) pulledTo = page.cursor;
       return { ops: page.ops, cursor: page.cursor, more: page.more };
     },
   };
