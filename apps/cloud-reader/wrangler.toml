@@ -10,6 +10,8 @@ compatibility_date = "2026-11-01"
 # The Anthropic SDK references node:* modules for optional helpers; Cloudflare provides them.
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
+# Keep plain variables added in the dashboard when GitHub redeploys.
+keep_vars = true
 
 [vars]
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
@@ -28,11 +30,13 @@ ALLOW_TEST_LICENCE = "false"
 
 # The usage counters. Create it once: Workers & Pages > KV > Create, then bind it here or in the
 # dashboard (Settings > Bindings > KV namespace, variable name USAGE).
-# [[kv_namespaces]]
-# binding = "USAGE"
-# id = "<the namespace id the dashboard shows>"
+# Production namespace "dawatill-reader-usage" (the id is not a secret). Kept here so a deploy from
+# GitHub never drops the binding that the dashboard added.
+[[kv_namespaces]]
+binding = "USAGE"
+id = "d47df70793e446a395233f21815820bb"
 
 # A route on the dawatill.app zone, or attach the custom domain in the dashboard:
-# [[routes]]
-# pattern = "reader.dawatill.app"
-# custom_domain = true
+[[routes]]
+pattern = "reader.dawatill.app"
+custom_domain = true
