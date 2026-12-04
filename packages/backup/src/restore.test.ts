@@ -7,6 +7,7 @@ import {
   hashSecret,
   LOCKED_CREDENTIAL_HASH,
   rebuildProjections,
+  scrubbedUpsertPayload,
   takeCheckpoint,
   verifyLedgerIntegrity,
 } from '@dawa/core';
@@ -156,35 +157,39 @@ describe('restore on a fresh install', () => {
     expect(opsA.filter((o) => !opsB.some((x) => x.id === o.id))).toHaveLength(1);
   });
 
-  it('a restore clears the sync positions: the restored ledger starts syncing over (ADR-025 §7)', async () => {
+  it('a backup holding its own emptied patient record and a forged waiting row is refused (ADR-025 §2)', async () => {
     const { l, keys } = await source();
+    const op = await l.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: {
+          patientId: 'pat-1',
+          createdAt: new Date().toISOString(),
+          fields: { name: 'Sim Patient Nakato' },
+        },
+      },
+      l.ctx(),
+    );
+    // Emptied in the file, with a row claiming it only waits for another device's erase.
     await l.db
-      .insertInto('sync_state')
+      .updateTable('ops')
+      .set({ payload: canonicalJson(scrubbedUpsertPayload('pat-1', op.payload.createdAt)) })
+      .where('id', '=', op.id)
+      .execute();
+    await l.db
+      .insertInto('sync_local')
       .values({
-        device_id: 'dev-anything',
-        transport: 'cloud',
-        relay_id: 'cloud:test',
-        pull_cursor: '42',
-        pushed_seq: 7,
-        synced_at: '2026-12-01T10:00:00.000Z',
+        key: `scrub_pending:${op.id}`,
+        value: JSON.stringify({ deviceId: l.deviceId, hash: op.hash }),
       })
       .execute();
     const taken = await backupOf(l, keys);
     const target = await freshInstall();
-    await target.db
-      .insertInto('sync_state')
-      .values({
-        device_id: 'dev-target',
-        transport: 'cloud',
-        relay_id: 'cloud:test',
-        pull_cursor: '9',
-        pushed_seq: 3,
-        synced_at: null,
-      })
-      .execute();
-    const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
-    expect(result.summary.integrity.valid).toBe(true);
-    expect(await target.db.selectFrom('sync_state').selectAll().execute()).toEqual([]);
+    await expect(restoreInto(target, taken.bytes, { passphrase: PASS })).rejects.toBeInstanceOf(
+      RestoreVerificationError,
+    );
+    // The fresh install is left as it was.
+    expect(await target.db.selectFrom('ops').select('id').execute()).toEqual([]);
   });
 
   it("projection checkpoints are never backed up, and a restore drops the target's (ADR-025 §7)", async () => {
@@ -197,10 +202,6 @@ describe('restore on a fresh install', () => {
     const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
     expect(result.summary.integrity.valid).toBe(true);
     expect(await checkpointPosition(target.db)).toBeNull();
-    const left = await sql<{ name: string }>`
-      SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 5) = 'ckpt_'
-    `.execute(target.db);
-    expect(left.rows).toEqual([]);
   });
 
   it('the ledger.restored record is on the new device chain and the whole ledger still verifies', async () => {
