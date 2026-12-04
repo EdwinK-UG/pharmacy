@@ -961,6 +961,35 @@ the owner's phone free or nearly free instead, cheapest first:
   data, the "who bought this batch" list (§8.1), or customer, prescriber or buyer names. Telegram,
   WhatsApp and SMS are not private to us.
 
+#### 8.2.2 Planned: automatic refill reminders for patients
+
+**Status: planned, not started. Target: Phase 3**, beside §8.2.1 (it needs the same sending channels).
+Agreed with the owner on 2026-12-04. Today (PT1, ADR-024) staff press a WhatsApp or SMS button on a
+patient and the text opens in their own app; nothing is automatic. The planned engine:
+
+1. **Days of supply.** When a sale line is for a patient, capture dose and frequency (optional;
+   prefilled from a read prescription or the patient's last purchase of that product, editable), with
+   a clear "chronic / repeat" flag. Days of supply = quantity ÷ daily dose. PT1 already keeps the
+   typed dosage instructions on the sale line (`label_instructions`, e.g. `1x3x5`), which is the data
+   this will start from.
+2. **Refill schedule.** For each patient and chronic item, next due = last dispense + days of supply.
+   The reminder goes N days before (default 3, an owner setting) and is cancelled or moved when the
+   patient buys again. One-off courses are never reminded unless flagged chronic.
+3. **Refills due screen.** Today, overdue and upcoming, with a row action to message or dismiss.
+4. **Sending.** Through the `SmsGateway` seam (`packages/notify/src/sms.ts`), by whichever the owner
+   chooses **[VALIDATE]**: an SMS aggregator called from our Worker (per-message cost, an API key
+   as a Worker secret), or the pharmacy's own Android phone acting as the gateway (§8.2.1 item 4).
+   The interface stays `send(to, text)` returning an id and status, plus delivery-status callbacks;
+   a "manual" provider (the outbox lists rows to send by hand) and a fake one for tests come first.
+   Queued, sent and failed states, retries and the audit trail use the existing ledger outbox.
+5. **WhatsApp stays manual.** Automatic WhatsApp to patients would need the WhatsApp Business
+   Platform, and Meta's commerce and messaging policies restrict medicine-related business messaging
+   **[VALIDATE]**; unofficial libraries risk a ban (§8.2.1 item 3). So WhatsApp remains the staff
+   member's own button.
+6. **Consent, opt-out, quiet hours.** Only with the patient's contact consent on file (ADR-024). A
+   per-patient opt-out, and quiet hours (no messages at night). Text names no medicine or
+   condition, as the manual templates already do.
+
 ### 8.3 Demand forecasting & stock recommendations ("the more you use it, the smarter it gets")
 
 This does **not** need a large AI model. Proven forecasting methods work well on a single

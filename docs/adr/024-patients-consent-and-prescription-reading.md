@@ -166,6 +166,8 @@ whatever the ledger carries, so an erased patient is empty there too.
   that never receive it keep the data). Specify with the sync design.
 
 ### Follow-up / Validation
+- Automatic refill reminders are planned for Phase 3 (PLAN §8.2.2). PT1 only keeps the dosage
+  instructions already on the sale line; no schedule, no automatic sending.
 - `[VALIDATE]` with counsel: the consent wording, retention of old backups, and whether DOB and sex
   need the same consent as health fields (they are treated as personal, not health, here).
 - `[VALIDATE]` the Uganda number ranges accepted (mobile `7xxxxxxxx`, landline `3`/`4`).
