@@ -76,6 +76,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'alert.resolved': 'alerts',
   'alert.read': 'alerts',
   'alert.dismissed': 'alerts',
+  'expiry.acknowledged': 'stock',
   'notification_pref.set': 'alerts',
   'outbox.queued': 'alerts',
   'outbox.status_changed': 'alerts',

@@ -14,6 +14,7 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { guardNotificationOp } from './alert-guards.js';
+import { guardExpiryAck } from './expiry-banner.js';
 import {
   authorizeOp,
   canonicalSaleOverrides,
@@ -466,6 +467,14 @@ export class CommandBus {
       }
 
       await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
+
+      if (cmd.type === 'expiry.acknowledged') {
+        await guardExpiryAck(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['expiry.acknowledged'],
+          ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now()),
+        );
+      }
 
       const lastOp = await trx
         .selectFrom('ops')
