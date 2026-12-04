@@ -347,6 +347,20 @@ page is shown again, 1.5 s after a local change, and when the relay's socket say
 sent something. Other devices' changes refresh the stock, the catalogue and the till's search
 index.
 
+**Replays wait for a free till** (review #84, SHOULD 1). A late op that does not commute leaves a
+`replay_due` mark; the round never replays itself. The service runs the replay at most once per
+round, only when no cart is open and there has been no keyboard or touch input for 30 s
+(`sync/activity.ts`), with "Updating from other devices…" over the app while it holds the database.
+Until then the status reads "Changes from other devices show when the till is free". **Sync now**
+on Devices & sync replays at once unless a cart is open (the person asked and is waiting). A device
+that is still joining has no till to protect and replays at once.
+
+**Conflicts.** A barcode or shelf code claimed by two products (first claim wins, ADR-025 §2)
+appears under **Needs attention** on Devices & sync, naming both products and the code. Scanning a
+contested barcode at the till does not add either product: it warns that the barcode was given to
+two products and asks the cashier to search the product by name, so a wrongly labelled pack is never
+sold as the other item.
+
 **Keeping the data.** The PWA asks `navigator.storage.persist()`; Devices & sync warns when the
 browser may clear the data, and on an iPhone in Safari (not added to the Home Screen) that Safari
 deletes a website's data after 7 days without use.

@@ -14,6 +14,7 @@
 import type { CommandBus } from '@dawa/core';
 import { SyncEngine, type OpRelay, type SyncBlock } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
+import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
 
 export interface SyncStatus {
   /** `off`: sync is not set up on this device (`reason` says why, in plain words). */
@@ -31,6 +32,10 @@ export interface SyncStatus {
   received: number;
   /** The last error that made a round fail (for support; not shown as the main message). */
   detail?: string;
+  /** Other devices' changes are stored and wait for the till to be free to be shown. */
+  replayPending: boolean;
+  /** Showing them now (the database is busy for a few seconds). */
+  replaying: boolean;
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -46,6 +51,8 @@ const OFF: SyncStatus = {
   offline: false,
   block: null,
   received: 0,
+  replayPending: false,
+  replaying: false,
 };
 
 const INTERVAL_MS = 20_000;
@@ -97,6 +104,8 @@ export interface SyncServiceDeps {
   now?: () => number;
   /** For tests: no timers or window listeners. */
   manual?: boolean;
+  /** When a deferred replay may run (default: the till is idle, `activity.ts`). */
+  isIdle?: () => boolean;
   /**
    * The cloud refused this device's licence as an older revision than one it has seen (the vendor
    * re-issued it, e.g. to add a phone). Fetch and install the newest; true when it did.
@@ -136,9 +145,13 @@ export class SyncService {
     publish({ ...OFF, state: 'idle', reason: undefined });
     void this.refreshPending();
     if (this.deps.manual) return;
+    watchActivity();
     this.timer = setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine) void this.run();
     }, INTERVAL_MS);
+    // A due replay is checked often: it waits for the till to be free, not for the next round.
+    const replayTimer = setInterval(() => void this.replayIfIdle(), 5_000);
+    this.stopFns.push(() => clearInterval(replayTimer));
     const onOnline = () => void this.run();
     const onVisible = () => {
       if (document.visibilityState === 'visible') void this.run();
@@ -172,14 +185,19 @@ export class SyncService {
     publish({ state: 'syncing', received: 0 });
     try {
       const report = await this.engine.syncOnce();
+      // One update, so nobody sees "synced" before "changes still to show" (a joining device would
+      // otherwise finish its join with nothing shown yet). The mark is durable: an earlier round or
+      // a restart may have set it.
+      const replayPending = await this.deps.bus.replayDue().catch(() => report.replayDue);
       publish({
         state: 'idle',
         offline: false,
         block: report.blocked,
         received: report.pulled,
+        replayPending,
         ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
       });
-      if (report.inserted > 0) for (const l of changeListeners) l();
+      if (report.inserted > 0 && !replayPending) for (const l of changeListeners) l();
     } catch (err) {
       const batch = batchError(err);
       if (batch) {
@@ -222,6 +240,34 @@ export class SyncService {
       }
     }
     await this.refreshPending();
+  }
+
+  /**
+   * Runs the deferred replay if one is due and the till is free (ADR-025 §Consequences): one per
+   * round at most, never while a cart is open. Returns true when it replayed. `asked` is a person
+   * pressing Sync now: they are waiting for it, so only an open cart holds the replay back.
+   */
+  async replayIfIdle(asked = false): Promise<boolean> {
+    if (this.stopped) return false;
+    const due = await this.deps.bus.replayDue().catch(() => false);
+    publish({ replayPending: due });
+    if (!due) return false;
+    const idle = this.deps.isIdle ?? (asked ? () => !cartIsOpen() : tillIsIdle);
+    if (!idle()) return false;
+    publish({ replaying: true });
+    try {
+      const ran = await this.deps.bus.replayIfDue();
+      if (ran) for (const l of changeListeners) l();
+      return ran;
+    } finally {
+      publish({ replaying: false, replayPending: false });
+    }
+  }
+
+  /** Sync now: a round, then the deferred replay at once unless a cart is open. */
+  async runNow(): Promise<void> {
+    await this.run();
+    await this.replayIfIdle(true);
   }
 
   private triedNewerLicence = false;
@@ -286,7 +332,11 @@ export function describeSyncStatus(
         ? `${String(s.pending)} changes waiting`
         : '';
   if (s.offline) return { tone: 'low', label: waiting ? `Offline, ${waiting}` : 'Offline' };
+  if (s.replaying) return { tone: 'ok', label: 'Updating from other devices…' };
   if (s.state === 'syncing') return { tone: 'ok', label: 'Syncing…' };
+  if (s.replayPending) {
+    return { tone: 'low', label: 'Changes from other devices show when the till is free' };
+  }
   if (s.lastSyncedAt === null) return { tone: 'low', label: waiting || 'Not synced yet' };
   return {
     tone: waiting ? 'low' : 'ok',

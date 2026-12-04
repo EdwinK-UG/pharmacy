@@ -2,6 +2,7 @@
  * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
  * lists, and "Add a phone or another computer".
  */
+import { listSyncConflicts } from '@dawa/core';
 import type { Licence } from '@dawa/licensing';
 import { useEffect, useMemo, useState } from 'react';
 import { renderSVG } from 'uqr';
@@ -50,6 +51,35 @@ async function lastSeenByDevice(): Promise<Map<string, number>> {
   }
 }
 
+/** Open clashes in plain words (ADR-025 §2). */
+async function describeConflicts(): Promise<string[]> {
+  const { db } = await getAppLedger();
+  const open = await listSyncConflicts(db);
+  const name = async (id: string | null) =>
+    id
+      ? ((
+          await db
+            .selectFrom('products')
+            .select('brand_name')
+            .where('id', '=', id)
+            .executeTakeFirst()
+        )?.brand_name ?? id)
+      : '?';
+  const out: string[] = [];
+  for (const c of open) {
+    if (c.kind === 'barcode_code') {
+      out.push(
+        `Barcode ${c.code} was given to two products. Scanning it finds ${await name(c.winner_product_id)}. Give ${await name(c.loser_product_id)} its own barcode on the Products screen (or move the barcode to it).`,
+      );
+    } else {
+      out.push(
+        `Two shelves were named ${c.code}. One kept it; the other is now called "${c.loser_id}": rename it.`,
+      );
+    }
+  }
+  return out;
+}
+
 export function DevicesView() {
   const auth = useAuth();
   const { status, deviceId } = useLicence();
@@ -58,6 +88,7 @@ export function DevicesView() {
   const [licence, setLicence] = useState<Licence | null>(null);
   const [rows, setRows] = useState<DeviceRow[]>([]);
   const [adding, setAdding] = useState(false);
+  const [conflicts, setConflicts] = useState<string[]>([]);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -70,6 +101,7 @@ export function DevicesView() {
       const { bus } = await getAppLedger();
       const l = (await bus.readLicence())?.licence ?? null;
       setLicence(l);
+      setConflicts(await describeConflicts());
       const seen = await lastSeenByDevice();
       setRows(
         (l?.devices ?? []).map((d) => ({
@@ -105,7 +137,7 @@ export function DevicesView() {
             size="sm"
             variant="secondary"
             data-testid="sync-now"
-            onClick={() => void getSyncService()?.run()}
+            onClick={() => void getSyncService()?.runNow()}
           >
             Sync now
           </Button>
@@ -122,6 +154,21 @@ export function DevicesView() {
           </p>
         )}
       </section>
+
+      {conflicts.length > 0 && (
+        <section className="ds-card space-y-2 p-4" data-testid="sync-conflicts">
+          <h3 className="text-sm font-semibold text-fg-1">Needs attention</h3>
+          <p className="text-xs text-fg-2">
+            Two devices made the same change differently while offline. The first one was kept; fix
+            the other so nothing is sold or put away under the wrong name.
+          </p>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {conflicts.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="ds-card space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

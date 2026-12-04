@@ -53,9 +53,14 @@ describe('sync status words', () => {
     offline: false,
     block: null,
     received: 0,
+    replayPending: false,
+    replaying: false,
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
+    expect(describeSyncStatus({ ...base, replayPending: true }, 0).label).toBe(
+      'Changes from other devices show when the till is free',
+    );
     expect(describeSyncStatus({ ...base, offline: true, pending: 12 }, 0).label).toBe(
       'Offline, 12 changes waiting',
     );
@@ -161,5 +166,75 @@ describe('storage safety words', () => {
     expect(
       storageWarning({ desktopShell: true, ios: false, standalone: false, persisted: false }),
     ).toBeNull();
+  });
+});
+
+describe('deferred replay at idle moments', () => {
+  it('waits while the till is busy, then shows the other devices changes', async () => {
+    const relay = new MemoryRelay();
+    const pc = await ledger('dev-web-pc000002');
+    const phone = await ledger('dev-web-ph000002');
+    let idle = false;
+    try {
+      const pcCtx = (now: number): CommandContext => ({
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: 'dev-web-pc000002',
+        actorUserId: 'usr-1',
+        nowMs: now,
+      });
+      const T = Date.UTC(2026, 11, 4, 8);
+      await pc.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: 'p1', fields: { brandName: 'Sim A' } } },
+        pcCtx(T),
+      );
+      const pcSync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000002',
+        relay: relay.view('dev-web-pc000002'),
+        manual: true,
+        now: () => T + 1_000,
+        isIdle: () => idle,
+      });
+      const phoneSync = new SyncService({
+        ...phone,
+        deviceId: 'dev-web-ph000002',
+        relay: relay.view('dev-web-ph000002'),
+        manual: true,
+        now: () => T + 1_000,
+      });
+      pcSync.start();
+      await pcSync.run();
+      await phoneSync.run();
+      // The phone removes the product (an order-sensitive op) at T+1 min while the PC, not knowing,
+      // renames it at T+2 min: the phone's op reaches the PC late and needs a replay.
+      await phone.bus.dispatch(
+        { type: 'product.removed', payload: { productId: 'p1', reason: 'Added by mistake' } },
+        { ...pcCtx(T + 60_000), deviceId: 'dev-web-ph000002' },
+      );
+      await pc.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: 'p1', fields: { brandName: 'Sim B' } } },
+        pcCtx(T + 120_000),
+      );
+      await phoneSync.run();
+      const pcReport = await pcSync.engine.syncOnce();
+      expect(pcReport).toMatchObject({ replayDue: true, blocked: null });
+      await pcSync.run();
+      expect(getSyncStatus().replayPending).toBe(true);
+      expect(await pcSync.replayIfIdle()).toBe(false); // a cart is open
+      idle = true;
+      expect(await pcSync.replayIfIdle()).toBe(true);
+      const p = await pc.db
+        .selectFrom('products')
+        .select('lifecycle')
+        .where('id', '=', 'p1')
+        .executeTakeFirst();
+      expect(p?.lifecycle).toBe('removed');
+      expect(getSyncStatus()).toMatchObject({ replayPending: false, replaying: false });
+      pcSync.stop();
+    } finally {
+      await pc.db.destroy();
+      await phone.db.destroy();
+    }
   });
 });
