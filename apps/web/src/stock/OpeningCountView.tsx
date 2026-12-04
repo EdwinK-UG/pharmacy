@@ -44,6 +44,8 @@ import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../product
 import { searchNda } from '../reference/nda-client.js';
 import type { QuickAddSaved } from '../receiving/quick-add-prefill.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu } from '../ui/Popover.js';
@@ -194,6 +196,24 @@ export function OpeningCountView({
   );
   const readingFlow = useReadingFlow();
   const photo = usePackPhoto(photoDeps, readingFlow);
+  // Phone link (ADR-023): barcodes fill the search like the camera does; a pack photo is read.
+  const phoneRead = useRef(photo.read);
+  phoneRead.current = photo.read;
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (text) => {
+          const code = barcodeFromScan(text);
+          const fields = packFieldsFromScan(text);
+          cameraPackRef.current = fields ? { code, fields } : null;
+          setQuery(code);
+        },
+        pack: (file) => {
+          void phoneRead.current(file);
+        },
+      }),
+    [],
+  );
 
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -750,6 +770,7 @@ export function OpeningCountView({
                     testId="oc-photo"
                     busy={photo.busy}
                     label="Photo of the pack"
+                    onUsePhone={() => void phoneHub.drain()}
                     onFile={(f) => void photo.read(f)}
                   />
                   <CameraScanButton
@@ -761,6 +782,7 @@ export function OpeningCountView({
                       setQuery(code);
                     }}
                   />
+                  <PhoneLinkButton size="lg" testId="oc-phone-link" label="Scan with my phone" />
                 </div>
                 {suggestions.length > 0 && (
                   <ul
@@ -909,6 +931,7 @@ export function OpeningCountView({
                   <PackPhotoButton
                     testId="oc-photo"
                     busy={photo.busy}
+                    onUsePhone={() => void phoneHub.drain()}
                     onFile={(f) => void photo.read(f)}
                   />
                   <PackPhotoPanel

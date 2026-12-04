@@ -34,6 +34,7 @@ import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
 import { AppearanceMenu } from './ui/AppearanceMenu.js';
+import { PhoneLinkWatcher } from './phone-link/PhoneLinkWatcher.js';
 import { Button, GlassPanel, ToastProvider, type NavItem } from './ui/components.js';
 import { Icon } from './ui/Icon.js';
 import { BottomBar, Sidebar, StatusDot } from './ui/Shell.js';
@@ -897,6 +898,7 @@ function AppShell() {
 
   return (
     <LayerContext.Provider value={layer}>
+      <PhoneLinkWatcher />
       {__DAWA_DEMO__ && (
         <DemoBootstrap
           onLoaded={() => {

@@ -510,6 +510,47 @@ describe('expiry.acknowledged', () => {
     }
   });
 
+  it('stores the real quantity and refuses the reserved kind for other movements', async () => {
+    const h = await setupHarness();
+    try {
+      await seed(h);
+      await removeBatchStock(h.db, h.bus, h.ctx(), {
+        batchId: 'b-soon',
+        movementType: 'expire_writeoff',
+        movementId: 'm-wo-real',
+        reason: 'x',
+      });
+      const op = await h.db
+        .selectFrom('ops')
+        .select('payload')
+        .where('type', '=', 'stock.moved')
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      const p = JSON.parse(op.payload) as { qtyBase: number; refType: string };
+      expect(p.qtyBase).toBe(-100);
+      expect(p.refType).toBe('expiry_banner');
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'stock.moved',
+            payload: {
+              movementId: 'm-bad',
+              batchId: 'b-urg',
+              productId: 'p-a',
+              qtyBase: -1,
+              movementType: 'adjust',
+              refType: 'expiry_banner_all',
+            },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/return or a write-off/);
+    } finally {
+      h.close();
+    }
+  });
+
   it('needs the stock.adjust permission', () => {
     const reqs = requiredPermissions('expiry.acknowledged', {});
     expect(reqs.map((r) => r.permission)).toEqual(['stock.adjust']);

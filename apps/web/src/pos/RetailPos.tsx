@@ -55,6 +55,8 @@ import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Icon } from '../ui/Icon.js';
 import { SellPatientBar } from '../patients/SellPatientBar.js';
 import { OverflowMenu, PopoverButton } from '../ui/Popover.js';
@@ -673,6 +675,20 @@ export function RetailPos({
       },
     });
   }, [handleBarcodeOrGs1Scan]);
+
+  // Phone link (ADR-023): a barcode scanned on the phone goes where a USB scanner's would. The
+  // screens stay mounted (inert) behind the lock screen, so the hub itself refuses items while no
+  // one is signed in (PhoneHub.setLocked, set by PhoneLinkWatcher).
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (raw) => {
+          setSafetyAlert(null);
+          handleBarcodeOrGs1Scan(raw);
+        },
+      }),
+    [handleBarcodeOrGs1Scan],
+  );
 
   // "No good match": no hit covers every word that was typed (a stocked "Panadol" is not "panadol
   // extra"), so the register is looked at too (P1c). The search engine's own answer is used, so a
@@ -1797,6 +1813,12 @@ export function RetailPos({
                 setSafetyAlert(null);
                 handleBarcodeOrGs1Scan(text);
               }}
+            />
+            <PhoneLinkButton
+              size="lg"
+              className="w-full"
+              testId="pos-phone-link"
+              label="Scan with my phone"
             />
           </div>
           <p id="pos-scan-hint" className="text-sm text-fg-3">

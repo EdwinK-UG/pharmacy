@@ -28,6 +28,8 @@
   Cache-Control: no-cache
 /count.webmanifest
   Cache-Control: no-cache
+/link.webmanifest
+  Cache-Control: no-cache
 /dawa-build.json
   Cache-Control: no-cache
 /404.html

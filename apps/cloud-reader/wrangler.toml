@@ -35,6 +35,17 @@ ALLOW_TEST_LICENCE = "false"
 binding = "USAGE"
 id = "d47df70793e446a395233f21815820bb"
 
+# The phone link (ADR-023): one SQLite-backed Durable Object per link session. The deploy creates
+# the class from the migration below; there is NO dashboard step. SQLite-backed Durable Objects are
+# available on the free plan. Never edit or reuse a migration tag once deployed: add a new one.
+[[durable_objects.bindings]]
+name = "LINKS"
+class_name = "LinkSession"
+
+[[migrations]]
+tag = "v1-phone-link"
+new_sqlite_classes = ["LinkSession"]
+
 # The production address. A deploy attaches it (Cloudflare creates the DNS record and certificate).
 [[routes]]
 pattern = "reader.dawatill.app"
@@ -51,6 +62,15 @@ routes = [{ pattern = "reader-staging.dawatill.app", custom_domain = true }]
 # fails closed with "not set up".
 # Replace with: kv_namespaces = [{ binding = "USAGE", id = "<dawatill-reader-usage-staging id>" }]
 kv_namespaces = []
+
+# The phone link's Durable Object (as above; a staging Worker has its own, separate objects).
+[[env.staging.durable_objects.bindings]]
+name = "LINKS"
+class_name = "LinkSession"
+
+[[env.staging.migrations]]
+tag = "v1-phone-link"
+new_sqlite_classes = ["LinkSession"]
 
 [env.staging.vars]
 PACK_MODEL = "claude-haiku-5-5"
