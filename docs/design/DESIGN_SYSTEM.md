@@ -1,4 +1,14 @@
-# DawaTill design system (UI1)
+# DawaTill design system (UI1, refreshed in UI2)
+
+> **UI2 visual refresh (Dec 2026).** Token values and component styling follow the owner-approved proposal in
+> `docs/design/refresh-2026-12/` ("quiet glass"): warmer green-grey neutrals, more opaque glass, one static brand
+> wash instead of the mesh, smaller work-surface radii (6/10/12/18/24), blur 16/20 px, no bounce or lift (the
+> `--ease-spring` token stays as a no-overshoot alias, durations 90/150/200 ms), opaque semantic button colours,
+> and two more stock statuses (`near`, `quarantine`). Token names are unchanged; new ones are additive. Brand
+> colours are made readable by `brand/apply.ts` (`--brand-primary` stays the client's raw colour; `-700/-800/-900`
+> are derived to 6/7.5/10:1 against white, `-200` to 7:1 on dark glass). The tables below keep the older
+> numbers where they describe structure; the stylesheet is the source of truth for values. Before/after
+> screenshots: `docs/design/refresh-2026-12/before-after/`.
 
 A glass look that is **original**: translucent layered surfaces over a soft brand-coloured backdrop, generous
 radii, teal-to-blue gradient accents with warm highlights, crisp type and springy micro-motion, in light and

@@ -2136,7 +2136,7 @@ export function RetailPos({
                 Exact Cash (F9)
               </Button>
               <Button
-                variant="primary"
+                variant="secondary"
                 size="xl"
                 className="min-w-40 flex-1"
                 data-testid="open-tender-btn"

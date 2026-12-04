@@ -1464,7 +1464,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             type="button"
             data-testid="grn-add-line-btn"
             onClick={addManualLine}
-            className="rounded-lg bg-[var(--brand-primary)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
+            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
           >
             + Add Line
           </button>
@@ -1557,7 +1557,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                 type="button"
                 data-testid="grn-photo-columns-save"
                 onClick={() => void savePhotoLayout()}
-                className="rounded-md bg-[var(--brand-primary)] px-2.5 py-1 font-medium text-white hover:opacity-95"
+                className="rounded-md bg-[var(--brand-primary-700)] px-2.5 py-1 font-medium text-white hover:opacity-95"
               >
                 Columns are right: remember for this supplier
               </button>
@@ -2338,7 +2338,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           data-testid="grn-post-btn"
           disabled={!validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()}
           onClick={() => void handlePostGrn()}
-          className="rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
+          className="rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
         >
           Post GRN &amp; Receive Stock
         </button>

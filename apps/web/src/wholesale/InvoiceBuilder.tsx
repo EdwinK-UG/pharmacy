@@ -965,7 +965,7 @@ export function InvoiceBuilder({
             data-testid="ws-issue-btn"
             disabled={!canIssue}
             onClick={() => void issue()}
-            className="mt-2 rounded-lg bg-[var(--brand-primary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+            className="mt-2 rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
           >
             Issue invoice + delivery note (Ctrl+Enter)
           </button>
