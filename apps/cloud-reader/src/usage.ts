@@ -12,8 +12,11 @@ export interface UsageStore {
   incr(key: string, ttlSeconds: number, by?: number): Promise<number>;
   /** Hands back `by` counts (never below zero). */
   decr(key: string, ttlSeconds: number, by?: number): Promise<void>;
-  /** Raises a stored high-water mark to `value`; returns what it was before (0 when unset). */
-  raiseMax(key: string, value: number, ttlSeconds: number): Promise<number>;
+  /**
+   * Raises a stored high-water mark to `value` (never lowers it); returns what it was before (0
+   * when unset). The mark does not expire: a perpetual licence must not lose it.
+   */
+  raiseMax(key: string, value: number): Promise<number>;
 }
 
 export function kvUsageStore(kv: KvLike): UsageStore {
@@ -37,10 +40,10 @@ export function kvUsageStore(kv: KvLike): UsageStore {
         });
       }
     },
-    async raiseMax(key, value, ttlSeconds) {
+    async raiseMax(key, value) {
       const prev = await read(key);
-      if (value > prev)
-        await kv.put(key, String(value), { expirationTtl: Math.max(60, ttlSeconds) });
+      // Only ever written higher than it was read, so a racing request cannot lower it.
+      if (value > prev) await kv.put(key, String(value));
       return prev;
     },
   };

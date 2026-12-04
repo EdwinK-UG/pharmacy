@@ -84,7 +84,13 @@ showed as two batches.
 - **Old licence files cannot be replayed.** The Worker keeps a high-water mark of each licence id's
   `revision` in KV and refuses a lower one ("load the current licence file"). A licence that lost
   `cloud-reading`, or a till removed with `remove-device`, therefore stops working with its old file
-  as soon as the newer revision has been seen once.
+  as soon as the newer revision has been seen once (or the vendor writes the mark by hand: runbook
+  in `docs/pilot/LICENSING.md`). The mark does not expire and is only ever written higher than it
+  was read. It is **not kept for test-key licences** (anyone can sign one with any revision, so a
+  mark there would lock every tester out). KV is eventually consistent: two requests in the same
+  moment can both pass, and a nonce or mark written in one location may take about a minute to be
+  seen in another, so a replay inside that window is not guaranteed to be caught; the 2-minute
+  proof window, the per-photo binding and the limits bound what it can cost.
 - **A licence file is not a secret** (it is emailed and sits on every till), so it cannot authorise a
   paid online service by itself. Every request therefore carries a **device proof**
   (`createDeviceProof` / `verifyDeviceProof` in `@dawa/licensing`): an Ed25519 signature, made with

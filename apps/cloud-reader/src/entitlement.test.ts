@@ -87,6 +87,27 @@ describe('the test key cannot mint paid or fresh licences (review MUST 1)', () =
   });
 });
 
+describe('test licences are not revision-marked', () => {
+  it('a sky-high test revision does not lock other testers out', async () => {
+    const h = harness();
+    h.script(() => ok(PACK));
+    const e = env({ ALLOW_TEST_LICENCE: 'true' });
+    const read = async (revision: number) =>
+      handleRequest(
+        await post(
+          '/v1/read/pack',
+          form({ licence: testSigned({ licenceId: 'lic_TESTBUILD0001', revision }) }),
+          await proofFor('lic_TESTBUILD0001'),
+        ),
+        e,
+        h.deps,
+      );
+    expect((await read(1_000_000)).status).toBe(200);
+    expect((await read(1)).status).toBe(200);
+    expect(Object.keys(h.usage.dump()).some((k) => k.startsWith('rev:'))).toBe(false);
+  });
+});
+
 describe('older licence revisions cannot be replayed (review MUST 2)', () => {
   it('a feature downgrade: the old file with cloud-reading stops working once the new one is seen', async () => {
     const h = harness();

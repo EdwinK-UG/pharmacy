@@ -63,7 +63,6 @@ export interface AuthorizeInput {
   usage: UsageStore;
 }
 
-const REVISION_TTL = 400 * 24 * 3600;
 const NONCE_TTL = 10 * 60;
 
 /**
@@ -126,9 +125,13 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
   }
   // An older revision than one already seen: a licence the vendor has since re-issued (feature
   // removed, device removed). Revisions only go up, so the mark only goes up.
-  const seenRevision = await usage.raiseMax(`rev:${id}`, licence.revision, REVISION_TTL);
-  if (licence.revision < seenRevision) {
-    return bad('This computer has an old copy of the licence. Load the current licence file.');
+  // Not for the public test key: its licences are never paid, and anyone can sign one with any
+  // revision, so a mark there would let one request lock every tester out.
+  if (!viaTestKey) {
+    const seenRevision = await usage.raiseMax(`rev:${id}`, licence.revision);
+    if (licence.revision < seenRevision) {
+      return bad('This computer has an old copy of the licence. Load the current licence file.');
+    }
   }
 
   const minute = Math.floor(nowMs / 60_000);
