@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripRowSerials, stripRowSerialsDetailed } from './normalizers.js';
+import { rowNumberRemovedFrom, stripRowSerials, stripRowSerialsDetailed } from './normalizers.js';
 
 describe('stripRowSerials', () => {
   it('strips a sequence 1..N', () => {
@@ -122,6 +122,28 @@ describe('stripRowSerials', () => {
       ['1 Vial Quillex', '2 Sachets Zedomol', '3 Packs Brantil'],
     ];
     for (const names of cases) expect(stripRowSerials(names)).toEqual(names);
+  });
+
+  it.each([
+    ['sizes', ['2 Inch Gauze', '4 Inch Crepe', '6 Inch Crepe']],
+    ['cm', ['5 cm Crepe', '10 cm Crepe', '15 cm Crepe']],
+    ['mm', ['2 mm Suture', '3 mm Suture', '4 mm Suture']],
+    ['Fr', ['16 Fr Catheter', '18 Fr Catheter', '20 Fr Catheter']],
+    ['counts', ['1 Dozen Gloves', '2 Doz Gloves', '3 Pc Gloves', '4 Pcs Gloves']],
+    ['containers', ['1 Ctn Soap', '2 Cartons Soap', '3 Tins Milk']],
+    ['dose forms', ['1 Tablet Box', '2 Tablets Box', '3 Capsules Box']],
+    ['durations', ['1 Day Pack', '2 Days Pack', '3 Month Plan', '4 Hour Gel']],
+    ['sheets and units', ['1 Sheet Dressing', '2 Pieces Lint', '3 Units Strip']],
+    ['stars', ['5 Star Soap', '7 Star Soap', '9 Star Soap']],
+  ])('keeps the number before a unit word: %s', (_group, names) => {
+    expect(stripRowSerials(names)).toEqual(names);
+  });
+
+  it('exposes what was removed, and only while the name is unedited', () => {
+    expect(rowNumberRemovedFrom('13 Curamol Tabs', 'Curamol Tabs')).toBe('13 Curamol Tabs');
+    expect(rowNumberRemovedFrom('13 Curamol Tabs', 'Curamol Tabs 2')).toBeNull();
+    expect(rowNumberRemovedFrom('13 Curamol Tabs', '13 Curamol Tabs')).toBeNull();
+    expect(rowNumberRemovedFrom(undefined, 'X')).toBeNull();
   });
 
   it('leaves a single line alone', () => {

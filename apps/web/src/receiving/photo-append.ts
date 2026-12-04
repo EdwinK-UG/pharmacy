@@ -31,3 +31,13 @@ export function newPageConfidences(
     .filter((c) => c.lineIndex >= firstNew)
     .map((c) => ({ ...c, lineIndex: c.lineIndex - firstNew + base }));
 }
+
+/** Confidences after line `index` was removed: its own are dropped, the lines below move up one. */
+export function dropLineConfidences(
+  all: readonly CellConfidence[],
+  index: number,
+): CellConfidence[] {
+  return all
+    .filter((c) => c.lineIndex !== index)
+    .map((c) => (c.lineIndex > index ? { ...c, lineIndex: c.lineIndex - 1 } : c));
+}

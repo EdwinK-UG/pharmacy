@@ -1,6 +1,6 @@
 import type { CellConfidence, DraftInvoice, DraftInvoiceLine } from '@dawa/ingest';
 import { describe, expect, it } from 'vitest';
-import { appendPhotoPageLines, newPageConfidences } from './photo-append.js';
+import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 
 function line(i: number, patch: Partial<DraftInvoiceLine> = {}): DraftInvoiceLine {
   return {
@@ -59,5 +59,27 @@ describe('appendPhotoPageLines', () => {
     const out = newPageConfidences(all, 2, 1); // page 2 added source lines 2..3; 1 line on screen
     expect(out.map((c) => c.lineIndex)).toEqual([1, 2]);
     expect(out[0]?.confidence).toBe(0.4);
+  });
+});
+
+describe('dropLineConfidences', () => {
+  it('drops the removed line and moves the amber marks of the lines below up', () => {
+    const conf = (lineIndex: number, field: CellConfidence['field']): CellConfidence => ({
+      lineIndex,
+      field,
+      confidence: 0.5,
+      rawText: `r${String(lineIndex)}`,
+    });
+    const all = [
+      conf(0, 'batchNo'),
+      conf(1, 'description'),
+      conf(2, 'batchNo'),
+      conf(3, 'expiryDate'),
+    ];
+    expect(dropLineConfidences(all, 1).map((c) => [c.lineIndex, c.field, c.rawText])).toEqual([
+      [0, 'batchNo', 'r0'],
+      [1, 'batchNo', 'r2'],
+      [2, 'expiryDate', 'r3'],
+    ]);
   });
 });
