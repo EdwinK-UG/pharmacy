@@ -1,5 +1,8 @@
 import {
+  LINK_JOIN_HEADER,
   LINK_PROOF_PURPOSE,
+  deriveJoinSecret,
+  joinHashFor,
   linkCreateBinding,
   newLinkToken,
   newSessionId,
@@ -48,6 +51,7 @@ export function fakeState(): DurableObjectStateLike & { alarm: number | null } {
         state.alarm = t;
         return Promise.resolve();
       },
+      getAlarm: () => Promise.resolve(state.alarm),
     },
     acceptWebSocket: () => undefined,
     getWebSockets: () => [],
@@ -105,8 +109,23 @@ export function rig(over: Partial<Env> = {}): Rig {
     clock,
     links,
     env,
-    call: (path, init) =>
-      handleRequest(new Request(`https://reader.test${path}`, init), env, h.deps),
+    call: (path, init) => {
+      // A real request carries its length on the wire; a constructed one does not.
+      const headers = new Headers(init?.headers);
+      const body = init?.body;
+      if (body !== undefined && body !== null && !headers.has('content-length')) {
+        const n =
+          typeof body === 'string'
+            ? new TextEncoder().encode(body).length
+            : (body as Uint8Array).length;
+        headers.set('content-length', String(n));
+      }
+      return handleRequest(
+        new Request(`https://reader.test${path}`, { ...init, headers }),
+        env,
+        h.deps,
+      );
+    },
   };
 }
 
@@ -139,6 +158,7 @@ export async function createRequest(
   const bodyObj: Record<string, unknown> = {
     sessionId: pc.sessionId,
     pcTokenHash: await sha256Hex(pc.token),
+    joinHash: await joinHashFor(pc.key, pc.sessionId),
     hello,
   };
   if (opts.licence !== null) bodyObj['licence'] = opts.licence ?? signed();
@@ -175,10 +195,13 @@ export async function joinPhone(
   r: Rig,
   pc: Pc,
   token = newLinkToken(),
+  /** undefined = the right secret (the phone scanned the QR code); a string = as given; null = none. */
+  secret?: string | null,
 ): Promise<Phone & { res: Response }> {
+  const given = secret === undefined ? await deriveJoinSecret(pc.key, pc.sessionId) : secret;
   const res = await r.call(`/v1/link/${pc.sessionId}/join`, {
     method: 'POST',
-    headers: { 'x-dawa-link-token': token },
+    headers: { 'x-dawa-link-token': token, ...(given ? { [LINK_JOIN_HEADER]: given } : {}) },
   });
   return { token, res };
 }

@@ -81,4 +81,23 @@ describe('the phone hub', () => {
     await hub.deliver({ kind: 'pack', file: file() });
     expect(log).toEqual(['barcode:dropped', 'pack:waiting']);
   });
+
+  it('while locked: a barcode is refused, a photo waits, and nothing runs until unlocked', async () => {
+    const hub = new PhoneHub();
+    const ran: string[] = [];
+    hub.register({
+      barcode: (t) => void ran.push(`b:${t}`),
+      invoice: () => void ran.push('inv'),
+    });
+    hub.setLocked(true);
+    expect(await hub.deliver({ kind: 'barcode', text: '1' })).toBe('locked');
+    expect(await hub.deliver({ kind: 'invoice', file: file(), page: 1 })).toBe('locked');
+    await hub.drain();
+    expect(ran).toEqual([]);
+    expect(hub.waiting()).toBe(1);
+    hub.setLocked(false);
+    await hub.drain();
+    expect(ran).toEqual(['inv']);
+    expect(await hub.deliver({ kind: 'barcode', text: '2' })).toBe('handled');
+  });
 });

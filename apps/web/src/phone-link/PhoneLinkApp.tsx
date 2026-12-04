@@ -1,8 +1,9 @@
 import {
-  newLinkToken,
-  parseLinkAddress,
   CLOUD_IMAGE_LONG_EDGE,
   newItemId,
+  newLinkToken,
+  parseLinkAddress,
+  toB64u,
 } from '@dawa/cloud-reading';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resizeToJpeg } from '../reading/resize.js';
@@ -11,7 +12,12 @@ import { Banner, Button, GlassPanel, Input } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { LinkScanner } from './LinkScanner.js';
 import { beep } from './scan-feedback.js';
-import { LinkRequestError, PhoneClient, phoneTokenFor } from './phone-client.js';
+import {
+  LinkRequestError,
+  PhoneClient,
+  phoneTokenFor,
+  resolveLinkAddress,
+} from './phone-client.js';
 import { relayBaseUrl } from './relay-url.js';
 
 /**
@@ -40,10 +46,26 @@ interface Page {
   url: string;
 }
 
+/** While an item awaits the PC's acknowledgement, and otherwise (the page open, nothing sent). */
 const STATUS_POLL_MS = 4000;
+const STATUS_IDLE_POLL_MS = 30_000;
 
 export function PhoneLinkApp() {
-  const addr = useMemo(() => parseLinkAddress(window.location.search, window.location.hash), []);
+  const addr = useMemo(() => {
+    let store: Storage | null = null;
+    try {
+      store = window.sessionStorage;
+    } catch {
+      store = null;
+    }
+    return resolveLinkAddress(
+      window.location,
+      store,
+      (url) => window.history.replaceState(null, '', url),
+      parseLinkAddress,
+      toB64u,
+    );
+  }, []);
   const [conn, setConn] = useState<Conn>(addr ? { s: 'connecting' } : { s: 'invalid' });
   const [sent, setSent] = useState<Sent[]>([]);
   const [mode, setMode] = useState<'home' | 'invoice' | 'pack' | 'scan'>('home');
@@ -51,6 +73,9 @@ export function PhoneLinkApp() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const clientRef = useRef<PhoneClient | null>(null);
+  const pokeRef = useRef<(() => void) | null>(null);
+  const sentRef = useRef<Sent[]>([]);
+  sentRef.current = sent;
   const [count, setCount] = useState(0);
   const [typed, setTyped] = useState('');
   useServiceWorker(false);
@@ -65,6 +90,7 @@ export function PhoneLinkApp() {
     if (!addr) return;
     let alive = true;
     let timer = 0;
+    let onVisible: (() => void) | null = null;
     void (async () => {
       let storage: Storage | null = null;
       try {
@@ -80,10 +106,15 @@ export function PhoneLinkApp() {
         token,
       });
       clientRef.current = client;
-      const poll = async (first: boolean) => {
+      let joined = false;
+      const poll = async () => {
+        timer = 0;
         if (!alive) return;
         try {
-          if (first) await client.join();
+          if (!joined) {
+            await client.join();
+            joined = true;
+          }
           const st = await client.status();
           if (!alive) return;
           setConn({ s: 'connected', pharmacy: st.pharmacy });
@@ -98,17 +129,38 @@ export function PhoneLinkApp() {
           if (err instanceof LinkRequestError) {
             if (err.ended) return markEnded();
             if (err.code === 'full') return setConn({ s: 'full' });
+            if (err.code === 'unauthorized') return setConn({ s: 'invalid' });
             if (err.code === 'network')
               setConn((c) => (c.s === 'connected' ? c : { s: 'offline' }));
           }
         }
-        timer = window.setTimeout(() => void poll(false), STATUS_POLL_MS);
+        schedule();
       };
-      void poll(true);
+      // Every check is a request on the shared free plan: quick only while something is waiting to
+      // be acknowledged, slow otherwise, and none while this page is hidden.
+      const schedule = (delay?: number) => {
+        if (!alive) return;
+        window.clearTimeout(timer);
+        timer = 0;
+        if (document.hidden) return;
+        const waiting = sentRef.current.some((x) => x.state === 'sending' || x.state === 'sent');
+        timer = window.setTimeout(
+          () => void poll(),
+          delay ?? (waiting ? STATUS_POLL_MS : STATUS_IDLE_POLL_MS),
+        );
+      };
+      pokeRef.current = () => schedule(1500);
+      onVisible = () => {
+        if (!document.hidden && timer === 0) void poll();
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      void poll();
     })();
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      if (onVisible) document.removeEventListener('visibilitychange', onVisible);
+      pokeRef.current = null;
     };
   }, [addr, markEnded]);
 
@@ -136,6 +188,7 @@ export function PhoneLinkApp() {
         try {
           await client.send({ ...header, id }, photo);
           mark(id, 'sent');
+          pokeRef.current?.();
           return true;
         } catch (err) {
           if (err instanceof LinkRequestError && err.ended) {

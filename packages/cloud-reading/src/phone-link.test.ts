@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import { describe, expect, it } from 'vitest';
 import {
+  deriveJoinSecret,
   fromB64u,
+  joinHashFor,
   linkAddress,
   linkCreateBinding,
   looksLikeEnvelope,
@@ -129,5 +131,18 @@ describe('create binding', () => {
   it('differs for a different body', async () => {
     expect(await linkCreateBinding('a')).toMatch(/^[0-9a-f]{64}$/);
     expect(await linkCreateBinding('a')).not.toBe(await linkCreateBinding('b'));
+  });
+});
+
+describe('the join secret', () => {
+  it('is derived from the key and the session, and differs for any other key or session', async () => {
+    const key = newLinkKey();
+    const a = await deriveJoinSecret(key, SID);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await deriveJoinSecret(key, SID)).toBe(a);
+    expect(await deriveJoinSecret(newLinkKey(), SID)).not.toBe(a);
+    expect(await deriveJoinSecret(key, newSessionId())).not.toBe(a);
+    expect(a).not.toContain(toB64u(key));
+    expect(await joinHashFor(key, SID)).toMatch(/^[0-9a-f]{64}$/);
   });
 });

@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import {
+  deriveJoinSecret,
+  joinHashFor,
   fromB64u,
   newLinkToken,
   openItem,
@@ -30,6 +32,9 @@ function socket(): SocketLike & {
   return s;
 }
 
+const KEY = newLinkKey();
+const SID = newSessionId();
+
 async function start() {
   const state = fakeState();
   const sockets: ReturnType<typeof socket>[] = [];
@@ -39,13 +44,23 @@ async function start() {
   const create = await session.fetch(
     new Request('https://x/create', {
       method: 'POST',
-      body: JSON.stringify({ pcTokenHash: await sha256Hex(pcToken), hello: null }),
+      body: JSON.stringify({
+        pcTokenHash: await sha256Hex(pcToken),
+        joinHash: await joinHashFor(KEY, SID),
+        hello: null,
+      }),
     }),
   );
   expect(create.status).toBe(200);
   const phoneToken = newLinkToken();
   await session.fetch(
-    new Request('https://x/join', { method: 'POST', headers: { 'x-dawa-link-token': phoneToken } }),
+    new Request('https://x/join', {
+      method: 'POST',
+      headers: {
+        'x-dawa-link-token': phoneToken,
+        'x-dawa-link-join': await deriveJoinSecret(KEY, SID),
+      },
+    }),
   );
   return { session, sockets, pcToken, phoneToken };
 }
@@ -53,8 +68,8 @@ async function start() {
 describe('the PC socket', () => {
   it('needs the PC token first, then gets waiting and new items, and acknowledges them', async () => {
     const { session, sockets, pcToken, phoneToken } = await start();
-    const key = newLinkKey();
-    const sid = newSessionId();
+    const key = KEY;
+    const sid = SID;
     const send = async (text: string) => {
       const id = newItemId();
       const body = await sealItem(key, sid, { id, kind: 'barcode', at: 1, text });
@@ -124,5 +139,40 @@ describe('the PC socket', () => {
     );
     expect(ws.sent.at(-1)).toEqual({ op: 'gone' });
     expect(ws.closed).toBe('disconnected');
+  });
+});
+
+describe('sockets that have not authenticated', () => {
+  it('cannot push the PC socket out; they are closed first, and if all are the PC the new one is refused', async () => {
+    const { session, sockets, pcToken } = await start();
+    const pcSocket = socket();
+    pcSocket.att = { authed: false, openedAt: 0 };
+    sockets.push(pcSocket);
+    await session.webSocketMessage(pcSocket, JSON.stringify({ op: 'auth', token: pcToken }));
+    const strangers = [1, 2, 3].map(() => {
+      const w = socket();
+      w.att = { authed: false, openedAt: 1_000_000 };
+      sockets.push(w);
+      return w;
+    });
+    // Four sockets are open: a fifth needs room. A stranger is closed, the PC's socket stays.
+    expect(session.admitSocket(1_000_001)).toBe(true);
+    expect(strangers.filter((w) => w.closed !== null)).toHaveLength(1);
+    expect(pcSocket.closed).toBeNull();
+    // A socket that never authenticated is closed once its window has passed.
+    session.admitSocket(1_000_000 + 11_000);
+    expect(strangers.every((w) => w.closed !== null)).toBe(true);
+    expect(pcSocket.closed).toBeNull();
+  });
+
+  it('refuses a new socket when four authenticated ones fill the room', async () => {
+    const { session, sockets } = await start();
+    for (let i = 0; i < 4; i++) {
+      const w = socket();
+      w.att = { authed: true, openedAt: 0 };
+      sockets.push(w);
+    }
+    expect(session.admitSocket(1_000_000)).toBe(false);
+    expect(sockets.every((w) => w.closed === null)).toBe(true);
   });
 });

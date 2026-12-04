@@ -1,11 +1,13 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import {
   LINK_PROOF_PURPOSE,
+  deriveJoinSecret,
   fromB64u,
   linkCreateBinding,
   newItemId,
   openHello,
   parseLinkAddress,
+  sha256Hex,
   sealItem,
   toB64u,
   type LinkItemHeader,
@@ -148,6 +150,9 @@ describe('opening a session', () => {
     expect(proof.ok).toBe(true);
     // Only the hash of the secret leaves this computer; the greeting opens with the key.
     expect(sent['pcTokenHash']).toMatch(/^[0-9a-f]{64}$/);
+    // A phone must present a secret derived from the key; the relay gets only its hash.
+    expect(sent['joinHash']).toBe(await sha256Hex(await deriveJoinSecret(key, sessionId)));
+    expect(relay.created!.body).not.toContain(await deriveJoinSecret(key, sessionId));
     expect((await openHello(key, sessionId, fromB64u(sent['hello']!))).pharmacy).toBe('Pilot One');
     await link.disconnect();
   });
@@ -356,6 +361,36 @@ describe('disconnect and resume', () => {
     second.link.resume();
     const after = session(second.link);
     expect(after.url).toBe(before.url);
+    await first.link.disconnect();
+    await second.link.disconnect();
+  });
+
+  it('after a reload an item the relay replays is not used a second time', async () => {
+    const first = setup();
+    await first.link.start();
+    const { sessionId, key } = session(first.link);
+    await first.relay.push(sessionId, key, { kind: 'barcode', text: 'ONCE' });
+    await until(() => first.got.length === 1);
+    const sealedAgain = first.relay.items.length
+      ? first.relay.items[0]!
+      : { seq: 9, id: '', phone: 1, at: 1, data: '' };
+    const id = JSON.parse(first.store.get('dawa-phone-link-v1')!).seen[0] as string;
+    const second = setup({
+      storage: {
+        getItem: (k) => first.store.get(k) ?? null,
+        setItem: (k, v) => void first.store.set(k, v),
+        removeItem: () => undefined,
+      },
+    });
+    second.link.resume();
+    second.relay.items.push({
+      ...sealedAgain,
+      seq: 5,
+      id,
+      data: toB64u(await sealItem(key, sessionId, { id, kind: 'barcode', at: 1, text: 'ONCE' })),
+    });
+    await wait(100);
+    expect(second.got).toHaveLength(0);
     await first.link.disconnect();
     await second.link.disconnect();
   });

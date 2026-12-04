@@ -17,6 +17,7 @@ export function PhoneLinkPanel({ onClose }: { onClose: () => void }) {
   // Opening the panel gets a link going: carry on with this tab's, or open a new one.
   useEffect(() => {
     link.resume();
+    link.boost();
     const s = link.getState();
     if (s.status === 'idle' || s.status === 'ended' || s.status === 'error') void link.start();
   }, [link]);

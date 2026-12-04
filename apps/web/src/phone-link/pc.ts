@@ -4,7 +4,7 @@ import { loadCloudIdentity } from '../reading/identity.js';
 import { isTauriRuntime } from '../pwa.js';
 import { phoneHub } from './hub.js';
 import { PcLink, type LinkState, type SocketLike } from './pc-link.js';
-import { phoneLinkBase } from './mode.js';
+import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from './mode.js';
 import { relayBaseUrl } from './relay-url.js';
 
 let link: PcLink | null = null;
@@ -18,7 +18,11 @@ export function getPcLink(): PcLink {
         ? null
         : (url) => new WebSocket(url) as unknown as SocketLike,
     baseUrl: relayBaseUrl(),
-    appBase: phoneLinkBase(window.location.origin, isTauriRuntime()),
+    appBase: phoneLinkBase(
+      window.location.origin,
+      isTauriRuntime(),
+      __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
+    ),
     now: () => Date.now(),
     identity: loadCloudIdentity,
     pharmacyName: () => getActiveTenantIdentity().tradingName,

@@ -20,7 +20,8 @@ import { goTo } from './nav-helpers.js';
 const READER = 'https://reader.dawatill.app';
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item',
+  'access-control-allow-headers':
+    'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item, x-dawa-link-join',
   'access-control-allow-methods': 'POST, GET, OPTIONS',
 };
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -90,6 +91,7 @@ interface Item {
 }
 interface Session {
   pcHash: string;
+  joinHash: string;
   hello: string | null;
   phones: string[];
   items: Item[];
@@ -140,6 +142,7 @@ class MockRelay {
       };
       this.sessions.set(b.sessionId, {
         pcHash: b.pcTokenHash,
+        joinHash: b.joinHash,
         hello: b.hello,
         phones: [],
         items: [],
@@ -159,6 +162,10 @@ class MockRelay {
     const phone = s.phones.indexOf(tokenHash) + 1;
     const isPc = tokenHash === s.pcHash;
     if (op === 'join') {
+      // Like the real relay: joining needs the secret derived from the key, not just the session id.
+      if (sha(req.headers()['x-dawa-link-join'] ?? '') !== s.joinHash) {
+        return this.json(route, 401, { error: { code: 'unauthorized', message: 'no key' } });
+      }
       if (!phone) {
         if (s.phones.length >= 2)
           return this.json(route, 409, { error: { code: 'full', message: 'full' } });
@@ -293,6 +300,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   expect(relay.created?.proof).toMatch(/^[^.]+\.\d{10,}\.[0-9a-f]+\.[0-9a-f]{64}\.[A-Za-z0-9_-]+$/);
   expect(relay.created?.body).toContain('"licence"');
   expect(relay.created?.body).not.toContain(key);
+  expect(relay.created?.body).toContain('"joinHash"');
 
   // ---- phone: a separate profile with no licence, opens the address -----------------------------
   const phoneCtx = await browser.newContext({
@@ -312,6 +320,8 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   });
   await phone.goto(link.replace(/^https?:\/\/[^/]+/, 'http://127.0.0.1:4173'));
   await expect(phone.locator('link[rel="manifest"]')).toHaveAttribute('href', '/link.webmanifest');
+  // The session id and key are taken out of the visible address once the page has read them.
+  await expect.poll(() => phone.url()).toMatch(/\/\?link=start$/);
   await expect(phone.getByTestId('link-connected')).toHaveText(
     'Connected to Titanium Family Medicare',
     { timeout: 20_000 },

@@ -23,6 +23,8 @@ const OPS: ReadonlySet<string> = new Set<LinkOp>([
   'ws',
 ]);
 const MAX_CREATE_BYTES = 64 * 1024;
+/** join, ack and disconnect carry almost nothing. */
+const MAX_SMALL_BYTES = 4 * 1024;
 const MAX_HELLO_B64 = 2048;
 
 function fail(status: number, code: LinkErrorCode, message: string): Response {
@@ -35,6 +37,13 @@ function withCors(res: Response): Response {
   const headers = new Headers(res.headers);
   for (const [k, v] of Object.entries(CORS)) headers.set(k, v);
   return new Response(res.body, { status: res.status, headers });
+}
+
+/** The declared body length, or null when the request has none (a chunked body of any size). */
+function declaredLength(request: Request): number | null {
+  const v = request.headers.get('content-length');
+  if (v === null) return request.body === null ? 0 : null;
+  return /^\d{1,12}$/.test(v) ? Number(v) : null;
 }
 
 const hourKey = (ms: number): string => String(Math.floor(ms / 3_600_000));
@@ -61,11 +70,18 @@ export async function handleLink(
 
   if (url.pathname === LINK_PATHS.create) {
     if (request.method !== 'POST') return fail(400, 'invalid_request', 'Unknown address');
-    const declared = Number(request.headers.get('content-length') ?? '0');
+    const declared = declaredLength(request);
+    if (declared === null) return fail(411, 'invalid_request', 'A request length is required');
     if (declared > MAX_CREATE_BYTES) return fail(413, 'too_large', 'The request is too large');
     const text = await request.text();
     if (text.length > MAX_CREATE_BYTES) return fail(413, 'too_large', 'The request is too large');
-    let body: { licence?: unknown; sessionId?: unknown; pcTokenHash?: unknown; hello?: unknown };
+    let body: {
+      licence?: unknown;
+      sessionId?: unknown;
+      pcTokenHash?: unknown;
+      joinHash?: unknown;
+      hello?: unknown;
+    };
     try {
       body = JSON.parse(text) as typeof body;
     } catch {
@@ -76,6 +92,8 @@ export async function handleLink(
       !SESSION_ID_RE.test(body.sessionId) ||
       typeof body.pcTokenHash !== 'string' ||
       !TOKEN_HASH_RE.test(body.pcTokenHash) ||
+      typeof body.joinHash !== 'string' ||
+      !TOKEN_HASH_RE.test(body.joinHash) ||
       (body.hello !== undefined &&
         body.hello !== null &&
         (typeof body.hello !== 'string' || body.hello.length > MAX_HELLO_B64))
@@ -107,7 +125,11 @@ export async function handleLink(
     const res = await stub.fetch(
       new Request('https://link.internal/create', {
         method: 'POST',
-        body: JSON.stringify({ pcTokenHash: body.pcTokenHash, hello: body.hello ?? null }),
+        body: JSON.stringify({
+          pcTokenHash: body.pcTokenHash,
+          joinHash: body.joinHash,
+          hello: body.hello ?? null,
+        }),
       }),
     );
     log('create', res.status);
@@ -121,11 +143,18 @@ export async function handleLink(
   if (rest.length !== 2 || !SESSION_ID_RE.test(sessionId) || !OPS.has(op)) {
     return fail(400, 'invalid_request', 'Unknown address');
   }
-  if (op === 'items' && request.method === 'POST') {
-    const declared = Number(request.headers.get('content-length') ?? '0');
-    if (declared > LINK_MAX_ITEM_BYTES + 64) {
-      log('items', 413);
-      return fail(413, 'too_large', 'The item is too large');
+  if (request.method === 'POST') {
+    // A body is read only when its length was declared and is within the limit for this operation,
+    // so nothing is buffered before it is known to be small enough.
+    const declared = declaredLength(request);
+    if (declared === null) {
+      log(op, 411);
+      return fail(411, 'invalid_request', 'A request length is required');
+    }
+    const limit = op === 'items' ? LINK_MAX_ITEM_BYTES + 64 : MAX_SMALL_BYTES;
+    if (declared > limit) {
+      log(op, 413);
+      return fail(413, 'too_large', 'The request is too large');
     }
   }
   const stub = env.LINKS.get(env.LINKS.idFromName(sessionId));

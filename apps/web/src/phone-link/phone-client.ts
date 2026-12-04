@@ -1,5 +1,7 @@
 import {
+  LINK_JOIN_HEADER,
   LINK_PATHS,
+  deriveJoinSecret,
   fromB64u,
   newItemId,
   openHello,
@@ -69,8 +71,10 @@ export class PhoneClient {
     return res;
   }
 
+  /** Joins by proving it has the key (the QR code): the session id alone is not enough. */
   async join(): Promise<void> {
-    await this.call('join', { method: 'POST' });
+    const secret = await deriveJoinSecret(this.o.key, this.o.sessionId);
+    await this.call('join', { method: 'POST', headers: { [LINK_JOIN_HEADER]: secret } });
   }
 
   /** The PC's greeting (the pharmacy name) and which of this phone's items the PC has taken. */
@@ -128,4 +132,41 @@ export async function phoneTokenFor(
     // Same.
   }
   return token;
+}
+
+const ADDRESS_KEY = 'dawa-link-phone-address';
+
+/**
+ * Reads the link from the address, then takes the session id and key OUT of the visible address
+ * (replaceState), so they are not left in the browser history or the address bar. They are kept for
+ * this tab only (sessionStorage) so a reload carries on. Opened as `/?link=start` (the installed
+ * icon) with nothing stored, there is no link: the phone says to scan again.
+ */
+export function resolveLinkAddress(
+  loc: Pick<Location, 'search' | 'hash' | 'pathname'>,
+  store: Pick<Storage, 'getItem' | 'setItem'> | null,
+  replace: (url: string) => void,
+  parse: (search: string, hash: string) => { sessionId: string; key: Uint8Array } | null,
+  encode: (key: Uint8Array) => string,
+): { sessionId: string; key: Uint8Array } | null {
+  const fromUrl = parse(loc.search, loc.hash);
+  if (fromUrl) {
+    try {
+      store?.setItem(ADDRESS_KEY, JSON.stringify({ s: fromUrl.sessionId, k: encode(fromUrl.key) }));
+    } catch {
+      // Without storage a reload ends the link: the phone says to scan again.
+    }
+    replace(`${loc.pathname}?link=start`);
+    return fromUrl;
+  }
+  try {
+    const raw = store?.getItem(ADDRESS_KEY);
+    if (raw) {
+      const { s, k } = JSON.parse(raw) as { s: string; k: string };
+      return parse(`?link=${s}`, `#${k}`) ?? null;
+    }
+  } catch {
+    // A damaged note: no link.
+  }
+  return null;
 }

@@ -2,6 +2,7 @@ import {
   LINK_PATHS,
   LINK_PROOF_PURPOSE,
   fromB64u,
+  joinHashFor,
   linkAddress,
   linkCreateBinding,
   newLinkKey,
@@ -64,6 +65,8 @@ interface Saved {
   token: string;
   key: string;
   expiresAt: number;
+  /** Item ids already used, so a reload cannot make the relay's replay of one count again. */
+  seen?: string[];
 }
 
 /**
@@ -79,6 +82,7 @@ export class PcLink {
   private socket: SocketLike | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seen = new Set<string>();
+  private emptyPolls = 0;
   private lastSeq = 0;
   private failures = 0;
   private generation = 0;
@@ -122,6 +126,7 @@ export class PcLink {
       licence: identity.licenceJson,
       sessionId,
       pcTokenHash: await sha256Hex(token),
+      joinHash: await joinHashFor(key, sessionId),
       hello,
     });
     const proof = createDeviceProof({
@@ -188,6 +193,12 @@ export class PcLink {
     }
   }
 
+  private rememberSeen(): void {
+    if (!this.session) return;
+    this.session.seen = [...this.seen].slice(-200);
+    this.save();
+  }
+
   private save(): void {
     try {
       if (this.session) this.d.storage?.setItem(STORE_KEY, JSON.stringify(this.session));
@@ -200,7 +211,7 @@ export class PcLink {
     const s = this.session;
     if (!s) return;
     this.generation += 1;
-    this.seen.clear();
+    this.seen = new Set(s.seen ?? []);
     this.lastSeq = 0;
     this.failures = 0;
     this.rejected = 0;
@@ -338,15 +349,32 @@ export class PcLink {
         for (const item of body.items) await this.take(item, (id) => ids.push(id));
         if (ids.length > 0) await this.ackHttp(ids);
         if (body.items.length > 0) {
-          // More may be waiting: ask again at once.
+          // More may be waiting: ask again at once, and stay quick for a while.
+          this.emptyPolls = 0;
           this.timer = setTimeout(() => void this.poll(gen), 50);
           return;
         }
+        this.emptyPolls += 1;
       }
     } catch {
       // Offline for a moment: try again below.
     }
-    this.timer = setTimeout(() => void this.poll(gen), this.d.pollMs ?? 3000);
+    this.timer = setTimeout(() => void this.poll(gen), this.pollDelay());
+  }
+
+  /**
+   * Polling is the fallback, and every poll is a request on the free plan: quick (3 s) while things
+   * are happening or the panel was just opened, slowing to 10 s when nothing has come for a while.
+   */
+  private pollDelay(): number {
+    const base = this.d.pollMs ?? 3000;
+    if (this.emptyPolls < 20) return base;
+    return Math.max(base, 10_000);
+  }
+
+  /** Called when the panel is opened: someone is about to use the phone, so poll quickly again. */
+  boost(): void {
+    this.emptyPolls = 0;
   }
 
   private async ackHttp(ids: string[]): Promise<void> {
@@ -375,6 +403,7 @@ export class PcLink {
     try {
       const { header, payload } = await openItem(fromB64u(s.key), s.sessionId, fromB64u(raw.data));
       this.seen.add(raw.id);
+      this.rememberSeen();
       // The relay-visible id must be the sealed id: an item cannot be replayed under another id.
       if (header.id !== raw.id) throw new Error('id mismatch');
       if (header.kind === 'barcode') {

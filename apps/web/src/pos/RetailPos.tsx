@@ -673,8 +673,9 @@ export function RetailPos({
     });
   }, [handleBarcodeOrGs1Scan]);
 
-  // Phone link (ADR-023): a barcode scanned on the phone goes where a USB scanner's would. Never
-  // while the till cannot take it (a locked till is not on screen, so nothing is registered).
+  // Phone link (ADR-023): a barcode scanned on the phone goes where a USB scanner's would. The
+  // screens stay mounted (inert) behind the lock screen, so the hub itself refuses items while no
+  // one is signed in (PhoneHub.setLocked, set by PhoneLinkWatcher).
   useEffect(
     () =>
       phoneHub.register({

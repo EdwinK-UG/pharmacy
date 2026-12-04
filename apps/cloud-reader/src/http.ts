@@ -1,7 +1,8 @@
 export const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, GET, OPTIONS',
-  'access-control-allow-headers': 'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item',
+  'access-control-allow-headers':
+    'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item, x-dawa-link-join',
   'access-control-max-age': '86400',
 } as const;
 

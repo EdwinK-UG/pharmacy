@@ -9,6 +9,7 @@ import {
   LINK_SESSION_MS,
   TOKEN_HASH_RE,
   looksLikeEnvelope,
+  sha256Hex,
   toB64u,
   type LinkErrorCode,
   type LinkPcItem,
@@ -23,6 +24,8 @@ export interface LinkStorage {
   list<T>(prefix: string): Promise<Map<string, T>>;
   deleteAll(): Promise<void>;
   setAlarm(atMs: number): Promise<void>;
+  /** The alarm now set, or null. */
+  getAlarm(): Promise<number | null>;
 }
 
 /** Large values are split so each stored row stays well under the 2 MB storage row limit. */
@@ -33,6 +36,8 @@ interface Meta {
   expiresAt: number;
   /** SHA-256 hex of the PC's token. The token itself is never stored. */
   pcHash: string;
+  /** SHA-256 hex of the secret derived from the key; a phone must present the secret to join. */
+  joinHash: string;
   hello: string | null;
   /** SHA-256 hex of each phone's token, in join order (index + 1 is the phone number). */
   phones: string[];
@@ -101,15 +106,18 @@ export class LinkCore {
   }
 
   async create(
-    input: { pcHash: string; hello: string | null },
+    input: { pcHash: string; joinHash: string; hello: string | null },
     now: number,
   ): Promise<{ ok: true; expiresAt: number } | Fail> {
-    if (!TOKEN_HASH_RE.test(input.pcHash)) return fail(400, 'invalid_request', 'Bad token hash');
+    if (!TOKEN_HASH_RE.test(input.pcHash) || !TOKEN_HASH_RE.test(input.joinHash)) {
+      return fail(400, 'invalid_request', 'Bad token hash');
+    }
     if (await this.meta()) return fail(409, 'invalid_request', 'This session already exists');
     const meta: Meta = {
       createdAt: now,
       expiresAt: now + LINK_SESSION_MS,
       pcHash: input.pcHash,
+      joinHash: input.joinHash,
       hello: input.hello,
       phones: [],
       nextSeq: 1,
@@ -118,8 +126,17 @@ export class LinkCore {
       pendingBytes: 0,
     };
     await this.store.put('m', meta);
-    await this.store.setAlarm(meta.expiresAt);
+    await this.schedule(meta.expiresAt, now);
     return { ok: true, expiresAt: meta.expiresAt };
+  }
+
+  /**
+   * Sets the cleanup alarm, but never later than one already waiting: the oldest item's deadline
+   * must not be pushed back by a newer item (ADR-023: gone after 15 minutes, whatever happens).
+   */
+  private async schedule(target: number, now: number): Promise<void> {
+    const cur = await this.store.getAlarm();
+    if (cur === null || cur <= now || target < cur) await this.store.setAlarm(target);
   }
 
   private isPc(meta: Meta, hash: string): boolean {
@@ -134,11 +151,16 @@ export class LinkCore {
   /** A phone joins (idempotent for the same token). At most two different phones. */
   async join(
     phoneHash: string,
+    joinSecret: string,
     now: number,
   ): Promise<{ ok: true; phone: number; expiresAt: number; phones: number } | Fail> {
     const s = await this.live(now);
     if (!s.ok) return s;
     if (!TOKEN_HASH_RE.test(phoneHash)) return fail(401, 'unauthorized', 'Bad phone token');
+    // Joining needs the key (the QR code), not just the session id, which shows up in URLs.
+    if (!same(s.meta.joinHash, await sha256Hex(joinSecret))) {
+      return fail(401, 'unauthorized', 'This phone did not scan the QR code');
+    }
     let phone = this.phoneIndex(s.meta, phoneHash);
     if (phone === 0) {
       if (s.meta.phones.length >= LINK_MAX_PHONES) {
@@ -199,7 +221,7 @@ export class LinkCore {
     meta.pendingCount += 1;
     meta.pendingBytes += body.length;
     await this.store.put('m', meta);
-    await this.store.setAlarm(Math.min(meta.expiresAt, now + LINK_ITEM_TTL_MS));
+    await this.schedule(Math.min(meta.expiresAt, now + LINK_ITEM_TTL_MS), now);
     return { ok: true, item: { seq, id, phone, at: now, data: toB64u(body) }, duplicate: false };
   }
 
@@ -310,6 +332,16 @@ export class LinkCore {
         pendingBytes: 0,
       });
       await this.store.setAlarm(Math.max(now + 60_000, Math.min(meta.expiresAt, now + 3_600_000)));
+    }
+    return { ok: true };
+  }
+
+  /** A joined phone's token check, before its body is read (no state change). */
+  async isPhoneToken(phoneHash: string, now: number): Promise<{ ok: true } | Fail> {
+    const s = await this.live(now);
+    if (!s.ok) return s;
+    if (this.phoneIndex(s.meta, phoneHash) === 0) {
+      return fail(401, 'unauthorized', 'This phone has not joined this link');
     }
     return { ok: true };
   }

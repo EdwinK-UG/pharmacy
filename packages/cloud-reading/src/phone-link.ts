@@ -17,6 +17,9 @@ export const LINK_PATHS = {
   prefix: '/v1/link/',
 } as const;
 
+/** The header a phone sends on `join`: the secret derived from the key. */
+export const LINK_JOIN_HEADER = 'x-dawa-link-join';
+
 /** The operations on one session, after `/v1/link/<session>/`. */
 export type LinkOp = 'join' | 'items' | 'status' | 'ack' | 'disconnect' | 'ws';
 
@@ -135,6 +138,34 @@ export function parseLinkAddress(
   } catch {
     return null;
   }
+}
+
+// ---- Proof that a phone holds the key -----------------------------------------------------
+
+/**
+ * A phone proves it scanned the QR code (so it has the key) by sending a value derived from the key
+ * with HKDF-SHA256. The PC gives the relay only the SHA-256 of that value when it opens the session,
+ * so the relay can check a join without ever seeing the key. Someone who knows only the session id
+ * (it appears in URLs and history) cannot join, take a phone slot or send.
+ */
+export async function deriveJoinSecret(key: Uint8Array, sessionId: string): Promise<string> {
+  const base = await crypto.subtle.importKey('raw', key, 'HKDF', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new TextEncoder().encode('dawa-link-v1'),
+      info: new TextEncoder().encode(`join|${sessionId}`),
+    },
+    base,
+    256,
+  );
+  return toB64u(new Uint8Array(bits));
+}
+
+/** What the PC stores on the relay for a join check: the hash of the derived secret. */
+export async function joinHashFor(key: Uint8Array, sessionId: string): Promise<string> {
+  return sha256Hex(await deriveJoinSecret(key, sessionId));
 }
 
 // ---- The encrypted envelope -----------------------------------------------------------------

@@ -10,10 +10,14 @@ export function isPhoneLinkMode(search: string): boolean {
 }
 
 /** The address a phone opens: the app's own origin, or the real app address from the desktop shell. */
+/** A desktop TEST build's phones open the staging app, which joins the staging relay. */
+export const STAGING_APP_ORIGIN = 'https://staging.dawatill.app';
+export const PRODUCTION_APP_ORIGIN = 'https://app.dawatill.app';
+
 export function phoneLinkBase(
   origin: string,
   desktopShell = false,
-  fallbackOrigin = 'https://app.dawatill.app',
+  fallbackOrigin = PRODUCTION_APP_ORIGIN,
 ): string {
   const base = !desktopShell && /^https?:\/\//.test(origin) ? origin : fallbackOrigin;
   return base.replace(/\/+$/, '');

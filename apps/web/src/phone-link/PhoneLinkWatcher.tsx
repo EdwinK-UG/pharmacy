@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useContext, useEffect } from 'react';
+import { AuthContext } from '../auth/context.js';
 import { useToast } from '../ui/toast-context.js';
 import { phoneHub } from './hub.js';
 import { getPcLink } from './pc.js';
@@ -10,12 +11,22 @@ import { getPcLink } from './pc.js';
  */
 export function PhoneLinkWatcher() {
   const toast = useToast();
+  // A locked till takes nothing from the phone (see PhoneHub.setLocked).
+  const auth = useContext(AuthContext);
+  const locked = auth !== null && auth.user === null;
+  useEffect(() => {
+    phoneHub.setLocked(locked);
+  }, [locked]);
   useEffect(() => {
     getPcLink().resume();
   }, []);
   useEffect(
     () =>
       phoneHub.subscribe((item, result) => {
+        if (result === 'locked') {
+          toast('Unlock the PC first: the phone sent something');
+          return;
+        }
         if (item.kind === 'barcode') {
           if (result === 'dropped') {
             toast('Barcode from phone: open Sell or Receive to use it');

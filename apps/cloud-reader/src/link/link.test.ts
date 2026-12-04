@@ -7,6 +7,10 @@ import {
   LINK_SESSION_MS,
   LINK_SESSIONS_PER_HOUR,
   newItemId,
+  newSessionId,
+  newLinkKey,
+  deriveJoinSecret,
+  toB64u,
   newLinkToken,
   openHello,
   openItem,
@@ -433,5 +437,136 @@ describe('logs hold counts and timings only', () => {
     }
     expect(r.h.logs.length).toBeGreaterThan(3);
     void vendor;
+  });
+});
+
+describe('joining needs the key, not just the session id', () => {
+  it("refuses a join without the secret, with a wrong one, or with another session's", async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    expect((await joinPhone(r, pc, newLinkToken(), null)).res.status).toBe(401);
+    expect((await joinPhone(r, pc, newLinkToken(), 'x'.repeat(43))).res.status).toBe(401);
+    const other = await deriveJoinSecret(pc.key, newSessionId());
+    expect((await joinPhone(r, pc, newLinkToken(), other)).res.status).toBe(401);
+    const wrongKey = await deriveJoinSecret(newLinkKey(), pc.sessionId);
+    expect((await joinPhone(r, pc, newLinkToken(), wrongKey)).res.status).toBe(401);
+  });
+
+  it('bogus joins cannot take the phone slots, so the real phones still get in', async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    for (let i = 0; i < 5; i++) {
+      expect((await joinPhone(r, pc, newLinkToken(), null)).res.status).toBe(401);
+    }
+    expect((await joinPhone(r, pc)).res.status).toBe(200);
+    expect((await joinPhone(r, pc)).res.status).toBe(200);
+    expect((await joinPhone(r, pc)).res.status).toBe(409);
+  });
+
+  it('a phone that never joined cannot send, even with a token of its own', async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    const bogus = await joinPhone(r, pc, newLinkToken(), null);
+    expect((await sendItem(r, pc, bogus)).res.status).toBe(401);
+  });
+
+  it('the relay stores only a hash of the join secret, never the key or the secret', async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    const secret = await deriveJoinSecret(pc.key, pc.sessionId);
+    await joinPhone(r, pc);
+    const state = r.links.states.get(pc.sessionId)!;
+    const all = JSON.stringify([...(await state.storage.list<unknown>({ prefix: '' })).entries()]);
+    expect(all).not.toContain(secret);
+    expect(all).not.toContain(toB64u(pc.key));
+  });
+});
+
+describe('request size and authentication come before reading a body', () => {
+  it('refuses a POST that declares no length but has a body, and one over its limit', async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    const phone = await joinPhone(r, pc);
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array(10));
+        c.close();
+      },
+    });
+    const { handleRequest } = await import('../index.js');
+    const chunked = await handleRequest(
+      new Request(`https://reader.test/v1/link/${pc.sessionId}/items`, {
+        method: 'POST',
+        headers: { 'x-dawa-link-token': phone.token, 'x-dawa-item': newItemId() },
+        body: stream,
+        duplex: 'half',
+      } as RequestInit),
+      r.env,
+      r.h.deps,
+    );
+    expect(chunked.status).toBe(411);
+    const big = await r.call(`/v1/link/${pc.sessionId}/ack`, {
+      method: 'POST',
+      headers: { 'x-dawa-link-token': pc.token, 'content-length': '5000' },
+      body: 'x'.repeat(5000),
+    });
+    expect(big.status).toBe(413);
+    const bigJoin = await r.call(`/v1/link/${pc.sessionId}/join`, {
+      method: 'POST',
+      headers: { 'content-length': '99999' },
+      body: 'x',
+    });
+    expect(bigJoin.status).toBe(413);
+  });
+
+  it('checks the token before it parses the body (a bad token with garbage JSON is 401, not 400)', async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    const phone = await joinPhone(r, pc);
+    for (const token of [newLinkToken(), phone.token]) {
+      const res = await r.call(`/v1/link/${pc.sessionId}/ack`, {
+        method: 'POST',
+        headers: { 'x-dawa-link-token': token },
+        body: '{not json',
+      });
+      expect(res.status).toBe(401);
+    }
+    const noItem = await r.call(`/v1/link/${pc.sessionId}/items`, {
+      method: 'POST',
+      headers: { 'x-dawa-link-token': newLinkToken(), 'x-dawa-item': newItemId() },
+      body: new Uint8Array(100),
+    });
+    expect(noItem.status).toBe(401);
+  });
+});
+
+describe('the cleanup alarm', () => {
+  it("is never pushed later than the oldest waiting item's deadline", async () => {
+    const r = rig();
+    const pc = await openSession(r);
+    const phone = await joinPhone(r, pc);
+    await sendItem(r, pc, phone);
+    const state = r.links.states.get(pc.sessionId)!;
+    expect(state.alarm).toBe(NOW + LINK_ITEM_TTL_MS);
+    r.clock.now = NOW + 10 * 60_000;
+    await sendItem(r, pc, phone);
+    expect(state.alarm).toBe(NOW + LINK_ITEM_TTL_MS); // not moved to the second item's deadline
+    // The alarm fires: the first item goes, the next alarm is the second item's deadline.
+    r.clock.now = NOW + LINK_ITEM_TTL_MS + 1;
+    await r.links.sessions.get(pc.sessionId)!.alarm();
+    expect(state.alarm).toBe(NOW + 10 * 60_000 + LINK_ITEM_TTL_MS);
+    const left = [...(await state.storage.list<unknown>({ prefix: 'i:' })).keys()];
+    expect(left).toHaveLength(1);
+  });
+});
+
+describe('browser access', () => {
+  it('the preflight allows every header the phone link sends', async () => {
+    const r = rig();
+    const res = await r.call('/v1/link/AAAAAAAAAAAAAAAAAAAAAA/join', { method: 'OPTIONS' });
+    const allowed = res.headers.get('access-control-allow-headers') ?? '';
+    for (const h of ['x-dawa-link-token', 'x-dawa-link-join', 'x-dawa-item', 'x-dawa-device']) {
+      expect(allowed).toContain(h);
+    }
   });
 });

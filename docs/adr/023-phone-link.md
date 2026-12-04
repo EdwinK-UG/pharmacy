@@ -32,7 +32,9 @@ https://app.dawatill.app/?link=<sessionId>#<key>
 - `key`: 256 random bits (AES-256-GCM), chosen by the PC. It is in the **URL fragment**, which a
   browser never sends to a server. It is never sent to the Worker, never logged and never stored by it.
 - A "Cannot scan? Show the link" fold shows the same address (it contains the key; the screen is the
-  trust boundary, as the QR is).
+  trust boundary, as the QR is). From the desktop shell the address is the real app address; a desktop
+  TEST build uses the staging app address (`https://staging.dawatill.app`, which must be the staging
+  deployment for its phones to join the staging relay).
 
 The PC opens the session with `POST /v1/link/create`, signed like a cloud read (ADR-022): the body
 carries the licence file; the `x-dawa-device` header is a device proof (Ed25519, the device key that
@@ -44,13 +46,25 @@ entitlement is needed and nothing is counted against the free reading allowance.
 12 sessions an hour.
 
 The PC also chooses a secret **PC token**; only its SHA-256 is sent. A session lives **12 hours** or
-until **Disconnect phone**. One or two phones: each phone makes its own secret **phone token** (kept on
-that phone, so a refresh is the same phone) and joins; a third is refused.
+until **Disconnect phone**.
+
+**Joining proves the phone has the key.** The session id is not a secret (it is in the address's query
+string, so it reaches the app's host logs, browser history and relay URLs). So a phone joins with a
+**join secret** derived from the key, `HKDF-SHA256(key, salt "dawa-link-v1", info "join|<sessionId>")`.
+The PC sends the relay only the SHA-256 of that value when it creates the session; the phone sends the
+value itself in `x-dawa-link-join`; the Durable Object compares the hashes in constant time. The relay
+never sees the key. Without the secret a join is refused and the phone cannot send. A joined phone
+then has its own secret **phone token** (kept on that phone, so a refresh is the same phone); one or two
+phones may join, a third is refused.
+
+After it loads, the phone page **replaces the visible address** (`replaceState`) with `/?link=start`,
+keeping the session id and key for that tab only (`sessionStorage`), so neither stays in the browser
+history or address bar.
 
 ### Relay
 
-The relay is part of the existing Worker (same origin, `reader.dawatill.app`, so the desktop CSP
-`connect-src` already allows it). Each session is one **SQLite-backed Durable Object** (`LinkSession`,
+The relay is part of the existing Worker (same origin, `reader.dawatill.app`; the desktop CSP `connect-src` lists both
+`https://reader.dawatill.app` and `wss://reader.dawatill.app`, checked by a test). Each session is one **SQLite-backed Durable Object** (`LinkSession`,
 binding `LINKS`), declared with its migration in `apps/cloud-reader/wrangler.toml` for production
 **and** `[env.staging]`. SQLite-backed Durable Objects are available on the free plan; the deploy
 creates the class from the migration, so there is **no dashboard step**.
@@ -58,7 +72,7 @@ creates the class from the migration, so there is **no dashboard step**.
 | Request | Who | Does |
 |---|---|---|
 | `POST /v1/link/create` | PC, licence + device proof | creates the session |
-| `POST /v1/link/<id>/join` | phone token | joins (max 2) |
+| `POST /v1/link/<id>/join` | phone token + join secret | joins (max 2) |
 | `POST /v1/link/<id>/items` | phone token | sends one encrypted item (≤ 8 MB) |
 | `GET /v1/link/<id>/status` | phone token | its own acknowledgements and the PC's greeting, nothing else |
 | `GET /v1/link/<id>/ws` | PC token (first message) | WebSocket (hibernating): items pushed at once |
@@ -71,11 +85,20 @@ creates the class from the migration, so there is **no dashboard step**.
   network that blocks it, an older WebView), the PC polls every three seconds and retries the socket
   every minute. (A long-poll was rejected: a Durable Object with an open request is billed for its
   whole duration, and one 12-hour link would use about half of a free day.)
+- **Request budget.** Every request counts against the free plan, which all pharmacies share. A phone
+  checks its status every 30 s while the page is visible (4 s while an item awaits acknowledgement) and
+  not at all while hidden; the PC's polling fallback is 3 s while active and 10 s when idle. See
+  `docs/hosting/CLOUDFLARE.md` C5a for the numbers, and C6 for the rate-limit rule.
 - **Storage and retention.** An item is stored as opaque bytes in rows of at most 1 MiB (the storage
   row limit is 2 MB). It is **deleted when the PC acknowledges it**, and expires after **15 minutes**
-  regardless; a Durable Object alarm removes expired items, and at 12 hours deletes everything.
+  regardless; a Durable Object alarm removes expired items (the alarm is never moved later than the
+  oldest waiting item's deadline), and at 12 hours deletes everything.
   Disconnecting deletes everything at once and leaves only a small tombstone, so the phone is told
   "disconnected" and not "no such link".
+- **Request bodies.** A body is read only when its length is declared and within the limit for the
+  operation (8 MB for an item, 4 KB for join, ack and disconnect, 64 KB for create); the token is
+  checked before a body is read or parsed. An unauthenticated WebSocket is closed after 10 s and never
+  pushes out the PC's own socket.
 - **Limits.** 8 MB per item (phones resize first with `reading/resize.ts`: about 300–600 KB for an
   invoice page); at most 40 items and 32 MB waiting; 120 items a minute; 12 sessions an hour per
   licence; a 64 KB limit on the create request.
@@ -133,12 +156,14 @@ handlers while mounted, and the latest one for a kind wins.
 | The relay (Cloudflare, or someone who breaks into the Worker) reads invoices or barcodes | It only ever holds ciphertext; the key is in the QR fragment and never reaches it. |
 | The relay alters or replays an item, or moves one to another session | AES-GCM with the session and direction authenticated; the sealed item id must match; used ids are ignored. |
 | Someone invents a session without a licence | Creation needs a valid licence and a device proof of a listed device, for this exact body, once. Tests cover each refusal, and that the public test key works only on staging. |
-| Someone who has only the session id (not the key) | Cannot decrypt the greeting or make an item the PC accepts; can at worst fill the (limited) queue with items the PC drops. They cannot read anything: the phone side can read only its own acknowledgements and the PC's greeting. |
+| Someone who has only the session id (not the key) | Cannot join (no join secret), so cannot take a phone slot or send; cannot read anything (the phone side reads only its own acknowledgements and the PC's greeting). They can send unauthenticated requests that are refused cheaply (token checked before any body is read), and open sockets that are closed after 10 s and never displace the PC's. The session id is also taken out of the phone's visible address. |
 | A stranger who photographs the QR code | Has the key and can join as one of two phones until the PC disconnects. The same as someone who holds the phone. Mitigation: 12-hour life, **Disconnect phone**, a two-phone limit, the PC shows how many phones are connected. |
 | A lost or stolen phone | Disconnect on the PC (the phone is refused at once); otherwise the link ends in 12 hours. The phone holds no pharmacy data. |
 | Denial of service on the relay | Size, rate and queue limits; per-licence creation limit; unauthenticated requests never write. |
 | Photos of invoices kept by Cloudflare | Deleted on acknowledgement or after 15 minutes; Durable Object storage only. |
 | The PC page is fooled by a hostile phone page | Items are validated; a photo must be a JPEG; barcode text is capped; a barcode goes only where a typed scan would. |
+| A paired phone reaches a locked till | While no one is signed in the hub handles nothing: a barcode is refused ("Unlock the PC first"), a photo waits (six at most) until someone signs in. |
+| A relay replays an old item after the PC page reloads | Used item ids are kept with the session in `sessionStorage` (the most recent 200) and ignored. |
 
 **Not protected:** a phone or PC already compromised; someone watching the PC screen while the QR
 code or the link is shown; a phone that is paired and then lent to someone else before the PC

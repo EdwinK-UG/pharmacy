@@ -1,4 +1,10 @@
-import { LINK_MAX_PENDING_ITEMS, TOKEN_RE, sha256Hex, type LinkPcItem } from '@dawa/cloud-reading';
+import {
+  LINK_JOIN_HEADER,
+  LINK_MAX_PENDING_ITEMS,
+  TOKEN_RE,
+  sha256Hex,
+  type LinkPcItem,
+} from '@dawa/cloud-reading';
 import { LinkCore, type Fail, type LinkStorage } from './core.js';
 
 /** The slice of a Durable Object's `ctx` this class uses (typed here: no Cloudflare types package). */
@@ -16,6 +22,7 @@ export interface DurableObjectStateLike {
     list<T>(options: { prefix: string }): Promise<Map<string, T>>;
     deleteAll(): Promise<void>;
     setAlarm(scheduledTime: number): Promise<void>;
+    getAlarm(): Promise<number | null>;
   };
   acceptWebSocket(ws: SocketLike): void;
   getWebSockets(): SocketLike[];
@@ -28,6 +35,8 @@ const JSON_HEADERS = {
   'cache-control': 'no-store',
 };
 const MAX_SOCKETS = 4;
+/** A socket must authenticate within this long of opening, or it is closed. */
+const AUTH_WINDOW_MS = 10_000;
 
 function reply(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
@@ -38,6 +47,7 @@ function failure(f: Fail): Response {
 
 interface Attachment {
   authed: boolean;
+  openedAt: number;
 }
 
 /**
@@ -63,6 +73,7 @@ export class LinkSession {
       list: (prefix) => s.list({ prefix }),
       deleteAll: () => s.deleteAll(),
       setAlarm: (t) => s.setAlarm(t),
+      getAlarm: () => s.getAlarm(),
     };
     this.core = new LinkCore(store);
   }
@@ -77,10 +88,15 @@ export class LinkSession {
     const now = this.now();
     try {
       if (request.method === 'POST' && op === 'create') {
-        const body = (await request.json()) as { pcTokenHash?: unknown; hello?: unknown };
+        const body = (await request.json()) as {
+          pcTokenHash?: unknown;
+          joinHash?: unknown;
+          hello?: unknown;
+        };
         const r = await this.core.create(
           {
             pcHash: typeof body.pcTokenHash === 'string' ? body.pcTokenHash : '',
+            joinHash: typeof body.joinHash === 'string' ? body.joinHash : '',
             hello: typeof body.hello === 'string' ? body.hello : null,
           },
           now,
@@ -88,19 +104,27 @@ export class LinkSession {
         return r.ok ? reply(200, { expiresAt: r.expiresAt }) : failure(r);
       }
       if (request.method === 'POST' && op === 'join') {
-        const r = await this.core.join(await this.tokenHash(request), now);
+        const r = await this.core.join(
+          await this.tokenHash(request),
+          request.headers.get(LINK_JOIN_HEADER) ?? '',
+          now,
+        );
         if (!r.ok) return failure(r);
         this.tellPc({ op: 'phones', phones: r.phones });
         return reply(200, { phone: r.phone, expiresAt: r.expiresAt });
       }
       if (request.method === 'POST' && op === 'items') {
+        // Who is asking is settled before the body is read.
+        const hash = await this.tokenHash(request);
+        const who = await this.core.isPhoneToken(hash, now);
+        if (!who.ok) return failure(who);
         const id = request.headers.get('x-dawa-item') ?? '';
         const declared = Number(request.headers.get('content-length') ?? '0');
         if (declared > 8 * 1024 * 1024 + 1024) {
           return reply(413, { error: { code: 'too_large', message: 'The item is too large' } });
         }
         const body = new Uint8Array(await request.arrayBuffer());
-        const r = await this.core.putItem(await this.tokenHash(request), id, body, now);
+        const r = await this.core.putItem(hash, id, body, now);
         if (!r.ok) return failure(r);
         if (!r.duplicate) this.tellPc({ op: 'item', ...r.item });
         return reply(200, { seq: r.item.seq });
@@ -122,13 +146,16 @@ export class LinkSession {
           : failure(r);
       }
       if (request.method === 'POST' && op === 'ack') {
+        const hash = await this.tokenHash(request);
+        const who = await this.core.isPcToken(hash, now);
+        if (!who.ok) return failure(who);
         const body = (await request.json()) as { ids?: unknown };
         const ids = Array.isArray(body.ids)
           ? body.ids
               .filter((x): x is string => typeof x === 'string')
               .slice(0, LINK_MAX_PENDING_ITEMS)
           : [];
-        const r = await this.core.ack(await this.tokenHash(request), ids, now);
+        const r = await this.core.ack(hash, ids, now);
         return r.ok ? reply(200, { removed: r.removed }) : failure(r);
       }
       if (request.method === 'POST' && op === 'disconnect') {
@@ -144,16 +171,46 @@ export class LinkSession {
     return reply(400, { error: { code: 'invalid_request', message: 'Unknown address' } });
   }
 
+  /**
+   * Room for one more socket? Sockets that never authenticated (or took too long) go first, so
+   * someone who only knows the session id cannot push the PC's own socket out.
+   */
+  admitSocket(now: number): boolean {
+    const sockets = this.ctx.getWebSockets();
+    for (const ws of sockets) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a?.authed && (a === null || now - a.openedAt > AUTH_WINDOW_MS)) {
+        try {
+          ws.close(1008, 'not authenticated in time');
+        } catch {
+          // Already closed.
+        }
+      }
+    }
+    const open = this.ctx.getWebSockets();
+    if (open.length < MAX_SOCKETS) return true;
+    const stale = open.find((ws) => !(ws.deserializeAttachment() as Attachment | null)?.authed);
+    if (!stale) return false;
+    try {
+      stale.close(1008, 'replaced');
+    } catch {
+      // Already closed.
+    }
+    return true;
+  }
+
   private upgrade(request: Request): Response {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return reply(426, { error: { code: 'invalid_request', message: 'Expected a WebSocket' } });
     }
-    const sockets = this.ctx.getWebSockets();
-    if (sockets.length >= MAX_SOCKETS) sockets[0]?.close(1000, 'replaced');
+    const now = this.now();
+    if (!this.admitSocket(now)) {
+      return reply(429, { error: { code: 'rate_limited', message: 'Too many connections' } });
+    }
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ authed: false } satisfies Attachment);
+    server.serializeAttachment({ authed: false, openedAt: now } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
   }
 
@@ -193,10 +250,15 @@ export class LinkSession {
         ws.close(1008, r.code);
         return;
       }
-      ws.serializeAttachment({ authed: true } satisfies Attachment);
-      ws.send(JSON.stringify({ op: 'ready', expiresAt: r.expiresAt, phones: r.phones }));
-      for (const item of r.items)
-        ws.send(JSON.stringify({ op: 'item', ...item } satisfies LinkPcItem & { op: string }));
+      ws.serializeAttachment({ authed: true, openedAt: a?.openedAt ?? now } satisfies Attachment);
+      try {
+        ws.send(JSON.stringify({ op: 'ready', expiresAt: r.expiresAt, phones: r.phones }));
+        for (const item of r.items) {
+          ws.send(JSON.stringify({ op: 'item', ...item } satisfies LinkPcItem & { op: string }));
+        }
+      } catch {
+        // A socket that cannot be written to is dropped by the runtime; the items stay queued.
+      }
       return;
     }
     if (!a?.authed) {

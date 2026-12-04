@@ -18,7 +18,8 @@ export interface PhoneHandlers {
   pack?: (file: File) => unknown;
 }
 
-export type Delivery = 'handled' | 'waiting' | 'dropped';
+/** `locked`: the till is locked, so nothing was handled (a photo waits, a barcode is refused). */
+export type Delivery = 'handled' | 'waiting' | 'dropped' | 'locked';
 
 const INBOX_MAX = 6;
 
@@ -29,6 +30,7 @@ interface Entry {
 export class PhoneHub {
   private stack: Entry[] = [];
   private inbox: Extract<PhoneItem, { file: File }>[] = [];
+  private locked = false;
   private listeners = new Set<(item: PhoneItem, result: Delivery) => void>();
 
   /** Registers a screen's handlers. Returns the function that takes them away (call it on unmount). */
@@ -39,6 +41,15 @@ export class PhoneHub {
     return () => {
       this.stack = this.stack.filter((e) => e !== entry);
     };
+  }
+
+  /**
+   * While the till is locked (nobody signed in) nothing is handled: screens stay mounted behind the
+   * lock, so without this a paired phone could still add to a cart or start a paid reading.
+   */
+  setLocked(locked: boolean): void {
+    this.locked = locked;
+    if (!locked) void this.drain();
   }
 
   /** Observe every item and what happened to it (the toast uses this). */
@@ -75,21 +86,29 @@ export class PhoneHub {
   /** Hands an item to the right screen. Photos with no taker wait in the inbox. */
   async deliver(item: PhoneItem): Promise<Delivery> {
     let result: Delivery;
-    if (await this.run(item)) result = 'handled';
+    if (this.locked) {
+      result = 'locked';
+      if (item.kind !== 'barcode') this.hold(item);
+    } else if (await this.run(item)) result = 'handled';
     else if (item.kind === 'barcode') result = 'dropped';
     else {
-      this.inbox.push(item);
-      if (this.inbox.length > INBOX_MAX) this.inbox.shift();
+      this.hold(item);
       result = 'waiting';
     }
     for (const l of this.listeners) l(item, result);
     return result;
   }
 
+  private hold(item: Extract<PhoneItem, { file: File }>): void {
+    this.inbox.push(item);
+    if (this.inbox.length > INBOX_MAX) this.inbox.shift();
+  }
+
   private draining: Promise<void> | null = null;
   /** Offers waiting photos to the handlers again (when a screen opens, or says it is ready). */
   drain(): Promise<void> {
     this.draining = (this.draining ?? Promise.resolve()).then(async () => {
+      if (this.locked) return;
       const waiting = this.inbox;
       this.inbox = [];
       for (const item of waiting) {
