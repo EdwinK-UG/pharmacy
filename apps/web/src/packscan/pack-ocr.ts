@@ -154,6 +154,12 @@ export interface PackReading {
   code: PackFields | null;
   /** Milliseconds for the whole read. */
   ms: number;
+  /** Which reader produced this: the pack's own 2D code, the cloud reader, or this computer. */
+  source?: 'code' | 'cloud' | 'offline';
+  /** The cloud reader's plain-language notes ("the photos disagree on the batch"). */
+  notes?: string[];
+  /** Set when cloud reading failed and this computer read it instead: what to tell the clerk. */
+  fellBack?: string;
 }
 
 /**

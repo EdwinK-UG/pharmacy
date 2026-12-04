@@ -26,6 +26,13 @@ export const CreditLimitModeSchema = z.enum(['block', 'warn', 'pin']);
 export type CreditLimitMode = z.infer<typeof CreditLimitModeSchema>;
 export const ComplianceRuleModeSchema = z.enum(['off', 'warn', 'block']);
 export const PharmacistDutyScopeSchema = z.enum(['classes_a_b', 'classes_a_b_c']);
+/**
+ * How invoice and pack photos are read (ADR-022). `cloud` (default): the DawaTill cloud reader,
+ * online, most accurate. `offline`: the reader on this computer. One device can override it
+ * (`dawa.reading.device` in that device's own storage; it is not a ledger setting).
+ */
+export const ReadingModeSchema = z.enum(['cloud', 'offline']);
+export type ReadingMode = z.infer<typeof ReadingModeSchema>;
 /** Q23: `pay_back` (default) returns the excess in cash or the original method; `account_credit` keeps it on the account. */
 export const ReturnExcessSchema = z.enum(['pay_back', 'account_credit']);
 export type ReturnExcess = z.infer<typeof ReturnExcessSchema>;
@@ -59,6 +66,8 @@ export const SETTING_SCHEMAS = {
    * recall cannot match it by number. Expiry is still required.
    */
   'receiving.autoBatchId': z.boolean(),
+  /** Shop-wide reading choice (ADR-022); owner/admin only (`settings.manage`). */
+  'reading.mode': ReadingModeSchema,
   /** Alert when the newest backup (file or Drive) is older than this many hours. */
   'backup.overdueAfterHours': z
     .number()
@@ -128,6 +137,10 @@ export interface AppSettings {
     /** Allow an automatic batch id when there is no batch number anywhere. Default on. */
     autoBatchId: boolean;
   };
+  reading: {
+    /** Cloud reading for every device unless a device chooses offline. Default cloud. */
+    mode: ReadingMode;
+  };
   backup: {
     overdueAfterHours: number;
     drive: {
@@ -158,6 +171,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   security: { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES },
   stock: { separateWholesalePool: false },
   receiving: { autoBatchId: true },
+  reading: { mode: 'cloud' },
   backup: {
     overdueAfterHours: 48,
     drive: { enabled: false, clientId: '', segmentMinutes: 15, snapshotHours: 24 },
@@ -174,6 +188,7 @@ export function cloneDefaultSettings(): AppSettings {
     security: { ...DEFAULT_APP_SETTINGS.security },
     stock: { ...DEFAULT_APP_SETTINGS.stock },
     receiving: { ...DEFAULT_APP_SETTINGS.receiving },
+    reading: { ...DEFAULT_APP_SETTINGS.reading },
     backup: {
       ...DEFAULT_APP_SETTINGS.backup,
       drive: { ...DEFAULT_APP_SETTINGS.backup.drive },
@@ -246,6 +261,9 @@ export function applySettingValue(
       return;
     case 'receiving.autoBatchId':
       settings.receiving.autoBatchId = value as boolean;
+      return;
+    case 'reading.mode':
+      settings.reading.mode = value as ReadingMode;
       return;
     case 'backup.overdueAfterHours':
       settings.backup.overdueAfterHours = value as number;

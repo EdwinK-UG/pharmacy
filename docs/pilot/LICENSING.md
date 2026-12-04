@@ -46,6 +46,23 @@ issue it only deliberately (QUESTIONS Q14). A subscription uses `--type subscrip
 Three seats cover the pilot PC, a spare and the restore-test PC; every activated PC (even a test PC)
 takes a seat until `remove-device` frees it.
 
+**DawaTill Plus (cloud reading).** Add `--cloud-reading` to give the licence the `cloud-reading`
+feature (or `--features pos,receiving,wholesale,alerts,cloud-reading` to list every feature). A
+licence without it still gets a small free monthly allowance of cloud reads, then the app shows
+"Cloud reading is part of DawaTill Plus". The default features are unchanged. A pilot or test
+licence that should read in the cloud without limits needs the flag. See
+[ADR-022](../adr/022-cloud-reading-and-batch-merge.md) and the cloud reader steps in
+[CLOUDFLARE.md](../hosting/CLOUDFLARE.md).
+
+**After a downgrade or a removed device (cloud reading).** The cloud reader refuses an older
+licence revision than it has already seen, but it only learns a new revision when a till sends it.
+So a file that still lists a removed till, or still carries `cloud-reading`, keeps working until the
+current file has been used once. To cut it off at once, after you re-issue (`remove-device`, `renew`,
+or a licence without `--cloud-reading`): in the Cloudflare dashboard open the Worker's KV namespace
+(`dawatill-reader-usage`) → **KV Pairs** → **Add entry**, key `rev:<licenceId>` (for example
+`rev:lic_0123456789abcdef0123`), value the **new `revision` number** from the re-issued file. The
+mark never expires and only goes up. (Test licences are not marked.)
+
 **The secret key is read from a file or the environment, never from the command line.**
 `--key <file>` takes a file holding the key (or set `DAWA_LICENCE_SECRET_KEY`); the tool refuses
 `--key <64 hex characters>` so the key cannot end up in the shell history.

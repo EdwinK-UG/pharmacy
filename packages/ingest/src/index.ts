@@ -1,4 +1,5 @@
 export { buildConsentedCaptureBundle } from './capture-kit.js';
+export { draftFromCloudInvoice, type CloudInvoiceInput } from './cloud-draft.js';
 export {
   clusterTokensIntoRows,
   estimateHeaderSlope,
