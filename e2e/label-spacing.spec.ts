@@ -3,8 +3,8 @@ import { openApp } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 
 /**
- * A field label keeps 6-10px of air above its input (it used to touch it on Sell), at desktop and
- * phone width.
+ * A field label keeps 6-10px of air above its input, at desktop and phone width. (Sell has no
+ * visible label any more: its field is named for screen readers, see scan-row.spec.ts.)
  */
 async function gap(page: Page, label: string, input: string): Promise<number> {
   const l = await page.locator(label).first().boundingBox();
@@ -12,14 +12,6 @@ async function gap(page: Page, label: string, input: string): Promise<number> {
   if (!l || !i) throw new Error(`no box for ${label} / ${input}`);
   return Math.round(i.y - (l.y + l.height));
 }
-
-test('Sell: the "Scan or search" label has air above the field (desktop)', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await openApp(page);
-  const g = await gap(page, 'label[for="pos-search"]', '[data-testid="pos-search-input"]');
-  expect(g).toBeGreaterThanOrEqual(6);
-  expect(g).toBeLessThanOrEqual(10);
-});
 
 for (const width of [1280, 390]) {
   test(`Receive: form labels have air above their fields at ${String(width)}px`, async ({

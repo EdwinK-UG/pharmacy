@@ -42,6 +42,7 @@ export function PhoneLinkButton({
         size={size}
         data-testid={testId}
         aria-label={label}
+        title={label}
         // The phone link is for a computer; on a phone the phone's own camera button is the answer.
         className={className ? `ds-hide-xs ${className}` : 'ds-hide-xs'}
         onClick={() => {
@@ -49,8 +50,10 @@ export function PhoneLinkButton({
           setOpen(true);
         }}
       >
-        <Icon name={connected ? 'check' : 'camera'} size={size === 'sm' ? 14 : 18} />
-        <span>{connected ? 'Phone connected' : (shortLabel ?? label)}</span>
+        <Icon name={connected ? 'check' : 'phone'} size={size === 'sm' ? 14 : 18} />
+        <span className={shortLabel ? 'ds-hide-narrow' : undefined}>
+          {connected ? 'Phone connected' : (shortLabel ?? label)}
+        </span>
       </Button>
       {open && (
         <Suspense fallback={null}>

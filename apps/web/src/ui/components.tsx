@@ -310,7 +310,12 @@ export function Modal({
       dialog.focus({ preventScroll: true });
     }
     return () => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      // Give focus back only if it was lost with the dialog: a caller that has already put it
+      // somewhere on purpose (the field a scan was for) keeps it.
+      const active = document.activeElement;
+      if (previous?.isConnected && (!active || active === document.body)) {
+        previous.focus({ preventScroll: true });
+      }
     };
   }, []);
   const trapTab = (e: ReactKeyboardEvent<HTMLDivElement>) => {
