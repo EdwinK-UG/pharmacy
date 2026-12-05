@@ -38,6 +38,15 @@ Scripts: `e2e-lan/` (LAN3) re-runs the WebRTC part in CI.
 | A native phone shell | There is none in this repository (the phone is the PWA). Not needed. |
 | **WebRTC data channel to the hub, signalled one way by the QR code** | **Works.** The page builds the hub's side of the session itself from the QR (address, port, ICE credentials, DTLS certificate fingerprint); the hub runs ICE-lite and answers whatever connects. The channel opened and carried data in both directions; with a wrong fingerprint in the QR the browser refused the hub's certificate (DTLS alert 46). It worked with and without the Local Network Access permission, and needs no CSP change (CSP does not govern WebRTC). |
 
+**The probe, for real devices.** `apps/desktop/lan-hub` has a `probe` example (built for Windows by
+CI as the `dawa-lan-probe-windows-TEST` artifact): a hub that echoes, printing a QR code per
+address of the PC. The QR opens `lan-probe.html` (a static TEST page in the web app, on every
+preview and staging build) on the phone, which connects with nothing but the QR's details and shows
+PASS or FAIL with the browser's ICE states, timings and throughput, and a "Copy the result" button
+for the report. The order of checks: iPhone Safari first (the riskiest), then the iPhone as an
+installed Home Screen app, Android Chrome, the phone hotspot, client isolation, another PC.
+`e2e-lan/probe.spec.ts` runs the same page against the same probe in Chromium in CI.
+
 **Not verified here, to be checked on real devices before we promise it (`[VALIDATE]`):** Android
 Chrome on a phone; iPhone Safari (WebKit also uses libwebrtc, and the method needs nothing Safari
 lacks, but no WebKit browser is in this container); the Windows WebView2 of another PC; a real
@@ -76,6 +85,16 @@ devices on your local network"), which the app explains when it happens.
   billed).
 - **Bridging (§5)** adds one thing the cloud relay does not have today: accepting another device's
   batch, as is.
+- **Resource bounds.** A LAN costs nothing, but the hub PC's disk, memory and CPU are the till's.
+  In the Rust layer: at most 16 tills connected or connecting at once (a browser may try a few
+  address pairs; one that has not opened its channel within 15 s is dropped), 64 KB per message
+  (requests are framed smaller), 4 MB/s per till averaged over two seconds (over it, the till is
+  dropped and reconnects), 16 MB queued towards one till (a till that does not read is dropped,
+  not buffered). In `LanHub`: 512 MB of stored batches (then `quota_exceeded`, "sync through the
+  cloud"; about eight times the reference pharmacy's whole history, ADR-026), 240 requests a
+  minute per device and 1,200 for the hub, 20,000 remembered proof nonces, the cloud's batch and
+  page size caps. Only a valid connectivity check for this hub's ICE username and password starts a
+  session at all.
 
 ### 2. Discovery and pairing: a QR code on the hub, no mDNS
 
@@ -99,6 +118,22 @@ https://app.dawatill.app/?lan#v=1&l=<licenceId>&k=<kid>&h=<hub deviceId>&a=<ip:p
 - **The pin:** the browser refuses the session unless the hub's DTLS certificate matches `f`, so a
   device on the same Wi-Fi cannot pose as the hub. (It would gain nothing that a lying relay does
   not have anyway, see §4, but the pin also keeps the session's metadata private on an open Wi-Fi.)
+
+### 2a. Which networks work: hotspots and client isolation
+
+Every till talks only to the hub PC, never to another phone, so what matters is whether a phone can
+reach the PC:
+
+| Setup | Expected | If it does not work |
+|---|---|---|
+| PC and phones on the pharmacy's router or MiFi | Works, unless the router isolates its Wi-Fi clients ("AP isolation", "client isolation", common on guest networks and some MiFi defaults) | Turn client isolation off in the router's settings, or use the main (not guest) network, or connect the PC to the router by cable (isolation is usually Wi-Fi to Wi-Fi only), or make the PC the hotspot |
+| **The PC is the hotspot** (Windows "Mobile hotspot") | Works whatever the isolation setting: the PC is the access point, so every phone talks to it directly | `[VALIDATE]` Windows may refuse to start Mobile hotspot with no internet connection to share; if so, use a router or a phone hotspot |
+| A phone is the hotspot; the PC and other phones join it | The hotspot phone reaches the PC (it is the PC's gateway). Other phones reach the PC unless that hotspot isolates clients; Android and iPhone hotspots normally do not | `[VALIDATE]` per phone; otherwise make the PC the hotspot |
+| Windows treats the Wi-Fi as a **Public** network | Windows Firewall blocks the hub's incoming UDP port | When Windows asks the first time, allow the app on **Private** networks and set this Wi-Fi to Private (Settings → Network → Properties); the installer adds the rule for private networks (LAN4) |
+
+A blocked network looks the same to the phone as a PC that is off: "Local network: not connected".
+The probe (below) tells them apart on site: "FAIL … ice: checking → failed" on every address
+means the packets do not get through (isolation, firewall, another network).
 
 ### 3. Transport: the cloud transport, tunnelled
 
@@ -202,15 +237,16 @@ that phone itself gets internet. To meet "nothing is lost" when only the PC has 
 
 ### 6. Status the owner sees
 
-One line under Devices & sync, and the header's sync dot counts the LAN as a way of syncing:
+Minimal and non-technical: one line under Devices & sync, and a QR code on the hub.
 
-- **Local network: connected to <hub PC> · synced 10 s ago** (or "3 phones connected" on the hub);
-- **Local network: not connected** (the hub PC is off, or another Wi-Fi), with "Scan the code on the
-  PC" when no hub is stored;
-- **Local network: off** on a hub whose owner has not turned it on.
+- On the hub PC: **Local network: connected (2 devices)**, or **Local network: off**, with a
+  switch and the QR code ("Scan this with each phone").
+- On another device: **Local network: connected**, or **Local network: not connected** (and
+  "Scan the code on the PC" when none is stored).
 
-"Synced" in the header means "in step with at least one relay"; when only the LAN is reachable the
-dot reads "Synced on the local network · the cloud catches up when the internet is back".
+The header's sync dot treats the local network as a way of syncing: when only the LAN is reachable
+it reads "Synced on the local network". Nothing about WebRTC, ports or certificates is shown;
+those go in the diagnostics copy for support.
 
 ## Tests
 
