@@ -43,6 +43,7 @@ import {
   signLanLink,
   type ChainedSyncOp,
   type CloudSyncTransport,
+  type KvBackend,
   type LanConnection,
   type LanHubMarks,
   type LanHubRecord,
@@ -101,6 +102,9 @@ export const LAN_FULL =
   'The local network is full. This device keeps syncing through the internet.';
 export const LAN_BAD_BATCH =
   'A change from the local network did not check out, so it was not used. This device keeps syncing through the internet.';
+export const LAN_START_FAILED = 'The local network could not start. It tries again on restart.';
+/** How long a stop waits for a round or upkeep still running (their writes are refused anyway). */
+const STOP_WAIT_MS = 5_000;
 export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
 export const LAN_LICENCE =
   'The local network did not accept this device’s licence. Connect to the internet to update it.';
@@ -176,6 +180,37 @@ export function lanRoundFailure(err: unknown): { offline: boolean; problem: stri
     return { offline: true, problem: null };
   }
   return { offline: false, problem: LAN_REFUSED };
+}
+
+/**
+ * Writes that end with the service (review S-3): once closed, every write through it fails, and
+ * `close` resolves when the writes already under way have finished. A stopped service's round or
+ * upkeep still running can then never write to the hub file, or the hub's marks, after the next
+ * service starts on them.
+ */
+export class WriteGate {
+  private open = true;
+  private readonly inFlight = new Set<Promise<unknown>>();
+  run<T>(write: () => Promise<T>): Promise<T> {
+    if (!this.open) return Promise.reject(new Error('The local network was stopped'));
+    const p = write();
+    this.inFlight.add(p);
+    void p.then(
+      () => this.inFlight.delete(p),
+      () => this.inFlight.delete(p),
+    );
+    return p;
+  }
+  async close(): Promise<void> {
+    this.open = false;
+    await Promise.allSettled([...this.inFlight]);
+  }
+  backend(b: KvBackend): KvBackend {
+    return { ...b, commit: (puts, deletes) => this.run(() => b.commit(puts, deletes)) };
+  }
+  marks(m: LanHubMarks): LanHubMarks {
+    return { get: (k) => m.get(k), set: (k, v) => this.run(() => m.set(k, v)) };
+  }
 }
 
 /** The ledger's `sync_local`, as the hub's marks (facts that outlive the hub's file, §1). */
@@ -282,6 +317,10 @@ export class LanSyncService {
   private peers: PeerServer | null = null;
   private stopFns: Array<() => void | Promise<void>> = [];
   private stopped = false;
+  /** The hub file's and marks' writes of this service: closed by `stop` (S-3). */
+  private readonly writes = new WriteGate();
+  private halting: Promise<void> | null = null;
+  private halted = false;
   /** The start in progress: `stop` waits for it, so a restart never overlaps it (M-2). */
   private starting: Promise<void> | null = null;
   private running: Promise<void> | null = null;
@@ -320,13 +359,18 @@ export class LanSyncService {
    * was awaiting never leaves a shell, timer or channel behind, M-2).
    */
   private onStop(f: () => void | Promise<void>): void {
-    if (this.stopped) void Promise.resolve(f()).catch(() => undefined);
+    // Registered while a stop waits for this start: that stop runs (and awaits) it. Only after a
+    // stop has finished does it run here (nothing registers then: the start has settled).
+    if (this.halted) void Promise.resolve(f()).catch(() => undefined);
     else this.stopFns.push(f);
   }
 
   /** Starts once; a stop during it ends it at its next step. */
   start(): Promise<void> {
-    this.starting ??= this.begin();
+    // Never rejects: a start that fails says so under the LAN status (review NIT).
+    this.starting ??= this.begin().catch(() => {
+      this.publish({ problem: LAN_START_FAILED });
+    });
     return this.starting;
   }
 
@@ -437,8 +481,8 @@ export class LanSyncService {
     if (this.stopped) throw new Error('Stopped');
     let own: { notifyHead(c: string): void } | null = null;
     const hub = new LanHub({
-      store: bufferedHubStore(shell.store),
-      marks: syncLocalMarks(ctx.db),
+      store: bufferedHubStore(this.writes.backend(shell.store)),
+      marks: this.writes.marks(syncLocalMarks(ctx.db)),
       licenceId: ctx.licence.licenceId,
       kid: this.kid,
       hubDeviceId: ctx.deviceId,
@@ -462,6 +506,11 @@ export class LanSyncService {
     // This PC syncs with its own relay through an in-memory channel.
     const [mine, hubSide] = channelPair();
     own = serveChannel(hubSide, handle, hub.newChallenge());
+    // Its requests in flight fail at once when the service stops (S-3).
+    this.onStop(() => {
+      mine.close();
+      hubSide.close();
+    });
     await this.publishHub(info);
     if (this.stopped) throw new Error('Stopped');
     void (async () => {
@@ -663,7 +712,7 @@ export class LanSyncService {
   /** New `patient.erased` ops in this ledger: the ops they scrubbed, as ranges for the hub. */
   private async learnErasures(hub: LanHub): Promise<void> {
     const { db } = this.ctx;
-    const marks = syncLocalMarks(db);
+    const marks = this.writes.marks(syncLocalMarks(db));
     const seen = new Set<string>(JSON.parse((await marks.get(ERASES_SEEN)) ?? '[]') as string[]);
     const erases = await db
       .selectFrom('ops')
@@ -710,23 +759,39 @@ export class LanSyncService {
     return this.hub;
   }
 
-  /** Stops; resolves once the shell's hub is stopped too (a restart waits for it). */
+  /**
+   * Stops; resolves once the shell's hub is stopped and nothing of this service can write any
+   * more (a restart waits for it). Every call returns the same stop.
+   */
   stop(): Promise<void> {
+    this.halting ??= this.halt();
+    return this.halting;
+  }
+
+  private async halt(): Promise<void> {
     this.stopped = true;
     if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
     this.status = { ...LAN_OFF, canHost: this.shell !== null };
+    // From now on the hub file and its marks take no write of this service; those under way finish.
+    const shut = this.writes.close();
     // A start in progress settles first (it returns at its next step), so whatever it registered
     // is stopped here, and the next service starts only after (M-2).
-    const settled = (this.starting ?? Promise.resolve()).catch(() => undefined);
-    return settled.then(() =>
-      Promise.all(
-        this.stopFns.splice(0).map((f) => Promise.resolve(f()).catch(() => undefined)),
-      ).then(() => {
-        // Nothing of this service acts on the hub file any more.
-        this.hub = null;
-        this.peers = null;
-      }),
+    await (this.starting ?? Promise.resolve()).catch(() => undefined);
+    // Channels closed (their requests in flight fail now), the shell's hub stopped.
+    await Promise.all(
+      this.stopFns.splice(0).map((f) => Promise.resolve(f()).catch(() => undefined)),
     );
+    // A round or upkeep still running ends at its next request or write (both fail now); waited
+    // for, but never longer than this (S-3).
+    await Promise.race([
+      Promise.all([this.running?.catch(() => undefined), this.upkeeping?.catch(() => undefined)]),
+      new Promise((r) => setTimeout(r, STOP_WAIT_MS)),
+    ]);
+    await shut;
+    // Nothing of this service acts on the hub file any more.
+    this.hub = null;
+    this.peers = null;
+    this.halted = true;
   }
 }
 
