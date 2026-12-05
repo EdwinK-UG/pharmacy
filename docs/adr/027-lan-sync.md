@@ -454,6 +454,12 @@ signature inside the ciphertext, so a junk forward would stop every till's cloud
 and it needed cut-point coordination between relays and causal ordering. It can be a later ADR if
 field data shows phones that never get online near an online PC.
 
+- **TODO (LAN5): a cloud rekey restarts the LAN transport.** A key change (ADR-026, key handoff)
+  is taken only from the cloud. When the app wires the LAN transport, a till that switched keys
+  must restart its LAN transport under the new key id, or it keeps talking to the hub under the
+  old one. SyncProvider's restart on `onRekey` should cover it; test it when wiring (#128 review
+  N14). Not wired yet.
+
 ### 6. Status the owner sees
 
 Minimal and non-technical: one line under Devices & sync, and a QR code on the hub.

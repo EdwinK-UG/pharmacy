@@ -33,7 +33,7 @@ import {
   type PeerEvent,
 } from '@dawa/sync';
 import { testHub, testPharmacy, type TestDevice, type TestPharmacy } from '@dawa/sync/lan-testkit';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readRemovedMark, saveRemovalNotices, savedRemovalNotices } from '../remove-device.js';
 import type { DesktopHub } from './desktop-hub.js';
 import { consumeLanLink, hubFor, setHubSwitch } from './lan-link.js';
@@ -548,6 +548,193 @@ describe('LAN sync service (ADR-027)', () => {
     expect(await products(pc)).toEqual(['prod-after-restart']);
     stopLanService();
     setHubSwitch(false);
+  });
+
+  it('a stop during start, and quick restarts, leave no shell, timer or hub of an old service (review M-2)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const pc = await ledger(ph.devices[0] as TestDevice);
+    const shell = fakeShell();
+    // The shell's start takes a while (as the real one does), and never runs twice at once.
+    let live = 0;
+    let most = 0;
+    let starts = 0;
+    const realStart = shell.start.bind(shell);
+    const realStop = shell.stop.bind(shell);
+    shell.start = async (opts) => {
+      starts += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      live += 1;
+      most = Math.max(most, live);
+      return realStart(opts);
+    };
+    shell.stop = async () => {
+      live = Math.max(0, live - 1);
+      return realStop();
+    };
+    // Intervals still set (held, never fired: only whether each is cleared matters here).
+    const timers = new Set<unknown>();
+    const setI = vi.spyOn(globalThis, 'setInterval').mockImplementation((() => {
+      const id = {};
+      timers.add(id);
+      return id;
+    }) as unknown as typeof setInterval);
+    const clearI = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((id: unknown) => {
+      timers.delete(id);
+    }) as unknown as typeof clearInterval);
+    const ctx: LanContext = {
+      db: pc.db,
+      bus: pc.bus,
+      deviceId: 'pc-hub01',
+      licence: ph.licence(),
+      licenceJson: JSON.stringify(ph.licence()),
+      syncKey: ph.syncKey,
+      formerDevices: [],
+      trustedKeys: [ph.vendor.publicKeyHex],
+      allowTestLicence: false,
+      onRemoteChanges: () => undefined,
+      appOrigin: APP,
+      manual: false,
+      secretKeyHex: () => (ph.devices[0] as TestDevice).secretKeyHex,
+      shell,
+    };
+    try {
+      setHubSwitch(true);
+      // Stopped while its shell is still starting.
+      const a = startLanService(ctx);
+      await new Promise((r) => setTimeout(r, 10));
+      // Two quick restarts on top.
+      const b = startLanService(ctx);
+      await new Promise((r) => setTimeout(r, 5));
+      const c = startLanService(ctx);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(most).toBe(1); // never two shell hubs at once
+      expect(live).toBe(1); // only the last service's
+      expect(a.hubForTests()).toBeNull();
+      expect(b.hubForTests()).toBeNull();
+      expect(c.hubForTests()).not.toBeNull();
+      expect(timers.size).toBe(2); // the last service's round and upkeep timers only
+      expect(getLanStatus().mode).toBe('hub');
+      // A stop right after a start, with nothing after it.
+      const d = startLanService(ctx);
+      stopLanService();
+      await new Promise((r) => setTimeout(r, 400));
+      expect(live).toBe(0);
+      expect(timers.size).toBe(0);
+      expect(d.hubForTests()).toBeNull();
+      expect(c.hubForTests()).toBeNull();
+      // C's shell start at least (A's only if its start got that far before the stop: timing).
+      expect(starts).toBeGreaterThanOrEqual(1);
+      expect(getLanStatus().mode).toBe('off');
+    } finally {
+      setI.mockRestore();
+      clearI.mockRestore();
+      stopLanService();
+      setHubSwitch(false);
+    }
+  });
+
+  it('a restart in the middle of a round (a licence install) leaves no write of the old service after the new one starts (review S-3)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const pcKey = ph.devices[0] as TestDevice;
+    const pc = await ledger(pcKey);
+    const base = fakeShell();
+    // Every write to the hub file, by the service that made it; one write can be held.
+    const log: string[] = [];
+    let hold: Promise<void> | null = null;
+    const tagged = (tag: string): DesktopHub => ({
+      ...base,
+      start: (opts) => {
+        log.push(`${tag}:start`);
+        return base.start(opts);
+      },
+      store: {
+        ...base.store,
+        commit: async (puts, deletes) => {
+          if (hold) await hold;
+          log.push(`${tag}:write`);
+          return base.store.commit(puts, deletes);
+        },
+      },
+    });
+    const ctx = (tag: string): LanContext => ({
+      db: pc.db,
+      bus: pc.bus,
+      deviceId: 'pc-hub01',
+      licence: ph.licence(),
+      licenceJson: JSON.stringify(ph.licence()),
+      syncKey: ph.syncKey,
+      formerDevices: [],
+      trustedKeys: [ph.vendor.publicKeyHex],
+      allowTestLicence: false,
+      onRemoteChanges: () => undefined,
+      appOrigin: APP,
+      manual: false,
+      secretKeyHex: () => pcKey.secretKeyHex,
+      shell: tagged(tag),
+    });
+    try {
+      setHubSwitch(true);
+      const a = startLanService(ctx('A'));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(log).toContain('A:write');
+      // A change on the PC, and a round that is writing it to the hub file when the restart lands.
+      await addProduct(pc, 'prod-mid-round');
+      let release: () => void = () => undefined;
+      hold = new Promise<void>((r) => (release = r));
+      const round = a.run();
+      await new Promise((r) => setTimeout(r, 20));
+      const b = startLanService(ctx('B')); // as a licence installed by the round would
+      await new Promise((r) => setTimeout(r, 20));
+      release();
+      hold = null;
+      await round;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(log).toContain('B:start');
+      const after = log.slice(log.indexOf('B:start'));
+      expect(after.filter((e) => e.startsWith('A:'))).toEqual([]);
+      // The old service is quiet for good: its upkeep and rounds write nothing.
+      await a.upkeep();
+      await a.run();
+      expect(log.slice(log.indexOf('B:start')).filter((e) => e.startsWith('A:'))).toEqual([]);
+      // The new one serves, and the PC's change gets to its hub.
+      await b.run();
+      const heads = await (b.hubForTests() as LanHub).heads();
+      expect(heads.devices['pc-hub01']).toBeGreaterThan(0);
+      // Two stops are one stop; neither resolves before the shell's hub has stopped.
+      const s1 = b.stop();
+      const s2 = b.stop();
+      expect(s2).toBe(s1);
+      await s2;
+      expect(b.hubForTests()).toBeNull();
+    } finally {
+      stopLanService();
+      setHubSwitch(false);
+    }
+  });
+
+  it('a start that fails is said under the LAN status, never an unhandled rejection (review NIT)', async () => {
+    const ph = await testPharmacy(['pc-hub01']);
+    const pc = await ledger(ph.devices[0] as TestDevice);
+    const shell = fakeShell();
+    shell.start = () => Promise.reject(new Error('The shell could not open the port'));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      setHubSwitch(true);
+      const svc = service(ph, pc, { shell });
+      await svc.start();
+      expect(svc.status.problem).toMatch(/port/);
+      // A failure outside the shell (here a sync key that is not one): a fixed line.
+      const bad = service(ph, pc, { shell: fakeShell(), syncKey: new Uint8Array(3) });
+      await expect(bad.start()).resolves.toBeUndefined();
+      expect(bad.status.problem).toMatch(/could not start/);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      setHubSwitch(false);
+    }
   });
 
   it('the hub PC and a phone that scanned its signed code keep each other in step', async () => {

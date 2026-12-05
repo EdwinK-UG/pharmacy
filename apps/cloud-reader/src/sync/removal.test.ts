@@ -369,7 +369,10 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     expect(await pc.removalStatus('dev-2')).toEqual({ state: 'none' });
     for await (const page of phone.pull(null)) void page;
     expect(phone.removalRequested).toBeNull();
-    const n = signedBy(device.secretKeyHex, { reason: 'broken' });
+    const n = signedBy(device.secretKeyHex, {
+      reason: 'broken',
+      at: new Date(rig.clock.now).toISOString(),
+    });
     expect((await pc.postRemoval(n)).duplicate).toBe(false);
     expect(await pc.removalStatus('dev-2')).toEqual({ state: 'removed', notice: n });
   });
@@ -513,11 +516,13 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       ]);
       // Asked again: the same request (the wait does not restart).
       expect(stampOf(await phone.requestRemoval(pcAsTarget, 'broken'))).toBe(waitFrom);
-      // Signed as if 24 hours had passed, but the relay's clock says no.
+      // Signed as if 24 hours had passed, but the relay's clock says no: a notice dated a day
+      // ahead of the relay is refused before anything else (#123 review S4).
       const early = fromPhone({ waitFrom, at: new Date(Date.parse(waitFrom) + DAY).toISOString() });
       await expect(phone.postRemoval(early)).rejects.toMatchObject({
-        status: 409,
+        status: 403,
         code: 'removal_refused',
+        message: expect.stringMatching(/clock is wrong/) as unknown,
       });
       // A notice that does not even claim the wait is refused by the rule (as by every till).
       await expect(
@@ -685,7 +690,9 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       const storage = rig.ns.states.get([...rig.ns.states.keys()][0]!)!.storage;
       expect([...(await storage.list({ prefix: 'Y:' })).keys()]).toEqual([]);
       // Already removed: Cancel says it is too late.
-      await pc.postRemoval(signedBy(device.secretKeyHex));
+      await pc.postRemoval(
+        signedBy(device.secretKeyHex, { at: new Date(rig.clock.now).toISOString() }),
+      );
       expect(await pc.cancelRemovalRequest('dev-2')).toBe('removed');
       // The vendor added the phone back under a new key: that old removal is not "already
       // removed" for it; there is simply nothing to cancel.
@@ -720,7 +727,9 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       );
       await phone.askToSend(ask);
       // The owner removes the (stolen) phone from the PC: its request goes, and so does its ask.
-      await pc.postRemoval(signedBy(device.secretKeyHex));
+      await pc.postRemoval(
+        signedBy(device.secretKeyHex, { at: new Date(rig.clock.now).toISOString() }),
+      );
       await pullAll(pc);
       expect(pc.removalRequested).toBeNull();
       expect(await pc.removalStatus('dev-1')).toEqual({ state: 'none' });
