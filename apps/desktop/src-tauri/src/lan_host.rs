@@ -187,17 +187,25 @@ fn firewall_add_args(exe: &str, first_port: u16, ports: u16) -> Result<String, S
     ))
 }
 
-/// The PowerShell that lists the enabled inbound rules naming this program, one `Action|Name` per
-/// line. Action values (`Allow`, `Block`) are enum names, not translated. The path is in single
-/// quotes, with any quote in it doubled.
+/// The environment variable that carries this program's path to PowerShell (review: no path text
+/// is ever parsed as code, whatever quotes it holds; PowerShell takes ‘ ’ ‚ ‛ as quotes too).
+const EXE_ENV: &str = "DAWA_LAN_EXE";
+
+/// The PowerShell that lists the enabled inbound rules naming this program (read from
+/// `$env:DAWA_LAN_EXE`), one `Action|Name` per line. Fixed text. Action values (`Allow`, `Block`)
+/// are enum names, not translated.
+const RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
+     Get-NetFirewallApplicationFilter -Program $env:DAWA_LAN_EXE | Get-NetFirewallRule | \
+     Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' } | \
+     ForEach-Object { \"$($_.Action)|$($_.DisplayName)\" }";
+
+/// The PowerShell arguments and environment that list the rules for `exe`: the script is fixed,
+/// the path goes only into the environment.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn rules_script(exe: &str) -> String {
-    let quoted = exe.replace('\'', "''");
-    format!(
-        "$ErrorActionPreference='SilentlyContinue'; \
-         Get-NetFirewallApplicationFilter -Program '{quoted}' | Get-NetFirewallRule | \
-         Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }} | \
-         ForEach-Object {{ \"$($_.Action)|$($_.DisplayName)\" }}"
+fn rules_command(exe: &str) -> ([&'static str; 4], (&'static str, String)) {
+    (
+        ["-NoProfile", "-NonInteractive", "-Command", RULES_SCRIPT],
+        (EXE_ENV, exe.to_string()),
     )
 }
 
@@ -229,16 +237,21 @@ pub fn firewall_state() -> FirewallState {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let run = || -> Option<FirewallState> {
-            let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+        let exe = match std::env::current_exe() {
+            Ok(p) => p.to_string_lossy().into_owned(),
+            Err(_) => return FirewallState::Missing,
+        };
+        let system = windows_system_dir();
+        let by_rules = || -> Option<FirewallState> {
             let ps = system_tool(
-                &windows_system_dir()?,
+                system.as_deref()?,
                 "WindowsPowerShell\\v1.0\\powershell.exe",
             )
             .ok()?;
+            let (args, (key, value)) = rules_command(&exe);
             let out = std::process::Command::new(ps)
-                .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(rules_script(&exe))
+                .args(args)
+                .env(key, value)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .ok()?;
@@ -247,7 +260,25 @@ pub fn firewall_state() -> FirewallState {
             }
             Some(classify(&String::from_utf8_lossy(&out.stdout)))
         };
-        run().unwrap_or(FirewallState::Unknown)
+        // Not known from the rules (no PowerShell, its firewall module missing): our rule by name,
+        // with netsh. Not known either: "missing", so the owner is asked as before (review).
+        let by_name = || -> Option<FirewallState> {
+            let netsh = system_tool(system.as_deref()?, "netsh.exe").ok()?;
+            let out = std::process::Command::new(netsh)
+                .args(["advfirewall", "firewall", "show", "rule"])
+                .arg(format!("name={FIREWALL_RULE}"))
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            Some(if out.status.success() {
+                FirewallState::Allowed
+            } else {
+                FirewallState::Missing
+            })
+        };
+        by_rules()
+            .or_else(by_name)
+            .unwrap_or(FirewallState::Missing)
     }
     #[cfg(not(windows))]
     {
@@ -261,17 +292,19 @@ pub enum AllowOutcome {
     Allowed,
     /// The owner chose "No" (or closed the prompt).
     Declined,
+    /// Windows' prompt from an earlier request is still open (this one asks nothing).
+    AlreadyAsking,
 }
 
 /// One prompt at a time (review S8).
 static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Adds the rule through one elevation prompt (Windows' "User Account Control"). An error when
-/// Windows could not ask, `netsh` failed, or a prompt is already open. Off Windows: nothing to do.
+/// Windows could not ask or `netsh` failed. Off Windows: nothing to do.
 pub fn allow_through_firewall(first_port: u16, ports: u16) -> Result<AllowOutcome, String> {
     use std::sync::atomic::Ordering;
     if ASKING.swap(true, Ordering::SeqCst) {
-        return Err("Windows is already asking".into());
+        return Ok(AllowOutcome::AlreadyAsking);
     }
     struct Done;
     impl Drop for Done {
@@ -419,15 +452,28 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_script_quotes_the_path() {
-        let s = rules_script(r"C:\Users\O'Brien\AppData\Local\DawaTill\DawaTill.exe");
-        assert!(s.contains(r"-Program 'C:\Users\O''Brien\AppData\Local\DawaTill\DawaTill.exe'"));
+    fn no_path_text_is_ever_parsed_by_powershell() {
+        // Every quote PowerShell honours, and the rest of what could end a string or run code.
+        for q in [
+            '\'', '"', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}', '`', '$', ';',
+        ] {
+            let exe =
+                format!(r"C:\Users\O{q}Brien{q}); calc; ({q}\AppData\Local\DawaTill\DawaTill.exe");
+            let (args, (key, value)) = rules_command(&exe);
+            assert_eq!(args[3], RULES_SCRIPT, "the script is fixed text");
+            assert!(!args.iter().any(|a| a.contains("Brien")), "{q}");
+            assert_eq!((key, value.as_str()), (EXE_ENV, exe.as_str()));
+        }
+        assert!(RULES_SCRIPT.contains("-Program $env:DAWA_LAN_EXE"));
     }
 
     #[test]
     fn one_prompt_at_a_time() {
         ASKING.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(allow_through_firewall(47820, 4).is_err());
+        assert_eq!(
+            allow_through_firewall(47820, 4),
+            Ok(AllowOutcome::AlreadyAsking)
+        );
         ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(allow_through_firewall(47820, 4), Ok(AllowOutcome::Allowed));
     }

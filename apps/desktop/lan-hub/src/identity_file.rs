@@ -38,22 +38,47 @@ pub fn load_scoped(file: &Path, scope: &str) -> std::io::Result<Identity> {
 /// Writes `text` to a temporary file beside `file` (this user only), syncs it, then renames it over
 /// `file`: a crash leaves the old file or the new one, never half of one (review S4).
 pub fn write_atomic(file: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = file.with_extension("tmp");
+    // A fresh, unguessable name, created new (never an existing file or a link someone left).
+    let tmp = file.with_file_name(format!(
+        ".{}.{:016x}.tmp",
+        file.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        random_u64()
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    {
+    let written = (|| {
         let mut f = opts.open(&tmp)?;
         restrict(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, file)?;
+    written?;
     restrict(file)
+}
+
+/// 64 random bits from the standard library's per-process random hash keys.
+fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    h.finish()
 }
 
 /// This user only. On Windows the app's data folder is in the user's own profile, which only that
@@ -113,8 +138,46 @@ mod tests {
         load_scoped(&file, "lic_A|k2").expect("load");
         assert!(file.exists());
         // No temporary file left behind.
-        assert!(!d.join("lan-hub-identity.tmp").exists());
+        assert_eq!(leftovers(&d), Vec::<String>::new());
         assert!(load_scoped(&file, "a\nscope:b").is_err());
+    }
+
+    fn leftovers(d: &Path) -> Vec<String> {
+        std::fs::read_dir(d)
+            .expect("dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_kept_file_whole_and_no_temporary_file() {
+        let d = dir("atomic");
+        let file = d.join("lan-hub-identity.txt");
+        let a = load_scoped(&file, "s").expect("load");
+        let before = std::fs::read_to_string(&file).expect("read");
+        // The rename cannot land (a directory stands where the file would go): the write fails,
+        // after its temporary file was written in full.
+        let blocked = d.join("blocked");
+        std::fs::create_dir_all(blocked.join("x")).expect("dir");
+        assert!(write_atomic(&blocked, "new").is_err());
+        assert_eq!(leftovers(&d), Vec::<String>::new());
+        // The kept file was never touched, and still loads.
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
+        assert_eq!(
+            load_scoped(&file, "s").expect("load").to_text(),
+            a.to_text()
+        );
+        // A temporary file a crash left behind changes nothing either.
+        std::fs::write(d.join(".lan-hub-identity.txt.0000000000000001.tmp"), "half").expect("w");
+        assert_eq!(
+            load_scoped(&file, "s").expect("load").to_text(),
+            a.to_text()
+        );
+        // Two writes in a row never reuse a temporary name.
+        write_atomic(&file, &before).expect("write");
+        write_atomic(&file, &before).expect("write");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
     }
 
     #[cfg(unix)]

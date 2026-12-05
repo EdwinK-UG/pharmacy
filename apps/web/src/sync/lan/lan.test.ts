@@ -971,9 +971,17 @@ describe('LAN sync service (ADR-027)', () => {
       expect(asked).toBe(1);
       expect(seenWhileAsking).toEqual(['asking']);
       expect(hub.status).toMatchObject({ mode: 'hub', firewall: 'declined' });
-      // "Try again" right after a "No": not asked again yet (no prompt loop).
-      await hub.allowFirewall();
-      expect(asked).toBe(1);
+      // "Try again" right after a "No": not asked again yet (no prompt loop), and said.
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      try {
+        await hub.allowFirewall();
+        expect(asked).toBe(1);
+        expect(hub.status.firewall).toBe('wait');
+        vi.advanceTimersByTime(5_000);
+        expect(hub.status.firewall).toBe('declined');
+      } finally {
+        vi.useRealTimers();
+      }
       await hub.stop();
       // The next start does not ask again by itself.
       const again = service(ph, pc, { shell, now: () => now });

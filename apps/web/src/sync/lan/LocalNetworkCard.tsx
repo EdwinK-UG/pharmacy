@@ -61,6 +61,11 @@ export function LocalNetworkCard() {
           </Button>
         </Banner>
       )}
+      {s.firewall === 'wait' && (
+        <p className="text-sm text-fg-2" data-testid="lan-firewall-wait">
+          Wait a moment, then press Try again.
+        </p>
+      )}
       {s.firewall === 'blocked' && (
         <Banner tone="low" data-testid="lan-firewall-blocked">
           Windows is blocking phones. Allow DawaTill in Windows Firewall.

@@ -47,10 +47,10 @@ export interface DesktopHub {
    */
   firewallStatus?(): Promise<FirewallStatus>;
   /**
-   * Adds the firewall rule through one Windows permission prompt: `allowed` or `declined`. Rejects
-   * when it could not be added (or a prompt is already open).
+   * Adds the firewall rule through one Windows permission prompt: `allowed`, `declined`, or
+   * `asking` (a prompt from an earlier request is still open). Rejects when it could not be added.
    */
-  allowFirewall?(): Promise<'allowed' | 'declined'>;
+  allowFirewall?(): Promise<'allowed' | 'declined' | 'asking'>;
 }
 
 function tauriInvoke(): RawInvoke | null {
@@ -110,7 +110,7 @@ export function desktopHub(): DesktopHub | null {
       (invoke('lan_network_identity') as Promise<string | null>).catch(() => null),
     firewallStatus: () =>
       (invoke('lan_firewall_status') as Promise<FirewallStatus>).catch(() => 'unknown' as const),
-    allowFirewall: () => invoke('lan_firewall_allow') as Promise<'allowed' | 'declined'>,
+    allowFirewall: () => invoke('lan_firewall_allow') as Promise<'allowed' | 'declined' | 'asking'>,
     store: {
       get: (key) => invoke('lan_store_get', { key }) as Promise<string | null>,
       list: (q) =>

@@ -97,13 +97,14 @@ pub fn lan_firewall_status() -> &'static str {
     firewall_state().as_str()
 }
 
-/// Adds the firewall rule through one Windows permission prompt: `allowed` or `declined`; an error
-/// when it could not be added (or a prompt is already open).
+/// Adds the firewall rule through one Windows permission prompt: `allowed`, `declined`, or `asking`
+/// (a prompt from an earlier request is still open); an error when it could not be added.
 #[tauri::command(async)]
 pub fn lan_firewall_allow() -> Result<&'static str, String> {
     Ok(match allow_through_firewall(DEFAULT_PORT, HUB_PORTS)? {
         AllowOutcome::Allowed => "allowed",
         AllowOutcome::Declined => "declined",
+        AllowOutcome::AlreadyAsking => "asking",
     })
 }
 

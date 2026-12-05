@@ -87,10 +87,11 @@ export interface LanStatus {
   problem: string | null;
   /**
    * Hub: Windows Firewall and the hub (ADR-027 §2a). `asking`: Windows is asking the owner now;
-   * `failed`: the rule could not be added; `blocked`: a rule blocks this program;
+   * `failed`: the rule could not be added; `blocked`: a rule blocks this program; `wait`: "Try
+   * again" pressed too soon after a "No" (said for a few seconds);
    * `declined`: the owner said no (phones may not reach the PC on some networks: "Try again").
    */
-  firewall: 'asking' | 'declined' | 'failed' | 'blocked' | null;
+  firewall: 'asking' | 'declined' | 'failed' | 'blocked' | 'wait' | null;
 }
 
 export const LAN_OFF: LanStatus = {
@@ -871,17 +872,28 @@ export class LanSyncService {
       this.publish({ firewall: 'declined' });
       return;
     }
-    if (retry && this.now() - lastFirewallNo < FIREWALL_RETRY_WAIT_MS) return;
+    const wait = FIREWALL_RETRY_WAIT_MS - (this.now() - lastFirewallNo);
+    if (retry && wait > 0) {
+      // Too soon after a "No": said, then "Try again" again (no prompt loop, review S8).
+      this.publish({ firewall: 'wait' });
+      setTimeout(() => {
+        if (this.status.firewall === 'wait') this.publish({ firewall: 'declined' });
+      }, wait);
+      return;
+    }
     this.publish({ firewall: 'asking' });
     // The line is on screen before Windows dims it with its prompt.
     await nextPaint();
     if (this.stopped) return;
-    let answer: 'allowed' | 'declined' | 'failed';
+    let answer: 'allowed' | 'declined' | 'asking' | 'failed';
     try {
       answer = await shell.allowFirewall();
     } catch {
       answer = 'failed';
     }
+    // Windows' prompt from an earlier request is still open (another window of the app): the
+    // owner answers that one.
+    if (answer === 'asking') return;
     if (answer === 'declined') lastFirewallNo = this.now();
     setFirewallDeclined(answer === 'declined');
     if (answer !== 'allowed') {
