@@ -5,6 +5,7 @@ import { SYNC_PATHS, type PullResponse } from '../cloud/protocol.js';
 import { chain } from '../cloud/testkit.js';
 import { SyncHttpError, asOpRelay } from '../cloud/transport.js';
 import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
+import { bufferedHubStore, memoryKvBackend } from './kv-store.js';
 import { lanClient, testHub, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
 
 async function setup(over: Partial<LanHubOptions> = {}) {
@@ -531,6 +532,105 @@ describe('LanHub: erasure (M2)', () => {
     expect((await hub.heads()).epoch).not.toBe(e1);
     expect((await hub.heads()).devices).toEqual({});
     expect(await hub.isStopped()).toBe(false);
+  });
+});
+
+describe('LanHub: a purge cut short is finished (review M-3)', () => {
+  /**
+   * A hub file whose commits can fail from the `failAt`-th on (a stop closing the writes, or a
+   * crash), and a hub on it; `restart` is a new hub on the same file and marks.
+   */
+  async function cutShort(phone02Batches: number) {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01', 'phone-02']);
+    const [, a, b] = ph.devices as [TestDevice, TestDevice, TestDevice];
+    const backend = memoryKvBackend();
+    const ctl = { commits: 0, failAt: null as number | null };
+    const failing = {
+      ...backend,
+      commit: (puts: Array<[string, string]>, deletes: string[]) => {
+        ctl.commits += 1;
+        if (ctl.failAt !== null && ctl.commits >= ctl.failAt) {
+          return Promise.reject(new Error('The local network was stopped'));
+        }
+        return backend.commit(puts, deletes);
+      },
+    };
+    const marks = memoryMarks();
+    const hubOn = () => testHub(ph, { store: bufferedHubStore(failing), marks });
+    const hub = hubOn();
+    const ta = await lanClient(hub, ph, a);
+    await ta.pushOnce(await chain('phone-01', 1, 2)); // seq 2: the patient record, erased later
+    const tb = await lanClient(hub, ph, b);
+    const bOps = await chain('phone-02', 1, phone02Batches);
+    for (const op of bOps) await tb.pushOnce([op]); // one batch each: several copy pages
+    const erasedData = [...backend.data.entries()].find(
+      ([k, v]) => k.startsWith('b:') && (JSON.parse(v) as { d: string }).d === 'phone-01',
+    )?.[1];
+    const ciphertext = (JSON.parse(erasedData as string) as { data: string }).data;
+    return { ph, a, b, backend, ctl, hub, hubOn, ciphertext };
+  }
+
+  /** The file after a restart and an upkeep: the erased batch is gone and never served. */
+  async function expectPurged(
+    t: Awaited<ReturnType<typeof cutShort>>,
+    phone02Batches: number,
+  ): Promise<void> {
+    t.ctl.failAt = null;
+    const hub = t.hubOn(); // the next service's hub on the same file
+    // A till's first pull (the hub's start) is never served the erased batch.
+    const page = await (await lanClient(hub, t.ph, t.b)).pullPage(null, { includeOwnAfterSeq: 0 });
+    expect(page.ops.filter((o) => o.deviceId === 'phone-01')).toEqual([]);
+    // Up to a page (64 batches) of phone-02's, from the start of its chain.
+    expect(page.ops.filter((o) => o.deviceId === 'phone-02').map((o) => o.seq)).toEqual(
+      Array.from({ length: Math.min(64, phone02Batches) }, (_, i) => i + 1),
+    );
+    await hub.heal(); // the upkeep
+    const { epoch, devices } = await hub.heads();
+    expect(devices).toEqual(phone02Batches ? { 'phone-02': phone02Batches } : {});
+    for (const [k, v] of t.backend.data) {
+      // No old ciphertext anywhere, and nothing of any other epoch.
+      expect(v.includes(t.ciphertext)).toBe(false);
+      if (k.startsWith('b:') || k.startsWith('r:')) expect(k.split(':')[1]).toBe(epoch);
+    }
+  }
+
+  for (const n of [130, 0]) {
+    it(`a stop at every write of the purge, then a restart (${n ? 'several copy pages' : 'nothing to copy'})`, async () => {
+      // How many writes a whole purge makes.
+      const whole = await cutShort(n);
+      const before = whole.ctl.commits;
+      await whole.hub.learnErasure([['phone-01', 2, 2]]);
+      const writes = whole.ctl.commits - before;
+      expect(writes).toBeGreaterThanOrEqual(n ? 4 : 2); // copy pages, the switch, the deletes
+      for (let k = 1; k <= writes; k++) {
+        const t = await cutShort(n);
+        t.ctl.failAt = t.ctl.commits + k;
+        await expect(t.hub.learnErasure([['phone-01', 2, 2]])).rejects.toThrow(/stopped/);
+        await expectPurged(t, n);
+      }
+    }, 120_000);
+  }
+
+  it('a pull never serves a batch covering a recorded erased op, whatever the file holds', async () => {
+    const t = await cutShort(2);
+    const tb = await lanClient(t.hub, t.ph, t.b);
+    expect((await tb.pullPage(null)).ops.some((o) => o.deviceId === 'phone-01')).toBe(true);
+    // The record changes behind the running hub's back (no purge has run yet).
+    await t.hub['opts'].marks.set('lan.erased', JSON.stringify({ 'phone-01': [[2, 2]] }));
+    const page = await tb.pullPage(null, { includeOwnAfterSeq: 0 });
+    expect(page.ops.filter((o) => o.deviceId === 'phone-01')).toEqual([]);
+    expect(page.more).toBe(false);
+  });
+
+  it('the record kept but no write after it: the next erasure call (nothing new) purges', async () => {
+    const t = await cutShort(3);
+    t.ctl.failAt = t.ctl.commits + 1;
+    await expect(t.hub.learnErasure([['phone-01', 2, 2]])).rejects.toThrow();
+    t.ctl.failAt = null;
+    // The same erasure learned again (its ops were not marked seen): purges now.
+    await t.hub.learnErasure([['phone-01', 2, 2]]);
+    expect((await t.hub.heads()).devices).toEqual({ 'phone-02': 3 });
+    expect([...t.backend.data.values()].some((v) => v.includes(t.ciphertext))).toBe(false);
   });
 });
 

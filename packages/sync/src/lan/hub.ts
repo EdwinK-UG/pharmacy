@@ -355,6 +355,11 @@ export class LanHub {
    */
   async handle(request: Request, ctx: { challenge: string }): Promise<Response> {
     try {
+      // At start, before anything is served: a purge cut short (a stop, a crash) is finished.
+      await (this.started ??= this.heal().catch((e: unknown) => {
+        this.started = null;
+        throw e;
+      }));
       return await this.route(request, ctx.challenge);
     } catch {
       return fail(500, 'server', 'The local relay failed');
@@ -864,8 +869,15 @@ export class LanHub {
     let ops = 0;
     let next = after.n;
     let full = false;
+    // Never served, whatever the file holds (defence in depth, review M-3): a batch covering a
+    // recorded erased op it does not mark scrubbed ends the page before it.
+    const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
     for (const row of rows.values()) {
       if (row.cursor > meta.head) break;
+      const sc = new Set(row.sc ?? []);
+      if (erasedIn(erased, row.d, row.f, row.to).some((sq) => !sc.has(sq))) {
+        return page(batches, next, false);
+      }
       if (
         batches.length >= SYNC_LIMITS.pullPageBatches ||
         (batches.length > 0 && (bytes + row.size > SYNC_LIMITS.pullPageBytes || ops >= limit))
@@ -1035,10 +1047,87 @@ export class LanHub {
       rec[device] = mergeRanges([...(rec[device] ?? []), [from, to]]);
       if (JSON.stringify(rec[device]) !== before) added = true;
     }
-    if (!added) return;
-    await this.opts.marks.set(MARK.erased, JSON.stringify(rec));
-    // Always, at once: the erased data must be gone (M8). Not counted by the full-hub guard.
-    await this.rollover({ seeded: true, reason: 'erasure' });
+    if (added) await this.opts.marks.set(MARK.erased, JSON.stringify(rec));
+    // At once: the erased data must be gone (M8). Not counted by the full-hub guard. Also when
+    // nothing was added: an earlier purge may have been cut short after the record was kept.
+    await this.heal();
+  }
+
+  /** The epoch and erasure record last found clean (no other epoch, nothing erased served). */
+  private healedFor: string | null = null;
+  private started: Promise<void> | null = null;
+
+  /**
+   * Finishes any purge cut short (review M-3): a stop or a crash part way through a rollover can
+   * leave the record kept but the erased batch still in the current epoch, a half-copied epoch,
+   * or the old epoch's rows after the switch. Idempotent; run at start, after each erasure, and on
+   * each upkeep: rows of any epoch but the current one are deleted, and a current epoch that still
+   * holds a batch covering a recorded erased op it does not mark scrubbed rolls over again.
+   */
+  async heal(): Promise<void> {
+    while (this.rolling) await this.rolling;
+    const m = await this.opts.store.get<Meta>('m');
+    if (!m) return;
+    const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
+    // A push never adds such a batch (it is refused), and other epochs' rows appear only with a
+    // rollover (a new epoch): one clean check per epoch and record is enough.
+    const key = `${m.epoch}|${JSON.stringify(erased)}`;
+    if (this.healedFor === key) return;
+    // Taken like a rollover: nothing copies into a new epoch while other epochs' rows are deleted.
+    let done: () => void = () => undefined;
+    this.rolling = new Promise<void>((r) => (done = r));
+    let dirty: boolean;
+    try {
+      for (const kind of ['b', 'r']) {
+        for (const range of [{ end: `${kind}:${m.epoch}:` }, { start: `${kind}:${m.epoch};` }]) {
+          for (;;) {
+            const keys = [
+              ...(
+                await this.opts.store.list({ prefix: `${kind}:`, ...range, limit: ROLL_PAGE })
+              ).keys(),
+            ];
+            if (keys.length === 0) break;
+            await this.opts.store.transaction((tx) => tx.delete(keys));
+          }
+        }
+      }
+      dirty = await this.servesErased(m.epoch, erased);
+    } finally {
+      this.rolling = null;
+      done();
+    }
+    if (dirty) {
+      await this.rollover({ seeded: true, reason: 'erasure' });
+      return this.heal();
+    }
+    this.healedFor = key;
+  }
+
+  /** Whether `epoch` holds a batch covering a recorded erased op it does not mark scrubbed. */
+  private async servesErased(epoch: string, erased: ErasedRecord): Promise<boolean> {
+    for (const [device, ranges] of Object.entries(erased)) {
+      if (ranges.length === 0) continue;
+      let start: string | undefined;
+      for (;;) {
+        const rows = await this.opts.store.list<RangeRow>({
+          prefix: rangePrefix(epoch, device),
+          ...(start !== undefined ? { start } : {}),
+          limit: ROLL_PAGE,
+        });
+        for (const [k, r] of rows) {
+          const f = Number(k.slice(rangePrefix(epoch, device).length));
+          const hit = erasedIn(erased, device, f, r.to);
+          if (hit.length === 0) continue;
+          const row = await this.opts.store.get<BatchRow>(batchKey(epoch, r.cursor));
+          const sc = new Set(row?.sc ?? []);
+          if (!row || hit.some((sq) => !sc.has(sq))) return true;
+        }
+        const last = [...rows.keys()].at(-1);
+        if (last === undefined || rows.size < ROLL_PAGE) break;
+        start = rangeKey(epoch, device, Number(last.slice(rangePrefix(epoch, device).length)) + 1);
+      }
+    }
+    return false;
   }
 
   /**

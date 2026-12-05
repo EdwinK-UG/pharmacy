@@ -102,7 +102,8 @@ export const LAN_FULL =
   'The local network is full. This device keeps syncing through the internet.';
 export const LAN_BAD_BATCH =
   'A change from the local network did not check out, so it was not used. This device keeps syncing through the internet.';
-export const LAN_START_FAILED = 'The local network could not start. It tries again on restart.';
+export const LAN_START_FAILED =
+  'The local network could not start. Close the app and open it again to try again.';
 /** How long a stop waits for a round or upkeep still running (their writes are refused anyway). */
 const STOP_WAIT_MS = 5_000;
 export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
@@ -706,6 +707,8 @@ export class LanSyncService {
       }
     }
     await this.learnErasures(hub);
+    // A purge a stop or a crash cut short is finished, every upkeep (review M-3).
+    await hub.heal();
     if (await this.ownRemoval()) this.turnOffHub();
   }
 
