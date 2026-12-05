@@ -26,7 +26,26 @@ import {
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
+import {
+  verifyRemovalAsk,
+  verifyRemovalNotice,
+  type Licence,
+  type RemovalNotice,
+  type RemovalReason,
+} from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
+import {
+  dropRemovalAsk,
+  keepRemovalAsk,
+  ledgerHeadOf,
+  pendingRemovalAsks,
+  readRemovedMark,
+  savedRemovalNotices,
+  writeRemovedMark,
+  type ChainHead,
+  type PendingRemovalAsk,
+  type RemovedMark,
+} from './remove-device.js';
 
 export interface SyncStatus {
   /** `off`: sync is not set up on this device (`reason` says why, in plain words). */
@@ -65,6 +84,34 @@ export interface LiveRelay extends OpRelay {
   checkHeads?(): Promise<HeadFinding[]>;
   /** What became of a pairing token this till registered (#88). */
   pairingStatus?(token: string): Promise<PairingStatus>;
+  /** Sends the owner's signed removal of a device, or this device's retirement (ADR-026). */
+  removeDevice?(
+    target: { deviceId: string; pubKey: string },
+    reason: RemovalReason,
+    /** `own`: retiring, this device's own head; `localView`: what this ledger holds of it. */
+    heads?: { own?: ChainHead; localView?: ChainHead | null },
+  ): Promise<RemovalNotice>;
+  /** The owners' removal notices this till has verified. */
+  removalNotices?(): RemovalNotice[];
+  /** Asks a broken or replaced device to send everything, then retire (ADR-026). */
+  askToSend?(
+    target: { deviceId: string; pubKey: string },
+    reason: 'broken' | 'replaced',
+    until: number,
+  ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }>;
+  /** Where the removal of a device stands at the cloud. */
+  removalStatus?(
+    deviceId: string,
+  ): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  >;
+  /**
+   * The ask to THIS device (on the last round) to send everything and retire, as the relay served
+   * it: unverified. Checked with `verifyRemovalAsk` before anything is done.
+   */
+  removalRequested?(): unknown;
 }
 
 const OFF: SyncStatus = {
@@ -142,9 +189,16 @@ export interface SyncServiceDeps {
    * re-issued it, e.g. to add a phone). Fetch and install the newest; true when it did.
    */
   onOldLicence?: () => Promise<boolean>;
+  /** The licence id, for the mark a removed device keeps (ADR-026). */
+  licenceId?: string;
+  /**
+   * The signed licence (its devices and keys): removal notices and asks are verified against it.
+   * Without it this device never locks or retires on the relay's word.
+   */
+  signed?: Pick<Licence, 'licenceId' | 'devices'>;
   /** The licence sync runs under: its removal bounds are checked against this ledger at start. */
   licence?: {
-    devices: ReadonlyArray<{ deviceId: string }>;
+    devices: ReadonlyArray<{ deviceId: string; pubKey?: string }>;
     removed?: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }>;
   };
 }
@@ -156,15 +210,31 @@ function batchError(err: unknown): { code: string } | null {
 }
 
 /** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
-function httpRefusal(err: unknown): { status: number; message: string } | null {
-  const e = err as { name?: string; status?: unknown; message?: unknown };
+function httpRefusal(
+  err: unknown,
+): { status: number; code: string; message: string; notice?: unknown } | null {
+  const e = err as {
+    name?: string;
+    status?: unknown;
+    code?: unknown;
+    message?: unknown;
+    notice?: unknown;
+  };
   return e?.name === 'SyncHttpError' && typeof e.status === 'number'
-    ? { status: e.status, message: String(e.message) }
+    ? { status: e.status, code: String(e.code), message: String(e.message), notice: e.notice }
     : null;
 }
 
 /** How often a till publishes and compares head beacons (ADR-026). */
 export const HEADS_EVERY_MS = 10 * 60_000;
+
+/** Shown on a device the owner removed (or retired) in the app (ADR-026). */
+export const OWNER_REMOVED_MESSAGE =
+  'This device was removed from the pharmacy, so it can no longer sync. Any sales made here and never sent are lost.';
+
+/** The relay refused this device as removed but showed no notice that verifies (ADR-026). */
+export const UNPROVEN_REMOVAL_MESSAGE =
+  'The cloud refused this device as removed, but showed no valid removal. Selling goes on here. Contact support.';
 
 /** Shown on a device the vendor removed from the licence (ADR-025 §7, licence cut-off). */
 export const REMOVED_DEVICE_MESSAGE =
@@ -248,7 +318,14 @@ export class SyncService {
         ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
       });
       if (report.inserted > 0 && !replayPending) for (const l of changeListeners) l();
-      if (!report.blocked) await this.checkHeadsIfDue();
+      if (!report.blocked && this.deps.relay.removalRequested?.()) {
+        // Only once it verifies (signed by an older device, for this key, in time): see there.
+        if (await this.answerRemoval()) return;
+      }
+      if (!report.blocked) {
+        await this.recordRemovalOutcomes();
+        await this.checkHeadsIfDue();
+      }
     } catch (err) {
       const batch = batchError(err);
       if (batch) {
@@ -271,7 +348,25 @@ export class SyncService {
         return;
       }
       const refusal = httpRefusal(err);
-      if (refusal?.status === 423) {
+      if (refusal?.code === 'device_removed') {
+        // The relay says this device was removed (ADR-026). It locks only on a signed notice for
+        // its own key that verifies here: a relay cannot stop a till selling on its own word.
+        const own = this.verifiedOwnNotice(refusal.notice);
+        if (own) {
+          this.markRemoved(own.by === this.deps.deviceId ? 'retired' : 'removed');
+          publish({
+            state: 'idle',
+            offline: false,
+            block: { reason: 'licence', message: OWNER_REMOVED_MESSAGE },
+          });
+        } else {
+          publish({
+            state: 'idle',
+            offline: false,
+            block: { reason: 'licence', message: UNPROVEN_REMOVAL_MESSAGE },
+          });
+        }
+      } else if (refusal?.status === 423) {
         // The vendor is removing (or re-signing) this device's place on the licence (ADR-026):
         // its requests wait; the next rounds try again by themselves.
         publish({
@@ -320,9 +415,15 @@ export class SyncService {
    */
   async checkHeldBeyondRemoval(): Promise<void> {
     const licence = this.deps.licence;
-    if (!licence?.removed?.length) return;
     try {
-      const held = await heldBeyondRemoval(this.deps.db as never, licence);
+      // The owners' notices kept from earlier rounds count too (they bound a key like the licence).
+      const notices = await this.keptNotices();
+      if (!licence?.removed?.length && notices.length === 0) return;
+      const held = await heldBeyondRemoval(
+        this.deps.db as never,
+        licence ?? { devices: [] },
+        notices,
+      );
       if (held.length === 0) return;
       const n = held.reduce((sum, h) => sum + h.count, 0);
       publish({
@@ -409,6 +510,227 @@ export class SyncService {
       .executeTakeFirst();
     const since = row ? Date.parse(row.value) : NaN;
     return Number.isFinite(since) ? Math.max(0, (this.deps.now ?? Date.now)() - since) : 0;
+  }
+
+  private ownKey(): string | undefined {
+    return this.deps.signed?.devices.find((d) => d.deviceId === this.deps.deviceId)?.pubKey;
+  }
+
+  /** A removal notice that verifies against the licence for THIS device's key; else null. */
+  private verifiedOwnNotice(input: unknown): RemovalNotice | null {
+    const signed = this.deps.signed;
+    const key = this.ownKey();
+    if (!signed || !key || input === undefined) return null;
+    const v = verifyRemovalNotice(input, signed);
+    return v.ok && v.notice.deviceId === this.deps.deviceId && v.notice.pubKey === key
+      ? v.notice
+      : null;
+  }
+
+  /** Notices kept in the ledger, verified again against the licence (bounds for other keys). */
+  private async keptNotices(): Promise<RemovalNotice[]> {
+    const signed = this.deps.signed;
+    if (!signed) return [];
+    const out: RemovalNotice[] = [];
+    for (const n of await savedRemovalNotices(this.deps.db)) {
+      const v = verifyRemovalNotice(n, signed);
+      if (v.ok) out.push(v.notice);
+    }
+    return out;
+  }
+
+  /** Devices of the licence other than this one that are not removed (by a verified notice). */
+  private othersStaying(): number {
+    const removed = new Set(
+      (this.deps.relay.removalNotices?.() ?? []).map((n) => `${n.deviceId}|${n.pubKey}`),
+    );
+    return (this.deps.signed?.devices ?? []).filter(
+      (d) => d.deviceId !== this.deps.deviceId && !removed.has(`${d.deviceId}|${d.pubKey}`),
+    ).length;
+  }
+
+  /** Keeps the "removed" mark on this device's key (a retirement stays a retirement). */
+  private markRemoved(how: RemovedMark['how']): void {
+    const licenceId = this.deps.licenceId;
+    const pubKey = this.ownKey();
+    if (!licenceId || !pubKey || readRemovedMark(licenceId, this.deps.deviceId, pubKey)) return;
+    writeRemovedMark({
+      licenceId,
+      deviceId: this.deps.deviceId,
+      pubKey,
+      how,
+      at: new Date((this.deps.now ?? Date.now)()).toISOString(),
+    });
+  }
+
+  /**
+   * The owner removes another device (ADR-026): the signed notice goes to the cloud, which blocks
+   * that device at once. Its bound is never below what this ledger already holds of that device.
+   * Returns the notice the cloud holds. Throws when the cloud refuses it.
+   */
+  async removeDevice(
+    target: { deviceId: string; pubKey: string },
+    reason: Exclude<RemovalReason, 'retired'>,
+  ): Promise<RemovalNotice> {
+    if (this.stopped || !this.deps.relay.removeDevice) {
+      throw new Error('Sync is not running on this device, so it cannot remove another one.');
+    }
+    if (target.deviceId === this.deps.deviceId) {
+      throw new Error('Use Retire this device to remove the device you are on.');
+    }
+    const localView = await ledgerHeadOf(this.deps.db, target.deviceId);
+    const notice = await this.deps.relay.removeDevice(target, reason, { localView });
+    this.nudge();
+    return notice;
+  }
+
+  /**
+   * Retire this device (ADR-026): everything it holds is sent first, then the notice bounds it at
+   * its own last change (its ledger, not the relay's word), so nothing is lost. Refused while
+   * changes still wait (offline), and on the last device. Afterwards this device can no longer
+   * sync; the app shows the "retired" screen.
+   */
+  async retire(): Promise<RemovalNotice> {
+    const pubKey = this.ownKey();
+    if (this.stopped || !this.deps.relay.removeDevice || !pubKey) {
+      throw new Error('Sync is not running on this device.');
+    }
+    if (this.othersStaying() === 0) {
+      throw new Error('This is the only device of the pharmacy, so it cannot be retired.');
+    }
+    await this.run();
+    const notice = await this.retireAtOwnHead(pubKey);
+    this.markRemoved('retired');
+    return notice;
+  }
+
+  /** Signs and sends this device's retirement at its own last change, once nothing waits. */
+  private async retireAtOwnHead(pubKey: string): Promise<RemovalNotice> {
+    const remove = this.deps.relay.removeDevice;
+    if (!remove) throw new Error('Sync is not running on this device.');
+    const waiting = await this.engine.pendingCount();
+    if (waiting > 0 || status.offline) {
+      throw new Error(
+        `${String(waiting)} change${waiting === 1 ? ' is' : 's are'} not sent yet. Connect to the internet, press Sync now, then try again.`,
+      );
+    }
+    // Read last, right before signing: a change made after this is not in the bound.
+    const own = (await ledgerHeadOf(this.deps.db, this.deps.deviceId)) ?? { seq: 0, hash: '' };
+    return remove.call(this.deps.relay, { deviceId: this.deps.deviceId, pubKey }, 'retired', {
+      own,
+    });
+  }
+
+  private answering = false;
+
+  /**
+   * The owner asked this device to send everything before it is removed (broken or replaced,
+   * ADR-026). Acted on only if the ask verifies: signed by a listed device that may remove this
+   * one, for this key, not expired; never on the last device; never while a cart is open (the next
+   * round, still within the ask's time). The round that saw it has just pushed; once nothing waits,
+   * this device retires itself at its own last change, so every sale it made reaches the others.
+   * Returns true when it retired.
+   */
+  private async answerRemoval(): Promise<boolean> {
+    const ask = this.deps.relay.removalRequested?.();
+    const signed = this.deps.signed;
+    const pubKey = this.ownKey();
+    if (this.answering || this.stopped || !ask || !signed || !pubKey) return false;
+    const v = verifyRemovalAsk(ask, signed, (this.deps.now ?? Date.now)());
+    if (!v.ok || v.ask.deviceId !== this.deps.deviceId || v.ask.pubKey !== pubKey) return false;
+    if (this.othersStaying() === 0 || cartIsOpen()) return false;
+    this.answering = true;
+    try {
+      await this.retireAtOwnHead(pubKey);
+      this.markRemoved('removed_synced');
+      publish({
+        state: 'idle',
+        block: {
+          reason: 'licence',
+          message:
+            'The pharmacy owner removed this device. It sent all its sales first, so nothing was lost.',
+        },
+      });
+      return true;
+    } catch {
+      // Not now (a change still waits, offline): the next round, or the owner's device, settles it.
+      return false;
+    } finally {
+      this.answering = false;
+    }
+  }
+
+  /** Asks a device added after this one to send everything, then retire (ADR-026). */
+  async askToSend(
+    target: { deviceId: string; pubKey: string },
+    reason: 'broken' | 'replaced',
+    until: number,
+  ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }> {
+    if (this.stopped || !this.deps.relay.askToSend) {
+      throw new Error('Sync is not running on this device, so it cannot remove another one.');
+    }
+    return this.deps.relay.askToSend(target, reason, until);
+  }
+
+  /**
+   * Keeps an ask this device sent until its outcome is seen: the owner's removal is then recorded
+   * even if the dialog was closed during the wait.
+   */
+  async rememberRemovalAsk(ask: PendingRemovalAsk): Promise<void> {
+    await keepRemovalAsk(this.deps.db, ask);
+  }
+
+  /**
+   * After a round: an ask this device sent whose device is now removed (a verified notice) is
+   * recorded as the owner's removal; one past its time with no removal is dropped.
+   */
+  private async recordRemovalOutcomes(): Promise<void> {
+    try {
+      const asks = await pendingRemovalAsks(this.deps.db);
+      if (asks.length === 0) return;
+      const notices = this.deps.relay.removalNotices?.() ?? [];
+      const now = (this.deps.now ?? Date.now)();
+      for (const a of asks) {
+        const n = notices.find((x) => x.deviceId === a.deviceId && x.pubKey === a.pubKey);
+        if (n) {
+          await this.deps.bus.dispatch(
+            {
+              type: 'sync.device_removed',
+              payload: {
+                deviceId: a.deviceId,
+                pubKey: a.pubKey,
+                reason: a.reason,
+                lastSeq: n.lastSeq,
+                removedAt: n.at,
+              },
+            },
+            a.ctx,
+          );
+          await dropRemovalAsk(this.deps.db, a.deviceId);
+        } else if (now > a.until) {
+          await dropRemovalAsk(this.deps.db, a.deviceId);
+        }
+      }
+    } catch {
+      // The next round tries again.
+    }
+  }
+
+  /** Where the removal of a device stands at the cloud. */
+  async removalStatus(
+    deviceId: string,
+  ): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  > {
+    if (this.stopped || !this.deps.relay.removalStatus) return { state: 'none' };
+    return this.deps.relay.removalStatus(deviceId);
+  }
+
+  /** The owners' removal notices this till holds (verified), for the Devices screen. */
+  removalNotices(): RemovalNotice[] {
+    return this.stopped ? [] : (this.deps.relay.removalNotices?.() ?? []);
   }
 
   /** What became of a pairing token this till showed (#88), or null without a relay. */

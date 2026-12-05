@@ -102,6 +102,7 @@ import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
+import { RemovedGate } from './sync/RemovedGate.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
@@ -169,13 +170,15 @@ export function App() {
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
-          <SyncProvider>
-            <BackgroundServices>
-              <AuthProvider>
-                <AppShell />
-              </AuthProvider>
-            </BackgroundServices>
-          </SyncProvider>
+          <RemovedGate>
+            <SyncProvider>
+              <BackgroundServices>
+                <AuthProvider>
+                  <AppShell />
+                </AuthProvider>
+              </BackgroundServices>
+            </SyncProvider>
+          </RemovedGate>
         </LicenceGate>
       </LicenceProvider>
     </ToastProvider>

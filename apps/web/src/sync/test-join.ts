@@ -58,3 +58,39 @@ export async function joinTestDevice(input: {
   await input.post(JSON.stringify(input.current));
   return 'posted-again';
 }
+
+/**
+ * What a device does once the cloud took an owner's removal notice, on a TEST build (ADR-016):
+ * re-sign the test licence without the removed device, with the notice's bound, in place of the
+ * vendor, and hand it to the relay. The device that removed another installs it too; a device that
+ * retired itself only hands it over (it is locked from now on). Never on a real licence.
+ */
+export async function removeTestDevice(input: {
+  current: Licence;
+  notice: { deviceId: string; pubKey: string; lastSeq: number; lastHash: string };
+  nowMs: number;
+  /** Absent for a device retiring itself. */
+  install?: (licenceJson: string) => Promise<void>;
+  post: (licenceJson: string) => Promise<void>;
+}): Promise<'removed' | 'not-test'> {
+  const { claimsTestLicence } = await import('@dawa/licensing');
+  if (!claimsTestLicence(input.current)) return 'not-test';
+  const listed = input.current.devices.some(
+    (d) => d.deviceId === input.notice.deviceId && d.pubKey === input.notice.pubKey,
+  );
+  let json = JSON.stringify(input.current);
+  if (listed) {
+    const { issueTestLicenceWithoutDevice } = await import('@dawa/licensing/test-issuer');
+    json = JSON.stringify(
+      issueTestLicenceWithoutDevice(
+        input.current,
+        input.notice.deviceId,
+        { lastSeq: input.notice.lastSeq, lastHash: input.notice.lastHash },
+        input.nowMs,
+      ),
+    );
+    if (input.install) await input.install(json);
+  }
+  await input.post(json);
+  return 'removed';
+}

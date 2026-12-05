@@ -1063,6 +1063,22 @@ export const SyncDeviceCodeShownPayloadSchema = z.object({
   pairingIssued: z.boolean(),
 });
 
+/**
+ * The owner removed a device in the app (ADR-026), or a device retired itself: the signed notice
+ * was taken by the cloud, which blocks that device. The vendor's licence revision follows.
+ */
+export const SyncDeviceRemovedPayloadSchema = z.object({
+  deviceId: z.string().min(1),
+  pubKey: z.string().regex(/^[0-9a-f]{64}$/),
+  reason: z.enum(['lost', 'broken', 'replaced', 'retired']),
+  /**
+   * Its last change the cloud holds: changes it made after this are refused everywhere. 0 for a
+   * retirement (recorded before it sends its last changes, this one included).
+   */
+  lastSeq: z.number().int().min(0),
+  removedAt: z.string().min(1),
+});
+
 /** Health details or purchase history were opened on screen. One op per opening, no values. */
 export const PatientAccessedPayloadSchema = z.object({
   patientId: z.string().min(1),
@@ -1208,6 +1224,7 @@ export const OP_PAYLOAD_SCHEMAS = {
   'patient.consent_recorded': PatientConsentRecordedPayloadSchema,
   'patient.accessed': PatientAccessedPayloadSchema,
   'sync.device_code_shown': SyncDeviceCodeShownPayloadSchema,
+  'sync.device_removed': SyncDeviceRemovedPayloadSchema,
   'patient.contacted': PatientContactedPayloadSchema,
   'patient.erased': PatientErasedPayloadSchema,
   'prescription.recorded': PrescriptionRecordedPayloadSchema,

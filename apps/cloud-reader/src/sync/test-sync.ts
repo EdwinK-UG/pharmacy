@@ -13,6 +13,7 @@ import {
   memoryStateStore,
   syncRequestBinding,
   toB64u,
+  type CloudInit,
   type CloudSyncTransport,
   type CloudTransportOptions,
 } from '@dawa/sync';
@@ -226,6 +227,8 @@ export interface SyncRig {
     syncKey: Uint8Array,
     licence?: string,
     over?: Partial<CloudTransportOptions>,
+    /** Extra `init` input (saved removal notices, a callback). */
+    init?: Partial<CloudInit>,
   ): Promise<CloudSyncTransport>;
 }
 
@@ -311,7 +314,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
     },
     send,
     req,
-    async client(deviceId, syncKey, licence = syncLicence(), over = {}) {
+    async client(deviceId, syncKey, licence = syncLicence(), over = {}, extra = {}) {
       const t = createCloudTransport({
         baseUrl: 'https://reader.test',
         state: memoryStateStore(),
@@ -337,6 +340,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
         licenceJson: licence,
         licence: parsed,
         deviceId,
+        ...extra,
         signer: (purpose, bind) =>
           Promise.resolve(
             createDeviceProof({

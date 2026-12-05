@@ -40,6 +40,12 @@ export const SYNC_PATHS = {
   wipe: '/v1/sync/wipe',
   /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
   blobs: '/v1/sync/blobs',
+  /** `POST removal`: an owner's signed notice removing a device (ADR-026); it is blocked at once. */
+  removal: '/v1/sync/removal',
+  /** `POST removal/ask`: ask a broken or replaced device to send everything, then retire. */
+  removalAsk: '/v1/sync/removal/ask',
+  /** `POST removal/status`: where a removal stands (removed with its notice, waiting, none). */
+  removalStatus: '/v1/sync/removal/status',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
@@ -468,6 +474,10 @@ export type SyncErrorCode =
   | 'revision_conflict'
   /** The removed device's stated last op is not the relay's head of it (409, with the head). */
   | 'removal_bound'
+  /** The owner removed this device in the app (423): it can no longer sync. */
+  | 'device_removed'
+  /** `POST removal` refused: the notice does not verify, breaks who-may-remove-whom, or the last device. */
+  | 'removal_refused'
   | 'not_enabled'
   | 'server';
 
@@ -479,6 +489,8 @@ export interface SyncErrorBody {
     /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
     highHash?: string;
     head?: string;
+    /** With `device_removed`: the signed notice that removed this key (verify before acting). */
+    notice?: unknown;
   };
 }
 
@@ -503,6 +515,16 @@ export interface PullResponse {
   more: boolean;
   /** The tenant's newest cursor. */
   head: string;
+  /**
+   * The owners' removal notices the relay holds (ADR-026), as signed: each till verifies them
+   * against its own licence and refuses the removed keys' ops beyond their bounds.
+   */
+  removals?: unknown[];
+  /**
+   * The owner's signed ask to THIS device to send everything it holds, then retire (ADR-026).
+   * The till verifies it (`verifyRemovalAsk`) before it does anything.
+   */
+  removing?: unknown;
 }
 
 export interface HeadsResponse {

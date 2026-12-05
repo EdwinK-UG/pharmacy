@@ -3,7 +3,7 @@
  * lists, and "Add a phone or another computer".
  */
 import { listSyncConflicts } from '@dawa/core';
-import type { Licence } from '@dawa/licensing';
+import { mayRemoveDevice, type Licence } from '@dawa/licensing';
 import type { PairingStatus } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderSVG } from 'uqr';
@@ -15,6 +15,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
+import { RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
 import {
@@ -28,6 +29,7 @@ import { actorId } from '../auth/session.js';
 
 interface DeviceRow {
   deviceId: string;
+  pubKey: string;
   activatedAt: string | null;
   lastSeenMs: number | null;
 }
@@ -139,6 +141,7 @@ export function DevicesView() {
       setRows(
         (l?.devices ?? []).map((d) => ({
           deviceId: d.deviceId,
+          pubKey: d.pubKey,
           activatedAt: d.activatedAt,
           lastSeenMs: seen.get(d.deviceId) ?? null,
         })),
@@ -147,6 +150,17 @@ export function DevicesView() {
   }, [status?.licenceId, sync.lastSyncedAt]);
 
   const available = licence !== null && licenceIncludesSync(licence);
+  const [removing, setRemoving] = useState<DeviceRow | null>(null);
+  const [retiring, setRetiring] = useState(false);
+  // Removing a device is the owner's (ADR-026); the command layer checks it again.
+  const isOwner = auth.user?.role === 'owner' && sync.state !== 'off';
+  // Devices the owner removed here or on another device: the cloud already blocks them.
+  const removedHere = useMemo(
+    () => new Set((getSyncService()?.removalNotices() ?? []).map((n) => n.deviceId)),
+    // Refreshed after each round (notices come with the pulled changes) and after a removal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sync.lastSyncedAt, removing],
+  );
   const d = describeSyncStatus(sync, now);
 
   return (
@@ -181,6 +195,16 @@ export function DevicesView() {
           </Banner>
         )}
         <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
+        {isOwner && available && licence && (licence.devices.length ?? 0) > 1 && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="retire-device"
+            onClick={() => setRetiring(true)}
+          >
+            Retire this device
+          </Button>
+        )}
         {sync.offline && sync.detail && (
           <p className="text-xs text-fg-3" data-testid="sync-detail">
             Last error: {sync.detail}
@@ -253,11 +277,49 @@ export function DevicesView() {
                   ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
                   : 'No changes received yet'}
               </span>
+              {removedHere.has(r.deviceId) ? (
+                <span
+                  className="w-full text-xs text-fg-2"
+                  data-testid={`device-removed-${r.deviceId}`}
+                >
+                  Removed: it can no longer sync. DawaTill will free its seat.
+                </span>
+              ) : (
+                isOwner &&
+                licence &&
+                r.deviceId !== deviceId &&
+                deviceId &&
+                (mayRemoveDevice(licence, deviceId, r, 'lost').ok ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid={`remove-device-${r.deviceId}`}
+                    onClick={() => setRemoving(r)}
+                  >
+                    Remove this device
+                  </Button>
+                ) : (
+                  <span className="w-full text-xs text-fg-3">
+                    Added before this device: remove it from the device itself (Retire this device),
+                    or ask DawaTill.
+                  </span>
+                ))
+              )}
             </li>
           ))}
         </ul>
       </section>
 
+      {removing && licence && (
+        <RemoveDeviceModal licence={licence} target={removing} onClose={() => setRemoving(null)} />
+      )}
+      {retiring && licence && deviceId && (
+        <RetireDeviceModal
+          licence={licence}
+          deviceId={deviceId}
+          onClose={() => setRetiring(false)}
+        />
+      )}
       {adding && licence && (
         <AddDeviceModal
           licence={licence}

@@ -2368,6 +2368,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'sync.device_removed': {
+      // The op itself is the record (audit view); the cloud and the licence do the removing.
+      validateOpPayload('sync.device_removed', op.payload);
+      return;
+    }
+
     case 'patient.accessed': {
       // The op itself is the record (audit view). No projection holds it.
       validateOpPayload('patient.accessed', op.payload);

@@ -72,6 +72,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'patient.consent_recorded': 'patients',
   'patient.accessed': 'patients',
   'sync.device_code_shown': 'settings',
+  'sync.device_removed': 'settings',
   'patient.contacted': 'patients',
   'patient.erased': 'patients',
   'prescription.recorded': 'patients',
@@ -265,6 +266,12 @@ export function describeOp(type: string, payload: unknown): string {
     case 'sync.device_code_shown': {
       const c = p as LedgerOpPayloadMap['sync.device_code_shown'];
       return `Showed the code to add a phone or another computer${c.keyCreated ? ' (the sync key was made)' : ''}${c.pairingIssued ? '' : ' (no pairing token: offline)'}`;
+    }
+    case 'sync.device_removed': {
+      const c = p as LedgerOpPayloadMap['sync.device_removed'];
+      return c.reason === 'retired'
+        ? `Retired this device (${c.deviceId}): it sent everything, then stopped`
+        : `Removed device ${c.deviceId} (${c.reason}); its changes after ${String(c.lastSeq)} are refused`;
     }
     case 'patient.contacted': {
       const c = p as LedgerOpPayloadMap['patient.contacted'];

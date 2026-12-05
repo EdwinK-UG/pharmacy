@@ -92,6 +92,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         deviceId: handle.deviceId,
         relay,
         licence,
+        licenceId: licence.licenceId,
+        signed: licence,
         onOldLicence: async () => {
           // The cloud gives the newer revision to a till that proves it holds an older one (#88).
           const { fetchNewerLicence } = await import('./cloud-relay.js');

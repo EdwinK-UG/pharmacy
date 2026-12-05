@@ -4,7 +4,13 @@
  * once a licence with cloud sync and the sync key are on this device.
  */
 import { isScrubPlaceholder } from '@dawa/core';
-import { createDeviceProof, verifyLicence, type LicenceDevice } from '@dawa/licensing';
+import {
+  createDeviceProof,
+  REMOVAL_ASK_MAX_MS,
+  signRemovalAsk,
+  verifyLicence,
+  type LicenceDevice,
+} from '@dawa/licensing';
 import {
   asOpRelay,
   createCloudTransport,
@@ -20,6 +26,7 @@ import {
   type HeadFinding,
 } from '@dawa/sync';
 import { ledgerHeads } from './heads.js';
+import { saveRemovalNotice, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -128,7 +135,11 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // can reach 256 MB (#98).
     spool: opfsOrMemorySpool,
   });
+  const { db } = await getAppLedger();
   await transport.init({
+    // Removal notices verified before (ADR-026): enforced from the start; new ones are kept.
+    savedNotices: await savedRemovalNotices(db).catch(() => []),
+    onNotice: (n) => void saveRemovalNotice(db, n).catch(() => undefined),
     syncKey: ctx.syncKey,
     licenceJson: ctx.licenceJson,
     licence: ctx.licence,
@@ -167,6 +178,41 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       return findings;
     },
     pairingStatus: (token) => transport.pairingStatus(token),
+    removeDevice: (target, reason, heads) =>
+      sendRemovalNotice({
+        transport,
+        licenceId: ctx.licence.licenceId,
+        by: ctx.deviceId,
+        secretKeyHex: getDeviceKeys().secretKeyHex,
+        target,
+        reason,
+        now: Date.now,
+        ...(heads?.own ? { own: heads.own } : {}),
+        ...(heads?.localView !== undefined ? { localView: heads.localView } : {}),
+      }),
+    removalNotices: () => transport.removalNotices(),
+    // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
+    askToSend: (target, reason, until) => {
+      const now = Date.now();
+      return transport.askToSend(
+        signRemovalAsk(
+          {
+            v: 1,
+            kind: 'ask',
+            licenceId: ctx.licence.licenceId,
+            deviceId: target.deviceId,
+            pubKey: target.pubKey,
+            reason,
+            by: ctx.deviceId,
+            at: new Date(now).toISOString(),
+            until: new Date(Math.min(until, now + REMOVAL_ASK_MAX_MS)).toISOString(),
+          },
+          getDeviceKeys().secretKeyHex,
+        ),
+      );
+    },
+    removalStatus: (deviceId) => transport.removalStatus(deviceId),
+    removalRequested: () => transport.removalRequested,
   };
 }
 
