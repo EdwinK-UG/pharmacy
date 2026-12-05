@@ -319,10 +319,15 @@ export async function verifyRekey(
   return { ok: true, message: m };
 }
 
-/** The keys the message's own (verified, not settled) notices remove; null for a bad notice. */
+/**
+ * The keys the message's own (verified, not settled) notices remove; null for a bad notice.
+ * `settled`, when given, collects the keys of notices whose device this licence no longer lists
+ * (the vendor's revision dropped it): removed for good, though the notice cannot be checked now.
+ */
 function carriedRemovals(
   m: RekeyMessage,
   ctx: { licence: { licenceId: string; devices: Devices }; nowMs: number },
+  settled?: Set<string>,
 ): Set<string> | null {
   const noticed = new Set<string>();
   for (const n of m.notices) {
@@ -330,8 +335,12 @@ function carriedRemovals(
     if (!v.ok) {
       // A notice whose device (or signer) this licence no longer lists, or lists again, was
       // settled by a later vendor revision: it says nothing now. Anything else is a bad message.
-      if (UNLISTED.has(v.reason)) continue;
-      return null;
+      if (!UNLISTED.has(v.reason)) return null;
+      if (v.reason === 'target_not_listed') {
+        const t = n as { deviceId?: unknown; pubKey?: unknown };
+        settled?.add(`${String(t.deviceId)}|${String(t.pubKey)}`);
+      }
+      continue;
     }
     // Dated more than a day ahead of this till: never supersedable, so not taken (#128 S7).
     if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) return null;
@@ -351,8 +360,10 @@ export type RekeyChainCheck =
  *    and every notice any message in the chain carries); a chain that ends in such a handoff is
  *    `chain_incomplete` (a relay cut it short, or the next rekey has not happened yet): nothing is
  *    switched and the till waits for the next link, giving `tipKid` to ask from;
- *  - an earlier handoff may have given its key to a device removed later only if a later message
- *    of the chain carries that device's notice and leaves it out.
+ *  - an earlier handoff may have given its key to a device removed later: the device holds only
+ *    that earlier key, which nothing is written under once the chain is followed. How the till
+ *    knows of the removal does not matter (its own notice, a licence bound, a notice the chain
+ *    carries, or one the vendor's revision has settled since): the final key decides (#128 M4).
  * A message for an earlier key id is skipped (a replay). Returns the messages to follow, in order.
  */
 export async function verifyRekeyChain(
@@ -377,24 +388,13 @@ export async function verifyRekeyChain(
     kid = v.message.newKid;
   }
   if (messages.length === 0) return { ok: false, reason: replays > 0 ? 'replay' : 'no_message' };
-  const carried = messages.map((m) => carriedRemovals(m, ctx) ?? new Set<string>());
-  const everCarried = new Set(carried.flatMap((c) => [...c]));
-  const known = (key: string, d: string, k: string) => everCarried.has(key) || ctx.removed(d, k);
-  for (let i = 0; i < messages.length; i += 1) {
-    const last = i === messages.length - 1;
-    for (const r of (messages[i] as RekeyMessage).to) {
-      const key = `${r.d}|${r.k}`;
-      if (!known(key, r.d, r.k)) continue;
-      if (last) return { ok: false, reason: 'chain_incomplete', tipKid: kid };
-      // Taken away later in this very chain, by a message that carries its removal.
-      const takenAway = messages
-        .slice(i + 1)
-        .some(
-          (later, j) =>
-            carried[i + 1 + j]?.has(key) && !later.to.some((x) => `${x.d}|${x.k}` === key),
-        );
-      if (!takenAway) return { ok: false, reason: 'coverage' };
-    }
+  // Every removal this till knows of: its own (notices, bounds) and the chain's, settled or not.
+  const everCarried = new Set<string>();
+  for (const m of messages)
+    for (const k of carriedRemovals(m, ctx, everCarried) ?? []) everCarried.add(k);
+  const tip = messages[messages.length - 1] as RekeyMessage;
+  if (tip.to.some((r) => everCarried.has(`${r.d}|${r.k}`) || ctx.removed(r.d, r.k))) {
+    return { ok: false, reason: 'chain_incomplete', tipKid: kid };
   }
   return { ok: true, messages };
 }

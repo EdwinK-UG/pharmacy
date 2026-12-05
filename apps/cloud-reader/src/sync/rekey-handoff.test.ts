@@ -111,6 +111,8 @@ async function till(
     notices?: RemovalNotice[];
     licence?: string;
     over?: Partial<CloudTransportOptions>;
+    /** Pass the licence's `removed` list as bounds, as the app does. */
+    bounds?: boolean;
   } = {},
 ): Promise<Till> {
   const stored: Uint8Array[] = [];
@@ -119,6 +121,9 @@ async function till(
     keyAgreement: (eph) => Promise.resolve(deviceKeyAgreement(SECRETS[id]!, eph)),
     onRekey: (k) => void stored.push(new Uint8Array(k)),
     ...(opts.notices ? { savedNotices: opts.notices } : {}),
+    ...(opts.bounds
+      ? { removedBounds: (JSON.parse(opts.licence ?? LICENCE) as Licence).removed ?? [] }
+      : {}),
   });
   return { t, stored };
 }
@@ -665,6 +670,66 @@ describe("key handoff: dated by the relay's clock (#128 review S1, S3)", () => {
     ).toEqual(['dev-2', 'dev-3']);
     expect(await office.t.followRekey()).toBe(2);
     expect(office.t.kid).toBe(await kidOf(k2));
+  });
+
+  it('two removals minutes apart, then the vendor drops the tablet: a till offline throughout installs that revision first and still follows (#128 M4)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0, { licence: LICENCE4 });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
+    const k1 = newSyncKey();
+    await pc.t.rekey(k1);
+    rig.clock.now += 2 * 60_000;
+    await pc.t.postRemoval(removalBy(rig, 'dev-3'));
+    const k2 = newSyncKey();
+    await pc.t.rekey(k2);
+    // The vendor's queue: the next revision drops the tablet, and the one after drops the phone
+    // too. The relay takes each as the newest.
+    const noBound = { lastSeq: 0, lastHash: '' };
+    const lic4 = JSON.parse(LICENCE4) as Licence;
+    const dropTab = removeDevice(lic4, 'dev-3', vendor.secretKeyHex, rig.clock.now, noBound);
+    const dropBoth = removeDevice(dropTab, 'dev-2', vendor.secretKeyHex, rig.clock.now, noBound);
+    for (const rev of [dropTab, dropBoth]) {
+      const body = JSON.stringify(rev);
+      const posted = await rig.send(
+        new Request('https://reader.test/v1/sync/revision', {
+          method: 'POST',
+          headers: { 'content-length': String(body.length) },
+          body,
+        }),
+      );
+      expect(posted.status).toBe(200);
+      // The back office was off throughout: it comes back on this revision, holding no notice
+      // (with the revision's bounds or not), and follows both handoffs to the final key.
+      for (const bounds of [false, true]) {
+        const office = await till(rig, 'dev-4', k0, { licence: body, bounds });
+        expect(await office.t.followRekey()).toBe(2);
+        expect(office.t.kid).toBe(await kidOf(k2));
+      }
+    }
+    // The same till on the newest revision, served only the first handoff (which gave the tablet the
+    // key), switches nothing: the final key must leave every removed device out.
+    const cut = lyingFetch(rig, (path, json) =>
+      path.endsWith('/rekey') ? { messages: (json.messages as unknown[]).slice(0, 1) } : json,
+    );
+    const misled = await till(rig, 'dev-4', k0, {
+      licence: JSON.stringify(dropBoth),
+      bounds: true,
+      fetch: async (r) => {
+        // Never anything past the first handoff.
+        if (new URL(r.url).pathname.endsWith('/rekey') && !r.url.includes(await kidOf(k0))) {
+          return new Response(JSON.stringify({ messages: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return cut(r);
+      },
+    });
+    expect(await codeOf(misled.t.followRekey())).toBe('chain_incomplete');
+    expect(misled.t.kid).toBe(await kidOf(k0));
+    expect(misled.stored).toEqual([]);
   });
 
   it('a chain the relay cuts short is not followed, and nobody is locked out (#128 M3)', async () => {

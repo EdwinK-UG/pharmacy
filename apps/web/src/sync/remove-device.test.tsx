@@ -40,6 +40,8 @@ import { RemovalRequestNotice } from './RemovalRequestBanner.js';
 import { cancelWithOwnerPin, requestForThisDevice } from './removal-requests.js';
 import {
   KEY_CHANGED_MESSAGE,
+  KEY_CHANGE_UNFINISHED_MESSAGE,
+  KEY_CHANGE_WAIT_MS,
   getSyncStatus,
   type LiveRelay,
   OWNER_REMOVED_MESSAGE,
@@ -950,6 +952,76 @@ describe('a newer device removing an older one (24-hour wait)', () => {
     }
   });
 
+  it('a removal the requester finished changes the sync key, retried with a backoff (#128 S8)', async () => {
+    // The relay drops a request once its removal is done.
+    const pending = [request(phone.deviceId, NOW + DAY)];
+    const removeDevice = vi.fn(() => {
+      pending.length = 0;
+      return Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice);
+    });
+    const rekey = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(undefined);
+    const r = await requester({
+      removeDevice,
+      rekey,
+      removalRequests: () => pending,
+    });
+    try {
+      await r.sync.run();
+      expect(rekey).not.toHaveBeenCalled();
+      r.time.now = NOW + DAY;
+      await r.sync.run();
+      expect(removeDevice).toHaveBeenCalledTimes(1);
+      expect(rekey).toHaveBeenCalledTimes(1);
+      // Failed: not again at once, but after a minute; then done, and never again.
+      r.time.now += 20_000;
+      await r.sync.run();
+      expect(rekey).toHaveBeenCalledTimes(1);
+      r.time.now += 60_000;
+      await r.sync.run();
+      expect(rekey).toHaveBeenCalledTimes(2);
+      r.time.now += 2 * 60 * 60_000;
+      await r.sync.run();
+      expect(rekey).toHaveBeenCalledTimes(2);
+    } finally {
+      await r.done();
+    }
+  });
+
+  it('on the TEST licence a finished removal changes no key (#128 S8, N8)', async () => {
+    const ph = await ledger(phone.deviceId);
+    const view = new MemoryRelay().view(phone.deviceId);
+    const rekey = vi.fn(() => Promise.resolve());
+    const sync = new SyncService({
+      ...ph,
+      deviceId: phone.deviceId,
+      licenceId: TEST_LICENCE_ID,
+      signed: licence,
+      now: () => NOW + DAY,
+      relay: {
+        relayId: view.relayId,
+        kind: view.kind,
+        push: (d, ops) => view.push(d, ops),
+        pull: (c, l, o) => view.pull(c, l, o),
+        removeDevice: vi.fn(() => Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice)),
+        removalRequests: () => [request(phone.deviceId, NOW + DAY)],
+        rekey,
+      },
+      manual: true,
+    });
+    sync.start();
+    try {
+      await sync.run();
+      await sync.run();
+      expect(rekey).not.toHaveBeenCalled();
+    } finally {
+      sync.stop();
+      await ph.db.destroy();
+    }
+  });
+
   it('broken or replaced: it asks first (sync first); the relay head only if no answer in time', async () => {
     const removeDevice = vi.fn(() => Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice));
     const askToSend = vi.fn(() =>
@@ -1008,20 +1080,51 @@ describe('a newer device removing an older one (24-hour wait)', () => {
         notice: { deviceId: pc.deviceId } as RemovalNotice,
       }),
     );
+    const rekey = vi.fn(() => Promise.resolve());
     const r = await requester({
       removeDevice,
       askToSend,
       removalStatus,
+      rekey,
       removalRequests: () => [request(phone.deviceId, NOW + DAY, 'broken')],
     });
     try {
       r.time.now = NOW + DAY;
       await r.sync.run();
+      expect(rekey).not.toHaveBeenCalled();
       r.time.now = NOW + DAY + 60_000;
       await r.sync.run();
       r.time.now = NOW + DAY + 20 * 60_000;
       await r.sync.run();
       expect(removeDevice).not.toHaveBeenCalled();
+      // It retired itself still holding the sync key: the requester changes it, once (#128 S8).
+      expect(rekey).toHaveBeenCalledTimes(1);
+    } finally {
+      await r.done();
+    }
+  });
+
+  it('when the asked device has already retired, the requester changes the key (#128 S8)', async () => {
+    const removeDevice = vi.fn();
+    const askToSend = vi.fn(() =>
+      Promise.resolve({
+        state: 'removed' as const,
+        notice: { deviceId: pc.deviceId } as RemovalNotice,
+      }),
+    );
+    const rekey = vi.fn(() => Promise.resolve());
+    const r = await requester({
+      removeDevice,
+      askToSend,
+      removalStatus: vi.fn(),
+      rekey,
+      removalRequests: () => [request(phone.deviceId, NOW + DAY, 'replaced')],
+    });
+    try {
+      r.time.now = NOW + DAY;
+      await r.sync.run();
+      expect(removeDevice).not.toHaveBeenCalled();
+      expect(rekey).toHaveBeenCalledTimes(1);
     } finally {
       await r.done();
     }
@@ -1247,6 +1350,54 @@ describe('the sync key changed (ADR-026, key handoff)', () => {
 
   it('a chain that does not end yet is waited for, not a refusal (#128 review M3)', async () => {
     expect(await round(() => refused('chain_incomplete'))).toBe('offline');
+  });
+
+  it('a wait that lasts tells the owner what to do, and ends by itself on the next key (#128 S8)', async () => {
+    const ph = await ledger(phone.deviceId);
+    const time = { now: NOW };
+    let follow: () => Promise<number> = () => refused('chain_incomplete');
+    const sync = new SyncService({
+      ...ph,
+      deviceId: phone.deviceId,
+      licenceId: licence.licenceId,
+      signed: licence,
+      now: () => time.now,
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: wrongKey,
+        pull: wrongKey,
+        followRekey: () => follow(),
+      },
+      manual: true,
+    });
+    sync.start();
+    const shown = () => {
+      const s = getSyncStatus();
+      return s.block?.message ?? (s.offline ? 'offline' : null);
+    };
+    try {
+      await sync.run();
+      expect(shown()).toBe('offline');
+      time.now += KEY_CHANGE_WAIT_MS - 1;
+      await sync.run();
+      expect(shown()).toBe('offline');
+      time.now += 1;
+      await sync.run();
+      expect(shown()).toBe(KEY_CHANGE_UNFINISHED_MESSAGE);
+      // Still followed every round: the owner's key change ends it with no pairing.
+      follow = () => Promise.resolve(1);
+      await sync.run();
+      expect(getSyncStatus().block).toBeNull();
+      // A new wait starts from zero.
+      follow = () => refused('chain_incomplete');
+      time.now += KEY_CHANGE_WAIT_MS;
+      await sync.run();
+      expect(shown()).toBe('offline');
+    } finally {
+      sync.stop();
+      await ph.db.destroy();
+    }
   });
 
   it('a handoff that counts devices differently first tries the newer licence', async () => {

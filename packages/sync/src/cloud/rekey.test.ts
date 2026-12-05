@@ -460,7 +460,7 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
     }
   });
 
-  it('a later handoff that leaves the device out without carrying its removal does not clear it', async () => {
+  it('a later handoff that leaves the device out clears it, notice carried or not (#128 M4)', async () => {
     const { m1 } = await twoRemovals();
     const bare = await buildRekey({
       licenceId: LIC,
@@ -474,7 +474,47 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
       signer: signerOf('pc', NOW + 120_000),
     });
     expect(bare.to.map((r) => r.d)).toEqual(['pc']);
-    expect(await chainCheck([m1, bare], knowsTab)).toEqual({ ok: false, reason: 'coverage' });
+    // The final key is one the tablet never had: how this till knows of the removal is moot.
+    const v = await chainCheck([m1, bare], knowsTab);
+    expect(v.ok && v.messages.length).toBe(2);
+  });
+
+  it('a till that installed the revision dropping both removed devices first still follows (#128 M4)', async () => {
+    const { m1, m2 } = await twoRemovals();
+    // Offline through both removals; the vendor's next revision drops the tablet (and the
+    // phone). Both carried notices are settled now, and the tablet is a bound here, or not.
+    const dropTab = { licenceId: LIC, devices: devices.filter((d) => d.deviceId !== 'tab') };
+    const dropBoth = {
+      licenceId: LIC,
+      devices: devices.filter((d) => d.deviceId !== 'tab' && d.deviceId !== 'phone'),
+    };
+    for (const licence of [dropTab, dropBoth]) {
+      for (const removed of [(d: string) => d === 'tab', () => false]) {
+        const v = await chainCheck([m1, m2], { licence, deviceId: 'pc', removed });
+        expect(v.ok && v.messages.map((m) => m.newKid)).toEqual([m1.newKid, m2.newKid]);
+      }
+    }
+  });
+
+  it('a final handoff still listing a removed device is not followed, whatever the revision (#128 M4)', async () => {
+    const { m1, m2 } = await twoRemovals();
+    const tabEntry = m1.to.find((r) => r.d === 'tab')!;
+    // The second handoff carries the tablet's removal yet gives the tablet the key.
+    const leaky = await resign(m2, 'pc', { to: [...m2.to, tabEntry] });
+    const dropTab = { licenceId: LIC, devices: devices.filter((d) => d.deviceId !== 'tab') };
+    // On the revision that lists the tablet, the message contradicts its own notice.
+    expect(await chainCheck([m1, leaky], knowsTab)).toEqual({ ok: false, reason: 'coverage' });
+    for (const ctx of [
+      { licence: dropTab, deviceId: 'pc', removed: (d: string) => d === 'tab' },
+      // Settled by the revision and no bound here: the chain's own (settled) notice still counts.
+      { licence: dropTab, deviceId: 'pc', removed: () => false },
+    ]) {
+      expect(await chainCheck([m1, leaky], ctx)).toMatchObject({
+        ok: false,
+        reason: 'chain_incomplete',
+        tipKid: m2.newKid,
+      });
+    }
   });
 
   it('a till on the vendor revision that dropped the removed device still follows', async () => {

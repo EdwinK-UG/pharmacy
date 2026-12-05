@@ -714,12 +714,20 @@ or a pulled batch sealed under another key id, the till asks `GET rekey?from=<it
 from the newest key id reached, while the relay has more) and checks **the chain as a whole**
 before it switches at all (`verifyRekeyChain`, #128 review M3): each message as above, in order,
 and then, with no clock, **the final key is handed to no device this till knows was removed** (its
-own notices and bounds, and every notice any message of the chain carries). An earlier handoff may
-have given its key to a device removed since only if a later message of the same chain carries
-that device's notice and leaves it out. A chain that ends handing the key to a known-removed device
+own notices and bounds, every notice any message of the chain carries, and those a later vendor
+revision has settled since). An earlier handoff may have given its key to a device removed since,
+however the till knows of the removal: that device holds only the earlier key, under which nothing
+is written once the chain is followed, so the final key alone decides. (Requiring a later message
+to carry the device's notice, as a first version of the rule did, refused an honest chain of two
+removals minutes apart once the vendor's revision had dropped the second device: its carried
+notice is then settled and says nothing, #128 review M4.) A chain that ends handing the key to a known-removed device
 (the relay cut it short, hid a removal from the rekeying till, or the owner's next key change has
 not happened yet) is `chain_incomplete`: nothing is switched, the till stays offline and waits for
-the next link, and nobody has to pair again. So two removals minutes apart, with a till that
+the next link, and nobody has to pair again. After 30 minutes of waiting it tells the owner what
+ends it: "The pharmacy's sync key changed but a removed device still has it, so this device waits.
+On a device that syncs, the owner opens Devices and presses Change the sync key. Or add this device
+again with the QR code." It keeps following every round, so the owner's next key change ends the
+wait by itself (#128 review S8). So two removals minutes apart, with a till that
 learns of the second before it follows the first, end on the final key; and no backdating, by any
 amount, can make a till take a key that a device it knows was removed holds. (An earlier version
 judged each message by its own `at` with a slack; the relay controls the clock on both sides of
@@ -740,7 +748,12 @@ message, and the till follows it again (the same key comes out).
 
 **When the app rekeys.** Right after the owner removes a device, whatever the reason, also when a
 broken or replaced device sent everything and retired itself: it still holds the key on its disk,
-and a replaced device is sold or handed on. The removal dialog says "Changing the
+and a replaced device is sold or handed on. The same when a removal request finishes by itself:
+the requesting device, having removed the older one after the 24 hours (or seen it send everything
+and retire), changes the key in that sync round, and tries again in a later round, with a backoff,
+if that fails; a restart forgets this, and then the wait above tells the owner (#128 review S8).
+A device that retires itself from its own Devices page does not rekey (it is the one leaving):
+the owner's next key change covers it, and the tills that need it say so after 30 minutes. The removal dialog says "Changing the
 sync key…" and then, plainly, whether it worked. **Devices & sync → Change the sync key** (owner,
 owner PIN) does it any time (after a failure, or after a contested pairing code). Decided by the
 licence, not the build: never on the public test licence (it cannot rekey, above), whose devices
@@ -777,16 +790,26 @@ the announced one; offline tills across two rekeys with every op arriving; a cra
 was stored; the relay refusing a key change without its handoff or with another device's. **A
 mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard of the handoff in
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
-relay's checks, size limit, clock window and trim, the app's handling of transient errors) and
-runs the rekey, queue and web removal tests: 50 of 50 are caught (the chain rule, the relay
-clock bound and every check named above included). Three more are left out as equivalent (no
+relay's checks, size limit, clock window and trim, the app's handling of transient errors, its
+wait for an unfinished chain and its key change after a finished removal request) and runs the
+rekey, queue and web removal tests: 60 of 60 are caught (the chain rule with each way a till knows
+of a removal, the relay clock bound and every check named above included). Three more are left out as equivalent (no
 behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
 `@noble/curves` already makes, and the licence-bound part of the check when building a handoff,
 since a licence bounds only keys it no longer lists). Each sweep so far also found gaps in the
 tests, all now tested: the key id of an opened key; a handoff carrying its own signer's removal;
 a superseded removal refused here rather than by the relay; the retry after a racing removal; a
 handoff leaving out a device known removed; a recipient activated after `at`; a removal carried
-earlier in the chain.
+earlier in the chain. Also tested (#128 review M4, S8): two removals minutes apart followed by a
+till that first installed the vendor's revision dropping the second device (or both), with and
+without that revision's bounds, at the relay and on its own; a final handoff still listing a
+removed device, settled by the revision or not, refused; a finished removal request changing the
+key (retried with a backoff, never on the test licence); the owner told after 30 minutes of
+waiting, and the wait ending by itself on the next key.
+
+**The LAN (ADR-027).** Rekeys never go over the LAN. Once the app runs the LAN transport, a key
+change taken from the cloud must also restart the LAN transport under the new key (SyncProvider
+restarts sync on `onRekey`, which should cover it); LAN5 wires and tests this (#128 review N14).
 
 ### Head beacons: a relay withholding batches from one till
 
