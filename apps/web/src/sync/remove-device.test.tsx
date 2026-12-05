@@ -42,6 +42,9 @@ import {
   KEY_CHANGED_MESSAGE,
   KEY_CHANGE_UNFINISHED_MESSAGE,
   KEY_CHANGE_WAIT_MS,
+  KEY_CHANGE_FAILED_MESSAGE,
+  REKEY_MAX_TRIES,
+  describeSyncStatus,
   getSyncStatus,
   type LiveRelay,
   OWNER_REMOVED_MESSAGE,
@@ -1414,6 +1417,170 @@ describe('the sync key changed (ADR-026, key handoff)', () => {
   it('the test licence cannot change its key; any other can (#128 review N8)', () => {
     expect(canChangeSyncKey({ licenceId: TEST_LICENCE_ID })).toBe(false);
     expect(canChangeSyncKey({ licenceId: 'lic_MADEUPPAID001' })).toBe(true);
+  });
+});
+
+describe('the key change owed after a removal (#128 review N15–N17)', () => {
+  type Relay = Partial<LiveRelay>;
+  /** A service for `who` on `db`; `time` moves its clock. */
+  function service(
+    who: { deviceId: string },
+    db: Awaited<ReturnType<typeof ledger>>,
+    relay: Relay,
+    time: { now: number },
+  ) {
+    const view = new MemoryRelay().view(who.deviceId);
+    const sync = new SyncService({
+      ...db,
+      deviceId: who.deviceId,
+      licenceId: 'lic_MADEUPPAID001',
+      signed: licence,
+      now: () => time.now,
+      relay: {
+        relayId: view.relayId,
+        kind: view.kind,
+        push: (d, ops) => view.push(d, ops),
+        pull: (c, l, o) => view.pull(c, l, o),
+        ...relay,
+      },
+      manual: true,
+    });
+    sync.start();
+    return sync;
+  }
+  const retired = (d: { deviceId: string; pubKey: string }) =>
+    ({ deviceId: d.deviceId, pubKey: d.pubKey, reason: 'retired' }) as RemovalNotice;
+
+  it('survives a restart between the removal and the key change (N15)', async () => {
+    const ph = await ledger(phone.deviceId);
+    const time = { now: NOW + DAY };
+    try {
+      // The removal finishes, then the app closes before the key changes (no `rekey` yet).
+      const pending = [request(phone.deviceId, NOW + DAY)];
+      const first = service(
+        phone,
+        ph,
+        {
+          removalRequests: () => pending,
+          removeDevice: vi.fn(() => {
+            pending.length = 0;
+            return Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice);
+          }),
+        },
+        time,
+      );
+      await first.run();
+      first.stop();
+      // Opened again: it still owes the key change, and makes it once.
+      const rekey = vi.fn(() => Promise.resolve());
+      const again = service(phone, ph, { rekey }, time);
+      await again.run();
+      await again.run();
+      again.stop();
+      expect(rekey).toHaveBeenCalledTimes(1);
+    } finally {
+      await ph.db.destroy();
+    }
+  });
+
+  it('after a device retired itself, the remaining device activated first changes the key (N16)', async () => {
+    const devices = [pc, phone];
+    for (const who of devices) {
+      const db = await ledger(who.deviceId);
+      const time = { now: NOW };
+      let notices: RemovalNotice[] = [];
+      const rekey = vi.fn(() => Promise.resolve());
+      const sync = service(who, db, { rekey, removalNotices: () => notices }, time);
+      try {
+        // The first round takes what it finds as handled.
+        await sync.run();
+        // A third device retires itself: only the PC (activated first) changes the key.
+        notices = [retired({ deviceId: 'dev-web-tab00001', pubKey: 'c'.repeat(64) })];
+        await sync.run();
+        await sync.run();
+        expect(rekey).toHaveBeenCalledTimes(who === pc ? 1 : 0);
+      } finally {
+        sync.stop();
+        await db.db.destroy();
+      }
+    }
+    // The PC itself retired: the phone is now the remaining device activated first.
+    const db = await ledger(phone.deviceId);
+    let notices: RemovalNotice[] = [];
+    const rekey = vi.fn(() => Promise.resolve());
+    const sync = service(phone, db, { rekey, removalNotices: () => notices }, { now: NOW });
+    try {
+      await sync.run();
+      notices = [retired(pc)];
+      await sync.run();
+      expect(rekey).toHaveBeenCalledTimes(1);
+    } finally {
+      sync.stop();
+      await db.db.destroy();
+    }
+  });
+
+  it('a newly paired device owes nothing for retirements it finds on its first round (N16)', async () => {
+    const db = await ledger(pc.deviceId);
+    const rekey = vi.fn(() => Promise.resolve());
+    const notices = [retired({ deviceId: 'dev-web-tab00001', pubKey: 'c'.repeat(64) })];
+    const sync = service(pc, db, { rekey, removalNotices: () => notices }, { now: NOW });
+    try {
+      await sync.run();
+      await sync.run();
+      expect(rekey).not.toHaveBeenCalled();
+    } finally {
+      sync.stop();
+      await db.db.destroy();
+    }
+  });
+
+  it('gives up after a few failures and tells the owner; a key changed by hand clears it (N17)', async () => {
+    const db = await ledger(phone.deviceId);
+    const time = { now: NOW + DAY };
+    const pending = [request(phone.deviceId, NOW + DAY)];
+    let fail = true;
+    const rekey = vi.fn(() => (fail ? Promise.reject(new Error('offline')) : Promise.resolve()));
+    const sync = service(
+      phone,
+      db,
+      {
+        rekey,
+        removalRequests: () => pending,
+        removeDevice: vi.fn(() => {
+          pending.length = 0;
+          return Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice);
+        }),
+      },
+      time,
+    );
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        await sync.run();
+        time.now += 2 * 60 * 60_000;
+      }
+      expect(rekey).toHaveBeenCalledTimes(REKEY_MAX_TRIES);
+      expect(getSyncStatus().keyChangeWarning).toBe(KEY_CHANGE_FAILED_MESSAGE);
+      expect(describeSyncStatus(getSyncStatus(), time.now).label).toBe(
+        `Sync warning: ${KEY_CHANGE_FAILED_MESSAGE}`,
+      );
+      // Not forgotten on a restart.
+      sync.stop();
+      const again = service(phone, db, { rekey }, time);
+      await again.run();
+      expect(getSyncStatus().keyChangeWarning).toBe(KEY_CHANGE_FAILED_MESSAGE);
+      expect(rekey).toHaveBeenCalledTimes(REKEY_MAX_TRIES);
+      // The owner presses Change the sync key.
+      fail = false;
+      await again.changeSyncKey();
+      expect(getSyncStatus().keyChangeWarning).toBeNull();
+      await again.run();
+      expect(getSyncStatus().keyChangeWarning).toBeNull();
+      again.stop();
+    } finally {
+      sync.stop();
+      await db.db.destroy();
+    }
   });
 });
 

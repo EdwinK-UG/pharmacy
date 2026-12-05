@@ -313,6 +313,7 @@ type SyncLocalDb = ConstructorParameters<typeof SyncEngine>[0];
 
 const NOTICES_KEY = 'removal_notices';
 const ASKS_KEY = 'removal_asks';
+const KEY_CHANGE_KEY = 'key_change';
 
 async function readJsonList(db: SyncLocalDb, key: string): Promise<unknown[]> {
   const row = await db
@@ -401,6 +402,39 @@ export async function keepRemovalAsk(db: SyncLocalDb, ask: PendingRemovalAsk): P
 export async function dropRemovalAsk(db: SyncLocalDb, deviceId: string): Promise<void> {
   const list = (await pendingRemovalAsks(db)).filter((a) => a.deviceId !== deviceId);
   await writeJsonList(db, ASKS_KEY, list);
+}
+
+/**
+ * The sync key changes this device owes after a removal (#128 review N15–N17), kept on disk so an
+ * app restart between the removal and the key change does not forget it:
+ *  - `due`: a key change to make, with its backoff (`next`, ms) and failures so far;
+ *  - `failed`: it failed too often and was given up: the owner is told to change it by hand;
+ *  - `seenRetired`: the self-retirements already handled (`deviceId|pubKey`); null until the
+ *    first round, which takes the ones it finds as handled (a newly paired device owes nothing).
+ */
+export interface KeyChangeState {
+  due: { next: number; tries: number } | null;
+  failed: boolean;
+  seenRetired: string[] | null;
+}
+
+export async function readKeyChange(db: SyncLocalDb): Promise<KeyChangeState> {
+  const [v] = (await readJsonList(db, KEY_CHANGE_KEY)) as Array<Partial<KeyChangeState> | null>;
+  const due = v?.due;
+  return {
+    due:
+      due && Number.isFinite(due.next) && Number.isSafeInteger(due.tries)
+        ? { next: due.next, tries: due.tries }
+        : null,
+    failed: v?.failed === true,
+    seenRetired: Array.isArray(v?.seenRetired)
+      ? v.seenRetired.filter((x): x is string => typeof x === 'string')
+      : null,
+  };
+}
+
+export async function writeKeyChange(db: SyncLocalDb, state: KeyChangeState): Promise<void> {
+  await writeJsonList(db, KEY_CHANGE_KEY, [state]);
 }
 
 /** A device's last change in this ledger (null: none). */

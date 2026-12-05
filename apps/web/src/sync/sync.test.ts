@@ -89,6 +89,7 @@ describe('sync status words', () => {
     headWarning: null,
     removalWarning: null,
     clockWarning: null,
+    keyChangeWarning: null,
     removalRequests: [],
     removalProblems: {},
   };

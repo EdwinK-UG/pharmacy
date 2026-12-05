@@ -183,6 +183,11 @@ export function DevicesView() {
           {d.label}
         </p>
         {sync.block && <Banner tone="expired">{sync.block.message}</Banner>}
+        {sync.keyChangeWarning && (
+          <Banner tone="expired" data-testid="key-change-warning">
+            {sync.keyChangeWarning}
+          </Banner>
+        )}
         {sync.state !== 'off' && (
           <Button
             size="sm"

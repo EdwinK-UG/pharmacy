@@ -325,10 +325,13 @@ describe('key handoff: a key that is not the announced one', () => {
 describe('key handoff: a removed or hostile device', () => {
   it('a removed device cannot rekey: refused when the till knows it, or the message says it', async () => {
     const { msg } = await buildByPhone();
-    expect(await check(msg, { removed: (d) => d === 'phone' })).toEqual({
+    const knows = { removed: (d: string) => d === 'phone' };
+    // As the newest (the relay's check), and as the key a till would end on.
+    expect(await check(msg, { ...knows, tip: true })).toEqual({
       ok: false,
       reason: 'signer_removed',
     });
+    expect(await chainCheck([msg], knows)).toEqual({ ok: false, reason: 'signer_removed' });
   });
 
   async function buildByPhone() {
@@ -586,6 +589,71 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
     });
   });
 
+  it('a device that changed the key and was removed later: its earlier link is followed (#128 N18)', async () => {
+    // The tablet changes the key (removing the phone); later the PC removes the tablet.
+    const m1 = (await handoff({ by: 'tab', signer: signerOf('tab') })).msg;
+    const m2 = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid: m1.newKid,
+      newKey: newSyncKey(),
+      nowMs: NOW + 120_000,
+      notices: [phoneGone, tabGone()],
+      removed: () => false,
+      signer: signerOf('pc', NOW + 120_000),
+    });
+    // The PC's till, back from a weekend off, already holds the tablet's notice (or not).
+    for (const removed of [(d: string) => d === 'tab', () => false]) {
+      const v = await chainCheck([m1, m2], { deviceId: 'pc', removed });
+      expect(v.ok && v.messages.map((m) => m.newKid)).toEqual([m1.newKid, m2.newKid]);
+    }
+  });
+
+  it('a link signed after an earlier link carried its signer’s removal is refused (#128 N18)', async () => {
+    // M1 removes the tablet; the tablet signs M2 from that key anyway; M3 by the PC leaves it out.
+    const m1 = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid: (await handoff()).msg.oldKid,
+      newKey: newSyncKey(),
+      nowMs: NOW + 120_000,
+      notices: [phoneGone, tabGone()],
+      removed: () => false,
+      signer: signerOf('pc', NOW + 120_000),
+    });
+    const m2 = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'tab',
+      oldKid: m1.newKid,
+      newKey: newSyncKey(),
+      nowMs: NOW + 180_000,
+      notices: [phoneGone],
+      removed: () => false,
+      signer: signerOf('tab', NOW + 180_000),
+    });
+    const m3 = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid: m2.newKid,
+      newKey: newSyncKey(),
+      nowMs: NOW + 240_000,
+      notices: [phoneGone, tabGone()],
+      removed: () => false,
+      signer: signerOf('pc', NOW + 240_000),
+    });
+    expect(m3.to.map((r) => r.d)).toEqual(['pc']);
+    // Every link passes on its own, and the final key leaves the tablet out: the chain's order
+    // is what shows the tablet signed after its removal.
+    expect(await chainCheck([m1, m2, m3], { deviceId: 'pc' })).toEqual({
+      ok: false,
+      reason: 'signer_removed',
+    });
+  });
+
   it('replays in the chain are skipped; nothing at all is no_message', async () => {
     const { m1, m2 } = await twoRemovals();
     expect((await chainCheck([m1, m1, m2], knowsTab)).ok).toBe(true);
@@ -598,9 +666,9 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
     expect(await check(msg)).toEqual({ ok: false, reason: 'signer_removed' });
   });
 
-  it('a signer removed at any time is never followed', async () => {
+  it('a key made by a signer removed at any time is never the one followed to', async () => {
     const { msg } = await handoff();
-    expect(await check(msg, { removed: (d) => d === 'pc' })).toEqual({
+    expect(await chainCheck([msg], { removed: (d) => d === 'pc' })).toEqual({
       ok: false,
       reason: 'signer_removed',
     });
