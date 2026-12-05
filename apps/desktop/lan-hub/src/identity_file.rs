@@ -39,7 +39,11 @@ pub fn load_scoped(file: &Path, scope: &str) -> std::io::Result<Identity> {
 /// `file`: a crash leaves the old file or the new one, never half of one (review S4).
 pub fn write_atomic(file: &Path, text: &str) -> std::io::Result<()> {
     // A fresh, unguessable name, created new (never an existing file or a link someone left).
-    let tmp = temp_name(file);
+    write_via(file, text, &temp_name(file))
+}
+
+/// `write_atomic` through the temporary file `tmp`.
+fn write_via(file: &Path, text: &str, tmp: &Path) -> std::io::Result<()> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -50,16 +54,16 @@ pub fn write_atomic(file: &Path, text: &str) -> std::io::Result<()> {
     // Removed on failure only once this call created it: never a file someone else put there.
     let mut created = false;
     let written = (|| {
-        let mut f = opts.open(&tmp)?;
+        let mut f = opts.open(tmp)?;
         created = true;
-        restrict(&tmp)?;
+        restrict(tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, file)
+        std::fs::rename(tmp, file)
     })();
     if written.is_err() && created {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
     }
     written?;
     restrict(file)
@@ -206,18 +210,25 @@ mod tests {
 
     #[test]
     fn a_file_already_at_the_temporary_name_is_never_written_or_removed() {
-        // create_new: had the name been taken (by anyone), the write fails and leaves it alone.
+        // Had the name been taken (by anyone), the write fails, and what is there stays: it was
+        // not created by this write, so it is not removed (#134 NIT).
         let d = dir("taken");
         let file = d.join("lan-hub-identity.txt");
+        std::fs::write(&file, "kept").expect("w");
         let taken = temp_name(&file);
         std::fs::write(&taken, "someone else's").expect("w");
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        assert!(opts.open(&taken).is_err());
+        assert!(write_via(&file, "new", &taken).is_err());
         assert_eq!(
             std::fs::read_to_string(&taken).expect("r"),
             "someone else's"
         );
+        assert_eq!(std::fs::read_to_string(&file).expect("r"), "kept");
+        // One this write created, and that failed later (its rename): removed.
+        let mine = temp_name(&file);
+        let blocked = d.join("blocked");
+        std::fs::create_dir_all(blocked.join("x")).expect("dir");
+        assert!(write_via(&blocked, "new", &mine).is_err());
+        assert!(!mine.exists());
     }
 
     #[cfg(unix)]

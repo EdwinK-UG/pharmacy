@@ -968,6 +968,7 @@ describe('LAN sync service (ADR-027)', () => {
       setHubSwitch(true);
       hub = service(ph, pc, { shell, now: () => now });
       await hub.start();
+      await hub.firewallDone();
       // Asked once, with the line on screen first; declined: said, and the hub runs all the same.
       expect(asked).toBe(1);
       expect(seenWhileAsking).toEqual(['asking']);
@@ -987,6 +988,7 @@ describe('LAN sync service (ADR-027)', () => {
       // The next start does not ask again by itself.
       const again = service(ph, pc, { shell, now: () => now });
       await again.start();
+      await again.firewallDone();
       expect(asked).toBe(1);
       expect(again.status.firewall).toBe('declined');
       // Later, "Try again", and netsh fails: said apart from a "No".
@@ -1021,6 +1023,7 @@ describe('LAN sync service (ADR-027)', () => {
       // Allowed: never asked again.
       const third = service(ph, pc, { shell, now: () => now });
       await third.start();
+      await third.firewallDone();
       expect(asked).toBe(4);
       expect(third.status.firewall).toBeNull();
       await third.stop();
@@ -1028,6 +1031,7 @@ describe('LAN sync service (ADR-027)', () => {
       rule = 'blocked';
       const fourth = service(ph, pc, { shell, now: () => now });
       await fourth.start();
+      await fourth.firewallDone();
       expect(asked).toBe(4);
       expect(fourth.status.firewall).toBe('blocked');
       expect(open).toBe(0);

@@ -125,7 +125,7 @@ const FIREWALL_RETRY_WAIT_MS = 5_000;
 let lastFirewallNo = -Infinity;
 /** While another window's prompt is open: how often, and how many times, to look again. */
 const FIREWALL_WATCH_MS = 2_000;
-const FIREWALL_WATCH_TRIES = 30;
+const FIREWALL_WATCH_FOR_MS = 60_000;
 
 export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
 export const LAN_LICENCE =
@@ -535,9 +535,9 @@ export class LanSyncService {
       setHubSwitch(false);
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
-    // Before the hub listens: Windows Firewall lets phones reach it on any network (§2a).
-    await this.ensureFirewall(false);
-    if (this.stopped) throw new Error('Stopped');
+    // Windows Firewall lets phones reach the hub on any network (§2a): checked (and asked) beside
+    // the start, never holding it up; the card follows when the check ends (#134 NIT).
+    void this.ensureFirewall(false).catch(() => undefined);
     const info = await shell.start({
       maxSessionsPerIp: tillsPerAddress(),
       // A new pharmacy or sync key gets a new hub identity (review N4).
@@ -897,7 +897,10 @@ export class LanSyncService {
     // Windows' prompt from an earlier request is still open (another window of the app): the
     // owner answers that one; the line goes once the rule is there (or blocked), or after a minute.
     if (answer === 'asking') {
-      for (let i = 0; i < FIREWALL_WATCH_TRIES && !this.stopped; i++) {
+      // One check at a time: the next starts 2 s after the last one ended (a slow check is never
+      // overlapped by another), until a minute has passed.
+      const until = this.now() + FIREWALL_WATCH_FOR_MS;
+      while (!this.stopped && this.now() < until) {
         await new Promise((r) => setTimeout(r, FIREWALL_WATCH_MS));
         const now = await shell.firewallStatus().catch(() => 'unknown' as const);
         if (now === 'allowed' || now === 'blocked') {
@@ -917,6 +920,11 @@ export class LanSyncService {
     // Added: a rule that blocks the program would still win.
     const after = await shell.firewallStatus().catch(() => 'unknown' as const);
     this.publish({ firewall: after === 'blocked' ? 'blocked' : null });
+  }
+
+  /** Resolves once the firewall check (and any prompt) in progress has ended (tests). */
+  firewallDone(): Promise<void> {
+    return this.firewallAsking ?? Promise.resolve();
   }
 
   /** The owner's "Try again" after declining Windows' prompt, or after it failed. */

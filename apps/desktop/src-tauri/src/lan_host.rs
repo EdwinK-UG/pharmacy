@@ -193,10 +193,16 @@ const EXE_ENV: &str = "DAWA_LAN_EXE";
 
 /// The PowerShell that lists the enabled inbound rules naming this program (read from
 /// `$env:DAWA_LAN_EXE`), one `Action|Name` per line. The path is compared with `-eq` (exact, any
-/// case), never given to a cmdlet filter, which may read `[ ]` `*` `?` in it as wildcards (#132 NIT). Fixed text. Action values (`Allow`, `Block`)
-/// are enum names, not translated.
+/// case), never given to a cmdlet filter, which may read `[ ]` `*` `?` in it as wildcards (#132 NIT).
+/// Both sides are normalised first (#134 S1): environment variables expanded (a stored
+/// `%LOCALAPPDATA%\…`), and, where the file exists, its full name as Windows gives it
+/// (`Get-Item -LiteralPath`, no wildcards). Fixed text. Action values (`Allow`, `Block`) are enum
+/// names, not translated.
 const RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
-     Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq $env:DAWA_LAN_EXE } | \
+     function Norm($p) { $x = [Environment]::ExpandEnvironmentVariables([string]$p); \
+       $i = Get-Item -LiteralPath $x; if ($i) { $i.FullName } else { $x } }; \
+     $me = Norm $env:DAWA_LAN_EXE; \
+     Get-NetFirewallApplicationFilter | Where-Object { $_.Program -and (Norm $_.Program) -eq $me } | \
      Get-NetFirewallRule | \
      Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' } | \
      ForEach-Object { \"$($_.Action)|$($_.DisplayName)\" }";
@@ -479,9 +485,13 @@ mod tests {
             assert_eq!((key, value.as_str()), (EXE_ENV, exe.as_str()));
         }
         // Compared exactly, never as a wildcard pattern: `[`, `]`, `*` and `?` in a path stay text.
-        assert!(RULES_SCRIPT.contains("$_.Program -eq $env:DAWA_LAN_EXE"));
+        assert!(RULES_SCRIPT.contains("$me = Norm $env:DAWA_LAN_EXE"));
         assert!(!RULES_SCRIPT.contains("-Program"));
         assert!(!RULES_SCRIPT.contains("-like") && !RULES_SCRIPT.contains("-match"));
+        // Stored paths with environment variables, or another spelling of the same file, match.
+        assert!(RULES_SCRIPT.contains("[Environment]::ExpandEnvironmentVariables"));
+        assert!(RULES_SCRIPT.contains("Get-Item -LiteralPath"));
+        assert!(RULES_SCRIPT.contains("(Norm $_.Program) -eq $me"));
         let (_, (_, v)) = rules_command(r"C:\Users\a[1]*?\DawaTill.exe");
         assert_eq!(v, r"C:\Users\a[1]*?\DawaTill.exe");
     }
