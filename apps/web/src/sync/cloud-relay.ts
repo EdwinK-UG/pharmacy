@@ -194,14 +194,15 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
         secretKeyHex: getDeviceKeys().secretKeyHex,
         target,
         reason,
-        now: Date.now,
+        // Dated by the relay's clock: a till whose clock is wrong can still remove a device.
+        now: () => transport.relayNow(),
         ...(heads?.own ? { own: heads.own } : {}),
         ...(heads?.localView !== undefined ? { localView: heads.localView } : {}),
       }),
     removalNotices: () => transport.removalNotices(),
     // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
     askToSend: (target, reason, until, waitFrom) => {
-      const now = Date.now();
+      const now = transport.relayNow();
       return transport.askToSend(
         signRemovalAsk(
           {
@@ -216,7 +217,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
             at: new Date(
               waitFrom ? Math.max(now, Date.parse(waitFrom) + REMOVAL_WAIT_MS) : now,
             ).toISOString(),
-            until: new Date(Math.min(until, now + REMOVAL_ASK_MAX_MS)).toISOString(),
+            // `until` comes from this device's clock: keep its length, on the relay's.
+            until: new Date(
+              Math.min(now + Math.max(0, until - Date.now()), now + REMOVAL_ASK_MAX_MS),
+            ).toISOString(),
             ...(waitFrom ? { waitFrom } : {}),
           },
           getDeviceKeys().secretKeyHex,

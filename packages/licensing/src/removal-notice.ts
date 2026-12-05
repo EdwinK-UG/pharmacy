@@ -130,12 +130,12 @@ export const REMOVAL_NOTICE_SKEW_MS = 5 * 60_000;
 /**
  * A notice is superseded when the licence lists its device with that key as activated more than
  * `REMOVAL_SUPERSEDED_MARGIN_MS` after the notice was signed: the vendor added the device back
- * since (#123 review S2). The relay takes a notice only within five minutes of its own clock, so
- * ten minutes covers that and five minutes of error on the vendor's computer (which stamps
- * `activatedAt`). A device re-added sooner than that stays out until the vendor's revision bounds
- * it (it fails closed).
+ * since (#123 review S2). `activatedAt` is stamped by the vendor's own computer, whose clock this
+ * system does not check, so the margin is a day (#128 review S2): a vendor clock that runs ahead
+ * by less than that can never un-remove a stolen device. A device re-added sooner stays out until
+ * the vendor's revision bounds it (it fails closed), and is set up afresh with a new key.
  */
-export const REMOVAL_SUPERSEDED_MARGIN_MS = 10 * 60_000;
+export const REMOVAL_SUPERSEDED_MARGIN_MS = 24 * 60 * 60_000;
 
 export function removalSuperseded(
   notice: Pick<RemovalNoticeBody, 'deviceId' | 'pubKey' | 'at'>,

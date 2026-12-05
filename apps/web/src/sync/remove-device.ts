@@ -5,6 +5,7 @@
  * changes. The vendor's licence revision (which frees the seat) follows.
  */
 import {
+  TEST_LICENCE_ID,
   removalCode,
   signRemovalNotice,
   type RemovalNotice,
@@ -287,6 +288,15 @@ export function removalOutcomeText(outcome: RemovalOutcome): string {
     default:
       return 'Removed. It can no longer sync. DawaTill will free its seat.';
   }
+}
+
+/**
+ * Whether this pharmacy's sync key can be changed (ADR-026, key handoff). Decided by the licence,
+ * not the build: the public test licence's relay is found by its key id, so a new key would be a
+ * new, empty relay (#128 review N8). Its devices are paired again instead.
+ */
+export function canChangeSyncKey(licence: { licenceId: string }): boolean {
+  return licence.licenceId !== TEST_LICENCE_ID;
 }
 
 /**

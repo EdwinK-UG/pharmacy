@@ -158,10 +158,9 @@ leaves the queue (the device stays blocked): use `remove-device` with the owner 
 lost or stolen device, make sure the owner also changed the sync key.
 
 **A device added back with the same key** (`sign-activation` for the same device and key) is
-taken again only if you add it back more than ten minutes after the owner removed it. Within ten
-minutes it stays blocked, and `pending-removals` lists it again under its old code: do not free
-its seat a second time. Set it up afresh as a new device (a new key) instead. Your computer's clock
-must be right to within a few minutes: it stamps when a device was added.
+taken again only if you add it back more than a day after the owner removed it. Within a day it
+stays blocked, and `pending-removals` lists it again under its old code: do not free
+its seat a second time. Set it up afresh as a new device (a new key) instead.
 
 **Before the first removal with a bound, update every till.** A licence carrying a removal bound
 is refused by app builds older than the one that introduced it: such a till stops syncing with

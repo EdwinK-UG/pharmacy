@@ -32,10 +32,12 @@ function fail(status: number, code: SyncErrorCode, message: string): Response {
   return json(status, { error: { code, message } });
 }
 
-function withCors(res: Response): Response {
+function withCors(res: Response, now?: number): Response {
   if (res.status === 101) return res;
   const headers = new Headers(res.headers);
   for (const [k, v] of Object.entries(CORS)) headers.set(k, v);
+  // The relay's clock: tills date removal notices and key handoffs by it (Cloudflare sets it too).
+  if (now !== undefined && !headers.has('date')) headers.set('date', new Date(now).toUTCString());
   return new Response(res.body, { status: res.status, headers });
 }
 
@@ -227,7 +229,7 @@ export async function handleSync(
       }
       const res = await forward(claims.r, claims.t, { method: 'GET', headers: request.headers });
       log(res.status);
-      return withCors(res);
+      return withCors(res, deps.now());
     }
     if (request.method !== 'POST') return fail(400, 'invalid_request', 'Unknown address');
     // `licence` may carry a till's own (escaped) licence copy (#88): twice the largest licence.
@@ -266,7 +268,7 @@ export async function handleSync(
         body: text,
       });
       log(res.status);
-      return withCors(res);
+      return withCors(res, deps.now());
     }
     // revision: a vendor-signed licence, checked here before anything is woken.
     const v = verifyLicence(text, settings.licenceKeys, {
@@ -291,7 +293,7 @@ export async function handleSync(
       },
     );
     log(res.status);
-    return withCors(res);
+    return withCors(res, deps.now());
   }
 
   // ---------------------------------------------------------------- authenticated calls
@@ -354,5 +356,5 @@ export async function handleSync(
     init,
   );
   log(res.status, declared !== null ? { bytes: Number(declared) } : {});
-  return withCors(res);
+  return withCors(res, deps.now());
 }

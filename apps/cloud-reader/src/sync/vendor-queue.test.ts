@@ -386,10 +386,10 @@ describe("the vendor's queue of removals (ADR-026, part b)", () => {
     expect(await pc.postRemoval(n)).toMatchObject({ duplicate: true });
   });
 
-  it('a device added back within ten minutes stays removed (fails closed)', async () => {
+  it('a device added back within a day stays removed (fails closed)', async () => {
     const rig = queueRig();
     await removePhone(rig);
-    rig.clock.now += 5 * 60_000;
+    rig.clock.now += 20 * 60 * 60_000;
     const base = JSON.parse(syncLicence()) as Licence;
     const readded = syncLicence({
       revision: 2,

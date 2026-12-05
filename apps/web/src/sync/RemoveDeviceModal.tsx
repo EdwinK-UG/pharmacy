@@ -15,6 +15,7 @@ import {
   removalOutcomeText,
   removeDeviceFlow,
   seatCodeText,
+  canChangeSyncKey,
 } from './remove-device.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
@@ -302,9 +303,10 @@ export function RemoveDeviceModal({
         await service.run();
       }
       await testBuildFollowUp(licence, notice, install);
-      // The removed device still holds the sync key: change it, unless it sent everything and
-      // retired itself. The other devices take the new key by themselves (ADR-026, part c).
-      if (outcome !== 'arrived' && !__DAWA_TEST_MODE__) {
+      // The removed device still holds the sync key, even one that sent everything and retired
+      // itself (a replaced device is sold or handed on): change it every time (#128 review S5).
+      // The other devices take the new key by themselves (ADR-026, part c).
+      if (canChangeSyncKey(licence)) {
         setProgress('Changing the sync key…');
         note += await changeKeyNote(service);
         setProgress(null);

@@ -2,6 +2,7 @@
 import {
   createDeviceProof,
   deviceKeyAgreement,
+  removeDevice,
   signRemovalNotice,
   type Licence,
   type RemovalNotice,
@@ -21,12 +22,13 @@ import {
 } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { device } from '../test-helpers.js';
+import { device, vendor } from '../test-helpers.js';
 import {
   SECRETS,
   TENANT,
   device2,
   device3,
+  device4,
   installWebSocketPair,
   syncLicence,
   syncRig,
@@ -41,7 +43,7 @@ import {
  */
 beforeAll(() => installWebSocketPair());
 
-type Id = 'dev-1' | 'dev-2' | 'dev-3';
+type Id = 'dev-1' | 'dev-2' | 'dev-3' | 'dev-4';
 /** dev-1 the PC (oldest), dev-2 the phone (to be removed), dev-3 the tablet. */
 const LICENCE = syncLicence({
   seats: 3,
@@ -103,10 +105,16 @@ async function till(
   rig: SyncRig,
   id: Id,
   key: Uint8Array,
-  opts: { fetch?: CloudTransportOptions['fetch']; notices?: RemovalNotice[] } = {},
+  opts: {
+    fetch?: CloudTransportOptions['fetch'];
+    notices?: RemovalNotice[];
+    licence?: string;
+    over?: Partial<CloudTransportOptions>;
+  } = {},
 ): Promise<Till> {
   const stored: Uint8Array[] = [];
-  const t = await rig.client(id, key, LICENCE, opts.fetch ? { fetch: opts.fetch } : {}, {
+  const over = { ...(opts.over ?? {}), ...(opts.fetch ? { fetch: opts.fetch } : {}) };
+  const t = await rig.client(id, key, opts.licence ?? LICENCE, over, {
     keyAgreement: (eph) => Promise.resolve(deviceKeyAgreement(SECRETS[id]!, eph)),
     onRekey: (k) => void stored.push(new Uint8Array(k)),
     ...(opts.notices ? { savedNotices: opts.notices } : {}),
@@ -380,5 +388,212 @@ describe('key handoff: the relay keeps the key id and the message together', () 
     expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(1);
     await pc.t.wipe({ forgetKey: true });
     expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(0);
+  });
+});
+
+/** Four tills: the PC (oldest), the phone, the tablet and a back-office PC. */
+const LICENCE4 = syncLicence({
+  seats: 4,
+  devices: [
+    ...LIC.devices,
+    {
+      deviceId: 'dev-4',
+      pubKey: device4.publicKeyHex,
+      fingerprintHash: 'd'.repeat(64),
+      activatedAt: '2026-12-02T09:00:00Z',
+    },
+  ],
+});
+const PUB: Record<string, string> = {
+  'dev-2': device2.publicKeyHex,
+  'dev-3': device3.publicKeyHex,
+};
+/** The PC removes `target` (lost), dated by the relay's clock. */
+const removalBy = (rig: SyncRig, target: 'dev-2' | 'dev-3') =>
+  signRemovalNotice(
+    {
+      v: 1,
+      licenceId: TENANT,
+      deviceId: target,
+      pubKey: PUB[target]!,
+      lastSeq: 0,
+      lastHash: '',
+      reason: 'lost',
+      by: 'dev-1',
+      at: new Date(rig.clock.now).toISOString(),
+    },
+    device.secretKeyHex,
+  );
+
+describe('key handoff: a till catching up on older handoffs (#128 review M1)', () => {
+  it('two removals while a till was offline: it follows both, never locked out', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0, { licence: LICENCE4 });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    // The back office (dev-4) is off for the weekend.
+    const office = await till(rig, 'dev-4', k0, { licence: LICENCE4 });
+    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
+    await pc.t.rekey(newSyncKey());
+    // Three days later the owner removes the tablet too, and changes the key again.
+    rig.clock.now += 3 * 86_400_000;
+    await pc.t.postRemoval(removalBy(rig, 'dev-3'));
+    const k2 = newSyncKey();
+    await pc.t.rekey(k2);
+    // Back on Monday: its pull sees the tablet's removal before anything else...
+    expect(await codeOf(drain(office.t))).toMatch(/different sync key/);
+    // ...yet the first handoff (which gave the tablet the key then) is followed, then the second.
+    expect(await office.t.followRekey()).toBe(2);
+    expect(office.t.kid).toBe(await kidOf(k2));
+    await office.t.push(await chain('dev-4', 1, 1, undefined, TENANT));
+  });
+
+  it('a till that installed the vendor revision without the removed device still follows', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
+    const k1 = newSyncKey();
+    await pc.t.rekey(k1);
+    // The vendor frees the phone's seat (revision 2 without it, bounded at the notice).
+    const v2 = JSON.stringify(
+      removeDevice(LIC, 'dev-2', vendor.secretKeyHex, rig.clock.now, { lastSeq: 0, lastHash: '' }),
+    );
+    const posted = await rig.send(
+      new Request('https://reader.test/v1/sync/revision', {
+        method: 'POST',
+        headers: { 'content-length': String(v2.length) },
+        body: v2,
+      }),
+    );
+    expect(posted.status).toBe(200);
+    // The tablet was off; it comes back on revision 2 and follows the handoff that carries the
+    // phone's (now settled) notice.
+    const tab = await till(rig, 'dev-3', k0, { licence: v2 });
+    expect(await tab.t.followRekey()).toBe(1);
+    expect(tab.t.kid).toBe(await kidOf(k1));
+  });
+});
+
+describe("key handoff: dated by the relay's clock (#128 review S1, S3)", () => {
+  it('a till whose own clock is an hour off still removes a device and changes the key', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const slow = { now: () => rig.clock.now - 3_600_000 };
+    const pc = await till(rig, 'dev-1', k0, { over: slow });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    // It has seen the relay's Date header: its relay time is right.
+    expect(Math.abs(pc.t.relayNow() - rig.clock.now)).toBeLessThan(1000);
+    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
+    const k1 = newSyncKey();
+    await pc.t.rekey(k1);
+    expect(pc.t.kid).toBe(await kidOf(k1));
+  });
+
+  it('a key change dated by a wrong clock is refused at the relay', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    // No Date header reaches it, and its clock is ten minutes behind.
+    const noDate: CloudTransportOptions['fetch'] = async (r) => {
+      const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
+      const headers = new Headers(r.headers);
+      if (body) headers.set('content-length', String(body.length));
+      const init: RequestInit = { method: r.method, headers };
+      if (body) init.body = body as Uint8Array<ArrayBuffer>;
+      const res = await rig.send(new Request(r.url, init));
+      const h = new Headers(res.headers);
+      h.delete('date');
+      return new Response(res.body, { status: res.status, headers: h });
+    };
+    const pc = await till(rig, 'dev-1', k0, {
+      fetch: noDate,
+      over: { now: () => rig.clock.now - 10 * 60_000 },
+    });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    const err = await pc.t.rekey(newSyncKey()).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 400, code: 'invalid_request' });
+    expect((err as Error).message).toMatch(/clock/);
+    expect(pc.t.kid).toBe(await kidOf(k0));
+  });
+});
+
+describe('key handoff: more relay limits (#128 review S5, N7)', () => {
+  it('after a device sent everything and retired itself, the key still changes without it', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    const phone = await till(rig, 'dev-2', k0);
+    // The broken phone retires itself at its own head (it holds the key on disk still).
+    const { sig: _s, ...body } = removalBy(rig, 'dev-2');
+    void _s;
+    await phone.t.postRemoval(
+      signRemovalNotice({ ...body, reason: 'retired', by: 'dev-2' }, device2.secretKeyHex),
+    );
+    const k1 = newSyncKey();
+    await pc.t.rekey(k1);
+    const tab = await till(rig, 'dev-3', k0);
+    expect(await tab.t.followRekey()).toBe(1);
+    expect(await codeOf(phone.t.followRekey())).toBe('device_removed');
+    const res = await rig.send(
+      await rig.req({
+        path: `/v1/sync/rekey?from=${await kidOf(k0)}`,
+        deviceId: 'dev-3',
+        licence: LICENCE,
+      }),
+    );
+    const msg = ((await res.json()) as { messages: RekeyMessage[] }).messages[0]!;
+    expect(msg.to.map((r) => r.d).sort()).toEqual(['dev-1', 'dev-3']);
+  });
+
+  it('refuses an oversized handoff', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    const n = removalBy(rig, 'dev-2');
+    await pc.t.postRemoval(n);
+    // The same (valid) notice sixty times: well formed, but past the size limit.
+    const inner = pc.t as unknown as {
+      r: { notices: Map<string, RemovalNotice> };
+      buildHandoff: (k: Uint8Array) => Promise<RekeyMessage>;
+    };
+    const build = inner.buildHandoff.bind(pc.t);
+    inner.buildHandoff = async (k) => {
+      const m = await build(k);
+      const padded = { ...m, notices: Array.from({ length: 60 }, () => n) };
+      const { sig: _x, ...rest } = padded;
+      void _x;
+      const { canonicalJson } = await import('@dawa/licensing');
+      const { sha256Hex } = await import('@dawa/sync');
+      const bind = await sha256Hex(`dawa-sync-rekey-v1\n${canonicalJson(rest)}`);
+      return {
+        ...rest,
+        sig: createDeviceProof({
+          deviceId: 'dev-1',
+          secretKeyHex: device.secretKeyHex,
+          licenceId: TENANT,
+          purpose: 'dawa-sync-rekey-v1',
+          nowMs: rig.clock.now,
+          bind,
+        }),
+      };
+    };
+    expect(await codeOf(pc.t.rekey(newSyncKey()))).toBe('invalid_request');
+    expect(pc.t.kid).toBe(await kidOf(k0));
+  });
+
+  it('keeps only the newest 16 handoffs', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const pc = await till(rig, 'dev-1', newSyncKey());
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    for (let i = 0; i < 18; i += 1) {
+      // Three key changes a day at most: one a day.
+      rig.clock.now += 86_400_000;
+      await pc.t.rekey(newSyncKey());
+    }
+    const state = rig.ns.states.get(`tenant:${TENANT}`)!;
+    expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(16);
   });
 });

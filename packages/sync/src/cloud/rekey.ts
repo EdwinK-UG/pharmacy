@@ -1,4 +1,5 @@
 import {
+  REMOVAL_NOTICE_SKEW_MS,
   canonicalJson,
   ephemeralX25519,
   verifyDeviceProof,
@@ -189,6 +190,8 @@ export type RekeyRefusal =
 export type RekeyCheck = { ok: true; message: RekeyMessage } | { ok: false; reason: RekeyRefusal };
 
 const DEVICE_RE = /^[A-Za-z0-9._:-]{1,100}$/;
+/** Notice refusals that mean "settled by a later licence revision", not "forged". */
+const UNLISTED = new Set(['target_not_listed', 'signer_not_listed', 'superseded']);
 const HEX64 = /^[0-9a-f]{64}$/;
 const B64U = /^[A-Za-z0-9_-]+$/;
 
@@ -223,12 +226,13 @@ function shape(input: unknown): RekeyMessage | null {
  * Checks a rekey message at a remaining till (ADR-026, key handoff), against its own licence and
  * the removals it knows, never the relay's word:
  *  1. well formed, for this licence, signed by `by` with the key the licence lists for it;
- *  2. every notice it carries verifies; `by` is not removed;
+ *  2. every notice it carries verifies (one a later licence revision settled is ignored); `by` is
+ *     not removed (by any notice or bound this till knows, whenever);
  *  3. `oldKid` is this till's current key id (else a replay), `newKid` is not one it left;
  *  4. dated no more than a day ahead, no more than 30 days back;
- *  5. it gives the key to exactly the devices `rekeyRecipients` gives for this licence, each with
- *     its listed key: a message that leaves out a device that was not removed, or includes one
- *     that was, is refused;
+ *  5. judged as of its own `at` (a till catching up on older messages must not be locked out by
+ *     what it learned since): it gives the key to every listed device that was not removed by
+ *     then, each with its listed key, and to nobody removed by then;
  *  6. this device is one of them.
  */
 export async function verifyRekey(
@@ -240,7 +244,12 @@ export async function verifyRekey(
     /** Key ids this till moved away from (it never goes back). */
     retiredKids: ReadonlySet<string>;
     nowMs: number;
-    removed: RemovedCheck;
+    /**
+     * When this till learned the key was removed (a notice's signed `at`, or a licence bound's
+     * `removedAt`, in ms), or null when it is not removed. A message is judged by what held at
+     * its own `at`: a device removed later was rightly a recipient then (#128 review M1).
+     */
+    removedAt: (deviceId: string, pubKey: string) => number | null;
   },
 ): Promise<RekeyCheck> {
   const m = shape(input);
@@ -249,6 +258,7 @@ export async function verifyRekey(
   const signer = ctx.licence.devices.find((d) => d.deviceId === m.by);
   if (!signer) return { ok: false, reason: 'signer_not_listed' };
   const { sig, ...body } = m;
+  // The proof's own time is not checked: the message's freshness is its signed `at` (step 4).
   const ts = Number(sig.split('.').slice(-4)[0]);
   const proof = verifyDeviceProof(
     sig,
@@ -261,20 +271,47 @@ export async function verifyRekey(
   const noticed = new Set<string>();
   for (const n of m.notices) {
     const v = verifyRemovalNotice(n, ctx.licence);
-    if (!v.ok) return { ok: false, reason: 'bad_notice' };
+    if (!v.ok) {
+      // A notice whose device (or signer) this licence no longer lists, or lists again, was
+      // settled by a later vendor revision: it says nothing now. Anything else is a bad message.
+      if (UNLISTED.has(v.reason)) continue;
+      return { ok: false, reason: 'bad_notice' };
+    }
     noticed.add(`${v.notice.deviceId}|${v.notice.pubKey}`);
   }
-  const removed: RemovedCheck = (d, k) => ctx.removed(d, k) || noticed.has(`${d}|${k}`);
-  if (removed(signer.deviceId, signer.pubKey)) return { ok: false, reason: 'signer_removed' };
+  const at = Date.parse(m.at);
+  // Removed by the time the message was made: carried in it, or known here with a time no later
+  // than its `at` (plus the clock slack the relay allows a notice).
+  const removedBy: RemovedCheck = (d, k) => {
+    if (noticed.has(`${d}|${k}`)) return true;
+    const t = ctx.removedAt(d, k);
+    return t !== null && t <= at + REMOVAL_NOTICE_SKEW_MS;
+  };
+  // The signer must not be removed at all: a removed key's handoff is never followed.
+  if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {
+    return { ok: false, reason: 'signer_removed' };
+  }
+  if (ctx.removedAt(signer.deviceId, signer.pubKey) !== null) {
+    return { ok: false, reason: 'signer_removed' };
+  }
   if (m.oldKid !== ctx.currentKid) return { ok: false, reason: 'replay' };
   if (ctx.retiredKids.has(m.newKid)) return { ok: false, reason: 'rollback' };
-  const at = Date.parse(m.at);
   if (at > ctx.nowMs + REKEY_MAX_AHEAD_MS) return { ok: false, reason: 'from_future' };
   if (ctx.nowMs - at > REKEY_MAX_AGE_MS) return { ok: false, reason: 'too_old' };
-  const expected = rekeyRecipients(ctx.licence.devices, removed, at);
+  const expected = rekeyRecipients(ctx.licence.devices, removedBy, at);
   const want = new Set(expected.map((d) => `${d.deviceId}|${d.pubKey}`));
+  const listed = new Set(ctx.licence.devices.map((d) => `${d.deviceId}|${d.pubKey}`));
   const got = new Set(m.to.map((r) => `${r.d}|${r.k}`));
-  if (got.size !== m.to.length || got.size !== want.size || [...want].some((k) => !got.has(k))) {
+  // Coverage: every device that should have the key has it (nobody is locked out), and nobody
+  // else does: a listed device only if expected; a device no longer listed only if this till does
+  // not know it was removed by then (the vendor dropped it later).
+  if (
+    got.size !== m.to.length ||
+    [...want].some((k) => !got.has(k)) ||
+    m.to.some((r) =>
+      listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : removedBy(r.d, r.k),
+    )
+  ) {
     return { ok: false, reason: 'coverage' };
   }
   if (!expected.some((d) => d.deviceId === ctx.deviceId))

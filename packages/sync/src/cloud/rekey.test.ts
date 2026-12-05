@@ -107,7 +107,7 @@ const check = (msg: unknown, over: Partial<Parameters<typeof verifyRekey>[1]> = 
     currentKid: oldKid,
     retiredKids: new Set(),
     nowMs: NOW + 60_000,
-    removed: () => false,
+    removedAt: () => null,
     ...over,
   });
 
@@ -313,7 +313,7 @@ describe('key handoff: a key that is not the announced one', () => {
 describe('key handoff: a removed or hostile device', () => {
   it('a removed device cannot rekey: refused when the till knows it, or the message says it', async () => {
     const { msg } = await buildByPhone();
-    expect(await check(msg, { removed: (d) => d === 'phone' })).toEqual({
+    expect(await check(msg, { removedAt: (d) => (d === 'phone' ? NOW - 60_000 : null) })).toEqual({
       ok: false,
       reason: 'signer_removed',
     });
@@ -331,7 +331,9 @@ describe('key handoff: a removed or hostile device', () => {
     const withNotice = await resign(leaky.msg, 'pc', { notices: [phoneGone] });
     expect(await check(withNotice)).toEqual({ ok: false, reason: 'coverage' });
     // The till holds the notice itself.
-    expect(await check(leaky.msg, { removed: (d) => d === 'phone' })).toEqual({
+    expect(
+      await check(leaky.msg, { removedAt: (d) => (d === 'phone' ? NOW - 60_000 : null) }),
+    ).toEqual({
       ok: false,
       reason: 'coverage',
     });
@@ -378,5 +380,77 @@ describe('key handoff: a removed or hostile device', () => {
     const v = await check(zero);
     expect(v.ok).toBe(true);
     if (v.ok) await expect(openRekey(v.message, devices[1]!, agree('tab'))).rejects.toThrow();
+  });
+});
+
+describe('key handoff: judged as of its own time (#128 review M1)', () => {
+  const later = (name: Name) => (d: string) => (d === name ? NOW + 3 * 86_400_000 : null);
+
+  it('a till that learned of a later removal still follows the earlier handoff', async () => {
+    // The tablet was a recipient of the first handoff and removed three days later; a till that
+    // was offline through both learns of that removal before it follows the first.
+    const { msg } = await handoff();
+    expect(msg.to.map((r) => r.d)).toEqual(['pc', 'tab']);
+    const v = await check(msg, {
+      deviceId: 'pc',
+      removedAt: later('tab'),
+      nowMs: NOW + 4 * 86_400_000,
+    });
+    expect(v.ok).toBe(true);
+    // A removal known from before the message is still enforced: giving it the key is refused.
+    expect(
+      await check(msg, { deviceId: 'pc', removedAt: (d) => (d === 'tab' ? NOW - 60_000 : null) }),
+    ).toEqual({ ok: false, reason: 'coverage' });
+  });
+
+  it('a till on the vendor revision that dropped the removed device still follows', async () => {
+    // The revision dropped the phone: its carried notice says nothing now (target_not_listed).
+    const { msg } = await handoff();
+    const afterRevision = {
+      licenceId: LIC,
+      devices: devices.filter((d) => d.deviceId !== 'phone'),
+    };
+    const v = await check(msg, { licence: afterRevision });
+    expect(v.ok).toBe(true);
+    // A recipient the vendor dropped later is tolerated; one this till knows was removed by then
+    // is not.
+    const dropTab = { licenceId: LIC, devices: devices.filter((d) => d.deviceId !== 'tab') };
+    expect((await check(msg, { licence: dropTab, deviceId: 'pc' })).ok).toBe(true);
+    expect(
+      await check(msg, {
+        licence: dropTab,
+        deviceId: 'pc',
+        removedAt: (d) => (d === 'tab' ? NOW - 60_000 : null),
+      }),
+    ).toEqual({ ok: false, reason: 'coverage' });
+    // A forged notice is still refused, whatever the licence.
+    const forged = await resign(msg, 'pc', { notices: [{ ...phoneGone, lastSeq: 9 }] });
+    expect(await check(forged)).toEqual({ ok: false, reason: 'bad_notice' });
+  });
+
+  it('a handoff that carries a notice removing its own signer is refused', async () => {
+    // The phone signs a handoff carrying the PC's notice that removed it.
+    const { msg } = await handoff({ by: 'phone', signer: signerOf('phone') });
+    expect(await check(msg)).toEqual({ ok: false, reason: 'signer_removed' });
+  });
+
+  it('a signer removed at any time is never followed', async () => {
+    const { msg } = await handoff();
+    expect(await check(msg, { removedAt: later('pc') })).toEqual({
+      ok: false,
+      reason: 'signer_removed',
+    });
+  });
+
+  it('the sender carries only notices for keys its licence lists', async () => {
+    const other = generateDeviceKeyPair();
+    const { sig: _sig, ...body } = phoneGone;
+    void _sig;
+    const elsewhere = signRemovalNotice(
+      { ...body, deviceId: 'gone', pubKey: other.publicKeyHex },
+      keys.pc.secretKeyHex,
+    );
+    const { msg } = await handoff({ notices: [phoneGone, elsewhere] });
+    expect(msg.notices).toEqual([phoneGone]);
   });
 });

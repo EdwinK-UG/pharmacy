@@ -263,6 +263,8 @@ interface Ready {
   keyAgreement?: KeyAgreement;
   onRekey?: CloudInit['onRekey'];
   retiredKids: Set<string>;
+  /** When each removed key was removed (a notice's `at`, a licence bound's `removedAt`), ms. */
+  removedAt: Map<string, number>;
 }
 
 export interface PairingStatus {
@@ -388,6 +390,8 @@ export class CloudSyncTransport implements SyncTransport {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
   private closed = false;
+  /** The relay's clock minus this till's, from the last answer's `Date` header (ms). */
+  private clockOffset = 0;
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
   private lastBeaconAt: { at: number; epoch: string } | null = null;
   private beaconLoaded = false;
@@ -425,6 +429,12 @@ export class CloudSyncTransport implements SyncTransport {
       ),
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
+      removedAt: new Map(
+        (input.removedBounds ?? []).map((r) => [
+          `${r.deviceId}|${r.pubKey}`,
+          Number.isFinite(Date.parse(r.removedAt)) ? Date.parse(r.removedAt) : -Infinity,
+        ]),
+      ),
       ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
@@ -483,6 +493,8 @@ export class CloudSyncTransport implements SyncTransport {
       const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
       if (this.r.notices.has(key)) continue;
       this.r.notices.set(key, v.notice);
+      const at = Date.parse(v.notice.at);
+      if (!(at >= (this.r.removedAt.get(key) ?? Infinity))) this.r.removedAt.set(key, at);
       if (!this.r.bounds.has(key)) {
         this.r.bounds.set(key, { lastSeq: v.notice.lastSeq, lastHash: v.notice.lastHash });
       }
@@ -707,6 +719,10 @@ export class CloudSyncTransport implements SyncTransport {
     } catch {
       throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
     }
+    // The relay's clock (its `Date` header): notices and handoffs are dated by it, so a till whose
+    // own clock is off can still remove a stolen device (#128 review S3).
+    const date = Date.parse(res.headers.get('date') ?? '');
+    if (Number.isFinite(date)) this.clockOffset = date - this.now();
     if (res.ok) return res;
     let err: SyncErrorBody['error'] | undefined;
     try {
@@ -1096,10 +1112,7 @@ export class CloudSyncTransport implements SyncTransport {
   ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        // A rekey carries the signed key handoff for the other tills (ADR-026, part c), made
-        // afresh each attempt: the relay stores it with the commit.
-        const handoff = opts.newSyncKey ? await this.buildHandoff(opts.newSyncKey) : undefined;
-        const done = await this.compactOnce(target, opts.scrub, handoff);
+        const done = await this.compactOnce(target, opts.scrub, opts.newSyncKey);
         if (opts.newSyncKey) {
           await this.switchKey(target);
           await this.r.onRekey?.(opts.newSyncKey);
@@ -1107,6 +1120,15 @@ export class CloudSyncTransport implements SyncTransport {
         return done;
       } catch (e) {
         if (e instanceof CompactionTooSlowError) throw e;
+        // A removal that reached the relay after this run's last pull: the next run pulls it
+        // and leaves that device out (#128 review S6). Once.
+        const raced =
+          opts.newSyncKey !== undefined &&
+          e instanceof SyncHttpError &&
+          e.status === 400 &&
+          e.message.includes('(coverage)') &&
+          attempt === 0;
+        if (raced) continue;
         if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
       }
     }
@@ -1128,7 +1150,7 @@ export class CloudSyncTransport implements SyncTransport {
       by: this.r.deviceId,
       oldKid: this.r.keys.kid,
       newKey,
-      nowMs: this.now(),
+      nowMs: this.relayNow(),
       notices: [...this.r.notices.values()],
       removed: (d, k) => this.isRemovedKey(d, k),
       signer: this.r.signer,
@@ -1141,6 +1163,14 @@ export class CloudSyncTransport implements SyncTransport {
    */
   private isRemovedKey(deviceId: string, pubKey: string): boolean {
     return this.r.bounds.has(`${deviceId}|${pubKey}`);
+  }
+
+  /** When this till learned the key was removed (ms), or null; a bound with no time is "always". */
+  private removedAtOf(deviceId: string, pubKey: string): number | null {
+    const k = `${deviceId}|${pubKey}`;
+    const t = this.r.removedAt.get(k);
+    if (t !== undefined) return t;
+    return this.r.bounds.has(k) ? -Infinity : null;
   }
 
   /** From now on this transport seals and opens under `target` (a fresh relay id and state). */
@@ -1156,6 +1186,15 @@ export class CloudSyncTransport implements SyncTransport {
     this.ackedVerified = false;
     // Unsent ops live in the ledger: the engine pushes them again under the new key.
     this.outbox = [];
+  }
+
+  /**
+   * The relay's time now, as far as this till can tell: its own clock corrected by the relay's
+   * last `Date` header (one-second precision; the local clock when none has been seen). Removal
+   * notices, asks and key handoffs are dated by it.
+   */
+  relayNow(): number {
+    return this.now() + this.clockOffset;
   }
 
   /** The key id this till seals under now. */
@@ -1193,7 +1232,7 @@ export class CloudSyncTransport implements SyncTransport {
           currentKid: this.r.keys.kid,
           retiredKids: this.r.retiredKids,
           nowMs: this.now(),
-          removed: (d, k) => this.isRemovedKey(d, k),
+          removedAt: (d, k) => this.removedAtOf(d, k),
         });
         if (!v.ok) {
           // A message for an earlier key id is a replay: skip it; anything else stops here.
@@ -1207,8 +1246,8 @@ export class CloudSyncTransport implements SyncTransport {
         } catch {
           throw new RekeyRefusedError('cannot_open');
         }
-        // The notices that left devices out bound them here too.
-        this.applyRemovalNotices(v.message.notices);
+        // The notices that left devices out bound them here too, kept before the switch.
+        await this.applyRemovalNotices(v.message.notices);
         await this.switchKey(await deriveSyncKeys(key, this.r.licence.licenceId));
         await this.r.onRekey?.(key);
         key.fill(0);
@@ -1226,7 +1265,8 @@ export class CloudSyncTransport implements SyncTransport {
   private async compactOnce(
     target: SyncKeys,
     scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
-    handoff?: RekeyMessage,
+    /** A rekey: the new key, handed to the other tills in the commit. */
+    newKey?: Uint8Array,
   ): Promise<{ epoch: string; cursor: string }> {
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
     interface Buf {
@@ -1330,6 +1370,9 @@ export class CloudSyncTransport implements SyncTransport {
       }
       if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
       for (const device of buffers.keys()) await flush(device);
+      // A rekey carries the signed key handoff for the other tills (ADR-026, part c), made after
+      // every pull of this run, so it counts any removal notice that arrived meanwhile (#128 S6).
+      const handoff = newKey ? await this.buildHandoff(newKey) : undefined;
       return (await (
         await this.send(
           'POST',

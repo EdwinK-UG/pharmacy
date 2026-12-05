@@ -23,13 +23,16 @@ const REKEY = 'packages/sync/src/cloud/rekey.ts';
 const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
 const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
+const SERVICE = 'apps/web/src/sync/service.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
  * can catch them): `proof.deviceId !== m.by` in verifyRekey (the proof is checked against a list
  * holding only `by`, so any other signer already fails); the all-zero check in key-agreement.ts
  * (@noble/curves already refuses an all-zero X25519 result; the check stays as a second line,
- * and the test with an all-zero ephemeral key covers the refusal).
+ * and the test with an all-zero ephemeral key covers the refusal); the transport's licence-bound
+ * check in `isRemovedKey` (a licence bounds only keys it no longer lists, which are never
+ * recipients, and every notice is passed to `buildRekey` as well).
  */
 const MUTATIONS = [
   [
@@ -46,32 +49,62 @@ const MUTATIONS = [
     'if (!signer) return { ok: true, message: m };',
   ],
   ['bad signature', REKEY, 'if (!proof.ok || proof.deviceId !== m.by)', 'if (false)'],
+  ['bad notice', REKEY, "      return { ok: false, reason: 'bad_notice' };", '      continue;'],
+  ['settled notices ignored, not refused', REKEY, 'if (UNLISTED.has(v.reason)) continue;', ''],
   [
-    'bad notice',
+    'carried notices count as removals',
     REKEY,
-    "if (!v.ok) return { ok: false, reason: 'bad_notice' };",
-    'if (!v.ok) continue;',
-  ],
-  [
-    'notices count as removals',
-    REKEY,
-    'const removed: RemovedCheck = (d, k) => ctx.removed(d, k) || noticed.has(`${d}|${k}`);',
-    'const removed: RemovedCheck = (d, k) => ctx.removed(d, k);',
+    '    if (noticed.has(`${d}|${k}`)) return true;\n    const t',
+    '    const t',
   ],
   [
     "till's own removals count",
     REKEY,
-    'const removed: RemovedCheck = (d, k) => ctx.removed(d, k) || noticed.has(`${d}|${k}`);',
-    'const removed: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`);',
+    'return t !== null && t <= at + REMOVAL_NOTICE_SKEW_MS;',
+    'return false;',
   ],
-  ['signer removed', REKEY, 'if (removed(signer.deviceId, signer.pubKey))', 'if (false)'],
+  [
+    'removals judged as of the message (M1)',
+    REKEY,
+    'return t !== null && t <= at + REMOVAL_NOTICE_SKEW_MS;',
+    'return t !== null;',
+  ],
+  [
+    'signer removed (carried)',
+    REKEY,
+    'if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {',
+    'if (false) {',
+  ],
+  [
+    'signer removed (held, any time)',
+    REKEY,
+    'if (ctx.removedAt(signer.deviceId, signer.pubKey) !== null) {',
+    'if (false) {',
+  ],
   ['replay (old key id)', REKEY, 'if (m.oldKid !== ctx.currentKid)', 'if (false)'],
   ['rollback (retired key id)', REKEY, 'if (ctx.retiredKids.has(m.newKid))', 'if (false)'],
   ['from the future', REKEY, 'if (at > ctx.nowMs + REKEY_MAX_AHEAD_MS)', 'if (false)'],
   ['too old', REKEY, 'if (ctx.nowMs - at > REKEY_MAX_AGE_MS)', 'if (false)'],
   ['coverage: duplicates', REKEY, 'got.size !== m.to.length ||', ''],
-  ['coverage: count', REKEY, 'got.size !== want.size ||', ''],
-  ['coverage: every expected device', REKEY, ' || [...want].some((k) => !got.has(k))', ''],
+  ['coverage: every expected device', REKEY, '    [...want].some((k) => !got.has(k)) ||\n', ''],
+  [
+    'coverage: a listed device only if expected',
+    REKEY,
+    'listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : removedBy(r.d, r.k)',
+    'listed.has(`${r.d}|${r.k}`) ? false : removedBy(r.d, r.k)',
+  ],
+  [
+    'coverage: an unlisted device only if not removed by then',
+    REKEY,
+    'listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : removedBy(r.d, r.k)',
+    'listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : false',
+  ],
+  [
+    'sender carries only listed notices',
+    REKEY,
+    'notices: input.notices.filter((n) => listed.has(`${n.deviceId}|${n.pubKey}`)),',
+    'notices: [...input.notices],',
+  ],
   ['coverage: whole check', REKEY, "return { ok: false, reason: 'coverage' };", ''],
   [
     'not a recipient',
@@ -105,12 +138,6 @@ const MUTATIONS = [
     '`dawa-rekey-wrap-v1|${b.licenceId}`',
   ],
   [
-    'transport: removed keys',
-    TRANSPORT,
-    'return this.r.bounds.has(`${deviceId}|${pubKey}`);',
-    'return false;',
-  ],
-  [
     'transport: stop on a refused message',
     TRANSPORT,
     "if (v.reason === 'replay') continue;\n          throw new RekeyRefusedError(v.reason);",
@@ -141,6 +168,37 @@ const MUTATIONS = [
     'if (!v.ok || v.message.by !== device) {',
     'if (!v.ok) {',
   ],
+  ['relay: handoff size limit', TENANT, 'if (text.length > MAX_REKEY_BYTES) {', 'if (false) {'],
+  [
+    'relay: handoff dated by a clock about right (S1)',
+    TENANT,
+    'if (!(Math.abs(at - now) <= REMOVAL_NOTICE_SKEW_MS)) {',
+    'if (false) {',
+  ],
+  [
+    'relay: notice dated by a clock about right',
+    TENANT,
+    'Math.abs(Date.parse(v.notice.at) - now) > REMOVAL_NOTICE_SKEW_MS',
+    'false',
+  ],
+  [
+    'relay: keeps the newest 16 handoffs',
+    CORE,
+    'const drop = rows.slice(MAX_REKEY_CHAIN).map(([k]) => k);',
+    'const drop = rows.slice(rows.length).map(([k]) => k);',
+  ],
+  [
+    "transport: dated by the relay's clock (S3)",
+    TRANSPORT,
+    'if (Number.isFinite(date)) this.clockOffset = date - this.now();',
+    '',
+  ],
+  [
+    'app: a dropped line is not a refusal (S4)',
+    SERVICE,
+    "        return 'transient';",
+    "        return 'refused';",
+  ],
   [
     'relay: forget handoffs on a new key',
     CORE,
@@ -169,7 +227,12 @@ const build = (pkg) =>
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noCheck'], `packages/${pkg}`);
 const testsPass = () =>
   run(process.execPath, [vitest, 'run', 'src/cloud/rekey.test.ts'], 'packages/sync') &&
-  run(process.execPath, [vitest, 'run', 'src/sync/rekey-handoff.test.ts'], 'apps/cloud-reader');
+  run(
+    process.execPath,
+    [vitest, 'run', 'src/sync/rekey-handoff.test.ts', 'src/sync/vendor-queue.test.ts'],
+    'apps/cloud-reader',
+  ) &&
+  run(process.execPath, [vitest, 'run', 'src/sync/remove-device.test.tsx'], 'apps/web');
 
 if (!testsPass()) {
   console.error('The rekey tests fail before any mutation: fix them first.');

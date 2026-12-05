@@ -672,19 +672,30 @@ export class TenantSync {
           if (text.length > MAX_REKEY_BYTES) {
             return refuse(400, 'invalid_request', 'The key handoff is not valid');
           }
-          const removed = new Set(
-            (await core.removalNotices()).map((j) => {
-              const n = JSON.parse(j) as { deviceId: string; pubKey: string };
-              return `${n.deviceId}|${n.pubKey}`;
-            }),
-          );
+          // Dated by a clock that is about right, like a notice (#128 review S1): an `at` far back
+          // would leave out every device activated since.
+          const at = Date.parse(String((rekey as { at?: unknown }).at));
+          if (!(Math.abs(at - now) <= REMOVAL_NOTICE_SKEW_MS)) {
+            return refuse(
+              400,
+              'invalid_request',
+              "The key change is dated by a clock that is wrong. Set this device's date and time, then try again.",
+            );
+          }
+          // Checked against the licence this device presented (never older than the newest this
+          // relay holds: older revisions are refused at the door) and the removals held here.
+          const removedAt = new Map<string, number>();
+          for (const j of await core.removalNotices()) {
+            const n = JSON.parse(j) as { deviceId: string; pubKey: string; at: string };
+            removedAt.set(`${n.deviceId}|${n.pubKey}`, Date.parse(n.at));
+          }
           const v = await verifyRekey(rekey, {
             licence: who.licence,
             deviceId: device,
             currentKid: current,
             retiredKids: new Set(),
             nowMs: now,
-            removed: (d, k) => removed.has(`${d}|${k}`),
+            removedAt: (d, k) => removedAt.get(`${d}|${k}`) ?? null,
           });
           if (!v.ok || v.message.by !== device) {
             return refuse(

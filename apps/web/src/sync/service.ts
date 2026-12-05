@@ -269,11 +269,11 @@ function httpRefusal(
 /** How often a till publishes and compares head beacons (ADR-026). */
 export const HEADS_EVERY_MS = 10 * 60_000;
 
-/** Shown on a device the owner removed (or retired) in the app (ADR-026). */
 /** The sync key changed and this device could not take the new one (ADR-026, key handoff). */
 export const KEY_CHANGED_MESSAGE =
   "The pharmacy's sync key changed and this device could not take the new one. Add it again with the QR code from a device that syncs.";
 
+/** Shown on a device the owner removed (or retired) in the app (ADR-026). */
 export const OWNER_REMOVED_MESSAGE =
   'This device was removed from the pharmacy, so it can no longer sync. Any sales made here and never sent are lost.';
 
@@ -397,18 +397,19 @@ export class SyncService {
     } catch (err) {
       const batch = batchError(err);
       // The sync key changed (a device was removed): take the new key from the handoff.
-      if (
-        (batch?.code === 'wrong_key' || httpRefusal(err)?.code === 'wrong_key') &&
-        (await this.tryRekey())
-      ) {
-        return;
-      }
       if (batch?.code === 'wrong_key' || httpRefusal(err)?.code === 'wrong_key') {
-        publish({
-          state: 'idle',
-          offline: false,
-          block: { reason: 'licence', message: KEY_CHANGED_MESSAGE },
-        });
+        const followed = await this.tryRekey();
+        if (followed === 'switched') return;
+        publish(
+          followed === 'transient'
+            ? // Not refused: the next round follows it (no "add it again" for a dropped line).
+              { state: 'idle', offline: true, detail: 'The sync key changed; taking the new one.' }
+            : {
+                state: 'idle',
+                offline: false,
+                block: { reason: 'licence', message: KEY_CHANGED_MESSAGE },
+              },
+        );
         await this.refreshPending();
         return;
       }
@@ -648,20 +649,31 @@ export class SyncService {
   }
 
   /**
-   * The owner removes another device (ADR-026): the signed notice goes to the cloud, which blocks
-   * that device at once. Its bound is never below what this ledger already holds of that device.
-   * Returns the notice the cloud holds. Throws when the cloud refuses it.
+   * Follows the key handoff (ADR-026, part c):
+   *  - `switched`: this device took the new key (the app keeps it and sync starts again with it);
+   *  - `transient`: offline, a server error or too many requests: nothing was refused, the next
+   *    round tries again (#128 review S4);
+   *  - `refused`: the handoff was checked and cannot be followed. When it counts a device this
+   *    licence does not list as expected (`coverage`, `bad_notice`, `not_recipient`), a newer
+   *    licence revision is tried first: sync starts again with it (`switched`).
    */
-  /**
-   * Follows the key handoff (ADR-026, part c). True when this device switched: the app keeps the
-   * new key and sync starts again with it.
-   */
-  private async tryRekey(): Promise<boolean> {
-    if (!this.deps.relay.followRekey) return false;
+  private async tryRekey(): Promise<'switched' | 'transient' | 'refused'> {
+    if (!this.deps.relay.followRekey) return 'refused';
     try {
-      return (await this.deps.relay.followRekey()) > 0;
-    } catch {
-      return false;
+      return (await this.deps.relay.followRekey()) > 0 ? 'switched' : 'refused';
+    } catch (e) {
+      const err = e as { name?: unknown; reason?: unknown; retryable?: unknown; status?: unknown };
+      if (err.name === 'RekeyRefusedError') {
+        const licenceMatters =
+          err.reason === 'coverage' ||
+          err.reason === 'bad_notice' ||
+          err.reason === 'not_recipient';
+        return licenceMatters && (await this.tryNewerLicence()) ? 'switched' : 'refused';
+      }
+      if (err.name === 'SyncHttpError' && (err.retryable === true || err.status === 0)) {
+        return 'transient';
+      }
+      return 'refused';
     }
   }
 
@@ -677,6 +689,11 @@ export class SyncService {
     await this.deps.relay.rekey();
   }
 
+  /**
+   * The owner removes another device (ADR-026): the signed notice goes to the cloud, which blocks
+   * that device at once. Its bound is never below what this ledger already holds of that device.
+   * Returns the notice the cloud holds. Throws when the cloud refuses it.
+   */
   async removeDevice(
     target: { deviceId: string; pubKey: string },
     reason: Exclude<RemovalReason, 'retired'>,

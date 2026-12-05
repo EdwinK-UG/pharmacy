@@ -15,7 +15,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
-import { seatCodeText } from './remove-device.js';
+import { canChangeSyncKey, seatCodeText } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { CancelRemovalModal } from './RemovalRequestBanner.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
@@ -209,7 +209,7 @@ export function DevicesView() {
             Retire this device
           </Button>
         )}
-        {isOwner && available && !__DAWA_TEST_MODE__ && (
+        {isOwner && available && licence && canChangeSyncKey(licence) && (
           <Button
             size="sm"
             variant="secondary"

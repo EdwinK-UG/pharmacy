@@ -86,9 +86,14 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
         retiredKids: secret.retired ?? [],
-        // The key changed (ADR-026, key handoff): keep the new one; sync restarts with it.
-        onRekey: (key, retired) =>
-          void saveSyncSecret({ key: toB64url(key), licenceId: licence.licenceId, retired }),
+        // The key changed (ADR-026, key handoff): kept before the transport goes on (the save is
+        // synchronous); sync restarts with it. A failed save is said: on the next start this
+        // device follows the handoff again and gets the same key.
+        onRekey: (key, retired) => {
+          if (!saveSyncSecret({ key: toB64url(key), licenceId: licence.licenceId, retired })) {
+            throw new Error('The new sync key could not be saved on this device.');
+          }
+        },
       });
       if (cancelled) return;
       startSyncService({
