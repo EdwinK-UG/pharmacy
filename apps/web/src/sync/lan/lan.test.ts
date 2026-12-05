@@ -1047,7 +1047,7 @@ describe('LAN sync service (ADR-027)', () => {
     }
   });
 
-  it('the hub opens its port only once the owner answered Windows; another window’s prompt does not hold it; a hub that did not start asks nothing (#134 MUST)', async () => {
+  it('the hub opens its port only once the owner answered Windows; another window’s prompt holds it too; a hub that did not start asks nothing (#134 MUST)', async () => {
     const ph = await testPharmacy(['pc-hub01']);
     const pc = await ledger(ph.devices[0] as TestDevice);
     const shell = fakeShell();
@@ -1056,12 +1056,13 @@ describe('LAN sync service (ADR-027)', () => {
     let answer: (a: 'allowed' | 'declined' | 'asking') => void = () => undefined;
     let asked = 0;
     let failStart = false;
+    let rule: 'missing' | 'allowed' = 'missing';
     Object.assign(shell, {
       start: (opts: Parameters<DesktopHub['start']>[0]) => {
         starts += 1;
         return failStart ? Promise.reject(new Error('port in use')) : realStart(opts);
       },
-      firewallStatus: () => Promise.resolve('missing' as const),
+      firewallStatus: () => Promise.resolve(rule),
       allowFirewall: () => {
         asked += 1;
         return new Promise<'allowed' | 'declined' | 'asking'>((r) => (answer = r));
@@ -1081,20 +1082,26 @@ describe('LAN sync service (ADR-027)', () => {
       expect(starts).toBe(1);
       expect(hub.status).toMatchObject({ mode: 'hub', firewall: 'declined' });
       await hub.stop();
-      // Another window's prompt is open: the hub starts without waiting for it.
+      // Another window's prompt is open: its answer is waited for too (the rule still missing).
       setFirewallDeclined(false);
       const second = service(ph, pc, { shell });
       const started2 = second.start();
       await until(() => asked === 2);
       answer('asking');
+      await new Promise((r) => setTimeout(r, 300));
+      expect(starts).toBe(1);
+      expect(second.status.firewall).toBe('asking');
+      rule = 'allowed'; // the owner said Yes in the other window
       await started2;
       expect(starts).toBe(2);
-      expect(second.status).toMatchObject({ mode: 'hub', firewall: 'asking' });
+      expect(second.status).toMatchObject({ mode: 'hub', firewall: null });
       await second.stop();
+      rule = 'missing';
       // A hub that did not start: "Try again" asks nothing.
       failStart = true;
       setFirewallDeclined(true);
-      const third = service(ph, pc, { shell });
+      // (Its clock long after the last "No": no cooldown hides a missing guard.)
+      const third = service(ph, pc, { shell, now: () => Date.now() + 3_600_000 });
       await third.start();
       expect(third.status.mode).not.toBe('hub');
       const before = asked;
@@ -1104,7 +1111,7 @@ describe('LAN sync service (ADR-027)', () => {
       setHubSwitch(false);
       setFirewallDeclined(false);
     }
-  });
+  }, 30_000);
 
   it('the hub turns itself off when the PC joins another network, and says why; a new address on the same network does not (ADR-027 §2a)', async () => {
     const ph = await testPharmacy(['pc-hub01']);

@@ -196,13 +196,14 @@ const EXE_ENV: &str = "DAWA_LAN_EXE";
 /// case), never given to a cmdlet filter, which may read `[ ]` `*` `?` in it as wildcards (#132 NIT).
 /// Both sides are normalised first (#134 S1): environment variables expanded (a stored
 /// `%LOCALAPPDATA%\…`), and, for a local path naming a file called as this program (and only
-/// then: never a UNC or WebDAV path, which would reach out to the network, #134 review), its full
-/// name as `Get-Item -LiteralPath` gives it (no wildcards). Short `~1` names are not expanded. Fixed text. Action values (`Allow`, `Block`) are enum
-/// names, not translated.
+/// then: never a UNC or WebDAV path, `\\…` or `//…`, which would reach out to the network, #134
+/// review), its full name as `Get-Item -LiteralPath` gives it (no wildcards). Short `~1` names are
+/// not expanded. Fixed text. Action values (`Allow`, `Block`) are enum names, not translated.
 const RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
      $leaf = [System.IO.Path]::GetFileName($env:DAWA_LAN_EXE); \
      function Norm($p) { $x = [Environment]::ExpandEnvironmentVariables([string]$p); \
-       if (-not $x.StartsWith('\\\\') -and [System.IO.Path]::GetFileName($x) -ieq $leaf) { \
+       if (-not ($x.StartsWith('\\\\') -or $x.StartsWith('//')) -and \
+         [System.IO.Path]::GetFileName($x) -ieq $leaf) { \
          $i = Get-Item -LiteralPath $x; if ($i) { $x = $i.FullName } }; $x }; \
      $me = Norm $env:DAWA_LAN_EXE; \
      Get-NetFirewallApplicationFilter | Where-Object { $_.Program -and (Norm $_.Program) -eq $me } | \
@@ -497,7 +498,7 @@ mod tests {
         assert!(RULES_SCRIPT.contains("(Norm $_.Program) -eq $me"));
         // Get-Item only for a local path whose file name is this program's: a rule naming a
         // `\\server\…` path (UNC, WebDAV) or another program is never looked up on disk.
-        assert!(RULES_SCRIPT.contains(r"-not $x.StartsWith('\\')"));
+        assert!(RULES_SCRIPT.contains(r"-not ($x.StartsWith('\\') -or $x.StartsWith('//'))"));
         assert!(RULES_SCRIPT.contains("[System.IO.Path]::GetFileName($x) -ieq $leaf"));
         let get_item = RULES_SCRIPT.find("Get-Item").expect("get-item");
         let guard = RULES_SCRIPT.find("StartsWith").expect("guard");
