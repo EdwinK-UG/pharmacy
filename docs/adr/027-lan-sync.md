@@ -105,8 +105,9 @@ devices on your local network"), which the app explains when it happens.
   and **512 MB of stored batches**. **A device's share** is the cap divided by the devices the
   licence lists (at least 64 MB): a device past its share gets `quota_exceeded` and syncs through
   the cloud, without blocking the others, so one till cannot fill the hub. **When the hub as a whole
-  is full** it starts a new epoch, seeded as after an erasure (below), instead of refusing, so the
-  tills do not get stuck with no internet to fall back on. **A loop guard**: if a new epoch would
+  is full** it starts a new, empty epoch instead of refusing (copying the old batches would fill it
+  again), so the tills do not get stuck with no internet to fall back on; each pushes its own chain
+  again. **A loop guard**: if a new epoch would
   start within an hour of the previous one (for whatever reason: full, or an erasure), the hub stops
   taking batches and says "Local network full" (the tills sync through the cloud, and the owner can
   start the local network afresh); a pharmacy whose history really exceeds the cap therefore does
