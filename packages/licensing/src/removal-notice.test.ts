@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest';
+import { generateKeyPair } from './keys.js';
+import { verifyLicence } from './licence.js';
+import {
+  mayRemoveDevice,
+  signRemovalNotice,
+  verifyRemovalNotice,
+  type RemovalNoticeBody,
+} from './removal-notice.js';
+import { issueTestLicenceForDevice, issueTestLicenceWithoutDevice } from './test-issuer.js';
+import { TEST_PUBLIC_KEY_HEX } from './test-markers.js';
+
+const NOW = Date.UTC(2026, 11, 1, 9, 0, 0);
+const pcKeys = generateKeyPair();
+const phoneKeys = generateKeyPair();
+const tabKeys = generateKeyPair();
+const pc = { deviceId: 'dev-pc', pubKey: pcKeys.publicKeyHex, fingerprintHash: '0'.repeat(64) };
+const phone = {
+  deviceId: 'dev-phone',
+  pubKey: phoneKeys.publicKeyHex,
+  fingerprintHash: '0'.repeat(64),
+};
+const tab = { deviceId: 'dev-tab', pubKey: tabKeys.publicKeyHex, fingerprintHash: '0'.repeat(64) };
+// The PC joined first, then the phone, then the tablet.
+const licence = issueTestLicenceForDevice(
+  tab,
+  NOW + 2,
+  issueTestLicenceForDevice(phone, NOW + 1, issueTestLicenceForDevice(pc, NOW)),
+);
+
+function body(over: Partial<RemovalNoticeBody> = {}): RemovalNoticeBody {
+  return {
+    v: 1,
+    licenceId: licence.licenceId,
+    deviceId: phone.deviceId,
+    pubKey: phone.pubKey,
+    lastSeq: 7,
+    lastHash: 'c'.repeat(64),
+    reason: 'lost',
+    by: pc.deviceId,
+    at: new Date(NOW + 10).toISOString(),
+    ...over,
+  };
+}
+
+describe('owner removal notices (ADR-026)', () => {
+  it('verifies a notice the older device signed against the licence', () => {
+    const n = signRemovalNotice(body(), pcKeys.secretKeyHex);
+    expect(verifyRemovalNotice(n, licence)).toEqual({ ok: true, notice: n });
+    // It survives a round trip as JSON (the relay stores and serves it as text).
+    expect(verifyRemovalNotice(JSON.parse(JSON.stringify(n)), licence).ok).toBe(true);
+  });
+
+  it('refuses a changed notice, another key, another licence, or a malformed one', () => {
+    const n = signRemovalNotice(body(), pcKeys.secretKeyHex);
+    expect(verifyRemovalNotice({ ...n, lastSeq: 6 }, licence)).toEqual({
+      ok: false,
+      reason: 'bad_signature',
+    });
+    expect(verifyRemovalNotice(signRemovalNotice(body(), tabKeys.secretKeyHex), licence)).toEqual({
+      ok: false,
+      reason: 'bad_signature',
+    });
+    expect(verifyRemovalNotice({ ...n, licenceId: 'lic_OTHER' }, licence)).toEqual({
+      ok: false,
+      reason: 'wrong_licence',
+    });
+    expect(verifyRemovalNotice({ ...n, extra: 1 }, licence)).toEqual({
+      ok: false,
+      reason: 'malformed',
+    });
+    expect(verifyRemovalNotice(null, licence)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('lets a device remove only a NEWER device, or retire itself (a stolen phone cannot remove the PC)', () => {
+    expect(mayRemoveDevice(licence, pc.deviceId, phone, 'lost').ok).toBe(true);
+    expect(mayRemoveDevice(licence, phone.deviceId, tab, 'broken').ok).toBe(true);
+    expect(mayRemoveDevice(licence, phone.deviceId, pc, 'lost')).toEqual({
+      ok: false,
+      reason: 'signer_is_newer',
+    });
+    expect(mayRemoveDevice(licence, phone.deviceId, phone, 'retired').ok).toBe(true);
+    expect(mayRemoveDevice(licence, phone.deviceId, phone, 'lost')).toEqual({
+      ok: false,
+      reason: 'self_not_retired',
+    });
+    expect(mayRemoveDevice(licence, pc.deviceId, phone, 'retired')).toEqual({
+      ok: false,
+      reason: 'retired_by_other',
+    });
+    expect(
+      mayRemoveDevice(licence, pc.deviceId, { ...phone, pubKey: 'd'.repeat(64) }, 'lost'),
+    ).toEqual({ ok: false, reason: 'target_not_listed' });
+    // A correctly signed notice breaking the rule is refused too (a till does not trust the relay).
+    const fromPhone = signRemovalNotice(
+      body({ deviceId: pc.deviceId, pubKey: pc.pubKey, by: phone.deviceId }),
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalNotice(fromPhone, licence)).toEqual({
+      ok: false,
+      reason: 'signer_is_newer',
+    });
+  });
+
+  it('a TEST build re-signs the test licence without the device, with its bound', () => {
+    const next = issueTestLicenceWithoutDevice(
+      licence,
+      phone.deviceId,
+      { lastSeq: 7, lastHash: 'c'.repeat(64) },
+      NOW + 20,
+    );
+    const v = verifyLicence(JSON.stringify(next), [TEST_PUBLIC_KEY_HEX], {
+      allowTestLicence: true,
+    });
+    expect(v.ok).toBe(true);
+    expect(next.revision).toBe(licence.revision + 1);
+    expect(next.devices.map((d) => d.deviceId)).toEqual([pc.deviceId, tab.deviceId]);
+    expect(next.removed).toEqual([
+      expect.objectContaining({ deviceId: phone.deviceId, pubKey: phone.pubKey, lastSeq: 7 }),
+    ]);
+    // The notice now names a device the licence no longer lists: the licence's bound rules.
+    expect(verifyRemovalNotice(signRemovalNotice(body(), pcKeys.secretKeyHex), next)).toEqual({
+      ok: false,
+      reason: 'target_not_listed',
+    });
+    // Adding another device keeps the bound; adding the same key back drops it.
+    const more = issueTestLicenceForDevice(
+      { deviceId: 'dev-new', pubKey: 'e'.repeat(64), fingerprintHash: '0'.repeat(64) },
+      NOW + 30,
+      next,
+    );
+    expect(more.removed).toHaveLength(1);
+    expect(issueTestLicenceForDevice(phone, NOW + 40, next).removed).toEqual([]);
+  });
+});

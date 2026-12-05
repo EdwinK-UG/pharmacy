@@ -270,6 +270,16 @@ interface ExpiringRow {
   exp: number;
 }
 
+/** `X:<deviceId>`: the owner removed this device's key in the app (a signed notice, ADR-026). */
+interface RemovalRow {
+  pubKey: string;
+  /** The notice as the signing device sent it (tills verify it themselves). */
+  json: string;
+}
+
+const removedFail = (): Fail =>
+  fail(423, 'device_removed', 'This device was removed from the pharmacy. It can no longer sync.');
+
 export type Fail = {
   ok: false;
   status: number;
@@ -548,6 +558,8 @@ export class TenantSyncCore {
     device: string,
     bytes: Uint8Array,
     now: number,
+    /** The pushing key: refused once the owner removed it (checked again in the transaction). */
+    pubKey?: string,
   ): Promise<({ ok: true } & PushResponse) | Fail> {
     if (bytes.length > SYNC_LIMITS.maxBatchBytes)
       return fail(413, 'too_large', 'The batch is too large');
@@ -568,6 +580,8 @@ export class TenantSyncCore {
         return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
       }
       if (await this.rekeyFrozen(tx, meta, now)) return rekeyBusy();
+      // The owner removed this key while the request was on its way: its bound must not move.
+      if (await this.removedKey(device, pubKey, tx)) return removedFail();
       const high = meta.heads[device] ?? 0;
       const highHash = meta.hashes?.[device];
       if (h.to <= high) {
@@ -1327,6 +1341,76 @@ export class TenantSyncCore {
 
   async newestLicence(): Promise<string | null> {
     return (await this.store.get<LicenceRow>('L'))?.json ?? null;
+  }
+
+  // ------------------------------------------------------------ owner removals (ADR-026)
+
+  /**
+   * Is this device's key removed by the owner? With no key given, any removal of the device id
+   * counts (the safe answer).
+   */
+  async removedKey(
+    device: string,
+    pubKey?: string,
+    tx: SyncStorage = this.store,
+  ): Promise<boolean> {
+    const row = await tx.get<RemovalRow>(`X:${device}`);
+    return row !== undefined && (pubKey === undefined || row.pubKey === pubKey);
+  }
+
+  /** Every owner removal notice held, as sent (tills verify them against their licence). */
+  async removalNotices(): Promise<string[]> {
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    return [...rows.values()].map((r) => r.json);
+  }
+
+  /**
+   * Records an owner's removal of a device (the caller verified the signed notice and the rule
+   * of who may remove whom against the signer's licence). In one transaction: the stated bound
+   * must be the head this relay holds of that device (else 409 `removal_bound` with the head, so
+   * the app signs again), and at least one listed device must stay. From then on the device is
+   * refused (`device_removed`), so the bound cannot move. The first notice for a key stands; the
+   * same key removed again is answered with it.
+   */
+  async recordRemoval(
+    notice: { deviceId: string; pubKey: string; lastSeq: number; lastHash: string },
+    json: string,
+    listed: ReadonlyArray<{ deviceId: string; pubKey: string }>,
+    now: number,
+  ): Promise<{ ok: true; notice: string; duplicate: boolean } | Fail> {
+    return this.store.transaction(async (tx) => {
+      const held = await tx.get<RemovalRow>(`X:${notice.deviceId}`);
+      if (held && held.pubKey === notice.pubKey) {
+        return { ok: true as const, notice: held.json, duplicate: true };
+      }
+      let staying = 0;
+      for (const d of listed) {
+        if (d.deviceId === notice.deviceId) continue;
+        const gone = await tx.get<RemovalRow>(`X:${d.deviceId}`);
+        if (!gone || gone.pubKey !== d.pubKey) staying += 1;
+      }
+      if (staying === 0) {
+        return fail(
+          409,
+          'removal_refused',
+          'This is the only device left on the pharmacy, so it cannot be removed',
+        );
+      }
+      const meta = await this.meta(now, tx);
+      const seq = meta.heads[notice.deviceId] ?? 0;
+      const hash = seq > 0 ? (meta.hashes?.[notice.deviceId] ?? '') : '';
+      if (notice.lastSeq !== seq || notice.lastHash !== hash) {
+        return fail(
+          409,
+          'removal_bound',
+          'The device sent more changes meanwhile: sign the removal again with its last one',
+          seq,
+          hash,
+        );
+      }
+      await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json });
+      return { ok: true as const, notice: json, duplicate: false };
+    });
   }
 
   // ------------------------------------------------------------ pairing tokens

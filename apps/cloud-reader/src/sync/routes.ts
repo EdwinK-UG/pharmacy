@@ -40,6 +40,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
   'compact/commit': { methods: ['POST'], limit: 1024 * 1024 },
   wipe: { methods: ['POST'], limit: 256 },
+  removal: { methods: ['POST'], limit: 2048 },
   blobs: { methods: ['GET'], limit: 0 },
 };
 

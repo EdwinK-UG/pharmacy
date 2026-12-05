@@ -15,7 +15,13 @@ import {
   syncRequestBinding,
   type SyncErrorCode,
 } from '@dawa/sync';
-import { TEST_KEY_ID, verifyDeviceProof, verifyLicence, type Licence } from '@dawa/licensing';
+import {
+  TEST_KEY_ID,
+  verifyDeviceProof,
+  verifyLicence,
+  verifyRemovalNotice,
+  type Licence,
+} from '@dawa/licensing';
 import { authenticate } from '../entitlement.js';
 import { readSettings, type Env } from '../env.js';
 import { kvUsageStore } from '../usage.js';
@@ -117,6 +123,20 @@ const failure = (
       ...(f.head !== undefined ? { head: f.head } : {}),
     },
   });
+/** Plain words for a refused removal notice. */
+function removalRefusal(reason: string): string {
+  switch (reason) {
+    case 'signer_is_newer':
+      return 'A device can remove only devices added after it. Ask DawaTill to remove an older one.';
+    case 'self_not_retired':
+    case 'retired_by_other':
+      return 'Use Retire this device on the device itself';
+    case 'target_not_listed':
+      return 'That device is not on this licence';
+    default:
+      return `The removal is not valid (${reason})`;
+  }
+}
 const refuse = (status: number, code: SyncErrorCode, message: string): Response =>
   failure({ status, code, message });
 
@@ -247,7 +267,8 @@ export class TenantSync {
       op === 'pairing' ||
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
-      op === 'wipe';
+      op === 'wipe' ||
+      op === 'removal';
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -284,6 +305,16 @@ export class TenantSync {
         'This device is paused while the vendor updates the licence',
       );
     }
+    // Removed by the owner in the app (a signed notice, ADR-026): refused for good, so its bound
+    // stays put. Only that key: the vendor may add the device back with a new one.
+    const pubKey = who.licence.devices.find((d) => d.deviceId === device)?.pubKey;
+    if (await core.removedKey(device, pubKey)) {
+      return refuse(
+        423,
+        'device_removed',
+        'This device was removed from the pharmacy. It can no longer sync.',
+      );
+    }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
@@ -294,9 +325,11 @@ export class TenantSync {
           ? SYNC_LIMITS.maxBlobBytes
           : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
             ? 256
-            : op === 'compact/commit'
-              ? COMMIT_BODY_BYTES
-              : 0;
+            : op === 'removal'
+              ? 2048
+              : op === 'compact/commit'
+                ? COMMIT_BODY_BYTES
+                : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
@@ -305,7 +338,7 @@ export class TenantSync {
     }
 
     if (op === 'push' && request.method === 'POST') {
-      const r = await core.push(device, body, now);
+      const r = await core.push(device, body, now, pubKey);
       if (!r.ok) return failure(r);
       if (!r.duplicate) this.announce(r.cursor, device);
       return reply(200, { cursor: r.cursor, duplicate: r.duplicate, high: r.high });
@@ -328,7 +361,10 @@ export class TenantSync {
         ...(own !== null ? { ownAfter: Number(own) } : {}),
         ...(only === 'own' ? { onlyOwn: true } : {}),
       });
-      return 'ok' in r ? failure(r) : reply(200, r);
+      if ('ok' in r) return failure(r);
+      // The owners' removal notices ride along (a few at most): every till enforces them.
+      const removals = (await core.removalNotices()).map((j) => JSON.parse(j) as unknown);
+      return reply(200, removals.length > 0 ? { ...r, removals } : r);
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
     if (op === 'held' && request.method === 'GET') {
@@ -354,6 +390,25 @@ export class TenantSync {
         n: Array.from(n, (b) => b.toString(16).padStart(2, '0')).join(''),
       });
       return reply(200, { ticket });
+    }
+    if (op === 'removal' && request.method === 'POST') {
+      // The owner removed a device in the app (ADR-026): the notice is signed by THIS device, and
+      // checked against the licence it presented (at least the newest revision the relay knows).
+      const text = new TextDecoder().decode(body);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return refuse(400, 'invalid_request', 'Not a removal notice');
+      }
+      const v = verifyRemovalNotice(parsed, who.licence);
+      if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
+      if (v.notice.by !== device) {
+        return refuse(403, 'removal_refused', 'A device sends only the removals it signed');
+      }
+      const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
+      if (!r.ok) return failure(r);
+      return reply(200, { notice: JSON.parse(r.notice) as unknown, duplicate: r.duplicate });
     }
     if (op === 'pairing' && request.method === 'POST') {
       let hash: unknown;

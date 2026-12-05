@@ -20,6 +20,7 @@ import {
   type HeadFinding,
 } from '@dawa/sync';
 import { ledgerHeads } from './heads.js';
+import { sendRemovalNotice } from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -167,6 +168,17 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       return findings;
     },
     pairingStatus: (token) => transport.pairingStatus(token),
+    removeDevice: (target, reason) =>
+      sendRemovalNotice({
+        transport,
+        licenceId: ctx.licence.licenceId,
+        by: ctx.deviceId,
+        secretKeyHex: getDeviceKeys().secretKeyHex,
+        target,
+        reason,
+        now: Date.now,
+      }),
+    removalNotices: () => transport.removalNotices(),
   };
 }
 

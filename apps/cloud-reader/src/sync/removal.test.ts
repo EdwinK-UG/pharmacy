@@ -1,0 +1,273 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
+import { signRemovalNotice, type RemovalNoticeBody } from '@dawa/licensing';
+import { createDeviceProof } from '@dawa/licensing';
+import {
+  asOpRelay,
+  deriveSyncKeys,
+  newSyncKey,
+  sealBatch,
+  type CloudTransportOptions,
+} from '@dawa/sync';
+import { chain } from '@dawa/sync/testkit';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { device, licenceBody } from '../test-helpers.js';
+import { TenantSyncCore, type SyncStorage } from './core.js';
+import { readQuotas } from './tenant.js';
+import {
+  TENANT,
+  device2,
+  installWebSocketPair,
+  syncLicence,
+  syncRig,
+  type SyncRig,
+} from './test-sync.js';
+
+/**
+ * The owner removes a device in the app (ADR-026): a notice signed by a listed device blocks the
+ * removed one at the relay, and every till refuses that key's ops beyond the bound. Made-up data.
+ */
+const KEY = newSyncKey();
+beforeAll(() => installWebSocketPair());
+
+// In `syncLicence`, dev-1 is listed first with the same activation time: dev-1 is the older.
+const notice = (over: Partial<RemovalNoticeBody> = {}): RemovalNoticeBody => ({
+  v: 1,
+  licenceId: TENANT,
+  deviceId: 'dev-2',
+  pubKey: device2.publicKeyHex,
+  lastSeq: 0,
+  lastHash: '',
+  reason: 'lost',
+  by: 'dev-1',
+  at: '2026-12-04T09:00:00.000Z',
+  ...over,
+});
+const signedBy = (secret: string, over: Partial<RemovalNoticeBody> = {}) =>
+  signRemovalNotice(notice(over), secret);
+
+/** A client whose pull answers can be rewritten (a relay that lies about what it holds). */
+function clientVia(
+  rig: SyncRig,
+  deviceId: 'dev-1' | 'dev-2',
+  rewritePull: (json: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const fetch: CloudTransportOptions['fetch'] = async (r) => {
+    const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
+    const headers = new Headers(r.headers);
+    if (body) headers.set('content-length', String(body.length));
+    const init: RequestInit = { method: r.method, headers };
+    if (body) init.body = body as Uint8Array<ArrayBuffer>;
+    const res = await rig.send(new Request(r.url, init));
+    if (!new URL(r.url).pathname.endsWith('/pull') || !res.ok) return res;
+    const json = rewritePull((await res.json()) as Record<string, unknown>);
+    return new Response(JSON.stringify(json), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  return rig.client(deviceId, KEY, syncLicence(), { fetch });
+}
+
+describe('the owner removes a device in the app (ADR-026)', () => {
+  it('blocks the device at once; the other tills get the notice and keep syncing', async () => {
+    const rig = syncRig();
+    const phone = await rig.client('dev-2', KEY);
+    const ops = await chain('dev-2', 1, 3, undefined, TENANT);
+    expect(await asOpRelay(phone).push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+
+    const pc = await rig.client('dev-1', KEY);
+    const n = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
+    expect(await pc.postRemoval(n)).toEqual({ notice: n, duplicate: false });
+    // Sent again (a lost reply): the same answer, nothing changes.
+    expect(await pc.postRemoval(n)).toEqual({ notice: n, duplicate: true });
+
+    // The phone is refused everything from now on, so its bound cannot move.
+    await expect(
+      asOpRelay(phone).push('dev-2', await chain('dev-2', 4, 1, ops[2]!.hash, TENANT)),
+    ).rejects.toMatchObject({ status: 423, code: 'device_removed' });
+    await expect(phone.heads()).rejects.toMatchObject({ status: 423, code: 'device_removed' });
+
+    // Another till pulls the notice with the history, verifies it and keeps the phone's 3 ops.
+    const other = await rig.client('dev-1', KEY);
+    const got: string[] = [];
+    for await (const page of other.pull(null)) got.push(...page.ops.map((o) => o.id));
+    expect(got).toEqual(ops.map((o) => o.id));
+    expect(other.removalNotices()).toEqual([n]);
+    expect((await other.heads()).devices['dev-2']).toBe(3);
+
+    // The vendor's signed revision with the same bound follows: taken (the head did not move).
+    const revision = syncLicence({
+      revision: 2,
+      devices: licenceBody().devices,
+      removed: [
+        {
+          deviceId: 'dev-2',
+          pubKey: device2.publicKeyHex,
+          lastSeq: 3,
+          lastHash: ops[2]!.hash,
+          removedAt: '2026-12-04T10:00:00Z',
+        },
+      ],
+    });
+    const res = await rig.send(
+      new Request('https://reader.test/v1/sync/revision', {
+        method: 'POST',
+        headers: { 'content-length': String(new TextEncoder().encode(revision).length) },
+        body: revision,
+      }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it('the stated bound must be the relay head: 409 with the head, then signed again', async () => {
+    const rig = syncRig();
+    const phone = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await phone.push('dev-2', ops.slice(0, 2))).toEqual({ acceptedSeq: 2 });
+    const pc = await rig.client('dev-1', KEY);
+    // The app read the head (2), then the phone sent 3 more before the notice arrived.
+    expect(await phone.push('dev-2', ops.slice(2))).toEqual({ acceptedSeq: 5 });
+    const stale = signedBy(device.secretKeyHex, { lastSeq: 2, lastHash: ops[1]!.hash });
+    await expect(pc.postRemoval(stale)).rejects.toMatchObject({
+      status: 409,
+      code: 'removal_bound',
+      high: 5,
+      highHash: ops[4]!.hash,
+    });
+    // Nothing was blocked by the refused notice.
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2' }))).status,
+    ).toBe(200);
+    const fresh = signedBy(device.secretKeyHex, { lastSeq: 5, lastHash: ops[4]!.hash });
+    expect((await pc.postRemoval(fresh)).duplicate).toBe(false);
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2' }))).status,
+    ).toBe(423);
+  });
+
+  it('a newer device cannot remove an older one; only itself retires; never the last device', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const phone = await rig.client('dev-2', KEY);
+    // The phone (newer) removing the PC (older): refused, nothing blocked.
+    const fromPhone = signedBy(device2.secretKeyHex, {
+      deviceId: 'dev-1',
+      pubKey: device.publicKeyHex,
+      by: 'dev-2',
+    });
+    await expect(phone.postRemoval(fromPhone)).rejects.toMatchObject({
+      status: 403,
+      code: 'removal_refused',
+    });
+    // A notice signed by the PC, sent by the phone: a device sends only its own.
+    await expect(phone.postRemoval(signedBy(device.secretKeyHex))).rejects.toMatchObject({
+      status: 403,
+      code: 'removal_refused',
+    });
+    // "lost" for itself, or "retired" for another: refused.
+    await expect(
+      pc.postRemoval(
+        signedBy(device.secretKeyHex, { deviceId: 'dev-1', pubKey: device.publicKeyHex }),
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'removal_refused' });
+    await expect(
+      pc.postRemoval(signedBy(device.secretKeyHex, { reason: 'retired' })),
+    ).rejects.toMatchObject({ status: 403, code: 'removal_refused' });
+    expect((await pc.heads()).epoch).toBeTruthy();
+
+    // The phone retires itself: fine (the PC stays). Then the PC cannot retire: it is the last.
+    const retired = signedBy(device2.secretKeyHex, { by: 'dev-2', reason: 'retired' });
+    expect((await phone.postRemoval(retired)).duplicate).toBe(false);
+    await expect(phone.heads()).rejects.toMatchObject({ status: 423, code: 'device_removed' });
+    await expect(
+      pc.postRemoval(
+        signedBy(device.secretKeyHex, {
+          deviceId: 'dev-1',
+          pubKey: device.publicKeyHex,
+          reason: 'retired',
+        }),
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'removal_refused' });
+    expect((await pc.heads()).devices).toEqual({});
+  });
+
+  it('a till refuses the removed key beyond the bound even when the relay serves it', async () => {
+    const rig = syncRig();
+    const phone = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await phone.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    // A relay that kept the phone's ops 4 and 5 after the owner's notice bounded it at 3.
+    const n = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
+    const lying = await clientVia(rig, 'dev-1', (json) => ({ ...json, removals: [n] }));
+    const pulling = async () => {
+      for await (const page of lying.pull(null)) void page;
+    };
+    await expect(pulling()).rejects.toMatchObject({
+      name: 'SyncBatchError',
+      reason: { code: 'beyond_removal' },
+    });
+    // A notice the licence's rule refuses (the newer phone removing the PC) is ignored.
+    const forged = signedBy(device2.secretKeyHex, {
+      deviceId: 'dev-1',
+      pubKey: device.publicKeyHex,
+      by: 'dev-2',
+    });
+    const ignoring = await clientVia(rig, 'dev-1', (json) => ({ ...json, removals: [forged] }));
+    for await (const page of ignoring.pull(null)) void page;
+    expect(ignoring.removalNotices()).toEqual([]);
+  });
+
+  it('a push already on its way when the removal lands is refused in its transaction', async () => {
+    const rig = syncRig();
+    // Open the object, then drive its core directly: the request passed the entry check before
+    // the removal was recorded (the body was still arriving).
+    await rig.send(await rig.req({ path: '/v1/sync/heads' }));
+    const name = [...rig.ns.states.keys()][0]!;
+    const st = rig.ns.states.get(name)!.storage;
+    const wrap = (x: typeof st): SyncStorage => ({
+      get: (k) => x.get(k),
+      put: (k, v) => x.put(k, v),
+      delete: async (k) => {
+        await x.delete(k);
+      },
+      list: (o) => x.list(o),
+      setAlarm: (t) => x.setAlarm(t),
+      getAlarm: () => x.getAlarm(),
+      transaction: (fn) => x.transaction((txn) => fn(wrap(txn))),
+    });
+    const core = new TenantSyncCore(wrap(st), TENANT, readQuotas(rig.env));
+    const keys = await deriveSyncKeys(KEY, TENANT);
+    const ops = await chain('dev-2', 1, 2, undefined, TENANT);
+    const sealed = await sealBatch(keys, 'dev-2', ops, (purpose, bind) =>
+      Promise.resolve(
+        createDeviceProof({
+          deviceId: 'dev-2',
+          secretKeyHex: device2.secretKeyHex,
+          licenceId: TENANT,
+          purpose,
+          nowMs: rig.clock.now,
+          bind,
+        }),
+      ),
+    );
+    const n = signedBy(device.secretKeyHex);
+    const listed = [
+      { deviceId: 'dev-1', pubKey: device.publicKeyHex },
+      { deviceId: 'dev-2', pubKey: device2.publicKeyHex },
+    ];
+    expect(await core.recordRemoval(n, JSON.stringify(n), listed, rig.clock.now)).toMatchObject({
+      ok: true,
+      duplicate: false,
+    });
+    expect(await core.push('dev-2', sealed, rig.clock.now, device2.publicKeyHex)).toMatchObject({
+      ok: false,
+      status: 423,
+      code: 'device_removed',
+    });
+    expect((await core.heads(rig.clock.now)).devices['dev-2']).toBeUndefined();
+    // The same device id under a NEW key (the vendor added it back) is not blocked.
+    expect(await core.push('dev-2', sealed, rig.clock.now, 'f'.repeat(64))).toMatchObject({
+      ok: true,
+    });
+  });
+});

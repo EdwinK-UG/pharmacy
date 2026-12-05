@@ -3,7 +3,9 @@
  * `wrangler dev --local --env staging`), as on staging: TEST builds with the built-in test licence.
  * It proves the staging path end to end, including R1: the joining phone does not issue itself a
  * test licence; the PC adds it to the test licence once it claims the code and hands the revision
- * to the relay; the phone fetches it with "Get my licence". Made-up data only.
+ * to the relay; the phone fetches it with "Get my licence". Then the owner removes the phone from the
+ * PC (ADR-026): the cloud blocks it, it locks, and the PC re-signs the test licence without it.
+ * Made-up data only.
  */
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { goTo } from '../e2e/nav-helpers.js';
@@ -134,6 +136,43 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
   // Both devices are on the licence (the test licence lists them both now).
   await goTo(pc, 'nav-devices');
   await expect(pc.getByTestId('devices-view')).toContainText(/2 of \d+ seats/);
+
+  // --- The owner removes the phone from the PC (ADR-026): lost, owner PIN. ---
+  await pc.locator('[data-testid^="remove-device-dev"]').first().click();
+  await pc.getByTestId('remove-reason-lost').check();
+  await expect(pc.getByTestId('remove-effect')).toContainText(
+    'Any sales it made while offline and never sent are lost',
+  );
+  await pc.getByTestId('remove-device-next').click();
+  await pc.getByTestId('remove-device-pin').fill(OWNER.pin);
+  await pc.getByTestId('remove-device-confirm').click();
+  await expect(pc.getByTestId('remove-device-done')).toContainText('DawaTill will free its seat', {
+    timeout: 30_000,
+  });
+  await pc.getByTestId('remove-device-close').click();
+  // On a TEST build the PC re-signed the test licence without the phone, as the vendor would.
+  await expect(pc.getByTestId('devices-view')).toContainText(/1 of \d+ seats/, {
+    timeout: 30_000,
+  });
+
+  // The cloud refuses the phone from now on: it says so and stops selling.
+  await expect
+    .poll(
+      async () => {
+        if (await phone.getByTestId('device-removed-screen').isVisible()) return true;
+        await goTo(phone, 'nav-devices');
+        await phone.getByTestId('sync-now').click();
+        return phone.getByTestId('device-removed-screen').isVisible();
+      },
+      { timeout: 60_000, intervals: [1_000, 2_000] },
+    )
+    .toBe(true);
+  await expect(phone.getByTestId('device-removed-screen')).toContainText('This device was removed');
+
+  // The PC keeps syncing.
+  await syncUntil(pc, async () =>
+    /Synced/.test((await pc.getByTestId('sync-status-text').textContent()) ?? ''),
+  );
 
   await pcCtx.close();
   await phoneCtx.close();
