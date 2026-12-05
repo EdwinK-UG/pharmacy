@@ -112,7 +112,11 @@ fn main() {
                     };
                     let deletes: Vec<String> = v["deletes"]
                         .as_array()
-                        .map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_string)).collect())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|k| k.as_str().map(str::to_string))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     store
                         .commit(&pairs("puts"), &deletes)

@@ -142,7 +142,10 @@ mod tests {
         };
         assert_eq!(
             keys(&st, &q),
-            [format!("r:{e}:dev-1/000000000001"), format!("r:{e}:dev-1/000000000005")]
+            [
+                format!("r:{e}:dev-1/000000000001"),
+                format!("r:{e}:dev-1/000000000005")
+            ]
         );
         // Ranges below a seq (`held`): prefix plus an exclusive end, last first.
         let held = ListQuery {

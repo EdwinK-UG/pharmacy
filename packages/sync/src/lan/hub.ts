@@ -326,6 +326,8 @@ export class LanHub {
   private readonly noticeCount = new Map<string, number>();
   /** Failed authentications per channel (its challenge) this minute. */
   private readonly failedCount = new Map<string, number>();
+  /** Channels (by challenge) that made an authenticated request (bounded, oldest forgotten). */
+  private readonly provenChannels = new Set<string>();
   /** A rollover in progress: writes wait for it. */
   private rolling: Promise<void> | null = null;
 
@@ -383,6 +385,21 @@ export class LanHub {
 
   private async heldNotices(): Promise<HeldNotice[]> {
     return this.markJson<HeldNotice[]>(MARK.notices, []);
+  }
+
+  /**
+   * Whether the channel with this challenge is worth keeping (review SHOULD): `proven` once it made
+   * an authenticated request (a listed device's proof); `refused` when its requests keep failing
+   * (past `failedPerChannelMinute`); else `unproven`. The app closes a channel that is refused, or
+   * still unproven 12 s after it opened, so someone holding only the code cannot keep a slot.
+   */
+  channelState(challenge: string): 'proven' | 'refused' | 'unproven' {
+    if (this.provenChannels.has(challenge)) return 'proven';
+    this.tick();
+    if ((this.failedCount.get(challenge) ?? 0) >= this.limits.failedPerChannelMinute) {
+      return 'refused';
+    }
+    return 'unproven';
   }
 
   /** Notices the hub holds that the cloud has not confirmed yet (the app asks the cloud). */
@@ -497,6 +514,13 @@ export class LanHub {
         this.failedCount.set(challenge, (this.failedCount.get(challenge) ?? 0) + 1);
       }
       return who;
+    }
+    if (!this.provenChannels.has(challenge)) {
+      if (this.provenChannels.size >= 4096) {
+        const oldest = this.provenChannels.values().next().value;
+        if (oldest !== undefined) this.provenChannels.delete(oldest);
+      }
+      this.provenChannels.add(challenge);
     }
     if (!this.hit(who.deviceId)) {
       return fail(429, 'rate_limited', 'Too many requests to the local relay. Wait a minute.');
