@@ -282,6 +282,8 @@ export class LanSyncService {
   private peers: PeerServer | null = null;
   private stopFns: Array<() => void | Promise<void>> = [];
   private stopped = false;
+  /** The start in progress: `stop` waits for it, so a restart never overlaps it (M-2). */
+  private starting: Promise<void> | null = null;
   private running: Promise<void> | null = null;
   private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   private shell: DesktopHub | null;
@@ -313,10 +315,27 @@ export class LanSyncService {
     return savedRemovalNotices(this.ctx.db).catch(() => []);
   }
 
-  async start(): Promise<void> {
+  /**
+   * Runs `f` when the service stops; at once if it already has (a stop that landed while `start`
+   * was awaiting never leaves a shell, timer or channel behind, M-2).
+   */
+  private onStop(f: () => void | Promise<void>): void {
+    if (this.stopped) void Promise.resolve(f()).catch(() => undefined);
+    else this.stopFns.push(f);
+  }
+
+  /** Starts once; a stop during it ends it at its next step. */
+  start(): Promise<void> {
+    this.starting ??= this.begin();
+    return this.starting;
+  }
+
+  private async begin(): Promise<void> {
     const { ctx } = this;
+    if (this.stopped) return;
     this.publish({});
     this.kid = (await deriveSyncKeys(ctx.syncKey, ctx.licence.licenceId)).kid;
+    if (this.stopped) return;
     let connection: LanConnection;
     let hubDeviceId: string;
     if (this.shell && hubSwitchOn()) {
@@ -324,7 +343,7 @@ export class LanSyncService {
         this.publish({ problem: e instanceof Error ? e.message : String(e) });
         return null;
       });
-      if (!started) return;
+      if (!started || this.stopped) return;
       connection = started;
       hubDeviceId = ctx.deviceId;
     } else {
@@ -334,6 +353,7 @@ export class LanSyncService {
         ownDeviceId: ctx.deviceId,
         notices: (await this.globalNotices()) as RemovalNotice[],
       });
+      if (this.stopped) return;
       if (adoption && 'refused' in adoption) this.publish({ problem: adoption.refused });
       if (!adoption || !('record' in adoption)) return;
       const record = adoption.record;
@@ -342,7 +362,7 @@ export class LanSyncService {
         () => connect(record),
         (ch) => channelFetch(ch, { onHead: () => this.nudge() }),
       );
-      this.stopFns.push(() => connection.close());
+      this.onStop(() => connection.close());
       hubDeviceId = record.hubDeviceId;
       this.publish({ mode: 'client', addrs: record.addrs });
     }
@@ -352,6 +372,7 @@ export class LanSyncService {
       kid: this.kid,
       connection,
     });
+    if (this.stopped) return;
     await transport.init({
       // Global notices bound the LAN too (fixed: no page lifts them); nothing the hub serves is
       // saved as global (no `onNotices`, M5).
@@ -376,6 +397,7 @@ export class LanSyncService {
       readOwnOps: (afterSeq, limit) => readOwnOps(ctx.db, ctx.deviceId, afterSeq, limit),
       isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
     });
+    if (this.stopped) return;
     this.transport = transport;
     this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
       // Keep the projection checkpoint on a new hub epoch; stop a round at 60 s (§3).
@@ -385,12 +407,12 @@ export class LanSyncService {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void this.run();
     }, ROUND_EVERY_MS);
-    this.stopFns.push(() => clearInterval(timer));
+    this.onStop(() => clearInterval(timer));
     if (this.hub) {
       // The hub's upkeep (erasures purged, final notices, a removed PC turning off) runs on its own,
       // visible window or not, whatever the rounds do: the hub serves tills all the while (M-1).
       const upkeep = setInterval(() => void this.upkeep(), UPKEEP_EVERY_MS);
-      this.stopFns.push(() => clearInterval(upkeep));
+      this.onStop(() => clearInterval(upkeep));
     }
     void this.run();
   }
@@ -405,6 +427,14 @@ export class LanSyncService {
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
     const info = await shell.start({ maxSessionsPerIp: tillsPerAddress() });
+    let polling = true;
+    // Registered as soon as the shell's hub runs: a stop from here on stops it (M-2).
+    this.onStop(async () => {
+      polling = false;
+      this.peers?.closeAll();
+      await shell.stop();
+    });
+    if (this.stopped) throw new Error('Stopped');
     let own: { notifyHead(c: string): void } | null = null;
     const hub = new LanHub({
       store: bufferedHubStore(shell.store),
@@ -433,12 +463,7 @@ export class LanSyncService {
     const [mine, hubSide] = channelPair();
     own = serveChannel(hubSide, handle, hub.newChallenge());
     await this.publishHub(info);
-    let polling = true;
-    this.stopFns.push(async () => {
-      polling = false;
-      this.peers?.closeAll();
-      await shell.stop();
-    });
+    if (this.stopped) throw new Error('Stopped');
     void (async () => {
       while (polling && !this.stopped) {
         try {
@@ -554,6 +579,8 @@ export class LanSyncService {
 
   /** The hub PC's upkeep, one at a time; never throws. */
   upkeep(): Promise<void> {
+    // A stopped service never writes to the hub file again (M-2).
+    if (this.stopped) return Promise.resolve();
     this.upkeeping ??= this.hubUpkeep()
       .catch(() => undefined)
       .finally(() => {
@@ -687,11 +714,19 @@ export class LanSyncService {
   stop(): Promise<void> {
     this.stopped = true;
     if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
-    const done = Promise.all(
-      this.stopFns.splice(0).map((f) => Promise.resolve(f()).catch(() => undefined)),
-    ).then(() => undefined);
     this.status = { ...LAN_OFF, canHost: this.shell !== null };
-    return done;
+    // A start in progress settles first (it returns at its next step), so whatever it registered
+    // is stopped here, and the next service starts only after (M-2).
+    const settled = (this.starting ?? Promise.resolve()).catch(() => undefined);
+    return settled.then(() =>
+      Promise.all(
+        this.stopFns.splice(0).map((f) => Promise.resolve(f()).catch(() => undefined)),
+      ).then(() => {
+        // Nothing of this service acts on the hub file any more.
+        this.hub = null;
+        this.peers = null;
+      }),
+    );
   }
 }
 
@@ -705,7 +740,8 @@ export function getLanService(): LanSyncService | null {
 let stopping: Promise<void> = Promise.resolve();
 
 export function startLanService(ctx: LanContext): LanSyncService {
-  if (active) stopping = active.stop();
+  // Chained: every earlier service's stop (and its start in progress) ends before this one starts.
+  if (active) stopping = Promise.all([stopping, active.stop()]).then(() => undefined);
   const svc = new LanSyncService(ctx);
   active = svc;
   void stopping.then(() => {
@@ -715,7 +751,7 @@ export function startLanService(ctx: LanContext): LanSyncService {
 }
 
 export function stopLanService(): void {
-  if (active) stopping = active.stop();
+  if (active) stopping = Promise.all([stopping, active.stop()]).then(() => undefined);
   active = null;
   show(LAN_OFF);
 }
