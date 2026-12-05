@@ -22,7 +22,8 @@ export interface HubInfo {
 }
 
 export interface DesktopHub {
-  start(): Promise<HubInfo>;
+  /** `maxSessionsPerIp`: tills that may share one address (default 2; more behind a double NAT). */
+  start(opts?: { maxSessionsPerIp?: number }): Promise<HubInfo>;
   stop(): Promise<void>;
   info(): Promise<HubInfo | null>;
   /** The next events (waits up to `waitMs` for the first). */
@@ -56,7 +57,10 @@ export function desktopHub(): DesktopHub | null {
   const invoke = tauriInvoke();
   if (!invoke) return null;
   return {
-    start: () => invoke('lan_hub_start') as Promise<HubInfo>,
+    start: (opts) =>
+      invoke('lan_hub_start', {
+        maxSessionsPerIp: opts?.maxSessionsPerIp ?? null,
+      }) as Promise<HubInfo>,
     stop: async () => {
       await invoke('lan_hub_stop');
     },

@@ -54,7 +54,7 @@ import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
-import { hubFor, hubSwitchOn, setHubSwitch } from './lan-link.js';
+import { hubFor, hubSwitchOn, setHubSwitch, tillsPerAddress } from './lan-link.js';
 
 export interface LanStatus {
   /** `hub`: this PC is the pharmacy's hub; `client`: this device uses one; `off`: neither. */
@@ -378,7 +378,7 @@ export class LanSyncService {
       setHubSwitch(false);
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
-    const info = await shell.start();
+    const info = await shell.start({ maxSessionsPerIp: tillsPerAddress() });
     let own: { notifyHead(c: string): void } | null = null;
     const hub = new LanHub({
       store: bufferedHubStore(shell.store),

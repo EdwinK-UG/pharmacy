@@ -10,6 +10,7 @@ import { checkLanLink, parseLanLink, validLanRecord, type LanHubRecord } from '@
 const PENDING = 'dawa.lan.pending';
 const recordKey = (licenceId: string) => `dawa.lan.hub.${licenceId}`;
 const HUB_ON = 'dawa.lan.hubOn';
+const PER_ADDRESS = 'dawa.lan.tillsPerAddress';
 const changed = new Set<() => void>();
 
 function storage(): Storage | null {
@@ -115,5 +116,19 @@ export function hubSwitchOn(): boolean {
 export function setHubSwitch(on: boolean): void {
   if (on) storage()?.setItem(HUB_ON, '1');
   else storage()?.removeItem(HUB_ON);
+  notify();
+}
+
+/**
+ * How many tills may share one address on the hub (default 2). More only where tills sit behind
+ * a router of their own on the shop's Wi-Fi (a double NAT: RUNBOOK §16, the local network).
+ */
+export function tillsPerAddress(): number {
+  const n = Number(storage()?.getItem(PER_ADDRESS) ?? '2');
+  return Number.isInteger(n) && n >= 1 && n <= 16 ? n : 2;
+}
+
+export function setTillsPerAddress(n: number): void {
+  storage()?.setItem(PER_ADDRESS, String(Math.max(1, Math.min(16, Math.floor(n)))));
   notify();
 }

@@ -147,8 +147,12 @@ pub struct Config {
     /// then gets in: a new session never ends a live one.
     pub idle_timeout: Duration,
     /// Sessions from one IP address at once (a till needs one, two while it reconnects): someone
-    /// holding the code cannot take every slot from one machine.
+    /// holding the code cannot take every slot from one machine. Raise it where several tills
+    /// share one address (a double NAT: tills behind a travel router on the shop's Wi-Fi).
     pub max_sessions_per_ip: usize,
+    /// How long a session that has not opened its channel is protected from being displaced by a
+    /// new one at a cap (a real till finishes DTLS within about a second).
+    pub half_open_grace: Duration,
 }
 
 pub const DEFAULT_PORT: u16 = 47820;
@@ -165,6 +169,7 @@ impl Default for Config {
             new_sessions_per_sec: 8,
             idle_timeout: Duration::from_secs(20),
             max_sessions_per_ip: 2,
+            half_open_grace: Duration::from_secs(2),
         }
     }
 }
@@ -411,11 +416,7 @@ impl Runner {
             let Some(theirs) = till_ufrag else {
                 return;
             };
-            if !valid_ice_text(&theirs, 4) || self.peers.len() >= self.config.max_peers {
-                return;
-            }
-            let from_ip = self.peers.keys().filter(|a| a.ip() == source.ip()).count();
-            if from_ip >= self.config.max_sessions_per_ip {
+            if !valid_ice_text(&theirs, 4) {
                 return;
             }
             while self
@@ -427,6 +428,18 @@ impl Runner {
             }
             if self.started.len() >= self.config.new_sessions_per_sec {
                 return; // silently: the browser retries its check
+            }
+            // At a cap (per IP, or overall), the oldest session that never opened its channel
+            // makes room, once it has had `half_open_grace` to finish: a signed check from a
+            // spoofed address can start a session but never finish DTLS, so such sessions only
+            // displace each other, while a real till (done within about a second) always gets in.
+            let ip = source.ip();
+            let from_ip = self.peers.keys().filter(|a| a.ip() == ip).count();
+            if from_ip >= self.config.max_sessions_per_ip && !self.evict_half_open(now, Some(ip)) {
+                return;
+            }
+            if self.peers.len() >= self.config.max_peers && !self.evict_half_open(now, None) {
+                return;
             }
             self.started.push_back(now);
             let Some(peer) = self.new_peer(&theirs) else {
@@ -460,6 +473,29 @@ impl Runner {
         // A packet str0m refuses (garbage, or spoofed from this till's address) is ignored, never a
         // reason to end the session: a session that really failed stops being alive and is reaped.
         let _ = peer.rtc.handle_input(input);
+    }
+
+    /// Removes the oldest session (from `ip`, or any) whose channel never opened and that is older
+    /// than `half_open_grace`. False when there is none.
+    fn evict_half_open(&mut self, now: Instant, ip: Option<IpAddr>) -> bool {
+        let grace = self.config.half_open_grace;
+        let oldest = self
+            .peers
+            .iter()
+            .filter(|(a, p)| {
+                ip.is_none_or(|ip| a.ip() == ip)
+                    && p.channel.is_none()
+                    && now.saturating_duration_since(p.created) >= grace
+            })
+            .min_by_key(|(_, p)| p.created)
+            .map(|(a, _)| *a);
+        match oldest {
+            Some(addr) => {
+                self.remove(addr);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The hub address a till reached: the one on the same network (the first private one

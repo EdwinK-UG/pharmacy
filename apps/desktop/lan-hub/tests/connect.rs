@@ -601,6 +601,40 @@ fn one_address_gets_at_most_two_sessions() {
 }
 
 #[test]
+fn half_open_signed_sessions_spoofed_on_a_tills_ip_cannot_keep_the_till_out() {
+    let identity = Identity::generate();
+    let (hub, _rx) = quiet_hub(&identity, loopback_config());
+    // The review's lockout: two sockets on the till's IP (here: loopback) keep sending correctly
+    // signed checks under their own ufrags, and never do DTLS (a spoofer gets no answer back).
+    let spoofers: Vec<UdpSocket> = (0..2)
+        .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let spoof = |round: usize| {
+        for (i, s) in spoofers.iter().enumerate() {
+            let user = format!("{}:half{i}x{round}", identity.ufrag);
+            let _ = s.send_to(&binding(&user, Some(&identity.pwd)), hub.local_addr());
+        }
+    };
+    spoof(0);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut round = 1;
+    while Instant::now() < end && !till.open {
+        spoof(round);
+        round += 1;
+        till.pump(250, |_, _| {});
+    }
+    assert!(till.open, "half-open spoofed sessions kept the till out");
+    assert!(hub.sessions_started() > 2, "the spoofed sessions were made");
+}
+
+#[test]
 fn garbage_from_the_network_gets_no_answer_and_breaks_nothing() {
     let identity = Identity::generate();
     let (hub, _rx) = quiet_hub(&identity, loopback_config());

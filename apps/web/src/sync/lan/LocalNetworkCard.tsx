@@ -6,13 +6,19 @@ import { useMemo, useState } from 'react';
 import { renderSVG } from 'uqr';
 import { CameraScanner } from '../../ui/CameraScanner.js';
 import { Banner, Button } from '../../ui/components.js';
-import { acceptScannedLanLink, setHubSwitch } from './lan-link.js';
+import {
+  acceptScannedLanLink,
+  setHubSwitch,
+  setTillsPerAddress,
+  tillsPerAddress,
+} from './lan-link.js';
 import { LAN_FULL, getLanService, lanStatusLine, useLanStatus } from './lan-service.js';
 
 export function LocalNetworkCard() {
   const s = useLanStatus();
   const [scanning, setScanning] = useState(false);
   const [badCode, setBadCode] = useState(false);
+  const [perAddress, setPerAddress] = useState(() => tillsPerAddress());
   const qr = useMemo(() => (s.link ? renderSVG(s.link, { ecc: 'M', border: 2 }) : null), [s.link]);
 
   return (
@@ -97,6 +103,35 @@ export function LocalNetworkCard() {
         >
           {s.mode === 'hub' ? 'Turn off' : 'Turn on'}
         </Button>
+      )}
+
+      {s.canHost && s.mode !== 'client' && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-fg-2">Advanced</summary>
+          <label className="mt-2 flex items-center gap-2 text-xs text-fg-2">
+            Tills that share one network address
+            <select
+              className="rounded border border-border-1 px-1 py-0.5"
+              data-testid="lan-tills-per-address"
+              value={perAddress}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                setPerAddress(n);
+                setTillsPerAddress(n);
+              }}
+            >
+              {[2, 4, 8].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="mt-1 text-xs text-fg-3">
+            Leave at 2 unless several tills connect through a router of their own on the
+            shop&rsquo;s Wi-Fi.
+          </p>
+        </details>
       )}
 
       {s.mode !== 'hub' && (

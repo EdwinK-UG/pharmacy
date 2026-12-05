@@ -1208,6 +1208,24 @@ switched off there (CLOUDFLARE.md C5 and C5b); `authenticates` means the staging
 `--relay http://127.0.0.1:8788` runs it against a local Worker (`wrangler dev`); CI runs it that way
 on every change.
 
+### The local network: syncing with no internet (ADR-027)
+
+The shop's Windows PC can keep the devices in step over the shop's own Wi-Fi when there is no
+internet. On the PC: **Devices & sync → Local network → Turn on**, then scan the code it shows with
+each phone (or "Cannot scan? Show the link" for another computer). Each device then shows
+**Local network: connected**; the PC shows how many are connected. The cloud still syncs whenever
+there is internet.
+
+- **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
+  PC's address changes, scan the code again.
+- **Tills behind a router of their own (double NAT).** If several tills reach the PC through a
+  second router (for example a travel router or MiFi plugged into the shop's network), the PC sees
+  them all as one address and lets in only two by default. On the PC: **Local network → Advanced →
+  Tills that share one network address**, choose 4 or 8, then turn the local network off and on.
+  Better still, connect the tills to the same Wi-Fi as the PC.
+- **A phone shows "not connected"** while the PC is on: the router may isolate Wi-Fi clients (guest
+  networks, some MiFis). Use the main network, connect the PC by cable, or make the PC the hotspot.
+
 ## A. Demo script (10 minutes)
 
 Use this to show the owner, staff or a visitor. Do it on a **demo copy** (a second PC or after a

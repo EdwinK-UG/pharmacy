@@ -338,6 +338,14 @@ the LAN, and provisional**:
   LAN** until the hub PC reaches the cloud. The cloud copy, every till's cloud sync and every
   ledger are untouched. This is a LAN-only denial of service, within ADR-026's powers of a hostile
   writable till.
+  - **It can keep it up** (re-review note): a denied notice is never taken again, but a listed
+    writable till can sign a fresh one (a new `at`, so a new signature) after each denial, at up to
+    10 a minute, so its target stays refused on the LAN while the hostile till stays listed and
+    the hub PC keeps meeting new notices. The hub holds at most the four lowest provisional bounds
+    per device, and the hub PC asks the cloud `removal/status` on every online round while any
+    is provisional, so each one lasts until the next online round. Offline, it lasts until the
+    hub PC is online again. The remedy is the usual one for a hostile device: remove it
+    (ADR-026), after which its notices no longer verify.
 
 With a notice or bound in force, the hub:
 

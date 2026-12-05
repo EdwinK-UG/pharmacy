@@ -85,7 +85,11 @@ fn info_of(r: &Running) -> HubInfo {
 /// Starts the hub (or reports the running one). The identity is kept in the app's data folder so
 /// the QR code the tills scanned stays valid across restarts.
 #[tauri::command(async)]
-pub fn lan_hub_start(app: AppHandle, state: State<'_, LanState>) -> Result<HubInfo, String> {
+pub fn lan_hub_start(
+    app: AppHandle,
+    state: State<'_, LanState>,
+    max_sessions_per_ip: Option<usize>,
+) -> Result<HubInfo, String> {
     let mut guard = state.hub.lock().map_err(|e| e.to_string())?;
     if let Some(r) = guard.as_ref() {
         return Ok(info_of(r));
@@ -108,6 +112,8 @@ pub fn lan_hub_start(app: AppHandle, state: State<'_, LanState>) -> Result<HubIn
         let q = state.queue.clone();
         let config = Config {
             bind: std::net::SocketAddr::from(([0, 0, 0, 0], port)),
+            // More than two only where several tills share one address (a double NAT).
+            max_sessions_per_ip: max_sessions_per_ip.unwrap_or(2).clamp(1, 16),
             ..Config::default()
         };
         match Hub::start(&identity, config, move |e| q.push(e)) {
