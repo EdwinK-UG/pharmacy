@@ -205,6 +205,7 @@ export {
 export {
   createLanTransport,
   headsAgainstLedger,
+  LAN_ENGINE_OPTIONS,
   lanOpRelay,
   newerServedLicence,
   LanRemovalNotTakenError,

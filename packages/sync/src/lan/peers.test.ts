@@ -126,6 +126,43 @@ describe('the hub PC serving tills the shell reports (ADR-027 §1)', () => {
     await expect(tb.pullPage(null)).rejects.toThrow();
   });
 
+  it('closes a channel that never proves itself within 12 s, and keeps one that did', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const hub = testHub(ph);
+    const toTill = new Map<number, TillEnd>();
+    let now = 1_000_000;
+    const closed: number[] = [];
+    const server = servePeers(
+      (r, ctx) => hub.handle(r, ctx),
+      () => hub.newChallenge(),
+      {
+        send: (peer, data) => {
+          const ch = toTill.get(peer);
+          queueMicrotask(() => ch?.inbox.deliver(data.slice()));
+        },
+        close: (peer) => {
+          closed.push(peer);
+          const ch = toTill.get(peer);
+          if (ch) ch.isOpen = false;
+          ch?.onclose?.();
+        },
+      },
+      undefined,
+      { channelState: (c) => hub.channelState(c), now: () => now },
+    );
+    const [, a] = ph.devices as [never, TestDevice];
+    const chA = connect(server, 1, toTill);
+    connect(server, 2, toTill); // someone holding only the code: connects, never proves itself
+    const ta = await tillOver(ph, a, chA);
+    expect((await ta.pullPage(null)).ops).toEqual([]); // an authenticated request
+    server.sweep();
+    expect(server.count()).toBe(2); // not yet: within 12 s
+    now += 13_000;
+    server.sweep();
+    expect(closed).toEqual([2]);
+    expect(server.count()).toBe(1);
+  });
+
   it('a transaction that fails writes nothing', async () => {
     const backend = memoryKvBackend();
     const store = bufferedHubStore(backend);

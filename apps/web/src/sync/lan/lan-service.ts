@@ -19,6 +19,8 @@ import {
 } from '@dawa/licensing';
 import {
   ChannelClosedError,
+  LAN_ENGINE_OPTIONS,
+  LanDeviceRefusedError,
   LanHub,
   LanRemovalNotTakenError,
   SyncBatchError,
@@ -142,6 +144,7 @@ export function lanRoundFailure(err: unknown): { offline: boolean; problem: stri
   ) {
     return { offline: true, problem: null };
   }
+  if (err instanceof LanDeviceRefusedError) return { offline: false, problem: LAN_MAYBE_REMOVED };
   if (err instanceof LanRemovalNotTakenError)
     return { offline: false, problem: LAN_REMOVAL_NOT_TAKEN };
   if (err instanceof SyncBatchError) {
@@ -355,10 +358,8 @@ export class LanSyncService {
     });
     this.transport = transport;
     this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
-      // A new hub epoch re-serves ops this device holds: keep the projection checkpoint (§3).
-      discardCheckpointOnReset: false,
-      // A hub that answers slowly cannot hold a round for ever (§3).
-      roundTimeoutMs: 60_000,
+      // Keep the projection checkpoint on a new hub epoch; stop a round at 60 s (§3).
+      ...LAN_ENGINE_OPTIONS,
     });
     if (ctx.manual) return;
     const timer = setInterval(() => {
@@ -399,6 +400,8 @@ export class LanSyncService {
       () => hub.newChallenge(),
       shell,
       (n) => this.publish({ devices: n }),
+      // Channels that never make an authenticated request are closed (no slot for the code alone).
+      { channelState: (c) => hub.channelState(c) },
     );
     // This PC syncs with its own relay through an in-memory channel.
     const [mine, hubSide] = channelPair();
@@ -413,7 +416,8 @@ export class LanSyncService {
     void (async () => {
       while (polling && !this.stopped) {
         try {
-          for (const e of await shell.next(15_000)) this.peers?.onEvent(e);
+          for (const e of await shell.next(5_000)) this.peers?.onEvent(e);
+          this.peers?.sweep();
         } catch {
           await new Promise((r) => setTimeout(r, 2_000));
         }
@@ -520,8 +524,11 @@ export class LanSyncService {
   private async installServedLicence(): Promise<void> {
     const { ctx } = this;
     if (!this.transport || !ctx.installLicence) return;
+    const pubKey = ctx.licence.devices.find((d) => d.deviceId === ctx.deviceId)?.pubKey;
+    if (!pubKey) return;
     const newer = newerServedLicence(this.transport, {
       current: ctx.licence,
+      device: { deviceId: ctx.deviceId, pubKey },
       trustedKeys: ctx.trustedKeys,
       allowTestLicence: ctx.allowTestLicence,
     });

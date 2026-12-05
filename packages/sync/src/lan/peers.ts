@@ -25,6 +25,20 @@ export interface PeerServer {
   count(): number;
   /** Closes every till's channel (the hub is switched off). */
   closeAll(): void;
+  /**
+   * Closes the channels not worth keeping (review SHOULD): refused ones, and ones that made no
+   * authenticated request within `proveWithinMs` of opening. Someone holding only the code (no
+   * device key) cannot keep a slot. Call it often (the hub PC's event loop does).
+   */
+  sweep(): void;
+}
+
+export interface PeerOptions {
+  /** The hub's view of a channel (`LanHub.channelState`), by its challenge. */
+  channelState?: (challenge: string) => 'proven' | 'refused' | 'unproven';
+  /** How long a channel may stay unproven (default 12 s). */
+  proveWithinMs?: number;
+  now?: () => number;
 }
 
 export function servePeers(
@@ -33,10 +47,19 @@ export function servePeers(
   newChallenge: () => string,
   link: PeerLink,
   onCount?: (n: number) => void,
+  opts: PeerOptions = {},
 ): PeerServer {
+  const now = opts.now ?? Date.now;
+  const proveWithinMs = opts.proveWithinMs ?? 12_000;
   const peers = new Map<
     number,
-    { ch: MessageChannelLike; notifyHead(c: string): void; open: boolean }
+    {
+      ch: MessageChannelLike;
+      notifyHead(c: string): void;
+      open: boolean;
+      challenge: string;
+      openedAt: number;
+    }
   >();
   const changed = () => onCount?.(peers.size);
   const drop = (peer: number) => {
@@ -51,10 +74,12 @@ export function servePeers(
     onEvent(e) {
       if (e.kind === 'connected') {
         if (peers.has(e.peer)) return;
-        const entry = { open: true } as {
+        const entry = { open: true, challenge: newChallenge(), openedAt: now() } as {
           ch: MessageChannelLike;
           notifyHead(c: string): void;
           open: boolean;
+          challenge: string;
+          openedAt: number;
         };
         const ch: MessageChannelLike = {
           onmessage: null,
@@ -69,7 +94,7 @@ export function servePeers(
           },
         };
         entry.ch = ch;
-        entry.notifyHead = serveChannel(ch, handle, newChallenge()).notifyHead;
+        entry.notifyHead = serveChannel(ch, handle, entry.challenge).notifyHead;
         peers.set(e.peer, entry);
         changed();
       } else if (e.kind === 'message') {
@@ -83,6 +108,18 @@ export function servePeers(
       for (const p of peers.values()) p.notifyHead(cursor);
     },
     count: () => peers.size,
+    sweep() {
+      const state = opts.channelState;
+      if (!state) return;
+      const t = now();
+      for (const [peer, p] of [...peers]) {
+        const s = state(p.challenge);
+        if (s === 'refused' || (s === 'unproven' && t - p.openedAt > proveWithinMs)) {
+          link.close(peer);
+          drop(peer);
+        }
+      }
+    },
     closeAll() {
       for (const peer of [...peers.keys()]) {
         link.close(peer);

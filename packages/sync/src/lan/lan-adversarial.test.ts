@@ -287,8 +287,8 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     const { phone, tab, notices } = await removedTab();
     await sell(tab, 'prod-b', 9); // the thief keeps selling
     const err = await tab.lan.syncOnce().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(SyncHttpError);
-    expect((err as SyncHttpError).code).toBe('device_removed');
+    expect(err).toBeInstanceOf(LanDeviceRefusedError);
+    expect((err as LanDeviceRefusedError).code).toBe('device_removed');
     await phone.lan.syncOnce();
     // Learned for the LAN only: bounds that relay, never kept as a global notice (M5).
     expect(phone.lanTransport.removalNotices().map((n) => n.deviceId)).toEqual(['dev-tab']);
@@ -300,9 +300,10 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
   it('a device_removed from the hub (signed by the hub PC) locks nothing and saves no global notice (M6)', async () => {
     const { tab, tabNotices } = await removedTab();
     const err = await tab.lan.syncOnce().catch((e: unknown) => e);
-    expect((err as SyncHttpError).code).toBe('device_removed');
-    // Its own type: what locks on the cloud's refusal (by the name SyncHttpError) never matches.
+    expect((err as LanDeviceRefusedError).code).toBe('device_removed');
+    // Its own type, not a SyncHttpError: what locks on the cloud's refusal never matches it.
     expect(err).toBeInstanceOf(LanDeviceRefusedError);
+    expect(err).not.toBeInstanceOf(SyncHttpError);
     expect((err as Error).name).toBe('LanDeviceRefusedError');
     // Only "refused on this LAN": nothing global, and the tab still works.
     expect(tabNotices).toEqual([]);
@@ -598,7 +599,9 @@ describe('notices on the LAN are scoped to the LAN (M1, M5)', () => {
     );
     await presentVia(hub, ph, pcKey, [forged]);
     // On the LAN the tab is refused, and the phone does not see its sale there…
-    expect((await tab.lan.syncOnce().catch((e: unknown) => e)) as SyncHttpError).toMatchObject({
+    expect(
+      (await tab.lan.syncOnce().catch((e: unknown) => e)) as LanDeviceRefusedError,
+    ).toMatchObject({
       code: 'device_removed',
     });
     expect((await phone.lan.syncOnce()).blocked).toBeNull();

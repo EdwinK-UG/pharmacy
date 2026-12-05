@@ -311,10 +311,13 @@ export function serveChannel(
     // across them (a till sends each request's frames back to back): more is cut off, so a peer
     // holding the code cannot fill the hub's memory with partial requests.
     const fresh = !requests.has(f.id);
-    if (
-      (fresh && requests.pending() >= MAX_PARTIAL_REQUESTS) ||
-      requests.held + f.data.length > MAX_REQUEST_BYTES
-    ) {
+    if (fresh && requests.pending() >= MAX_PARTIAL_REQUESTS) {
+      channel.close();
+      return;
+    }
+    if (requests.held + f.data.length > MAX_REQUEST_BYTES) {
+      // Said first (an honest till sending one oversized request learns why), then cut off.
+      refuse(f.id, 413, 'too_large', 'Too large');
       channel.close();
       return;
     }

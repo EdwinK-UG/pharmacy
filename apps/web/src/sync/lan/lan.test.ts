@@ -12,6 +12,7 @@ import {
   ChannelClosedError,
   Inbox,
   LAN_NOTICES_PATH,
+  LanDeviceRefusedError,
   LanRemovalNotTakenError,
   SyncBatchError,
   SyncCryptoError,
@@ -187,6 +188,12 @@ describe('the hub’s signed code on a device (ADR-027 §2)', () => {
       '0:8',
     );
     expect(lanRoundFailure(beyond)).toEqual({ offline: false, problem: LAN_REMOVAL_NOT_TAKEN });
+    expect(
+      lanRoundFailure(new LanDeviceRefusedError(423, 'Refused on this local network')),
+    ).toEqual({
+      offline: false,
+      problem: LAN_MAYBE_REMOVED,
+    });
     expect(lanRoundFailure(new SyncHttpError(423, 'device_removed', 'removed'))).toEqual({
       offline: false,
       problem: LAN_MAYBE_REMOVED,
