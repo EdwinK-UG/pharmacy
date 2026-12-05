@@ -187,6 +187,9 @@ describe('owner removal notices (ADR-026)', () => {
       ok: false,
       reason: 'expired',
     });
+    // A target clock a minute ahead still answers with the skew allowance, not beyond it.
+    expect(verifyRemovalAsk(a, licence, NOW + 11 * 60_000, 2 * 60_000).ok).toBe(true);
+    expect(verifyRemovalAsk(a, licence, NOW + 12 * 60_000, 2 * 60_000).ok).toBe(false);
     expect(verifyRemovalAsk({ ...a, deviceId: tab.deviceId }, licence, NOW)).toEqual({
       ok: false,
       reason: 'bad_signature',

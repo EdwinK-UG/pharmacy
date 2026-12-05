@@ -26,7 +26,7 @@ import {
   type HeadFinding,
 } from '@dawa/sync';
 import { ledgerHeads } from './heads.js';
-import { saveRemovalNotice, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
+import { noticeSaver, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -139,7 +139,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   await transport.init({
     // Removal notices verified before (ADR-026): enforced from the start; new ones are kept.
     savedNotices: await savedRemovalNotices(db).catch(() => []),
-    onNotice: (n) => void saveRemovalNotice(db, n).catch(() => undefined),
+    onNotices: noticeSaver(db),
     syncKey: ctx.syncKey,
     licenceJson: ctx.licenceJson,
     licence: ctx.licence,

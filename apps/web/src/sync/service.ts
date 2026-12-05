@@ -28,6 +28,7 @@ import {
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
 import {
+  REMOVAL_ASK_SKEW_MS,
   verifyRemovalAsk,
   verifyRemovalNotice,
   type Licence,
@@ -655,7 +656,8 @@ export class SyncService {
     const signed = this.deps.signed;
     const pubKey = this.ownKey();
     if (this.answering || this.stopped || !ask || !signed || !pubKey) return false;
-    const v = verifyRemovalAsk(ask, signed, (this.deps.now ?? Date.now)());
+    // A till whose clock runs a little ahead still answers (the relay keeps the strict time).
+    const v = verifyRemovalAsk(ask, signed, (this.deps.now ?? Date.now)(), REMOVAL_ASK_SKEW_MS);
     if (!v.ok || v.ask.deviceId !== this.deps.deviceId || v.ask.pubKey !== pubKey) return false;
     if (this.othersStaying() === 0 || cartIsOpen()) return false;
     this.answering = true;

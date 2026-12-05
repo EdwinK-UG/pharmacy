@@ -5,12 +5,13 @@ import {
   verifyRemovalAsk,
   type RemovalNoticeBody,
 } from '@dawa/licensing';
-import { createDeviceProof } from '@dawa/licensing';
+import { createDeviceProof, generateDeviceKeyPair, type LicenceBody } from '@dawa/licensing';
 import {
   asOpRelay,
   deriveSyncKeys,
   newSyncKey,
   sealBatch,
+  type CloudInit,
   type CloudTransportOptions,
 } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
@@ -76,6 +77,7 @@ function clientVia(
   rig: SyncRig,
   deviceId: 'dev-1' | 'dev-2',
   rewritePull: (json: Record<string, unknown>) => Record<string, unknown>,
+  opts: { licence?: string; init?: Partial<CloudInit> } = {},
 ) {
   const fetch: CloudTransportOptions['fetch'] = async (r) => {
     const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
@@ -91,7 +93,7 @@ function clientVia(
       headers: { 'content-type': 'application/json' },
     });
   };
-  return rig.client(deviceId, KEY, syncLicence(), { fetch });
+  return rig.client(deviceId, KEY, opts.licence ?? syncLicence(), { fetch }, opts.init ?? {});
 }
 
 describe('the owner removes a device in the app (ADR-026)', () => {
@@ -378,33 +380,79 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     await expect(pc.removalStatus('dev-not-ours')).rejects.toMatchObject({ status: 404 });
   });
 
-  it('a till keeps the notices it verified: enforced after a restart even if the relay withholds them', async () => {
+  it('two notices on one page are both kept (one awaited save); after a restart the relay withholds both', async () => {
     const rig = syncRig();
     const phone = asOpRelay(await rig.client('dev-2', KEY));
     const ops = await chain('dev-2', 1, 5, undefined, TENANT);
     expect(await phone.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
-    const n = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
-    // First session: the till verifies the notice (as when a pull serves it) and hands it to be kept.
-    const kept: unknown[] = [];
-    const seen = await rig.client(
-      'dev-1',
-      KEY,
-      syncLicence(),
-      {},
-      { onNotice: (x) => kept.push(x) },
-    );
-    seen.applyRemovalNotices([n]);
-    expect(kept).toEqual([n]);
-    // After a restart, with the notice no longer served (a relay withholding it): still bounded.
-    const restarted = await rig.client('dev-1', KEY, syncLicence(), {}, { savedNotices: kept });
-    const pulling = async () => {
-      for await (const page of restarted.pull(null)) void page;
+    // A third device (a tablet) on the licence, so two removals can arrive together.
+    const tablet = generateDeviceKeyPair();
+    const three = syncLicence({
+      seats: 3,
+      devices: [
+        ...(JSON.parse(syncLicence()) as { devices: LicenceBody['devices'] }).devices,
+        {
+          deviceId: 'dev-3',
+          pubKey: tablet.publicKeyHex,
+          fingerprintHash: 'c'.repeat(64),
+          activatedAt: '2026-12-03T08:00:00Z',
+        },
+      ],
+    });
+    const n2 = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
+    const n3 = signedBy(device.secretKeyHex, { deviceId: 'dev-3', pubKey: tablet.publicKeyHex });
+    // A store that reads, waits, then writes (as the app's ledger does): saves that overlapped
+    // would lose one. The transport hands both over in one awaited batch.
+    let kept: unknown[] = [];
+    const calls: number[] = [];
+    const onNotices = async (ns: unknown[]) => {
+      calls.push(ns.length);
+      const before = kept;
+      await new Promise((r) => setTimeout(r, 5));
+      kept = [...before, ...ns];
     };
-    await expect(pulling()).rejects.toMatchObject({
+    const first = await clientVia(rig, 'dev-1', (json) => ({ ...json, removals: [n2, n3] }), {
+      licence: three,
+      init: { onNotices },
+    });
+    const pullAll = async (t: typeof first) => {
+      for await (const page of t.pull(null)) void page;
+    };
+    await expect(pullAll(first)).rejects.toMatchObject({ reason: { code: 'beyond_removal' } });
+    expect(calls).toEqual([2]);
+    expect(kept).toEqual([n2, n3]);
+    // After a restart, with neither notice served any more: both still bound their keys.
+    const restarted = await rig.client('dev-1', KEY, three, {}, { savedNotices: kept });
+    expect(restarted.removalNotices()).toEqual([n2, n3]);
+    await expect(pullAll(restarted)).rejects.toMatchObject({
       name: 'SyncBatchError',
       reason: { code: 'beyond_removal' },
     });
-    expect(restarted.removalNotices()).toEqual([n]);
+  });
+
+  it('a notice that could not be kept is offered again on the next pull', async () => {
+    const rig = syncRig();
+    const n = signedBy(device.secretKeyHex);
+    let fail = true;
+    const kept: unknown[] = [];
+    const t = await clientVia(rig, 'dev-1', (json) => ({ ...json, removals: [n] }), {
+      init: {
+        onNotices: async (ns) => {
+          if (fail) throw new Error('disk full');
+          kept.push(...ns);
+        },
+      },
+    });
+    const pullAll = async () => {
+      for await (const page of t.pull(null)) void page;
+    };
+    await pullAll();
+    expect(kept).toEqual([]);
+    // Not counted as known (so offered again); its bound applies meanwhile.
+    expect(t.removalNotices()).toEqual([]);
+    fail = false;
+    await pullAll();
+    expect(kept).toEqual([n]);
   });
 
   describe('a newer device removing an older one (24-hour wait)', () => {

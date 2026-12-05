@@ -21,11 +21,13 @@ import { MemoryRelay, type HeadsResponse } from '@dawa/sync';
 import { describe, expect, it, vi } from 'vitest';
 import {
   keepRemovalAsk,
+  noticeSaver,
   onRemovedMark,
   pendingRemovalAsks,
   RelayBehindError,
   removalOutcomeText,
   removeDeviceFlow,
+  savedRemovalNotices,
   sendRemovalNotice,
   type RemovalFlowApi,
 } from './remove-device.js';
@@ -666,6 +668,22 @@ describe('kept notices and the record of a removal (S1, S2)', () => {
       expect(held).toEqual([{ deviceId: 'dev-web-tab00001', count: 2 }]);
     } finally {
       await other.db.destroy();
+    }
+  });
+
+  it('notices saved together are all kept (saves run one after another, each awaited)', async () => {
+    const p = await ledger(pc.deviceId);
+    try {
+      const n = (deviceId: string) =>
+        ({ deviceId, pubKey: 'a'.repeat(64), lastSeq: 1 }) as unknown as RemovalNotice;
+      const save = noticeSaver(p.db);
+      // Fired together (two pages, or a pull and a reply): neither overwrites the other.
+      await Promise.all([save([n('dev-a'), n('dev-b')]), save([n('dev-c')]), save([n('dev-a')])]);
+      expect(
+        ((await savedRemovalNotices(p.db)) as Array<{ deviceId: string }>).map((x) => x.deviceId),
+      ).toEqual(['dev-a', 'dev-b', 'dev-c']);
+    } finally {
+      await p.db.destroy();
     }
   });
 

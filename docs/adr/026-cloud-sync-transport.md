@@ -473,7 +473,12 @@ its own key (else it says "the cloud refused this device as removed, but showed 
 and selling goes on). An ask (below) is a message signed by the asking device
 (`signRemovalAsk`: target, key, reason, `at`, `until`, at most 15 minutes), checked by the target
 with `verifyRemovalAsk` (signature, who-may-remove rule, expiry) before it does anything. A till
-never retires itself when it is the last device it knows of. **The bound is never the relay's
+never retires itself when it is the last device it knows of: it counts the devices its signed
+licence lists, less those removed by notices it has verified itself (kept on disk), so the relay
+cannot change that count. It can only withhold a notice, and then the till counts one device too
+many: it may refuse to retire although another device was in fact removed, which is the safe side.
+The target allows its clock to run up to two minutes ahead of the asker's when it checks an ask's
+expiry (`REMOVAL_ASK_SKEW_MS`); the relay checks the exact time. **The bound is never the relay's
 word alone** (M2): a device retiring signs its own last change from its own ledger and refuses if
 the relay holds anything else; a device removing another refuses a relay head below what its own
 ledger holds of that device (or another op at that seq), on the first try and on a `removal_bound`
@@ -484,7 +489,8 @@ against its own licence (signature, the rule above) and bounds the removed key e
 licence bound (`beyond_removal`), before the batches of that page. The relay is not trusted for
 this: a forged or rule-breaking notice is ignored, and a relay that keeps serving the removed key
 past the bound is refused by the tills. Verified notices are **kept in the ledger**
-(`sync_local`), loaded and verified again when sync starts, and counted by `heldBeyondRemoval`, so
+(`sync_local`; each pull page's new notices in one awaited save, saves queued one after another, a
+failed save offered again on the next pull), loaded and verified again when sync starts, and counted by `heldBeyondRemoval`, so
 a relay that stops serving one after a restart cannot lift its bound.
 
 **Sync first, then remove** (the owner's rule). The removing device first syncs, so it holds every

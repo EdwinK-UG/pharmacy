@@ -157,6 +157,8 @@ export function verifyRemovalNotice(
  * the expiry before it does anything.
  */
 export const REMOVAL_ASK_PREFIX = 'dawa-removal-ask-v1\n';
+/** A target's clock may run this far ahead of the asker's and still answer (`verifyRemovalAsk`). */
+export const REMOVAL_ASK_SKEW_MS = 2 * 60_000;
 /** An ask lasts at most this long (the remover waits 10 minutes; some slack for clocks). */
 export const REMOVAL_ASK_MAX_MS = 15 * 60_000;
 
@@ -209,6 +211,8 @@ export function verifyRemovalAsk(
   input: unknown,
   licence: Pick<Licence, 'licenceId' | 'devices'>,
   nowMs: number,
+  /** How far this device's clock may be ahead of the asker's (the target allows a little). */
+  skewMs = 0,
 ): RemovalAskResult {
   const parsed = RemovalAskSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: 'malformed' };
@@ -228,7 +232,7 @@ export function verifyRemovalAsk(
   }
   const at = Date.parse(ask.at);
   const until = Date.parse(ask.until);
-  if (!(until > at) || until - at > REMOVAL_ASK_MAX_MS || nowMs >= until) {
+  if (!(until > at) || until - at > REMOVAL_ASK_MAX_MS || nowMs >= until + skewMs) {
     return { ok: false, reason: 'expired' };
   }
   const may = mayRemoveDevice(licence, ask.by, ask, ask.reason);

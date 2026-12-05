@@ -156,8 +156,12 @@ export interface CloudInit {
    * and enforced from the start, so a relay that stops serving one cannot lift its bound.
    */
   savedNotices?: readonly unknown[];
-  /** Called with each notice verified for the first time, so the app can keep it. */
-  onNotice?: (notice: RemovalNotice) => void;
+  /**
+   * Called with the notices verified for the first time in one batch (a pull page, a reply),
+   * and awaited, so the app keeps them before the batch counts as taken. If it throws, they are
+   * offered again next time (they are still enforced meanwhile).
+   */
+  onNotices?: (notices: RemovalNotice[]) => Promise<void>;
   /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
   readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
   /**
@@ -223,7 +227,7 @@ interface Ready {
   licence: Pick<Licence, 'licenceId' | 'devices'>;
   /** Owners' removal notices verified against `licence`, by `deviceId|pubKey`. */
   notices: Map<string, RemovalNotice>;
-  onNotice?: (notice: RemovalNotice) => void;
+  onNotices?: (notices: RemovalNotice[]) => Promise<void>;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
 }
@@ -388,12 +392,12 @@ export class CloudSyncTransport implements SyncTransport {
       ),
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
-      ...(input.onNotice ? { onNotice: input.onNotice } : {}),
+      ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
     };
     // Notices kept from earlier sessions: enforced at once, not saved again.
-    this.applyRemovalNotices(input.savedNotices ?? [], false);
+    await this.applyRemovalNotices(input.savedNotices ?? [], false);
     this.lastBeaconAt = null;
     this.beaconLoaded = false;
     this.outbox = [];
@@ -435,7 +439,8 @@ export class CloudSyncTransport implements SyncTransport {
    * key from now on, exactly like a licence bound. Anything else is ignored: a notice whose
    * device the licence no longer lists is superseded by the licence's own bound.
    */
-  applyRemovalNotices(list: readonly unknown[], save = true): void {
+  async applyRemovalNotices(list: readonly unknown[], save = true): Promise<void> {
+    const fresh: RemovalNotice[] = [];
     for (const item of list) {
       const v = verifyRemovalNotice(item, this.r.licence);
       if (!v.ok) continue;
@@ -445,7 +450,15 @@ export class CloudSyncTransport implements SyncTransport {
       if (!this.r.bounds.has(key)) {
         this.r.bounds.set(key, { lastSeq: v.notice.lastSeq, lastHash: v.notice.lastHash });
       }
-      if (save) this.r.onNotice?.(v.notice);
+      fresh.push(v.notice);
+    }
+    if (!save || fresh.length === 0 || !this.r.onNotices) return;
+    try {
+      // One awaited save for the whole batch (two notices on one page are both kept).
+      await this.r.onNotices(fresh);
+    } catch {
+      // Not kept: offered again on the next pull (the bounds stay enforced meanwhile).
+      for (const n of fresh) this.r.notices.delete(`${n.deviceId}|${n.pubKey}`);
     }
   }
 
@@ -466,7 +479,7 @@ export class CloudSyncTransport implements SyncTransport {
       notice?: unknown;
       duplicate?: unknown;
     };
-    this.applyRemovalNotices([r.notice]);
+    await this.applyRemovalNotices([r.notice]);
     const held = verifyRemovalNotice(r.notice, this.r.licence);
     return { notice: held.ok ? held.notice : notice, duplicate: r.duplicate === true };
   }
@@ -498,7 +511,7 @@ export class CloudSyncTransport implements SyncTransport {
       notice?: unknown;
     } & Partial<RemovalRequestInfo>;
     if (r.state === 'removed') {
-      const s = this.removalStateOf(r);
+      const s = await this.removalStateOf(r);
       if (s.state === 'removed') return s;
     }
     return {
@@ -544,7 +557,7 @@ export class CloudSyncTransport implements SyncTransport {
       until?: unknown;
       notice?: unknown;
     };
-    return this.removalStateOf(r) as
+    return (await this.removalStateOf(r)) as
       | { state: 'waiting'; until: number }
       | { state: 'removed'; notice: RemovalNotice };
   }
@@ -566,17 +579,18 @@ export class CloudSyncTransport implements SyncTransport {
     return this.removalStateOf(r);
   }
 
-  private removalStateOf(r: {
+  private async removalStateOf(r: {
     state?: unknown;
     until?: unknown;
     notice?: unknown;
-  }):
+  }): Promise<
     | { state: 'waiting'; until: number }
     | { state: 'removed'; notice: RemovalNotice }
-    | { state: 'none' } {
+    | { state: 'none' }
+  > {
     if (r.state === 'removed') {
       // Checked like any notice: one this till's licence does not accept is not taken as done.
-      this.applyRemovalNotices([r.notice]);
+      await this.applyRemovalNotices([r.notice]);
       const v = verifyRemovalNotice(r.notice, this.r.licence);
       if (v.ok) return { state: 'removed', notice: v.notice };
       return { state: 'none' };
@@ -966,7 +980,7 @@ export class CloudSyncTransport implements SyncTransport {
     if (options.onlyOwn) q += '&only=own';
     const res = (await (await this.send('GET', q)).json()) as PullResponse;
     // Before the batches: a notice bounds the removed key's ops in this very page.
-    if (Array.isArray(res.removals)) this.applyRemovalNotices(res.removals);
+    if (Array.isArray(res.removals)) await this.applyRemovalNotices(res.removals);
     this.removalAsk = res.removing ?? null;
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches: OpenedPulled[] = [];
