@@ -12,6 +12,9 @@
 //! a peer cap, a message-size cap, a per-peer byte budget, an outgoing-queue cap and a connect
 //! timeout.
 
+pub mod queue;
+pub mod store;
+
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -137,6 +140,8 @@ pub struct Config {
     pub max_queued_bytes: usize,
     /// A till that has not opened its channel by then is dropped.
     pub connect_timeout: Duration,
+    /// New sessions (each a DTLS handshake) started per second, at most.
+    pub new_sessions_per_sec: usize,
 }
 
 pub const DEFAULT_PORT: u16 = 47820;
@@ -150,6 +155,7 @@ impl Default for Config {
             peer_bytes_per_sec: 4 * 1024 * 1024,
             max_queued_bytes: 16 * 1024 * 1024,
             connect_timeout: Duration::from_secs(15),
+            new_sessions_per_sec: 8,
         }
     }
 }
@@ -249,6 +255,9 @@ impl Drop for Hub {
 struct Peer {
     id: u64,
     rtc: Rtc,
+    /// The till's ICE username fragment: a check with another one from the same address is a
+    /// new session (the till reconnected), which replaces this one.
+    remote_ufrag: String,
     channel: Option<ChannelId>,
     created: Instant,
     /// Byte budget (a token bucket refilled at `peer_bytes_per_sec`, up to two seconds' worth).
@@ -269,6 +278,8 @@ struct Runner {
     peers: HashMap<SocketAddr, Peer>,
     by_id: HashMap<u64, SocketAddr>,
     next_id: u64,
+    /// When the last sessions started (the per-second cap).
+    started: VecDeque<Instant>,
     connected: Arc<AtomicUsize>,
     provider: Arc<CryptoProvider>,
 }
@@ -306,6 +317,7 @@ impl Runner {
             peers: HashMap::new(),
             by_id: HashMap::new(),
             next_id: 1,
+            started: VecDeque::new(),
             connected,
             provider: Arc::new(str0m_rust_crypto::default_provider()),
         })
@@ -349,6 +361,23 @@ impl Runner {
     }
 
     fn receive(&mut self, source: SocketAddr, data: &[u8]) {
+        // A till that reconnects from the same address with a new session: drop the old one.
+        if let Some(theirs) = stun_username(data)
+            .and_then(|u| {
+                u.split_once(':')
+                    .map(|(o, t)| (o.to_string(), t.to_string()))
+            })
+            .filter(|(ours, _)| *ours == self.identity.ufrag)
+            .map(|(_, t)| t)
+        {
+            if self
+                .peers
+                .get(&source)
+                .is_some_and(|p| p.remote_ufrag != theirs)
+            {
+                self.remove(source);
+            }
+        }
         if !self.peers.contains_key(&source) {
             // Only a connectivity check for THIS hub starts a session (its USERNAME is
             // "<hub ufrag>:<till ufrag>" and its integrity is checked with the hub's password).
@@ -364,6 +393,18 @@ impl Runner {
             if self.peers.len() >= self.config.max_peers {
                 return;
             }
+            let now = Instant::now();
+            while self
+                .started
+                .front()
+                .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(1))
+            {
+                self.started.pop_front();
+            }
+            if self.started.len() >= self.config.new_sessions_per_sec {
+                return; // silently: the browser retries its check
+            }
+            self.started.push_back(now);
             let Some(peer) = self.new_peer(theirs) else {
                 return;
             };
@@ -452,6 +493,7 @@ impl Runner {
             queue: VecDeque::new(),
             queued: 0,
             dead: false,
+            remote_ufrag: remote_ufrag.to_string(),
         })
     }
 
@@ -578,13 +620,17 @@ impl Runner {
             .map(|(a, _)| *a)
             .collect();
         for addr in gone {
-            if let Some(mut p) = self.peers.remove(&addr) {
-                p.rtc.disconnect();
-                self.by_id.remove(&p.id);
-                if p.channel.is_some() {
-                    self.connected.fetch_sub(1, Ordering::Relaxed);
-                    (self.on_event)(Event::Closed { peer: p.id });
-                }
+            self.remove(addr);
+        }
+    }
+
+    fn remove(&mut self, addr: SocketAddr) {
+        if let Some(mut p) = self.peers.remove(&addr) {
+            p.rtc.disconnect();
+            self.by_id.remove(&p.id);
+            if p.channel.is_some() {
+                self.connected.fetch_sub(1, Ordering::Relaxed);
+                (self.on_event)(Event::Closed { peer: p.id });
             }
         }
     }
@@ -665,5 +711,37 @@ mod tests {
         m[0] = 0x01; // 0x0101: a binding success response
         assert_eq!(stun_username(&m), None);
         assert_eq!(stun_username(b"\x16\xfe\xfd"), None); // DTLS
+    }
+
+    /// The parsing before authentication is the hub's only exposure to anyone on the network:
+    /// random, truncated and mutated packets never panic.
+    #[test]
+    fn stun_parsing_survives_garbage() {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut valid = vec![0x00, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xA4, 0x42];
+        valid.extend_from_slice(&[7; 12]);
+        valid.extend_from_slice(&[0x00, 0x06, 0x00, 0x07]);
+        valid.extend_from_slice(b"abcd:xy\0");
+        for round in 0..200_000 {
+            let mut b: Vec<u8> = if round % 2 == 0 {
+                (0..(next() % 96) as usize).map(|_| next() as u8).collect()
+            } else {
+                let mut v = valid.clone();
+                let i = (next() as usize) % v.len();
+                v[i] = next() as u8;
+                v.truncate((next() as usize) % (v.len() + 1));
+                v
+            };
+            if round % 3 == 0 && b.len() >= 8 {
+                b[4..8].copy_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+            }
+            let _ = stun_username(&b);
+        }
     }
 }

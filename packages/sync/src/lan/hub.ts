@@ -1,18 +1,26 @@
 /**
- * The pharmacy's local relay (ADR-027): the same wire contract as the cloud relay (ADR-026) for
- * what a till needs to sync (`push`, `pull`, `held`, `heads`), served by the hub PC to the tills on
- * its own network. It runs in the hub PC's app; the desktop shell carries the requests over WebRTC
- * data channels, and the hub PC's own sync calls it in-process.
+ * The pharmacy's local relay (ADR-027): the cloud relay's contract (ADR-026) for what a till needs
+ * to sync (`push`, `pull`, `held`, `heads`), served by the hub PC to the tills on its own network,
+ * plus `POST notices`. It runs in the hub PC's app; the desktop shell carries the requests over
+ * WebRTC data channels, and the hub PC's own sync calls it in-process.
  *
  * It stores the sealed batches exactly as the tills sealed them and never opens one. It is NOT
- * trusted for integrity: every till checks every batch itself (AEAD, the author's signature, the
- * chain, removal bounds) with the same transport code as for the cloud. What it checks here keeps
- * junk out of its file and refuses removed devices early: the licence (vendor signature, offline),
- * the request's device proof, the newest licence revision it has seen, the pharmacy's key id, and
- * each device's chain by seq AND hash, like the cloud relay.
+ * trusted for integrity: every till checks every batch itself with the cloud transport's code.
+ * What it checks keeps junk out of its file and removed devices out of the tills' view:
  *
- * Offline clocks drift, so the proof's two-minute window (ADR-022) is not applied; a proof nonce is
- * single-use instead (and the WebRTC session's DTLS already prevents replay on the wire).
+ * - **Who asks** (§4): a vendor-signed licence of this pharmacy with sync, not older than the newest
+ *   revision seen, a listed device that signed this exact request with the v2 binding: the hub's
+ *   relay id and the channel's challenge, purpose `dawa-lan-v1`. No clock window and no nonce
+ *   store: a proof is good on its own channel only.
+ * - **Chains** by seq and hash, as the cloud; a device pushes only its own batches.
+ * - **Removal bounds** (M1, M5): from the newest licence (final) and owners' notices tills present
+ *   (provisional until the cloud confirms them); batches past a bound are dropped.
+ * - **Erasure** (M2): a record of erased ops, kept outside the file; an erasure starts a new epoch
+ *   seeded with the batches that cover no erased op; a batch covering one unmarked is `erased_op`.
+ * - **Bounds** (§1): a per-device share, a new epoch when the hub is full, a one-hour loop guard.
+ *
+ * What must survive the file (the newest licence, the notices, the erased record, the rollover
+ * guard) lives in `marks`, which the app keeps in its ledger's device-local `sync_local`.
  */
 import {
   CLOUD_SYNC_FEATURE,
@@ -22,12 +30,12 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
-  SYNC_PROOF_PURPOSE,
   formatCursor,
   fromB64u,
   parseCursor,
   parseEnvelope,
-  syncRequestBinding,
+  scrubbedOffsetsOf,
+  sha256Hex,
   toB64u,
   type HeadsResponse,
   type PullResponse,
@@ -35,6 +43,7 @@ import {
   type PushResponse,
   type SyncErrorCode,
 } from '../cloud/protocol.js';
+import { relayIdOf } from '../cloud/transport.js';
 import {
   TEST_KEY_ID,
   TEST_LICENCE_ID,
@@ -43,15 +52,44 @@ import {
   verifyLicence,
   verifyRemovalNotice,
   type Licence,
+  type RemovalNotice,
 } from '@dawa/licensing';
 
 /** A device's first batch continues from this hash (ADR-025). */
 const GENESIS_HASH = '0'.repeat(64);
 /** Batch rows a pull looks at per page (own batches are skipped, so this bounds the work). */
 const PULL_SCAN = 256;
+/** Rows copied or deleted per transaction during a rollover. */
+const ROLL_PAGE = 128;
+
+/** The proof purpose of a request to a LAN relay (ADR-027 §4). */
+export const LAN_PROOF_PURPOSE = 'dawa-lan-v1';
+/** The notices endpoint (LAN only). */
+export const LAN_NOTICES_PATH = '/v1/sync/notices';
 
 /**
- * What the hub needs from its storage: ordered keys and values, and transactions. The desktop app
+ * What a LAN request's device proof is bound to (v2): the relay's identity and the channel's
+ * challenge, then the request. A proof is useless at another relay and on another channel.
+ */
+export async function lanRequestBinding(
+  relayId: string,
+  challenge: string,
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array,
+): Promise<string> {
+  return sha256Hex(
+    `dawa-sync-req-v2\n${relayId}\n${challenge}\n${method.toUpperCase()}\n${pathAndQuery}\n${await sha256Hex(body)}`,
+  );
+}
+
+/** The base URL of a hub's relay: its own origin, so its `relayId` (and cursor) is its own. */
+export function lanBaseUrl(hubDeviceId: string): string {
+  return `https://lan-${hubDeviceId.toLowerCase().replace(/[^a-z0-9-]/g, '-')}.dawatill.invalid`;
+}
+
+/**
+ * What the hub needs from its file: ordered keys and values, and transactions. The desktop app
  * gives it a table in its own SQLite file (never the ledger); tests use `memoryHubStore`.
  */
 export interface LanHubStore {
@@ -70,42 +108,65 @@ export interface LanHubStore {
   transaction<T>(fn: (tx: LanHubStore) => Promise<T>): Promise<T>;
 }
 
-/** Resource bounds (ADR-027 §1): a LAN costs nothing, but a hub PC's disk and CPU are finite. */
+/** Facts that must survive the hub's file (the app keeps them in `sync_local`). */
+export interface LanHubMarks {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string | null): Promise<void>;
+}
+
+export function memoryMarks(): LanHubMarks & { readonly data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    get: (k) => Promise.resolve(data.get(k) ?? null),
+    set: (k, v) => {
+      if (v === null) data.delete(k);
+      else data.set(k, v);
+      return Promise.resolve();
+    },
+  };
+}
+
+/** Resource bounds (ADR-027 §1). */
 export interface LanHubLimits {
   /** Everything the hub stores (sealed batches). */
   maxStoredBytes: number;
+  /** A device's share is the cap over the licence's devices, at least this. */
+  minDeviceShareBytes: number;
   /** Requests per minute from one device, and from all devices together. */
   perDeviceMinute: number;
   perHubMinute: number;
-  /** Proof nonces remembered (single use). */
-  nonceMemory: number;
+  /** `POST notices` per minute per device, and notices per request. */
+  noticesPerMinute: number;
+  noticesPerRequest: number;
+  /** A second rollover within this long stops the hub ("Local network full"). */
+  rolloverGuardMs: number;
 }
 
 export const LAN_HUB_LIMITS: LanHubLimits = {
   maxStoredBytes: 512 * 1024 * 1024,
-  // A phone downloading a big pharmacy's history pulls a few dozen pages in a minute.
+  minDeviceShareBytes: 64 * 1024 * 1024,
   perDeviceMinute: 240,
   perHubMinute: 1200,
-  nonceMemory: 20_000,
+  noticesPerMinute: 10,
+  noticesPerRequest: 16,
+  rolloverGuardMs: 60 * 60_000,
 };
 
 export interface LanHubOptions {
+  /** The hub's file. */
   store: LanHubStore;
-  /** The pharmacy this hub serves (its own licence id). */
+  /** What survives the file. */
+  marks: LanHubMarks;
+  /** The pharmacy this hub serves (its own licence id), its sync key id, and the hub PC. */
   licenceId: string;
-  /** The pharmacy's sync key id (`deriveSyncKeys(...).kid`): batches under another key are refused. */
   kid: string;
+  hubDeviceId: string;
   /** Vendor public keys the app trusts (hex). */
   trustedKeys: readonly string[];
   /** True only in a TEST build: the public test licence is accepted (ADR-016). */
   allowTestLicence: boolean;
-  /**
-   * The owners' signed removal notices the hub PC's app holds (verified there, kept in its ledger's
-   * `sync_local`). Served with every pull page (each till verifies them itself) and used to refuse
-   * the removed key here.
-   */
-  removalNotices?: () => readonly unknown[];
-  /** Called with the new head after a batch is stored (wakes the connected tills). */
+  /** Called with the new head after a batch is stored or the log changed (wakes the tills). */
   onHead?: (head: string) => void;
   now?: () => number;
   limits?: Partial<LanHubLimits>;
@@ -120,9 +181,7 @@ interface Meta {
   heads: Record<string, number>;
   hashes: Record<string, string>;
   usedBytes: number;
-  /** The newest licence revision seen, and that licence (the hub's freshest copy). */
-  revision: number;
-  licenceJson: string | null;
+  deviceBytes: Record<string, number>;
 }
 
 interface BatchRow {
@@ -133,6 +192,8 @@ interface BatchRow {
   p: string;
   h: string;
   size: number;
+  /** Seqs the sender marked scrubbed. */
+  sc: number[];
   /** The sealed envelope, base64url. */
   data: string;
 }
@@ -143,10 +204,26 @@ interface RangeRow {
   h: string;
 }
 
+/** A notice the hub holds: final once the cloud or the licence confirms it. */
+interface HeldNotice {
+  notice: RemovalNotice;
+  raw: unknown;
+  state: 'provisional' | 'final';
+}
+
+const MARK = {
+  licence: 'lan.licence',
+  notices: 'lan.notices',
+  denied: 'lan.notices.denied',
+  erased: 'lan.erased',
+  rollover: 'lan.rollover',
+} as const;
+
 const pad = (n: number) => String(n).padStart(15, '0');
 const batchKey = (epoch: string, n: number) => `b:${epoch}:${pad(n)}`;
+const rangePrefix = (epoch: string, device: string) => `r:${epoch}:${device}\u0000`;
 const rangeKey = (epoch: string, device: string, f: number) =>
-  `r:${epoch}:${device}\u0000${pad(f)}`;
+  `${rangePrefix(epoch, device)}${pad(f)}`;
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -170,6 +247,28 @@ function defaultRandomHex(bytes: number): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+/** Ranges of erased seqs per device, merged. */
+type ErasedRecord = Record<string, Array<[number, number]>>;
+
+function mergeRanges(list: Array<[number, number]>): Array<[number, number]> {
+  const sorted = [...list].sort((a, b) => a[0] - b[0]);
+  const out: Array<[number, number]> = [];
+  for (const [f, t] of sorted) {
+    const last = out[out.length - 1];
+    if (last && f <= last[1] + 1) last[1] = Math.max(last[1], t);
+    else out.push([f, t]);
+  }
+  return out;
+}
+
+function erasedIn(rec: ErasedRecord, device: string, from: number, to: number): number[] {
+  const out: number[] = [];
+  for (const [f, t] of rec[device] ?? []) {
+    for (let s = Math.max(f, from); s <= Math.min(t, to); s++) out.push(s);
+  }
+  return out;
+}
+
 interface Caller {
   licence: Licence;
   deviceId: string;
@@ -181,33 +280,110 @@ export class LanHub {
   private readonly limits: LanHubLimits;
   private readonly now: () => number;
   private readonly randomHex: (bytes: number) => string;
-  private readonly nonces = new Set<string>();
+  private readonly relay: Promise<string>;
   private minute = -1;
   private hubCount = 0;
   private readonly deviceCount = new Map<string, number>();
+  private readonly noticeCount = new Map<string, number>();
+  /** A rollover in progress: writes wait for it. */
+  private rolling: Promise<void> | null = null;
 
   constructor(private readonly opts: LanHubOptions) {
     if (!KID_RE.test(opts.kid)) throw new Error('Not a sync key id');
     this.limits = { ...LAN_HUB_LIMITS, ...opts.limits };
     this.now = opts.now ?? Date.now;
     this.randomHex = opts.randomHex ?? defaultRandomHex;
+    this.relay = relayIdOf(lanBaseUrl(opts.hubDeviceId), opts.licenceId, opts.kid);
   }
 
-  /** One request, as the cloud relay would answer it. Never throws for a bad request. */
-  async handle(request: Request): Promise<Response> {
+  /** This hub's relay id: what a till's proofs must name. */
+  relayId(): Promise<string> {
+    return this.relay;
+  }
+
+  /** A fresh challenge for a channel that just opened (16 random bytes, hex). */
+  newChallenge(): string {
+    return this.randomHex(16);
+  }
+
+  /**
+   * One request on a channel whose challenge is `challenge`, as the cloud relay would answer it.
+   * Never throws for a bad request.
+   */
+  async handle(request: Request, ctx: { challenge: string }): Promise<Response> {
     try {
-      return await this.route(request);
+      return await this.route(request, ctx.challenge);
     } catch {
       return fail(500, 'server', 'The local relay failed');
     }
   }
 
-  /** The newest licence revision any till showed this hub (the hub PC may install it). */
-  async newestLicence(): Promise<string | null> {
-    return (await this.meta()).licenceJson;
+  // ------------------------------------------------------------------ marks (outside the file)
+
+  private async markJson<T>(key: string, fallback: T): Promise<T> {
+    const raw = await this.opts.marks.get(key);
+    if (raw === null) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
   }
 
-  private async route(request: Request): Promise<Response> {
+  /** The newest licence any till showed this hub, as installed (bytes) and parsed. */
+  async newestLicence(): Promise<{ json: string; licence: Licence } | null> {
+    const held = await this.markJson<{ json: string } | null>(MARK.licence, null);
+    if (!held) return null;
+    const v = verifyLicence(held.json, this.opts.trustedKeys, {
+      allowTestLicence: this.opts.allowTestLicence,
+    });
+    return v.ok ? { json: held.json, licence: v.licence } : null;
+  }
+
+  private async heldNotices(): Promise<HeldNotice[]> {
+    return this.markJson<HeldNotice[]>(MARK.notices, []);
+  }
+
+  /** Notices the hub holds that the cloud has not confirmed yet (the app asks the cloud). */
+  async provisionalNotices(): Promise<RemovalNotice[]> {
+    return (await this.heldNotices()).filter((n) => n.state === 'provisional').map((n) => n.notice);
+  }
+
+  /**
+   * What the cloud said of a notice the hub holds (M5): `final` (it holds the same notice), or
+   * `denied` (the device is not removed there): the notice is dropped and never taken again, and
+   * the device is served again (its author pushes what was dropped).
+   */
+  async confirmNotice(notice: RemovalNotice, outcome: 'final' | 'denied'): Promise<void> {
+    const held = await this.heldNotices();
+    if (outcome === 'final') {
+      for (const n of held) if (n.notice.sig === notice.sig) n.state = 'final';
+      await this.opts.marks.set(MARK.notices, JSON.stringify(held));
+      return;
+    }
+    const denied = await this.markJson<string[]>(MARK.denied, []);
+    if (!denied.includes(notice.sig)) denied.push(notice.sig);
+    await this.opts.marks.set(MARK.denied, JSON.stringify(denied.slice(-1000)));
+    await this.opts.marks.set(
+      MARK.notices,
+      JSON.stringify(held.filter((n) => n.notice.sig !== notice.sig)),
+    );
+  }
+
+  /** Whether the hub has stopped taking batches (two rollovers within the guard). */
+  async isStopped(): Promise<boolean> {
+    return (await this.markJson<{ stopped?: boolean }>(MARK.rollover, {})).stopped === true;
+  }
+
+  /** The owner starts the local network afresh: an empty file, and batches taken again. */
+  async startAfresh(): Promise<void> {
+    await this.opts.marks.set(MARK.rollover, JSON.stringify({ stopped: false }));
+    await this.rollover({ seeded: false, force: true });
+  }
+
+  // ------------------------------------------------------------------ requests
+
+  private async route(request: Request, challenge: string): Promise<Response> {
     const url = new URL(request.url);
     const op = url.pathname;
     const method = request.method.toUpperCase();
@@ -216,17 +392,25 @@ export class LanHub {
       [SYNC_PATHS.pull]: 'GET',
       [SYNC_PATHS.held]: 'GET',
       [SYNC_PATHS.heads]: 'GET',
+      [LAN_NOTICES_PATH]: 'POST',
     };
     const want = known[op];
     if (!want) return fail(404, 'not_found', 'The local relay does not offer this');
     if (method !== want) return fail(405, 'invalid_request', 'Wrong method');
+    const limit = op === LAN_NOTICES_PATH ? 64 * 1024 : SYNC_LIMITS.maxBatchBytes;
     const declared = Number(request.headers.get('content-length') ?? '0');
-    if (declared > SYNC_LIMITS.maxBatchBytes) return fail(413, 'too_large', 'Too large');
+    if (declared > limit) return fail(413, 'too_large', 'Too large');
     const body =
       method === 'POST' ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
-    if (body.length > SYNC_LIMITS.maxBatchBytes) return fail(413, 'too_large', 'Too large');
+    if (body.length > limit) return fail(413, 'too_large', 'Too large');
 
-    const who = await this.authenticate(request, method, url.pathname + url.search, body);
+    const who = await this.authenticate(
+      request,
+      method,
+      url.pathname + url.search,
+      body,
+      challenge,
+    );
     if (who instanceof Response) return who;
     if (!this.hit(who.deviceId)) {
       return fail(429, 'rate_limited', 'Too many requests to the local relay. Wait a minute.');
@@ -241,21 +425,19 @@ export class LanHub {
         return this.pull(who, url.searchParams);
       case SYNC_PATHS.held:
         return this.held(who, url.searchParams);
+      case LAN_NOTICES_PATH:
+        return this.takeNotices(who, body);
       default:
         return json(200, await this.heads());
     }
   }
 
-  /**
-   * Who is asking: a vendor-signed licence of THIS pharmacy that includes sync, not older than
-   * the newest revision seen, a device it lists that signed this exact request, once. No clock
-   * window (offline clocks drift); nonces are single-use instead.
-   */
   private async authenticate(
     request: Request,
     method: string,
     pathAndQuery: string,
     body: Uint8Array,
+    challenge: string,
   ): Promise<Caller | Response> {
     const bad = (message: string) => fail(401, 'licence_invalid', message);
     const header = request.headers.get(SYNC_LICENCE_HEADER);
@@ -283,83 +465,84 @@ export class LanHub {
     if (!viaTestKey && !licence.features.includes(CLOUD_SYNC_FEATURE)) {
       return fail(402, 'not_entitled', 'The licence does not include sync');
     }
+    // Judged by the hub's clock, which may be wrong offline: accepted (ADR-027 §4).
     const status = evaluateLicence({ verification, nowMs: this.now() });
     if (!status.canWrite && status.state !== 'read_only') return bad(status.message);
 
     const proofText = request.headers.get(SYNC_DEVICE_HEADER);
     if (!proofText) return bad('The request is not signed by a device');
-    // The proof's own time stands in for "now": the hub checks who signed what, not the clock.
+    // No clock window: the proof's own time stands in for "now". Freshness comes from the
+    // channel's challenge, which the binding includes.
     const ts = Number(proofText.split('.').at(-4));
-    const bind = await syncRequestBinding(method, pathAndQuery, body);
-    const proof = verifyDeviceProof(proofText, licence, SYNC_PROOF_PURPOSE, ts, bind);
+    const bind = await lanRequestBinding(await this.relay, challenge, method, pathAndQuery, body);
+    const proof = verifyDeviceProof(proofText, licence, LAN_PROOF_PURPOSE, ts, bind);
     if (!proof.ok) {
       return bad(
         proof.reason === 'unknown_device'
           ? 'This device is not on the licence'
-          : 'The device signature is not valid',
+          : 'The device signature is not valid for this local network',
       );
-    }
-    const nonceKey = `${proof.deviceId}|${proof.nonce}`;
-    if (this.nonces.has(nonceKey)) return bad('This request was already used');
-    this.nonces.add(nonceKey);
-    if (this.nonces.size > this.limits.nonceMemory) {
-      const oldest = this.nonces.values().next().value;
-      if (oldest !== undefined) this.nonces.delete(oldest);
     }
     if (request.headers.get(SYNC_KID_HEADER) !== this.opts.kid) {
       return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
     }
-    // An older revision than one seen: re-issued since (a device removed). Not for the test key:
-    // anyone can sign a test licence with any revision (ADR-026).
+    // The newest revision, kept outside the file. Not for the test key: anyone can sign a test
+    // licence with any revision (ADR-026).
     if (!viaTestKey) {
-      const stale = await this.opts.store.transaction(async (tx) => {
-        const meta = await this.meta(tx);
-        if (licence.revision < meta.revision) return true;
-        if (licence.revision > meta.revision) {
-          await tx.put<Meta>('m', { ...meta, revision: licence.revision, licenceJson });
+      const held = await this.markJson<{ revision: number; json: string } | null>(
+        MARK.licence,
+        null,
+      );
+      if (held && licence.revision < held.revision) {
+        return bad('This device has an old copy of the licence. Load the current one.');
+      }
+      if (held && licence.revision === held.revision && licenceJson !== held.json) {
+        return fail(409, 'revision_conflict', 'Another licence with this revision is in use');
+      }
+      if (!held || licence.revision > held.revision) {
+        await this.opts.marks.set(
+          MARK.licence,
+          JSON.stringify({ revision: licence.revision, json: licenceJson }),
+        );
+        // Its removal bounds are final: drop what the hub holds past them.
+        for (const r of licence.removed ?? []) {
+          if (!licence.devices.some((d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey)) {
+            await this.applyBound(r.deviceId, r.lastSeq, r.lastHash);
+          }
         }
-        return false;
-      });
-      if (stale) return bad('This device has an old copy of the licence. Load the current one.');
+      }
     }
     const pubKey = licence.devices.find((d) => d.deviceId === proof.deviceId)?.pubKey ?? '';
-    const notice = this.removalOf(licence, proof.deviceId, pubKey);
-    if (notice !== null) {
-      return fail(423, 'device_removed', 'The owner removed this device', { notice });
+    const notice = (await this.heldNotices()).find(
+      (n) => n.notice.deviceId === proof.deviceId && n.notice.pubKey === pubKey,
+    );
+    if (notice) {
+      return fail(423, 'device_removed', 'The owner removed this device', { notice: notice.raw });
     }
-    return {
-      licence,
-      deviceId: proof.deviceId,
-      pubKey,
-      canWrite: status.canWrite,
-    };
-  }
-
-  /** A verified owner's notice that removed this key (the same device id under a new key is not). */
-  private removalOf(licence: Licence, deviceId: string, pubKey: string): unknown {
-    for (const raw of this.opts.removalNotices?.() ?? []) {
-      const v = verifyRemovalNotice(raw, licence);
-      if (v.ok && v.notice.deviceId === deviceId && v.notice.pubKey === pubKey) return raw;
-    }
-    return null;
+    return { licence, deviceId: proof.deviceId, pubKey, canWrite: status.canWrite };
   }
 
   private hit(deviceId: string): boolean {
-    const minute = Math.floor(this.now() / 60_000);
-    if (minute !== this.minute) {
-      this.minute = minute;
-      this.hubCount = 0;
-      this.deviceCount.clear();
-    }
+    this.tick();
     const n = (this.deviceCount.get(deviceId) ?? 0) + 1;
     this.deviceCount.set(deviceId, n);
     this.hubCount += 1;
     return n <= this.limits.perDeviceMinute && this.hubCount <= this.limits.perHubMinute;
   }
 
+  private tick(): void {
+    const minute = Math.floor(this.now() / 60_000);
+    if (minute !== this.minute) {
+      this.minute = minute;
+      this.hubCount = 0;
+      this.deviceCount.clear();
+      this.noticeCount.clear();
+    }
+  }
+
   private async meta(store: LanHubStore = this.opts.store): Promise<Meta> {
     const m = await store.get<Meta>('m');
-    if (m) return m;
+    if (m) return { ...m, deviceBytes: m.deviceBytes ?? {} };
     // Created once, in a transaction, so two first requests cannot mint two epochs.
     if (store === this.opts.store) return this.opts.store.transaction((tx) => this.meta(tx));
     const fresh: Meta = {
@@ -368,14 +551,14 @@ export class LanHub {
       heads: {},
       hashes: {},
       usedBytes: 0,
-      revision: 0,
-      licenceJson: null,
+      deviceBytes: {},
     };
     await store.put('m', fresh);
     return fresh;
   }
 
-  /** The cloud relay's push rules (ADR-026 "Ordering"), minus quotas the LAN does not need. */
+  // ------------------------------------------------------------------ push
+
   private async push(who: Caller, bytes: Uint8Array): Promise<Response> {
     const env = parseEnvelope(bytes);
     if (!env || env.header.kind !== 'ops') {
@@ -385,11 +568,36 @@ export class LanHub {
     if (h.t !== this.opts.licenceId) {
       return fail(403, 'wrong_tenant', 'The batch is for another pharmacy');
     }
-    if (h.d !== who.deviceId)
+    if (h.d !== who.deviceId) {
       return fail(403, 'wrong_device', 'A device may only send its own ops');
+    }
     if (h.kid !== this.opts.kid) {
       return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
     }
+    if (this.rolling) await this.rolling;
+    if (await this.isStopped()) {
+      return fail(
+        413,
+        'quota_exceeded',
+        'The local network is full. Changes go through the cloud until the owner starts it afresh.',
+      );
+    }
+    // Erased ops (M2): a batch that covers one without marking it scrubbed is refused.
+    const scrubbed = new Set(scrubbedOffsetsOf(h).map((i) => h.f + i));
+    const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
+    if (erasedIn(erased, h.d, h.f, h.to).some((s) => !scrubbed.has(s))) {
+      return fail(
+        409,
+        'erased_op',
+        'This batch holds a patient record erased elsewhere. Sync the erasure into this device first.',
+      );
+    }
+    const newest = await this.newestLicence();
+    const share = Math.max(
+      this.limits.minDeviceShareBytes,
+      Math.floor(this.limits.maxStoredBytes / Math.max(1, newest?.licence.devices.length ?? 1)),
+    );
+    let full = false;
     let stored: string | null = null;
     const res = await this.opts.store.transaction(async (tx): Promise<Response> => {
       const meta = await this.meta(tx);
@@ -419,8 +627,16 @@ export class LanHub {
       if (h.p !== expected) {
         return fail(409, 'fork', "This batch does not continue the device's chain", at);
       }
+      if ((meta.deviceBytes[h.d] ?? 0) + bytes.length > share) {
+        return fail(
+          413,
+          'quota_exceeded',
+          "This device's share of the local network is used up. Its changes go through the cloud.",
+        );
+      }
       if (meta.usedBytes + bytes.length > this.limits.maxStoredBytes) {
-        return fail(413, 'quota_exceeded', 'The local relay is full. Sync through the cloud.');
+        full = true;
+        return fail(503, 'server', 'The local network is starting afresh. Try again.');
       }
       const cursor = meta.head + 1;
       const row: BatchRow = {
@@ -431,25 +647,33 @@ export class LanHub {
         p: h.p,
         h: h.h,
         size: bytes.length,
+        sc: [...scrubbed],
         data: toB64u(bytes),
       };
       await tx.put(batchKey(meta.epoch, cursor), row);
       await tx.put<RangeRow>(rangeKey(meta.epoch, h.d, h.f), { cursor, to: h.to, h: h.h });
-      const next: Meta = {
+      await tx.put<Meta>('m', {
         ...meta,
         head: cursor,
         heads: { ...meta.heads, [h.d]: h.to },
         hashes: { ...meta.hashes, [h.d]: h.h },
         usedBytes: meta.usedBytes + bytes.length,
-      };
-      await tx.put('m', next);
+        deviceBytes: { ...meta.deviceBytes, [h.d]: (meta.deviceBytes[h.d] ?? 0) + bytes.length },
+      });
       stored = formatCursor(meta.epoch, cursor);
       const body: PushResponse = { cursor: stored, duplicate: false, high: h.to };
       return json(200, body);
     });
+    if (full) {
+      // The hub as a whole is full: a new, empty epoch (the tills push again), unless the loop
+      // guard stops it. Either way the till retries.
+      await this.rollover({ seeded: false });
+    }
     if (stored !== null) this.opts.onHead?.(stored);
     return res;
   }
+
+  // ------------------------------------------------------------------ pull, held, heads
 
   private async pull(who: Caller, q: URLSearchParams): Promise<Response> {
     const meta = await this.meta();
@@ -464,14 +688,26 @@ export class LanHub {
     const ownText = q.get('own');
     const ownAfter = ownText !== null && /^\d+$/.test(ownText) ? Number(ownText) : undefined;
     const onlyOwn = q.get('only') === 'own';
-    const removals = [...(this.opts.removalNotices?.() ?? [])];
+    const notices = await this.heldNotices();
+    const newest = await this.markJson<{ json: string } | null>(MARK.licence, null);
     const page = (batches: PulledBatch[], next: number, more: boolean): Response => {
-      const body: PullResponse = {
+      const body: PullResponse & {
+        removalState?: Record<string, 'provisional' | 'final'>;
+        licence?: string;
+      } = {
         batches,
         next: formatCursor(meta.epoch, next),
         more,
         head,
-        ...(removals.length > 0 ? { removals } : {}),
+        ...(notices.length > 0
+          ? {
+              removals: notices.map((n) => n.raw),
+              removalState: Object.fromEntries(
+                notices.map((n) => [`${n.notice.deviceId}|${n.notice.pubKey}`, n.state]),
+              ),
+            }
+          : {}),
+        ...(newest ? { licence: newest.json } : {}),
       };
       return json(200, body);
     };
@@ -503,17 +739,19 @@ export class LanHub {
       bytes += row.size;
       ops += row.to - row.f + 1;
     }
+    // Rows dropped (a removal bound) leave holes in the numbering: when the scan found every row
+    // left, the cursor moves to the head.
+    if (!full && rows.size < PULL_SCAN) next = meta.head;
     return page(batches, next, full || next < meta.head);
   }
 
-  /** The caller's own batch holding `seq` (the overlap check, ADR-026). */
   private async held(who: Caller, q: URLSearchParams): Promise<Response> {
     const seqText = q.get('seq') ?? '';
     if (!/^\d{1,15}$/.test(seqText)) return fail(400, 'invalid_request', 'Bad seq');
     const seq = Number(seqText);
     const meta = await this.meta();
     const rows = await this.opts.store.list<RangeRow>({
-      prefix: `r:${meta.epoch}:${who.deviceId}\u0000`,
+      prefix: rangePrefix(meta.epoch, who.deviceId),
       end: rangeKey(meta.epoch, who.deviceId, seq + 1),
       reverse: true,
       limit: 1,
@@ -540,6 +778,212 @@ export class LanHub {
       usedBytes: meta.usedBytes,
       quotaBytes: this.limits.maxStoredBytes,
     };
+  }
+
+  // ------------------------------------------------------------------ removal (M1, M5)
+
+  /** `POST notices`: owners' removal notices a till holds. Provisional until the cloud confirms. */
+  private async takeNotices(who: Caller, body: Uint8Array): Promise<Response> {
+    this.tick();
+    const n = (this.noticeCount.get(who.deviceId) ?? 0) + 1;
+    this.noticeCount.set(who.deviceId, n);
+    if (n > this.limits.noticesPerMinute) {
+      return fail(429, 'rate_limited', 'Too many notices. Wait a minute.');
+    }
+    let list: unknown[];
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(body)) as { notices?: unknown };
+      list = Array.isArray(parsed.notices) ? parsed.notices : [];
+    } catch {
+      return fail(400, 'invalid_request', 'Not a list of notices');
+    }
+    if (list.length > this.limits.noticesPerRequest) {
+      return fail(413, 'too_large', 'Too many notices at once');
+    }
+    const newest = (await this.newestLicence())?.licence ?? who.licence;
+    const denied = new Set(await this.markJson<string[]>(MARK.denied, []));
+    const held = await this.heldNotices();
+    let accepted = 0;
+    for (const raw of list) {
+      const v = verifyRemovalNotice(raw, newest);
+      if (!v.ok || denied.has(v.notice.sig)) continue;
+      const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
+      // At most one per device and key: the first stands.
+      if (held.some((x) => `${x.notice.deviceId}|${x.notice.pubKey}` === key)) continue;
+      held.push({ notice: v.notice, raw, state: 'provisional' });
+      accepted += 1;
+      await this.opts.marks.set(MARK.notices, JSON.stringify(held));
+      await this.applyBound(v.notice.deviceId, v.notice.lastSeq, v.notice.lastHash);
+    }
+    return json(200, { accepted });
+  }
+
+  /**
+   * Drops every batch of `device` that reaches past the bound (a batch straddling it goes whole,
+   * as tills refuse it whole; a batch ending at the bound with another hash too), and rewrites
+   * the device's head, so no till's pull stops at a batch it would refuse.
+   */
+  private async applyBound(device: string, lastSeq: number, lastHash: string): Promise<void> {
+    if (this.rolling) await this.rolling;
+    let changed = false;
+    await this.opts.store.transaction(async (tx) => {
+      const meta = await this.meta(tx);
+      const ranges = await tx.list<RangeRow>({ prefix: rangePrefix(meta.epoch, device) });
+      let head = 0;
+      let hash: string | undefined;
+      let freed = 0;
+      for (const [key, r] of ranges) {
+        const past = r.to > lastSeq || (r.to === lastSeq && lastHash !== '' && r.h !== lastHash);
+        if (!past) {
+          if (r.to > head) {
+            head = r.to;
+            hash = r.h;
+          }
+          continue;
+        }
+        const row = await tx.get<BatchRow>(batchKey(meta.epoch, r.cursor));
+        freed += row?.size ?? 0;
+        await tx.delete([key, batchKey(meta.epoch, r.cursor)]);
+        changed = true;
+      }
+      if (!changed) return;
+      const others = <V>(rec: Record<string, V>) =>
+        Object.fromEntries(Object.entries(rec).filter(([d]) => d !== device));
+      const heads: Record<string, number> = others(meta.heads);
+      const hashes: Record<string, string> = others(meta.hashes);
+      if (head > 0) {
+        heads[device] = head;
+        if (hash !== undefined) hashes[device] = hash;
+      }
+      await tx.put<Meta>('m', {
+        ...meta,
+        heads,
+        hashes,
+        usedBytes: Math.max(0, meta.usedBytes - freed),
+        deviceBytes: {
+          ...meta.deviceBytes,
+          [device]: Math.max(0, (meta.deviceBytes[device] ?? 0) - freed),
+        },
+      });
+    });
+    if (changed) {
+      const meta = await this.meta();
+      this.opts.onHead?.(formatCursor(meta.epoch, meta.head));
+    }
+  }
+
+  // ------------------------------------------------------------------ erasure (M2) and rollover
+
+  /**
+   * The hub PC's ledger learned of erased ops (device, from, to). New ones are added to the record
+   * (never dropped) and the hub starts a new epoch, seeded with the batches that cover none.
+   */
+  async learnErasure(ranges: ReadonlyArray<readonly [string, number, number]>): Promise<void> {
+    const rec = await this.markJson<ErasedRecord>(MARK.erased, {});
+    let added = false;
+    for (const [device, from, to] of ranges) {
+      if (!(Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 1 && to >= from)) {
+        continue;
+      }
+      const before = JSON.stringify(rec[device] ?? []);
+      rec[device] = mergeRanges([...(rec[device] ?? []), [from, to]]);
+      if (JSON.stringify(rec[device]) !== before) added = true;
+    }
+    if (!added) return;
+    await this.opts.marks.set(MARK.erased, JSON.stringify(rec));
+    await this.rollover({ seeded: true });
+  }
+
+  /**
+   * A new epoch: an empty file, or (`seeded`) the old file's batches that cover no erased op,
+   * copied byte for byte in log order, each device's chain up to its first batch that covers one.
+   * Guarded: a second rollover within the guard stops the hub instead. Returns whether it rolled.
+   */
+  private async rollover(o: { seeded: boolean; force?: boolean }): Promise<boolean> {
+    if (this.rolling) {
+      await this.rolling;
+      return false;
+    }
+    const guard = await this.markJson<{ lastAt?: number; stopped?: boolean }>(MARK.rollover, {});
+    const now = this.now();
+    if (
+      !o.force &&
+      guard.lastAt !== undefined &&
+      now - guard.lastAt < this.limits.rolloverGuardMs
+    ) {
+      await this.opts.marks.set(MARK.rollover, JSON.stringify({ ...guard, stopped: true }));
+      return false;
+    }
+    let done: () => void = () => undefined;
+    this.rolling = new Promise<void>((r) => (done = r));
+    try {
+      await this.opts.marks.set(MARK.rollover, JSON.stringify({ lastAt: now, stopped: false }));
+      const old = await this.meta();
+      const epoch = this.randomHex(8);
+      const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
+      const fresh: Meta = {
+        epoch,
+        head: 0,
+        heads: {},
+        hashes: {},
+        usedBytes: 0,
+        deviceBytes: {},
+      };
+      const blocked = new Set<string>();
+      if (o.seeded) {
+        let start = batchKey(old.epoch, 1);
+        for (;;) {
+          const rows = await this.opts.store.list<BatchRow>({
+            prefix: `b:${old.epoch}:`,
+            start,
+            limit: ROLL_PAGE,
+          });
+          if (rows.size === 0) break;
+          await this.opts.store.transaction(async (tx) => {
+            for (const row of rows.values()) {
+              if (row.cursor > old.head || blocked.has(row.d)) continue;
+              const sc = new Set(row.sc ?? []);
+              if (erasedIn(erased, row.d, row.f, row.to).some((s) => !sc.has(s))) {
+                blocked.add(row.d);
+                continue;
+              }
+              const cursor = fresh.head + 1;
+              await tx.put(batchKey(epoch, cursor), { ...row, cursor });
+              await tx.put<RangeRow>(rangeKey(epoch, row.d, row.f), {
+                cursor,
+                to: row.to,
+                h: row.h,
+              });
+              fresh.head = cursor;
+              fresh.heads[row.d] = row.to;
+              fresh.hashes[row.d] = row.h;
+              fresh.usedBytes += row.size;
+              fresh.deviceBytes[row.d] = (fresh.deviceBytes[row.d] ?? 0) + row.size;
+            }
+          });
+          const last = [...rows.values()].at(-1);
+          if (!last || rows.size < ROLL_PAGE) break;
+          start = batchKey(old.epoch, last.cursor + 1);
+        }
+      }
+      // The flip: from now on readers see the new epoch (their cursors get `cursor_ahead`).
+      await this.opts.store.transaction(async (tx) => {
+        await tx.put<Meta>('m', fresh);
+      });
+      // The old epoch's rows go, a page at a time.
+      for (const prefix of [`b:${old.epoch}:`, `r:${old.epoch}:`]) {
+        for (;;) {
+          const keys = [...(await this.opts.store.list({ prefix, limit: ROLL_PAGE })).keys()];
+          if (keys.length === 0) break;
+          await this.opts.store.transaction((tx) => tx.delete(keys));
+        }
+      }
+      this.opts.onHead?.(formatCursor(epoch, fresh.head));
+      return true;
+    } finally {
+      this.rolling = null;
+      done();
+    }
   }
 }
 
