@@ -44,7 +44,12 @@ export function isTestPublicKey(publicKeyHex: string): boolean {
   return publicKeyHex.toLowerCase() === TEST_PUBLIC_KEY_HEX;
 }
 
-/** Does this (unverified) licence body CLAIM to be a test licence? Any one marker is enough. */
+/**
+ * Does this (unverified) licence body CLAIM to be a test licence? Any one marker is enough. A real
+ * licence that happens to carry a marker is harmless: outside a test build a claim is refused
+ * outright, and a test build trusts only the test key, so such a licence could neither verify nor
+ * be re-signed there.
+ */
 export function claimsTestLicence(l: {
   licenceId: string;
   kid: string;

@@ -17,7 +17,13 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
-import { ensureSyncSecret, joinUrl, loadSyncSecret, type SyncSecret } from './sync-key.js';
+import {
+  ensureSyncSecret,
+  joinUrl,
+  loadSyncSecret,
+  restartSync,
+  type SyncSecret,
+} from './sync-key.js';
 import { actorId } from '../auth/session.js';
 
 interface DeviceRow {
@@ -393,6 +399,39 @@ function AddDeviceModal({
     writeContested({ at, ...(claim.device ? { claimedBy: claim.device } : {}) });
     onContested();
   }, [claim, onContested]);
+  // TEST builds (staging): the test licence's key is public, so this PC adds the device that
+  // claimed its code to the test licence itself, in place of the vendor, and hands the new
+  // revision to the cloud for the device to fetch (ADR-016). Never on a real licence.
+  const { install } = useLicence();
+  const testJoined = useRef<string | null>(null);
+  useEffect(() => {
+    if (!__DAWA_TEST_MODE__ || claim?.state !== 'claimed' || !claim.device || !claim.pubKey) return;
+    if (!secret || testJoined.current === `${claim.device}|${claim.pubKey}`) return;
+    testJoined.current = `${claim.device}|${claim.pubKey}`;
+    const device = { deviceId: claim.device, pubKey: claim.pubKey };
+    void (async () => {
+      const { joinTestDevice } = await import('./test-join.js');
+      const { postLicenceRevision } = await import('./cloud-relay.js');
+      const outcome = await joinTestDevice({
+        current: licence,
+        device,
+        nowMs: Date.now(),
+        install,
+        post: (json) =>
+          postLicenceRevision({
+            licenceJson: json,
+            licenceId: licence.licenceId,
+            syncKey: secret.key,
+          }),
+      });
+      if (outcome === 'added') restartSync();
+    })().catch((e: unknown) => {
+      testJoined.current = null;
+      setError(
+        `Could not add the device to the test licence: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    });
+  }, [claim, licence, secret, install]);
   const url = useMemo(() => {
     if (!secret || pairing === null || expired || claimed) return null;
     return joinUrl(

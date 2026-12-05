@@ -845,3 +845,83 @@ describe('head beacons (ADR-026)', () => {
     }
   });
 });
+
+describe('test builds: the PC adds the joining device to the test licence (ADR-016)', () => {
+  it('re-signs the test licence with the claimant, never a real licence', async () => {
+    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const { generateDeviceKeyPair, verifyLicence, TEST_PUBLIC_KEY_HEX } =
+      await import('@dawa/licensing');
+    const { testLicenceWithJoinedDevice } = await import('./test-join.js');
+    const pcKey = generateDeviceKeyPair();
+    const phoneKey = generateDeviceKeyPair();
+    const pcLicence = issueTestLicenceForDevice(
+      { deviceId: 'dev-web-pc000001', pubKey: pcKey.publicKeyHex, fingerprintHash: 'a'.repeat(64) },
+      1_000_000,
+    );
+    const phone = { deviceId: 'dev-web-ph000002', pubKey: phoneKey.publicKeyHex };
+    const next = await testLicenceWithJoinedDevice(pcLicence, phone, 2_000_000);
+    expect(next?.devices.map((d) => d.deviceId)).toEqual(['dev-web-pc000001', 'dev-web-ph000002']);
+    expect(next?.revision).toBe(pcLicence.revision + 1);
+    expect(
+      verifyLicence(JSON.stringify(next), [TEST_PUBLIC_KEY_HEX], { allowTestLicence: true }).ok,
+    ).toBe(true);
+    // Already listed: nothing to do.
+    expect(next && (await testLicenceWithJoinedDevice(next, phone, 3_000_000))).toBeNull();
+    // A real licence (not the test licence) is never re-signed here.
+    const real = {
+      ...pcLicence,
+      licenceId: 'lic_REAL000001',
+      kid: '0a0b0c0d',
+      features: ['pos', 'cloud-sync'],
+    };
+    expect(await testLicenceWithJoinedDevice(real, phone, 3_000_000)).toBeNull();
+  });
+});
+
+describe('test builds: a failed hand-over to the relay is retried (review #108)', () => {
+  it('installs once, and posts again on the next try even though the licence already lists the device', async () => {
+    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const { generateDeviceKeyPair } = await import('@dawa/licensing');
+    const { joinTestDevice } = await import('./test-join.js');
+    let current = issueTestLicenceForDevice(
+      {
+        deviceId: 'dev-web-pc000001',
+        pubKey: generateDeviceKeyPair().publicKeyHex,
+        fingerprintHash: 'a'.repeat(64),
+      },
+      1_000_000,
+    );
+    const phone = { deviceId: 'dev-web-ph000002', pubKey: generateDeviceKeyPair().publicKeyHex };
+    const installed: string[] = [];
+    const posted: string[] = [];
+    let relayUp = false;
+    const run = () =>
+      joinTestDevice({
+        current,
+        device: phone,
+        nowMs: 2_000_000,
+        install: (json) => {
+          installed.push(json);
+          current = JSON.parse(json) as typeof current;
+          return Promise.resolve();
+        },
+        post: (json) => {
+          if (!relayUp) return Promise.reject(new Error('offline'));
+          posted.push(json);
+          return Promise.resolve();
+        },
+      });
+    // The install works, the hand-over fails (offline).
+    await expect(run()).rejects.toThrow('offline');
+    expect(installed).toHaveLength(1);
+    expect(posted).toEqual([]);
+    // Next try: nothing to re-sign, but the licence that lists the phone is handed over.
+    relayUp = true;
+    expect(await run()).toBe('posted-again');
+    expect(installed).toHaveLength(1);
+    expect(posted).toEqual([JSON.stringify(current)]);
+    expect(
+      (JSON.parse(posted[0] ?? '{}') as typeof current).devices.map((d) => d.deviceId),
+    ).toContain('dev-web-ph000002');
+  });
+});

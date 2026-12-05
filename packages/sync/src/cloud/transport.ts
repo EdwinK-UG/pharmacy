@@ -211,6 +211,8 @@ export interface PairingStatus {
   state: 'waiting' | 'claimed' | 'used' | 'expired';
   /** The device that claimed it. */
   device?: string;
+  /** That device's public key. */
+  pubKey?: string;
   /** Other devices refused after the claim. */
   refused: number;
 }
@@ -1221,6 +1223,7 @@ export class CloudSyncTransport implements SyncTransport {
     const r = (await (await this.send('POST', SYNC_PATHS.pairingStatus, body)).json()) as {
       state?: unknown;
       device?: unknown;
+      pubKey?: unknown;
       refused?: unknown;
     };
     const state =
@@ -1228,6 +1231,9 @@ export class CloudSyncTransport implements SyncTransport {
     return {
       state,
       ...(typeof r.device === 'string' ? { device: r.device } : {}),
+      ...(typeof r.pubKey === 'string' && /^[0-9a-f]{64}$/.test(r.pubKey)
+        ? { pubKey: r.pubKey }
+        : {}),
       refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
     };
   }

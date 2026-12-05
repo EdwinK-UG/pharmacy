@@ -11,6 +11,8 @@ import {
   deriveSyncKeys,
   fetchLicenceForDevice,
   memoryStateStore,
+  SYNC_KID_HEADER,
+  SYNC_PATHS,
   opfsOrMemorySpool,
   sweepOpfsSpool,
   type ChainedSyncOp,
@@ -221,4 +223,24 @@ export async function fetchNewerLicence(input: {
 
 export function registerCloudRelay(): void {
   setRelayFactory(createCloudRelay);
+}
+
+/**
+ * Hands a licence revision to the relay (`POST revision`): it keeps the newest it has seen, so a
+ * joining device can fetch it. Used by TEST builds, whose PC re-signs the test licence with the
+ * new device (ADR-016); a real licence is posted by the vendor's tool. Throws on a refusal.
+ */
+export async function postLicenceRevision(input: {
+  licenceJson: string;
+  licenceId: string;
+  /** The pharmacy's sync key (base64url), for its key id: test licences are routed by it. */
+  syncKey: string;
+}): Promise<void> {
+  const { kid } = await deriveSyncKeys(fromB64url(input.syncKey), input.licenceId);
+  const res = await fetch(new URL(SYNC_PATHS.revision, relayBaseUrl()).toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', [SYNC_KID_HEADER]: kid },
+    body: input.licenceJson,
+  });
+  if (!res.ok) throw new Error(`The cloud refused the licence revision (${String(res.status)})`);
 }
