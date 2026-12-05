@@ -730,6 +730,10 @@ export class LanHub {
     let full = false;
     let stored: string | null = null;
     const res = await this.opts.store.transaction(async (tx): Promise<Response> => {
+      // A rollover copying the epoch would not see this batch: refused, the till sends it again.
+      if (this.rollingOver) {
+        return fail(503, 'server', 'The local network is busy. It tries again shortly.');
+      }
       // Read inside the transaction (review SHOULD): an erasure or a stop that lands while this
       // push waits is seen here, so the original of an erased record never enters the file.
       if (await this.isStopped()) {
@@ -871,7 +875,7 @@ export class LanHub {
     let full = false;
     // Never served, whatever the file holds (defence in depth, review M-3): a batch covering a
     // recorded erased op it does not mark scrubbed ends the page before it.
-    const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
+    const erased = await this.erasedRecord();
     for (const row of rows.values()) {
       if (row.cursor > meta.head) break;
       const sc = new Set(row.sc ?? []);
@@ -982,7 +986,11 @@ export class LanHub {
    * the device's head, so no till's pull stops at a batch it would refuse.
    */
   private async applyBound(device: string, lastSeq: number, lastHash: string): Promise<void> {
-    if (this.rolling) await this.rolling;
+    // Under the lock: a rollover never copies rows a bound is dropping (M-4 audit).
+    return this.locked(() => this.dropPastBound(device, lastSeq, lastHash));
+  }
+
+  private async dropPastBound(device: string, lastSeq: number, lastHash: string): Promise<void> {
     let changed = false;
     await this.opts.store.transaction(async (tx) => {
       const meta = await this.meta(tx);
@@ -1037,17 +1045,21 @@ export class LanHub {
    * (never dropped) and the hub starts a new epoch, seeded with the batches that cover none.
    */
   async learnErasure(ranges: ReadonlyArray<readonly [string, number, number]>): Promise<void> {
-    const rec = await this.markJson<ErasedRecord>(MARK.erased, {});
-    let added = false;
-    for (const [device, from, to] of ranges) {
-      if (!(Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 1 && to >= from)) {
-        continue;
+    // The record's read, merge and write under the lock: two at once never lose one (M-4 audit).
+    await this.locked(async () => {
+      const rec = await this.markJson<ErasedRecord>(MARK.erased, {});
+      let added = false;
+      for (const [device, from, to] of ranges) {
+        if (!(Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 1 && to >= from)) {
+          continue;
+        }
+        const before = JSON.stringify(rec[device] ?? []);
+        rec[device] = mergeRanges([...(rec[device] ?? []), [from, to]]);
+        if (JSON.stringify(rec[device]) !== before) added = true;
       }
-      const before = JSON.stringify(rec[device] ?? []);
-      rec[device] = mergeRanges([...(rec[device] ?? []), [from, to]]);
-      if (JSON.stringify(rec[device]) !== before) added = true;
-    }
-    if (added) await this.opts.marks.set(MARK.erased, JSON.stringify(rec));
+      if (added) await this.opts.marks.set(MARK.erased, JSON.stringify(rec));
+      this.erased = rec;
+    });
     // At once: the erased data must be gone (M8). Not counted by the full-hub guard. Also when
     // nothing was added: an earlier purge may have been cut short after the record was kept.
     await this.heal();
@@ -1065,19 +1077,15 @@ export class LanHub {
    * holds a batch covering a recorded erased op it does not mark scrubbed rolls over again.
    */
   async heal(): Promise<void> {
-    while (this.rolling) await this.rolling;
-    const m = await this.opts.store.get<Meta>('m');
-    if (!m) return;
-    const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
-    // A push never adds such a batch (it is refused), and other epochs' rows appear only with a
-    // rollover (a new epoch): one clean check per epoch and record is enough.
-    const key = `${m.epoch}|${JSON.stringify(erased)}`;
-    if (this.healedFor === key) return;
-    // Taken like a rollover: nothing copies into a new epoch while other epochs' rows are deleted.
-    let done: () => void = () => undefined;
-    this.rolling = new Promise<void>((r) => (done = r));
-    let dirty: boolean;
-    try {
+    const dirty = await this.locked(async () => {
+      // Read under the lock (review M-4): no rollover can switch the epoch until this is done.
+      const m = await this.opts.store.get<Meta>('m');
+      if (!m) return false;
+      const erased = await this.erasedRecord();
+      // A push never adds such a batch (it is refused), and other epochs' rows appear only with a
+      // rollover (a new epoch): one clean check per epoch and record is enough.
+      const key = `${m.epoch}|${JSON.stringify(erased)}`;
+      if (this.healedFor === key) return false;
       for (const kind of ['b', 'r']) {
         for (const range of [{ end: `${kind}:${m.epoch}:` }, { start: `${kind}:${m.epoch};` }]) {
           for (;;) {
@@ -1091,16 +1099,42 @@ export class LanHub {
           }
         }
       }
-      dirty = await this.servesErased(m.epoch, erased);
-    } finally {
-      this.rolling = null;
-      done();
-    }
+      const serves = await this.servesErased(m.epoch, erased);
+      if (!serves) this.healedFor = key;
+      return serves;
+    });
     if (dirty) {
       await this.rollover({ seeded: true, reason: 'erasure' });
       return this.heal();
     }
-    this.healedFor = key;
+  }
+
+  /** The erasure record, as this hub last read or wrote it (pulls read it on every page). */
+  private erased: ErasedRecord | null = null;
+  private async erasedRecord(): Promise<ErasedRecord> {
+    if (!this.erased) this.erased = await this.markJson<ErasedRecord>(MARK.erased, {});
+    return this.erased;
+  }
+
+  /** A rollover is copying or switching the epoch: a push now is refused (it would be lost). */
+  private rollingOver = false;
+
+  /**
+   * Runs `f` as the one holder of the hub's lock (rollovers, `heal`, a removal bound, the erasure
+   * record). Taken synchronously after the wait, before any await (review M-4), and released only
+   * by its own holder.
+   */
+  private async locked<T>(f: () => Promise<T>): Promise<T> {
+    while (this.rolling) await this.rolling;
+    let done: () => void = () => undefined;
+    const mine = new Promise<void>((r) => (done = r));
+    this.rolling = mine;
+    try {
+      return await f();
+    } finally {
+      if (this.rolling === mine) this.rolling = null;
+      done();
+    }
   }
 
   /** Whether `epoch` holds a batch covering a recorded erased op it does not mark scrubbed. */
@@ -1140,16 +1174,25 @@ export class LanHub {
     seeded: boolean;
     reason: 'full' | 'erasure' | 'owner';
   }): Promise<boolean> {
-    while (this.rolling) {
-      // An erasure waits for a rollover in progress, then purges anyway.
+    // A full hub that finds a rollover (or another holder) under way does not roll again; an
+    // erasure or the owner waits for it, then rolls anyway.
+    if (o.reason === 'full' && this.rollingOver) {
       await this.rolling;
-      if (o.reason === 'full') return false;
+      return false;
     }
-    // Taken before any await: two rollovers never run at once (each would flip the meta and
-    // delete the other's rows).
-    let done: () => void = () => undefined;
-    this.rolling = new Promise<void>((r) => (done = r));
+    // Two rollovers never run at once (each would flip the meta and delete the other's rows).
+    return this.locked(() => this.rollOver(o));
+  }
+
+  private async rollOver(o: {
+    seeded: boolean;
+    reason: 'full' | 'erasure' | 'owner';
+  }): Promise<boolean> {
+    this.rollingOver = true;
     try {
+      // A barrier: a push whose transaction began before this has committed (its batch is in
+      // the old epoch, so it is copied); one that begins after is refused (M-4 audit).
+      await this.opts.store.transaction(() => Promise.resolve());
       const guard = await this.markJson<{ lastFullAt?: number; stopped?: boolean }>(
         MARK.rollover,
         {},
@@ -1231,8 +1274,7 @@ export class LanHub {
       this.opts.onHead?.(formatCursor(epoch, fresh.head));
       return true;
     } finally {
-      this.rolling = null;
-      done();
+      this.rollingOver = false;
     }
   }
 }
