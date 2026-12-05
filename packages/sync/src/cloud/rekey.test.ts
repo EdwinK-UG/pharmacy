@@ -184,7 +184,13 @@ describe('key handoff: a lying relay', () => {
     const stranger = generateDeviceKeyPair();
     const forged = await resign(msg, 'pc', {});
     expect((await check(forged)).ok).toBe(true);
-    const bySomeone = { ...forged, sig: forged.sig.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')) };
+    // One character in the middle of the signature (the last one may only hold padding bits).
+    const at = forged.sig.length - 20;
+    const bySomeone = {
+      ...forged,
+      sig:
+        forged.sig.slice(0, at) + (forged.sig[at] === 'A' ? 'B' : 'A') + forged.sig.slice(at + 1),
+    };
     expect(await check(bySomeone)).toEqual({ ok: false, reason: 'bad_signature' });
     const fromStranger = await buildRekey({
       licenceId: LIC,
@@ -254,6 +260,53 @@ describe('key handoff: a lying relay', () => {
     const v = await check(mixed);
     expect(v.ok).toBe(true);
     if (v.ok) await expect(openRekey(v.message, devices[1]!, agree('tab'))).rejects.toThrow();
+  });
+});
+
+describe('key handoff: a key that is not the announced one', () => {
+  it('is refused even when its entry opens (the key id is checked)', async () => {
+    // A sender that wraps one key and announces another, consistently: the entry opens.
+    const { msg } = await handoff();
+    const wrapped = newSyncKey();
+    const { x25519WithDevice, ephemeralX25519 } = await import('@dawa/licensing');
+    const eph = ephemeralX25519();
+    const ephB64 = toB64u(eph.publicKey);
+    const info = new TextEncoder().encode(
+      `dawa-rekey-wrap-v1|${LIC}|${msg.oldKid}|${msg.newKid}|tab|${keys.tab.publicKeyHex}|${ephB64}`,
+    );
+    const ikm = await crypto.subtle.importKey(
+      'raw',
+      x25519WithDevice(eph.secretKey, keys.tab.publicKeyHex) as Uint8Array<ArrayBuffer>,
+      'HKDF',
+      false,
+      ['deriveKey'],
+    );
+    const kek = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode('dawa-rekey-v1'), info },
+      ikm,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt'],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const w = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: info },
+        kek,
+        wrapped as Uint8Array<ArrayBuffer>,
+      ),
+    );
+    const lying = await resign(msg, 'pc', {
+      eph: ephB64,
+      to: msg.to.map((r) => (r.d === 'tab' ? { ...r, iv: toB64u(iv), w: toB64u(w) } : r)),
+    });
+    const v = await check(lying);
+    expect(v.ok).toBe(true);
+    if (v.ok) {
+      await expect(openRekey(v.message, devices[1]!, agree('tab'))).rejects.toThrow(
+        /not the announced one/,
+      );
+    }
   });
 });
 

@@ -1062,10 +1062,12 @@ export class CloudSyncTransport implements SyncTransport {
     });
   }
 
-  /** A key this till holds a removal for: a verified owner notice, or a licence bound. */
+  /**
+   * A key this till holds a removal for: a licence bound, or a verified owner notice (every
+   * notice is entered as a bound, `applyRemovalNotices`).
+   */
   private isRemovedKey(deviceId: string, pubKey: string): boolean {
-    const k = `${deviceId}|${pubKey}`;
-    return this.r.notices.has(k) || this.r.bounds.has(k);
+    return this.r.bounds.has(`${deviceId}|${pubKey}`);
   }
 
   /** From now on this transport seals and opens under `target` (a fresh relay id and state). */

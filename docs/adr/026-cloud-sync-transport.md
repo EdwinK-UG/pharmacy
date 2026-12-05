@@ -659,6 +659,19 @@ serves a rekey signed by the removed device can make that till follow it, exactl
 that till keep taking the device's batches: the notice is the protection, and the remover's own
 rekey carries it.
 
+**Tested** (`packages/sync/src/cloud/rekey.test.ts`, `apps/cloud-reader/src/sync/rekey-handoff.test.ts`,
+the web `remove-device.test.ts`): the honest path; a lying relay (every field changed, a wrapped key
+swapped, a recipient dropped, an earlier message replayed, one message at a time, a message made
+up); the removed device (no entry, none opens with its key, refused at the relay, its own rekey
+refused by a till that holds the notice); a listed device leaving another out; a key that is not
+the announced one; offline tills across two rekeys with every op arriving; a crash before the key
+was stored; the relay refusing a key change without its handoff or with another device's. **A
+mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard of the handoff in
+turn (verifyRekey, openRekey, the recipients rule, the transport's follow, the relay's checks):
+30 of 30 are caught by the tests. Two more are left out as equivalent (no behaviour changes: a
+signer check the proof check already makes, and the all-zero X25519 check `@noble/curves` already
+makes); the first sweep found one real gap (the key id of an opened key), now tested.
+
 ### Head beacons: a relay withholding batches from one till
 
 Each till publishes a **beacon**, `beacon/<sha256(deviceId)>`: its view of every device's head
