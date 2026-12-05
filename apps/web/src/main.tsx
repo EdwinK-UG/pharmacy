@@ -1,3 +1,4 @@
+import { consumeLanLink } from './sync/lan/lan-link.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense } from 'react';
@@ -83,6 +84,8 @@ if (blocked) {
   // Opened from an "add a device" QR code (ADR-025 §6): keep the sync key on this device and take
   // it out of the address bar before anything else runs.
   consumeJoinLink(window.location, window.history);
+  // Opened from the hub PC's QR code (ADR-027): keep where the hub is, out of the address bar.
+  consumeLanLink(window.location, window.history);
   const start = async () => {
     // "Erase this device and join" (ADR-025 §6): carried out before anything opens the database,
     // then the same join goes on as on a new device.

@@ -426,8 +426,6 @@ fn checks_with_the_ufrag_but_no_valid_integrity_take_no_slot() {
     let identity = Identity::generate();
     let config = Config {
         max_peers: 2,
-        // Not what this test is about (they all come from 127.0.0.1).
-        auth_failures_allowed: 100_000,
         ..loopback_config()
     };
     let (hub, _rx) = quiet_hub(&identity, config);
@@ -528,35 +526,78 @@ fn dtls_and_sctp_garbage_from_a_live_tills_address_does_not_end_its_session() {
 }
 
 #[test]
-fn an_address_whose_checks_keep_failing_is_ignored_for_a_while() {
+fn badly_signed_checks_spoofed_from_a_tills_ip_neither_end_its_session_nor_keep_tills_out() {
     let identity = Identity::generate();
     let config = Config {
-        auth_failures_allowed: 5,
-        auth_block: Duration::from_millis(1500),
+        // Short, so a till whose checks were dropped would be reaped within the test (but well
+        // above the gap between a till's keepalive checks, on a slow runner too).
+        idle_timeout: Duration::from_secs(6),
         ..loopback_config()
     };
-    let (hub, _rx) = quiet_hub(&identity, config);
-    let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
-    for i in 0..10 {
-        let user = format!("{}:guess{i}", identity.ufrag);
-        let _ = attacker.send_to(
-            &binding(&user, Some("guessguessguessguessgu")),
-            hub.local_addr(),
-        );
-    }
-    std::thread::sleep(Duration::from_millis(100));
-    // From the same address (here: loopback), even a genuine check is ignored for now…
+    let (hub, rx) = quiet_hub(&identity, config);
     let mut till = Till::new(
         hub.local_addr(),
         &identity.ufrag,
         &identity.pwd,
         identity.fingerprint(),
     );
-    till.pump(700, |_, _| {});
-    assert!(!till.open, "checks from a blocked address were taken");
-    // …and taken again once the block is over (the browser keeps retrying).
-    till.pump(4000, |_, _| {});
-    assert!(till.open);
+    let peer = connected_peer(&rx, &mut till);
+    // The review's attack: wrongly signed checks with the till's IP (here: loopback), all along.
+    let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let flood = |n: usize| {
+        for i in 0..n {
+            let user = format!("{}:spoof{i}", identity.ufrag);
+            let _ = attacker.send_to(
+                &binding(&user, Some("wrongpasswordwrongpassword")),
+                hub.local_addr(),
+            );
+        }
+    };
+    let end = Instant::now() + Duration::from_secs(13);
+    while Instant::now() < end {
+        flood(25);
+        till.pump(300, |_, _| {});
+    }
+    // Past twice the idle timeout: the till's own checks kept its session alive.
+    still_talks(&hub, &rx, &mut till, peer);
+    // And a till connecting now gets in, the flood going on.
+    let mut late = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end && !late.open {
+        flood(25);
+        late.pump(100, |_, _| {});
+    }
+    assert!(late.open, "a genuine till was kept out by spoofed checks");
+}
+
+#[test]
+fn one_address_gets_at_most_two_sessions() {
+    let identity = Identity::generate();
+    let (hub, _rx) = quiet_hub(&identity, loopback_config());
+    let mut tills: Vec<Till> = (0..3)
+        .map(|_| {
+            Till::new(
+                hub.local_addr(),
+                &identity.ufrag,
+                &identity.pwd,
+                identity.fingerprint(),
+            )
+        })
+        .collect();
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        for t in tills.iter_mut() {
+            t.pump(20, |_, _| {});
+        }
+    }
+    // Someone holding the code cannot take every slot from one machine.
+    assert_eq!(tills.iter().filter(|t| t.open).count(), 2);
+    assert_eq!(hub.sessions_started(), 2);
 }
 
 #[test]

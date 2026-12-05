@@ -1,0 +1,119 @@
+/**
+ * The hub's QR code on this device (ADR-027 §2): a link opened by the camera, or scanned in the
+ * app, names the pharmacy's hub PC. It is signed by the hub PC's device key; a device takes it only
+ * when the licence lists that PC (not removed) and the pharmacy and sync key are its own. The hub
+ * record is kept in this device's own storage, never in the ledger (a restored device scans again).
+ */
+import type { Licence, RemovalNotice } from '@dawa/licensing';
+import { checkLanLink, parseLanLink, validLanRecord, type LanHubRecord } from '@dawa/sync';
+
+const PENDING = 'dawa.lan.pending';
+const recordKey = (licenceId: string) => `dawa.lan.hub.${licenceId}`;
+const HUB_ON = 'dawa.lan.hubOn';
+const changed = new Set<() => void>();
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function notify(): void {
+  for (const f of changed) f();
+}
+
+/** Calls `f` when the stored hub, or the hub switch, changes. */
+export function onLanSettingsChanged(f: () => void): () => void {
+  changed.add(f);
+  return () => changed.delete(f);
+}
+
+/**
+ * At start-up: a `?lan#…` link is taken out of the address bar and history before anything else,
+ * and kept until sync starts (which checks it against the licence and the sync key).
+ */
+export function consumeLanLink(loc: Location, history: History): void {
+  if (!new URLSearchParams(loc.search).has('lan')) return;
+  const record = parseLanLink(loc.href);
+  history.replaceState(null, '', loc.pathname);
+  if (record) storage()?.setItem(PENDING, JSON.stringify(record));
+}
+
+/** A link scanned in the app (the same checks). False when it is not a hub's code. */
+export function acceptScannedLanLink(text: string): boolean {
+  const record = parseLanLink(text.trim());
+  if (!record) return false;
+  storage()?.setItem(PENDING, JSON.stringify(record));
+  notify();
+  return true;
+}
+
+/** A stored record, checked again (so a hand-edited value cannot get through), or null. */
+function read(key: string): LanHubRecord | null {
+  const raw = storage()?.getItem(key);
+  if (!raw) return null;
+  try {
+    return validLanRecord(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export type HubAdoption = { record: LanHubRecord } | { refused: string } | null;
+
+/**
+ * The hub this device uses: a pending code is adopted when it checks out (signed by a listed,
+ * not removed computer of this pharmacy, under this sync key) and is not older than the kept one;
+ * otherwise it is refused with a reason to show. The kept record is checked again every time, so
+ * a removed hub PC's code stops working. `notices` are this device's GLOBAL removal notices only.
+ */
+export async function hubFor(input: {
+  licence: Pick<Licence, 'licenceId' | 'devices' | 'removed'>;
+  kid: string;
+  ownDeviceId: string;
+  notices: readonly Pick<RemovalNotice, 'deviceId' | 'pubKey'>[];
+}): Promise<HubAdoption> {
+  const s = storage();
+  const key = recordKey(input.licence.licenceId);
+  const kept = read(key);
+  const pending = read(PENDING);
+  if (pending) {
+    s?.removeItem(PENDING);
+    const check = await checkLanLink(pending, input);
+    if (!check.ok) return { refused: check.reason };
+    if (pending.hubDeviceId === input.ownDeviceId) {
+      return { refused: 'That is this computer’s own code.' };
+    }
+    // Of two codes of one hub, the newest wins (its addresses changed); another hub replaces it.
+    if (!kept || kept.hubDeviceId !== pending.hubDeviceId || pending.t >= kept.t) {
+      s?.setItem(key, JSON.stringify(pending));
+      return { record: pending };
+    }
+  }
+  if (!kept) return null;
+  const check = await checkLanLink(kept, input);
+  if (!check.ok) {
+    // The hub PC was removed (or the key changed): forget it.
+    s?.removeItem(key);
+    return { refused: check.reason };
+  }
+  return { record: kept };
+}
+
+export function forgetHub(licenceId: string): void {
+  storage()?.removeItem(recordKey(licenceId));
+  notify();
+}
+
+/** Whether this computer (the desktop app) is the pharmacy's hub. */
+export function hubSwitchOn(): boolean {
+  return storage()?.getItem(HUB_ON) === '1';
+}
+
+export function setHubSwitch(on: boolean): void {
+  if (on) storage()?.setItem(HUB_ON, '1');
+  else storage()?.removeItem(HUB_ON);
+  notify();
+}

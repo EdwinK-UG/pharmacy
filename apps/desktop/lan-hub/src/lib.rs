@@ -146,10 +146,9 @@ pub struct Config {
     /// checks every few seconds while it lives). A till that reconnected from the same address
     /// then gets in: a new session never ends a live one.
     pub idle_timeout: Duration,
-    /// Checks for this hub whose integrity fails, per source address, before that address is
-    /// ignored for `auth_block` (silently, like any packet that is not ours).
-    pub auth_failures_allowed: usize,
-    pub auth_block: Duration,
+    /// Sessions from one IP address at once (a till needs one, two while it reconnects): someone
+    /// holding the code cannot take every slot from one machine.
+    pub max_sessions_per_ip: usize,
 }
 
 pub const DEFAULT_PORT: u16 = 47820;
@@ -165,8 +164,7 @@ impl Default for Config {
             connect_timeout: Duration::from_secs(15),
             new_sessions_per_sec: 8,
             idle_timeout: Duration::from_secs(20),
-            auth_failures_allowed: 20,
-            auth_block: Duration::from_secs(10),
+            max_sessions_per_ip: 2,
         }
     }
 }
@@ -298,8 +296,6 @@ struct Runner {
     identity: Identity,
     peers: HashMap<SocketAddr, Peer>,
     by_id: HashMap<u64, SocketAddr>,
-    /// Failed integrity checks per source address: (count, since).
-    auth_failures: HashMap<IpAddr, (usize, Instant)>,
     next_id: u64,
     /// When the last sessions started (the per-second cap).
     started: VecDeque<Instant>,
@@ -341,7 +337,6 @@ impl Runner {
             identity: identity.clone(),
             peers: HashMap::new(),
             by_id: HashMap::new(),
-            auth_failures: HashMap::new(),
             next_id: 1,
             started: VecDeque::new(),
             connected,
@@ -397,15 +392,11 @@ impl Runner {
             u.split_once(':')
                 .is_some_and(|(ours, _)| ours == self.identity.ufrag)
         }) {
-            if self.auth_blocked(source.ip(), now) {
-                return;
-            }
+            // Verified first, always (an HMAC is cheap): a correctly signed check is never refused
+            // because of what others sent from the same address, which anyone can spoof.
             match authenticated_check(data, &self.identity.ufrag, &self.identity.pwd) {
                 Some(theirs) => till_ufrag = Some(theirs),
-                None => {
-                    self.auth_failed(source.ip(), now);
-                    return; // silently
-                }
+                None => return, // silently
             }
         }
         if let Some(peer) = self.peers.get(&source) {
@@ -421,6 +412,10 @@ impl Runner {
                 return;
             };
             if !valid_ice_text(&theirs, 4) || self.peers.len() >= self.config.max_peers {
+                return;
+            }
+            let from_ip = self.peers.keys().filter(|a| a.ip() == source.ip()).count();
+            if from_ip >= self.config.max_sessions_per_ip {
                 return;
             }
             while self
@@ -465,33 +460,6 @@ impl Runner {
         // A packet str0m refuses (garbage, or spoofed from this till's address) is ignored, never a
         // reason to end the session: a session that really failed stops being alive and is reaped.
         let _ = peer.rtc.handle_input(input);
-    }
-
-    fn auth_blocked(&mut self, ip: IpAddr, now: Instant) -> bool {
-        match self.auth_failures.get(&ip) {
-            Some((n, since)) if now.saturating_duration_since(*since) < self.config.auth_block => {
-                *n >= self.config.auth_failures_allowed
-            }
-            Some(_) => {
-                self.auth_failures.remove(&ip);
-                false
-            }
-            None => false,
-        }
-    }
-
-    fn auth_failed(&mut self, ip: IpAddr, now: Instant) {
-        if self.auth_failures.len() >= 1024 {
-            // Bounded: forget the expired ones, or everything if a flood fills it.
-            let block = self.config.auth_block;
-            self.auth_failures
-                .retain(|_, (_, since)| now.saturating_duration_since(*since) < block);
-            if self.auth_failures.len() >= 1024 {
-                self.auth_failures.clear();
-            }
-        }
-        let e = self.auth_failures.entry(ip).or_insert((0, now));
-        e.0 += 1;
     }
 
     /// The hub address a till reached: the one on the same network (the first private one

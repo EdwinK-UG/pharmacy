@@ -5,7 +5,7 @@
  * rekey never go over the LAN); presenting removal notices to the hub; and comparing a relay's
  * heads with this till's own ledger.
  */
-import { verifyLicence, type Licence } from '@dawa/licensing';
+import { TEST_KEY_ID, TEST_LICENCE_ID, verifyLicence, type Licence } from '@dawa/licensing';
 import type { OpRelay } from '../index.js';
 import {
   memoryStateStore,
@@ -39,6 +39,15 @@ export function lanRelayId(hubDeviceId: string, licenceId: string, kid: string):
 }
 
 /**
+ * How a LAN relay's engine runs (ADR-027 §3): a new hub epoch keeps the projection checkpoint, and
+ * a round stops starting relay calls after 60 s (a hub that answers slowly cannot hold it).
+ */
+export const LAN_ENGINE_OPTIONS = {
+  discardCheckpointOnReset: false,
+  roundTimeoutMs: 60_000,
+} as const;
+
+/**
  * The cloud transport for a hub: its own origin (so its own cursor), one attempt per request (the
  * next round tries again), and v2 proofs bound to the hub and the current channel's challenge.
  * The caller then `init`s it as for the cloud.
@@ -46,6 +55,11 @@ export function lanRelayId(hubDeviceId: string, licenceId: string, kid: string):
 export async function createLanTransport(input: LanTransportInput): Promise<CloudSyncTransport> {
   const relayId = await lanRelayId(input.hubDeviceId, input.licenceId, input.kid);
   // The challenge the request about to go was signed for: it goes on that channel or not at all.
+  // One challenge serves every request on a channel (no per-request nonce, ADR-027 §4): a request
+  // replayed on its own channel is one the till itself sent there, and each relay operation is
+  // idempotent (a push already held answers `duplicate`; pull, held and heads only read; a notice
+  // already held is not taken twice), so a replay changes nothing. On any other channel, or to
+  // any other hub, the proof does not verify.
   let signedFor: string | null = null;
   const conn = input.connection;
   return createCloudTransport({
@@ -75,6 +89,8 @@ export function newerServedLicence(
   transport: Pick<CloudSyncTransport, 'servedLicence'>,
   input: {
     current: Pick<Licence, 'licenceId' | 'revision'>;
+    /** This device and its current key: the newer licence must still list it so. */
+    device: { deviceId: string; pubKey: string };
     trustedKeys: readonly string[];
     allowTestLicence?: boolean;
   },
@@ -85,7 +101,18 @@ export function newerServedLicence(
     allowTestLicence: input.allowTestLicence ?? false,
   });
   if (!v.ok) return null;
+  // The test key signs only the public test licence (ADR-016), as the hub and the cloud check.
+  if (v.keyId === TEST_KEY_ID && v.licence.licenceId !== TEST_LICENCE_ID) return null;
   if (v.licence.licenceId !== input.current.licenceId) return null;
+  // One that drops this device (or lists another key for it) is not installed from the LAN: the
+  // device would cut itself off on a hub's word; the cloud path decides that.
+  if (
+    !v.licence.devices.some(
+      (d) => d.deviceId === input.device.deviceId && d.pubKey === input.device.pubKey,
+    )
+  ) {
+    return null;
+  }
   if (v.licence.revision <= input.current.revision) return null;
   return { json, licence: v.licence };
 }
@@ -143,12 +170,11 @@ export function lanOpRelay(
         // A batch past a removal this till holds as global, on the LAN: the hub did not take or
         // enforce it. Always the LAN status, never a sync block (review M-1).
         if (e instanceof SyncBatchError && e.reason.code === 'beyond_removal') {
-          const fixed = transport.fixedNotices();
-          if (fixed.length > 0) {
-            const still = transport.fixedNoticesMissingFromRelay();
-            throw new LanRemovalNotTakenError(
-              (still.length > 0 ? still : fixed).map((n) => n.deviceId),
-            );
+          // Only the device whose op went past a bound this till holds as global.
+          const device = e.reason.deviceId;
+          const relevant = transport.fixedNotices().filter((n) => n.deviceId === device);
+          if (relevant.length > 0) {
+            throw new LanRemovalNotTakenError([...new Set(relevant.map((n) => n.deviceId))]);
           }
         }
         throw e;

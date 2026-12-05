@@ -145,15 +145,27 @@ describe('a newer licence served by the hub (ADR-027 §4, review M-4)', () => {
     const old = ph.licence();
     const t = await lanClient(hub, ph, phone, { licence: old });
     await expect(t.pullPage(null)).rejects.toThrow(/old copy of the licence/);
+    const me = { deviceId: phone.deviceId, pubKey: phone.publicKeyHex };
     const newer = newerServedLicence(t, {
       current: old,
+      device: me,
       trustedKeys: [ph.vendor.publicKeyHex],
     });
     expect(newer?.licence.revision).toBe(3);
     // Not from another vendor key, and not one that is not newer.
-    expect(newerServedLicence(t, { current: old, trustedKeys: ['ab'.repeat(32)] })).toBeNull();
     expect(
-      newerServedLicence(t, { current: rev3, trustedKeys: [ph.vendor.publicKeyHex] }),
+      newerServedLicence(t, { current: old, device: me, trustedKeys: ['ab'.repeat(32)] }),
+    ).toBeNull();
+    expect(
+      newerServedLicence(t, { current: rev3, device: me, trustedKeys: [ph.vendor.publicKeyHex] }),
+    ).toBeNull();
+    // One that no longer lists this device with its key is not installed from the LAN.
+    expect(
+      newerServedLicence(t, {
+        current: old,
+        device: { ...me, pubKey: 'cd'.repeat(32) },
+        trustedKeys: [ph.vendor.publicKeyHex],
+      }),
     ).toBeNull();
     // Installed, the till syncs on the LAN again.
     const again = await lanClient(hub, ph, phone, { licence: newer?.licence ?? old });

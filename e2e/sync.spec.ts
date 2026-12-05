@@ -12,6 +12,7 @@ import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
 import { parseActivationRequestCode, type Licence } from '../packages/licensing/src/index.js';
 import { OWNER, openApp, openShiftOnPos, signInOwner } from './auth-helpers.js';
 import { addDeviceToLicence } from './licence-helpers.js';
+import { attachLanShell, lanBridgeBuilt } from './lan-hub-helpers.js';
 import { goTo } from './nav-helpers.js';
 
 const READER = 'https://reader.dawatill.app';
@@ -418,6 +419,7 @@ async function joinedPair(browser: Browser) {
     phone,
     pcLink,
     phoneLink,
+    pcCtx,
     close: () => Promise.all([pcCtx.close(), phoneCtx.close()]),
   };
 }
@@ -511,6 +513,74 @@ test('both devices sell while offline; after sync both show the same stock (ADR-
   await syncUntilClean(phone);
   await expect.poll(() => onHand(pc), { timeout: 30_000 }).toBe(start - 2 * sold);
   await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - 2 * sold);
+  await pair.close();
+});
+
+test('no internet: the PC is the hub and both devices stay in step through it (ADR-027)', async ({
+  browser,
+}) => {
+  // CI builds the bridge (apps/desktop/lan-hub, `bridge` example) first; a developer without Rust
+  // is told how instead of failing on a missing program.
+  test.skip(!lanBridgeBuilt() && !process.env['CI'], 'cargo build the lan-hub bridge first');
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  const start = await onHand(pc);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+  if (process.env['DEBUG_LAN']) {
+    for (const page of [pc, phone]) {
+      page.on('console', (m) => console.log('PAGE', m.type(), m.text().slice(0, 300)));
+      page.on('pageerror', (e) => console.log('PAGEERR', e.message));
+    }
+  }
+
+  // The PC turns the local network on (as the desktop app: its hub commands reach the real Rust
+  // WebRTC hub) and shows its signed code.
+  const shell = await attachLanShell(pair.pcCtx);
+  try {
+    await pc.reload();
+    await signInOwner(pc);
+    await goTo(pc, 'nav-devices');
+    await pc.getByTestId('lan-hub-switch').click();
+    await expect(pc.getByTestId('lan-status')).toHaveText('Local network: connected (0 devices)', {
+      timeout: 30_000,
+    });
+    await pc.getByText('Cannot scan? Show the link').last().click();
+    await expect(pc.getByTestId('lan-link')).toHaveValue(/\?lan#/);
+    const link = await pc.getByTestId('lan-link').inputValue();
+
+    // The internet is gone for the day. The phone opens the PC's code.
+    pair.pcLink.down = true;
+    pair.phoneLink.down = true;
+    await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
+    await signInOwner(phone);
+    await goTo(phone, 'nav-devices');
+    await expect(phone.getByTestId('lan-status')).toHaveText('Local network: connected', {
+      timeout: 60_000,
+    });
+    await expect(pc.getByTestId('lan-status')).toHaveText('Local network: connected (1 device)', {
+      timeout: 30_000,
+    });
+    expect(shell.connected()).toBe(1);
+    await phone.keyboard.press('Alt+r');
+    await pc.keyboard.press('Alt+r');
+
+    await sellOnePcm(pc);
+    const sold = start - (await onHand(pc));
+    expect(sold).toBeGreaterThan(0);
+    await sellOnePcm(phone);
+    // Each sale reaches the other device through the hub; the cloud is still unreachable.
+    await expect.poll(() => onHand(pc), { timeout: 90_000 }).toBe(start - 2 * sold);
+    await expect.poll(() => onHand(phone), { timeout: 90_000 }).toBe(start - 2 * sold);
+    await goTo(phone, 'nav-devices');
+    await expect(phone.getByTestId('sync-status-text')).toContainText(/Offline|waiting/, {
+      timeout: 30_000,
+    });
+  } finally {
+    shell.stop();
+  }
   await pair.close();
 });
 

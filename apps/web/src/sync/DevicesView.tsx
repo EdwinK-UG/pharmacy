@@ -14,6 +14,7 @@ import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../pho
 import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
+import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { licenceIncludesSync } from './relay.js';
 import { seatCodeText } from './remove-device.js';
 import { RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
@@ -214,6 +215,8 @@ export function DevicesView() {
           </p>
         )}
       </section>
+
+      {available && <LocalNetworkCard />}
 
       {contested && (
         <Banner tone="expired" data-testid="sync-contested-code">
