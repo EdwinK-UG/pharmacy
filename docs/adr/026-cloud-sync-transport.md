@@ -778,13 +778,15 @@ was stored; the relay refusing a key change without its handoff or with another 
 mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard of the handoff in
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
 relay's checks, size limit, clock window and trim, the app's handling of transient errors) and
-runs the rekey, queue and web removal tests: 47 of 47 are caught. Three more are left out as
-equivalent (no behaviour changes: a signer check the proof check already makes, the all-zero
-X25519 check `@noble/curves` already makes, and the transport's licence-bound check when building
-a handoff, since a licence bounds only keys it no longer lists). Earlier sweeps found two real gaps
-(the key id of an opened key; a handoff carrying its own signer's removal) and two tests too weak
-to tell a mutation apart (a superseded removal refused here, not by the relay; the rekey's retry
-after a racing removal), all now tested.
+runs the rekey, queue and web removal tests: 50 of 50 are caught (the chain rule, the relay
+clock bound and every check named above included). Three more are left out as equivalent (no
+behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
+`@noble/curves` already makes, and the licence-bound part of the check when building a handoff,
+since a licence bounds only keys it no longer lists). Each sweep so far also found gaps in the
+tests, all now tested: the key id of an opened key; a handoff carrying its own signer's removal;
+a superseded removal refused here rather than by the relay; the retry after a racing removal; a
+handoff leaving out a device known removed; a recipient activated after `at`; a removal carried
+earlier in the chain.
 
 ### Head beacons: a relay withholding batches from one till
 
