@@ -242,6 +242,8 @@ interface Ready {
   licenceBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
   /** The notices that stay when notices are replaced (`savedNotices`). */
   fixedNotices: ReadonlyMap<string, RemovalNotice>;
+  /** With `replaceNotices`: the keys of the relay's last served set (null before any). */
+  served: ReadonlySet<string> | null;
   /** The licence the notices are checked against. */
   licence: Pick<Licence, 'licenceId' | 'devices'>;
   /** Owners' removal notices verified against `licence`, by `deviceId|pubKey`. */
@@ -413,6 +415,7 @@ export class CloudSyncTransport implements SyncTransport {
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
       fixedNotices: new Map(),
+      served: null,
       ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
@@ -491,9 +494,36 @@ export class CloudSyncTransport implements SyncTransport {
    * notices no longer listed are lifted; the licence's stay. With `replaceNotices` only.
    */
   private async replaceRemovalNotices(list: readonly unknown[]): Promise<void> {
+    const served = new Set<string>();
+    for (const item of list) {
+      const v = verifyRemovalNotice(item, this.r.licence);
+      if (v.ok) served.add(`${v.notice.deviceId}|${v.notice.pubKey}`);
+    }
+    this.r.served = served;
     this.r.notices = new Map(this.r.fixedNotices);
     this.r.bounds = new Map(this.r.licenceBounds);
     await this.applyRemovalNotices(list);
+  }
+
+  /**
+   * With `replaceNotices`: the fixed (global) notices the relay's last served set lacks, all of
+   * them before its first page. A till presents these before it pulls (ADR-027 M9).
+   */
+  fixedNoticesMissingFromRelay(): RemovalNotice[] {
+    const served = this.r.served;
+    return [...this.r.fixedNotices.entries()]
+      .filter(([key]) => !served?.has(key))
+      .map(([, n]) => n);
+  }
+
+  /**
+   * Presents removal notices to a relay that takes them at `path` (a LAN hub's `POST notices`, at
+   * most 16 a call). Returns how many it took.
+   */
+  async presentRemovalNotices(path: string, notices: readonly unknown[]): Promise<number> {
+    const body = new TextEncoder().encode(JSON.stringify({ notices: notices.slice(0, 16) }));
+    const r = (await (await this.send('POST', path, body, 1)).json()) as { accepted?: unknown };
+    return typeof r.accepted === 'number' ? r.accepted : 0;
   }
 
   /** The owners' removal notices this till holds, verified (for the Devices screen). */
@@ -1028,9 +1058,11 @@ export class CloudSyncTransport implements SyncTransport {
     if (options.onlyOwn) q += '&only=own';
     const res = (await (await this.send('GET', q)).json()) as PullResponse;
     // Before the batches: a notice bounds the removed key's ops in this very page.
-    if (this.opts.replaceNotices) {
-      await this.replaceRemovalNotices(Array.isArray(res.removals) ? res.removals : []);
-    } else if (Array.isArray(res.removals)) await this.applyRemovalNotices(res.removals);
+    // With `replaceNotices`, a page without a set leaves the notices as they are (no change).
+    if (Array.isArray(res.removals)) {
+      if (this.opts.replaceNotices) await this.replaceRemovalNotices(res.removals);
+      else await this.applyRemovalNotices(res.removals);
+    }
     this.removalAsk = res.removing ?? null;
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches: OpenedPulled[] = [];

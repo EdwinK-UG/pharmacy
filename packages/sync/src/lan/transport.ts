@@ -11,6 +11,7 @@ import {
   relayIdOf,
   asOpRelay,
   createCloudTransport,
+  SyncBatchError,
   type CloudSyncTransport,
 } from '../cloud/transport.js';
 import {
@@ -60,18 +61,64 @@ export async function createLanTransport(input: LanTransportInput): Promise<Clou
 }
 
 /**
- * The engine's view of a LAN relay: push and pull only (no `subscribe`: the channel's own head
- * notice wakes the till), under the transport kind `lan-hub`.
+ * The LAN relay would not take a removal this till holds as global, and serves that device's ops
+ * past it (ADR-027 M9). A LAN status ("The local network did not take a removal"), not a sync
+ * block: the till keeps syncing through the cloud.
  */
-export function lanOpRelay(transport: CloudSyncTransport): OpRelay {
+export class LanRemovalNotTakenError extends Error {
+  constructor(readonly deviceIds: string[]) {
+    super('The local network did not take a removal');
+    this.name = 'LanRemovalNotTakenError';
+  }
+}
+
+/** How long a notice the hub did not take waits before it is presented again. */
+const PRESENT_AGAIN_MS = 60_000;
+
+/**
+ * The engine's view of a LAN relay: push and pull only (no `subscribe`: the channel's own head
+ * notice wakes the till), under the transport kind `lan-hub`. Before it pulls it presents the
+ * global notices the hub's last served set lacks (M9), so the hub drops what it holds past them.
+ */
+export function lanOpRelay(
+  transport: CloudSyncTransport,
+  now: () => number = () => Date.now(),
+): OpRelay {
   const relay = asOpRelay(transport);
+  const triedAt = new Map<string, number>();
   return {
     kind: 'lan-hub',
     get relayId() {
       return relay.relayId;
     },
     push: (deviceId, ops) => relay.push(deviceId, ops),
-    pull: (cursor, limit, options) => relay.pull(cursor, limit, options),
+    pull: async (cursor, limit, options) => {
+      const missing = transport.fixedNoticesMissingFromRelay();
+      const t = now();
+      const due = missing.filter((n) => {
+        const at = triedAt.get(`${n.deviceId}|${n.pubKey}`);
+        return at === undefined || t - at >= PRESENT_AGAIN_MS;
+      });
+      if (due.length > 0) {
+        for (const n of due) triedAt.set(`${n.deviceId}|${n.pubKey}`, t);
+        try {
+          await transport.presentRemovalNotices(LAN_NOTICES_PATH, due);
+        } catch {
+          // Refused or rate-limited: the pull below says whether it matters.
+        }
+      }
+      try {
+        return await relay.pull(cursor, limit, options);
+      } catch (e) {
+        // The page's notice set is taken before its batches are checked: still missing now means
+        // the hub did not take it.
+        const still = missing.length > 0 ? transport.fixedNoticesMissingFromRelay() : [];
+        if (still.length > 0 && e instanceof SyncBatchError && e.reason.code === 'beyond_removal') {
+          throw new LanRemovalNotTakenError(still.map((n) => n.deviceId));
+        }
+        throw e;
+      }
+    },
   };
 }
 

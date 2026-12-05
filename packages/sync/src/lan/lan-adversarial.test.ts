@@ -9,7 +9,8 @@ import { deriveSyncKeys, sealBatch } from '../cloud/crypto.js';
 import { SYNC_PATHS, fromB64u, toB64u, type PullResponse } from '../cloud/protocol.js';
 import { chain } from '../cloud/testkit.js';
 import { SyncBatchError, SyncHttpError, asOpRelay } from '../cloud/transport.js';
-import { headsAgainstLedger } from './transport.js';
+import { LAN_NOTICES_PATH } from './hub.js';
+import { LanRemovalNotTakenError, headsAgainstLedger } from './transport.js';
 import { lanClient, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
 import {
   Switchable,
@@ -301,15 +302,67 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
         hash: r.hash,
       })),
     );
+    // …and ignores the notices tills present.
+    rogue.through = (r, send) =>
+      new URL(r.url).pathname === LAN_NOTICES_PATH
+        ? Promise.resolve(Response.json({ accepted: 0 }))
+        : send(r);
     // The phone, on the rogue hub, with the notice as a global one (the cloud confirmed it): a
-    // global notice bounds every relay, and a hub's page cannot lift it.
+    // global notice bounds every relay, and a hub's page cannot lift it. A LAN status, not a block.
     const phoneOnRogue = await till(ph, phoneKey, rogue, new Switchable(newHub(ph)), T0 + 60, {
       savedNotices: [notice],
     });
     const err = await phoneOnRogue.lan.syncOnce().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(SyncBatchError);
-    expect((err as SyncBatchError).reason.code).toBe('beyond_removal');
+    expect(err).toBeInstanceOf(LanRemovalNotTakenError);
+    expect((err as LanRemovalNotTakenError).deviceIds).toEqual(['dev-tab']);
     expect(await count(phoneOnRogue, 'sales')).toBe(0);
+    // Its cloud sync is untouched.
+    expect((await phoneOnRogue.cloud.syncOnce()).blocked).toBeNull();
+  });
+
+  it('a till presents a global notice the hub lacks before it pulls: the hub drops the batches, the pull goes on (M9)', async () => {
+    const { ph, tab, notice, phoneKey } = await removedTab();
+    await sell(tab, 'prod-b', 9); // the thief's later sale…
+    // …reaches a fresh hub (the hub PC was offline when the cloud learned the removal).
+    const fresh = new Switchable(newHub(ph));
+    const tabRelay = asOpRelay(await lanClient(fresh.hub, ph, ph.devices[2] as TestDevice));
+    const ops = await tab.db
+      .selectFrom('ops')
+      .selectAll()
+      .where('device_id', '=', 'dev-tab')
+      .orderBy('seq')
+      .execute();
+    for (const r of ops) {
+      await tabRelay.push('dev-tab', [
+        {
+          id: r.id,
+          tenantId: r.tenant_id,
+          branchId: r.branch_id,
+          deviceId: r.device_id,
+          seq: r.seq,
+          hlc: r.hlc,
+          actorUserId: r.actor_user_id,
+          approverUserId: r.approver_user_id,
+          type: r.type,
+          payload: JSON.parse(r.payload) as unknown,
+          schemaVersion: r.schema_version,
+          prevHash: r.prev_hash,
+          hash: r.hash,
+        },
+      ]);
+    }
+    expect((await fresh.hub.heads()).devices['dev-tab']).toBe(ops.length);
+    // The phone holds the removal as global (the cloud gave it).
+    const phoneOnFresh = await till(ph, phoneKey, fresh, new Switchable(newHub(ph)), T0 + 60, {
+      savedNotices: [notice],
+    });
+    expect((await phoneOnFresh.lan.syncOnce()).blocked).toBeNull();
+    // The hub took it and dropped the batches past the bound; the phone has the sale before it.
+    expect((await fresh.hub.heads()).devices['dev-tab']).toBe(notice.lastSeq);
+    expect(phoneOnFresh.lanTransport.fixedNoticesMissingFromRelay()).toEqual([]);
+    expect(await count(phoneOnFresh, 'sales')).toBe(1);
+    // The next round presents nothing.
+    expect((await phoneOnFresh.lan.syncOnce()).blocked).toBeNull();
   });
 
   it('a forged or rule-breaking notice served by a hub changes nothing', async () => {

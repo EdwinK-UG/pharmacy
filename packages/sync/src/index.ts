@@ -202,6 +202,7 @@ export {
   createLanTransport,
   headsAgainstLedger,
   lanOpRelay,
+  LanRemovalNotTakenError,
   lanRelayId,
   presentNotices,
   type HeadMismatch,
