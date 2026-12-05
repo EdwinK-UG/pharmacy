@@ -737,6 +737,31 @@ describe('notices signed by a device known to be removed (removal-notice hardeni
     expect((await chainCheck([m1, m2b], knowsTab)).ok).toBe(true);
   });
 
+  it('the chain order counts only a link made by another device that is not removed (#135 M1)', async () => {
+    // The tablet makes the earlier link itself, carrying its own removal of the phone; a later
+    // link removes the tablet. The order says nothing of when the tablet signed: ignored.
+    const byTab = (await handoff({ by: 'tab', signer: signerOf('tab'), notices: [phoneByTab] }))
+      .msg;
+    expect(byTab.to.map((r) => r.d)).toEqual(['pc', 'tab']);
+    const m2 = await next(byTab.newKid, [tabGone], () => false);
+    expect(m2.to.map((r) => r.d)).toEqual(['pc', 'phone']);
+    const knowsTab = { deviceId: 'pc', removed: (d: string) => d === 'tab' };
+    const v = await chainCheck([byTab, m2], knowsTab);
+    expect(v.ok && v.messages.length).toBe(2);
+  });
+
+  it('a final link may not leave out a device whose notice this till ignores (#135 S2)', async () => {
+    // The PC's link carries the tablet's removal of the phone and leaves the phone out; this till
+    // knows the tablet was removed and nothing orders the notice: the phone is still owed the key.
+    const m = (await handoff({ notices: [phoneByTab] })).msg;
+    expect(m.to.map((r) => r.d)).toEqual(['pc', 'tab']);
+    const knowsTab = { deviceId: 'pc', removed: (d: string) => d === 'tab' };
+    expect(await chainCheck([m], knowsTab)).toEqual({ ok: false, reason: 'coverage' });
+    // As an earlier link it is tolerated (a later one hands the phone the key, or not).
+    const m2 = await next(m.newKid, [], (d) => d === 'tab');
+    expect((await chainCheck([m, m2], knowsTab)).ok).toBe(true);
+  });
+
   it('a notice signed after an earlier link carried its signer’s removal is ignored', async () => {
     const m1 = (await handoff({ notices: [tabGone] })).msg;
     // A later link carries the removed tablet's "removal" of the phone, yet hands the phone the

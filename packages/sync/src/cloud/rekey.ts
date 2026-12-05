@@ -460,12 +460,23 @@ export async function verifyRekeyChain(
   const removedIn = found.messages.map(
     (m) => new Set(m.notices.map((n) => `${n.deviceId}|${n.pubKey}`)),
   );
+  const signerKeyOf = (m: RekeyMessage) => {
+    const d = ctx.licence.devices.find((x) => x.deviceId === m.by);
+    return d ? `${d.deviceId}|${d.pubKey}` : null;
+  };
   const gone =
     (i: number): RemovedCheck =>
     (d, k) => {
       const key = `${d}|${k}`;
       if (removedIn.slice(0, i).some((s) => s.has(key))) return true;
-      return ctx.removed(d, k) && !removedIn.slice(i + 1).some((s) => s.has(key));
+      if (!ctx.removed(d, k)) return false;
+      // The chain's order shows only when the maker of link i held the notice: it counts when
+      // that maker is not a device known to be removed (so not the notice's own signer either),
+      // and a later link carries the signer's removal (#135 review M1).
+      const maker = signerKeyOf(found.messages[i] as RekeyMessage);
+      const [md, mk] = maker === null ? ['', ''] : maker.split('|');
+      const honestMaker = maker !== null && !ctx.removed(md as string, mk as string);
+      return !(honestMaker && removedIn.slice(i + 1).some((s) => s.has(key)));
     };
   const judged = await walk(gone);
   if (!judged.ok || !('kid' in judged)) return judged as RekeyChainCheck;
@@ -493,6 +504,20 @@ export async function verifyRekeyChain(
       ctx.removed(tipSigner.deviceId, tipSigner.pubKey))
   ) {
     return { ok: false, reason: 'signer_removed' };
+  }
+  // A device whose removal the final link carries but this till ignored (its signer removed) is
+  // not left out by it: only earlier links may (#135 review S2).
+  const tipIgnored = new Set<string>();
+  carriedRemovals(tip, ctx, undefined, gone(messages.length - 1), tipIgnored);
+  const tipTo = new Set(tip.to.map((r) => `${r.d}|${r.k}`));
+  const stillKnown: RemovedCheck = (d, k) => everCarried.has(`${d}|${k}`) || ctx.removed(d, k);
+  if (
+    rekeyRecipients(ctx.licence.devices, stillKnown, Date.parse(tip.at)).some((d) => {
+      const key = `${d.deviceId}|${d.pubKey}`;
+      return tipIgnored.has(key) && !tipTo.has(key);
+    })
+  ) {
+    return { ok: false, reason: 'coverage' };
   }
   if (tip.to.some((r) => everCarried.has(`${r.d}|${r.k}`) || ctx.removed(r.d, r.k))) {
     return { ok: false, reason: 'chain_incomplete', tipKid: kid };

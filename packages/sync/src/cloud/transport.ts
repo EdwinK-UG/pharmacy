@@ -1537,7 +1537,7 @@ export class CloudSyncTransport implements SyncTransport {
       const key = keys[i] as Uint8Array;
       // The notices that left devices out bound them here too, kept before the switch. One signed
       // by a device whose removal a LATER link carries was signed before it: taken, whatever this
-      // till learned meanwhile (removal-notice hardening, the chain's order).
+      // till learned meanwhile (removal-notice hardening, the chain's order)...
       const link = v.messages[i] as RekeyMessage;
       const later = new Set(
         v.messages.slice(i + 1).flatMap((m) => m.notices.map((n) => `${n.deviceId}|${n.pubKey}`)),
@@ -1546,8 +1546,14 @@ export class CloudSyncTransport implements SyncTransport {
         const d = this.r.licence.devices.find((x) => x.deviceId === n.by);
         return d ? `${d.deviceId}|${d.pubKey}` : '';
       };
+      // ...when the link's maker is not a device known to be removed (so not the notice's own
+      // signer either, #135 review M1): only then does the order say when it was signed.
+      const maker = this.r.licence.devices.find((x) => x.deviceId === link.by);
+      const honestMaker = maker !== undefined && !this.isRemovedKey(maker.deviceId, maker.pubKey);
       await this.applyRemovalNotices(link.notices, true, {
-        held: new Set(link.notices.filter((n) => later.has(signerKey(n))).map(noticeId)),
+        held: new Set(
+          link.notices.filter((n) => honestMaker && later.has(signerKey(n))).map(noticeId),
+        ),
       });
       await this.switchKey(
         await deriveSyncKeys(key, this.r.licence.licenceId),

@@ -503,7 +503,13 @@ newer devices itself: only the vendor's licence revision removes it then.
   ask after it, carry that signed request: `mayRemoveDevice` refuses a "newer removes older"
   removal without one by the same device, for the same device, key and reason, whose `at` is no
   later than the relay's stamp (`waitFrom`) plus five minutes (`no_request`); the relay also
-  requires the very request it holds. So a removal can no longer rest on a stamp alone. A notice
+  requires the very request it holds. **What the tills can and cannot check** (#135 review S1,
+  N1): the request and the notice are signed by the same device, so its `at`, the notice's
+  `waitFrom` and `at` are all that device's word; a till checks that they are consistent and that
+  the request binds the licence, the device, its key and the reason, but it cannot verify the
+  24-hour wait. That rests on the relay (it stamps `waitFrom`, checks `at` against its clock, and
+  requires the request it stored), and for a device since removed on the rule above. Likewise a
+  request carries no nonce: that it was not cancelled is the relay's word too. A notice
   without a request is refused: requests made by an earlier version are made again (the RUNBOOK
   says so; cloud sync was not in production then).
 - **Notices signed by a removed device.** A removed key can sign anything, and the relay is not
@@ -512,8 +518,10 @@ newer devices itself: only the vendor's licence revision removes it then.
   before it learned of the signer's removal. In a page the relay serves, a removal anywhere in
   the page counts against its signer (the relay orders the page); the till's own kept notices are
   judged in the order it took them. In a key handoff chain, such a notice counts when a **later**
-  link carries its signer's removal (the chain's order), and a link may then leave its device out
-  or not; a device never locks on a notice signed by a device it knows was removed. **The
+  link carries its signer's removal and the link carrying the notice was made by another device
+  that is not known to be removed (the chain's order shows when that maker held it; a link made by
+  the signer itself shows nothing, #135 review M1). An earlier link may then leave the device of
+  an ignored notice out or not; the final link may not leave it out (#135 review S2); a device never locks on a notice signed by a device it knows was removed. **The
   trade-off** (chosen over recording every signed removal in the signer's own ledger, which would
   order them for good but needs a new system op on every removal path): an honest removal made by
   a device that was itself removed later, which a till first sees together with or after that

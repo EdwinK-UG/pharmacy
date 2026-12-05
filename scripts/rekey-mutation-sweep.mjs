@@ -611,8 +611,8 @@ const MUTATIONS = [
   [
     'chain: an earlier notice counts when a later link carries its signer removal',
     REKEY,
-    'return ctx.removed(d, k) && !removedIn.slice(i + 1).some((s) => s.has(key));',
-    'return ctx.removed(d, k);',
+    'return !(honestMaker && removedIn.slice(i + 1).some((s) => s.has(key)));',
+    'return true;',
   ],
   [
     'chain: a notice after an earlier link removed its signer is ignored',
@@ -627,6 +627,24 @@ const MUTATIONS = [
     'removed: ctx.removed,',
   ],
   ['app: never locks on a notice by a removed signer', SERVICE, 'if (removed) return null;', ''],
+  [
+    'chain: the final link may not leave out an ignored notice’s device',
+    REKEY,
+    'return tipIgnored.has(key) && !tipTo.has(key);',
+    'return false;',
+  ],
+  [
+    'chain: the order counts only a link by a device not known to be removed',
+    REKEY,
+    'const honestMaker = maker !== null && !ctx.removed(md as string, mk as string);',
+    'const honestMaker = maker !== null;',
+  ],
+  [
+    'transport: chain order only from a link by a device not known to be removed',
+    TRANSPORT,
+    'const honestMaker = maker !== undefined && !this.isRemovedKey(maker.deviceId, maker.pubKey);',
+    'const honestMaker = maker !== undefined;',
+  ],
 ];
 
 const read = (f) => readFileSync(join(root, f), 'utf8');
