@@ -226,7 +226,7 @@ export function CameraScanButton({
         onClick={() => setOpen(true)}
       >
         <Icon name="camera" size={18} />
-        <span className={iconOnlyOnPhone ? 'ds-hide-phone' : undefined}>{label}</span>
+        <span className={iconOnlyOnPhone ? 'ds-hide-xs' : undefined}>{label}</span>
       </Button>
       {open && <CameraScanner onDetected={onDetected} onClose={close} />}
     </>

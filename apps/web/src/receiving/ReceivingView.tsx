@@ -1809,7 +1809,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           <label className="block text-xs font-medium text-slate-600 mb-1">
             Scan-to-Tick (GS1 / Barcode)
           </label>
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
             <input
               type="text"
               data-testid="grn-scan-tick"
@@ -1828,12 +1828,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   handleScanToTick(scanTickInput);
                 }
               }}
-              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs max-sm:min-w-0 max-sm:flex-1"
             />
             <CameraScanButton
               size="sm"
               testId="grn-scan-camera"
-              className="w-full"
+              className="w-full max-sm:w-auto max-sm:shrink-0"
+              iconOnlyOnPhone
               label="Scan with camera"
               onDetected={(text) => handleScanToTick(text)}
             />
