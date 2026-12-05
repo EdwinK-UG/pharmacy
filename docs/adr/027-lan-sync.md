@@ -291,7 +291,7 @@ the LAN, and provisional**:
   - *LAN* notices are the ones a LAN relay serves. They bound that key **only on that LAN relay**,
     and live in that LAN transport's memory and beside the hub record (device-local storage, outside
     the ledger: `sync_local` travels in backups, so a LAN notice kept there would come back after a
-    restore). The LAN transport is built **without** the `onNotice` hook (only the cloud transport
+    restore). The LAN transport is built **without** the `onNotices` hook (only the cloud transport
     saves to the global set), and with `replaceNotices`. It is given the global notices as
     `savedNotices`, read-only: they are fixed bounds that no page replaces, so a hub cannot lift a
     global bound by leaving it out.
