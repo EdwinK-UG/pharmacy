@@ -13,8 +13,9 @@ import {
   memoryStateStore,
   type CloudSyncTransport,
 } from '../cloud/transport.js';
+import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
 import { SyncEngine } from '../engine.js';
-import { lanBaseUrl } from './hub.js';
+import { lanBaseUrl, memoryHubStore, memoryMarks } from './hub.js';
 import { NotProxiedError, lanProxyFetch } from './proxy-client.js';
 import { LAN_PROXY_PREFIX, checkCloudOrigin, proxiedTarget } from './proxy.js';
 import { lanClient, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
@@ -28,6 +29,7 @@ import {
   roundAll,
   seed,
   sell,
+  stock,
   till,
   type Till,
 } from './tills.testkit.js';
@@ -458,5 +460,72 @@ describe('what the hub passes on, and what it refuses (P1, P4)', () => {
     expect(checkCloudOrigin('https://cloud.test/v1/')).toBe('https://cloud.test');
     expect(proxiedTarget(`${LAN_PROXY_PREFIX}/push`, '')).toMatchObject({ method: 'POST' });
     expect(proxiedTarget(`${LAN_PROXY_PREFIX}/constructor`, '')).toBeNull();
+  });
+});
+
+describe('a cloud rekey restarts the local network under the new key (#128 review N14)', () => {
+  it('the hub started under the new key starts a new epoch; tills on the new key keep in step; the old key is refused', async () => {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const store = memoryHubStore();
+    const marks = memoryMarks();
+    const nowhere = new Switchable(newHub(ph));
+    nowhere.up = false;
+    const hub1 = new Switchable(newHub(ph, { store, marks }));
+    const pc = await till(ph, pcKey, hub1, nowhere);
+    const phone = await till(ph, phoneKey, hub1, nowhere, T0 + 111);
+    await seed(pc);
+    await openShift(pc);
+    await roundAll([pc, phone], 'lan');
+    await roundAll([pc, phone], 'lan');
+    await openShift(phone);
+    await sell(phone, 'prod-a', 2);
+    await roundAll([pc, phone], 'lan');
+    await roundAll([pc, phone], 'lan');
+    expect(await stock(pc, 'b-prod-a')).toBe(98);
+    const oldEpoch = (await hub1.hub.heads()).epoch;
+
+    // The pharmacy's key changes (a removal's handoff, on the cloud): the app starts the LAN again
+    // under the new key, on the same hub file and the same ledgers.
+    const syncKey = newSyncKey();
+    const rekeyed: TestPharmacy = {
+      ...ph,
+      syncKey,
+      kid: (await deriveSyncKeys(syncKey, ph.licence().licenceId)).kid,
+    };
+    hub1.up = false;
+    const hub2 = new Switchable(newHub(rekeyed, { store, marks }));
+    const pc2 = await till(rekeyed, pcKey, hub2, nowhere, T0 + 5_000, {}, {}, pc);
+    const phone2 = await till(rekeyed, phoneKey, hub2, nowhere, T0 + 5_111, {}, {}, phone);
+    // Same tills: their receipt numbers carry on.
+    pc2.n = pc.n;
+    phone2.n = phone.n;
+    // Nothing sealed under the old key is served: a new, empty epoch.
+    const fresh = await hub2.hub.heads();
+    expect(fresh.epoch).not.toBe(oldEpoch);
+    expect(fresh.devices).toEqual({});
+    // Each till sends its own chain again under the new key, and they stay in step.
+    await roundAll([pc2, phone2], 'lan');
+    await roundAll([pc2, phone2], 'lan');
+    await sell(phone2, 'prod-a', 3);
+    await sell(pc2, 'prod-b', 1);
+    await roundAll([pc2, phone2], 'lan');
+    await roundAll([pc2, phone2], 'lan');
+    for (const t of [pc2, phone2]) {
+      expect(await stock(t, 'b-prod-a')).toBe(95);
+      expect(await stock(t, 'b-prod-b')).toBe(99);
+      expect(await t.lan.pendingCount()).toBe(0);
+    }
+    const heads = await hub2.hub.heads();
+    expect(heads.devices['dev-phone']).toBeGreaterThan(0);
+    expect(heads.devices['dev-pc']).toBeGreaterThan(0);
+    // A till still on the old key is refused by the restarted hub: its proofs name the old key's
+    // relay, so they do not verify (it pairs again).
+    const phoneOld = await till(ph, phoneKey, new Switchable(hub2.hub), nowhere, T0 + 9_000);
+    await expect(phoneOld.lan.syncOnce()).rejects.toMatchObject({
+      status: 401,
+      code: 'licence_invalid',
+    });
+    expect((await hub2.hub.heads()).epoch).toBe(heads.epoch);
   });
 });

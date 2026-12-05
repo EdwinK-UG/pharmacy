@@ -198,6 +198,8 @@ interface Meta {
   hashes: Record<string, string>;
   usedBytes: number;
   deviceBytes: Record<string, number>;
+  /** The sync key id the epoch's batches are sealed under (a rekey starts a new epoch). */
+  kid?: string;
 }
 
 interface BatchRow {
@@ -368,6 +370,7 @@ export class LanHub {
    */
   async handle(request: Request, ctx: { challenge: string }): Promise<Response> {
     try {
+      await this.underThisKey();
       return await this.route(request, ctx.challenge);
     } catch {
       return fail(500, 'server', 'The local relay failed');
@@ -475,6 +478,27 @@ export class LanHub {
   /** Whether the hub has stopped taking batches (two full-hub rollovers within the guard). */
   async isStopped(): Promise<boolean> {
     return (await this.markJson<{ stopped?: boolean }>(MARK.rollover, {})).stopped === true;
+  }
+
+  private keyed: Promise<void> | null = null;
+
+  /**
+   * The hub file's batches are sealed under the sync key the hub runs with (ADR-026 key handoff,
+   * #128 review N14): a file of another key (the pharmacy's key changed since, and the hub was
+   * started again under the new one) cannot be served, so it starts a new, empty epoch. Each till
+   * then sends its own chain again under the new key; a till still on the old key gets `wrong_key`.
+   * Checked once per hub, before anything reads the file.
+   */
+  private underThisKey(): Promise<void> {
+    this.keyed ??= (async () => {
+      const m = await this.opts.store.get<Meta>('m');
+      if (!m || m.kid === this.opts.kid) return;
+      await this.rollover({ seeded: false, reason: 'rekey' });
+    })().catch((e: unknown) => {
+      this.keyed = null;
+      throw e;
+    });
+    return this.keyed;
   }
 
   /** The owner starts the local network afresh: an empty file, and batches taken again. */
@@ -786,6 +810,7 @@ export class LanHub {
       hashes: {},
       usedBytes: 0,
       deviceBytes: {},
+      kid: this.opts.kid,
     };
     await store.put('m', fresh);
     return fresh;
@@ -1004,6 +1029,7 @@ export class LanHub {
   }
 
   async heads(): Promise<HeadsResponse> {
+    await this.underThisKey();
     const meta = await this.meta();
     return {
       head: formatCursor(meta.epoch, meta.head),
@@ -1118,6 +1144,7 @@ export class LanHub {
    * (never dropped) and the hub starts a new epoch, seeded with the batches that cover none.
    */
   async learnErasure(ranges: ReadonlyArray<readonly [string, number, number]>): Promise<void> {
+    await this.underThisKey();
     const rec = await this.markJson<ErasedRecord>(MARK.erased, {});
     let added = false;
     for (const [device, from, to] of ranges) {
@@ -1142,7 +1169,7 @@ export class LanHub {
    */
   private async rollover(o: {
     seeded: boolean;
-    reason: 'full' | 'erasure' | 'owner';
+    reason: 'full' | 'erasure' | 'owner' | 'rekey';
   }): Promise<boolean> {
     while (this.rolling) {
       // An erasure waits for a rollover in progress, then purges anyway.
@@ -1182,6 +1209,7 @@ export class LanHub {
         hashes: {},
         usedBytes: 0,
         deviceBytes: {},
+        kid: this.opts.kid,
       };
       const blocked = new Set<string>();
       if (o.seeded) {
