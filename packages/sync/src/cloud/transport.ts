@@ -123,6 +123,13 @@ export interface CloudTransportOptions {
     purpose: string;
     binding(method: string, pathAndQuery: string, body: Uint8Array): Promise<string>;
   };
+  /**
+   * The relay's removal notices replace this till's on every pull page and refusal, instead of
+   * adding up (ADR-027 M7: a LAN hub's set, provisional ones included, is only as good as the
+   * hub's latest word). The licence's bounds and `savedNotices` (the till's global notices) always
+   * stay; give no `onNotices`, so what the relay serves is never kept as global.
+   */
+  replaceNotices?: boolean;
 }
 
 /**
@@ -202,6 +209,19 @@ export class SyncHttpError extends Error {
   }
 }
 
+/**
+ * A LAN relay refused this device as removed (ADR-027 M6): "refused on this local network", never
+ * the cloud's word. A `SyncHttpError` (code `device_removed`) with its own name, so nothing that
+ * locks on the cloud's refusal (which matches `name === 'SyncHttpError'`) ever matches it.
+ */
+export class LanDeviceRefusedError extends SyncHttpError {
+  readonly lan = true;
+  constructor(status: number, message: string, notice?: unknown) {
+    super(status, 'device_removed', message, undefined, undefined, notice);
+    this.name = 'LanDeviceRefusedError';
+  }
+}
+
 /** A batch that cannot be opened or verified; `cursor` lets the caller decide to skip it. */
 export class SyncBatchError extends Error {
   constructor(
@@ -231,6 +251,15 @@ interface Ready {
    * owners' removal notices this till verified (ADR-026).
    */
   bounds: Map<string, { lastSeq: number; lastHash: string }>;
+  /** The bounds that stay when notices are replaced: the licence's, then `savedNotices`'. */
+  licenceBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
+  /** The notices that stay when notices are replaced (`savedNotices`). */
+  fixedNotices: ReadonlyMap<string, RemovalNotice>;
+  /**
+   * With `replaceNotices`: per key, the notice the relay enforces (the first it served for that
+   * key) in its last served set (null before any).
+   */
+  served: ReadonlyMap<string, RemovalNotice> | null;
   /** The licence the notices are checked against. */
   licence: Pick<Licence, 'licenceId' | 'devices'>;
   /** Owners' removal notices verified against `licence`, by `deviceId|pubKey`. */
@@ -387,7 +416,8 @@ export class CloudSyncTransport implements SyncTransport {
       deviceId: input.deviceId,
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
-      bounds: new Map(
+      bounds: new Map(),
+      licenceBounds: new Map(
         (input.removedBounds ?? [])
           // A device the current licence lists with that key again was added back: unbounded.
           .filter(
@@ -400,12 +430,17 @@ export class CloudSyncTransport implements SyncTransport {
       ),
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
+      fixedNotices: new Map(),
+      served: null,
       ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
     };
+    this.r.bounds = new Map(this.r.licenceBounds);
     // Notices kept from earlier sessions: enforced at once, not saved again.
     await this.applyRemovalNotices(input.savedNotices ?? [], false);
+    this.r.licenceBounds = new Map(this.r.bounds);
+    this.r.fixedNotices = new Map(this.r.notices);
     this.lastBeaconAt = null;
     this.beaconLoaded = false;
     this.outbox = [];
@@ -468,6 +503,66 @@ export class CloudSyncTransport implements SyncTransport {
       // Not kept: offered again on the next pull (the bounds stay enforced meanwhile).
       for (const n of fresh) this.r.notices.delete(`${n.deviceId}|${n.pubKey}`);
     }
+  }
+
+  /**
+   * Replaces the notices this till holds with `list` (the relay's whole current set): bounds from
+   * notices no longer listed are lifted; the licence's stay. With `replaceNotices` only.
+   */
+  private async replaceRemovalNotices(list: readonly unknown[]): Promise<void> {
+    const served = new Map<string, RemovalNotice>();
+    for (const item of list) {
+      const v = verifyRemovalNotice(item, this.r.licence);
+      const key = v.ok ? `${v.notice.deviceId}|${v.notice.pubKey}` : null;
+      if (v.ok && key !== null && !served.has(key)) served.set(key, v.notice);
+    }
+    this.r.served = served;
+    this.r.notices = new Map(this.r.fixedNotices);
+    this.r.bounds = new Map(this.r.licenceBounds);
+    await this.applyRemovalNotices(list);
+  }
+
+  /**
+   * With `replaceNotices`: the fixed (global) notices the relay's last served set lacks, all of
+   * them before its first page. A till presents these before it pulls (ADR-027 M9).
+   */
+  fixedNoticesMissingFromRelay(): RemovalNotice[] {
+    const served = this.r.served;
+    // Counted as served only when the relay enforces this very notice, or a bound at or below it
+    // (review M-1): another notice for the key with a higher bound still leaves it missing.
+    const covers = (s: RemovalNotice | undefined, f: RemovalNotice) =>
+      !!s &&
+      (s.sig === f.sig ||
+        s.lastSeq < f.lastSeq ||
+        (s.lastSeq === f.lastSeq && s.lastHash === f.lastHash));
+    return [...this.r.fixedNotices.entries()]
+      .filter(([key, f]) => !covers(served?.get(key), f))
+      .map(([, n]) => n);
+  }
+
+  /** The fixed (global) notices this till holds (the LAN maps any `beyond_removal` to them). */
+  fixedNotices(): RemovalNotice[] {
+    return [...this.r.fixedNotices.values()];
+  }
+
+  /**
+   * Presents removal notices to a relay that takes them at `path` (a LAN hub's `POST notices`, at
+   * most 16 a call). Returns how many it took.
+   */
+  async presentRemovalNotices(path: string, notices: readonly unknown[]): Promise<number> {
+    const body = new TextEncoder().encode(JSON.stringify({ notices: notices.slice(0, 16) }));
+    const r = (await (await this.send('POST', path, body, 1)).json()) as { accepted?: unknown };
+    return typeof r.accepted === 'number' ? r.accepted : 0;
+  }
+
+  private servedLicenceJson: string | null = null;
+
+  /**
+   * The licence the relay last served (a LAN hub serves its newest with each page and with an
+   * old-revision refusal), as sent: NOT verified. `newerServedLicence` checks it.
+   */
+  servedLicence(): string | null {
+    return this.servedLicenceJson;
   }
 
   /** The owners' removal notices this till holds, verified (for the Devices screen). */
@@ -682,18 +777,27 @@ export class CloudSyncTransport implements SyncTransport {
     if (res.ok) return res;
     let err: SyncErrorBody['error'] | undefined;
     try {
-      err = ((await res.json()) as SyncErrorBody).error;
+      const b = (await res.json()) as SyncErrorBody & { removals?: unknown; licence?: unknown };
+      err = b.error;
+      // A hub gives a till on an older revision the newest it holds (unverified here).
+      if (typeof b.licence === 'string' && b.licence.length <= 64 * 1024) {
+        this.servedLicenceJson = b.licence;
+      }
+      // A refusal from a hub carries its whole notice set (ADR-027 M7).
+      if (this.opts.replaceNotices && Array.isArray(b.removals) && this.ready) {
+        await this.replaceRemovalNotices(b.removals);
+      }
     } catch {
       err = undefined;
     }
-    throw new SyncHttpError(
-      res.status,
-      err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request'),
-      err?.message ?? `The sync server answered ${String(res.status)}`,
-      err?.high,
-      err?.highHash,
-      err?.notice,
-    );
+    const code = err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request');
+    const message = err?.message ?? `The sync server answered ${String(res.status)}`;
+    // A LAN relay's "removed" means only "refused on this local network": its own type, so the
+    // app can never take it for the cloud's word and lock the till (ADR-027 M6).
+    if (this.opts.replaceNotices && code === 'device_removed') {
+      throw new LanDeviceRefusedError(res.status, message, err?.notice);
+    }
+    throw new SyncHttpError(res.status, code, message, err?.high, err?.highHash, err?.notice);
   }
 
   /** `once` with retries and backoff for network errors, 429 and 5xx. */
@@ -995,9 +1099,16 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
-    const res = (await (await this.send('GET', q)).json()) as PullResponse;
+    const res = (await (await this.send('GET', q)).json()) as PullResponse & { licence?: unknown };
+    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
+      this.servedLicenceJson = res.licence;
+    }
     // Before the batches: a notice bounds the removed key's ops in this very page.
-    if (Array.isArray(res.removals)) await this.applyRemovalNotices(res.removals);
+    // With `replaceNotices`, a page without a set leaves the notices as they are (no change).
+    if (Array.isArray(res.removals)) {
+      if (this.opts.replaceNotices) await this.replaceRemovalNotices(res.removals);
+      else await this.applyRemovalNotices(res.removals);
+    }
     this.removalAsk = res.removing ?? null;
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches: OpenedPulled[] = [];
