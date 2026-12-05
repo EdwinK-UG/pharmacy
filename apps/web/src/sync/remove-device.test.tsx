@@ -9,6 +9,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import {
   generateDeviceKeyPair,
+  removalCode,
   signRemovalAsk,
   signRemovalNotice,
   verifyLicence,
@@ -27,6 +28,7 @@ import {
   RelayBehindError,
   removalOutcomeText,
   removeDeviceFlow,
+  seatCodeText,
   savedRemovalNotices,
   sendRemovalNotice,
   type RemovalFlowApi,
@@ -1167,5 +1169,15 @@ describe('the older device sees the request and can cancel, even while its sync 
       await cancelWithOwnerPin({ auth, cancel, dispatch, request: req, pin: '2468', now: clock }),
     ).toBe('none');
     expect(dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe('the removal code the owner gives DawaTill (part b)', () => {
+  it("names the notice by the same code the vendor's tool lists", () => {
+    const notice = { sig: 'made-up-signature-for-a-test' };
+    expect(seatCodeText(notice)).toBe(
+      `To free its seat, give DawaTill this code: ${removalCode(notice)}`,
+    );
+    expect(removalCode(notice)).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
   });
 });

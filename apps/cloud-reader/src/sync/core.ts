@@ -17,9 +17,12 @@ import {
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
+  REMOVAL_QUEUE_MS,
   REMOVAL_REQUEST_TTL_MS,
   REMOVAL_UNSEEN_FALLBACK_MS,
   REMOVAL_WAIT_MS,
+  removalSuperseded,
+  type Licence,
 } from '@dawa/licensing';
 import type { UsageStore } from '../usage.js';
 
@@ -286,6 +289,8 @@ interface RemovalRow {
   pubKey: string;
   /** The notice as the signing device sent it (tills verify it themselves). */
   json: string;
+  /** When this relay took it (ms): the vendor's queue keeps it `REMOVAL_QUEUE_MS` from then. */
+  at?: number;
 }
 
 /** `Y:<deviceId>`: the owner asked this device to send everything before it is removed. */
@@ -1533,7 +1538,7 @@ export class TenantSyncCore {
           hash,
         );
       }
-      await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json });
+      await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json, at: now });
       // Requests this device made lapse with it (a removed thief's request leaves no banner).
       const made = [...(await tx.list<RemovalRequestRow>({ prefix: 'W:' }))]
         .filter(([, r]) => r.by === notice.deviceId)
@@ -1705,6 +1710,75 @@ export class TenantSyncCore {
   async removalNoticeOf(device: string, pubKey?: string): Promise<string | null> {
     const row = await this.store.get<RemovalRow>(`X:${device}`);
     return row !== undefined && (pubKey === undefined || row.pubKey === pubKey) ? row.json : null;
+  }
+
+  /**
+   * The vendor's queue for this pharmacy (ADR-026, part b): the owners' removal notices whose
+   * device, with that key, the newest licence still lists (its seat is not freed yet), taken less
+   * than `REMOVAL_QUEUE_MS` ago, with that licence. A device the vendor's revision dropped (or
+   * re-added under a new key) has left the queue. The vendor's CLI checks all of it again.
+   */
+  async pendingRemovals(now: number): Promise<{
+    licence: string | null;
+    pending: Array<{ deviceId: string; pubKey: string; notice: string; removedAt: number }>;
+  }> {
+    const licence = await this.newestLicence();
+    const listed = new Set<string>();
+    let devices: Licence['devices'] = [];
+    try {
+      const l = licence ? (JSON.parse(licence) as { devices?: Licence['devices'] }) : null;
+      devices = l?.devices ?? [];
+      for (const d of devices) listed.add(`${d.deviceId}|${d.pubKey}`);
+    } catch {
+      // An unreadable licence lists nothing: nothing is pending.
+    }
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    const pending: Array<{ deviceId: string; pubKey: string; notice: string; removedAt: number }> =
+      [];
+    for (const [key, row] of rows) {
+      const deviceId = key.slice(2);
+      if (row.at === undefined || now - row.at >= REMOVAL_QUEUE_MS) continue;
+      if (!listed.has(`${deviceId}|${row.pubKey}`)) continue;
+      // An earlier cycle's notice of a device the vendor added back since.
+      try {
+        const n = JSON.parse(row.json) as { deviceId: string; pubKey: string; at: string };
+        if (removalSuperseded(n, { devices })) continue;
+      } catch {
+        continue;
+      }
+      pending.push({ deviceId, pubKey: row.pubKey, notice: row.json, removedAt: row.at });
+    }
+    return { licence, pending };
+  }
+
+  /**
+   * Deletes the removals of devices this licence lists again, with the same key, activated after
+   * the notice (`removalSuperseded`): the vendor added the device back, so the relay takes it again
+   * and its old notice is no longer served or queued (#123 review S2). The tills drop it the same
+   * way (`verifyRemovalNotice`).
+   */
+  async dropSupersededRemovals(licence: Pick<Licence, 'devices'>): Promise<void> {
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    const drop: string[] = [];
+    for (const [key, row] of rows) {
+      try {
+        const n = JSON.parse(row.json) as { deviceId: string; pubKey: string; at: string };
+        if (removalSuperseded(n, licence)) drop.push(key);
+      } catch {
+        // Unreadable: leave it (it blocks only that key).
+      }
+    }
+    if (drop.length > 0) await this.store.delete(drop);
+  }
+
+  /** `Q`: this pharmacy is in the vendor's queue index (so it is taken out only once). */
+  async queuedForVendor(): Promise<boolean> {
+    return (await this.store.get<boolean>('Q')) === true;
+  }
+
+  async setQueuedForVendor(queued: boolean): Promise<void> {
+    if (queued) await this.store.put<boolean>('Q', true);
+    else await this.store.delete('Q');
   }
 
   /** Where a removal of this device stands: removed (with the notice), waiting, or none. */

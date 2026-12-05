@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from 'zod';
 import { canonicalJson } from './canonical.js';
 import { fromBase64Url, signBytes, toBase64Url, verifyBytes } from './keys.js';
@@ -119,6 +120,25 @@ export function mayRemoveDevice(
   return waited >= REMOVAL_WAIT_MS ? { ok: true } : { ok: false, reason: 'wait_not_over' };
 }
 
+/**
+ * A notice is superseded when the licence lists its device with that key as activated more than a
+ * day after the notice was signed: the vendor added the device back since (#123 review S2). The day
+ * of slack keeps a removal made right after an activation, by a device whose clock is behind, in
+ * force; a device re-added that quickly stays out until the vendor's revision bounds it.
+ */
+export const REMOVAL_SUPERSEDED_MARGIN_MS = 24 * 60 * 60_000;
+
+export function removalSuperseded(
+  notice: Pick<RemovalNoticeBody, 'deviceId' | 'pubKey' | 'at'>,
+  licence: Pick<Licence, 'devices'>,
+): boolean {
+  const listed = licence.devices.find(
+    (d) => d.deviceId === notice.deviceId && d.pubKey === notice.pubKey,
+  );
+  if (!listed) return false;
+  return Date.parse(listed.activatedAt) > Date.parse(notice.at) + REMOVAL_SUPERSEDED_MARGIN_MS;
+}
+
 export type RemovalNoticeResult =
   | { ok: true; notice: RemovalNotice }
   | {
@@ -127,6 +147,7 @@ export type RemovalNoticeResult =
         | 'malformed'
         | 'wrong_licence'
         | 'bad_signature'
+        | 'superseded'
         | Exclude<RemovalCheck, { ok: true }>['reason'];
     };
 
@@ -156,6 +177,8 @@ export function verifyRemovalNotice(
   if (!verifyBytes(signer.pubKey, noticeBytes(body), sigBytes)) {
     return { ok: false, reason: 'bad_signature' };
   }
+  // An earlier cycle's notice for a device the vendor added back since: it no longer applies.
+  if (removalSuperseded(notice, licence)) return { ok: false, reason: 'superseded' };
   const may = mayRemoveDevice(licence, notice.by, notice, notice.reason, notice);
   return may.ok ? { ok: true, notice } : may;
 }
@@ -252,4 +275,30 @@ export function verifyRemovalAsk(
   }
   const may = mayRemoveDevice(licence, ask.by, ask, ask.reason, ask);
   return may.ok ? { ok: true, ask } : may;
+}
+
+/**
+ * A short code for a removal notice, for the owner to read to DawaTill support (part b): the
+ * vendor's `dawa-licence pending-removals` lists the same code next to each removal it can free the
+ * seat of. It is derived from the notice's signature (unique per notice), so it names one removal
+ * and carries no data. Eight Crockford base-32 characters (no I, L, O, U), shown as `XXXX-XXXX`.
+ */
+export const REMOVAL_CODE_PREFIX = 'dawa-removal-code-v1\n';
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+export function removalCode(notice: Pick<RemovalNotice, 'sig'>): string {
+  const digest = sha256(new TextEncoder().encode(`${REMOVAL_CODE_PREFIX}${notice.sig}`));
+  // 40 bits: the first five bytes, eight characters of five bits each.
+  let bits = 0n;
+  for (let i = 0; i < 5; i += 1) bits = (bits << 8n) | BigInt(digest[i] as number);
+  let out = '';
+  for (let i = 7; i >= 0; i -= 1) out += CROCKFORD[Number((bits >> BigInt(i * 5)) & 31n)];
+  return `${out.slice(0, 4)}-${out.slice(4)}`;
+}
+
+/** A code as typed (any case, spaces, missing dash, O for 0, I or L for 1), or null if not one. */
+export function normaliseRemovalCode(input: string): string | null {
+  const s = input.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(s)) return null;
+  return `${s.slice(0, 4)}-${s.slice(4)}`;
 }

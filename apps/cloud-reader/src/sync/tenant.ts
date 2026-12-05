@@ -16,6 +16,7 @@ import {
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
+  REMOVAL_QUEUE_MS,
   TEST_KEY_ID,
   verifyDeviceProof,
   verifyLicence,
@@ -42,6 +43,13 @@ import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
 export const TENANT_HEADER = 'x-dawa-sync-tenant';
 /** The object name the Worker routed to (also set by the Worker). */
 export const ROUTE_HEADER = 'x-dawa-sync-route';
+/**
+ * Set by the Worker only after it checked a vendor-signed request (and stripped from everything
+ * else it forwards): the vendor's queue of removals (`vendor/removals`).
+ */
+export const VENDOR_FORWARD_HEADER = 'x-dawa-sync-vendor';
+/** KV key of a pharmacy in the vendor's queue index (the object holds the entries themselves). */
+export const QUEUE_KV_PREFIX = 'rmq:';
 
 /** The slice of a Durable Object's `ctx` this class uses (typed here: no Cloudflare types package). */
 export interface SyncSocketLike {
@@ -136,6 +144,8 @@ function removalRefusal(reason: string): string {
       return 'Use Retire this device on the device itself';
     case 'target_not_listed':
       return 'That device is not on this licence';
+    case 'superseded':
+      return 'That removal is from before the device was added back';
     default:
       return `The removal is not valid (${reason})`;
   }
@@ -245,6 +255,13 @@ export class TenantSync {
         return await this.pairingCheck(request, core);
       }
       if (op === 'revision' && request.method === 'POST') return await this.revision(request, core);
+      if (
+        op === 'vendor/removals' &&
+        request.method === 'GET' &&
+        request.headers.get(VENDOR_FORWARD_HEADER) === 'checked'
+      ) {
+        return await this.vendorRemovals(request, core);
+      }
       return await this.authed(request, url, op, core);
     } catch {
       return refuse(500, 'server', 'Sync failed. It will try again.');
@@ -298,7 +315,12 @@ export class TenantSync {
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
-    if (licenceText) await core.rememberLicence(licenceText, who.licence.revision);
+    if (licenceText && (await core.rememberLicence(licenceText, who.licence.revision))) {
+      // A newer revision a till installed: a device it adds back is no longer removed, and the
+      // seats it frees leave the vendor's queue.
+      await core.dropSupersededRemovals(who.licence);
+      await this.dequeueIfFreed(core, request, now);
+    }
     if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
     }
@@ -437,6 +459,10 @@ export class TenantSync {
       }
       const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
       if (!r.ok) return failure(r);
+      // The seat frees only with the vendor's revision: queue it (never for the test licence,
+      // whose devices re-sign it themselves).
+      // A duplicate enqueues again (idempotent): a lost index write is repaired by the retry.
+      if (!who.viaTestKey) await this.enqueueForVendor(core, request, now);
       return reply(200, { notice: JSON.parse(r.notice) as unknown, duplicate: r.duplicate });
     }
     if (op === 'removal/ask' && request.method === 'POST') {
@@ -875,8 +901,65 @@ export class TenantSync {
     if (v.keyId !== TEST_KEY_ID) {
       await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
     }
-    await core.rememberLicence(json, v.licence.revision);
+    if (await core.rememberLicence(json, v.licence.revision)) {
+      await core.dropSupersededRemovals(v.licence);
+      await this.dequeueIfFreed(core, request, now);
+    }
     return reply(200, { revision: v.licence.revision });
+  }
+
+  /** The route this object is (set by the Worker); a test-licence route is never queued. */
+  private vendorRoute(request: Request, core: TenantSyncCore): string | null {
+    const route = request.headers.get(ROUTE_HEADER) ?? routeName(core.tenant, null);
+    return route === routeName(core.tenant, null) ? route : null;
+  }
+
+  /**
+   * Puts this pharmacy in the vendor's queue index (KV, one key per pharmacy, gone after 30 days
+   * by itself): the vendor's CLI lists the index, then asks each object for its entries.
+   */
+  private async enqueueForVendor(core: TenantSyncCore, request: Request, now: number) {
+    const route = this.vendorRoute(request, core);
+    if (route === null) return;
+    // The index first: if it fails, the removal answers 500 and the app's retry (a duplicate)
+    // writes it again; `Q` is set only once the index holds the pharmacy.
+    await this.env.USAGE?.put(
+      `${QUEUE_KV_PREFIX}${route}`,
+      JSON.stringify({ tenant: core.tenant, route, at: now }),
+      { expirationTtl: Math.ceil(REMOVAL_QUEUE_MS / 1000) },
+    );
+    await core.setQueuedForVendor(true);
+  }
+
+  /**
+   * Takes the pharmacy out of the index once no removal waits for its seat. The index key goes
+   * first, then `Q`; a removal taken meanwhile (the object lets requests in during the KV write)
+   * is found by the check after and put back.
+   */
+  private async dequeueIfFreed(core: TenantSyncCore, request: Request, now: number) {
+    if (!(await core.queuedForVendor())) return;
+    if ((await core.pendingRemovals(now)).pending.length > 0) return;
+    const route = this.vendorRoute(request, core);
+    if (route !== null) await this.env.USAGE?.delete(`${QUEUE_KV_PREFIX}${route}`);
+    await core.setQueuedForVendor(false);
+    if ((await core.pendingRemovals(now)).pending.length > 0) {
+      await this.enqueueForVendor(core, request, now);
+    }
+  }
+
+  /**
+   * The vendor's queue entries of this pharmacy, with its newest licence (the Worker checked the
+   * vendor's signature). The vendor's CLI verifies every part of it again.
+   */
+  private async vendorRemovals(request: Request, core: TenantSyncCore): Promise<Response> {
+    const now = this.now();
+    const { licence, pending } = await core.pendingRemovals(now);
+    if (pending.length === 0) await this.dequeueIfFreed(core, request, now);
+    return reply(200, {
+      tenant: core.tenant,
+      licence,
+      pending: pending.map((p) => ({ ...p, notice: JSON.parse(p.notice) as unknown })),
+    });
   }
 
   /** Tells every other device's socket that there is something new (a cursor, nothing else). */
