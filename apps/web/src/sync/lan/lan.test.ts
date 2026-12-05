@@ -270,6 +270,13 @@ function service(ph: TestPharmacy, l: Ledger, over: Partial<LanContext>): LanSyn
   return s;
 }
 
+/** Waits until `cond` holds (checked every 10 ms), at most `ms`; the caller then asserts it. */
+async function until(cond: () => boolean, ms = 3_000): Promise<void> {
+  for (const end = Date.now() + ms; !cond() && Date.now() < end; ) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 async function addProduct(l: Ledger, productId: string) {
   await l.bus.dispatch(
     {
@@ -529,11 +536,12 @@ describe('LAN sync service (ADR-027)', () => {
     });
     setHubSwitch(true);
     const first = startLanService(ctx({}));
-    await new Promise((r) => setTimeout(r, 50));
+    // Until it serves (a busy runner takes longer than a fixed wait).
+    await until(() => getLanStatus().mode === 'hub');
     expect(getLanStatus().mode).toBe('hub');
     // A settings change restarts it: the first hub's stop is awaited before the second starts.
     const second = startLanService(ctx({}));
-    await new Promise((r) => setTimeout(r, 50));
+    await until(() => shell.stops === 1 && getLanStatus().mode === 'hub');
     expect(shell.stops).toBe(1);
     expect(getLanStatus().mode).toBe('hub');
     // A late round of the stopped service does not touch what the app shows.
