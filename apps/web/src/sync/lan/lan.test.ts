@@ -1085,14 +1085,22 @@ describe('LAN sync service (ADR-027)', () => {
       // Another window's prompt is open: its answer is waited for too (the rule still missing).
       setFirewallDeclined(false);
       const second = service(ph, pc, { shell });
-      const started2 = second.start();
-      await until(() => asked === 2);
-      answer('asking');
-      await new Promise((r) => setTimeout(r, 300));
-      expect(starts).toBe(1);
-      expect(second.status.firewall).toBe('asking');
-      rule = 'allowed'; // the owner said Yes in the other window
-      await started2;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'requestAnimationFrame'] });
+      try {
+        const started2 = second.start();
+        for (let i = 0; i < 100 && asked < 2; i++) await vi.advanceTimersByTimeAsync(10);
+        expect(asked).toBe(2);
+        answer('asking');
+        // The watch looks every 2 s: well past that, the port is still not open.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(starts).toBe(1);
+        expect(second.status.firewall).toBe('asking');
+        rule = 'allowed'; // the owner said Yes in the other window
+        await vi.advanceTimersByTimeAsync(2_000);
+        await started2;
+      } finally {
+        vi.useRealTimers();
+      }
       expect(starts).toBe(2);
       expect(second.status).toMatchObject({ mode: 'hub', firewall: null });
       await second.stop();
@@ -1111,7 +1119,7 @@ describe('LAN sync service (ADR-027)', () => {
       setHubSwitch(false);
       setFirewallDeclined(false);
     }
-  }, 30_000);
+  });
 
   it('the hub turns itself off when the PC joins another network, and says why; a new address on the same network does not (ADR-027 §2a)', async () => {
     const ph = await testPharmacy(['pc-hub01']);
