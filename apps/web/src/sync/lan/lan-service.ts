@@ -55,13 +55,18 @@ import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
+import { LAN_MOVED, holdPageAwake, movedNetwork } from './hub-guard.js';
 import { setHubRoute } from './hub-route.js';
 import {
+  firewallDeclined,
   forgetHub as forgetStoredHub,
   hubFor,
   hubSwitchOn,
+  setFirewallDeclined,
+  hubOffReason,
   setHubSwitch,
   tillsPerAddress,
+  turnHubOffBecause,
 } from './lan-link.js';
 
 export interface LanStatus {
@@ -80,6 +85,11 @@ export interface LanStatus {
   addrs: string[];
   /** A short line for the owner (a refused code, a refusal on the LAN). Never a sync block. */
   problem: string | null;
+  /**
+   * Hub: Windows Firewall and the hub (ADR-027 §2a). `asking`: Windows is asking the owner now;
+   * `declined`: the owner said no (phones may not reach the PC on some networks: "Try again").
+   */
+  firewall: 'asking' | 'declined' | null;
 }
 
 export const LAN_OFF: LanStatus = {
@@ -91,6 +101,7 @@ export const LAN_OFF: LanStatus = {
   link: null,
   addrs: [],
   problem: null,
+  firewall: null,
 };
 
 /** Shown when the LAN refused this device as removed (M6): it is not locked on the LAN's word. */
@@ -393,6 +404,9 @@ export class LanSyncService {
     if (this.stopped) return;
     let connection: LanConnection;
     let hubDeviceId: string;
+    // The hub turned itself off earlier: why, until the owner turns it on again.
+    const offReason = this.shell && !hubSwitchOn() ? hubOffReason() : null;
+    if (offReason) this.publish({ problem: offReason });
     if (this.shell && hubSwitchOn()) {
       const started = await this.startHub().catch((e: unknown) => {
         this.publish({ problem: e instanceof Error ? e.message : String(e) });
@@ -512,7 +526,17 @@ export class LanSyncService {
       setHubSwitch(false);
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
-    const info = await shell.start({ maxSessionsPerIp: tillsPerAddress() });
+    // Before the hub listens: Windows Firewall lets phones reach it on any network (§2a).
+    await this.ensureFirewall(false);
+    if (this.stopped) throw new Error('Stopped');
+    const info = await shell.start({
+      maxSessionsPerIp: tillsPerAddress(),
+      // A new pharmacy or sync key gets a new hub identity (review N4).
+      scope: `${ctx.licence.licenceId}|${this.kid}`,
+    });
+    this.network = info.network ?? null;
+    // While the hub runs the page is never frozen (the shell keeps the PC awake, §2a).
+    this.onStop(holdPageAwake());
     let polling = true;
     // Registered as soon as the shell's hub runs: a stop from here on stops it (M-2).
     this.onStop(async () => {
@@ -753,7 +777,12 @@ export class LanSyncService {
     await this.learnErasures(hub);
     // A purge a stop or a crash cut short is finished, every upkeep (review M-3).
     await hub.heal();
-    if (await this.ownRemoval()) this.turnOffHub();
+    if (await this.ownRemoval()) {
+      this.turnOffHub('This computer was removed from the pharmacy, so the local network is off.');
+      return;
+    }
+    // The PC joined another network than the hub was turned on for (§2a): off, and said why.
+    if (this.shell && (await movedNetwork(this.shell, this.network))) this.turnOffHub(LAN_MOVED);
   }
 
   /** New `patient.erased` ops in this ledger: the ops they scrubbed, as ranges for the hub. */
@@ -784,14 +813,48 @@ export class LanSyncService {
     await marks.set(ERASES_SEEN, JSON.stringify([...seen]));
   }
 
-  private turnOffHub(): void {
-    this.publish({
-      ...LAN_OFF,
-      canHost: true,
-      problem: 'This computer was removed from the pharmacy, so the local network is off.',
+  private turnOffHub(why: string): void {
+    this.publish({ ...LAN_OFF, canHost: true, problem: why });
+    turnHubOffBecause(why);
+    // The stop resets the status: the reason is said again after it, while this service is still
+    // the app's (until a restart replaces it).
+    void this.stop().then(() => {
+      this.status = { ...LAN_OFF, canHost: true, problem: why };
+      if (active === this) show(this.status);
     });
-    void this.stop();
-    setHubSwitch(false);
+  }
+
+  /** The network the hub was started on (its default gateway), when the shell knows it. */
+  private network: string | null = null;
+
+  /**
+   * Windows Firewall lets phones reach the hub on any network, Public included (ADR-027 §2a): when
+   * the rule is missing, a short line says why, then Windows asks once (UAC). Declined: said, with
+   * "Try again"; not asked again by itself. `retry`: the owner pressed "Try again".
+   */
+  private async ensureFirewall(retry: boolean): Promise<void> {
+    const shell = this.shell;
+    if (!shell?.firewallStatus || !shell.allowFirewall) return;
+    const state = await shell.firewallStatus().catch(() => 'unknown' as const);
+    if (state !== 'missing') {
+      if (state === 'allowed') setFirewallDeclined(false);
+      this.publish({ firewall: null });
+      return;
+    }
+    if (firewallDeclined() && !retry) {
+      this.publish({ firewall: 'declined' });
+      return;
+    }
+    this.publish({ firewall: 'asking' });
+    const allowed = await shell.allowFirewall().catch(() => false);
+    setFirewallDeclined(!allowed);
+    this.publish({ firewall: allowed ? null : 'declined' });
+  }
+
+  /** The owner's "Try again" after declining Windows' prompt. */
+  async allowFirewall(): Promise<void> {
+    if (this.stopped) return;
+    await this.ensureFirewall(true);
   }
 
   /** The owner starts a full local network afresh (§1: after the loop guard stopped it). */

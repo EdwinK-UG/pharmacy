@@ -162,7 +162,7 @@ reach the PC:
 | PC and phones on the pharmacy's router or MiFi | Works, unless the router isolates its Wi-Fi clients ("AP isolation", "client isolation", common on guest networks, some MiFi and carrier hotspot defaults) | Turn client isolation off in the router's settings, or use the main (not guest) network, or connect the PC to the router by cable (isolation is usually Wi-Fi to Wi-Fi), or make the PC the hotspot |
 | **The PC is the hotspot** (Windows "Mobile hotspot") | Works whatever the isolation setting: the PC is the access point | `[VALIDATE]` Windows may refuse to start Mobile hotspot with no connection to share; then use a router or a phone hotspot |
 | A phone is the hotspot; the PC and other phones join it | The hotspot phone reaches the PC (it is its gateway). Other phones reach the PC unless the hotspot isolates clients | `[VALIDATE]` per phone, the iPhone in particular; otherwise make the PC the hotspot |
-| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **The installer (already elevated) adds an inbound rule for the app's program and the hub's UDP ports only, scoped to the local subnet, on every profile**, so no admin account and no network-profile change is needed afterwards. `[VALIDATE]` on a real hotspot that is re-created |
+| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **When the owner turns the hub on and the rule is missing, the app says in one line why, then Windows asks once (UAC) to add an inbound rule: this program only, the hub's UDP ports (47820–47823), from the local subnet, on every profile.** The `netsh` text is fixed; its only value is the program's own path (checked to hold no quote). Declined: the hub runs, and the card says phones may not reach it on some networks, with "Try again"; it is not asked again by itself. The installer cannot add it: it installs per user, without elevation. Uninstalling removes the rule where it can (an uninstall without administrator rights cannot). `[VALIDATE]` on a real hotspot that is re-created |
 
 **On an untrusted network** (a café Wi-Fi) the open port is acceptable under these conditions, which
 the hub keeps: it listens only while the hub switch is on; any packet that is not a STUN check
@@ -171,10 +171,21 @@ silently, with no error response, so the port reveals nothing; the parsing befor
 (the STUN header, in the hub crate and str0m) is the only exposure and is fuzzed in `cargo test`.
 Someone who holds a shared link can complete ICE and DTLS, but needs a listed device key for anything
 else, and is rate-capped. The hub turns itself off when the PC joins a **different network** than
-the one it was turned on for, and says why. A network is told by its Windows network profile (the
-network's identity, the SSID on Wi-Fi) and, where there is one, the default gateway's MAC address,
-**not** by the PC's own address: a new DHCP address on the same network keeps the hub on (the
-status shows the new address, and phones need the code again).
+the one it was turned on for, and says why until the owner turns it on again. A network is told by
+its **default gateway**: the gateway's address and, when both the start and now know it, its
+hardware (MAC) address (IP Helper), **not** by the PC's own address: a new DHCP address on the same
+network keeps the hub on (the status shows the new address, and phones need the code again). A
+gateway whose hardware address is hidden (some phone hotspots) or missing from the neighbour table
+is told by its address alone, so the check never turns the hub off on an unknown; a hotspot that
+comes back with a new random hardware address turns it off (the safe direction: the owner turns it
+on again). The Windows network profile name was left out: the gateway is enough, with no COM.
+
+**The hub's identity** (ICE username and password, DTLS certificate) is kept in the app's data
+folder, readable by that Windows user only, so the code tills scanned survives restarts. It belongs
+to one pharmacy and sync key (#130 review N4): a new licence or key gets a new identity, so a device
+removed for leaking the code (followed by a rekey) cannot even complete ICE with the hub any more,
+and the tills scan the new code. An identity file from before this was recorded is kept (no re-scan
+after the update).
 
 **Telling "no hub" from "hub unreachable".** A phone with no stored hub shows "Local network: off"
 and "Scan the code on the PC". With one it shows "not connected" when the hub does not answer; the
@@ -187,10 +198,15 @@ address it stored; when the PC's address changed, the hub's status says so and t
 code again (a paced scan of nearby addresses was considered and left out: it would be slow and look
 like a port scan).
 
-**Sleep and throttling.** The relay's rules run in the webview: the hub window turns Tauri's
-`backgroundThrottling` off, and while the hub is on the app keeps the system awake
-(`SetThreadExecutionState(ES_SYSTEM_REQUIRED)`, screen may sleep). If Windows sleeps anyway (lid
-closed), the hub is simply off until it wakes.
+**Sleep and throttling.** The relay's rules run in the webview. Tauri's `backgroundThrottling` is
+not supported on Windows, so the app window's WebView2 arguments add Chromium's
+`--disable-background-timer-throttling --disable-renderer-backgrounding
+--disable-backgrounding-occluded-windows` (after wry's defaults). WebView2 cannot change them at
+run time, so they apply to the app at all times, hub or not; the till app is meant to stay
+responsive anyway. While the hub is on, the page also holds a Web Lock (Chromium does not freeze a
+page that holds one), and the app keeps the system awake (`SetThreadExecutionState(ES_CONTINUOUS |
+ES_SYSTEM_REQUIRED)` on a thread of its own for as long as the hub runs; the screen may sleep). If
+Windows sleeps anyway (lid closed), the hub is simply off until it wakes.
 
 **Restore and reinstall.** The hub record is device-local, so a restored or reinstalled device knows
 no hub until it scans again. It catches up its own chain from each relay it knows before it writes
@@ -458,9 +474,10 @@ field data shows phones that never get online near an online PC.
   (ADR-026, key handoff) is taken only from the cloud; saving the new key restarts sync, the LAN
   service with it (SyncProvider). The hub file records the key id its batches are sealed under: a
   hub started under another key starts a new, empty epoch before serving (under the hub's lock),
-  and each till sends its own chain again. A device keeps a hub's code signed under a key id it
-  handed off from (the hub's identity survives the change); one that did not follow the handoff is
-  refused ("another sync key") and pairs again.
+  and each till sends its own chain again. The hub gets a new identity under the new key (§2a,
+  #130 N4), so each device scans the PC's new code: a code under a key id it handed off from is
+  refused with "scan the code on the PC again"; a device that did not follow the handoff is refused
+  ("another sync key") and pairs again.
 - **Proxied pushes are counted, not hidden.** A till's status says how many of its waiting changes
   went through the hub PC ("sent through the PC"); they stay counted as waiting until a direct
   round. A hub refusing a push while it rolls over answers `busy` (retried).

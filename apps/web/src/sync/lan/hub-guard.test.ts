@@ -6,6 +6,13 @@ describe('the hub PC page keeps serving (ADR-027 §2a)', () => {
     const on = (id: string | null) => ({ networkIdentity: () => Promise.resolve(id) });
     const started = 'gw 192.168.1.1 aa:bb:cc:dd:ee:ff';
     expect(await movedNetwork(on(started), started)).toBe(false);
+    // The gateway's hardware address unknown on one side (a hotspot hiding it, a lookup that
+    // missed it): the address alone decides.
+    expect(await movedNetwork(on('gw 192.168.1.1'), started)).toBe(false);
+    expect(await movedNetwork(on(started), 'gw 192.168.1.1')).toBe(false);
+    expect(await movedNetwork(on('gw 192.168.43.1'), 'gw 192.168.1.1')).toBe(true);
+    // Not the shell's form: never "moved".
+    expect(await movedNetwork(on('something else'), started)).toBe(false);
     expect(await movedNetwork(on('gw 192.168.1.1 11:22:33:44:55:66'), started)).toBe(true);
     expect(await movedNetwork(on('gw 10.0.0.1'), started)).toBe(true);
     // No network right now (cable out), or a shell that cannot tell: not "moved".

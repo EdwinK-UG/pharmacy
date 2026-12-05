@@ -13,7 +13,10 @@ use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
 
-use crate::lan_host::{network_identity, KeepAwake};
+use crate::lan_host::{allow_through_firewall, firewall_rule_present, network_identity, KeepAwake};
+
+/// The hub binds the first free port of `DEFAULT_PORT..DEFAULT_PORT + HUB_PORTS`.
+const HUB_PORTS: u16 = 4;
 
 /// Events waiting for the page, at most this many bytes (beyond it the oldest messages go).
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
@@ -82,6 +85,64 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// The hub's identity (ICE username and password, DTLS certificate), kept so the code the tills
+/// scanned stays valid across restarts, for one pharmacy and sync key (`scope`, review N4): a new
+/// licence or key (a device removed, perhaps one that leaked the code) gets a new identity, and the
+/// tills scan the new code. Written readable by this user only.
+fn load_identity(file: &std::path::Path, scope: &str) -> Result<Identity, String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let kept = match text.split_once('\n') {
+        // Recorded for a pharmacy and key: kept only for the same.
+        Some((first, rest)) if first.starts_with("scope:") => {
+            if first.strip_prefix("scope:") == Some(scope) {
+                Identity::from_text(rest)
+            } else {
+                None
+            }
+        }
+        // From before scopes were recorded: kept, and recorded now (no re-scan after the update).
+        _ => Identity::from_text(&text),
+    };
+    let id = kept.unwrap_or_else(Identity::generate);
+    let wanted = format!("scope:{scope}\n{}", id.to_text());
+    if text != wanted {
+        write_private(file, &wanted)?;
+    }
+    Ok(id)
+}
+
+fn write_private(file: &std::path::Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    // On Windows the app's data folder is in the user's own profile, which only that user (and
+    // administrators) can read.
+    let mut f = opts.open(file).map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Whether Windows Firewall lets phones reach the hub: `allowed`, `missing`, or `unknown` (not
+/// Windows, or it cannot be told).
+#[tauri::command(async)]
+pub fn lan_firewall_status() -> &'static str {
+    match firewall_rule_present() {
+        Some(true) => "allowed",
+        Some(false) => "missing",
+        None => "unknown",
+    }
+}
+
+/// Adds the firewall rule through one Windows permission prompt; false when the owner declined.
+#[tauri::command(async)]
+pub fn lan_firewall_allow() -> Result<bool, String> {
+    allow_through_firewall(DEFAULT_PORT, HUB_PORTS)
+}
+
 fn info_of(r: &Running) -> HubInfo {
     let port = r.hub.local_addr().port();
     HubInfo {
@@ -105,8 +166,17 @@ pub fn lan_hub_start(
     app: AppHandle,
     state: State<'_, LanState>,
     max_sessions_per_ip: Option<usize>,
+    scope: Option<String>,
 ) -> Result<HubInfo, String> {
     let cap = max_sessions_per_ip.unwrap_or(2).clamp(1, 16);
+    let scope = scope.unwrap_or_default();
+    if scope.len() > 200
+        || !scope
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-|.:".contains(c))
+    {
+        return Err("Not a pharmacy scope".into());
+    }
     let mut guard = state.hub.lock().map_err(|e| e.to_string())?;
     if let Some(r) = guard.as_ref() {
         if r.max_sessions_per_ip == cap {
@@ -125,20 +195,10 @@ pub fn lan_hub_start(
         (*g << 32) | 1
     };
     let file = data_dir(&app)?.join("lan-hub-identity.txt");
-    let identity = match std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|t| Identity::from_text(&t))
-    {
-        Some(id) => id,
-        None => {
-            let id = Identity::generate();
-            std::fs::write(&file, id.to_text()).map_err(|e| e.to_string())?;
-            id
-        }
-    };
+    let identity = load_identity(&file, &scope)?;
     let mut last_err = String::new();
     // The usual port, or the next few when another program holds it.
-    for port in DEFAULT_PORT..DEFAULT_PORT + 4 {
+    for port in DEFAULT_PORT..DEFAULT_PORT + HUB_PORTS {
         let q = queue.clone();
         let config = Config {
             bind: std::net::SocketAddr::from(([0, 0, 0, 0], port)),

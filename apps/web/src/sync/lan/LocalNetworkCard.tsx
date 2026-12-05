@@ -40,6 +40,24 @@ export function LocalNetworkCard() {
           {s.problem}
         </Banner>
       )}
+      {s.firewall === 'asking' && (
+        <p className="text-sm text-fg-2" data-testid="lan-firewall-asking">
+          Windows will ask to let phones reach this computer on the network. Choose Yes.
+        </p>
+      )}
+      {s.firewall === 'declined' && (
+        <Banner tone="low" data-testid="lan-firewall-declined">
+          Windows Firewall was not allowed: phones may not reach this computer on some networks.{' '}
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="lan-firewall-retry"
+            onClick={() => void getLanService()?.allowFirewall()}
+          >
+            Try again
+          </Button>
+        </Banner>
+      )}
       {s.mode === 'hub' && s.problem === LAN_FULL && (
         <Button
           size="sm"
