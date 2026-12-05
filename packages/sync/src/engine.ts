@@ -152,6 +152,8 @@ export class SyncEngine {
    * the confirmed `pushed_seq`. A direct round pushes from the confirmed position again and clears it.
    */
   private provisionalSeq: number | null = null;
+  /** The route `provisionalSeq` came through. */
+  private provisionalVia: Pick<OpRelay, 'push'> | null = null;
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -254,6 +256,13 @@ export class SyncEngine {
   }
 
   private async proxiedPush(via: Pick<OpRelay, 'push'>): Promise<ProxiedPushReport> {
+    // A provisional mark is the word of the route that gave it (review N2): another route (another
+    // hub, or the same hub on a new connection) starts again from the confirmed position, so a
+    // made-up "accepted" from one route never stops this device sending through an honest one.
+    if (via !== this.provisionalVia) {
+      this.provisionalSeq = null;
+      this.provisionalVia = via;
+    }
     const report: ProxiedPushReport = { sent: 0, done: false };
     if ((await unfinishedRestoreIds(this.db)).length > 0) return report;
     const deadline = this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;

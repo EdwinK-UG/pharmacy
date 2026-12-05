@@ -55,6 +55,7 @@ import {
 import {
   TEST_KEY_ID,
   TEST_LICENCE_ID,
+  deviceProofTime,
   evaluateLicence,
   verifyDeviceProof,
   verifyLicence,
@@ -342,7 +343,8 @@ export class LanHub {
   /** Failed authentications per channel (its challenge) this minute. */
   private readonly failedCount = new Map<string, number>();
   /** Channels (by challenge) that made an authenticated request (bounded, oldest forgotten). */
-  private readonly provenChannels = new Set<string>();
+  /** ... and the device that proved each (review N1: a channel carries that device's requests). */
+  private readonly provenChannels = new Map<string, string>();
   /** A rollover in progress: writes wait for it. */
   private rolling: Promise<void> | null = null;
 
@@ -564,10 +566,10 @@ export class LanHub {
     }
     if (!this.provenChannels.has(challenge)) {
       if (this.provenChannels.size >= 4096) {
-        const oldest = this.provenChannels.values().next().value;
+        const oldest = this.provenChannels.keys().next().value;
         if (oldest !== undefined) this.provenChannels.delete(oldest);
       }
-      this.provenChannels.add(challenge);
+      this.provenChannels.set(challenge, who.deviceId);
     }
     if (!this.hit(who.deviceId)) {
       return fail(429, 'rate_limited', 'Too many requests to the local relay. Wait a minute.');
@@ -660,11 +662,17 @@ export class LanHub {
     // (the hub's clock may be wrong offline): the proof's own time stands in for "now" here.
     const proofText = request.headers.get(SYNC_DEVICE_HEADER);
     if (!proofText) return refused(401, 'licence_invalid', 'The request is not signed by a device');
-    const ts = Number(proofText.split('.').at(-4));
+    const ts = deviceProofTime(proofText);
+    if (ts === null) return refused(401, 'licence_invalid', 'The device signature is not valid');
     const bind = await syncRequestBinding(target.method, target.pathAndQuery, body);
     const proof = verifyDeviceProof(proofText, licence, SYNC_PROOF_PURPOSE, ts, bind);
     if (!proof.ok) {
       return refused(401, 'licence_invalid', 'The device signature is not valid');
+    }
+    // Only the device that proved this channel has its own pushes passed on over it (review N1): a
+    // till cannot pass on another device's signed request it got hold of.
+    if (proof.deviceId !== this.provenChannels.get(challenge)) {
+      return refused(403, 'wrong_device', 'A device may only send its own changes');
     }
     if (!this.hit(proof.deviceId)) {
       return fail(429, 'rate_limited', 'Too many requests to the local relay. Wait a minute.');
@@ -713,7 +721,8 @@ export class LanHub {
     if (!proofText) return bad('The request is not signed by a device');
     // No clock window: the proof's own time stands in for "now". Freshness comes from the
     // channel's challenge, which the binding includes.
-    const ts = Number(proofText.split('.').at(-4));
+    const ts = deviceProofTime(proofText);
+    if (ts === null) return bad('The device signature is not valid for this local network');
     const bind = await lanRequestBinding(await this.relay, challenge, method, pathAndQuery, body);
     const proof = verifyDeviceProof(proofText, licence, LAN_PROOF_PURPOSE, ts, bind);
     if (!proof.ok) {

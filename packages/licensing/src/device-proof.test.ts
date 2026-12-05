@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generateDeviceKeyPair } from './activation.js';
-import { createDeviceProof, verifyDeviceProof } from './device-proof.js';
+import { createDeviceProof, deviceProofTime, verifyDeviceProof } from './device-proof.js';
 
 const NOW = Date.UTC(2026, 11, 4, 9);
 const BIND = 'a'.repeat(64);
@@ -26,6 +26,23 @@ const make = (over: Partial<Parameters<typeof createDeviceProof>[0]> = {}) =>
     bind: BIND,
     ...over,
   });
+
+describe('device proof time (#130 review N5)', () => {
+  it('reads the time the proof states, the way the verifier does; null when malformed', () => {
+    expect(deviceProofTime(make())).toBe(NOW);
+    // A device id with dots in it does not shift the fields.
+    expect(deviceProofTime(make({ deviceId: 'dev.with.dots' }))).toBe(NOW);
+    for (const bad of ['', 'a.b.c.d', 'dev.notanumber.nonce.bind.sig', 'dev.12.nonce.bind.sig']) {
+      expect(deviceProofTime(bad), bad).toBeNull();
+    }
+    const proof = make();
+    expect(
+      verifyDeviceProof(proof, licence, 'cloud-read', deviceProofTime(proof) ?? 0, BIND),
+    ).toMatchObject({
+      ok: true,
+    });
+  });
+});
 
 describe('device proof (ADR-022)', () => {
   it('accepts a proof from a listed device and returns its nonce', () => {
