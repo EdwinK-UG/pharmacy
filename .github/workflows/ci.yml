@@ -72,6 +72,44 @@ jobs:
         timeout-minutes: 5
         run: pnpm test:perf
 
+  sync-worker-e2e:
+    # Two devices syncing through the REAL relay Worker (wrangler dev --local, its Durable Objects
+    # in a local SQLite; TEST builds with the built-in test licence, as on staging). No Cloudflare
+    # account or secret is used. Separate from the main E2E so it stays short (a few minutes).
+    name: Sync through the real Worker (E2E)
+    runs-on: ubuntu-24.04
+    needs: verify
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build workspace packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the real-Worker sync E2E
+        run: pnpm test:sync-worker
+
   e2e:
     name: Playwright E2E
     runs-on: ubuntu-24.04

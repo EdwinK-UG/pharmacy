@@ -19,6 +19,9 @@ export default tseslint.config(
       'apps/site/public/theme.js',
       'playwright-report/**',
       'test-results/**',
+      // Local Worker state and bundles (wrangler dev, the real-Worker sync E2E).
+      '**/.wrangler/**',
+      '.wrangler-e2e/**',
     ],
   },
   js.configs.recommended,

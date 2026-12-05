@@ -2,7 +2,7 @@ export const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, GET, PUT, OPTIONS',
   'access-control-allow-headers':
-    'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item, x-dawa-link-join, x-dawa-licence',
+    'content-type, x-dawa-device, x-dawa-link-token, x-dawa-item, x-dawa-link-join, x-dawa-licence, x-dawa-kid',
   'access-control-max-age': '86400',
 } as const;
 

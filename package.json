@@ -25,6 +25,7 @@
     "site:build": "pnpm --filter @dawa/site... build",
     "site:dev": "pnpm --filter @dawa/site dev",
     "test:testbuild": "playwright test -c playwright.testbuild.config.ts",
+    "test:sync-worker": "playwright test -c playwright.sync-worker.config.ts",
     "test:coldstart": "playwright test -c playwright.testbuild.config.ts e2e-testbuild/cold-start.spec.ts",
     "test:demo": "playwright test -c playwright.demo.config.ts",
     "pack:eval": "node scripts/pack-eval.mjs",
