@@ -479,7 +479,7 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
     expect(bare.to.map((r) => r.d)).toEqual(['pc']);
     // The final key is one the tablet never had: how this till knows of the removal is moot.
     const v = await chainCheck([m1, bare], knowsTab);
-    expect(v.ok && v.messages.length).toBe(2);
+    expect(v.ok ? v.messages.length : v).toBe(2);
   });
 
   it('a till that installed the revision dropping both removed devices first still follows (#128 M4)', async () => {
@@ -684,6 +684,75 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
     );
     const { msg } = await handoff({ notices: [phoneGone, elsewhere] });
     expect(msg.notices).toEqual([phoneGone]);
+  });
+});
+
+describe('notices signed by a device known to be removed (removal-notice hardening)', () => {
+  const body = {
+    v: 1 as const,
+    licenceId: LIC,
+    lastSeq: 0,
+    lastHash: '',
+    reason: 'lost' as const,
+    at: new Date(NOW - 60_000).toISOString(),
+  };
+  /** The tablet (older than the phone) removes the phone; the PC removes the tablet. */
+  const phoneByTab = signRemovalNotice(
+    { ...body, deviceId: 'phone', pubKey: keys.phone.publicKeyHex, by: 'tab' },
+    keys.tab.secretKeyHex,
+  );
+  const tabGone = signRemovalNotice(
+    { ...body, deviceId: 'tab', pubKey: keys.tab.publicKeyHex, by: 'pc' },
+    keys.pc.secretKeyHex,
+  );
+  const next = (oldKid: string, notices: RemovalNotice[], removed: (d: string) => boolean) =>
+    buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid,
+      newKey: newSyncKey(),
+      nowMs: NOW,
+      notices,
+      removed,
+      signer: signerOf('pc'),
+    });
+
+  it('an earlier link’s notice counts when a later link carries its signer’s removal (chain order)', async () => {
+    const m1 = (await handoff({ notices: [phoneByTab] })).msg;
+    expect(m1.to.map((r) => r.d)).toEqual(['pc', 'tab']);
+    // The next link removes the tablet and (on its own word) still hands the phone the key.
+    const m2 = await next(m1.newKid, [tabGone], () => false);
+    expect(m2.to.map((r) => r.d)).toEqual(['pc', 'phone']);
+    // This till already knew the tablet was removed: the chain shows the tablet's removal of the
+    // phone came first, so it counts, and the final key must not reach the phone.
+    const knowsTab = { deviceId: 'pc', removed: (d: string) => d === 'tab' };
+    expect(await chainCheck([m1, m2], knowsTab)).toMatchObject({
+      ok: false,
+      reason: 'chain_incomplete',
+    });
+    // No later link carries the tablet's removal: nothing shows the order, so it is ignored.
+    const m2b = await next(m1.newKid, [], (d) => d === 'tab');
+    expect(m2b.to.map((r) => r.d)).toEqual(['pc', 'phone']);
+    expect((await chainCheck([m1, m2b], knowsTab)).ok).toBe(true);
+  });
+
+  it('a notice signed after an earlier link carried its signer’s removal is ignored', async () => {
+    const m1 = (await handoff({ notices: [tabGone] })).msg;
+    // A later link carries the removed tablet's "removal" of the phone, yet hands the phone the
+    // key: the notice says nothing (the tablet was removed first), so the link is not refused.
+    const m2 = await resign(await next(m1.newKid, [], (d) => d === 'tab'), 'pc', {
+      notices: [phoneByTab],
+    });
+    expect(m2.to.map((r) => r.d)).toEqual(['pc', 'phone']);
+    const v = await chainCheck([m1, m2], { deviceId: 'pc' });
+    expect(v.ok ? v.messages.length : v).toBe(2);
+    // The same notice when the tablet's removal comes only in the same link: ignored too.
+    const both = await resign(await next(oldKid, [], () => false), 'pc', {
+      notices: [phoneByTab, tabGone],
+      to: (await next(oldKid, [], (d) => d === 'tab')).to,
+    });
+    expect((await check(both, { deviceId: 'pc' })).ok).toBe(true);
   });
 });
 

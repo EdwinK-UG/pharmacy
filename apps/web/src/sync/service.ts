@@ -734,9 +734,17 @@ export class SyncService {
     const key = this.ownKey();
     if (!signed || !key || input === undefined) return null;
     const v = verifyRemovalNotice(input, signed);
-    return v.ok && v.notice.deviceId === this.deps.deviceId && v.notice.pubKey === key
-      ? v.notice
-      : null;
+    if (!v.ok || v.notice.deviceId !== this.deps.deviceId || v.notice.pubKey !== key) return null;
+    // Signed by a device this one knows was removed: no proof (removal-notice hardening). A
+    // removed key can sign anything, and the relay that serves it is not trusted for order.
+    if (v.notice.by !== v.notice.deviceId) {
+      const signer = signed.devices.find((d) => d.deviceId === v.notice.by);
+      const removed = (this.deps.relay.removalNotices?.() ?? []).some(
+        (n) => n.deviceId === signer?.deviceId && n.pubKey === signer.pubKey,
+      );
+      if (removed) return null;
+    }
+    return v.notice;
   }
 
   /** Notices kept in the ledger, verified again against the licence (bounds for other keys). */

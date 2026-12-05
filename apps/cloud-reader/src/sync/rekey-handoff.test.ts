@@ -492,6 +492,81 @@ describe('key handoff: a lying relay', () => {
   });
 });
 
+describe('removal notices signed by a device known to be removed (hardening)', () => {
+  /** The PC retires itself; a notice "by the PC" removing the tablet (a removed key can sign). */
+  const pcRetired = (at: number) =>
+    signRemovalNotice(
+      {
+        v: 1,
+        licenceId: TENANT,
+        deviceId: 'dev-1',
+        pubKey: device.publicKeyHex,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'retired',
+        by: 'dev-1',
+        at: new Date(at).toISOString(),
+      },
+      device.secretKeyHex,
+    );
+  const tabByPc = (at: number) =>
+    signRemovalNotice(
+      {
+        v: 1,
+        licenceId: TENANT,
+        deviceId: 'dev-3',
+        pubKey: device3.publicKeyHex,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'lost',
+        by: 'dev-1',
+        at: new Date(at).toISOString(),
+      },
+      device.secretKeyHex,
+    );
+  const held = (t: CloudSyncTransport) =>
+    t
+      .removalNotices()
+      .map((n) => n.deviceId)
+      .sort();
+
+  it('a notice by a device this till knows was removed is ignored, wherever the relay puts it', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const now = rig.clock.now;
+    const k0 = newSyncKey();
+    // Known before.
+    const a = await till(rig, 'dev-2', k0);
+    await a.t.applyRemovalNotices([pcRetired(now)]);
+    await a.t.applyRemovalNotices([tabByPc(now)]);
+    expect(held(a.t)).toEqual(['dev-1']);
+    expect(a.t.noticesSignedByRemoved).toBe(1);
+    // In the same page, before or after the removal: the relay's order proves nothing.
+    for (const page of [
+      [tabByPc(now), pcRetired(now)],
+      [pcRetired(now), tabByPc(now)],
+    ]) {
+      const b = await till(rig, 'dev-2', k0);
+      await b.t.applyRemovalNotices(page);
+      expect(held(b.t)).toEqual(['dev-1']);
+    }
+    // Held before the signer's removal was known: kept.
+    const c = await till(rig, 'dev-2', k0);
+    await c.t.applyRemovalNotices([tabByPc(now)]);
+    await c.t.applyRemovalNotices([pcRetired(now)]);
+    expect(held(c.t)).toEqual(['dev-1', 'dev-3']);
+  });
+
+  it('kept notices are judged in the order this till took them', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const now = rig.clock.now;
+    const k0 = newSyncKey();
+    const first = await till(rig, 'dev-2', k0, { notices: [tabByPc(now), pcRetired(now)] });
+    expect(held(first.t)).toEqual(['dev-1', 'dev-3']);
+    const after = await till(rig, 'dev-2', k0, { notices: [pcRetired(now), tabByPc(now)] });
+    expect(held(after.t)).toEqual(['dev-1']);
+  });
+});
+
 describe('key handoff: the relay keeps the key id and the message together', () => {
   it('refuses a key change without its handoff, or with one signed by another device', async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });

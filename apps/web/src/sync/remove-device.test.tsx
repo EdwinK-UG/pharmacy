@@ -181,7 +181,7 @@ describe('a device the owner removed', () => {
       ...(notice !== undefined ? { notice } : {}),
     });
   };
-  async function afterRefusal(notice?: unknown) {
+  async function afterRefusal(notice?: unknown, known: RemovalNotice[] = []) {
     const ph = await ledger(phone.deviceId);
     const marks: number[] = [];
     const off = onRemovedMark(() => marks.push(1));
@@ -192,7 +192,13 @@ describe('a device the owner removed', () => {
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
         signed: licence,
-        relay: { relayId: 'cloud:test', kind: 'cloud', push: refuse, pull: refuse },
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: refuse,
+          pull: refuse,
+          removalNotices: () => known,
+        },
         manual: true,
       });
       sync.start();
@@ -221,6 +227,29 @@ describe('a device the owner removed', () => {
       },
       secret,
     );
+
+  it('never locks on a notice signed by a device it knows was removed (hardening)', async () => {
+    const pcRetired = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: licence.licenceId,
+        deviceId: pc.deviceId,
+        pubKey: pc.pubKey,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'retired',
+        by: pc.deviceId,
+        at: new Date(NOW).toISOString(),
+      },
+      pcKeys.secretKeyHex,
+    );
+    expect(await afterRefusal(removing(), [pcRetired])).toEqual({
+      message: UNPROVEN_REMOVAL_MESSAGE,
+      locked: false,
+    });
+    // The same notice while the PC is not known removed: it locks (as before).
+    expect((await afterRefusal(removing())).locked).toBe(true);
+  });
 
   it('locks only on a signed notice for its own key (M1)', async () => {
     expect(await afterRefusal(removing())).toEqual({

@@ -87,6 +87,9 @@ export interface SyncStateStore {
  * current key only, by key id, so it outlives the relay id).
  */
 export const KEY_REMOVALS_STATE = 'cloud.keyRemovals.v1';
+
+/** One notice, whatever key it is held under (its signature). */
+const noticeId = (n: RemovalNotice) => n.sig;
 /** At most this many removals travel in a pairing code (#131 review S4). */
 export const MAX_INHERITED_REMOVALS = 16;
 
@@ -518,7 +521,8 @@ export class CloudSyncTransport implements SyncTransport {
     };
     this.r.bounds = new Map(this.r.licenceBounds);
     // Notices kept from earlier sessions: enforced at once, not saved again.
-    await this.applyRemovalNotices(input.savedNotices ?? [], false);
+    // In the order this till took them: a notice taken before its signer's removal stays.
+    await this.applyRemovalNotices(input.savedNotices ?? [], false, { ordered: true });
     this.r.licenceBounds = new Map(this.r.bounds);
     this.r.fixedNotices = new Map(this.r.notices);
     this.lastBeaconAt = null;
@@ -562,27 +566,47 @@ export class CloudSyncTransport implements SyncTransport {
    * this till's licence (signed by a listed device, allowed to remove that one) bounds the removed
    * key from now on, exactly like a licence bound. Anything else is ignored: a notice whose
    * device the licence no longer lists is superseded by the licence's own bound.
+   *
+   * A notice signed by a device this till knows was removed is ignored too, unless this till
+   * already held it (removal-notice hardening): a removed key can sign anything, and a relay
+   * that serves it is not trusted for order. "Known" includes a removal in the same list, whatever
+   * its place in it (the relay orders the list). With `ordered` (this till's own kept notices, in
+   * the order it took them), only removals before a notice count against it.
    */
-  async applyRemovalNotices(list: readonly unknown[], save = true): Promise<void> {
-    const fresh: RemovalNotice[] = [];
+  async applyRemovalNotices(
+    list: readonly unknown[],
+    save = true,
+    opts: { ordered?: boolean; held?: ReadonlySet<string> } = {},
+  ): Promise<void> {
+    const verified: RemovalNotice[] = [];
     for (const item of list) {
       const v = verifyRemovalNotice(item, this.r.licence);
-      if (!v.ok) continue;
+      if (v.ok) verified.push(v.notice);
+    }
+    const inList = opts.ordered
+      ? new Set<string>()
+      : new Set(verified.map((n) => `${n.deviceId}|${n.pubKey}`));
+    const fresh: RemovalNotice[] = [];
+    for (const notice of verified) {
       // Dated more than a day ahead of this till's clock: it could never be superseded, so it
       // is not taken (#128 review S7); an honest relay refuses such a notice anyway.
-      if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {
+      if (Date.parse(notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {
         // A till whose own clock is more than a day behind ignores real removals: the app says
         // to set its date and time (#128 review N13).
         this.datedAhead += 1;
         continue;
       }
-      const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
+      const key = `${notice.deviceId}|${notice.pubKey}`;
       if (this.r.notices.has(key)) continue;
-      this.r.notices.set(key, v.notice);
-      if (!this.r.bounds.has(key)) {
-        this.r.bounds.set(key, { lastSeq: v.notice.lastSeq, lastHash: v.notice.lastHash });
+      if (!opts.held?.has(noticeId(notice)) && this.signerRemoved(notice, inList)) {
+        this.signedByRemoved += 1;
+        continue;
       }
-      fresh.push(v.notice);
+      this.r.notices.set(key, notice);
+      if (!this.r.bounds.has(key)) {
+        this.r.bounds.set(key, { lastSeq: notice.lastSeq, lastHash: notice.lastHash });
+      }
+      fresh.push(notice);
     }
     if (!save || fresh.length === 0 || !this.r.onNotices) return;
     try {
@@ -592,6 +616,24 @@ export class CloudSyncTransport implements SyncTransport {
       // Not kept: offered again on the next pull (the bounds stay enforced meanwhile).
       for (const n of fresh) this.r.notices.delete(`${n.deviceId}|${n.pubKey}`);
     }
+  }
+
+  /** Notices ignored because a device this till knows was removed signed them. */
+  private signedByRemoved = 0;
+  get noticesSignedByRemoved(): number {
+    return this.signedByRemoved;
+  }
+
+  /**
+   * Whether the device that signed `notice` (another device's removal) is known here to be
+   * removed: by a notice this till holds, a licence bound, a removal it signed, or `also`.
+   */
+  signerRemoved(notice: RemovalNotice, also: ReadonlySet<string> = new Set()): boolean {
+    if (notice.by === notice.deviceId) return false;
+    const signer = this.r.licence.devices.find((d) => d.deviceId === notice.by);
+    if (!signer) return false;
+    const key = `${signer.deviceId}|${signer.pubKey}`;
+    return this.isRemovedKey(signer.deviceId, signer.pubKey) || also.has(key);
   }
 
   /**
@@ -606,9 +648,11 @@ export class CloudSyncTransport implements SyncTransport {
       if (v.ok && key !== null && !served.has(key)) served.set(key, v.notice);
     }
     this.r.served = served;
+    // Those it held before stay exempt from the signer check: it took them before it knew.
+    const held = new Set([...this.r.notices.values()].map(noticeId));
     this.r.notices = new Map(this.r.fixedNotices);
     this.r.bounds = new Map(this.r.licenceBounds);
-    await this.applyRemovalNotices(list);
+    await this.applyRemovalNotices(list, true, { held });
   }
 
   /**
@@ -1488,8 +1532,20 @@ export class CloudSyncTransport implements SyncTransport {
     }
     for (let i = 0; i < v.messages.length; i += 1) {
       const key = keys[i] as Uint8Array;
-      // The notices that left devices out bound them here too, kept before the switch.
-      await this.applyRemovalNotices((v.messages[i] as RekeyMessage).notices);
+      // The notices that left devices out bound them here too, kept before the switch. One signed
+      // by a device whose removal a LATER link carries was signed before it: taken, whatever this
+      // till learned meanwhile (removal-notice hardening, the chain's order).
+      const link = v.messages[i] as RekeyMessage;
+      const later = new Set(
+        v.messages.slice(i + 1).flatMap((m) => m.notices.map((n) => `${n.deviceId}|${n.pubKey}`)),
+      );
+      const signerKey = (n: RemovalNotice) => {
+        const d = this.r.licence.devices.find((x) => x.deviceId === n.by);
+        return d ? `${d.deviceId}|${d.pubKey}` : '';
+      };
+      await this.applyRemovalNotices(link.notices, true, {
+        held: new Set(link.notices.filter((n) => later.has(signerKey(n))).map(noticeId)),
+      });
       await this.switchKey(
         await deriveSyncKeys(key, this.r.licence.licenceId),
         (v.messages[i] as RekeyMessage).notices,
