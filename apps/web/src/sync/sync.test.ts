@@ -111,6 +111,7 @@ describe('sync status words', () => {
     state: 'idle',
     lastSyncedAt: 1_000_000,
     pending: 0,
+    sentThroughPc: 0,
     offline: false,
     block: null,
     received: 0,

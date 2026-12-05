@@ -113,6 +113,18 @@ export class SyncRoundTimeoutError extends Error {
   }
 }
 
+/**
+ * A push-only round through the hub's cloud proxy (ADR-027 §5): what it sent, and whether
+ * everything went. Nothing in it is a block: an answer through the proxy can be made up (P2), so a
+ * refusal means only "not delivered" and is retried directly.
+ */
+export interface ProxiedPushReport {
+  /** Own ops the proxied relay acknowledged in this round (provisionally). */
+  sent: number;
+  /** Everything this device holds was acknowledged (provisionally). */
+  done: boolean;
+}
+
 export interface SyncPosition {
   pullCursor: string | null;
   pushedSeq: number;
@@ -132,6 +144,16 @@ export class SyncEngine {
   private readonly clock: () => number;
   private deadline: number | null = null;
   private running: Promise<SyncReport> | null = null;
+  private proxying: Promise<ProxiedPushReport> | null = null;
+  /** Rounds and proxied pushes run one at a time (they share the position). */
+  private tail: Promise<unknown> = Promise.resolve();
+  /**
+   * How far a proxied relay acknowledged this device's chain (ADR-027 P2): in memory only, never
+   * the confirmed `pushed_seq`. A direct round pushes from the confirmed position again and clears it.
+   */
+  private provisionalSeq: number | null = null;
+  /** The route `provisionalSeq` came through. */
+  private provisionalVia: Pick<OpRelay, 'push'> | null = null;
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -190,13 +212,113 @@ export class SyncEngine {
    */
   syncOnce(): Promise<SyncReport> {
     if (!this.running) {
-      this.deadline = this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;
-      this.running = this.round().finally(() => {
+      const run = this.tail.then(() => {
+        this.deadline =
+          this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;
+        return this.round();
+      });
+      this.running = run.finally(() => {
         this.running = null;
         this.deadline = null;
       });
+      this.tail = this.running.catch(() => undefined);
     }
     return this.running;
+  }
+
+  /** Own ops sent through the hub's proxy that the cloud has not confirmed yet (P2). */
+  async provisionalCount(): Promise<number> {
+    const { pushedSeq } = await this.position();
+    return Math.max(0, (this.provisionalSeq ?? 0) - pushedSeq);
+  }
+
+  /**
+   * Pushes this device's own ops through `via`, the same cloud reached through the hub PC's proxy
+   * (ADR-027 §5), with no pull (P1). Its acknowledgements are provisional (P2): kept in memory so
+   * the next proxied push carries on from them, never saved as the confirmed position, so
+   * `pendingCount` ("waiting") still counts these ops until a direct round confirms them. Any
+   * refusal or failure through the proxy (a fork, a gap, `device_removed`, a timeout) means only
+   * "not delivered": nothing is thrown or shown, and the next direct round decides. Runs after any
+   * round in progress, never at the same time.
+   */
+  pushThrough(via: Pick<OpRelay, 'relayId' | 'push'>): Promise<ProxiedPushReport> {
+    if (via.relayId !== this.relay.relayId) {
+      return Promise.reject(new Error('The proxied relay is not this engine’s relay'));
+    }
+    if (!this.proxying) {
+      const run = this.tail.then(() => this.proxiedPush(via));
+      this.proxying = run.finally(() => {
+        this.proxying = null;
+      });
+      this.tail = this.proxying.catch(() => undefined);
+    }
+    return this.proxying;
+  }
+
+  private async proxiedPush(via: Pick<OpRelay, 'push'>): Promise<ProxiedPushReport> {
+    // A provisional mark is the word of the route that gave it (review N2): another route (another
+    // hub, or the same hub on a new connection) starts again from the confirmed position, so a
+    // made-up "accepted" from one route never stops this device sending through an honest one.
+    if (via !== this.provisionalVia) {
+      this.provisionalSeq = null;
+      this.provisionalVia = via;
+    }
+    const report: ProxiedPushReport = { sent: 0, done: false };
+    if ((await unfinishedRestoreIds(this.db)).length > 0) return report;
+    const deadline = this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;
+    try {
+      // A follow-up erase is owed before this device's original may leave it (as in a round).
+      await this.finishOwedErasures();
+      for (;;) {
+        const { pushedSeq } = await this.position();
+        const from = Math.max(pushedSeq, this.provisionalSeq ?? 0);
+        const rows = await this.db
+          .selectFrom('ops')
+          .selectAll()
+          .where('device_id', '=', this.deviceId)
+          .where('seq', '>', from)
+          .orderBy('seq', 'asc')
+          .limit(this.pushBatch)
+          .execute();
+        if (rows.length === 0) {
+          report.done = true;
+          return report;
+        }
+        // A restored ledger's placeholders are never sent (the direct round says why).
+        const redacted = await this.db
+          .selectFrom('redacted_ops')
+          .select('op_id')
+          .where(
+            'op_id',
+            'in',
+            rows.map((r) => r.id),
+          )
+          .executeTakeFirst();
+        if (redacted) return report;
+        if (deadline !== null && this.clock() > deadline) return report;
+        const { acceptedSeq, conflict } = await via.push(this.deviceId, rows.map(rowToChained));
+        // Only an answer that moves forward within this device's own chain counts (a mark past
+        // this batch: the cloud held more already, sent through the proxy before a restart);
+        // anything else (a conflict, a mark behind, or past what this ledger holds) is "not
+        // delivered" (P2).
+        if (conflict !== undefined || !Number.isSafeInteger(acceptedSeq) || acceptedSeq <= from) {
+          return report;
+        }
+        if (acceptedSeq > (rows[rows.length - 1]?.seq ?? from)) {
+          const mine = await this.db
+            .selectFrom('ops')
+            .select((eb) => eb.fn.max<number>('seq').as('seq'))
+            .where('device_id', '=', this.deviceId)
+            .executeTakeFirst();
+          if (acceptedSeq > Number(mine?.seq ?? 0)) return report;
+        }
+        report.sent += acceptedSeq - from;
+        this.provisionalSeq = acceptedSeq;
+      }
+    } catch {
+      // Not delivered: every error through the proxy is the hub's word, never acted on (P2, M6).
+      return report;
+    }
   }
 
   private async round(): Promise<SyncReport> {
@@ -254,7 +376,10 @@ export class SyncEngine {
     // before pushing, so this device's original never leaves it (ADR-024 section 6, ADR-025 §2).
     await this.finishOwedErasures();
     try {
-      return await this.push(report);
+      const blocked = await this.push(report);
+      // Direct contact: the cloud's real head decided what was sent; the proxy's word is spent.
+      this.provisionalSeq = null;
+      return blocked;
     } catch (err) {
       if (isErasedOpRefusal(err)) return ERASED_OP_REFUSED;
       throw err;

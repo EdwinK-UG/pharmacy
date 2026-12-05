@@ -197,6 +197,20 @@ jobs:
       - name: Verify spike-enabled dist reaches only allowlisted hosts
         run: pnpm check:dist
 
+      # The local-network E2E (ADR-027) drives the real Rust WebRTC hub through its stdio bridge.
+      - name: Setup Rust (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/lan-hub
+
+      - name: Build the local-network hub bridge
+        run: cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example bridge
+
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 

@@ -106,6 +106,7 @@ export {
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
+  type ProxiedPushReport,
   type SyncPosition,
   type SyncReport,
 } from './engine.js';
@@ -201,6 +202,7 @@ export {
 } from './lan/hub.js';
 export {
   ChannelClosedError,
+  Inbox,
   FRAME_DATA,
   MAX_IN_FLIGHT,
   MAX_ANSWER_BYTES,
@@ -220,6 +222,7 @@ export {
   lanFetch,
   lanLink,
   parseLanLink,
+  validLanRecord,
   signLanLink,
   type LanConnection,
   type LanHubRecord,
@@ -228,6 +231,7 @@ export {
 export {
   createLanTransport,
   headsAgainstLedger,
+  LAN_ENGINE_OPTIONS,
   lanOpRelay,
   newerServedLicence,
   LanRemovalNotTakenError,
@@ -236,4 +240,7 @@ export {
   type HeadMismatch,
   type LanTransportInput,
 } from './lan/transport.js';
+export { servePeers, type PeerEvent, type PeerLink, type PeerServer } from './lan/peers.js';
 export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';
+export { LAN_PROXY_PREFIX, type CloudProxyOptions } from './lan/proxy.js';
+export { NotProxiedError, lanProxyFetch } from './lan/proxy-client.js';

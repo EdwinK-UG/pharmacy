@@ -264,13 +264,19 @@ export class SyncHttpError extends Error {
 
 /**
  * A LAN relay refused this device as removed (ADR-027 M6): "refused on this local network", never
- * the cloud's word. A `SyncHttpError` (code `device_removed`) with its own name, so nothing that
- * locks on the cloud's refusal (which matches `name === 'SyncHttpError'`) ever matches it.
+ * the cloud's word. Not a `SyncHttpError` at all (re-review NIT), so nothing that locks on the
+ * cloud's refusal can match it, by type or by name.
  */
-export class LanDeviceRefusedError extends SyncHttpError {
+export class LanDeviceRefusedError extends Error {
   readonly lan = true;
-  constructor(status: number, message: string, notice?: unknown) {
-    super(status, 'device_removed', message, undefined, undefined, notice);
+  readonly code = 'device_removed' as const;
+  constructor(
+    readonly status: number,
+    message: string,
+    /** The signed notice the hub holds (unverified: check it). */
+    readonly notice?: unknown,
+  ) {
+    super(message);
     this.name = 'LanDeviceRefusedError';
   }
 }
@@ -545,6 +551,7 @@ export class CloudSyncTransport implements SyncTransport {
         throw new SyncCryptoError(
           'beyond_removal',
           `A change from ${op.deviceId} after it was removed from the licence (seq ${String(op.seq)}; its last allowed is ${String(b.lastSeq)})`,
+          op.deviceId,
         );
       }
     }

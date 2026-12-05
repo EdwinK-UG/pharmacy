@@ -458,6 +458,8 @@ export type SyncErrorCode =
   | 'rate_limited'
   /** A compaction or key change past the day's count (`compact/begin`): it continues tomorrow. */
   | 'daily_limit'
+  /** A local hub is reshaping its file (a rollover): try again shortly (retryable, 503). */
+  | 'busy'
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'

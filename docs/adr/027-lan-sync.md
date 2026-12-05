@@ -338,6 +338,21 @@ the LAN, and provisional**:
   LAN** until the hub PC reaches the cloud. The cloud copy, every till's cloud sync and every
   ledger are untouched. This is a LAN-only denial of service, within ADR-026's powers of a hostile
   writable till.
+  - **It can keep it up** (re-review note): a denied notice is never taken again, but a listed
+    writable till can sign a fresh one (a new `at`, so a new signature) after each denial, at up to
+    10 a minute, so its target stays refused on the LAN while the hostile till stays listed and
+    the hub PC keeps meeting new notices. The hub holds at most the four lowest provisional bounds
+    per device, and the hub PC asks the cloud `removal/status` on every online round while any
+    is provisional, so each one lasts until the next online round. Offline, it lasts until the
+    hub PC is online again. The remedy is the usual one for a hostile device: remove it
+    (ADR-026), after which its notices no longer verify.
+  - **Accepted LAN-only denials for someone holding the code** (it carries the hub's ICE
+    password): signed checks sent from a spoofed till address start sessions that never finish
+    DTLS. At a cap, the oldest such session older than 2 s makes room, so a real till gets in, but
+    a till whose DTLS takes longer than that under such an attack (a lost flight on a weak hotspot)
+    can be displaced, and spoofed checks can use up the hub's 8 new sessions a second. Cloud sync
+    and every ledger are untouched. The code is kept to the shop's own devices (it is shown on the
+    PC, never posted), and tills sit on the same Wi-Fi as the PC.
 
 With a notice or bound in force, the hub:
 
@@ -439,11 +454,16 @@ signature inside the ciphertext, so a junk forward would stop every till's cloud
 and it needed cut-point coordination between relays and causal ordering. It can be a later ADR if
 field data shows phones that never get online near an online PC.
 
-- **TODO (LAN5): a cloud rekey restarts the LAN transport.** A key change (ADR-026, key handoff)
-  is taken only from the cloud. When the app wires the LAN transport, a till that switched keys
-  must restart its LAN transport under the new key id, or it keeps talking to the hub under the
-  old one. SyncProvider's restart on `onRekey` should cover it; test it when wiring (#128 review
-  N14). Not wired yet.
+- **A cloud rekey restarts the local network under the new key** (#128 review N14). A key change
+  (ADR-026, key handoff) is taken only from the cloud; saving the new key restarts sync, the LAN
+  service with it (SyncProvider). The hub file records the key id its batches are sealed under: a
+  hub started under another key starts a new, empty epoch before serving (under the hub's lock),
+  and each till sends its own chain again. A device keeps a hub's code signed under a key id it
+  handed off from (the hub's identity survives the change); one that did not follow the handoff is
+  refused ("another sync key") and pairs again.
+- **Proxied pushes are counted, not hidden.** A till's status says how many of its waiting changes
+  went through the hub PC ("sent through the PC"); they stay counted as waiting until a direct
+  round. A hub refusing a push while it rolls over answers `busy` (retried).
 
 ### 6. Status the owner sees
 
