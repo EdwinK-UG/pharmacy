@@ -630,7 +630,12 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
         seen: true,
         expires: NOW + 29 * DAY,
       };
-      const run = async (served: unknown, listed: RemovalRequestInfo[] = [theRequest]) => {
+      const run = async (
+        served: unknown,
+        listed: RemovalRequestInfo[] = [theRequest],
+        // The cloud's answer when the PC checks once more right before signing.
+        lastCheck: 'waiting' | 'none' = 'waiting',
+      ) => {
         const view = new MemoryRelay().view(pc.deviceId);
         const removeDevice = vi.fn(() =>
           Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice),
@@ -650,6 +655,12 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
             removeDevice,
             removalRequested: () => served,
             removalRequests: () => listed,
+            removalStatus: () =>
+              Promise.resolve(
+                lastCheck === 'waiting'
+                  ? { state: 'waiting' as const, until: NOW + 10 * 60_000 }
+                  : { state: 'none' as const },
+              ),
           },
           manual: true,
         });
@@ -670,6 +681,8 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
       // Cancelled after the ask was sent: the request is gone from the list, so the PC never
       // retires on that ask, whatever a relay still serves (M1).
       expect(await run(ask({ waitFrom }), [])).toHaveLength(0);
+      // Cancelled between this round's pull and the signing: the last check says so; no retiring.
+      expect(await run(ask({ waitFrom }), [theRequest], 'none')).toHaveLength(0);
       // Another request (another requester or stamp) does not stand for this ask.
       expect(await run(ask({ waitFrom }), [{ ...theRequest, by: 'dev-other' }])).toHaveLength(0);
     } finally {

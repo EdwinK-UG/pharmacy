@@ -677,6 +677,8 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       await pullAll(pc);
       expect(pc.removalRequested).toEqual(ask);
       expect(await pc.cancelRemovalRequest('dev-1')).toBe('cancelled');
+      // The PC's last check before it would retire says the ask is gone.
+      expect(await pc.removalStatus('dev-1')).toEqual({ state: 'none' });
       await pullAll(pc);
       expect(pc.removalRequested).toBeNull();
       expect(pc.removalRequests).toEqual([]);
@@ -685,6 +687,16 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       // Already removed: Cancel says it is too late.
       await pc.postRemoval(signedBy(device.secretKeyHex));
       expect(await pc.cancelRemovalRequest('dev-2')).toBe('removed');
+      // The vendor added the phone back under a new key: that old removal is not "already
+      // removed" for it; there is simply nothing to cancel.
+      const rekeyed = syncLicence({
+        revision: 2,
+        devices: (JSON.parse(syncLicence()) as LicenceBody).devices.map((d) =>
+          d.deviceId === 'dev-2' ? { ...d, pubKey: 'e'.repeat(64) } : d,
+        ),
+      });
+      const pcNow = await rig.client('dev-1', KEY, rekeyed);
+      expect(await pcNow.cancelRemovalRequest('dev-2')).toBe('none');
     });
 
     it('a sent ask stops being served when its request goes another way (its requester removed)', async () => {
@@ -711,6 +723,7 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       await pc.postRemoval(signedBy(device.secretKeyHex));
       await pullAll(pc);
       expect(pc.removalRequested).toBeNull();
+      expect(await pc.removalStatus('dev-1')).toEqual({ state: 'none' });
     });
 
     it('a request past 30 days cannot be finished, even before any listing drops it', async () => {
@@ -737,6 +750,19 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       // count as seen; its next call does.
       rig.clock.now = Date.parse(waitFrom) + 3 * DAY;
       await pullAll(pc);
+      await pullAll(phone);
+      expect(phone.removalRequests[0]?.seen).toBe(false);
+      // A call whose body does not match its proof does not count either (refused before it).
+      const forged = await rig.send(
+        await rig.req({
+          method: 'POST',
+          path: '/v1/sync/pairing',
+          deviceId: 'dev-1',
+          body: new TextEncoder().encode(JSON.stringify({ hash: 'a'.repeat(64) })),
+          bindTo: { body: new TextEncoder().encode('{}') },
+        }),
+      );
+      expect(forged.status).toBe(401);
       await pullAll(phone);
       expect(phone.removalRequests[0]?.seen).toBe(false);
       const seenAt = await see(pc, rig);
