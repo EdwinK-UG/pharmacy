@@ -775,6 +775,7 @@ export function OpeningCountView({
                   />
                   <CameraScanButton
                     size="lg"
+                    shortLabel="Camera"
                     onDetected={(text) => {
                       const code = barcodeFromScan(text);
                       const fields = packFieldsFromScan(text);
@@ -782,7 +783,12 @@ export function OpeningCountView({
                       setQuery(code);
                     }}
                   />
-                  <PhoneLinkButton size="lg" testId="oc-phone-link" label="Scan with my phone" />
+                  <PhoneLinkButton
+                    size="lg"
+                    testId="oc-phone-link"
+                    label="Scan with my phone"
+                    shortLabel="Phone"
+                  />
                 </div>
                 {suggestions.length > 0 && (
                   <ul

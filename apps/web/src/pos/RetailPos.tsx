@@ -175,6 +175,8 @@ export function RetailPos({
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const phone = useMedia('(max-width: 639px)');
+  // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
+  const [openLineKey, setOpenLineKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -1612,6 +1614,43 @@ export function RetailPos({
 
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
 
+  /** The "Set qty N" suggestion for a line (shown in its dose row, and on a collapsed phone line). */
+  const renderSetQty = (line: (typeof cart)[number]) => {
+    const unitWord = doseUnitWord(line.dosageForm);
+    if (
+      !line.suggestedBaseQty ||
+      !doseUnitIsBaseUnit(
+        unitWord,
+        productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.name,
+      )
+    ) {
+      return null;
+    }
+    return (
+      <Pill
+        as="button"
+        tone="brand"
+        onClick={() => {
+          if (!line.suggestedBaseQty) return;
+          const baseLevel = productsById
+            .get(line.productId)
+            ?.units.find((u) => u.baseQty === 1)?.level;
+          // Replaces EVERY line of this product, whatever its unit.
+          addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+            ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
+            replaceKeys: [
+              ...new Set(
+                cart.filter((l) => l.productId === line.productId).map((l) => lineGroupKey(l)),
+              ),
+            ],
+          });
+        }}
+      >
+        Set qty {line.suggestedBaseQty}
+      </Pill>
+    );
+  };
+
   return (
     <div className="space-y-4" data-area="sales">
       {/* One calm header: the title, the shift, help and the rest behind a menu. */}
@@ -1913,7 +1952,7 @@ export function RetailPos({
           area="sales"
           className="space-y-3 p-4 max-sm:space-y-2 max-sm:p-3 lg:col-span-5"
         >
-          <label htmlFor="pos-search" className="ds-field-label !mb-0 max-sm:sr-only">
+          <label htmlFor="pos-search" className="ds-field-label !mb-2 max-sm:sr-only">
             Scan or search
           </label>
           <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
@@ -1932,28 +1971,31 @@ export function RetailPos({
                   void handleSearchKeyDown(e);
                 }}
                 placeholder={phone ? 'Scan or type a name…' : 'Scan a barcode or type a name…'}
+                title="Point a USB scanner at a pack and it types here. You can also type 3*amox to add 3."
                 aria-describedby="pos-scan-hint"
                 autoComplete="off"
               />
             </div>
-            <CameraScanButton
-              size="lg"
-              variant="primary"
-              className="w-full max-sm:w-auto max-sm:shrink-0"
-              iconOnlyOnPhone
-              onDetected={(text) => {
-                setSafetyAlert(null);
-                handleBarcodeOrGs1Scan(text);
-              }}
-            />
-            <PhoneLinkButton
-              size="lg"
-              className="w-full"
-              testId="pos-phone-link"
-              label="Scan with my phone"
-            />
+            <div className="grid grid-cols-2 gap-2 max-sm:contents">
+              <CameraScanButton
+                variant="primary"
+                className="w-full max-sm:w-auto max-sm:shrink-0"
+                shortLabel="Camera"
+                iconOnlyOnPhone
+                onDetected={(text) => {
+                  setSafetyAlert(null);
+                  handleBarcodeOrGs1Scan(text);
+                }}
+              />
+              <PhoneLinkButton
+                className="w-full"
+                testId="pos-phone-link"
+                label="Scan with my phone"
+                shortLabel="Phone"
+              />
+            </div>
           </div>
-          <p id="pos-scan-hint" className="text-sm text-fg-3 max-sm:hidden">
+          <p id="pos-scan-hint" className="sr-only">
             Point a USB scanner at a pack and it types here, or use the camera. You can also type
             &ldquo;3*amox&rdquo; to add 3.
           </p>
@@ -2072,13 +2114,35 @@ export function RetailPos({
                       key={line.lineKey}
                       onClick={() => setSelectedLineIdx(idx)}
                       data-selected={idx === selectedLineIdx ? 'true' : 'false'}
-                      className="ds-row !block !cursor-default border border-hairline bg-glass-0"
+                      data-open={openLineKey === line.lineKey ? 'true' : 'false'}
+                      className="cl ds-row !block !cursor-default border border-hairline bg-glass-0"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                        <div className="min-w-0">
-                          <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                          <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                          <div className="text-xs text-fg-3">
+                      <div className="cl-head flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                        <div className="cl-info min-w-0">
+                          {phone ? (
+                            <button
+                              type="button"
+                              className="cl-name"
+                              aria-expanded={openLineKey === line.lineKey}
+                              aria-controls={`cl-unit-${String(idx)} cl-disc-${String(idx)}${
+                                line.nonMedicine ? '' : ` cl-dose-${String(idx)}`
+                              }`}
+                              onClick={() =>
+                                setOpenLineKey((k) => (k === line.lineKey ? null : line.lineKey))
+                              }
+                            >
+                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
+                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
+                              <span className="cl-chevron" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <span className="cl-name">
+                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
+                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
+                            </span>
+                          )}
+                          <div className="cl-meta text-xs text-fg-3">
+                            <span className="ds-phone-only">{line.unitName} · </span>
                             Batch: {line.batchNo ?? 'UNALLOCATED'}
                             {line.expiryDate
                               ? hasExpiry(line.expiryDate)
@@ -2091,11 +2155,46 @@ export function RetailPos({
                               </span>
                             )}
                           </div>
+                          {/* A collapsed phone line still shows what is printed on the label. */}
+                          {phone &&
+                            !line.nonMedicine &&
+                            (line.labelInstructions ||
+                              (line.labelWarnings ?? []).length > 0 ||
+                              renderSetQty(line)) && (
+                              <div
+                                className="cl-summary flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+                                data-testid={`cart-line-summary-${String(idx)}`}
+                              >
+                                {line.labelInstructions && (
+                                  <span className="min-w-0 max-w-full truncate font-medium text-accent-ink">
+                                    {line.labelInstructions}
+                                  </span>
+                                )}
+                                {(line.labelWarnings ?? []).length > 0 && (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-st-low-ink">
+                                    <Icon name="warn" size={12} />
+                                    {[
+                                      (line.labelWarnings ?? []).includes('shake_well')
+                                        ? 'Shake well'
+                                        : null,
+                                      (line.labelWarnings ?? []).includes('complete_course')
+                                        ? 'Complete the course'
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                )}
+                                {renderSetQty(line)}
+                              </div>
+                            )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="cl-controls flex flex-wrap items-center gap-1.5">
                           <Button
                             size="sm"
+                            id={`cl-unit-${String(idx)}`}
+                            className="cl-unit"
                             onClick={() => cycleLineUnit(idx)}
                             title="Cycle unit (Tab)"
                           >
@@ -2106,31 +2205,35 @@ export function RetailPos({
                             variant="tonal"
                             area="wholesale"
                             data-testid="cart-line-discount"
+                            id={`cl-disc-${String(idx)}`}
+                            className="cl-disc"
                             onClick={() => requestLineDiscount(idx)}
                             title="Line discount (Manager PIN)"
                           >
                             Disc
                           </Button>
-                          <Button
-                            size="sm"
-                            aria-label="Decrease quantity"
-                            onClick={() => adjustLineQty(idx, -1)}
-                            className="ds-num !px-3 text-base"
-                          >
-                            -
-                          </Button>
-                          <span className="ds-num w-7 text-center text-base font-bold">
-                            {line.qty}
+                          <span className="cl-step inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              aria-label="Decrease quantity"
+                              onClick={() => adjustLineQty(idx, -1)}
+                              className="ds-num !px-3 text-base"
+                            >
+                              -
+                            </Button>
+                            <span className="ds-num w-7 text-center text-base font-bold">
+                              {line.qty}
+                            </span>
+                            <Button
+                              size="sm"
+                              aria-label="Increase quantity"
+                              onClick={() => adjustLineQty(idx, 1)}
+                              className="ds-num !px-3 text-base"
+                            >
+                              +
+                            </Button>
                           </span>
-                          <Button
-                            size="sm"
-                            aria-label="Increase quantity"
-                            onClick={() => adjustLineQty(idx, 1)}
-                            className="ds-num !px-3 text-base"
-                          >
-                            +
-                          </Button>
-                          <span className="ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
+                          <span className="cl-price ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
                             {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
                           </span>
                         </div>
@@ -2138,7 +2241,10 @@ export function RetailPos({
 
                       {/* Dosage shorthand row + presets + suggested qty (medicines only: a cannula has no dose) */}
                       {!line.nonMedicine && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        <div
+                          id={`cl-dose-${String(idx)}`}
+                          className="cl-dose mt-2 flex flex-wrap items-center gap-2 text-xs"
+                        >
                           <input
                             type="text"
                             placeholder="Dose e.g. 1x3x5"
@@ -2156,24 +2262,27 @@ export function RetailPos({
                             }}
                             className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs max-sm:!text-base font-mono"
                           />
-                          {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
-                            <Pill
-                              as="button"
-                              key={preset.code}
-                              onClick={() => {
-                                const parsed = parseDosageShorthand(preset.shorthand, unitWord);
-                                updateCart((prev) =>
-                                  updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                    dosageShorthand: preset.shorthand,
-                                    labelInstructions: parsed?.instructions ?? preset.instructions,
-                                    suggestedBaseQty: preset.suggestedBaseQty,
-                                  })),
-                                );
-                              }}
-                            >
-                              {preset.shorthand}
-                            </Pill>
-                          ))}
+                          <span className="cl-presets contents">
+                            {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
+                              <Pill
+                                as="button"
+                                key={preset.code}
+                                onClick={() => {
+                                  const parsed = parseDosageShorthand(preset.shorthand, unitWord);
+                                  updateCart((prev) =>
+                                    updateGroupMeta(prev, lineGroupKey(line), () => ({
+                                      dosageShorthand: preset.shorthand,
+                                      labelInstructions:
+                                        parsed?.instructions ?? preset.instructions,
+                                      suggestedBaseQty: preset.suggestedBaseQty,
+                                    })),
+                                  );
+                                }}
+                              >
+                                {preset.shorthand}
+                              </Pill>
+                            ))}
+                          </span>
                           {line.labelInstructions && (
                             <span className="font-medium text-accent-ink">
                               {line.labelInstructions}
@@ -2212,41 +2321,7 @@ export function RetailPos({
                                 </Pill>
                               );
                             })}
-                          {line.suggestedBaseQty &&
-                            doseUnitIsBaseUnit(
-                              unitWord,
-                              productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)
-                                ?.name,
-                            ) && (
-                              <Pill
-                                as="button"
-                                tone="brand"
-                                onClick={() => {
-                                  if (!line.suggestedBaseQty) return;
-                                  const baseLevel = productsById
-                                    .get(line.productId)
-                                    ?.units.find((u) => u.baseQty === 1)?.level;
-                                  // Replaces EVERY line of this product, whatever its unit.
-                                  addProductToCart(
-                                    line.productId,
-                                    line.suggestedBaseQty,
-                                    undefined,
-                                    {
-                                      ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
-                                      replaceKeys: [
-                                        ...new Set(
-                                          cart
-                                            .filter((l) => l.productId === line.productId)
-                                            .map((l) => lineGroupKey(l)),
-                                        ),
-                                      ],
-                                    },
-                                  );
-                                }}
-                              >
-                                Set qty {line.suggestedBaseQty}
-                              </Pill>
-                            )}
+                          {renderSetQty(line)}
                         </div>
                       )}
                     </li>
@@ -2287,7 +2362,8 @@ export function RetailPos({
                   void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
                 }}
               >
-                Exact Cash<span className="ds-hide-xs"> (F9)</span>
+                <span className="ds-hide-xs">Exact Cash (F9)</span>
+                <span className="ds-phone-only">Cash</span>
               </Button>
               <Button
                 variant="secondary"

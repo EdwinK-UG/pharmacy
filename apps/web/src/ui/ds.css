@@ -852,7 +852,7 @@ button.ds-pill:active {
 }
 .ds-field-label {
   display: block;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -2675,12 +2675,12 @@ button:hover:not(:disabled):is(
     flex-wrap: nowrap;
     gap: 0;
   }
-  /* The status dots are small lights. Each is 20px wide and 44px tall (a finger can hit it, but
-     not as wide as the 44px rule for other controls); at 44px wide each they filled the header
+  /* The status dots are small lights. Each is 24px wide (the WCAG 2.2 minimum target size) and 44px
+     tall, narrower than the 44px rule for the other controls; at 44px wide each they filled the header
      with big coloured discs and pushed the icons onto a second row. */
   .ds-topbar .ds-dot {
-    min-width: 20px;
-    width: 20px;
+    min-width: 24px;
+    width: 24px;
     min-height: 44px;
     height: 44px;
     border-radius: 12px;
@@ -2727,5 +2727,135 @@ button:hover:not(:disabled):is(
   .ds-main .p-5,
   .ds-main .p-6 {
     padding: 12px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* PH3: MINIMALISM. Quieter chrome, fewer things shown at once, nothing important hidden.       */
+/* ------------------------------------------------------------------------------------------ */
+
+/* Dose presets (1x3x5 ...) show on the selected line or while its dose field has focus. */
+.cl:not([data-selected='true']) .cl-dose:not(:focus-within) .cl-presets {
+  display: none;
+}
+
+/* Status dots are small calm lights at every width (the filled disc was a large coloured blob). */
+.ds-dot[data-tone] {
+  background: transparent;
+}
+
+/* The header's legal line (name, licence, address) stays, quieter and on one line. */
+.ds-topbar p.ds-hide-tablet {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg-2);
+}
+
+@media (max-width: 639px) {
+  /* Cart line: row 1 name + price, row 2 batch (small grey) + the quantity stepper. Unit,
+     discount and dose open when the line's name is tapped. */
+  .cl-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name price'
+      'meta step'
+      'sum sum'
+      'unit disc';
+    gap: 2px 8px;
+    align-items: center;
+  }
+  .cl-info,
+  .cl-controls {
+    display: contents;
+  }
+  .cl-name {
+    grid-area: name;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    column-gap: 5px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .cl-name:focus-visible {
+    outline: 2px solid var(--accent-ink, currentColor);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  .cl-summary {
+    grid-area: sum;
+    min-width: 0;
+  }
+  .cl[data-open='true'] .cl-summary {
+    display: none;
+  }
+  .cl-meta {
+    grid-area: meta;
+    min-width: 0;
+    font-size: 11px;
+  }
+  .cl-price {
+    grid-area: price;
+    min-width: 0;
+  }
+  .cl-step {
+    grid-area: step;
+    justify-self: end;
+  }
+  .cl-unit,
+  .cl-disc,
+  .cl-dose {
+    display: none;
+  }
+  .cl-unit {
+    grid-area: unit;
+    justify-self: start;
+  }
+  .cl-disc {
+    grid-area: disc;
+    justify-self: end;
+  }
+  .cl[data-open='true'] .cl-unit,
+  .cl[data-open='true'] .cl-disc {
+    display: inline-flex;
+    margin-top: 6px;
+  }
+  .cl[data-open='true'] .cl-dose {
+    display: flex;
+  }
+  /* A quiet hint that the name opens the options. */
+  .cl-chevron {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 8px;
+    border-right: 1.5px solid var(--fg-3);
+    border-bottom: 1.5px solid var(--fg-3);
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .cl[data-open='true'] .cl-chevron {
+    transform: translateY(1px) rotate(-135deg);
+  }
+
+  /* Total bar: a solid surface (no line shows through it), both buttons one height, the total
+     never wraps. */
+  .ds-actionbar {
+    background: var(--glass-solid-2, var(--glass-3));
+  }
+  .ds-actionbar > div:last-child .ds-btn {
+    height: 52px;
+    min-height: 52px;
+    white-space: nowrap;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .ds-actionbar > div:first-child {
+    flex: none;
   }
 }

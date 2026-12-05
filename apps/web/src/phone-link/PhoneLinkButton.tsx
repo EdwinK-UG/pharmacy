@@ -15,6 +15,7 @@ const PhoneLinkPanel = lazy(() =>
  */
 export function PhoneLinkButton({
   label = 'Use my phone',
+  shortLabel,
   size = 'md',
   variant = 'secondary',
   testId = 'phone-link-btn',
@@ -22,6 +23,8 @@ export function PhoneLinkButton({
   onOpen,
 }: {
   label?: string;
+  /** What the button shows when the full label is too long (the name for screen readers stays `label`). */
+  shortLabel?: string;
   size?: 'sm' | 'md' | 'lg';
   variant?: 'secondary' | 'primary' | 'tonal' | 'ghost';
   testId?: string;
@@ -47,7 +50,7 @@ export function PhoneLinkButton({
         }}
       >
         <Icon name={connected ? 'check' : 'camera'} size={size === 'sm' ? 14 : 18} />
-        <span>{connected ? 'Phone connected' : label}</span>
+        <span>{connected ? 'Phone connected' : (shortLabel ?? label)}</span>
       </Button>
       {open && (
         <Suspense fallback={null}>

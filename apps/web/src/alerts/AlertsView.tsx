@@ -7,6 +7,7 @@ import { OutboxTab } from './OutboxTab.js';
 import { PrefsTab } from './PrefsTab.js';
 import { RulesTab } from './RulesTab.js';
 import type { AlertsEngineState } from './useAlertsEngine.js';
+import { InfoTip } from '../ui/InfoTip.js';
 
 type Tab = 'centre' | 'expiry' | 'rules' | 'prefs' | 'outbox';
 const TABS: readonly [Tab, string][] = [
@@ -47,16 +48,20 @@ export function AlertsView({
       data-testid="alerts-view"
     >
       <div className="mb-4">
-        <h2 className="text-lg font-semibold">Alerts &amp; notifications</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Works offline. An alert fires when something changes, not on a timer, and is never
-          repeated unless it gets worse.
-          {engine.lastRun && (
-            <span data-testid="alerts-last-run" className="ml-1 text-slate-400">
+        <div className="flex items-center gap-1">
+          <h2 className="text-lg font-semibold">Alerts &amp; notifications</h2>
+          <InfoTip>
+            Works offline. An alert fires when something changes, not on a timer, and is never
+            repeated unless it gets worse.
+          </InfoTip>
+        </div>
+        {engine.lastRun && (
+          <p className="mt-1 text-sm text-slate-400">
+            <span data-testid="alerts-last-run">
               Last checked {new Date(engine.lastRun.at).toLocaleTimeString()}.
             </span>
-          )}
-        </p>
+          </p>
+        )}
       </div>
       <nav className="mb-4 flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-sm">
         {TABS.map(([id, label]) => (

@@ -28,6 +28,7 @@ import {
 } from './barcodes.js';
 import { searchProducts, type ProductListItem } from './catalogue-query.js';
 import { barcodeFromScan } from './scan-code.js';
+import { InfoTip } from '../ui/InfoTip.js';
 
 function todayDdMmYyyy(): string {
   const d = new Date(Date.now() + 3 * 3_600_000); // Africa/Kampala
@@ -252,9 +253,12 @@ export function ProductsView({
     <div className="space-y-5" data-area="stock">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold">Products</h2>
-          <p className="text-sm text-fg-3">
-            {SEED_GENERICS.length} generics known &middot; prices in whole UGX
+          <div className="flex items-center gap-1">
+            <h2 className="text-2xl font-bold">Products</h2>
+            <InfoTip>{SEED_GENERICS.length} generics known &middot; prices in whole UGX</InfoTip>
+          </div>
+          <p className="text-xs text-fg-3" data-testid="products-price-hint">
+            Prices in whole UGX
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -373,9 +377,15 @@ export function ProductsView({
           <CameraScanButton
             size="lg"
             iconOnlyOnPhone
+            shortLabel="Camera"
             onDetected={(text) => setQuery(barcodeFromScan(text))}
           />
-          <PhoneLinkButton size="lg" testId="products-phone-link" label="Scan with my phone" />
+          <PhoneLinkButton
+            size="lg"
+            testId="products-phone-link"
+            label="Scan with my phone"
+            shortLabel="Phone"
+          />
         </div>
 
         <label className="flex items-center gap-2 text-sm text-fg-2">

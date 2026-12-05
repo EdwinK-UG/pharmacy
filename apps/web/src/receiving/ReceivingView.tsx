@@ -101,6 +101,7 @@ import {
   type ScanTickOutcome,
   type ScanTickScan,
 } from './scan-to-tick.js';
+import { InfoTip } from '../ui/InfoTip.js';
 
 interface SupplierOption {
   id: string;
@@ -1476,11 +1477,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       {readingFlow.dialog}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Receive stock</h2>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Pick the supplier, add what arrived (from a file, a photo or by hand), scan the boxes to
-            tick them off, then post.
-          </p>
+          <div className="flex items-center gap-1">
+            <h2 className="text-lg font-semibold text-slate-900">Receive stock</h2>
+            <InfoTip>
+              Pick the supplier, add what arrived (from a file, a photo or by hand), scan the boxes
+              to tick them off, then post.
+            </InfoTip>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1737,7 +1740,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       {/* Invoice header metadata */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3.5 border border-slate-200">
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Supplier</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Supplier</label>
           <div className="flex gap-1.5">
             <select
               data-testid="grn-supplier-select"
@@ -1784,7 +1787,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Invoice No</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Invoice No</label>
           <input
             type="text"
             data-testid="grn-invoice-no"
@@ -1796,7 +1799,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Invoice Date</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Invoice Date</label>
           <input
             type="date"
             value={draft.invoiceDate ?? asOfDateIso}
@@ -1806,7 +1809,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">
             Scan-to-Tick (GS1 / Barcode)
           </label>
           <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
@@ -1830,20 +1833,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               }}
               className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs max-sm:min-w-0 max-sm:flex-1"
             />
-            <CameraScanButton
-              size="sm"
-              testId="grn-scan-camera"
-              className="w-full max-sm:w-auto max-sm:shrink-0"
-              iconOnlyOnPhone
-              label="Scan with camera"
-              onDetected={(text) => handleScanToTick(text)}
-            />
-            <PhoneLinkButton
-              size="sm"
-              testId="grn-scan-phone"
-              className="w-full"
-              label="Scan with my phone"
-            />
+            <div className="grid grid-cols-2 gap-2 max-sm:contents">
+              <CameraScanButton
+                size="sm"
+                testId="grn-scan-camera"
+                className="w-full max-sm:w-auto max-sm:shrink-0"
+                iconOnlyOnPhone
+                label="Scan with camera"
+                shortLabel="Camera"
+                onDetected={(text) => handleScanToTick(text)}
+              />
+              <PhoneLinkButton
+                size="sm"
+                testId="grn-scan-phone"
+                className="w-full"
+                label="Scan with my phone"
+                shortLabel="Phone"
+              />
+            </div>
           </div>
         </div>
       </div>
