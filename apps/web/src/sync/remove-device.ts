@@ -407,13 +407,15 @@ export async function dropRemovalAsk(db: SyncLocalDb, deviceId: string): Promise
 /**
  * The sync key changes this device owes after a removal (#128 review N15–N17), kept on disk so an
  * app restart between the removal and the key change does not forget it:
- *  - `due`: a key change to make, with its backoff (`next`, ms) and failures so far;
+ *  - `due`: a key change to make, with its backoff (`next`, ms) and failures so far; `retired`
+ *    when it is owed only for those self-retirements (`deviceId|pubKey`): not made if the
+ *    current key already leaves them out;
  *  - `failed`: it failed too often and was given up: the owner is told to change it by hand;
  *  - `seenRetired`: the self-retirements already handled (`deviceId|pubKey`); null until the
  *    first round, which takes the ones it finds as handled (a newly paired device owes nothing).
  */
 export interface KeyChangeState {
-  due: { next: number; tries: number } | null;
+  due: { next: number; tries: number; retired?: string[] } | null;
   failed: boolean;
   seenRetired: string[] | null;
 }
@@ -424,7 +426,13 @@ export async function readKeyChange(db: SyncLocalDb): Promise<KeyChangeState> {
   return {
     due:
       due && Number.isFinite(due.next) && Number.isSafeInteger(due.tries)
-        ? { next: due.next, tries: due.tries }
+        ? {
+            next: due.next,
+            tries: due.tries,
+            ...(Array.isArray(due.retired)
+              ? { retired: due.retired.filter((x): x is string => typeof x === 'string') }
+              : {}),
+          }
         : null,
     failed: v?.failed === true,
     seenRetired: Array.isArray(v?.seenRetired)

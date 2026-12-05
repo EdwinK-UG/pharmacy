@@ -135,6 +135,8 @@ export interface LiveRelay extends OpRelay {
   removalRequested?(): unknown;
   /** Follows the cloud's key handoffs to this device's new sync key (ADR-026, part c). */
   followRekey?(): Promise<number>;
+  /** Who the current sync key was handed to (`deviceId|pubKey`), or null when not known. */
+  keyHolders?(): Promise<string[] | null>;
   /** How many removal notices the cloud sent dated more than a day ahead of this device. */
   noticesDatedAhead?(): number;
   /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
@@ -301,6 +303,13 @@ export const KEY_CHANGE_WAIT_MS = 30 * 60_000;
 
 /** A key change owed after a removal is given up after this many failures (#128 review N17). */
 export const REKEY_MAX_TRIES = 6;
+
+/**
+ * After a device retired itself, the first remaining device waits this long before it changes
+ * the key: a retirement that answered an ask is followed by the asking device's own key change,
+ * and one key change is enough (#131 review).
+ */
+export const RETIRED_REKEY_DELAY_MS = 10 * 60_000;
 
 /** Shown once that key change was given up (N17). */
 export const KEY_CHANGE_FAILED_MESSAGE =
@@ -948,7 +957,13 @@ export class SyncService {
           Date.parse(x.activatedAt) - Date.parse(y.activatedAt) ||
           (x.deviceId < y.deviceId ? -1 : 1),
       )[0];
-    const due = first?.deviceId === this.deps.deviceId ? (s.due ?? { next: 0, tries: 0 }) : s.due;
+    // Waits a little, and only for these retirements: if a key change by another device (the one
+    // that asked it to retire, or the owner's) leaves them out first, this one is not made.
+    const now = (this.deps.now ?? Date.now)();
+    const due =
+      first?.deviceId === this.deps.deviceId
+        ? (s.due ?? { next: now + RETIRED_REKEY_DELAY_MS, tries: 0, retired: fresh })
+        : s.due;
     await this.saveKeyChange({
       ...s,
       due,
@@ -982,6 +997,14 @@ export class SyncService {
     }
     const now = (this.deps.now ?? Date.now)();
     if (now < due.next) return;
+    // Owed only for some retirements: a key the current one already keeps from them is enough.
+    if (due.retired && relay.keyHolders) {
+      const holders = await relay.keyHolders();
+      if (holders !== null && !due.retired.some((k) => holders.includes(k))) {
+        await this.saveKeyChange({ ...s, due: null });
+        return;
+      }
+    }
     try {
       await relay.rekey();
       await this.saveKeyChange({ ...s, due: null, failed: false });
@@ -992,7 +1015,11 @@ export class SyncService {
           ? { ...s, due: null, failed: true }
           : {
               ...s,
-              due: { tries, next: now + Math.min(60 * 60_000, 60_000 * 2 ** (tries - 1)) },
+              due: {
+                ...due,
+                tries,
+                next: now + Math.min(60 * 60_000, 60_000 * 2 ** (tries - 1)),
+              },
             },
       );
     }

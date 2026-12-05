@@ -373,8 +373,8 @@ const MUTATIONS = [
   [
     'app: a device that retired itself makes the first remaining device change the key (N16)',
     SERVICE,
-    'const due = first?.deviceId === this.deps.deviceId ? (s.due ?? { next: 0, tries: 0 }) : s.due;',
-    'const due = s.due;',
+    '? (s.due ?? { next: now + RETIRED_REKEY_DELAY_MS, tries: 0, retired: fresh })',
+    '? s.due',
   ],
   [
     'app: only the remaining device activated first changes it (N16)',
@@ -406,6 +406,48 @@ const MUTATIONS = [
     SERVICE,
     '    if (s && (s.due || s.failed)) {',
     '    if (false) {',
+  ],
+  [
+    'app: after a retirement it waits for the asking device’s key change (#131)',
+    SERVICE,
+    'next: now + RETIRED_REKEY_DELAY_MS,',
+    'next: now,',
+  ],
+  [
+    'app: a retirement the current key leaves out costs no key change (#131)',
+    SERVICE,
+    'if (holders !== null && !due.retired.some((k) => holders.includes(k))) {',
+    'if (false) {',
+  ],
+  [
+    'app: unknown holders still change the key (#131)',
+    SERVICE,
+    'if (holders !== null && !due.retired.some',
+    'if (!due.retired.some',
+  ],
+  [
+    'app: only a retirement is checked against the holders (#131)',
+    SERVICE,
+    'if (due.retired && relay.keyHolders) {',
+    'if (relay.keyHolders) {',
+  ],
+  [
+    'transport: keeps who holds a new key (#131)',
+    TRANSPORT,
+    '    if (to) {\n',
+    '    if (false) {\n',
+  ],
+  [
+    'transport: its own rekey records the recipients (#131)',
+    TRANSPORT,
+    'this.committedTo = handoff?.to ?? null;',
+    '',
+  ],
+  [
+    'transport: a followed handoff records the recipients (#131)',
+    TRANSPORT,
+    '(v.messages[i] as RekeyMessage).to,',
+    'null,',
   ],
 ];
 

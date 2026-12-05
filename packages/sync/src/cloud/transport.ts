@@ -82,6 +82,9 @@ export interface SyncStateStore {
   set(key: string, value: string): Promise<void>;
 }
 
+/** Where a till keeps who holds a sync key (by key id, so it outlives the relay id). */
+const holdersKey = (kid: string) => `cloud.keyHolders.${kid}.v1`;
+
 export function memoryStateStore(): SyncStateStore & { data: Map<string, string> } {
   const data = new Map<string, string>();
   return {
@@ -433,6 +436,8 @@ export class CloudSyncTransport implements SyncTransport {
    * or `readOwnOps` fills what the server reports missing.
    */
   private outbox: ChainedSyncOp[] = [];
+  /** The recipients of the handoff this till's last rekey committed (kept at the switch). */
+  private committedTo: RekeyMessage['to'] | null = null;
   private acked: number | null = null;
   private ackedLoaded = false;
   private ackedVerified = false;
@@ -1271,7 +1276,7 @@ export class CloudSyncTransport implements SyncTransport {
       try {
         const done = await this.compactOnce(target, opts.scrub, opts.newSyncKey);
         if (opts.newSyncKey) {
-          await this.switchKey(target);
+          await this.switchKey(target, this.committedTo);
           await this.r.onRekey?.(opts.newSyncKey);
         }
         return done;
@@ -1323,7 +1328,15 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /** From now on this transport seals and opens under `target` (a fresh relay id and state). */
-  private async switchKey(target: SyncKeys): Promise<void> {
+  private async switchKey(target: SyncKeys, to: RekeyMessage['to'] | null): Promise<void> {
+    // Who holds the new key (its verified handoff's recipients), kept before the switch: a device
+    // left out of it needs no further key change (#131 review, the N16 dedupe).
+    if (to) {
+      await this.opts.state.set(
+        holdersKey(target.kid),
+        JSON.stringify(to.map((r) => `${r.d}|${r.k}`)),
+      );
+    }
     this.r.retiredKids.add(this.r.keys.kid);
     this.ready = {
       ...this.r,
@@ -1335,6 +1348,22 @@ export class CloudSyncTransport implements SyncTransport {
     this.ackedVerified = false;
     // Unsent ops live in the ledger: the engine pushes them again under the new key.
     this.outbox = [];
+  }
+
+  /**
+   * The devices (`deviceId|pubKey`) the current sync key was handed to, as this till saw its
+   * verified handoff (its own rekey, or one it followed); null when it does not know (a key from
+   * pairing, or one taken before this was kept).
+   */
+  async keyHolders(): Promise<string[] | null> {
+    const raw = await this.opts.state.get(holdersKey(this.r.keys.kid));
+    if (raw === null) return null;
+    try {
+      const v = JSON.parse(raw) as unknown;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -1413,7 +1442,10 @@ export class CloudSyncTransport implements SyncTransport {
       const key = keys[i] as Uint8Array;
       // The notices that left devices out bound them here too, kept before the switch.
       await this.applyRemovalNotices((v.messages[i] as RekeyMessage).notices);
-      await this.switchKey(await deriveSyncKeys(key, this.r.licence.licenceId));
+      await this.switchKey(
+        await deriveSyncKeys(key, this.r.licence.licenceId),
+        (v.messages[i] as RekeyMessage).to,
+      );
       await this.r.onRekey?.(key);
       key.fill(0);
     }
@@ -1531,6 +1563,7 @@ export class CloudSyncTransport implements SyncTransport {
       // A rekey carries the signed key handoff for the other tills (ADR-026, part c), made after
       // every pull of this run, so it counts any removal notice that arrived meanwhile (#128 S6).
       const handoff = newKey ? await this.buildHandoff(newKey) : undefined;
+      this.committedTo = handoff?.to ?? null;
       return (await (
         await this.send(
           'POST',

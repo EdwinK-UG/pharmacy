@@ -766,7 +766,11 @@ under a new key) it gives up and tells the owner on that device: "The sync key c
 changed after a device was removed. On this device, open Devices and press Change the sync key."
 A key changed by hand clears it (N17). A device that retires itself from its own Devices page does
 not rekey (it is the one leaving): the remaining device activated first changes the key when it
-next syncs and sees that retirement for the first time (N16). Only that one, so the others do not
+next syncs and sees that retirement for the first time (N16), ten minutes later, and only if the
+key it holds then was still handed to that device: a retirement that answered an ask is followed
+by the asking device's own key change, and one is enough (each till keeps who its current key was
+handed to, from that key's verified handoff; not known, as for a key from pairing, it changes the
+key). Only that one, so the others do not
 all change it at once; on its first round a device takes the retirements it finds as handled (a
 newly paired device owes nothing for what happened before it). If that device stays offline, the
 tills that need the next key tell the owner after 30 minutes (above). The removal dialog says "Changing the
@@ -808,8 +812,8 @@ mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard o
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
 relay's checks, size limit, clock window and trim, the app's handling of transient errors, its
 wait for an unfinished chain, the key change it owes after a removal (kept on disk, after a
-retirement, given up after six failures)) and runs the rekey, queue and web removal tests: 72 of
-72 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
+retirement, given up after six failures)) and runs the rekey, queue and web removal tests: 79 of
+79 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
 relay clock bound and every check named above included). Three more are left out as equivalent (no
 behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
 `@noble/curves` already makes, and the licence-bound part of the check when building a handoff,

@@ -44,6 +44,7 @@ import {
   KEY_CHANGE_WAIT_MS,
   KEY_CHANGE_FAILED_MESSAGE,
   REKEY_MAX_TRIES,
+  RETIRED_REKEY_DELAY_MS,
   describeSyncStatus,
   getSyncStatus,
   type LiveRelay,
@@ -1497,6 +1498,14 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
         // A third device retires itself: only the PC (activated first) changes the key.
         notices = [retired({ deviceId: 'dev-web-tab00001', pubKey: 'c'.repeat(64) })];
         await sync.run();
+        // Not at once: the device that asked it to retire may change the key first.
+        expect(rekey).not.toHaveBeenCalled();
+        time.now += RETIRED_REKEY_DELAY_MS;
+        await sync.run();
+        await sync.run();
+        expect(rekey).toHaveBeenCalledTimes(who === pc ? 1 : 0);
+        // Handled once: the same retirement later costs nothing more.
+        time.now += 2 * RETIRED_REKEY_DELAY_MS;
         await sync.run();
         expect(rekey).toHaveBeenCalledTimes(who === pc ? 1 : 0);
       } finally {
@@ -1508,12 +1517,77 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
     const db = await ledger(phone.deviceId);
     let notices: RemovalNotice[] = [];
     const rekey = vi.fn(() => Promise.resolve());
-    const sync = service(phone, db, { rekey, removalNotices: () => notices }, { now: NOW });
+    const time = { now: NOW };
+    const sync = service(phone, db, { rekey, removalNotices: () => notices }, time);
     try {
       await sync.run();
       notices = [retired(pc)];
       await sync.run();
+      time.now += RETIRED_REKEY_DELAY_MS;
+      await sync.run();
       expect(rekey).toHaveBeenCalledTimes(1);
+    } finally {
+      sync.stop();
+      await db.db.destroy();
+    }
+  });
+
+  it('a retirement already left out by another device’s key change costs no second one (#131)', async () => {
+    const tab = { deviceId: 'dev-web-tab00001', pubKey: 'c'.repeat(64) };
+    const others = `${phone.deviceId}|${phone.pubKey}`;
+    for (const [holders, expected] of [
+      // The device that asked the tablet to retire changed the key first: it left it out.
+      [[`${pc.deviceId}|${pc.pubKey}`, others], 0],
+      // The current key was handed to the tablet too: still owed.
+      [[`${pc.deviceId}|${pc.pubKey}`, others, `${tab.deviceId}|${tab.pubKey}`], 1],
+      // Not known (a key from pairing): changed, to be safe.
+      [null, 1],
+    ] as const) {
+      const db = await ledger(pc.deviceId);
+      const time = { now: NOW };
+      let notices: RemovalNotice[] = [];
+      const rekey = vi.fn(() => Promise.resolve());
+      const keyHolders = vi.fn(() => Promise.resolve(holders === null ? null : [...holders]));
+      const sync = service(pc, db, { rekey, keyHolders, removalNotices: () => notices }, time);
+      try {
+        await sync.run();
+        notices = [retired(tab)];
+        await sync.run();
+        time.now += RETIRED_REKEY_DELAY_MS;
+        await sync.run();
+        await sync.run();
+        expect(rekey).toHaveBeenCalledTimes(expected);
+      } finally {
+        sync.stop();
+        await db.db.destroy();
+      }
+    }
+  });
+
+  it('a finished removal request is never skipped by the check of who holds the key (#131)', async () => {
+    const db = await ledger(phone.deviceId);
+    const pending = [request(phone.deviceId, NOW + DAY)];
+    const rekey = vi.fn(() => Promise.resolve());
+    // Whatever the holders say, the requester's own key change is made (it is not a retirement).
+    const keyHolders = vi.fn(() => Promise.resolve([] as string[]));
+    const sync = service(
+      phone,
+      db,
+      {
+        rekey,
+        keyHolders,
+        removalRequests: () => pending,
+        removeDevice: vi.fn(() => {
+          pending.length = 0;
+          return Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice);
+        }),
+      },
+      { now: NOW + DAY },
+    );
+    try {
+      await sync.run();
+      expect(rekey).toHaveBeenCalledTimes(1);
+      expect(keyHolders).not.toHaveBeenCalled();
     } finally {
       sync.stop();
       await db.db.destroy();
@@ -1524,10 +1598,14 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
     const db = await ledger(pc.deviceId);
     const rekey = vi.fn(() => Promise.resolve());
     const notices = [retired({ deviceId: 'dev-web-tab00001', pubKey: 'c'.repeat(64) })];
-    const sync = service(pc, db, { rekey, removalNotices: () => notices }, { now: NOW });
+    const time = { now: NOW };
+    const sync = service(pc, db, { rekey, removalNotices: () => notices }, time);
     try {
       await sync.run();
-      await sync.run();
+      for (let i = 0; i < 3; i += 1) {
+        time.now += 2 * RETIRED_REKEY_DELAY_MS;
+        await sync.run();
+      }
       expect(rekey).not.toHaveBeenCalled();
     } finally {
       sync.stop();

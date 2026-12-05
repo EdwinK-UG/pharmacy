@@ -165,9 +165,15 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     const tab = await till(rig, 'dev-3', k0);
     const phone = await till(rig, 'dev-2', k0);
     await pc.t.push(await chain('dev-1', 1, 2, undefined, TENANT));
+    // A key from pairing: who holds it is not known.
+    expect(await pc.t.keyHolders()).toBeNull();
     const k1 = await removeAndRekey(rig, pc, k0);
     expect(pc.t.kid).toBe(await kidOf(k1));
     expect(toB64u(pc.stored[0]!)).toBe(toB64u(k1));
+    // Who the new key went to, as its handoff says (#131: a retirement it leaves out costs no
+    // second key change).
+    const holders = (h: string[] | null) => h?.map((x) => x.split('|')[0]).sort();
+    expect(holders(await pc.t.keyHolders())).toEqual(['dev-1', 'dev-3']);
 
     // The tablet is told the key changed, follows the handoff and carries on.
     const opsT = await chain('dev-3', 1, 2, undefined, TENANT);
@@ -176,6 +182,7 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     expect(tab.t.kid).toBe(await kidOf(k1));
     expect(toB64u(tab.stored[0]!)).toBe(toB64u(k1));
     expect(tab.t.retiredKids).toEqual([await kidOf(k0)]);
+    expect(holders(await tab.t.keyHolders())).toEqual(['dev-1', 'dev-3']);
     await tab.t.push(opsT);
     // The PC reads them (its own ops are not sent back to it).
     expect((await drain(pc.t)).map((o) => o.id)).toEqual(opsT.map((o) => o.id));

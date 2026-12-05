@@ -231,6 +231,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     removalRequested: () => transport.removalRequested,
     noticesDatedAhead: () => transport.noticesDatedAhead,
     followRekey: () => transport.followRekey(),
+    keyHolders: () => transport.keyHolders(),
     rekey: async () => {
       await transport.rekey(newSyncKey());
     },
