@@ -91,4 +91,38 @@ describe('removing a device', () => {
       h.close();
     }
   });
+
+  it('a request to remove an older device, and its cancelling, are on the record too', async () => {
+    const h = await staffed();
+    try {
+      const owner = h.ctx({ actorUserId: 'usr-owner' });
+      const base = removed('lost').payload;
+      await h.bus.dispatch(
+        { type: 'sync.device_removed', payload: { ...base, stage: 'requested', lastSeq: 0 } },
+        owner,
+      );
+      await h.bus.dispatch(
+        { type: 'sync.device_removed', payload: { ...base, stage: 'cancelled', lastSeq: 0 } },
+        owner,
+      );
+      await expect(
+        h.bus.dispatch(
+          { type: 'sync.device_removed', payload: { ...base, stage: 'requested' } },
+          h.ctx({ actorUserId: 'usr-pharm' }),
+        ),
+      ).rejects.toBeInstanceOf(PermissionDeniedError);
+      const page = await listAuditEntries(h.db, { categories: ['settings'] });
+      expect(
+        page.entries
+          .filter((e) => e.type === 'sync.device_removed')
+          .map((e) => e.summary)
+          .sort(),
+      ).toEqual([
+        'Asked to remove device dev-phone-1 (lost) from 2026-12-05T10:00:00.000Z, unless cancelled',
+        'Cancelled the removal of device dev-phone-1',
+      ]);
+    } finally {
+      h.close();
+    }
+  });
 });

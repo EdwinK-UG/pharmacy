@@ -103,6 +103,7 @@ import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
 import { RemovedGate } from './sync/RemovedGate.js';
+import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
@@ -1347,6 +1348,7 @@ function AppShell() {
             </div>
           </GlassPanel>
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
+          <RemovalRequestBanner />
           <ExpiryBanner
             expiry={expiry}
             compact={desk === 'retail_pos'}
