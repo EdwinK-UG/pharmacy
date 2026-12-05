@@ -269,6 +269,10 @@ export function describeOp(type: string, payload: unknown): string {
     }
     case 'sync.device_removed': {
       const c = p as LedgerOpPayloadMap['sync.device_removed'];
+      if (c.stage === 'requested') {
+        return `Asked to remove device ${c.deviceId} (${c.reason}) from ${c.removedAt}, unless cancelled`;
+      }
+      if (c.stage === 'cancelled') return `Cancelled the removal of device ${c.deviceId}`;
       return c.reason === 'retired'
         ? `Retired this device (${c.deviceId}): it sent everything, then stopped`
         : `Removed device ${c.deviceId} (${c.reason}); its changes after ${String(c.lastSeq)} are refused`;

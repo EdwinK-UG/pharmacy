@@ -46,6 +46,24 @@ export const SECRETS: Record<string, string> = {
   'dev-3': device3.secretKeyHex,
 };
 
+/** Three tills: dev-1, then dev-2, then dev-3 (made-up pharmacy). */
+export function syncLicence3(over: Partial<LicenceBody> = {}): string {
+  const two = JSON.parse(syncLicence()) as LicenceBody;
+  return syncLicence({
+    seats: 3,
+    devices: [
+      ...two.devices,
+      {
+        deviceId: 'dev-3',
+        pubKey: device3.publicKeyHex,
+        fingerprintHash: 'c'.repeat(64),
+        activatedAt: '2026-12-03T08:00:00Z',
+      },
+    ],
+    ...over,
+  });
+}
+
 /** A licence with cloud sync and two tills (made-up pharmacy). */
 export function syncLicence(over: Partial<LicenceBody> = {}): string {
   const base = licenceBody();
@@ -57,7 +75,8 @@ export function syncLicence(over: Partial<LicenceBody> = {}): string {
         deviceId: 'dev-2',
         pubKey: device2.publicKeyHex,
         fingerprintHash: 'b'.repeat(64),
-        activatedAt: '2026-12-01T08:00:00Z',
+        // Joined after dev-1 (the older device, ADR-026 removal rules).
+        activatedAt: '2026-12-02T08:00:00Z',
       },
     ],
     ...over,

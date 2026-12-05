@@ -8,6 +8,7 @@ import {
   createDeviceProof,
   deviceKeyAgreement,
   REMOVAL_ASK_MAX_MS,
+  REMOVAL_WAIT_MS,
   signRemovalAsk,
   verifyLicence,
   type LicenceDevice,
@@ -28,7 +29,7 @@ import {
   type HeadFinding,
 } from '@dawa/sync';
 import { ledgerHeads } from './heads.js';
-import { saveRemovalNotice, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
+import { noticeSaver, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -141,7 +142,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   await transport.init({
     // Removal notices verified before (ADR-026): enforced from the start; new ones are kept.
     savedNotices: await savedRemovalNotices(db).catch(() => []),
-    onNotice: (n) => void saveRemovalNotice(db, n).catch(() => undefined),
+    onNotices: noticeSaver(db),
     syncKey: ctx.syncKey,
     licenceJson: ctx.licenceJson,
     licence: ctx.licence,
@@ -184,8 +185,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       return findings;
     },
     pairingStatus: (token) => transport.pairingStatus(token),
-    removeDevice: (target, reason, heads) =>
+    removeDevice: (target, reason, heads, wait) =>
       sendRemovalNotice({
+        ...(wait ? { wait } : {}),
         transport,
         licenceId: ctx.licence.licenceId,
         by: ctx.deviceId,
@@ -198,7 +200,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       }),
     removalNotices: () => transport.removalNotices(),
     // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
-    askToSend: (target, reason, until) => {
+    askToSend: (target, reason, until, waitFrom) => {
       const now = Date.now();
       return transport.askToSend(
         signRemovalAsk(
@@ -210,8 +212,12 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
             pubKey: target.pubKey,
             reason,
             by: ctx.deviceId,
-            at: new Date(now).toISOString(),
+            // After a 24-hour request: dated no earlier than its end, with the relay's stamp.
+            at: new Date(
+              waitFrom ? Math.max(now, Date.parse(waitFrom) + REMOVAL_WAIT_MS) : now,
+            ).toISOString(),
             until: new Date(Math.min(until, now + REMOVAL_ASK_MAX_MS)).toISOString(),
+            ...(waitFrom ? { waitFrom } : {}),
           },
           getDeviceKeys().secretKeyHex,
         ),
@@ -223,6 +229,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     rekey: async () => {
       await transport.rekey(newSyncKey());
     },
+    requestRemoval: (target, reason) => transport.requestRemoval(target, reason),
+    cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
+    removalRequests: () => transport.removalRequests,
   };
 }
 

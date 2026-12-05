@@ -1077,6 +1077,11 @@ export const SyncDeviceRemovedPayloadSchema = z.object({
    */
   lastSeq: z.number().int().min(0),
   removedAt: z.string().min(1),
+  /**
+   * A newer device removing an older one (ADR-026): `requested` starts the 24-hour wait (it is
+   * removed from `removedAt` unless cancelled), `cancelled` stops it. Absent: removed now.
+   */
+  stage: z.enum(['requested', 'cancelled']).optional(),
 });
 
 /** Health details or purchase history were opened on screen. One op per opening, no values. */

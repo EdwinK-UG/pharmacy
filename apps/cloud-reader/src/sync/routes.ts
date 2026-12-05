@@ -56,6 +56,8 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   removal: { methods: ['POST'], limit: 2048 },
   'removal/ask': { methods: ['POST'], limit: 512 },
   'removal/status': { methods: ['POST'], limit: 512 },
+  'removal/request': { methods: ['POST'], limit: 512 },
+  'removal/cancel': { methods: ['POST'], limit: 512 },
   blobs: { methods: ['GET'], limit: 0 },
   rekey: { methods: ['GET'], limit: 0 },
 };
