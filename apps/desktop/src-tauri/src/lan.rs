@@ -13,6 +13,8 @@ use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
 
+use crate::lan_host::{network_identity, KeepAwake};
+
 /// Events waiting for the page, at most this many bytes (beyond it the oldest messages go).
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -42,6 +44,10 @@ struct Running {
     hub: Hub,
     identity: Identity,
     max_sessions_per_ip: usize,
+    /// The network the hub was started on (its default gateway), to notice a move to another one.
+    network: Option<String>,
+    /// The PC stays awake while the hub runs (dropped, and so released, when it stops).
+    _awake: KeepAwake,
 }
 
 #[derive(Serialize, Clone)]
@@ -56,6 +62,8 @@ pub struct HubInfo {
     fingerprint: String,
     /// Tills connected now.
     connected: usize,
+    /// The network the hub was started on (`lan_network_identity` then), if known.
+    network: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -86,6 +94,7 @@ fn info_of(r: &Running) -> HubInfo {
         pwd: r.identity.pwd.clone(),
         fingerprint: r.identity.fingerprint_b64u(),
         connected: r.hub.connected(),
+        network: r.network.clone(),
     }
 }
 
@@ -144,6 +153,8 @@ pub fn lan_hub_start(
                     hub,
                     identity,
                     max_sessions_per_ip: cap,
+                    network: network_identity(),
+                    _awake: KeepAwake::start(),
                 };
                 let info = info_of(&running);
                 *guard = Some(running);
@@ -166,6 +177,13 @@ pub fn lan_hub_stop(state: State<'_, LanState>) -> Result<(), String> {
     // Nothing of the stopped hub is left for a later one: a fresh, empty queue.
     *state.queue.lock().map_err(|e| e.to_string())? = Arc::new(EventQueue::new(QUEUE_BYTES));
     Ok(())
+}
+
+/// Which network the PC is on now (its default gateway), or null: the page turns the hub off when
+/// it differs from the one the hub was started on (ADR-027 §2a).
+#[tauri::command(async)]
+pub fn lan_network_identity() -> Option<String> {
+    network_identity()
 }
 
 #[tauri::command(async)]

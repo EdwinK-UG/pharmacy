@@ -19,6 +19,8 @@ export interface HubInfo {
   pwd: string;
   fingerprint: string;
   connected: number;
+  /** The network the hub was started on (its default gateway), when the shell knows it. */
+  network?: string | null;
 }
 
 export interface DesktopHub {
@@ -31,6 +33,8 @@ export interface DesktopHub {
   send(peer: number, data: Uint8Array): void;
   close(peer: number): void;
   store: KvBackend;
+  /** Which network the PC is on now (its default gateway), or null when unknown (ADR-027 §2a). */
+  networkIdentity?(): Promise<string | null>;
 }
 
 function tauriInvoke(): RawInvoke | null {
@@ -85,6 +89,8 @@ export function desktopHub(): DesktopHub | null {
     close: (peer) => {
       void invoke('lan_hub_close_peer', { peer }).catch(() => undefined);
     },
+    networkIdentity: () =>
+      (invoke('lan_network_identity') as Promise<string | null>).catch(() => null),
     store: {
       get: (key) => invoke('lan_store_get', { key }) as Promise<string | null>,
       list: (q) =>
