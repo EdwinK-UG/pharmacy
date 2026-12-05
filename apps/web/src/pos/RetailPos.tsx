@@ -2307,7 +2307,8 @@ export function RetailPos({
                   void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
                 }}
               >
-                Exact Cash<span className="ds-hide-xs"> (F9)</span>
+                <span className="ds-hide-xs">Exact Cash (F9)</span>
+                <span className="ds-phone-only">Cash</span>
               </Button>
               <Button
                 variant="secondary"
