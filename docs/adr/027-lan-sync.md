@@ -102,9 +102,17 @@ devices on your local network"), which the app explains when it happens.
   and reconnects), 16 MB queued towards one till. In `LanHub`: 4 MB per reassembled request (as the
   cloud's pull page), the cloud's batch and page caps, 240 requests a minute per device and 1,200 for
   the hub (after a new epoch every till pushes its whole chain again: the per-device rate paces it),
-  and **512 MB of stored batches: when full, the hub starts a new epoch** (an empty file) instead
-  of refusing, so the tills never get stuck with no internet to fall back on; each pushes its own
-  chain again. Only a valid ICE check for this hub's username and password starts a session at all.
+  and **512 MB of stored batches**. **A device's share** is the cap divided by the devices the
+  licence lists (at least 64 MB): a device past its share gets `quota_exceeded` and syncs through
+  the cloud, without blocking the others, so one till cannot fill the hub. **When the hub as a whole
+  is full** it starts a new epoch, seeded as after an erasure (below), instead of refusing, so the
+  tills do not get stuck with no internet to fall back on. **A loop guard**: if a new epoch would
+  start within an hour of the previous one (for whatever reason: full, or an erasure), the hub stops
+  taking batches and says "Local network full" (the tills sync through the cloud, and the owner can
+  start the local network afresh); a pharmacy whose history really exceeds the cap therefore does
+  not roll over forever. A rollover loses nothing (every op is in its author's ledger, and those
+  already ingested in the hub PC's), but a device away at that moment takes its LAN-only ops with
+  it until it returns, and the hub's own fork evidence goes with the old file. Only a valid ICE check for this hub's username and password starts a session at all.
 
 ### 2. Discovery and pairing: a signed QR code on the hub, no mDNS
 
@@ -122,11 +130,19 @@ https://app.dawatill.app/?lan#v=1&l=<licenceId>&k=<kid>&h=<hub deviceId>&a=<ip:p
   carries no secret: not the sync key, not a pairing token. It connects devices that are already the
   pharmacy's (joined with the ADR-025 §6 code, licensed); joining with no internet stays impossible
   (the vendor signs the seat).
+- `t` (when the link was made) decides between two links of the same hub: a device keeps the newest
+  (the hub's addresses changed). Links do not expire: they carry no secret, and removal revokes them.
 - **When the hub PC is removed or retired**, tills refuse its link and drop its stored record, and
   the hub stops serving (and turns itself off) when it sees its own notice or a revision without it.
+  A LAN-only till learns of that from the hub itself, the cloud or a newer licence; a removed hub
+  that never serves its own notice is used by a LAN-only till until the till hears it otherwise.
 - A device that accepts a link keeps the hub record in device-local storage and connects by itself
   on every round. Its addresses are the hub PC's private IPv4 addresses: 10/8, 172.16/12,
   192.168/16 and carrier-grade 100.64/10 (some hotspots hand those out), at most four.
+- **The answer the till writes** for the hub: `a=ice-lite`, `a=setup:passive` (the browser is the
+  DTLS client, the hub the server), the offer's `mid` and BUNDLE group, the hub's ICE username and
+  password, `a=fingerprint:sha-256 <f>`, `a=sctp-port:5000`, `a=max-message-size:262144`, and one
+  host candidate per address tried (an IP literal: nothing has to resolve `.local`).
 - **The pin.** The browser refuses the session unless the hub's DTLS certificate matches `f`, so
   nobody on the Wi-Fi can pose as the hub of a genuine link. The hub cannot authenticate the
   browser's certificate (it gets no answer from it), so it accepts any: a till is authenticated by
@@ -142,7 +158,16 @@ reach the PC:
 | PC and phones on the pharmacy's router or MiFi | Works, unless the router isolates its Wi-Fi clients ("AP isolation", "client isolation", common on guest networks, some MiFi and carrier hotspot defaults) | Turn client isolation off in the router's settings, or use the main (not guest) network, or connect the PC to the router by cable (isolation is usually Wi-Fi to Wi-Fi), or make the PC the hotspot |
 | **The PC is the hotspot** (Windows "Mobile hotspot") | Works whatever the isolation setting: the PC is the access point | `[VALIDATE]` Windows may refuse to start Mobile hotspot with no connection to share; then use a router or a phone hotspot |
 | A phone is the hotspot; the PC and other phones join it | The hotspot phone reaches the PC (it is its gateway). Other phones reach the PC unless the hotspot isolates clients | `[VALIDATE]` per phone, the iPhone in particular; otherwise make the PC the hotspot |
-| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **The installer (already elevated) adds an inbound rule for the hub's UDP ports, scoped to the local subnet, on every profile**, so no admin account and no network-profile change is needed afterwards. `[VALIDATE]` on a real hotspot that is re-created |
+| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **The installer (already elevated) adds an inbound rule for the app's program and the hub's UDP ports only, scoped to the local subnet, on every profile**, so no admin account and no network-profile change is needed afterwards. `[VALIDATE]` on a real hotspot that is re-created |
+
+**On an untrusted network** (a café Wi-Fi) the open port is acceptable under these conditions, which
+the hub keeps: it listens only while the hub switch is on; any packet that is not a STUN check
+authenticated with this hub's username and password (or part of a session one started) is dropped
+silently, with no error response, so the port reveals nothing; the parsing before authentication
+(the STUN header, in the hub crate and str0m) is the only exposure and is fuzzed in `cargo test`.
+Someone who holds a shared link can complete ICE and DTLS, but needs a listed device key for anything
+else, and is rate-capped. The hub turns itself off when the PC joins a network other than the one it
+was turned on for (it remembers the addresses it showed) and says why.
 
 **Telling "no hub" from "hub unreachable".** A phone with no stored hub shows "Local network: off"
 and "Scan the code on the PC". With one it shows "not connected" when the hub does not answer; the
@@ -189,8 +214,11 @@ the cloud; it is never skipped.
 - **One engine per relay, independent rounds.** A device runs a cloud engine and a LAN engine on the
   same ledger. They do **not** share a round lock: a cloud round retrying on a MiFi with no data must
   not hold the LAN round back. Each ingest is one database transaction that skips ops already held,
-  positions are per relay, and the deferred replay is the ledger's own (`replay_due`), so two engines
-  can run at once safely. Each LAN request times out after 10 s and a LAN round after 60 s.
+  positions are per relay, and the deferred replay is the ledger's own (`replay_due`). Transactions do
+  not interleave by luck: the database layer runs one at a time on the one connection (`@dawa/db`'s
+  driver holds a mutex for each transaction, in the browser over OPFS SQLite in its worker and in the
+  desktop shell over the Rust connection). Each LAN request times out after 10 s and a LAN round
+  after 60 s.
 - **A LAN `reset` does not discard the projection checkpoint.** A new hub epoch (a new file, an
   erasure, a full hub) re-serves ops the till already holds, which ingest skips; an op that sorts
   before the checkpoint drops it anyway (the equivalence rule, ADR-025 §7). Only the cloud's
@@ -242,16 +270,41 @@ only in a TEST build), that the device is listed, and the proof.
   accepted (the till judges its own licence by its own clock too, ADR-010, and the cloud judges again
   when it is reached). **Seats** are the listed devices; nothing else is counted offline.
 
-**Removed devices (M1).** The hub enforces removal bounds itself, from two sources: the `removed`
-bounds of the newest licence, and **owners' removal notices that tills present** (`POST notices` on
-the LAN, the notices each till holds, verified by the hub against its newest licence with
-`verifyRemovalNotice` and kept outside its file). Then:
+**Removed devices (M1, M5).** A removal notice carries no proof that the cloud accepted its bound:
+any writable till can sign one offline, with any `lastSeq`, for a device that joined after it. On
+the cloud that is harmless (the relay takes a notice only at its own head, in the push
+transaction); on the LAN nothing checks the bound. So **notices learned on the LAN are scoped to
+the LAN, and provisional**:
+
+- **On a till, two kinds of notice, stored apart.** *Global* notices (`sync_local`, as today) are
+  ones seen from the cloud (a pull's `removals`, a `device_removed` answer) or bounds in a vendor-
+  signed licence (`removed`); they bound that key on every relay. *LAN* notices are ones a LAN relay
+  served; they bound that key **only on that LAN relay** (the LAN transport's own, in memory and in
+  device-local storage keyed by the hub's relay id), and are **never** saved as global nor given to
+  the cloud transport. A LAN notice becomes global only when the same notice is seen from the cloud
+  or the licence carries the bound.
+- **On the hub, provisional.** The hub's sources are the `removed` bounds of the newest licence
+  (final) and notices that tills present (`POST notices`, verified with `verifyRemovalNotice`
+  against its newest licence, kept outside its file, at most one per device and key, the endpoint
+  rate-limited to 10 a minute per device). A presented notice is provisional: when the hub PC reaches
+  the cloud it asks `removal/status` for that device; if the cloud has the same notice it becomes
+  final, if the cloud says the device is not removed the hub **drops** it (and serves the device
+  again; batches it dropped are pushed again by their author), and the drop is kept so the same
+  notice is not taken back.
+- **What a hostile till can do with it** (threat model): sign a low-bound notice for a younger
+  device and present it, so the hub refuses that device and LAN tills ignore its later ops **on the
+  LAN** until the hub PC reaches the cloud. The cloud copy, every till's cloud sync and every
+  ledger are untouched. This is a LAN-only denial of service, within ADR-026's powers of a hostile
+  writable till.
+
+With a notice or bound in force, the hub:
 
 - it refuses that key's requests (`device_removed`, with the notice) and any push past the bound;
 - **it drops every batch it holds of that key that reaches past the bound** (a batch straddling the
   bound goes whole, as tills refuse it whole) and rewrites that device's head, so no till's LAN
   pull ever stops at a batch it would refuse (`beyond_removal`);
-- it serves every notice it holds with every pull page, so a LAN-only till learns the removal.
+- it serves every notice it holds with every pull page (marked provisional or final), so a
+  LAN-only till learns the removal and enforces it on the LAN.
 - **A removed device's LAN-only ops past its cloud bound are lost**, exactly as the owner already
   accepted for the cloud: "sales it never sent are lost". Removing a device does not need the LAN
   first. The remover's ledger may hold LAN-only ops of that device past the cloud's head, which
@@ -266,8 +319,17 @@ the LAN, the notices each till holds, verified by the hub against its newest lic
 must not bring the original back:
 
 - When the hub PC's ledger ingests a `patient.erased` op it has not seen before, **the hub starts a
-  new epoch** (an empty file): the original ciphertext is gone from it at once. Tills see
-  `cursor_ahead` and push their chains again; ingest skips what they hold.
+  new epoch**: a new file **seeded with the old file's batches that cover no recorded erased seq**,
+  copied byte for byte in log order. A device's chain is copied from genesis up to (not including)
+  its first batch that covers an erased seq; the rest of that chain is dropped, and its author pushes
+  it again, scrubbed. The original ciphertext is gone from the file at once, and the erase op
+  itself, if it was pushed to the hub, stays, so a LAN-only device that has not ingested the
+  erasure can still pull it, scrub its copy and push again (instead of being stuck behind
+  `erased_op` until it reaches the cloud). This is the hub copying its own file, not bridging. If
+  the erase op never reached the hub (the eraser is not on the LAN; the hub PC learned it from the
+  cloud), a LAN-only device that holds the original stays refused with `erased_op` on the LAN and
+  says "Waiting for the internet to finish a patient erasure" until it reaches the cloud; nothing is
+  lost. Tills see `cursor_ahead` and pull from the start; ingest skips what they hold.
 - The hub keeps a **record of erased ops** (device and seq ranges, never content) **outside its
   file**, merged as the Worker keeps it, never dropped, and refuses a batch that covers a recorded
   seq without marking it scrubbed (`sc`) with `409 erased_op`, as the Worker does. The record is
@@ -282,9 +344,13 @@ must not bring the original back:
 tills A and B different histories of its own device, or withhold a device's batches from one till.
 The LAN cannot detect that on its own; the conflict surfaces as a `fork` when both histories meet
 (at the cloud, or at another till), as for any device. So the LAN status never says "synced": it says
-"**Local network: connected**", meaning "in step with the hub". When the cloud is reachable too, the
-LAN engine compares the hub's `heads` with the cloud's (hashes at the same seq): a difference is
-reported like a beacon `fork` (ADR-026).
+"**Local network: connected**", meaning "in step with the hub". After each round a till compares
+each relay's `heads` (the hub's, and the cloud's, which it reads **directly** only, never through the
+proxy) **with its own ledger**: for every device whose head seq the ledger holds, the head hash must
+equal the ledger's op at that seq; a mismatch is reported as a fork, like a beacon `fork` (ADR-026).
+That catches a relay whose heads disagree with what this till holds. It does **not** catch a hub
+that serves different tills different histories consistently (each till's view agrees with itself);
+that surfaces only when the histories meet.
 
 ### 5. The hub proxies a till's own cloud pushes (LAN5)
 
@@ -302,6 +368,12 @@ request over the channel; the hub makes the HTTPS call. Rules:
   "accepted up to N" without sending anything. The engine keeps a **confirmed** pushed position per
   relay apart from the provisional one; on the next **direct** contact with the cloud it asks with an
   empty push and pushes again from the cloud's real head. "Waiting" counts use the confirmed one.
+- **Proxied refusals are provisional too.** The hub can fabricate any answer to a proxied `push` or
+  `held`: `409 fork` (or an old own batch from `held`, so the hash check says fork), `wrong_key`,
+  `erased_op`, `removal_bound`, `device_paused`, a gap. Any conflict or block that comes back through
+  the proxy means only "not delivered": the till shows nothing, and retries **directly** when it
+  can; a block is shown only once a direct round confirms it. (A 423 `device_removed` carries a
+  notice the till verifies, and is handled as above.)
 - **P3. Holding back.** A proxied request carries the phone's single-use, two-minute cloud proof:
   the hub can send it once, late, or not at all. Availability only; P2 covers "not at all".
 - **P4. No open proxy, no tenant mixing.** The hub sends only to its own configured cloud origin
@@ -345,9 +417,14 @@ for the owner-removal work that is changing that code.
   v2 proofs (a proof from another channel, another hub or v1 refused), removed keys.
 - **M1**: a bound learned after the hub holds batches past it (dropped; no till's pull stops); a
   notice presented by a till; the newest licence served.
-- **M2**: an erasure on the LAN, then a reset (the original is gone from the file; an unmarked
-  re-push refused with `erased_op`; the record survives a new file).
-- **Full hub**: a new epoch, and the tills push again.
+- **M5**: a forged low-bound notice presented by a till, and the same signed by the hub: no till's
+  cloud pull stops (the notice is never global), and the hub drops it when the cloud denies it.
+- **M2**: an erasure on the LAN, then a reset (the original is gone from the file; batches that
+  cover no erased op are kept, the erase op among them; an unmarked re-push refused with
+  `erased_op`; the record survives a new file).
+- **Full hub**: a device past its share refused; a new epoch, and the tills push again; the loop
+  guard (two rollovers within the hour, an erasure counting as one).
+- **Heads**: a relay head that disagrees with the till's ledger reported as a fork.
 - **Two tills through the local relay with the cloud offline** (Node, real ledgers, engines and
   transport over channels to a real `LanHub`), and through the real Rust hub in a browser
   (Playwright: the app on two pages, the Rust hub on standard input and output in front of
@@ -356,7 +433,9 @@ for the owner-removal work that is changing that code.
   notice), a replayed request, a removed device (refused by the hub; a rogue hub's later ops refused
   by the tills: `beyond_removal`), a cross-relay fork raised.
 - **Proxy (LAN5)**: a pull is refused, another origin or path is refused, another pharmacy's
-  request is refused, a lying ack is corrected on the next direct contact.
+  request is refused, a lying ack is corrected on the next direct contact, a fabricated `fork`,
+  `wrong_key` or `erased_op` shows no block until a direct round confirms it.
+- **The hub's STUN parsing** is fuzzed (`cargo test`), and unauthenticated packets get no answer.
 - **Real WebRTC** (Playwright, Chromium) against the Rust probe, and the real-device probe (§ "The
   probe").
 - `cargo test` of the `lan-hub` crate on Linux and Windows CI.
