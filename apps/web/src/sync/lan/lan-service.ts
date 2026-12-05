@@ -55,7 +55,7 @@ import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
-import { LAN_MOVED, holdPageAwake, movedNetwork } from './hub-guard.js';
+import { LAN_MOVED, checkNetwork, holdPageAwake, nextPaint } from './hub-guard.js';
 import { setHubRoute } from './hub-route.js';
 import {
   firewallDeclined,
@@ -87,9 +87,10 @@ export interface LanStatus {
   problem: string | null;
   /**
    * Hub: Windows Firewall and the hub (ADR-027 §2a). `asking`: Windows is asking the owner now;
+   * `failed`: the rule could not be added; `blocked`: a rule blocks this program;
    * `declined`: the owner said no (phones may not reach the PC on some networks: "Try again").
    */
-  firewall: 'asking' | 'declined' | null;
+  firewall: 'asking' | 'declined' | 'failed' | 'blocked' | null;
 }
 
 export const LAN_OFF: LanStatus = {
@@ -118,6 +119,10 @@ export const LAN_START_FAILED =
   'The local network could not start. Close the app and open it again to try again.';
 /** How long a stop waits for a round or upkeep still running (their writes are refused anyway). */
 const STOP_WAIT_MS = 5_000;
+/** After a "No" to Windows' prompt, "Try again" waits this long (no prompt loop, review S8). */
+const FIREWALL_RETRY_WAIT_MS = 5_000;
+let lastFirewallNo = -Infinity;
+
 export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
 export const LAN_LICENCE =
   'The local network did not accept this device’s licence. Connect to the internet to update it.';
@@ -782,7 +787,13 @@ export class LanSyncService {
       return;
     }
     // The PC joined another network than the hub was turned on for (§2a): off, and said why.
-    if (this.shell && (await movedNetwork(this.shell, this.network))) this.turnOffHub(LAN_MOVED);
+    if (this.shell) {
+      const net = await checkNetwork(this.shell, this.network);
+      // What was not known at the start (no network, the gateway's hardware address) is kept once
+      // known, and compared from then on (review S5).
+      this.network = net.keep;
+      if (net.moved) this.turnOffHub(LAN_MOVED);
+    }
   }
 
   /** New `patient.erased` ops in this ledger: the ops they scrubbed, as ranges for the hub. */
@@ -829,29 +840,60 @@ export class LanSyncService {
 
   /**
    * Windows Firewall lets phones reach the hub on any network, Public included (ADR-027 §2a): when
-   * the rule is missing, a short line says why, then Windows asks once (UAC). Declined: said, with
-   * "Try again"; not asked again by itself. `retry`: the owner pressed "Try again".
+   * our rule is missing, a short line says why and is on screen, then Windows asks once (User
+   * Account Control). Declined: said, with "Try again"; not asked again by itself. A rule that
+   * blocks this program is said as such (allowing ours would not help). One at a time, and "Try
+   * again" waits a little after a "No" (review S8). `retry`: the owner pressed "Try again".
    */
-  private async ensureFirewall(retry: boolean): Promise<void> {
+  private ensureFirewall(retry: boolean): Promise<void> {
+    this.firewallAsking ??= this.askFirewall(retry).finally(() => {
+      this.firewallAsking = null;
+    });
+    return this.firewallAsking;
+  }
+
+  private firewallAsking: Promise<void> | null = null;
+
+  private async askFirewall(retry: boolean): Promise<void> {
     const shell = this.shell;
     if (!shell?.firewallStatus || !shell.allowFirewall) return;
     const state = await shell.firewallStatus().catch(() => 'unknown' as const);
+    if (state === 'blocked') {
+      this.publish({ firewall: 'blocked' });
+      return;
+    }
     if (state !== 'missing') {
       if (state === 'allowed') setFirewallDeclined(false);
       this.publish({ firewall: null });
       return;
     }
-    if (firewallDeclined() && !retry) {
+    if (!retry && firewallDeclined()) {
       this.publish({ firewall: 'declined' });
       return;
     }
+    if (retry && this.now() - lastFirewallNo < FIREWALL_RETRY_WAIT_MS) return;
     this.publish({ firewall: 'asking' });
-    const allowed = await shell.allowFirewall().catch(() => false);
-    setFirewallDeclined(!allowed);
-    this.publish({ firewall: allowed ? null : 'declined' });
+    // The line is on screen before Windows dims it with its prompt.
+    await nextPaint();
+    if (this.stopped) return;
+    let answer: 'allowed' | 'declined' | 'failed';
+    try {
+      answer = await shell.allowFirewall();
+    } catch {
+      answer = 'failed';
+    }
+    if (answer === 'declined') lastFirewallNo = this.now();
+    setFirewallDeclined(answer === 'declined');
+    if (answer !== 'allowed') {
+      this.publish({ firewall: answer });
+      return;
+    }
+    // Added: a rule that blocks the program would still win.
+    const after = await shell.firewallStatus().catch(() => 'unknown' as const);
+    this.publish({ firewall: after === 'blocked' ? 'blocked' : null });
   }
 
-  /** The owner's "Try again" after declining Windows' prompt. */
+  /** The owner's "Try again" after declining Windows' prompt, or after it failed. */
   async allowFirewall(): Promise<void> {
     if (this.stopped) return;
     await this.ensureFirewall(true);

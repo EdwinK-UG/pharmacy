@@ -939,49 +939,72 @@ describe('LAN sync service (ADR-027)', () => {
     expect(await products(pc)).toEqual(['prod-after', 'prod-before']);
   });
 
-  it('Windows Firewall: one short line, then Windows asks; declined is said with "Try again" and not asked again by itself (ADR-027 §2a)', async () => {
+  it('Windows Firewall: one short line, then Windows asks; declined, failed and blocked are said apart; one prompt at a time (ADR-027 §2a)', async () => {
     const ph = await testPharmacy(['pc-hub01']);
     const pc = await ledger(ph.devices[0] as TestDevice);
     const shell = fakeShell();
-    let rule: 'allowed' | 'missing' = 'missing';
-    let answer = false;
+    let rule: 'allowed' | 'missing' | 'blocked' = 'missing';
+    let answer: 'allowed' | 'declined' | 'fail' = 'declined';
     const seenWhileAsking: Array<LanStatus['firewall']> = [];
     let asked = 0;
+    let open = 0;
     let hub: LanSyncService | null = null;
     Object.assign(shell, {
       firewallStatus: () => Promise.resolve(rule),
-      allowFirewall: () => {
+      allowFirewall: async () => {
         asked += 1;
+        open += 1;
         seenWhileAsking.push(hub?.status.firewall ?? null);
-        if (answer) rule = 'allowed';
-        return Promise.resolve(answer);
+        await new Promise((r) => setTimeout(r, 20));
+        open -= 1;
+        if (answer === 'fail') throw new Error('netsh failed');
+        if (answer === 'allowed') rule = 'allowed';
+        return answer;
       },
     });
+    let now = Date.UTC(2026, 11, 5, 9);
     try {
       setHubSwitch(true);
-      hub = service(ph, pc, { shell });
+      hub = service(ph, pc, { shell, now: () => now });
       await hub.start();
-      // Asked once, with the line shown first; declined: said, and the hub runs all the same.
+      // Asked once, with the line on screen first; declined: said, and the hub runs all the same.
       expect(asked).toBe(1);
       expect(seenWhileAsking).toEqual(['asking']);
       expect(hub.status).toMatchObject({ mode: 'hub', firewall: 'declined' });
+      // "Try again" right after a "No": not asked again yet (no prompt loop).
+      await hub.allowFirewall();
+      expect(asked).toBe(1);
       await hub.stop();
       // The next start does not ask again by itself.
-      const again = service(ph, pc, { shell });
+      const again = service(ph, pc, { shell, now: () => now });
       await again.start();
       expect(asked).toBe(1);
       expect(again.status.firewall).toBe('declined');
-      // "Try again", allowed this time: the line goes.
-      answer = true;
+      // Later, "Try again", and netsh fails: said apart from a "No".
+      now += 60_000;
+      answer = 'fail';
       await again.allowFirewall();
       expect(asked).toBe(2);
+      expect(again.status.firewall).toBe('failed');
+      // Two presses at once: one prompt.
+      answer = 'allowed';
+      await Promise.all([again.allowFirewall(), again.allowFirewall()]);
+      expect(asked).toBe(3);
       expect(again.status.firewall).toBeNull();
       await again.stop();
       // Allowed: never asked again.
-      const third = service(ph, pc, { shell });
+      const third = service(ph, pc, { shell, now: () => now });
       await third.start();
-      expect(asked).toBe(2);
+      expect(asked).toBe(3);
       expect(third.status.firewall).toBeNull();
+      await third.stop();
+      // A rule blocks the program: said as such, and no prompt (ours would not help).
+      rule = 'blocked';
+      const fourth = service(ph, pc, { shell, now: () => now });
+      await fourth.start();
+      expect(asked).toBe(3);
+      expect(fourth.status.firewall).toBe('blocked');
+      expect(open).toBe(0);
     } finally {
       setHubSwitch(false);
     }

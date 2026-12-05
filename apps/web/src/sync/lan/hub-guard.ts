@@ -4,7 +4,7 @@
  * which Chromium takes as "do not freeze", and the hub turns itself off when the PC joins another
  * network than the one it was turned on for.
  */
-import type { DesktopHub, HubInfo } from './desktop-hub.js';
+import type { DesktopHub } from './desktop-hub.js';
 
 export const LAN_MOVED =
   'This computer joined another network, so the local network was turned off. If this is the shop’s network, turn it on again.';
@@ -26,24 +26,44 @@ export function holdPageAwake(name = 'dawa-lan-hub'): () => void {
 }
 
 /**
- * Whether the PC is now on another network than the hub was started on. Unknown on either side
- * (no default gateway, or a shell that cannot tell) is never "moved": the hub is not turned off on
- * a guess, and a new address on the same network keeps it on (only the gateway counts).
+ * The PC's network now against the one the hub keeps (ADR-027 §2a): `moved` when it is another;
+ * `keep` is what to keep from now on. An unknown on either side never moves: what is not known at
+ * the start is recorded once it is (review S5), and so is the gateway's hardware address, which is
+ * then compared from there on. Another gateway address is another network; the hardware address
+ * counts only when both sides know it (a hotspot hiding it never turns the hub off by itself).
  */
-export async function movedNetwork(
+export function compareNetwork(
+  kept: string | null | undefined,
+  now: string | null,
+): { moved: boolean; keep: string | null } {
+  const a = kept ? parseIdentity(kept) : null;
+  const b = now ? parseIdentity(now) : null;
+  if (!b) return { moved: false, keep: kept ?? null };
+  if (!a) return { moved: false, keep: now };
+  if (a.gw !== b.gw) return { moved: true, keep: kept ?? null };
+  if (a.mac !== null && b.mac !== null) {
+    return { moved: a.mac !== b.mac, keep: kept ?? null };
+  }
+  // Same gateway; its hardware address learned now: kept, and compared from now on.
+  return { moved: false, keep: a.mac === null && b.mac !== null ? now : (kept ?? null) };
+}
+
+/** Reads the PC's network now and compares it (`compareNetwork`); unknown when it cannot. */
+export async function checkNetwork(
   shell: Pick<DesktopHub, 'networkIdentity'>,
-  startedOn: HubInfo['network'],
-): Promise<boolean> {
-  if (!startedOn || !shell.networkIdentity) return false;
-  const now = await shell.networkIdentity().catch(() => null);
-  if (now === null) return false;
-  const a = parseIdentity(startedOn);
-  const b = parseIdentity(now);
-  if (!a || !b) return false;
-  // Another gateway address is another network. The gateway's hardware address counts only when
-  // both sides know it: a hotspot that hides it (or a lookup that missed it once) never turns the
-  // hub off by itself.
-  return a.gw !== b.gw || (a.mac !== null && b.mac !== null && a.mac !== b.mac);
+  kept: string | null | undefined,
+): Promise<{ moved: boolean; keep: string | null }> {
+  const now = shell.networkIdentity ? await shell.networkIdentity().catch(() => null) : null;
+  return compareNetwork(kept, now);
+}
+
+/** Resolves after the next paint: a line shown before Windows' prompt is on screen first. */
+export function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const after = () => setTimeout(resolve, 30);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => after());
+    else after();
+  });
 }
 
 /** `gw <IPv4> [<mac>]`, as the shell gives it; null for anything else. */

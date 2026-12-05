@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dawa_lan_hub::identity_file::load_scoped;
 use dawa_lan_hub::queue::EventQueue;
 use dawa_lan_hub::store::{ListQuery, Store};
 use dawa_lan_hub::{lan_addresses, Config, Hub, Identity, DEFAULT_PORT};
@@ -13,7 +14,9 @@ use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
 
-use crate::lan_host::{allow_through_firewall, firewall_rule_present, network_identity, KeepAwake};
+use crate::lan_host::{
+    allow_through_firewall, firewall_state, network_identity, AllowOutcome, KeepAwake,
+};
 
 /// The hub binds the first free port of `DEFAULT_PORT..DEFAULT_PORT + HUB_PORTS`.
 const HUB_PORTS: u16 = 4;
@@ -47,6 +50,8 @@ struct Running {
     hub: Hub,
     identity: Identity,
     max_sessions_per_ip: usize,
+    /// The pharmacy and sync key it serves (its identity belongs to them).
+    scope: String,
     /// The network the hub was started on (its default gateway), to notice a move to another one.
     network: Option<String>,
     /// The PC stays awake while the hub runs (dropped, and so released, when it stops).
@@ -85,62 +90,21 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// The hub's identity (ICE username and password, DTLS certificate), kept so the code the tills
-/// scanned stays valid across restarts, for one pharmacy and sync key (`scope`, review N4): a new
-/// licence or key (a device removed, perhaps one that leaked the code) gets a new identity, and the
-/// tills scan the new code. Written readable by this user only.
-fn load_identity(file: &std::path::Path, scope: &str) -> Result<Identity, String> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let kept = match text.split_once('\n') {
-        // Recorded for a pharmacy and key: kept only for the same.
-        Some((first, rest)) if first.starts_with("scope:") => {
-            if first.strip_prefix("scope:") == Some(scope) {
-                Identity::from_text(rest)
-            } else {
-                None
-            }
-        }
-        // From before scopes were recorded: kept, and recorded now (no re-scan after the update).
-        _ => Identity::from_text(&text),
-    };
-    let id = kept.unwrap_or_else(Identity::generate);
-    let wanted = format!("scope:{scope}\n{}", id.to_text());
-    if text != wanted {
-        write_private(file, &wanted)?;
-    }
-    Ok(id)
-}
-
-fn write_private(file: &std::path::Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    // On Windows the app's data folder is in the user's own profile, which only that user (and
-    // administrators) can read.
-    let mut f = opts.open(file).map_err(|e| e.to_string())?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
-}
-
-/// Whether Windows Firewall lets phones reach the hub: `allowed`, `missing`, or `unknown` (not
-/// Windows, or it cannot be told).
+/// What Windows Firewall does for the hub: `allowed`, `missing`, `blocked` (a rule blocks this
+/// program), or `unknown` (not Windows, or it cannot be told).
 #[tauri::command(async)]
 pub fn lan_firewall_status() -> &'static str {
-    match firewall_rule_present() {
-        Some(true) => "allowed",
-        Some(false) => "missing",
-        None => "unknown",
-    }
+    firewall_state().as_str()
 }
 
-/// Adds the firewall rule through one Windows permission prompt; false when the owner declined.
+/// Adds the firewall rule through one Windows permission prompt: `allowed` or `declined`; an error
+/// when it could not be added (or a prompt is already open).
 #[tauri::command(async)]
-pub fn lan_firewall_allow() -> Result<bool, String> {
-    allow_through_firewall(DEFAULT_PORT, HUB_PORTS)
+pub fn lan_firewall_allow() -> Result<&'static str, String> {
+    Ok(match allow_through_firewall(DEFAULT_PORT, HUB_PORTS)? {
+        AllowOutcome::Allowed => "allowed",
+        AllowOutcome::Declined => "declined",
+    })
 }
 
 fn info_of(r: &Running) -> HubInfo {
@@ -179,10 +143,11 @@ pub fn lan_hub_start(
     }
     let mut guard = state.hub.lock().map_err(|e| e.to_string())?;
     if let Some(r) = guard.as_ref() {
-        if r.max_sessions_per_ip == cap {
+        if r.max_sessions_per_ip == cap && r.scope == scope {
             return Ok(info_of(r));
         }
-        // Another tills-per-address setting: start again with it.
+        // Another tills-per-address setting, or another pharmacy or sync key (a new identity,
+        // review S1): start again with it.
         if let Some(old) = guard.take() {
             old.hub.stop();
         }
@@ -195,7 +160,7 @@ pub fn lan_hub_start(
         (*g << 32) | 1
     };
     let file = data_dir(&app)?.join("lan-hub-identity.txt");
-    let identity = load_identity(&file, &scope)?;
+    let identity = load_scoped(&file, &scope).map_err(|e| e.to_string())?;
     let mut last_err = String::new();
     // The usual port, or the next few when another program holds it.
     for port in DEFAULT_PORT..DEFAULT_PORT + HUB_PORTS {
@@ -213,6 +178,7 @@ pub fn lan_hub_start(
                     hub,
                     identity,
                     max_sessions_per_ip: cap,
+                    scope: scope.clone(),
                     network: network_identity(),
                     _awake: KeepAwake::start(),
                 };

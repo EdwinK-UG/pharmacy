@@ -162,7 +162,7 @@ reach the PC:
 | PC and phones on the pharmacy's router or MiFi | Works, unless the router isolates its Wi-Fi clients ("AP isolation", "client isolation", common on guest networks, some MiFi and carrier hotspot defaults) | Turn client isolation off in the router's settings, or use the main (not guest) network, or connect the PC to the router by cable (isolation is usually Wi-Fi to Wi-Fi), or make the PC the hotspot |
 | **The PC is the hotspot** (Windows "Mobile hotspot") | Works whatever the isolation setting: the PC is the access point | `[VALIDATE]` Windows may refuse to start Mobile hotspot with no connection to share; then use a router or a phone hotspot |
 | A phone is the hotspot; the PC and other phones join it | The hotspot phone reaches the PC (it is its gateway). Other phones reach the PC unless the hotspot isolates clients | `[VALIDATE]` per phone, the iPhone in particular; otherwise make the PC the hotspot |
-| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **When the owner turns the hub on and the rule is missing, the app says in one line why, then Windows asks once (UAC) to add an inbound rule: this program only, the hub's UDP ports (47820–47823), from the local subnet, on every profile.** The `netsh` text is fixed; its only value is the program's own path (checked to hold no quote). Declined: the hub runs, and the card says phones may not reach it on some networks, with "Try again"; it is not asked again by itself. The installer cannot add it: it installs per user, without elevation. Uninstalling removes the rule where it can (an uninstall without administrator rights cannot). `[VALIDATE]` on a real hotspot that is re-created |
+| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **When the owner turns the hub on and the rule is missing, the app says in one line why, then Windows asks once (UAC) to add an inbound rule: this program only, the hub's UDP ports (47820–47823), from the local subnet, on every profile.** The `netsh` text is fixed; its only value is the program's own path (checked to be absolute and to hold no quote), and `netsh` and PowerShell run from the Windows system folder by full path (never by bare name, which an elevated run would look up in user-writable places). One prompt at a time. Declined: the hub runs, and the card says phones may not reach it on some networks, with "Try again" (not before a few seconds, and never by itself); a failed `netsh` is said apart. A rule that blocks the program (for example after "Cancel" on Windows' own prompt) is found (the enabled inbound rules for the program, read through PowerShell's NetSecurity cmdlets, whose actions are not translated) and said ("Windows is blocking phones. Allow DawaTill in Windows Firewall."), with no prompt. The installer cannot add the rule: it installs per user, without elevation. **The rule stays after uninstalling**: it names this program's path only, so it lets nothing else in; it can be removed in Windows Defender Firewall's advanced settings. `[VALIDATE]` on a real hotspot that is re-created |
 
 **On an untrusted network** (a café Wi-Fi) the open port is acceptable under these conditions, which
 the hub keeps: it listens only while the hub switch is on; any packet that is not a STUN check
@@ -176,7 +176,9 @@ its **default gateway**: the gateway's address and, when both the start and now 
 hardware (MAC) address (IP Helper), **not** by the PC's own address: a new DHCP address on the same
 network keeps the hub on (the status shows the new address, and phones need the code again). A
 gateway whose hardware address is hidden (some phone hotspots) or missing from the neighbour table
-is told by its address alone, so the check never turns the hub off on an unknown; a hotspot that
+is told by its address alone, so the check never turns the hub off on an unknown; what was unknown
+at the start (no network yet, or the hardware address) is recorded once known and compared from
+then on; a hotspot that
 comes back with a new random hardware address turns it off (the safe direction: the owner turns it
 on again). The Windows network profile name was left out: the gateway is enough, with no COM.
 
@@ -184,8 +186,10 @@ on again). The Windows network profile name was left out: the gateway is enough,
 folder, readable by that Windows user only, so the code tills scanned survives restarts. It belongs
 to one pharmacy and sync key (#130 review N4): a new licence or key gets a new identity, so a device
 removed for leaking the code (followed by a rekey) cannot even complete ICE with the hub any more,
-and the tills scan the new code. An identity file from before this was recorded is kept (no re-scan
-after the update).
+and the tills scan the new code; a running hub asked to serve another scope restarts with the new
+identity. An identity file that does not say its scope (from before this) is replaced: one re-scan
+after the update (sync was not in production yet). The file is readable by its user only (set on
+every write and load) and replaced atomically (a temporary file, synced, then renamed).
 
 **Telling "no hub" from "hub unreachable".** A phone with no stored hub shows "Local network: off"
 and "Scan the code on the PC". With one it shows "not connected" when the hub does not answer; the

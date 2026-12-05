@@ -132,8 +132,45 @@ fn windows_identity() -> Option<String> {
 /// (ADR-027 §2a): inbound UDP to this program on the hub's ports, from the local subnet only.
 pub const FIREWALL_RULE: &str = "DawaTill local network";
 
+/// What Windows Firewall does for this program's hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirewallState {
+    /// Our rule is there and enabled, and no rule blocks the program.
+    Allowed,
+    /// No rule of ours (Windows decides by the network profile).
+    Missing,
+    /// An enabled inbound rule blocks this program (for example after "Cancel" on Windows' own
+    /// prompt): phones cannot reach the hub whatever our rule says.
+    Blocked,
+    /// Not Windows, or it could not be told.
+    Unknown,
+}
+
+impl FirewallState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FirewallState::Allowed => "allowed",
+            FirewallState::Missing => "missing",
+            FirewallState::Blocked => "blocked",
+            FirewallState::Unknown => "unknown",
+        }
+    }
+}
+
+/// An absolute path in the Windows system folder (`C:\Windows\System32\…`), never a bare name: a
+/// bare `netsh.exe` run elevated would be looked up in places a user can write to, such as the
+/// per-user install folder (review M1).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn system_tool(system_dir: &str, tool: &str) -> Result<String, String> {
+    let absolute = system_dir.as_bytes().get(1..3) == Some(b":\\".as_slice());
+    if !absolute || system_dir.contains('"') || system_dir.ends_with('\\') {
+        return Err("The Windows system folder cannot be used".into());
+    }
+    Ok(format!("{system_dir}\\{tool}"))
+}
+
 /// The `netsh` arguments that add the rule. Fixed text: the only value in it is this program's own
-/// path (from the system, checked to hold no quote), and the hub's ports.
+/// path (from the system, checked to be absolute and to hold no quote), and the hub's ports.
 fn firewall_add_args(exe: &str, first_port: u16, ports: u16) -> Result<String, String> {
     // An absolute path: a drive (`C:\`), a UNC share, or (off Windows) a root.
     let absolute = exe.as_bytes().get(1..3) == Some(b":\\".as_slice())
@@ -150,58 +187,130 @@ fn firewall_add_args(exe: &str, first_port: u16, ports: u16) -> Result<String, S
     ))
 }
 
-/// Whether the rule for this program is there: `Some(true)` or `Some(false)`, `None` where it
-/// cannot be told (off Windows, or `netsh` did not run). Reading needs no elevation.
-pub fn firewall_rule_present() -> Option<bool> {
+/// The PowerShell that lists the enabled inbound rules naming this program, one `Action|Name` per
+/// line. Action values (`Allow`, `Block`) are enum names, not translated. The path is in single
+/// quotes, with any quote in it doubled.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn rules_script(exe: &str) -> String {
+    let quoted = exe.replace('\'', "''");
+    format!(
+        "$ErrorActionPreference='SilentlyContinue'; \
+         Get-NetFirewallApplicationFilter -Program '{quoted}' | Get-NetFirewallRule | \
+         Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }} | \
+         ForEach-Object {{ \"$($_.Action)|$($_.DisplayName)\" }}"
+    )
+}
+
+/// What the listed rules mean: a block wins; then our own rule, by its name (review NIT).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify(rules: &str) -> FirewallState {
+    let mut allowed = false;
+    for line in rules.lines() {
+        let Some((action, name)) = line.trim().split_once('|') else {
+            continue;
+        };
+        if action.eq_ignore_ascii_case("Block") {
+            return FirewallState::Blocked;
+        }
+        if action.eq_ignore_ascii_case("Allow") && name == FIREWALL_RULE {
+            allowed = true;
+        }
+    }
+    if allowed {
+        FirewallState::Allowed
+    } else {
+        FirewallState::Missing
+    }
+}
+
+/// What Windows Firewall does for this program's hub. Reading needs no elevation.
+pub fn firewall_state() -> FirewallState {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let exe = std::env::current_exe()
-            .ok()?
-            .to_string_lossy()
-            .to_lowercase();
-        let out = std::process::Command::new("netsh")
-            .args(["advfirewall", "firewall", "show", "rule"])
-            .arg(format!("name={FIREWALL_RULE}"))
-            .arg("verbose")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+        let run = || -> Option<FirewallState> {
+            let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+            let ps = system_tool(
+                &windows_system_dir()?,
+                "WindowsPowerShell\\v1.0\\powershell.exe",
+            )
             .ok()?;
-        if !out.status.success() {
-            // "No rules match the specified criteria."
-            return Some(false);
-        }
-        Some(
-            String::from_utf8_lossy(&out.stdout)
-                .to_lowercase()
-                .contains(&exe),
-        )
+            let out = std::process::Command::new(ps)
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(rules_script(&exe))
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            Some(classify(&String::from_utf8_lossy(&out.stdout)))
+        };
+        run().unwrap_or(FirewallState::Unknown)
     }
     #[cfg(not(windows))]
     {
-        None
+        FirewallState::Unknown
     }
 }
 
-/// Adds the rule through one elevation prompt (UAC). `Ok(true)` once added, `Ok(false)` when the
-/// owner declined the prompt; an error otherwise. Off Windows there is nothing to do: `Ok(true)`.
-pub fn allow_through_firewall(first_port: u16, ports: u16) -> Result<bool, String> {
+/// How asking Windows to add the rule ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowOutcome {
+    Allowed,
+    /// The owner chose "No" (or closed the prompt).
+    Declined,
+}
+
+/// One prompt at a time (review S8).
+static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Adds the rule through one elevation prompt (Windows' "User Account Control"). An error when
+/// Windows could not ask, `netsh` failed, or a prompt is already open. Off Windows: nothing to do.
+pub fn allow_through_firewall(first_port: u16, ports: u16) -> Result<AllowOutcome, String> {
+    use std::sync::atomic::Ordering;
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return Err("Windows is already asking".into());
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            ASKING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _done = Done;
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let args = firewall_add_args(&exe.to_string_lossy(), first_port, ports)?;
-        windows_runas("netsh.exe", &args)
+        let netsh = system_tool(
+            &windows_system_dir().ok_or("The Windows system folder is unknown")?,
+            "netsh.exe",
+        )?;
+        windows_runas(&netsh, &args)
     }
     #[cfg(not(windows))]
     {
         let _ = firewall_add_args("/x", first_port, ports)?;
-        Ok(true)
+        Ok(AllowOutcome::Allowed)
     }
 }
 
 #[cfg(windows)]
-fn windows_runas(file: &str, args: &str) -> Result<bool, String> {
+fn windows_system_dir() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 512];
+    // SAFETY: the buffer and its length match; the call writes at most that many units.
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    String::from_utf16(&buf[..n]).ok()
+}
+
+#[cfg(windows)]
+fn windows_runas(file: &str, args: &str) -> Result<AllowOutcome, String> {
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_CANCELLED, WAIT_OBJECT_0,
     };
@@ -230,7 +339,7 @@ fn windows_runas(file: &str, args: &str) -> Result<bool, String> {
         info.nShow = SW_HIDE;
         if ShellExecuteExW(&mut info) == 0 {
             return if GetLastError() == ERROR_CANCELLED {
-                Ok(false)
+                Ok(AllowOutcome::Declined)
             } else {
                 Err("Windows could not ask for permission".into())
             };
@@ -245,7 +354,7 @@ fn windows_runas(file: &str, args: &str) -> Result<bool, String> {
         if waited != WAIT_OBJECT_0 || got == 0 || code != 0 {
             return Err("The firewall rule could not be added".into());
         }
-        Ok(true)
+        Ok(AllowOutcome::Allowed)
     }
 }
 
@@ -266,5 +375,60 @@ mod tests {
         assert!(firewall_add_args(r#"C:\a" remoteip=any "x.exe"#, 47820, 4).is_err());
         assert!(firewall_add_args("DawaTill.exe", 47820, 4).is_err());
         assert!(firewall_add_args("", 47820, 4).is_err());
+    }
+
+    #[test]
+    fn netsh_and_powershell_run_from_the_system_folder_never_by_bare_name() {
+        assert_eq!(
+            system_tool(r"C:\Windows\System32", "netsh.exe").expect("path"),
+            r"C:\Windows\System32\netsh.exe"
+        );
+        assert_eq!(
+            system_tool(
+                r"D:\WINDOWS\system32",
+                "WindowsPowerShell\\v1.0\\powershell.exe"
+            )
+            .expect("path"),
+            r"D:\WINDOWS\system32\WindowsPowerShell\v1.0\powershell.exe"
+        );
+        for bad in [
+            "",
+            "System32",
+            r"\Windows\System32",
+            r#"C:\Win"dows"#,
+            r"C:\Windows\",
+        ] {
+            assert!(system_tool(bad, "netsh.exe").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_block_rule_wins_and_only_our_rule_name_allows() {
+        assert_eq!(classify(""), FirewallState::Missing);
+        assert_eq!(
+            classify("Allow|DawaTill local network\n"),
+            FirewallState::Allowed
+        );
+        // Another allow rule for the program (Windows' own, "Private only"): not ours.
+        assert_eq!(classify("Allow|dawatill.exe\n"), FirewallState::Missing);
+        assert_eq!(
+            classify("Allow|DawaTill local network\r\nBlock|dawatill.exe\r\n"),
+            FirewallState::Blocked
+        );
+        assert_eq!(classify("garbage\n"), FirewallState::Missing);
+    }
+
+    #[test]
+    fn the_rules_script_quotes_the_path() {
+        let s = rules_script(r"C:\Users\O'Brien\AppData\Local\DawaTill\DawaTill.exe");
+        assert!(s.contains(r"-Program 'C:\Users\O''Brien\AppData\Local\DawaTill\DawaTill.exe'"));
+    }
+
+    #[test]
+    fn one_prompt_at_a_time() {
+        ASKING.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(allow_through_firewall(47820, 4).is_err());
+        ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(allow_through_firewall(47820, 4), Ok(AllowOutcome::Allowed));
     }
 }

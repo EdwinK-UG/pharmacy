@@ -1,27 +1,44 @@
 import { describe, expect, it } from 'vitest';
-import { holdPageAwake, movedNetwork } from './hub-guard.js';
+import { checkNetwork, compareNetwork, holdPageAwake } from './hub-guard.js';
 
 describe('the hub PC page keeps serving (ADR-027 §2a)', () => {
-  it('another gateway is another network; unknown on either side never is', async () => {
-    const on = (id: string | null) => ({ networkIdentity: () => Promise.resolve(id) });
-    const started = 'gw 192.168.1.1 aa:bb:cc:dd:ee:ff';
-    expect(await movedNetwork(on(started), started)).toBe(false);
-    // The gateway's hardware address unknown on one side (a hotspot hiding it, a lookup that
-    // missed it): the address alone decides.
-    expect(await movedNetwork(on('gw 192.168.1.1'), started)).toBe(false);
-    expect(await movedNetwork(on(started), 'gw 192.168.1.1')).toBe(false);
-    expect(await movedNetwork(on('gw 192.168.43.1'), 'gw 192.168.1.1')).toBe(true);
-    // Not the shell's form: never "moved".
-    expect(await movedNetwork(on('something else'), started)).toBe(false);
-    expect(await movedNetwork(on('gw 192.168.1.1 11:22:33:44:55:66'), started)).toBe(true);
-    expect(await movedNetwork(on('gw 10.0.0.1'), started)).toBe(true);
-    // No network right now (cable out), or a shell that cannot tell: not "moved".
-    expect(await movedNetwork(on(null), started)).toBe(false);
-    expect(await movedNetwork({}, started)).toBe(false);
-    expect(await movedNetwork(on('gw 10.0.0.1'), null)).toBe(false);
+  const started = 'gw 192.168.1.1 aa:bb:cc:dd:ee:ff';
+
+  it('another gateway is another network; a hidden hardware address or an unknown never is', () => {
+    expect(compareNetwork(started, started)).toEqual({ moved: false, keep: started });
+    expect(compareNetwork(started, 'gw 192.168.1.1 11:22:33:44:55:66')).toMatchObject({
+      moved: true,
+    });
+    expect(compareNetwork(started, 'gw 10.0.0.1')).toMatchObject({ moved: true });
+    // The gateway's hardware address hidden now (a hotspot, a lookup that missed it): the
+    // address alone decides.
+    expect(compareNetwork(started, 'gw 192.168.1.1')).toEqual({ moved: false, keep: started });
+    // No network right now, or not the shell's form: not "moved".
+    expect(compareNetwork(started, null)).toEqual({ moved: false, keep: started });
+    expect(compareNetwork(started, 'something else')).toEqual({ moved: false, keep: started });
+  });
+
+  it('what was unknown at the start is recorded once known, then compared (review S5)', () => {
+    // No network at the start: the first known one is kept, a later other one is a move.
+    const first = compareNetwork(null, 'gw 10.0.0.1');
+    expect(first).toEqual({ moved: false, keep: 'gw 10.0.0.1' });
+    expect(compareNetwork(first.keep, 'gw 192.168.1.1')).toMatchObject({ moved: true });
+    // The hardware address unknown at the start: learned, then a different one is a move.
+    const learned = compareNetwork('gw 192.168.1.1', started);
+    expect(learned).toEqual({ moved: false, keep: started });
+    expect(compareNetwork(learned.keep, 'gw 192.168.1.1 11:22:33:44:55:66')).toMatchObject({
+      moved: true,
+    });
+  });
+
+  it('a shell that cannot tell, or fails, is unknown', async () => {
+    expect(await checkNetwork({}, started)).toEqual({ moved: false, keep: started });
     expect(
-      await movedNetwork({ networkIdentity: () => Promise.reject(new Error('x')) }, started),
-    ).toBe(false);
+      await checkNetwork({ networkIdentity: () => Promise.reject(new Error('x')) }, started),
+    ).toEqual({ moved: false, keep: started });
+    expect(
+      await checkNetwork({ networkIdentity: () => Promise.resolve('gw 10.0.0.1') }, started),
+    ).toMatchObject({ moved: true });
   });
 
   it('holds a Web Lock until released', async () => {
