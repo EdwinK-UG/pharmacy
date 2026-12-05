@@ -214,6 +214,66 @@ test.describe('PT1 part B: prescriptions', () => {
     await expect(page.getByTestId('pd-dob')).toHaveValue('');
   });
 
+  test('consent withdrawn after the read: the record is refused, "Keep as manual entry" clears what was read and keeps the photo, and it saves as manual', async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(150_000);
+    await mockReader(context, () => ({ status: 200, body: RX_OK }));
+    await seed(page);
+    await goTo(page, 'nav-patients');
+    await newPatient(page, 'Jane Testperson', '0772 000 111');
+    await page.getByTestId('pd-open-details').click();
+    await page.getByTestId('consent-cloud_reading-give').click();
+    await expect(page.getByTestId('consent-cloud_reading-state')).toContainText('Given');
+    await page.getByTestId('pd-photograph-rx').click();
+    await page
+      .getByTestId('rx-file')
+      .setInputFiles({ name: 'rx.png', mimeType: 'image/png', buffer: await png(page) });
+    await page.getByTestId('rx-read').click();
+    await expect(page.getByTestId('rx-review')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rx-prescriber-name')).toHaveValue('Dr Test Prescriber');
+    await expect(page.getByTestId('rx-amber-note')).toBeVisible();
+
+    // Another window or till withdraws the consent while this review is open.
+    await page.evaluate(async () => {
+      const w = window as unknown as {
+        __DAWA_TEST_WITHDRAW_CLOUD_CONSENT__?: (n: string) => Promise<void>;
+      };
+      await w.__DAWA_TEST_WITHDRAW_CLOUD_CONSENT__?.('Jane Testperson');
+    });
+    await page.getByTestId('rx-tick-signed').check();
+    await page.getByTestId('rx-tick-indelible').check();
+    await page.getByTestId('rx-tick-not-supplied').check();
+    await page.getByTestId('rx-update-address').check();
+    await page.getByTestId('rx-confirm').click();
+
+    // Refused with a clear choice, not a raw error; nothing is saved.
+    await expect(page.getByTestId('rx-consent-gone')).toBeVisible();
+    await expect(page.getByTestId('rx-error')).toHaveCount(0);
+    await page.getByTestId('rx-keep-manual').click();
+
+    // Nothing read online survives; the photo stays beside the form.
+    await expect(page.getByTestId('rx-consent-gone')).toHaveCount(0);
+    await expect(page.getByTestId('rx-notice')).toContainText('withdrew');
+    await expect(page.getByTestId('rx-photo')).toBeVisible();
+    await expect(page.getByTestId('rx-amber-note')).toHaveCount(0);
+    await expect(page.getByTestId('rx-prescriber-name')).toHaveValue('');
+    await expect(page.getByTestId('rx-patient-name')).toHaveValue('');
+    await expect(page.getByTestId('rx-item-0-drug')).toHaveValue('');
+    await expect(page.getByTestId('rx-tick-signed')).not.toBeChecked();
+    await expect(page.getByTestId('rx-update-address')).toHaveCount(0);
+
+    // Typed by hand, it saves.
+    await page.getByTestId('rx-item-0-drug').fill('Panadol');
+    await page.getByTestId('rx-confirm').click();
+    await expect(page.getByTestId('rx-done')).toBeVisible();
+    await page.getByTestId('rx-finish').click();
+    await page.getByTestId('pd-open-rx').click();
+    await expect(page.getByTestId('pd-rx-list')).toContainText('Panadol');
+    await expect(page.getByTestId('pd-rx-list')).not.toContainText('Dr Test Prescriber');
+  });
+
   test('without the cloud consent nothing is sent: the pharmacist enters it by hand with the photo beside the form', async ({
     page,
     context,

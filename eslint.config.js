@@ -62,5 +62,57 @@ export default tseslint.config(
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },
+  {
+    // A prescription photo may only be sent through `readPrescriptionForPatient`, which binds the
+    // consent check to the ledger (ADR-024 section 9). The bare function takes the check from its
+    // caller, so outside the reading module nothing may import it: not by name (with or without the
+    // extension), not as a namespace, not with a dynamic `import()`, not re-exported.
+    files: ['apps/web/**/*.{ts,tsx}'],
+    ignores: ['apps/web/src/reading/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/reading/cloud-client', '**/reading/cloud-client.js'],
+              // The pack and invoice readers share the module; only the prescription read is bound.
+              importNames: ['readPrescriptionInCloud'],
+              message:
+                'Use readPrescriptionForPatient (reading/prescription-read.ts): it binds the patient consent check.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression[source.value=/cloud-client/]',
+          message: 'Do not import the cloud client dynamically: use readPrescriptionForPatient.',
+        },
+        {
+          selector:
+            'ExportNamedDeclaration[source.value=/cloud-client/], ExportAllDeclaration[source.value=/cloud-client/]',
+          message: 'Do not re-export the cloud client.',
+        },
+      ],
+    },
+  },
+  {
+    // Inside the reading module nothing may re-export the bare function either (it would give the
+    // screens a path around the bound check).
+    files: ['apps/web/src/reading/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ExportNamedDeclaration[source.value=/cloud-client/], ExportAllDeclaration[source.value=/cloud-client/]',
+          message:
+            'Do not re-export the cloud client: screens must use readPrescriptionForPatient.',
+        },
+      ],
+    },
+  },
   eslintConfigPrettier,
 );

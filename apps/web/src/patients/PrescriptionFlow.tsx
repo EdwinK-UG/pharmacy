@@ -1,7 +1,6 @@
 import {
   findSimilarPrescriptions,
   loadPatientRow,
-  readCloudReadingConsent,
   recordPrescription,
   reloadPatientDetails,
   type LedgerOpPayloadMap,
@@ -12,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import { currentReadingMode, loadCloudIdentity } from '../reading/identity.js';
-import { readPrescriptionInCloud } from '../reading/cloud-client.js';
+import { readPrescriptionForPatient } from '../reading/prescription-read.js';
 import { CloudReadError } from '../reading/policy.js';
 import { resizeToJpeg } from '../reading/resize.js';
 import { newReadSessionId } from '../reading/session-id.js';
@@ -28,6 +27,8 @@ import {
   checklistOf,
   emptyForm,
   emptyItem,
+  isCloudConsentRefusal,
+  keepAsManualEntry,
   formFromCloud,
   patientFieldsFor,
   namesDiffer,
@@ -112,6 +113,7 @@ export function PrescriptionFlow({
   const [ticked, setTicked] = useState<PatientSuggestion['field'][]>([]);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [requests, setRequests] = useState<RxCartRequest[]>([]);
+  const [consentGone, setConsentGone] = useState(false);
   const [similar, setSimilar] = useState<SimilarPrescription[]>([]);
   const photosRef = useRef(photos);
   photosRef.current = photos;
@@ -209,11 +211,13 @@ export function PrescriptionFlow({
   };
 
   const byHand = () => {
+    setConsentGone(false);
     setForm(emptyForm());
     setStep('review');
   };
 
   const readOnline = async () => {
+    setConsentGone(false);
     setError(null);
     setNotice(null);
     setStep('reading');
@@ -221,18 +225,12 @@ export function PrescriptionFlow({
       const identity = await loadCloudIdentity();
       if (!identity) throw new CloudReadError('licence_invalid', 'No licence is installed');
       if (!patient) throw new CloudReadError('consent_required', 'No patient is selected');
-      const r = await readPrescriptionInCloud(
+      // The consent is read from the ledger before the upload and again after the answer.
+      const r = await readPrescriptionForPatient(
         photos.map((p) => p.blob),
         newReadSessionId(),
         identity,
-        {
-          patientId: patient.id,
-          // Read from the ledger every time: consent can be withdrawn while this window is open.
-          consentGranted: async (id) => {
-            const { db } = await getAppLedger();
-            return readCloudReadingConsent(db, user?.id, id);
-          },
-        },
+        { id: patient.id, actorUserId: user?.id },
       );
       // `source` follows the result: a read that arrived is `cloud`; everything else is `manual`.
       setForm(formFromCloud(r));
@@ -320,10 +318,23 @@ export function PrescriptionFlow({
       onSaved?.(prescriptionId);
       setStep('done');
     } catch (err) {
-      setError(errorText(err));
+      // Consent was withdrawn after the read arrived: the command layer refuses a cloud-sourced record.
+      if (isCloudConsentRefusal(err)) setConsentGone(true);
+      else setError(errorText(err));
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Consent was withdrawn after the read: drop what was read, keep the photos, type it by hand. */
+  const keepAsManual = () => {
+    const fresh = keepAsManualEntry();
+    setForm(fresh.form);
+    setTicked(fresh.ticked);
+    setConsentGone(false);
+    setNotice(
+      `${patient?.name ?? 'The patient'} withdrew their agreement to online reading. What was read online was cleared; the photo is beside the form. Enter the prescription by hand.`,
+    );
   };
 
   const photo = photos[Math.min(page, photos.length - 1)];
@@ -729,6 +740,19 @@ export function PrescriptionFlow({
               </section>
             )}
 
+            {consentGone && (
+              <Banner tone="expired" role="alert" data-testid="rx-consent-gone">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {patient?.name ?? 'The patient'} has withdrawn their agreement to online
+                    reading, so this prescription cannot be saved as read online.
+                  </span>
+                  <Button size="sm" data-testid="rx-keep-manual" onClick={keepAsManual}>
+                    Keep as manual entry
+                  </Button>
+                </div>
+              </Banner>
+            )}
             {error && (
               <div
                 role="alert"
