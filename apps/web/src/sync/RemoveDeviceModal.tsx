@@ -153,7 +153,8 @@ export function RemoveDeviceModal({
             payload: {
               deviceId: target.deviceId,
               pubKey: target.pubKey,
-              reason,
+              // The reason the cloud holds (a repeated request keeps the first one).
+              reason: r.reason,
               lastSeq: 0,
               removedAt: after,
               stage: 'requested',
@@ -162,7 +163,7 @@ export function RemoveDeviceModal({
           ctx,
         );
         setDone(
-          `It will be removed after ${when(r.until)} unless it is cancelled. To remove it now, use a device added before it.`,
+          `It will be removed after ${when(r.until)} unless it is cancelled${r.seen ? '' : ': it has not been online since, so it gets a week to see this (24 hours once it has)'}. To remove it now, use a device added before it.`,
         );
         return;
       }
@@ -232,8 +233,9 @@ export function RemoveDeviceModal({
           <>
             {wait && (
               <Banner tone="low" data-testid="remove-device-wait">
-                It was added before this device, so it is removed after 24 hours unless cancelled
-                there. To remove it at once, use a device added before it.
+                It was added before this device, so it is removed after 24 hours unless it is
+                cancelled (a week if it is offline all that time). To remove it at once, use a
+                device added before it.
               </Banner>
             )}
             <p className="text-fg-2">Why are you removing it?</p>

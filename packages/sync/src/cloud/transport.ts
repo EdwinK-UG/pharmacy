@@ -522,6 +522,8 @@ export class CloudSyncTransport implements SyncTransport {
       reason: r.reason ?? reason,
       waitFrom: String(r.waitFrom),
       until: Number(r.until),
+      seen: r.seen === true,
+      expires: Number(r.expires),
     };
   }
 

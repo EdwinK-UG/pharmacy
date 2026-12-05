@@ -5,38 +5,46 @@
 import type { RemovalRequestInfo } from '@dawa/sync';
 import { useState } from 'react';
 import { useAuth } from '../auth/context.js';
+import { getDeviceKeys } from '../licence/device.js';
 import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
 import { Banner, Button, Modal } from '../ui/components.js';
+import { cancelWithOwnerPin, requestForThisDevice } from './removal-requests.js';
 import { getSyncService, useSyncStatus } from './service.js';
 
 const time = (ms: number) => new Date(ms).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' });
+
+/** The banner's words (kept short): who asked, and when it happens unless cancelled. */
+export function RemovalRequestNotice({
+  request,
+  onCancel,
+}: {
+  request: RemovalRequestInfo;
+  onCancel: () => void;
+}) {
+  return (
+    <Banner tone="expired" data-testid="removal-request-banner">
+      <span>
+        {request.by} asked to remove this device. It will be removed after {time(request.until)}{' '}
+        unless you cancel.
+      </span>
+      <Button size="sm" className="ml-2" data-testid="removal-request-cancel" onClick={onCancel}>
+        Cancel
+      </Button>
+    </Banner>
+  );
+}
 
 export function RemovalRequestBanner() {
   const { deviceId } = useLicence();
   const sync = useSyncStatus();
   const [cancelling, setCancelling] = useState<RemovalRequestInfo | null>(null);
-  const mine = sync.removalRequests.find((r) => r.deviceId === deviceId);
+  const mine = requestForThisDevice(sync.removalRequests, deviceId, getDeviceKeys().publicKeyHex);
   // The dialog stays open after a cancel (the banner itself goes at once).
   if (!mine && !cancelling) return null;
   return (
     <>
-      {mine && (
-        <Banner tone="expired" data-testid="removal-request-banner">
-          <span>
-            {mine.by} asked to remove this device. It will be removed after {time(mine.until)}{' '}
-            unless you cancel.
-          </span>
-          <Button
-            size="sm"
-            className="ml-2"
-            data-testid="removal-request-cancel"
-            onClick={() => setCancelling(mine)}
-          >
-            Cancel
-          </Button>
-        </Banner>
-      )}
+      {mine && <RemovalRequestNotice request={mine} onCancel={() => setCancelling(mine)} />}
       {cancelling && (
         <CancelRemovalModal request={cancelling} onClose={() => setCancelling(null)} />
       )}
@@ -62,42 +70,21 @@ export function CancelRemovalModal({
     setBusy(true);
     setError(null);
     try {
-      const owners =
-        auth.user?.role === 'owner'
-          ? [auth.user]
-          : (await auth.service.listUsers({ activeOnly: true })).filter((u) => u.role === 'owner');
-      let owner: string | null = null;
-      for (const o of owners) {
-        if ((await auth.service.verifyPin(o.id, pin)).ok) {
-          owner = o.id;
-          break;
-        }
-      }
-      if (!owner) {
+      const service = getSyncService();
+      if (!service) throw new Error('Sync is not running on this device. Connect and try again.');
+      const { bus } = await getAppLedger();
+      const outcome = await cancelWithOwnerPin({
+        auth,
+        cancel: (id) => service.cancelRemovalRequest(id),
+        dispatch: (cmd, ctx) => bus.dispatch(cmd as never, ctx),
+        request,
+        pin,
+      });
+      if (outcome === 'wrong_pin') {
         setPin('');
         setError('Wrong owner PIN.');
         return;
       }
-      const service = getSyncService();
-      if (!service) throw new Error('Sync is not running on this device. Connect and try again.');
-      await service.cancelRemovalRequest(request.deviceId);
-      const { bus } = await getAppLedger();
-      await bus
-        .dispatch(
-          {
-            type: 'sync.device_removed',
-            payload: {
-              deviceId: request.deviceId,
-              pubKey: request.pubKey,
-              reason: request.reason,
-              lastSeq: 0,
-              removedAt: new Date().toISOString(),
-              stage: 'cancelled',
-            },
-          },
-          await auth.context({ actorUserId: owner }),
-        )
-        .catch(() => undefined);
       setDone(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

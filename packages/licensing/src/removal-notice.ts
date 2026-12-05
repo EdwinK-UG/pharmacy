@@ -22,6 +22,13 @@ export const REMOVAL_REASONS = ['lost', 'broken', 'replaced', 'retired'] as cons
 
 /** How long a newer device's request to remove an older one waits (cancellable on that device). */
 export const REMOVAL_WAIT_MS = 24 * 60 * 60 * 1000;
+/**
+ * A request whose target never pulled since it was made (offline all along, so it never saw the
+ * banner) may be finished only this long after it was made.
+ */
+export const REMOVAL_UNSEEN_FALLBACK_MS = 7 * 24 * 60 * 60 * 1000;
+/** A request not finished within this long after it was made lapses (it must be made again). */
+export const REMOVAL_REQUEST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export type RemovalReason = (typeof REMOVAL_REASONS)[number];
 
 const hex32 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -103,7 +110,10 @@ export function mayRemoveDevice(
   if (reason === 'retired') return { ok: false, reason: 'retired_by_other' };
   const signer = licence.devices[signerAt] as Licence['devices'][number];
   const other = licence.devices[targetAt] as Licence['devices'][number];
-  if (Date.parse(signer.activatedAt) <= Date.parse(other.activatedAt)) return { ok: true };
+  // The older device (by activation time; the licence's list order breaks a tie) removes at once.
+  const a = Date.parse(signer.activatedAt);
+  const b = Date.parse(other.activatedAt);
+  if (a < b || (a === b && signerAt < targetAt)) return { ok: true };
   if (!timing?.waitFrom) return { ok: false, reason: 'signer_is_newer' };
   const waited = Date.parse(timing.at) - Date.parse(timing.waitFrom);
   return waited >= REMOVAL_WAIT_MS ? { ok: true } : { ok: false, reason: 'wait_not_over' };
@@ -173,6 +183,11 @@ export const RemovalAskBodySchema = z
     by: z.string().min(1).max(100),
     at: z.string().datetime({ offset: true }),
     until: z.string().datetime({ offset: true }),
+    /**
+     * A newer device asking an older one, after its 24-hour request (ADR-026): the relay's stamp
+     * of that request. `at` must be at least `REMOVAL_WAIT_MS` later, as for a notice.
+     */
+    waitFrom: z.string().datetime({ offset: true }).optional(),
   })
   .strict();
 export type RemovalAskBody = z.infer<typeof RemovalAskBodySchema>;
@@ -235,6 +250,6 @@ export function verifyRemovalAsk(
   if (!(until > at) || until - at > REMOVAL_ASK_MAX_MS || nowMs >= until + skewMs) {
     return { ok: false, reason: 'expired' };
   }
-  const may = mayRemoveDevice(licence, ask.by, ask, ask.reason);
+  const may = mayRemoveDevice(licence, ask.by, ask, ask.reason, ask);
   return may.ok ? { ok: true, ask } : may;
 }

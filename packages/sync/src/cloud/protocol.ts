@@ -542,8 +542,12 @@ export interface RemovalRequestInfo {
   reason: 'lost' | 'broken' | 'replaced';
   /** When the relay took the request (ISO): the notice carries it as `waitFrom`. */
   waitFrom: string;
-  /** When the removal may be made (ms). */
+  /** When the removal may be made (ms): 24 hours, or a week while the target has not pulled. */
   until: number;
+  /** The target pulled since the request (it could see the banner and cancel). */
+  seen: boolean;
+  /** When the request lapses unless finished (ms). */
+  expires: number;
 }
 
 export interface HeadsResponse {

@@ -104,7 +104,7 @@ describe('owner removal notices (ADR-026)', () => {
     });
   });
 
-  it('a newer device removes an older one only after the 24-hour wait; equal ones at once', () => {
+  it('a newer device removes an older one only after the 24-hour wait; a tie goes by list order', () => {
     const at = new Date(NOW + 10 + 24 * 3600_000).toISOString();
     const waitFrom = new Date(NOW + 10).toISOString();
     const pcTarget = { deviceId: pc.deviceId, pubKey: pc.pubKey };
@@ -126,11 +126,14 @@ describe('owner removal notices (ADR-026)', () => {
       phoneKeys.secretKeyHex,
     );
     expect(verifyRemovalNotice(hurried, licence)).toEqual({ ok: false, reason: 'wait_not_over' });
-    // Two devices added at the same moment may remove each other at once (either confirms).
+    // Two devices added at the same moment: the one listed first is the older (deterministic).
     const twin = { deviceId: 'dev-twin', pubKey: 'f'.repeat(64), fingerprintHash: '0'.repeat(64) };
     const same = issueTestLicenceForDevice(twin, NOW, issueTestLicenceForDevice(pc, NOW));
-    expect(mayRemoveDevice(same, twin.deviceId, pcTarget, 'lost').ok).toBe(true);
     expect(mayRemoveDevice(same, pc.deviceId, twin, 'lost').ok).toBe(true);
+    expect(mayRemoveDevice(same, twin.deviceId, pcTarget, 'lost')).toEqual({
+      ok: false,
+      reason: 'signer_is_newer',
+    });
   });
 
   it('a TEST build re-signs the test licence without the device, with its bound', () => {
@@ -213,5 +216,45 @@ describe('owner removal notices (ADR-026)', () => {
     expect(
       verifyRemovalAsk(ask({ until: new Date(NOW + 3600_000).toISOString() }), licence, NOW),
     ).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  it('a matured 24-hour request lets the newer device ask the older one (sync first)', () => {
+    const waitFrom = new Date(NOW).toISOString();
+    const body = {
+      v: 1 as const,
+      kind: 'ask' as const,
+      licenceId: licence.licenceId,
+      deviceId: pc.deviceId,
+      pubKey: pc.pubKey,
+      reason: 'replaced' as const,
+      by: phone.deviceId,
+      at: new Date(NOW + 24 * 3600_000).toISOString(),
+      until: new Date(NOW + 24 * 3600_000 + 10 * 60_000).toISOString(),
+      waitFrom,
+    };
+    const a = signRemovalAsk(body, phoneKeys.secretKeyHex);
+    expect(verifyRemovalAsk(a, licence, NOW + 24 * 3600_000 + 1000).ok).toBe(true);
+    // Before the wait is over, or without the stamp, a newer device cannot ask.
+    const early = signRemovalAsk(
+      {
+        ...body,
+        at: new Date(NOW + 3600_000).toISOString(),
+        until: new Date(NOW + 3600_000 + 10 * 60_000).toISOString(),
+      },
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalAsk(early, licence, NOW + 3600_000 + 1000)).toEqual({
+      ok: false,
+      reason: 'wait_not_over',
+    });
+    const { waitFrom: _w, ...noStamp } = body;
+    void _w;
+    expect(
+      verifyRemovalAsk(
+        signRemovalAsk(noStamp, phoneKeys.secretKeyHex),
+        licence,
+        NOW + 24 * 3600_000,
+      ),
+    ).toEqual({ ok: false, reason: 'signer_is_newer' });
   });
 });

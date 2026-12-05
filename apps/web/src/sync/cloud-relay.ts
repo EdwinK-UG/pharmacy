@@ -7,6 +7,7 @@ import { isScrubPlaceholder } from '@dawa/core';
 import {
   createDeviceProof,
   REMOVAL_ASK_MAX_MS,
+  REMOVAL_WAIT_MS,
   signRemovalAsk,
   verifyLicence,
   type LicenceDevice,
@@ -193,7 +194,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       }),
     removalNotices: () => transport.removalNotices(),
     // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
-    askToSend: (target, reason, until) => {
+    askToSend: (target, reason, until, waitFrom) => {
       const now = Date.now();
       return transport.askToSend(
         signRemovalAsk(
@@ -205,8 +206,12 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
             pubKey: target.pubKey,
             reason,
             by: ctx.deviceId,
-            at: new Date(now).toISOString(),
+            // After a 24-hour request: dated no earlier than its end, with the relay's stamp.
+            at: new Date(
+              waitFrom ? Math.max(now, Date.parse(waitFrom) + REMOVAL_WAIT_MS) : now,
+            ).toISOString(),
             until: new Date(Math.min(until, now + REMOVAL_ASK_MAX_MS)).toISOString(),
+            ...(waitFrom ? { waitFrom } : {}),
           },
           getDeviceKeys().secretKeyHex,
         ),

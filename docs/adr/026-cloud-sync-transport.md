@@ -442,20 +442,45 @@ bound is the relay's head of the removed device and `reason` is `lost`, `broken`
 `retired` (`@dawa/licensing` `signRemovalNotice` / `verifyRemovalNotice`).
 
 **Who may remove whom** (`mayRemoveDevice`, applied by the relay and by every till): a device
-removes itself (`retired`), or a device that joined at the same time or after it (`activatedAt`), at
-once. A **newer** device may remove an **older** one only after a **24-hour wait**
-(`REMOVAL_WAIT_MS`): it asks (`POST removal/request`, owner PIN, recorded with `stage:
-'requested'`); the relay stamps the request with its own clock and lists it on every pull
-(`removalRequests`); the older device shows a banner on every screen with a one-tap **Cancel**
-(owner PIN; `POST removal/cancel`, recorded with `stage: 'cancelled'`). Once the wait is over the
-requesting device removes it (at the relay's head) with a notice carrying the relay's stamp as
-`waitFrom`, dated no earlier than the end of the wait. The relay checks the stamp is its own, the
-request was not cancelled, and the 24 hours are over by its clock; every till checks the notice's
-`at` is at least 24 hours after `waitFrom`. To remove an older device **at once**, the owner uses a
-second device added before it or at the same time (its PIN there): that device removes it under the
-first rule. A stolen phone therefore cannot remove the pharmacy's PC without a day's warning on
-the PC. (A relay that colludes with a stolen device could stamp a backdated request; the tills
-cannot see real time, so this residual rests on the relay, like the other availability promises.)
+removes itself (`retired`), or a device that joined after it (`activatedAt`; on a tie the licence's
+list order decides, so exactly one of two such devices is the older), at once. A **newer** device
+may remove an **older** one only after a **24-hour wait** (`REMOVAL_WAIT_MS`):
+
+- It asks (`POST removal/request`, owner PIN, recorded with `stage: 'requested'` and the reason the
+  relay holds). The relay stamps the request with its own clock and lists it on every pull
+  (`removalRequests`), with when it may be finished.
+- The older device shows a banner on every screen with a one-tap **Cancel** (owner PIN, any owner;
+  `POST removal/cancel`, recorded with `stage: 'cancelled'`). The list is published after every
+  round, a blocked or failed one too (a hostile device's unopenable batch stops the sync, not the
+  banner), and Cancel is its own call, so it works while sync is blocked. The banner and Devices
+  match the request on device id and key.
+- **The target must have been able to see it**: the relay records the target's first pull after the
+  request; until then the request may be finished only a week after it was made
+  (`REMOVAL_UNSEEN_FALLBACK_MS`), so a PC offline for the whole weekend is not removed unseen on
+  Sunday. The dialog says so.
+- **Sync first on this path too** (the owner's rule): once the wait is over, a `lost` request is
+  finished at once at the relay's head. For `broken` or `replaced`, the requester first sends a
+  signed ask carrying the request's stamp (`waitFrom`; the relay checks it is its own, matured and
+  not cancelled, and the target checks `at - waitFrom >= 24 h`). The target sends everything and
+  retires itself at its own head when it is quiet with no cart open, under the same checks as any
+  ask. Only if it has not within the 10-minute grace does the requester finish at the relay's head
+  (never below what its own ledger holds of the target).
+- The finishing notice carries the relay's stamp as `waitFrom`, dated no earlier than the end of the
+  wait; the relay checks the stamp is its own, for that requester and key, not cancelled, and
+  matured by its clock; every till checks `at - waitFrom >= 24 h`. A refused finish backs off (a
+  minute, doubling, at most an hour); a refusal that cannot change is shown on the Devices row.
+- **Stale requests go**: a request lapses 30 days after it was made (`REMOVAL_REQUEST_TTL_MS`), and
+  is dropped when its requester is removed or when the licence no longer lists the target's key or
+  the requester. A second newer device requesting the same target replaces the first request and
+  restarts the wait (it only protects the target).
+
+To remove an older device **at once**, the owner uses a device added before it (its PIN there):
+that device removes it under the first rule. A stolen phone therefore cannot remove the
+pharmacy's PC without the PC having been able to see a day's warning (a week if it stayed
+offline). Limits: a relay that colludes with a stolen device could stamp a backdated request (the
+tills cannot see real time, so this rests on the relay, like the other availability promises); and
+a stolen device that is **older** and online can cancel every request to remove it, and remove
+newer devices itself: only the vendor's licence revision removes it then.
 
 **At the relay** (`POST removal`, authenticated like any write): the notice must verify against
 the licence the request presents and be signed by the requesting device. In one transaction the
@@ -568,7 +593,7 @@ records), its snapshots, and the integrity of what each till applies.
 | Replay of a captured request | Nothing | Proof is single-use (nonce kept in the pharmacy's object), valid two minutes, bound to method, path, query and body; tickets are single-use. |
 | A stolen or removed till | Until the vendor re-issues the licence without it: read and write like any till | The vendor (or anyone) posts the new revision to `POST revision`: the old revision is refused at once and sockets close. A `rekey` then puts everything under a new key it does not have. Its old batches stay verifiable. |
 | A removed till that keeps writing | Sign more batches with its old key | **Bounded by the signed revision that removed it.** On a cloud-sync licence `dawa-licence remove-device --relay` records the removed key with the last op the relay holds of that device: `removed: [{ deviceId, pubKey, lastSeq, lastHash, removedAt }]` in the vendor-signed revision (cumulative; adding the same key back drops its entry, a later removal records a new one). The CLI posts the revision to the relay itself (`POST revision`). The relay first refuses a revision older than the one it holds (409 `stale_revision`), and treats the same revision number as a no-op only for the very licence it holds (byte-identical); another licence signed with that number, for instance by a vendor working from a stale file, gets 409 `revision_conflict` with the relay's revision, and the CLI writes nothing and says to start from the current licence: a licence file is not secret, so re-posting an old removal must not freeze a device added back since. It then compares each bound that is new (not identical to one its remembered revision carries) with its head of that device; when one differs it freezes **only that device** for an hour (its requests answered 423 `device_paused`, and the till says "Sync is paused: DawaTill is updating the licence…") and answers 409 `removal_bound` with the head, without raising the revision mark, so the other tills keep syncing on the revision they have. The CLI re-signs with that head and posts again, and writes the file only once the relay took that exact revision; then the mark rises and the device is refused for good. If the CLI gives up it says the device stays paused and to run it again. Every till reads the bounds from the same signed licence (`CloudInit.removedBounds`) and refuses, at pull, an op signed by a bounded key with a seq above `lastSeq`, or a different op at `lastSeq` (`beyond_removal`; checked per batch, so a batch straddling the bound is refused whole: an honest relay frozen at the bound never sends one). Deterministic, so the tills converge, and independent of the relay, which is trusted for availability, not integrity. A device the current licence lists again with that key is unbounded. **Ops held before the bound** (taken from a relay that ignored the mark, or reported a lower head than the truth to the vendor): at start a till counts them (`heldBeyondRemoval`) and shows a sync warning ("…made after it was removed… contact support"); they are never changed or deleted, since the ledger is append-only and hash-chained, so such a till and the others can differ until support resolves it. That warning is also the evidence of a relay that lied about the head: a lying relay cannot get rogue ops past the bound, but can pick a low or forked bound. **Still needed: a rekey.** The removed device holds the sync key and can read whatever the relay serves; `remove-device` says to have the owner change it. A removal signed offline (`--no-relay-bound`, warned) has no bound: that key then verifies at any seq until the rekey. **A replaced key** (`--replace-device-key`) is not bounded: the lookup keeps one key per device id, so the old key verifies nothing of that device once the new one is listed. That is a liveness cost, not a security one: its legitimate ops that a till had not pulled yet (a till joining later, a base re-sealed with original signatures) no longer verify there (`bad_signature`); the tills that hold them keep them. Keying the lookup by device and key (the batch's signer) would let the old key be bounded like a removal; not built. Only the cloud relay applies bounds; the LAN and file relays (later) will need the same check. Tested: `transport.test.ts` (bound, fork at the bound, unbounded, unknown key), the Worker (409 with the head and only that device frozen; removed, added back and removed again), the CLI, `heldBeyondRemoval`. |
-| A stolen till, removed by the owner in the app | Keep syncing with its key until the vendor re-issues the licence | **Blocked at once** by the owner's signed removal notice (owner PIN on an older device): the relay refuses that key (423 `device_removed`) and every till bounds it at the notice's `lastSeq`, independently of the relay. It can only ask to remove an older device: removed after 24 hours, with a banner and Cancel on that device meanwhile, so it cannot lock the owner's PC out unnoticed. It still holds the sync key: the owner is told to have it changed. |
+| A stolen till, removed by the owner in the app | Keep syncing with its key until the vendor re-issues the licence | **Blocked at once** by the owner's signed removal notice (owner PIN on an older device): the relay refuses that key (423 `device_removed`) and every till bounds it at the notice's `lastSeq`, independently of the relay. It can only ask to remove an older device: removed after 24 hours once that device could see the banner (a week if it stayed offline), with Cancel there meanwhile, even while its sync is blocked. It still holds the sync key: the owner is told to have it changed. |
 | A legitimate till turned hostile (malware on a pharmacy PC, a stolen till not yet removed) | Write wrong ops under its own name; overwrite its own blobs. With a writable licence also: **wipe** the cloud copy; **rekey** to a key no other till has, locking every till out (`wrong_key`); **commit a forged or garbage base**, which the relay accepts (it cannot read it), after which every reader stops with `bad_signature`/`bad_batch` and a new compaction cannot read the history | Cannot write as another till or overwrite another till's blob (signature, owner binding); its ops are attributed to it and hash-chained (the same trust as a LAN till). **No data is lost from the tills**: the cloud is a relay, every till keeps its full ledger and its backups. **Recovery** (runbook in CLOUDFLARE.md, cloud sync section): the vendor removes the till (new revision, `POST revision`: refused at once); a remaining till wipes with `forgetKey` and the owner re-pairs the others with a new key (SY3 QR); each till pushes its ledger again. Ops of a device that no longer exists come back only if a till that holds them compacts afterwards (their original signatures travel in the base); otherwise they stay on the tills and in their backups, not in the cloud copy. Budgets bound what such a till can cost: 8 compactions (3 of them rekeys) and three bases a day, rate limits. **The bound on holding the pharmacy hostage**: a rekey holds other tills' writes back for at most 20 minutes each, so at most an hour a day; a compaction keeps other tills from compacting (`compaction_busy`) for at most 20 minutes each; a base may hold only devices and ops the relay already holds, so made-up parts cannot keep a staging alive or grow it. A designated "owner till" for wipe and rekey (or an owner confirmation on another till) is a possible later step; not built. |
 | A mis-paired till (wrong key) | Fill the stream with unreadable batches | Refused by key id; told to pair again. |
 | Erasure of a patient's data (`patient.erased`, ADR-024) | The ledger scrubs earlier payloads in place, keeping their hashes; the relay still holds the original batches until a compaction | A compaction (run by the engine after an erasure syncs) replaces the history with a scrubbed base and the relay deletes the old ciphertext and every blob. Until it runs, only holders of the sync key can read the old copy. Receivers verify scrubbed ops through the chained erase op (core ingest). Cloudflare's point-in-time recovery keeps the old ciphertext 30 days. |

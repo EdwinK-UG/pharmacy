@@ -280,7 +280,9 @@ export function DevicesView() {
                   : 'No changes received yet'}
               </span>
               {(() => {
-                const req = sync.removalRequests.find((q) => q.deviceId === r.deviceId);
+                const req = sync.removalRequests.find(
+                  (q) => q.deviceId === r.deviceId && q.pubKey === r.pubKey,
+                );
                 return req && !removedHere.has(r.deviceId) ? (
                   <span
                     className="flex w-full flex-wrap items-center gap-2 text-xs text-fg-2"
@@ -295,6 +297,14 @@ export function DevicesView() {
                   </span>
                 ) : null;
               })()}
+              {sync.removalProblems[r.deviceId] && (
+                <span
+                  className="w-full text-xs text-st-expired-ink"
+                  data-testid={`removal-problem-${r.deviceId}`}
+                >
+                  Could not remove it: {sync.removalProblems[r.deviceId]}
+                </span>
+              )}
               {removedHere.has(r.deviceId) ? (
                 <span
                   className="w-full text-xs text-fg-2"

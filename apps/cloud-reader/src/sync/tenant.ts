@@ -382,7 +382,9 @@ export class TenantSync {
       // The signed ask itself: the till verifies it before it does anything (never on a flag).
       const asked = await core.removalAsked(device, pubKey, now);
       const removing = asked === null ? null : (JSON.parse(asked) as unknown);
-      const removalRequests = await core.removalRequests();
+      // This device pulled: a request to remove it could be seen (the finish may then go ahead).
+      await core.markRequestSeen(device, pubKey, now);
+      const removalRequests = await core.removalRequests(now, who.licence.devices);
       return reply(200, {
         ...r,
         ...(removals.length > 0 ? { removals } : {}),
@@ -442,6 +444,20 @@ export class TenantSync {
       if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
       if (v.ask.by !== device) {
         return refuse(403, 'removal_refused', 'A device sends only the asks it signed');
+      }
+      // A newer device asking an older one: only with its matured request, as this relay holds it.
+      if (
+        v.ask.waitFrom !== undefined &&
+        !(await core.maturedRequest(
+          { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey, by: device, waitFrom: v.ask.waitFrom },
+          now,
+        ))
+      ) {
+        return refuse(
+          409,
+          'removal_refused',
+          'The 24-hour wait is not over, or the request was cancelled',
+        );
       }
       const target = { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey };
       const r = await core.askRemoval(
