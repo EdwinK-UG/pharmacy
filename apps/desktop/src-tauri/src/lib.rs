@@ -1,4 +1,5 @@
 mod db;
+mod lan;
 mod licence;
 mod print_commands;
 mod printing;
@@ -56,6 +57,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(db::DbState(Mutex::new(None)))
         .manage(update::UpdateState::default())
+        .manage(lan::LanState::default())
         .setup(|app| update::register(app))
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -79,7 +81,16 @@ pub fn run() {
             update::update_status,
             update::update_check,
             update::update_install,
-            update::update_progress
+            update::update_progress,
+            lan::lan_hub_start,
+            lan::lan_hub_stop,
+            lan::lan_hub_info,
+            lan::lan_hub_next,
+            lan::lan_hub_send,
+            lan::lan_hub_close_peer,
+            lan::lan_store_get,
+            lan::lan_store_list,
+            lan::lan_store_commit
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

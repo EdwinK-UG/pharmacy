@@ -38,6 +38,8 @@ export class SyncCryptoError extends Error {
   constructor(
     readonly code: SyncCryptoErrorCode,
     message: string,
+    /** With `beyond_removal`: the device whose op went past its bound. */
+    readonly deviceId?: string,
   ) {
     super(message);
     this.name = 'SyncCryptoError';

@@ -24,6 +24,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
 base64 = "0.22"
+# The local-network hub (ADR-027): WebRTC data channels and its own store, in its own crate.
+dawa-lan-hub = { path = "../lan-hub" }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "ring", "webpki-roots"] }
 
 # The password lives in the OS credential store (never in the ledger or the browser).

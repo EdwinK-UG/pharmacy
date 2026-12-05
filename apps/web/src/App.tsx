@@ -109,6 +109,7 @@ import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
+import { getLanService } from './sync/lan/lan-service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -279,6 +280,7 @@ function AppShell() {
   // Something changed here: send it to the other devices soon.
   useEffect(() => {
     getSyncService()?.nudge();
+    getLanService()?.nudge();
   }, [catalogVersion, stockVersion]);
   // A barcode fixed or moved on this device (or a product removed) can end a clash: the till's
   // contested list must follow at once, not only when another device sends something (#88).

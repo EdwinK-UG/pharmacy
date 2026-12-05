@@ -168,24 +168,51 @@ export function parseLanLink(href: string): LanHubRecord | null {
   }
   if (!url.searchParams.has('lan')) return null;
   const q = new URLSearchParams(url.hash.slice(1));
-  const addrs = (q.get('a') ?? '').split(',').filter(Boolean);
-  const r: LanHubRecord = {
+  if (q.get('v') !== '1') return null;
+  return validLanRecord({
     v: 1,
     licenceId: q.get('l') ?? '',
     kid: q.get('k') ?? '',
     hubDeviceId: q.get('h') ?? '',
-    addrs,
+    addrs: (q.get('a') ?? '').split(',').filter(Boolean),
     ufrag: q.get('u') ?? '',
     pwd: q.get('p') ?? '',
     fingerprint: q.get('f') ?? '',
     t: Number(q.get('t') ?? 'x'),
     s: q.get('s') ?? '',
+  });
+}
+
+/**
+ * A hub record as kept (or parsed), checked field by field: the same rules as a link, so a value
+ * edited in storage cannot get through. Null when anything is off.
+ */
+export function validLanRecord(x: unknown): LanHubRecord | null {
+  if (typeof x !== 'object' || x === null) return null;
+  const o = x as Record<string, unknown>;
+  const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : '');
+  const addrs = Array.isArray(o['addrs'])
+    ? (o['addrs'] as unknown[]).filter((a): a is string => typeof a === 'string')
+    : [];
+  const r: LanHubRecord = {
+    v: 1,
+    licenceId: str('licenceId'),
+    kid: str('kid'),
+    hubDeviceId: str('hubDeviceId'),
+    addrs,
+    ufrag: str('ufrag'),
+    pwd: str('pwd'),
+    fingerprint: str('fingerprint'),
+    t: typeof o['t'] === 'number' ? o['t'] : Number.NaN,
+    s: str('s'),
   };
   const ok =
-    q.get('v') === '1' &&
+    o['v'] === 1 &&
     /^lic_[A-Za-z0-9]{6,40}$/.test(r.licenceId) &&
     /^[0-9a-f]{16}$/.test(r.kid) &&
     /^[A-Za-z0-9_-]{1,64}$/.test(r.hubDeviceId) &&
+    Array.isArray(o['addrs']) &&
+    addrs.length === (o['addrs'] as unknown[]).length &&
     addrs.length >= 1 &&
     addrs.length <= 4 &&
     addrs.every(validAddr) &&
