@@ -96,10 +96,8 @@ custom_domain = true
 name = "dawatill-cloud-reader-staging"
 workers_dev = true
 routes = [{ pattern = "reader-staging.dawatill.app", custom_domain = true }]
-# Until the staging namespace id is filled in (C5), staging has no USAGE binding and every read
-# fails closed with "not set up".
-# Replace with: kv_namespaces = [{ binding = "USAGE", id = "<dawatill-reader-usage-staging id>" }]
-kv_namespaces = []
+# The STAGING usage counter "dawatill-reader-usage-staging" (C5; the id is not a secret).
+kv_namespaces = [{ binding = "USAGE", id = "e334c6a4ba1d4d66a4174c0f0961dbf2" }]
 
 # The phone link's Durable Object (as above; a staging Worker has its own, separate objects).
 [[env.staging.durable_objects.bindings]]
