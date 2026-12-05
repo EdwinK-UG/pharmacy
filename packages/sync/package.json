@@ -11,6 +11,10 @@
     "./testkit": {
       "types": "./dist/cloud/testkit.d.ts",
       "import": "./dist/cloud/testkit.js"
+    },
+    "./lan-testkit": {
+      "types": "./dist/lan/testkit.d.ts",
+      "import": "./dist/lan/testkit.js"
     }
   },
   "scripts": {

@@ -158,3 +158,18 @@ export {
   type SyncStateStore,
   type WebSocketLike,
 } from './cloud/transport.js';
+export {
+  LAN_HUB_LIMITS,
+  LAN_NOTICES_PATH,
+  LAN_PROOF_PURPOSE,
+  LanHub,
+  lanBaseUrl,
+  lanRequestBinding,
+  memoryHubStore,
+  memoryMarks,
+  type LanHubLimits,
+  type LanHubMarks,
+  type LanHubOptions,
+  type LanHubStore,
+} from './lan/hub.js';
+export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';

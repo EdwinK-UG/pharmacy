@@ -115,6 +115,14 @@ export interface CloudTransportOptions {
    * device's compaction lock.
    */
   spool?: () => Promise<PartSpool>;
+  /**
+   * How requests are signed, when not the cloud's v1 (ADR-027: a LAN relay takes only its v2
+   * binding, with its relay id and the channel's challenge, under its own purpose).
+   */
+  proof?: {
+    purpose: string;
+    binding(method: string, pathAndQuery: string, body: Uint8Array): Promise<string>;
+  };
 }
 
 /**
@@ -651,10 +659,10 @@ export class CloudSyncTransport implements SyncTransport {
   private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
-    const proof = await signer(
-      SYNC_PROOF_PURPOSE,
-      await syncRequestBinding(method, pathAndQuery, payload),
-    );
+    const custom = this.opts.proof;
+    const proof = custom
+      ? await signer(custom.purpose, await custom.binding(method, pathAndQuery, payload))
+      : await signer(SYNC_PROOF_PURPOSE, await syncRequestBinding(method, pathAndQuery, payload));
     const headers: Record<string, string> = {
       [SYNC_LICENCE_HEADER]: licenceHeader,
       [SYNC_DEVICE_HEADER]: proof,
