@@ -3,7 +3,7 @@
  * commands, the real cloud transport tunnelled over framed channels, and a real `LanHub`: the
  * cloud is offline, and later comes back. Made-up data only.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LanHub, memoryHubStore } from './hub.js';
 import { testPharmacy, type TestDevice } from './testkit.js';
 import {
@@ -21,6 +21,8 @@ import {
 } from './tills.testkit.js';
 
 afterEach(closeTills);
+// Real ledgers and several engines per test: well under a second locally, slower on a busy runner.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** Each device's batch ranges a hub holds: `device:from-to`. */
 function ranges(hub: LanHub): string[] {

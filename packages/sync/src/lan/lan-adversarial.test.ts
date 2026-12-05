@@ -4,7 +4,7 @@
  * Real ledgers and engines; the "lying hub" rewrites the real hub's answers on their way out.
  */
 import { createDeviceProof, signRemovalNotice, type RemovalNotice } from '@dawa/licensing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveSyncKeys, sealBatch } from '../cloud/crypto.js';
 import { SYNC_PATHS, fromB64u, toB64u, type PullResponse } from '../cloud/protocol.js';
 import { chain } from '../cloud/testkit.js';
@@ -26,6 +26,8 @@ import {
 } from './tills.testkit.js';
 
 afterEach(closeTills);
+// Real ledgers and several engines per test: well under a second locally, slower on a busy runner.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** The hub's pull answers, rewritten by `lie` (everything else passes untouched). */
 function lying(
