@@ -604,7 +604,10 @@ back. Beyond the hour the till signs nothing and says "Check this device's date 
 can never reach the day of the supersede margin. A till never sends a removal that would not count
 here (superseded), and never hands a new key to a device it signed a removal for, whatever any
 later check says of that notice. A till does not take a notice dated more than a day ahead of its
-own clock (it could never be superseded). With
+own clock (it could never be superseded); a till whose own clock is more than a day behind would
+therefore ignore real removals, so the app shows "This device's clock is behind. Set its date and
+time." when that happens. The list of removals a till signed lives in memory only; after a
+restart its kept notices do the same work (a removal that would not count is never sent). With
 `--code`, the CLI needs the vendor's **own last licence** of the pharmacy (`--licence <file>`): it
 signs revision + 1 only from that file, and only when the relay holds exactly it (same revision,
 same signature). A relay behind it (a renewal or activation the owner has not installed yet, or a
@@ -690,16 +693,10 @@ most 16 messages, oldest first. A removed device is refused it like everything e
 3. `oldKid` is the till's current key id: a message for an earlier key id is a **replay** and is
    ignored; `newKid` is not a key id this till already moved away from (no going back);
 4. `at` is at most 24 hours ahead of the till's clock and at most 30 days old;
-5. **coverage, as of the message's own `at`**: every device this till's licence lists that was
-   not removed by then (a notice the message carries, or one this till holds dated no later than
-   `at` plus an hour and five minutes, `REKEY_REMOVAL_SLACK_MS`: the sender's signing clock may
-   follow a lying relay's by up to the hour, so a relay cannot backdate a handoff to slip the key
-   to a device whose removal it hid from the sender; or a licence bound) is in `to` with exactly its
-   listed key; a listed device in `to` must be one of those, and a device no longer listed may be
-   in `to` only if this till does not know it was removed by then (the vendor dropped it later).
-   So a rekey that leaves out a device that was not removed is refused by every honest till,
-   whoever signed it; and a till catching up on an older handoff is not locked out by a removal
-   it learned of since (the device removed later did hold that key, rightly);
+5. **nobody is locked out**: every device this till's licence lists, with its listed key,
+   activated by `at`, that neither the message nor this till knows to be removed, is in `to`; no
+   device the message itself removes is; no duplicates. A recipient this till knows was removed
+   (perhaps only since: it rightly held that key then) is judged over the chain (below);
 6. its own entry unwraps (the X25519 share needs the till's device secret: the app's
    `keyAgreement` callback), and the opened key's id is `newKid`.
 
@@ -713,10 +710,24 @@ devices differently (`coverage`, `bad_notice`, `not_recipient`) first fetches a 
 revision, if the relay holds one, and starts again with it.
 
 **When a till follows.** On `wrong_key` from the relay (a push or blob write under the old key id),
-or a pulled batch sealed under another key id, the till asks `GET rekey?from=<its kid>` and follows
-the chain one message at a time (each checked as above against the key id it has reached). A till
-that was **offline** during the rekey, or through several, catches up the same way when it is back,
-within 30 days and 16 rekeys; beyond that it is paired again by QR.
+or a pulled batch sealed under another key id, the till asks `GET rekey?from=<its kid>` (again
+from the newest key id reached, while the relay has more) and checks **the chain as a whole**
+before it switches at all (`verifyRekeyChain`, #128 review M3): each message as above, in order,
+and then, with no clock, **the final key is handed to no device this till knows was removed** (its
+own notices and bounds, and every notice any message of the chain carries). An earlier handoff may
+have given its key to a device removed since only if a later message of the same chain carries
+that device's notice and leaves it out. A chain that ends handing the key to a known-removed device
+(the relay cut it short, hid a removal from the rekeying till, or the owner's next key change has
+not happened yet) is `chain_incomplete`: nothing is switched, the till stays offline and waits for
+the next link, and nobody has to pair again. So two removals minutes apart, with a till that
+learns of the second before it follows the first, end on the final key; and no backdating, by any
+amount, can make a till take a key that a device it knows was removed holds. (An earlier version
+judged each message by its own `at` with a slack; the relay controls the clock on both sides of
+such a gap, so that traded safety against availability.) A till that was **offline** during the
+rekey, or through several, catches up the same way when it is back, within 30 days and 16
+rekeys; beyond that it is paired again by QR. The relay applies the same rule to a handoff it
+takes: as the newest, it may give the key to no device the relay holds a removal for
+(`409 handoff_coverage`).
 
 **No op is lost across the switch.** The ledger is the only queue: the transport keeps unsent ops in
 memory only and drops them at the switch; the engine pushes again from the relay's mark under the

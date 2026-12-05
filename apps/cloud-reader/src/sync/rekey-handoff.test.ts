@@ -78,7 +78,7 @@ const phoneGone = (lastSeq = 0, lastHash = ''): RemovalNotice =>
 
 /** A relay that rewrites its answers on their way (it cannot change a till's signed requests). */
 type Rewrite = (path: string, json: Record<string, unknown>) => Record<string, unknown>;
-function lyingFetch(rig: SyncRig, rewrite: Rewrite): CloudTransportOptions['fetch'] {
+function lyingFetch(rig: SyncRig, rewrite: Rewrite): (r: Request) => Promise<Response> {
   return async (r) => {
     const path = new URL(r.url).pathname;
     const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
@@ -600,46 +600,111 @@ describe("key handoff: dated by the relay's clock (#128 review S1, S3)", () => {
     expect(tab2.t.removalNotices()).toHaveLength(1);
   });
 
-  it('a backdated handoff that includes a hidden removal is refused by a till that holds it', async () => {
-    // P's handoff, dated three hours before the tablet's removal it never saw, still gives the
-    // tablet the key; a till holding that removal (dated before the handoff reached it) must
-    // not take it as of a time the relay chose. With P's clock bounded this cannot be signed;
-    // here it is built directly, as a relay that lies could serve it.
+  it('a handoff to a device whose removal the relay hid is never followed, however dated (#128 M3)', async () => {
+    // P never saw the tablet's removal (the relay hid it) and handed the key to the tablet; the
+    // relay serves that handoff dated ten minutes, or two hours, back. A till that holds the
+    // removal does not take it: the chain would end on a key the tablet holds. No clock decides.
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const k0 = newSyncKey();
     const pc = await till(rig, 'dev-1', k0);
     await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
     const tabletGone = removalAt(rig.clock.now, 'dev-3');
-    const backdated = await buildRekey({
-      licenceId: TENANT,
-      devices: LIC.devices,
-      by: 'dev-1',
-      oldKid: await kidOf(k0),
-      newKey: newSyncKey(),
-      nowMs: rig.clock.now - 10 * 60_000,
-      notices: [],
-      removed: () => false,
-      signer: (purpose, bind) =>
-        Promise.resolve(
-          createDeviceProof({
-            deviceId: 'dev-1',
-            secretKeyHex: device.secretKeyHex,
-            licenceId: TENANT,
-            purpose,
-            nowMs: rig.clock.now,
-            bind,
-          }),
-        ),
-    });
-    expect(backdated.to.map((r) => r.d).sort()).toEqual(['dev-1', 'dev-2', 'dev-3']);
-    // The phone holds the tablet's removal, dated within the five minutes of slack after `at`:
-    // the tablet counts as removed by then, so the handoff giving it the key is refused.
-    const serve = lyingFetch(rig, (path, json) =>
-      path.endsWith('/rekey') ? { messages: [backdated] } : json,
+    for (const back of [10 * 60_000, 2 * 3_600_000]) {
+      const backdated = await buildRekey({
+        licenceId: TENANT,
+        devices: LIC.devices,
+        by: 'dev-1',
+        oldKid: await kidOf(k0),
+        newKey: newSyncKey(),
+        nowMs: rig.clock.now - back,
+        notices: [],
+        removed: () => false,
+        signer: (purpose, bind) =>
+          Promise.resolve(
+            createDeviceProof({
+              deviceId: 'dev-1',
+              secretKeyHex: device.secretKeyHex,
+              licenceId: TENANT,
+              purpose,
+              nowMs: rig.clock.now,
+              bind,
+            }),
+          ),
+      });
+      expect(backdated.to.map((r) => r.d).sort()).toEqual(['dev-1', 'dev-2', 'dev-3']);
+      const serve = lyingFetch(rig, (path, json) =>
+        path.endsWith('/rekey') ? { messages: [backdated] } : json,
+      );
+      const phone = await till(rig, 'dev-2', k0, { fetch: serve, notices: [tabletGone] });
+      expect(await codeOf(phone.t.followRekey())).toBe('chain_incomplete');
+      expect(phone.stored).toEqual([]);
+      expect(phone.t.kid).toBe(await kidOf(k0));
+    }
+  });
+
+  it('two removals minutes apart: a till that pulls the second first ends on the final key (#128 M3)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0, { licence: LICENCE4 });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    // The back office is online but between polls.
+    const office = await till(rig, 'dev-4', k0, { licence: LICENCE4 });
+    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
+    await pc.t.rekey(newSyncKey());
+    rig.clock.now += 2 * 60_000;
+    await pc.t.postRemoval(removalBy(rig, 'dev-3'));
+    const k2 = newSyncKey();
+    await pc.t.rekey(k2);
+    // Its next pull brings the tablet's removal before it follows the first handoff.
+    expect(await codeOf(drain(office.t))).toMatch(/different sync key/);
+    expect(
+      office.t
+        .removalNotices()
+        .map((n) => n.deviceId)
+        .sort(),
+    ).toEqual(['dev-2', 'dev-3']);
+    expect(await office.t.followRekey()).toBe(2);
+    expect(office.t.kid).toBe(await kidOf(k2));
+  });
+
+  it('a chain the relay cuts short is not followed, and nobody is locked out (#128 M3)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0, { licence: LICENCE4 });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
+    await pc.t.rekey(newSyncKey());
+    rig.clock.now += 2 * 60_000;
+    const tabletGone = removalBy(rig, 'dev-3');
+    await pc.t.postRemoval(tabletGone);
+    const k2 = newSyncKey();
+    await pc.t.rekey(k2);
+    // The relay serves only the first handoff (which still gives the tablet the key).
+    const first = lyingFetch(rig, (path, json) =>
+      path.endsWith('/rekey') ? { messages: (json.messages as unknown[]).slice(0, 1) } : json,
     );
-    const phone = await till(rig, 'dev-2', k0, { fetch: serve, notices: [tabletGone] });
-    expect(await codeOf(phone.t.followRekey())).toBe('coverage');
-    expect(phone.stored).toEqual([]);
+    // (one message at a time is still followed when nothing in it is known removed: above)
+    const office = await till(rig, 'dev-4', k0, {
+      licence: LICENCE4,
+      fetch: async (r) => {
+        // Never anything past the first handoff.
+        if (new URL(r.url).pathname.endsWith('/rekey') && !r.url.includes(await kidOf(k0))) {
+          return new Response(JSON.stringify({ messages: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return first(r);
+      },
+      notices: [tabletGone],
+    });
+    expect(await codeOf(office.t.followRekey())).toBe('chain_incomplete');
+    expect(office.t.kid).toBe(await kidOf(k0));
+    expect(office.stored).toEqual([]);
+    // With the whole chain served it ends on the final key: nobody had to pair again.
+    const honest = await till(rig, 'dev-4', k0, { licence: LICENCE4, notices: [tabletGone] });
+    expect(await honest.t.followRekey()).toBe(2);
+    expect(honest.t.kid).toBe(await kidOf(k2));
   });
 
   it('a key change dated by a wrong clock is refused at the relay', async () => {

@@ -1245,6 +1245,10 @@ describe('the sync key changed (ADR-026, key handoff)', () => {
     expect(await round(() => httpErr(429, true))).toBe('offline');
   });
 
+  it('a chain that does not end yet is waited for, not a refusal (#128 review M3)', async () => {
+    expect(await round(() => refused('chain_incomplete'))).toBe('offline');
+  });
+
   it('a handoff that counts devices differently first tries the newer licence', async () => {
     const newer = vi.fn(() => Promise.resolve(true));
     expect(await round(() => refused('coverage'), newer)).toBeNull();
@@ -1259,5 +1263,34 @@ describe('the sync key changed (ADR-026, key handoff)', () => {
   it('the test licence cannot change its key; any other can (#128 review N8)', () => {
     expect(canChangeSyncKey({ licenceId: TEST_LICENCE_ID })).toBe(false);
     expect(canChangeSyncKey({ licenceId: 'lic_MADEUPPAID001' })).toBe(true);
+  });
+});
+
+describe('a device whose clock is behind (#128 review N13)', () => {
+  it('says to set its date and time when the cloud sent removals dated far ahead of it', async () => {
+    const ph = await ledger(phone.deviceId);
+    try {
+      const ok = () => Promise.resolve({ acceptedSeq: 0 });
+      const sync = new SyncService({
+        ...ph,
+        deviceId: phone.deviceId,
+        licenceId: licence.licenceId,
+        signed: licence,
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: ok,
+          pull: () => Promise.resolve({ ops: [], cursor: '0', more: false }),
+          noticesDatedAhead: () => 1,
+        },
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().clockWarning).toMatch(/clock is behind/);
+      sync.stop();
+    } finally {
+      await ph.db.destroy();
+    }
   });
 });

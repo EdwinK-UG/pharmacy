@@ -76,6 +76,11 @@ export interface SyncStatus {
   headWarning: string | null;
   /** This ledger holds changes of a removed device beyond its signed bound (ADR-026). */
   removalWarning: string | null;
+  /**
+   * This device's clock looks wrong: the cloud sent removals dated more than a day ahead of it,
+   * which it does not take (#128 review N13). Set its date and time.
+   */
+  clockWarning: string | null;
   /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
   removalRequests: readonly RemovalRequestInfo[];
   /** Why this device could not finish a removal it asked for, by device (shown on its row). */
@@ -124,6 +129,8 @@ export interface LiveRelay extends OpRelay {
   removalRequested?(): unknown;
   /** Follows the cloud's key handoffs to this device's new sync key (ADR-026, part c). */
   followRekey?(): Promise<number>;
+  /** How many removal notices the cloud sent dated more than a day ahead of this device. */
+  noticesDatedAhead?(): number;
   /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
   rekey?(): Promise<void>;
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
@@ -151,6 +158,7 @@ const OFF: SyncStatus = {
   replayProgress: null,
   headWarning: null,
   removalWarning: null,
+  clockWarning: null,
   removalRequests: [],
   removalProblems: {},
 };
@@ -389,6 +397,12 @@ export class SyncService {
         // Only once it verifies (signed by an older device, for this key, in time): see there.
         if (await this.answerRemoval()) return;
       }
+      // Removals dated more than a day ahead of this device were not taken: its clock is behind.
+      publish({
+        clockWarning: this.deps.relay.noticesDatedAhead?.()
+          ? "This device's clock is behind. Set its date and time."
+          : null,
+      });
       if (!report.blocked) {
         await this.recordRemovalOutcomes();
         await this.checkHeadsIfDue();
@@ -651,8 +665,8 @@ export class SyncService {
   /**
    * Follows the key handoff (ADR-026, part c):
    *  - `switched`: this device took the new key (the app keeps it and sync starts again with it);
-   *  - `transient`: offline, a server error or too many requests: nothing was refused, the next
-   *    round tries again (#128 review S4);
+   *  - `transient`: offline, a server error or too many requests, or a chain that is not complete
+   *    yet: nothing was refused, the next round tries again (#128 reviews S4, M3);
    *  - `refused`: the handoff was checked and cannot be followed. When it counts a device this
    *    licence does not list as expected (`coverage`, `bad_notice`, `not_recipient`), a newer
    *    licence revision is tried first: sync starts again with it (`switched`).
@@ -664,6 +678,9 @@ export class SyncService {
     } catch (e) {
       const err = e as { name?: unknown; reason?: unknown; retryable?: unknown; status?: unknown };
       if (err.name === 'RekeyRefusedError') {
+        // The chain ends handing the key to a device known to be removed: not followed, and not
+        // a refusal either. The next link (the owner's next key change) is waited for.
+        if (err.reason === 'chain_incomplete') return 'transient';
         const licenceMatters =
           err.reason === 'coverage' ||
           err.reason === 'bad_notice' ||
@@ -1051,6 +1068,7 @@ export function describeSyncStatus(
   if (s.block) return { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
   if (s.headWarning) return { tone: 'bad', label: `Sync warning: ${s.headWarning}` };
   if (s.removalWarning) return { tone: 'bad', label: `Sync warning: ${s.removalWarning}` };
+  if (s.clockWarning) return { tone: 'bad', label: `Sync warning: ${s.clockWarning}` };
   const waiting =
     s.pending === 1
       ? '1 change waiting'

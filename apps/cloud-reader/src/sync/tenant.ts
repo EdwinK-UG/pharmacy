@@ -683,19 +683,22 @@ export class TenantSync {
             );
           }
           // Checked against the licence this device presented (never older than the newest this
-          // relay holds: older revisions are refused at the door) and the removals held here.
-          const removedAt = new Map<string, number>();
-          for (const j of await core.removalNotices()) {
-            const n = JSON.parse(j) as { deviceId: string; pubKey: string; at: string };
-            removedAt.set(`${n.deviceId}|${n.pubKey}`, Date.parse(n.at));
-          }
+          // relay holds: older revisions are refused at the door) and the removals held here. It
+          // becomes the newest handoff, so it may give the key to no removed device at all.
+          const removed = new Set(
+            (await core.removalNotices()).map((j) => {
+              const n = JSON.parse(j) as { deviceId: string; pubKey: string };
+              return `${n.deviceId}|${n.pubKey}`;
+            }),
+          );
           const v = await verifyRekey(rekey, {
             licence: who.licence,
             deviceId: device,
             currentKid: current,
             retiredKids: new Set(),
             nowMs: now,
-            removedAt: (d, k) => removedAt.get(`${d}|${k}`) ?? null,
+            removed: (d, k) => removed.has(`${d}|${k}`),
+            tip: true,
           });
           if (!v.ok || v.message.by !== device) {
             // A removal this relay took after the till's last pull: it runs the rekey again.

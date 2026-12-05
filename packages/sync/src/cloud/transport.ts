@@ -34,7 +34,7 @@ import {
   MAX_REKEY_CHAIN,
   buildRekey,
   openRekey,
-  verifyRekey,
+  verifyRekeyChain,
   type KeyAgreement,
   type RekeyMessage,
   type RekeyRefusal,
@@ -194,6 +194,7 @@ export interface CloudInit {
 /** A rekey this till could not follow (ADR-026, key handoff): it is paired again by QR. */
 export class RekeyRefusedError extends Error {
   constructor(readonly reason: RekeyRefusal | 'no_message' | 'cannot_open' | 'no_key_agreement') {
+    // `chain_incomplete` is not a refusal for good: the app waits for the next link.
     super(
       reason === 'no_message'
         ? 'The sync key changed, but the cloud holds no key for this device. Pair this device again.'
@@ -275,8 +276,6 @@ interface Ready {
   keyAgreement?: KeyAgreement;
   onRekey?: CloudInit['onRekey'];
   retiredKids: Set<string>;
-  /** When each removed key was removed (a notice's `at`, a licence bound's `removedAt`), ms. */
-  removedAt: Map<string, number>;
   /** Keys this device signed a removal for (never a recipient of its handoffs). */
   signedRemovals: Set<string>;
 }
@@ -404,6 +403,14 @@ export class CloudSyncTransport implements SyncTransport {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
   private closed = false;
+  /** Removal notices not taken because they are dated more than a day ahead of this till. */
+  private datedAhead = 0;
+
+  /** How many removal notices were dated more than a day ahead (this till's clock is behind). */
+  get noticesDatedAhead(): number {
+    return this.datedAhead;
+  }
+
   /** The relay's clock minus this till's, from the last answer's `Date` header (ms). */
   private clockOffset = 0;
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
@@ -444,12 +451,6 @@ export class CloudSyncTransport implements SyncTransport {
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
       signedRemovals: new Set(),
-      removedAt: new Map(
-        (input.removedBounds ?? []).map((r) => [
-          `${r.deviceId}|${r.pubKey}`,
-          Number.isFinite(Date.parse(r.removedAt)) ? Date.parse(r.removedAt) : -Infinity,
-        ]),
-      ),
       ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
@@ -507,12 +508,15 @@ export class CloudSyncTransport implements SyncTransport {
       if (!v.ok) continue;
       // Dated more than a day ahead of this till's clock: it could never be superseded, so it
       // is not taken (#128 review S7); an honest relay refuses such a notice anyway.
-      if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) continue;
+      if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {
+        // A till whose own clock is more than a day behind ignores real removals: the app says
+        // to set its date and time (#128 review N13).
+        this.datedAhead += 1;
+        continue;
+      }
       const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
       if (this.r.notices.has(key)) continue;
       this.r.notices.set(key, v.notice);
-      const at = Date.parse(v.notice.at);
-      if (!(at >= (this.r.removedAt.get(key) ?? Infinity))) this.r.removedAt.set(key, at);
       if (!this.r.bounds.has(key)) {
         this.r.bounds.set(key, { lastSeq: v.notice.lastSeq, lastHash: v.notice.lastHash });
       }
@@ -541,7 +545,8 @@ export class CloudSyncTransport implements SyncTransport {
    */
   async postRemoval(notice: RemovalNotice): Promise<{ notice: RemovalNotice; duplicate: boolean }> {
     // This device never hands the key to a device it signed a removal for, whatever any check
-    // says of the notice later (#128 review M2).
+    // says of the notice later (#128 review M2). Kept in memory only: after a restart the kept
+    // notices do this (a removal that would not count is never sent: below).
     this.r.signedRemovals.add(`${notice.deviceId}|${notice.pubKey}`);
     // A removal that would not count here (dated wrongly, so superseded) is never sent: it would
     // look done while the device kept syncing.
@@ -1198,14 +1203,6 @@ export class CloudSyncTransport implements SyncTransport {
     return this.r.bounds.has(k) || this.r.signedRemovals.has(k);
   }
 
-  /** When this till learned the key was removed (ms), or null; a bound with no time is "always". */
-  private removedAtOf(deviceId: string, pubKey: string): number | null {
-    const k = `${deviceId}|${pubKey}`;
-    const t = this.r.removedAt.get(k);
-    if (t !== undefined) return t;
-    return this.r.bounds.has(k) ? -Infinity : null;
-  }
-
   /** From now on this transport seals and opens under `target` (a fresh relay id and state). */
   private async switchKey(target: SyncKeys): Promise<void> {
     this.r.retiredKids.add(this.r.keys.kid);
@@ -1245,58 +1242,63 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /**
-   * Follows the relay's key handoffs from this till's key id (ADR-026, part c), one message at a
-   * time, each checked by `verifyRekey` against this till's licence and removals and opened with
-   * its own device key. Returns how many keys it moved through (0: the relay holds none from this
-   * key id). Throws `RekeyRefusedError` when a message is there but cannot be followed.
+   * Follows the relay's key handoffs from this till's key id (ADR-026, part c): the chain to its
+   * tip is checked as a whole by `verifyRekeyChain` against this till's licence and the removals
+   * it knows, every key is opened with its own device key, and only then does it switch through
+   * them in order. Returns how many keys it moved through. Throws `RekeyRefusedError`:
+   * `no_message` (none from this key id), `chain_incomplete` (the chain ends handing the key to a
+   * device known to be removed: wait for the next link), or a refusal.
    */
   async followRekey(): Promise<number> {
-    let moved = 0;
+    const ctx = {
+      licence: this.r.licence,
+      deviceId: this.r.deviceId,
+      currentKid: this.r.keys.kid,
+      retiredKids: this.r.retiredKids,
+      nowMs: this.now(),
+      removed: (d: string, k: string) => this.isRemovedKey(d, k),
+    };
+    // The whole chain to its tip first (#128 review M3): a relay that answers in parts is asked
+    // again from where it stopped, and nothing is switched until the chain as a whole checks out.
+    const collected: unknown[] = [];
+    let from = this.r.keys.kid;
     for (let round = 0; round < MAX_REKEY_CHAIN; round += 1) {
-      const res = await this.send('GET', `${SYNC_PATHS.rekey}?from=${this.r.keys.kid}`);
+      const res = await this.send('GET', `${SYNC_PATHS.rekey}?from=${from}`);
       const chain = ((await res.json()) as { messages?: unknown }).messages;
       const list = Array.isArray(chain) ? chain : [];
-      if (list.length === 0) {
-        if (moved > 0) return moved;
-        throw new RekeyRefusedError('no_message');
-      }
-      let progressed = false;
-      for (const item of list) {
-        const self = this.r.licence.devices.find((d) => d.deviceId === this.r.deviceId);
-        const v = await verifyRekey(item, {
-          licence: this.r.licence,
-          deviceId: this.r.deviceId,
-          currentKid: this.r.keys.kid,
-          retiredKids: this.r.retiredKids,
-          nowMs: this.now(),
-          removedAt: (d, k) => this.removedAtOf(d, k),
-        });
-        if (!v.ok) {
-          // A message for an earlier key id is a replay: skip it; anything else stops here.
-          if (v.reason === 'replay') continue;
-          throw new RekeyRefusedError(v.reason);
-        }
-        if (!this.r.keyAgreement || !self) throw new RekeyRefusedError('no_key_agreement');
-        let key: Uint8Array;
-        try {
-          key = await openRekey(v.message, self, this.r.keyAgreement);
-        } catch {
-          throw new RekeyRefusedError('cannot_open');
-        }
-        // The notices that left devices out bound them here too, kept before the switch.
-        await this.applyRemovalNotices(v.message.notices);
-        await this.switchKey(await deriveSyncKeys(key, this.r.licence.licenceId));
-        await this.r.onRekey?.(key);
-        key.fill(0);
-        moved += 1;
-        progressed = true;
-      }
-      if (!progressed) {
-        if (moved > 0) return moved;
-        throw new RekeyRefusedError('replay');
-      }
+      if (list.length === 0) break;
+      collected.push(...list);
+      const v = await verifyRekeyChain(collected, ctx);
+      // Ask on from the newest key reached (the relay may answer in parts), until it has nothing.
+      const tip = v.ok
+        ? v.messages.at(-1)?.newKid
+        : v.reason === 'chain_incomplete'
+          ? v.tipKid
+          : undefined;
+      if (!tip || tip === from) break;
+      from = tip;
     }
-    return moved;
+    const v = await verifyRekeyChain(collected, ctx);
+    if (!v.ok) throw new RekeyRefusedError(v.reason);
+    const self = this.r.licence.devices.find((d) => d.deviceId === this.r.deviceId);
+    if (!this.r.keyAgreement || !self) throw new RekeyRefusedError('no_key_agreement');
+    // Every key of the chain opens before any is taken.
+    const keys: Uint8Array[] = [];
+    try {
+      for (const m of v.messages) keys.push(await openRekey(m, self, this.r.keyAgreement));
+    } catch {
+      for (const k of keys) k.fill(0);
+      throw new RekeyRefusedError('cannot_open');
+    }
+    for (let i = 0; i < v.messages.length; i += 1) {
+      const key = keys[i] as Uint8Array;
+      // The notices that left devices out bound them here too, kept before the switch.
+      await this.applyRemovalNotices((v.messages[i] as RekeyMessage).notices);
+      await this.switchKey(await deriveSyncKeys(key, this.r.licence.licenceId));
+      await this.r.onRekey?.(key);
+      key.fill(0);
+    }
+    return v.messages.length;
   }
 
   private async compactOnce(

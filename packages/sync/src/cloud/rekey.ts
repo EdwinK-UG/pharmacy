@@ -1,5 +1,4 @@
 import {
-  REMOVAL_NOTICE_SKEW_MS,
   canonicalJson,
   ephemeralX25519,
   verifyDeviceProof,
@@ -20,13 +19,10 @@ export const REKEY_PURPOSE = 'dawa-sync-rekey-v1';
 const WRAP_SALT = new TextEncoder().encode('dawa-rekey-v1');
 /**
  * How far a till's signing clock may follow the relay's from its own (#128 review M2): beyond
- * this it signs nothing. A message's `at` can therefore be up to this much (plus the five minutes
- * the relay allows) earlier than the truth, so a till counts a removal dated up to that much after
- * a message's `at` as removed by then (`REKEY_REMOVAL_SLACK_MS`): a lying relay cannot backdate a
- * handoff to slip the key to a device whose removal it hid from the rekeying till.
+ * this it signs nothing, so a lying relay cannot date the owner's removal back into the day of the
+ * supersede margin. (Coverage does not use clocks at all: `verifyRekeyChain`.)
  */
 export const MAX_RELAY_CLOCK_OFFSET_MS = 60 * 60_000;
-export const REKEY_REMOVAL_SLACK_MS = MAX_RELAY_CLOCK_OFFSET_MS + REMOVAL_NOTICE_SKEW_MS;
 
 /** A message older than this is refused: the till is paired again by QR. */
 export const REKEY_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
@@ -195,7 +191,12 @@ export type RekeyRefusal =
   | 'too_old'
   | 'from_future'
   | 'coverage'
-  | 'not_recipient';
+  | 'not_recipient'
+  /**
+   * The chain ends in a handoff that gives the key to a device this till knows was removed: no
+   * later handoff (yet) takes it away. Nothing is switched; the till waits for the next link.
+   */
+  | 'chain_incomplete';
 
 export type RekeyCheck = { ok: true; message: RekeyMessage } | { ok: false; reason: RekeyRefusal };
 
@@ -233,17 +234,20 @@ function shape(input: unknown): RekeyMessage | null {
 }
 
 /**
- * Checks a rekey message at a remaining till (ADR-026, key handoff), against its own licence and
- * the removals it knows, never the relay's word:
+ * Checks one rekey message (ADR-026, key handoff) against a till's own licence and the removals
+ * it knows, never the relay's word, and with no clock but the message's own age:
  *  1. well formed, for this licence, signed by `by` with the key the licence lists for it;
- *  2. every notice it carries verifies (one a later licence revision settled is ignored); `by` is
- *     not removed (by any notice or bound this till knows, whenever);
+ *  2. every notice it carries verifies (one a later licence revision settled is ignored; one dated
+ *     more than a day ahead is refused); `by` is not removed (by any notice or bound known here);
  *  3. `oldKid` is this till's current key id (else a replay), `newKid` is not one it left;
  *  4. dated no more than a day ahead, no more than 30 days back;
- *  5. judged as of its own `at` (a till catching up on older messages must not be locked out by
- *     what it learned since): it gives the key to every listed device that was not removed by
- *     then, each with its listed key, and to nobody removed by then;
+ *  5. nobody is locked out: every listed device, with its listed key, activated by `at`, that
+ *     neither this message nor this till knows to be removed, is a recipient; no device the
+ *     message itself removes is one; no duplicates;
  *  6. this device is one of them.
+ * A recipient this till knows was removed (perhaps after the message: it rightly held that key
+ * then) is judged over the whole chain by `verifyRekeyChain`, or refused outright for a message
+ * that is to be the newest (`tip`, the relay's check at commit).
  */
 export async function verifyRekey(
   input: unknown,
@@ -254,12 +258,10 @@ export async function verifyRekey(
     /** Key ids this till moved away from (it never goes back). */
     retiredKids: ReadonlySet<string>;
     nowMs: number;
-    /**
-     * When this till learned the key was removed (a notice's signed `at`, or a licence bound's
-     * `removedAt`, in ms), or null when it is not removed. A message is judged by what held at
-     * its own `at`: a device removed later was rightly a recipient then (#128 review M1).
-     */
-    removedAt: (deviceId: string, pubKey: string) => number | null;
+    /** A key this till knows was removed (a verified notice, a licence bound), whenever. */
+    removed: RemovedCheck;
+    /** This message becomes the newest: a removed recipient is refused here (the relay's check). */
+    tip?: boolean;
   },
 ): Promise<RekeyCheck> {
   const m = shape(input);
@@ -278,6 +280,50 @@ export async function verifyRekey(
     await bindOf(body),
   );
   if (!proof.ok || proof.deviceId !== m.by) return { ok: false, reason: 'bad_signature' };
+  const noticed = carriedRemovals(m, ctx);
+  if (noticed === null) return { ok: false, reason: 'bad_notice' };
+  // The signer must not be removed at all: a removed key's handoff is never followed.
+  if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {
+    return { ok: false, reason: 'signer_removed' };
+  }
+  if (ctx.removed(signer.deviceId, signer.pubKey)) return { ok: false, reason: 'signer_removed' };
+  if (m.oldKid !== ctx.currentKid) return { ok: false, reason: 'replay' };
+  if (ctx.retiredKids.has(m.newKid)) return { ok: false, reason: 'rollback' };
+  const at = Date.parse(m.at);
+  if (at > ctx.nowMs + REKEY_MAX_AHEAD_MS) return { ok: false, reason: 'from_future' };
+  if (ctx.nowMs - at > REKEY_MAX_AGE_MS) return { ok: false, reason: 'too_old' };
+  const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`) || ctx.removed(d, k);
+  const expected = rekeyRecipients(ctx.licence.devices, known, at);
+  const got = new Set(m.to.map((r) => `${r.d}|${r.k}`));
+  const listed = new Map(ctx.licence.devices.map((d) => [`${d.deviceId}|${d.pubKey}`, d]));
+  if (
+    got.size !== m.to.length ||
+    expected.some((d) => !got.has(`${d.deviceId}|${d.pubKey}`)) ||
+    m.to.some((r) => {
+      const key = `${r.d}|${r.k}`;
+      // The message removes it itself: giving it the key contradicts the message.
+      if (noticed.has(key)) return true;
+      // Known here to be removed: the chain decides (or, as the newest, never).
+      if (ctx.removed(r.d, r.k)) return ctx.tip === true;
+      // A listed device that is no recipient by the rule (activated after `at`).
+      const d = listed.get(key);
+      return d !== undefined && Date.parse(d.activatedAt) > at;
+    })
+  ) {
+    return { ok: false, reason: 'coverage' };
+  }
+  const self = ctx.licence.devices.find((d) => d.deviceId === ctx.deviceId);
+  if (!self || !got.has(`${self.deviceId}|${self.pubKey}`)) {
+    return { ok: false, reason: 'not_recipient' };
+  }
+  return { ok: true, message: m };
+}
+
+/** The keys the message's own (verified, not settled) notices remove; null for a bad notice. */
+function carriedRemovals(
+  m: RekeyMessage,
+  ctx: { licence: { licenceId: string; devices: Devices }; nowMs: number },
+): Set<string> | null {
   const noticed = new Set<string>();
   for (const n of m.notices) {
     const v = verifyRemovalNotice(n, ctx.licence);
@@ -285,52 +331,72 @@ export async function verifyRekey(
       // A notice whose device (or signer) this licence no longer lists, or lists again, was
       // settled by a later vendor revision: it says nothing now. Anything else is a bad message.
       if (UNLISTED.has(v.reason)) continue;
-      return { ok: false, reason: 'bad_notice' };
+      return null;
     }
     // Dated more than a day ahead of this till: never supersedable, so not taken (#128 S7).
-    if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) {
-      return { ok: false, reason: 'bad_notice' };
-    }
+    if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) return null;
     noticed.add(`${v.notice.deviceId}|${v.notice.pubKey}`);
   }
-  const at = Date.parse(m.at);
-  // Removed by the time the message was made: carried in it, or known here with a time no later
-  // than its `at` plus the clock slack its sender's clock may have had.
-  const removedBy: RemovedCheck = (d, k) => {
-    if (noticed.has(`${d}|${k}`)) return true;
-    const t = ctx.removedAt(d, k);
-    return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;
-  };
-  // The signer must not be removed at all: a removed key's handoff is never followed.
-  if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {
-    return { ok: false, reason: 'signer_removed' };
+  return noticed;
+}
+
+export type RekeyChainCheck =
+  | { ok: true; messages: RekeyMessage[] }
+  | { ok: false; reason: RekeyRefusal | 'no_message'; tipKid?: string };
+
+/**
+ * Checks the relay's chain of handoffs from this till's key id to its tip (#128 review M3): each
+ * message by `verifyRekey`, in order, and then the chain as a whole, with no clock:
+ *  - the FINAL key is handed to no device this till knows was removed (its own notices and bounds,
+ *    and every notice any message in the chain carries); a chain that ends in such a handoff is
+ *    `chain_incomplete` (a relay cut it short, or the next rekey has not happened yet): nothing is
+ *    switched and the till waits for the next link, giving `tipKid` to ask from;
+ *  - an earlier handoff may have given its key to a device removed later only if a later message
+ *    of the chain carries that device's notice and leaves it out.
+ * A message for an earlier key id is skipped (a replay). Returns the messages to follow, in order.
+ */
+export async function verifyRekeyChain(
+  list: readonly unknown[],
+  ctx: Omit<Parameters<typeof verifyRekey>[1], 'tip'>,
+): Promise<RekeyChainCheck> {
+  const messages: RekeyMessage[] = [];
+  const left = new Set(ctx.retiredKids);
+  let kid = ctx.currentKid;
+  let replays = 0;
+  for (const item of list) {
+    const v = await verifyRekey(item, { ...ctx, currentKid: kid, retiredKids: left });
+    if (!v.ok) {
+      if (v.reason === 'replay') {
+        replays += 1;
+        continue;
+      }
+      return { ok: false, reason: v.reason };
+    }
+    messages.push(v.message);
+    left.add(kid);
+    kid = v.message.newKid;
   }
-  if (ctx.removedAt(signer.deviceId, signer.pubKey) !== null) {
-    return { ok: false, reason: 'signer_removed' };
+  if (messages.length === 0) return { ok: false, reason: replays > 0 ? 'replay' : 'no_message' };
+  const carried = messages.map((m) => carriedRemovals(m, ctx) ?? new Set<string>());
+  const everCarried = new Set(carried.flatMap((c) => [...c]));
+  const known = (key: string, d: string, k: string) => everCarried.has(key) || ctx.removed(d, k);
+  for (let i = 0; i < messages.length; i += 1) {
+    const last = i === messages.length - 1;
+    for (const r of (messages[i] as RekeyMessage).to) {
+      const key = `${r.d}|${r.k}`;
+      if (!known(key, r.d, r.k)) continue;
+      if (last) return { ok: false, reason: 'chain_incomplete', tipKid: kid };
+      // Taken away later in this very chain, by a message that carries its removal.
+      const takenAway = messages
+        .slice(i + 1)
+        .some(
+          (later, j) =>
+            carried[i + 1 + j]?.has(key) && !later.to.some((x) => `${x.d}|${x.k}` === key),
+        );
+      if (!takenAway) return { ok: false, reason: 'coverage' };
+    }
   }
-  if (m.oldKid !== ctx.currentKid) return { ok: false, reason: 'replay' };
-  if (ctx.retiredKids.has(m.newKid)) return { ok: false, reason: 'rollback' };
-  if (at > ctx.nowMs + REKEY_MAX_AHEAD_MS) return { ok: false, reason: 'from_future' };
-  if (ctx.nowMs - at > REKEY_MAX_AGE_MS) return { ok: false, reason: 'too_old' };
-  const expected = rekeyRecipients(ctx.licence.devices, removedBy, at);
-  const want = new Set(expected.map((d) => `${d.deviceId}|${d.pubKey}`));
-  const listed = new Set(ctx.licence.devices.map((d) => `${d.deviceId}|${d.pubKey}`));
-  const got = new Set(m.to.map((r) => `${r.d}|${r.k}`));
-  // Coverage: every device that should have the key has it (nobody is locked out), and nobody
-  // else does: a listed device only if expected; a device no longer listed only if this till does
-  // not know it was removed by then (the vendor dropped it later).
-  if (
-    got.size !== m.to.length ||
-    [...want].some((k) => !got.has(k)) ||
-    m.to.some((r) =>
-      listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : removedBy(r.d, r.k),
-    )
-  ) {
-    return { ok: false, reason: 'coverage' };
-  }
-  if (!expected.some((d) => d.deviceId === ctx.deviceId))
-    return { ok: false, reason: 'not_recipient' };
-  return { ok: true, message: m };
+  return { ok: true, messages };
 }
 
 /** The receiver's X25519 share with the message's ephemeral key (its device secret stays in the app). */
