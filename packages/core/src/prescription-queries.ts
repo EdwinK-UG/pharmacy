@@ -109,6 +109,10 @@ export const ORPHAN_IMAGE_GRACE_MS = 24 * 60 * 60 * 1000;
  *
  * Returns how many photos it removed.
  */
+// Safety: the count check and the DELETE are separate statements, not one transaction, and that is
+// safe only because of the op-name check: a photo is inserted in the SAME transaction as the
+// `prescription.recorded` op that names it, so a recording in progress or a rebuild running at the
+// same time can never make a named photo look unreferenced. Do not weaken that check.
 export async function sweepOrphanPrescriptionImages(
   db: Db,
   nowMs: number = Date.now(),
@@ -208,21 +212,29 @@ function editDistance(a: string, b: string, limit: number): number {
 }
 
 /**
- * Do two drug names look like the same medicine written differently ("Amoxycillin" and "Amoxicillin")?
- * Letters and digits only, then at most one edit for names of 5 to 8 characters and two for longer
- * ones; shorter names must match exactly, and a name containing a digit must match exactly (a
- * strength or a code is not a spelling variant). Advice only: a wrong yes shows a warning, never
- * blocks anything.
+ * Do two drug names look like the same medicine misspelled ("Amoxicilin" and "Amoxicillin")? Strict,
+ * because a wrong yes can read as "already supplied" and turn away a different medicine:
+ * - letters and digits only, lower case, then equal, or
+ * - **one** edit at most, only for names of 7 or more letters (shorter names, and any name with a
+ *   digit, must match exactly), and
+ * - the first three letters must be identical, and the last letter too (or one name is the other
+ *   plus one letter at the end: "Paracetamole").
+ * So Amoxicillin/Ampicillin, Prednisone/Prednisolone, Nifedipine/Nimodipine, Cloxacillin/
+ * Dicloxacillin and Omeprazole/Esomeprazole are different medicines. Advice only: nothing is merged
+ * or blocked on it.
  */
 export function sameDrugName(a: string, b: string): boolean {
   const x = squash(a);
   const y = squash(b);
   if (x === '' || y === '') return false;
   if (x === y) return true;
-  if (x.length < 5 || y.length < 5) return false;
+  if (Math.min(x.length, y.length) < 7) return false;
   if (/\d/.test(x) || /\d/.test(y)) return false;
-  const limit = Math.min(x.length, y.length) >= 9 ? 2 : 1;
-  return editDistance(x, y, limit) <= limit;
+  if (x.slice(0, 3) !== y.slice(0, 3)) return false;
+  if (editDistance(x, y, 1) > 1) return false;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  const extendsByOneAtEnd = long.length === short.length + 1 && long.startsWith(short);
+  return x.slice(-1) === y.slice(-1) || extendsByOneAtEnd;
 }
 
 /**

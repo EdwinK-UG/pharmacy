@@ -28,6 +28,7 @@ import {
   emptyForm,
   emptyItem,
   isCloudConsentRefusal,
+  keepAsManualEntry,
   formFromCloud,
   patientFieldsFor,
   namesDiffer,
@@ -210,11 +211,13 @@ export function PrescriptionFlow({
   };
 
   const byHand = () => {
+    setConsentGone(false);
     setForm(emptyForm());
     setStep('review');
   };
 
   const readOnline = async () => {
+    setConsentGone(false);
     setError(null);
     setNotice(null);
     setStep('reading');
@@ -325,8 +328,9 @@ export function PrescriptionFlow({
 
   /** Consent was withdrawn after the read: drop what was read, keep the photos, type it by hand. */
   const keepAsManual = () => {
-    setForm(emptyForm());
-    setTicked([]);
+    const fresh = keepAsManualEntry();
+    setForm(fresh.form);
+    setTicked(fresh.ticked);
     setConsentGone(false);
     setNotice(
       `${patient?.name ?? 'The patient'} withdrew their agreement to online reading. What was read online was cleared; the photo is beside the form. Enter the prescription by hand.`,

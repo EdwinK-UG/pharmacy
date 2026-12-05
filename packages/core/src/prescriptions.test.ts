@@ -594,6 +594,48 @@ describe('review fixes (PR 87)', () => {
     h.close();
   });
 
+  it('a cloud-sourced record is refused with the cloud_consent_required code once consent was withdrawn (the screen relies on that code), and manual entry is not', async () => {
+    const h = await staffed();
+    const consent = (granted: boolean) =>
+      h.bus.dispatch(
+        {
+          type: 'patient.consent_recorded',
+          payload: {
+            patientId: 'pat-1',
+            kind: 'cloud_reading',
+            granted,
+            how: 'verbal',
+            recordedAt: NOW,
+          },
+        },
+        h.ctx({ actorUserId: PHARM }),
+      );
+    await consent(true);
+    await consent(false); // withdrawn after a read, before Confirm
+    await expect(
+      recordPrescription(
+        h.bus,
+        h.ctx({ actorUserId: PHARM }),
+        payload({ source: 'cloud' }),
+        JPEG_B64,
+      ),
+    ).rejects.toMatchObject({ code: 'cloud_consent_required' });
+    // Nothing was kept, not even the photo.
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toEqual([]);
+    expect(await h.db.selectFrom('prescriptions').selectAll().execute()).toEqual([]);
+    // "Keep as manual entry": the same prescription typed by hand is accepted.
+    await recordPrescription(
+      h.bus,
+      h.ctx({ actorUserId: PHARM }),
+      payload({ source: 'manual' }),
+      JPEG_B64,
+    );
+    expect(
+      (await h.db.selectFrom('prescriptions').select('source').executeTakeFirstOrThrow()).source,
+    ).toBe('manual');
+    h.close();
+  });
+
   it('reads the cloud-reading consent from the ledger every time, and an erased patient has none', async () => {
     const h = await staffed();
     expect(await readCloudReadingConsent(h.db, PHARM, 'pat-1')).toBe(false);
@@ -630,18 +672,36 @@ describe('review fixes (PR 87)', () => {
 });
 
 describe('drug names that are the same medicine written differently', () => {
-  it('tolerates a typo or punctuation, and does not over-match', () => {
-    expect(sameDrugName('Amoxicillin', 'Amoxycillin')).toBe(true);
-    expect(sameDrugName('Co-Artem', 'co artem')).toBe(true);
-    expect(sameDrugName('Cetirizine', 'cetrizine')).toBe(true);
-    expect(sameDrugName('Paracetamol', 'Paracetamol ')).toBe(true);
-    // Different medicines, even close ones
-    expect(sameDrugName('Amlodipine', 'Amiloride')).toBe(false);
-    expect(sameDrugName('Metformin', 'Metronidazole')).toBe(false);
-    expect(sameDrugName('Lisinopril', 'Losartan')).toBe(false);
-    // Short names and anything with a digit must match exactly
-    expect(sameDrugName('Zinc', 'Zine')).toBe(false);
-    expect(sameDrugName('Vitamin B1', 'Vitamin B2')).toBe(false);
-    expect(sameDrugName('', 'Zinc')).toBe(false);
+  it('matches real misspellings and punctuation', () => {
+    for (const [a, b] of [
+      ['Amoxicillin', 'Amoxicilin'],
+      ['Paracetamol', 'Paracetamole'],
+      ['Paracetamol', 'paracetamol '],
+      ['Metformin', 'Metformine'],
+      ['Nevirapine', 'Nevirapin'],
+      ['Cetirizine', 'Cetirizin'],
+      ['Co-Artem', 'co artem'],
+    ] as const) {
+      expect(sameDrugName(a, b), `${a} / ${b}`).toBe(true);
+    }
+  });
+
+  it('never merges different medicines, even close ones', () => {
+    for (const [a, b] of [
+      ['Amoxicillin', 'Ampicillin'],
+      ['Prednisone', 'Prednisolone'],
+      ['Nifedipine', 'Nimodipine'],
+      ['Cloxacillin', 'Dicloxacillin'],
+      ['Omeprazole', 'Esomeprazole'],
+      ['Amlodipine', 'Amiloride'],
+      ['Metformin', 'Metronidazole'],
+      ['Lisinopril', 'Losartan'],
+      ['Hydralazine', 'Hydroxyzine'],
+      ['Zinc', 'Zine'],
+      ['Vitamin B1', 'Vitamin B2'],
+      ['', 'Zinc'],
+    ] as const) {
+      expect(sameDrugName(a, b), `${a} / ${b}`).toBe(false);
+    }
   });
 });

@@ -4,6 +4,7 @@ import {
   cartRequests,
   checklistOf,
   isCloudConsentRefusal,
+  keepAsManualEntry,
   namesDiffer,
   emptyForm,
   formFromCloud,
@@ -249,5 +250,38 @@ describe('a withdrawn consent after the read', () => {
     expect(isCloudConsentRefusal(Object.assign(new Error('x'), { code: 'erased' }))).toBe(false);
     expect(isCloudConsentRefusal(new Error('x'))).toBe(false);
     expect(isCloudConsentRefusal(null)).toBe(false);
+  });
+});
+
+describe('keep as manual entry', () => {
+  it('leaves nothing from the online read: an empty, manual form with no ticks', () => {
+    const read = formFromCloud(CLOUD);
+    expect(read.source).toBe('cloud');
+    const { form, ticked } = keepAsManualEntry();
+    expect(ticked).toEqual([]);
+    expect(form).toMatchObject({
+      source: 'manual',
+      prescriberName: '',
+      patientName: '',
+      rxDate: '',
+      amber: [],
+      readerNotes: [],
+      readerSawSignature: false,
+      signed: false,
+      indelible: false,
+      notSupplied: false,
+    });
+    expect(form.items).toHaveLength(1);
+    expect(form.items[0]).toMatchObject({ drug: '', strength: '', quantity: '' });
+    // What would be saved from it is a manual record.
+    expect(
+      payloadFromForm(form, {
+        prescriptionId: 'rx-1',
+        patientId: 'pat-1',
+        imageSha256: null,
+        nowIso: '2026-12-04T10:00:00.000Z',
+        todayIso: TODAY,
+      }).source,
+    ).toBe('manual');
   });
 });
