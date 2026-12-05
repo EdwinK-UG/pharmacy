@@ -1221,8 +1221,11 @@ there is internet.
 - **Tills behind a router of their own (double NAT).** If several tills reach the PC through a
   second router (for example a travel router or MiFi plugged into the shop's network), the PC sees
   them all as one address and lets in only two by default. On the PC: **Local network → Advanced →
-  Tills that share one network address**, choose 4 or 8, then turn the local network off and on.
+  Tills that share one network address**, choose 4 or 8; the local network restarts by itself and
+  the tills reconnect within a few seconds.
   Better still, connect the tills to the same Wi-Fi as the PC.
+- **To stop a phone using the PC:** on the phone, **Local network → Advanced → Stop using this PC**.
+  It syncs through the cloud only until the PC's code is scanned again.
 - **A phone shows "not connected"** while the PC is on: the router may isolate Wi-Fi clients (guest
   networks, some MiFis). Use the main network, connect the PC by cable, or make the PC the hotspot.
 

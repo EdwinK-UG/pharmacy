@@ -634,6 +634,82 @@ fn half_open_signed_sessions_spoofed_on_a_tills_ip_cannot_keep_the_till_out() {
     assert!(hub.sessions_started() > 2, "the spoofed sessions were made");
 }
 
+/// Two signed checks that never go on to DTLS: two half-open sessions on loopback.
+fn two_half_open(identity: &Identity, hub: &Hub, tag: &str) -> Vec<UdpSocket> {
+    let socks: Vec<UdpSocket> = (0..2)
+        .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    for (i, s) in socks.iter().enumerate() {
+        let user = format!("{}:{tag}{i}", identity.ufrag);
+        let _ = s.send_to(&binding(&user, Some(&identity.pwd)), hub.local_addr());
+    }
+    socks
+}
+
+#[test]
+fn a_fresh_half_open_session_keeps_its_slot_for_the_grace_then_makes_room() {
+    let identity = Identity::generate();
+    let (hub, _rx) = quiet_hub(&identity, loopback_config());
+    let _held = two_half_open(&identity, &hub, "fresh");
+    std::thread::sleep(Duration::from_millis(100));
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    // Within the 2 s grace the two sessions keep their slots (a real till may be one of them).
+    till.pump(1200, |_, _| {});
+    assert!(!till.open, "a session younger than the grace was displaced");
+    // After it, the till's retried checks displace them.
+    let end = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < end && !till.open {
+        till.pump(100, |_, _| {});
+    }
+    assert!(till.open);
+}
+
+#[test]
+fn at_the_overall_cap_a_half_open_session_makes_room_too() {
+    let identity = Identity::generate();
+    let config = Config {
+        max_peers: 2,
+        max_sessions_per_ip: 16, // only the overall cap is in play here
+        ..loopback_config()
+    };
+    let (hub, _rx) = quiet_hub(&identity, config);
+    let _held = two_half_open(&identity, &hub, "all");
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let end = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < end && !till.open {
+        till.pump(100, |_, _| {});
+    }
+    assert!(till.open, "the overall cap kept the till out");
+    assert_eq!(hub.connected(), 1);
+}
+
+#[test]
+fn peer_ids_start_where_the_app_says() {
+    let identity = Identity::generate();
+    let config = Config {
+        first_peer_id: 1 << 32,
+        ..loopback_config()
+    };
+    let (hub, rx) = quiet_hub(&identity, config);
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    assert!(connected_peer(&rx, &mut till) >= 1 << 32);
+}
+
 #[test]
 fn garbage_from_the_network_gets_no_answer_and_breaks_nothing() {
     let identity = Identity::generate();

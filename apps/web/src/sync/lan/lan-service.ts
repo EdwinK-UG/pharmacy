@@ -54,7 +54,13 @@ import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
-import { hubFor, hubSwitchOn, setHubSwitch, tillsPerAddress } from './lan-link.js';
+import {
+  forgetHub as forgetStoredHub,
+  hubFor,
+  hubSwitchOn,
+  setHubSwitch,
+  tillsPerAddress,
+} from './lan-link.js';
 
 export interface LanStatus {
   /** `hub`: this PC is the pharmacy's hub; `client`: this device uses one; `off`: neither. */
@@ -95,6 +101,11 @@ export const LAN_FULL =
   'The local network is full. This device keeps syncing through the internet.';
 export const LAN_BAD_BATCH =
   'A change from the local network did not check out, so it was not used. This device keeps syncing through the internet.';
+export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
+export const LAN_LICENCE =
+  'The local network did not accept this device’s licence. Connect to the internet to update it.';
+export const LAN_REFUSED =
+  'The local network could not be used just now. This device keeps syncing through the internet.';
 export const LAN_FORK =
   'The local network holds a different history than this device. Contact support.';
 
@@ -108,7 +119,8 @@ function show(next: LanStatus): void {
 /** The one line the owner sees. */
 export function lanStatusLine(s: LanStatus): string {
   if (s.mode === 'hub') {
-    return `Local network: connected (${String(s.devices)} ${s.devices === 1 ? 'device' : 'devices'})`;
+    const n = `${String(s.devices)} ${s.devices === 1 ? 'device' : 'devices'}`;
+    return s.connected ? `Local network: connected (${n})` : `Local network: not in step (${n})`;
   }
   if (s.mode === 'client') {
     return s.connected ? 'Local network: connected' : 'Local network: not connected';
@@ -136,17 +148,11 @@ export function useLanStatus(): LanStatus {
  * error). Everything else is a line under the status; none of it is a sync block (M6, M9).
  */
 export function lanRoundFailure(err: unknown): { offline: boolean; problem: string | null } {
-  if (
-    err instanceof ChannelClosedError ||
-    err instanceof SyncRoundTimeoutError ||
-    (err instanceof SyncHttpError && err.code === 'network') ||
-    (err instanceof Error && /did not answer|timed out|connection|unreachable/i.test(err.message))
-  ) {
-    return { offline: true, problem: null };
-  }
+  // Only fixed lines: a hub's own words (its error messages) are never shown (review N-1).
   if (err instanceof LanDeviceRefusedError) return { offline: false, problem: LAN_MAYBE_REMOVED };
-  if (err instanceof LanRemovalNotTakenError)
+  if (err instanceof LanRemovalNotTakenError) {
     return { offline: false, problem: LAN_REMOVAL_NOT_TAKEN };
+  }
   if (err instanceof SyncBatchError) {
     return {
       offline: false,
@@ -154,11 +160,22 @@ export function lanRoundFailure(err: unknown): { offline: boolean; problem: stri
     };
   }
   if (err instanceof SyncHttpError) {
+    if (err.code === 'network') return { offline: true, problem: null };
     if (err.code === 'device_removed') return { offline: false, problem: LAN_MAYBE_REMOVED };
     if (err.code === 'quota_exceeded') return { offline: false, problem: LAN_FULL };
-    return { offline: false, problem: err.message };
+    if (err.code === 'rate_limited') return { offline: false, problem: LAN_BUSY };
+    if (err.code === 'licence_invalid') return { offline: false, problem: LAN_LICENCE };
+    return { offline: false, problem: LAN_REFUSED };
   }
-  return { offline: false, problem: err instanceof Error ? err.message : String(err) };
+  // This device's own failures to reach the hub (the channel, the connect, the round's limit).
+  if (
+    err instanceof ChannelClosedError ||
+    err instanceof SyncRoundTimeoutError ||
+    (err instanceof Error && /did not answer|timed out|connection|unreachable/i.test(err.message))
+  ) {
+    return { offline: true, problem: null };
+  }
+  return { offline: false, problem: LAN_REFUSED };
 }
 
 /** The ledger's `sync_local`, as the hub's marks (facts that outlive the hub's file, §1). */
@@ -222,6 +239,7 @@ export interface LanContext {
 }
 
 const ROUND_EVERY_MS = 20_000;
+const UPKEEP_EVERY_MS = 15_000;
 const NUDGE_MS = 1_500;
 /** The marks the app keeps next to the hub's (`sync_local`), not the hub's own. */
 const ERASES_SEEN = 'app.erasesSeen';
@@ -262,7 +280,7 @@ export class LanSyncService {
   private transport: CloudSyncTransport | null = null;
   private hub: LanHub | null = null;
   private peers: PeerServer | null = null;
-  private stopFns: Array<() => void> = [];
+  private stopFns: Array<() => void | Promise<void>> = [];
   private stopped = false;
   private running: Promise<void> | null = null;
   private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -276,8 +294,10 @@ export class LanSyncService {
   }
 
   private publish(next: Partial<LanStatus>): void {
+    if (typeof next.problem === 'string') next = { ...next, problem: next.problem.slice(0, 300) };
     this.status = { ...this.status, ...next };
-    if (!this.ctx.manual || active === this) show(this.status);
+    // Only the running, current service speaks for the app (a stopped one's late round never does).
+    if (!this.stopped && active === this) show(this.status);
   }
 
   private now(): number {
@@ -366,6 +386,12 @@ export class LanSyncService {
       if (document.visibilityState === 'visible') void this.run();
     }, ROUND_EVERY_MS);
     this.stopFns.push(() => clearInterval(timer));
+    if (this.hub) {
+      // The hub's upkeep (erasures purged, final notices, a removed PC turning off) runs on its own,
+      // visible window or not, whatever the rounds do: the hub serves tills all the while (M-1).
+      const upkeep = setInterval(() => void this.upkeep(), UPKEEP_EVERY_MS);
+      this.stopFns.push(() => clearInterval(upkeep));
+    }
     void this.run();
   }
 
@@ -408,15 +434,19 @@ export class LanSyncService {
     own = serveChannel(hubSide, handle, hub.newChallenge());
     await this.publishHub(info);
     let polling = true;
-    this.stopFns.push(() => {
+    this.stopFns.push(async () => {
       polling = false;
       this.peers?.closeAll();
-      void shell.stop();
+      await shell.stop();
     });
     void (async () => {
       while (polling && !this.stopped) {
         try {
-          for (const e of await shell.next(5_000)) this.peers?.onEvent(e);
+          const events = await shell.next(5_000);
+          // Stopped meanwhile: these are not ours to handle (the shell gives a new hub its own
+          // queue, so a later hub's events never reach this loop anyway).
+          if (!polling || this.stopped) break;
+          for (const e of events) this.peers?.onEvent(e);
           this.peers?.sweep();
         } catch {
           await new Promise((r) => setTimeout(r, 2_000));
@@ -497,6 +527,7 @@ export class LanSyncService {
     if (this.stopped || !this.engine) return;
     try {
       const report = await this.engine.syncOnce();
+      if (this.stopped) return;
       if (report.inserted > 0) this.ctx.onRemoteChanges();
       if (report.blocked) {
         // Said under the LAN status only: the cloud's status and its blocks are untouched.
@@ -504,7 +535,6 @@ export class LanSyncService {
         return;
       }
       const fork = await this.headsDisagree();
-      if (this.hub) await this.hubUpkeep();
       this.publish({
         connected: !fork,
         lastSyncedAt: this.now(),
@@ -515,7 +545,26 @@ export class LanSyncService {
       this.publish({ connected: this.status.mode === 'hub', problem: f.problem });
     } finally {
       await this.installServedLicence();
+      // Whatever the round did (failed, blocked, threw): the hub's upkeep runs (M-1).
+      if (this.hub && !this.stopped) await this.upkeep();
     }
+  }
+
+  private upkeeping: Promise<void> | null = null;
+
+  /** The hub PC's upkeep, one at a time; never throws. */
+  upkeep(): Promise<void> {
+    this.upkeeping ??= this.hubUpkeep()
+      .catch(() => undefined)
+      .finally(() => {
+        this.upkeeping = null;
+      });
+    return this.upkeeping;
+  }
+
+  /** This device stops using the hub it scanned (it can scan one again). */
+  forgetHub(): void {
+    forgetStoredHub(this.ctx.licence.licenceId);
   }
 
   private installedLicence: string | null = null;
@@ -613,13 +662,13 @@ export class LanSyncService {
   }
 
   private turnOffHub(): void {
-    setHubSwitch(false);
-    this.stop();
     this.publish({
       ...LAN_OFF,
       canHost: true,
       problem: 'This computer was removed from the pharmacy, so the local network is off.',
     });
+    void this.stop();
+    setHubSwitch(false);
   }
 
   /** The owner starts a full local network afresh (§1: after the loop guard stopped it). */
@@ -634,11 +683,15 @@ export class LanSyncService {
     return this.hub;
   }
 
-  stop(): void {
+  /** Stops; resolves once the shell's hub is stopped too (a restart waits for it). */
+  stop(): Promise<void> {
     this.stopped = true;
     if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
-    for (const f of this.stopFns.splice(0)) f();
-    this.publish({ ...LAN_OFF, canHost: this.shell !== null });
+    const done = Promise.all(
+      this.stopFns.splice(0).map((f) => Promise.resolve(f()).catch(() => undefined)),
+    ).then(() => undefined);
+    this.status = { ...LAN_OFF, canHost: this.shell !== null };
+    return done;
   }
 }
 
@@ -648,15 +701,21 @@ export function getLanService(): LanSyncService | null {
   return active;
 }
 
+/** The previous service's stop: a new one starts only once the shell's hub has stopped (S-1). */
+let stopping: Promise<void> = Promise.resolve();
+
 export function startLanService(ctx: LanContext): LanSyncService {
-  active?.stop();
-  active = new LanSyncService(ctx);
-  void active.start();
-  return active;
+  if (active) stopping = active.stop();
+  const svc = new LanSyncService(ctx);
+  active = svc;
+  void stopping.then(() => {
+    if (active === svc) void svc.start();
+  });
+  return svc;
 }
 
 export function stopLanService(): void {
-  active?.stop();
+  if (active) stopping = active.stop();
   active = null;
   show(LAN_OFF);
 }

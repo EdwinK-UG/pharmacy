@@ -40,10 +40,14 @@ import { consumeLanLink, hubFor, setHubSwitch } from './lan-link.js';
 import {
   LAN_MAYBE_REMOVED,
   LAN_OFF,
+  LAN_REFUSED,
   LAN_REMOVAL_NOT_TAKEN,
   LanSyncService,
+  getLanStatus,
   lanRoundFailure,
   lanStatusLine,
+  startLanService,
+  stopLanService,
   type LanContext,
 } from './lan-service.js';
 
@@ -163,11 +167,15 @@ describe('the hub’s signed code on a device (ADR-027 §2)', () => {
   });
 
   it('the status line is plain', () => {
-    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', devices: 2 })).toBe(
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', connected: true, devices: 2 })).toBe(
       'Local network: connected (2 devices)',
     );
-    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', devices: 1 })).toBe(
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', connected: true, devices: 1 })).toBe(
       'Local network: connected (1 device)',
+    );
+    // The hub's own last round failed: said in the line too (review N-2).
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', devices: 2 })).toBe(
+      'Local network: not in step (2 devices)',
     );
     expect(lanStatusLine({ ...LAN_OFF, mode: 'client', connected: true })).toBe(
       'Local network: connected',
@@ -193,6 +201,16 @@ describe('the hub’s signed code on a device (ADR-027 §2)', () => {
     ).toEqual({
       offline: false,
       problem: LAN_MAYBE_REMOVED,
+    });
+    // A hub's own words are never shown, nor taken for "offline" (review N-1).
+    expect(
+      lanRoundFailure(
+        new SyncHttpError(409, 'invalid_request', 'Call 0700 000 000: connection lost'),
+      ),
+    ).toEqual({ offline: false, problem: LAN_REFUSED });
+    expect(lanRoundFailure(new Error('Anything a hub might say'))).toEqual({
+      offline: false,
+      problem: LAN_REFUSED,
     });
     expect(lanRoundFailure(new SyncHttpError(423, 'device_removed', 'removed'))).toEqual({
       offline: false,
@@ -295,42 +313,55 @@ function tillEnd(send: (d: Uint8Array) => void, onClose: () => void) {
  * A stand-in for the desktop shell: the hub's events come from the tills' channels, and what the
  * hub sends a peer goes to that till.
  */
-function fakeShell(): DesktopHub & { dial(): MessageChannelLike } {
-  const events: PeerEvent[] = [];
-  const waiters: Array<() => void> = [];
+function fakeShell(): DesktopHub & { dial(): MessageChannelLike; stops: number } {
+  // As the desktop shell does: each start gets its own event queue (a wait parked on an earlier
+  // hub's queue never sees this hub's events) and its own range of peer ids.
+  type Queue = { events: PeerEvent[]; waiters: Array<() => void> };
+  let q: Queue = { events: [], waiters: [] };
+  let generation = 0;
   const tills = new Map<number, ReturnType<typeof tillEnd>>();
   let nextPeer = 1;
   const push = (e: PeerEvent) => {
-    events.push(e);
-    waiters.splice(0).forEach((w) => w());
+    q.events.push(e);
+    q.waiters.splice(0).forEach((w) => w());
   };
-  return {
+  const shell = {
+    stops: 0,
     store: memoryKvBackend(),
-    start: () =>
-      Promise.resolve({
+    start: () => {
+      generation += 1;
+      q = { events: [], waiters: [] };
+      nextPeer = generation * 1000 + 1;
+      return Promise.resolve({
         port: 47820,
         addrs: ['192.168.1.20:47820'],
         ufrag: 'AbCd1234',
         pwd: 'abcdefghijklmnopqrstuv',
         fingerprint: 'A'.repeat(43),
         connected: 0,
-      }),
-    stop: () => Promise.resolve(),
+      });
+    },
+    stop: () => {
+      shell.stops += 1;
+      q = { events: [], waiters: [] };
+      return Promise.resolve();
+    },
     info: () => Promise.resolve(null),
-    next: async (waitMs) => {
-      if (events.length === 0) {
+    next: async (waitMs: number) => {
+      const mine = q;
+      if (mine.events.length === 0) {
         await new Promise<void>((r) => {
-          waiters.push(r);
+          mine.waiters.push(r);
           setTimeout(r, Math.min(waitMs, 20));
         });
       }
-      return events.splice(0);
+      return mine.events.splice(0);
     },
-    send: (peer, data) => {
+    send: (peer: number, data: Uint8Array) => {
       const t = tills.get(peer);
       queueMicrotask(() => t?.inbox.deliver(data.slice()));
     },
-    close: (peer) => {
+    close: (peer: number) => {
       const t = tills.get(peer);
       if (t?.isOpen) {
         t.isOpen = false;
@@ -348,6 +379,7 @@ function fakeShell(): DesktopHub & { dial(): MessageChannelLike } {
       return ch;
     },
   };
+  return shell;
 }
 
 /** A connect that reaches `hub` over an in-memory channel, through `through` (a lying hub). */
@@ -396,6 +428,128 @@ async function firstOp(l: Ledger) {
 }
 
 describe('LAN sync service (ADR-027)', () => {
+  it("the hub upkeep runs even when the hub PC's round is blocked: an erasure purges the hub file (review M-1)", async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const pc = await ledger(pcKey);
+    const phone = await ledger(phoneKey);
+    const shell = fakeShell();
+    setHubSwitch(true);
+    const hub = service(ph, pc, { shell });
+    await hub.start();
+    setHubSwitch(false);
+    scan(hub.status.link ?? '');
+    const phoneSide = service(ph, phone, {
+      shell: null,
+      connect: () => Promise.resolve(shell.dial()),
+    });
+    await phoneSide.start();
+    await addProduct(phone, 'prod-phone');
+    await phoneSide.run();
+    await hub.run(); // the PC's ledger now holds the phone's op
+    const lanHub = hub.hubForTests() as LanHub;
+    expect((await lanHub.heads()).devices['phone-01']).toBeGreaterThan(0);
+    // The hub PC's rounds are now blocked (an unfinished restore)…
+    await pc.db
+      .insertInto('ledger_restores')
+      .values({
+        restore_id: 'rst-test',
+        restored_at: '2026-12-05T10:00:00Z',
+        source_backup_id: 'bk-test',
+        source_destination: 'local',
+        source_created_at: '2026-12-05T09:00:00Z',
+        source_device_id: 'pc-hub01',
+        content_digest: 'x',
+        key_check: 'x',
+        keyring_json: '[]',
+        op_count: 0,
+      })
+      .execute();
+    // …and its ledger learns an erasure covering the phone's op (as from the cloud).
+    const phoneOp = await pc.db
+      .selectFrom('ops')
+      .selectAll()
+      .where('device_id', '=', 'phone-01')
+      .executeTakeFirstOrThrow();
+    const last = await pc.db
+      .selectFrom('ops')
+      .select('seq')
+      .where('device_id', '=', 'pc-hub01')
+      .orderBy('seq', 'desc')
+      .executeTakeFirst();
+    await pc.db
+      .insertInto('ops')
+      .values({
+        ...phoneOp,
+        id: 'op-erase-test',
+        device_id: 'pc-hub01',
+        seq: (last?.seq ?? 0) + 1,
+        type: 'patient.erased',
+        payload: JSON.stringify({ patientId: 'pat-test', scrubbedOps: { [phoneOp.id]: 'x' } }),
+        hash: 'h'.repeat(64),
+      })
+      .execute();
+    await hub.run(); // blocked: no round ran
+    expect(hub.status.problem).toMatch(/restore/i);
+    // The upkeep ran all the same: the phone's batch is gone from the hub file.
+    expect((await lanHub.heads()).devices['phone-01']).toBeUndefined();
+  });
+
+  it('a restarted hub gets its own events, and a stopped service never writes the status (S-1, S-2)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const pc = await ledger(pcKey);
+    const phone = await ledger(phoneKey);
+    const shell = fakeShell();
+    const ctx = (over: Partial<LanContext>): LanContext => ({
+      db: pc.db,
+      bus: pc.bus,
+      deviceId: 'pc-hub01',
+      licence: ph.licence(),
+      licenceJson: JSON.stringify(ph.licence()),
+      syncKey: ph.syncKey,
+      formerDevices: [],
+      trustedKeys: [ph.vendor.publicKeyHex],
+      allowTestLicence: false,
+      onRemoteChanges: () => undefined,
+      appOrigin: APP,
+      // As in the app (not manual): the old rule let any service outside tests write the status.
+      manual: false,
+      secretKeyHex: () => pcKey.secretKeyHex,
+      shell,
+      ...over,
+    });
+    setHubSwitch(true);
+    const first = startLanService(ctx({}));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(getLanStatus().mode).toBe('hub');
+    // A settings change restarts it: the first hub's stop is awaited before the second starts.
+    const second = startLanService(ctx({}));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shell.stops).toBe(1);
+    expect(getLanStatus().mode).toBe('hub');
+    // A late round of the stopped service does not touch what the app shows.
+    const before = getLanStatus();
+    await first.run();
+    (first as unknown as { publish(s: object): void }).publish({ problem: 'late' });
+    expect(getLanStatus()).toBe(before);
+    // A phone that connects now is served by the second hub (the first one's loop never takes
+    // its events), and the two stay in step.
+    scan(second.status.link ?? '');
+    const phoneSide = service(ph, phone, {
+      shell: null,
+      connect: () => Promise.resolve(shell.dial()),
+    });
+    await phoneSide.start();
+    await addProduct(phone, 'prod-after-restart');
+    await phoneSide.run();
+    expect(phoneSide.status).toMatchObject({ connected: true, problem: null });
+    await second.run();
+    expect(await products(pc)).toEqual(['prod-after-restart']);
+    stopLanService();
+    setHubSwitch(false);
+  });
+
   it('the hub PC and a phone that scanned its signed code keep each other in step', async () => {
     const ph = await testPharmacy(['pc-hub01', 'phone-01']);
     const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];

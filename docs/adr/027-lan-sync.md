@@ -346,6 +346,13 @@ the LAN, and provisional**:
     is provisional, so each one lasts until the next online round. Offline, it lasts until the
     hub PC is online again. The remedy is the usual one for a hostile device: remove it
     (ADR-026), after which its notices no longer verify.
+  - **Accepted LAN-only denials for someone holding the code** (it carries the hub's ICE
+    password): signed checks sent from a spoofed till address start sessions that never finish
+    DTLS. At a cap, the oldest such session older than 2 s makes room, so a real till gets in, but
+    a till whose DTLS takes longer than that under such an attack (a lost flight on a weak hotspot)
+    can be displaced, and spoofed checks can use up the hub's 8 new sessions a second. Cloud sync
+    and every ledger are untouched. The code is kept to the shop's own devices (it is shown on the
+    PC, never posted), and tills sit on the same Wi-Fi as the PC.
 
 With a notice or bound in force, the hub:
 

@@ -153,6 +153,9 @@ pub struct Config {
     /// How long a session that has not opened its channel is protected from being displaced by a
     /// new one at a cap (a real till finishes DTLS within about a second).
     pub half_open_grace: Duration,
+    /// The first peer id this hub hands out. The app starts each hub (after a restart) further
+    /// on, so an id from an earlier hub never names a till of this one.
+    pub first_peer_id: u64,
 }
 
 pub const DEFAULT_PORT: u16 = 47820;
@@ -170,6 +173,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(20),
             max_sessions_per_ip: 2,
             half_open_grace: Duration::from_secs(2),
+            first_peer_id: 1,
         }
     }
 }
@@ -333,6 +337,7 @@ impl Runner {
         } else {
             vec![SocketAddr::new(bound, port)]
         };
+        let first_peer_id = config.first_peer_id.max(1);
         Ok(Runner {
             config,
             socket,
@@ -342,7 +347,7 @@ impl Runner {
             identity: identity.clone(),
             peers: HashMap::new(),
             by_id: HashMap::new(),
-            next_id: 1,
+            next_id: first_peer_id,
             started: VecDeque::new(),
             connected,
             sessions_started,
@@ -435,16 +440,28 @@ impl Runner {
             // displace each other, while a real till (done within about a second) always gets in.
             let ip = source.ip();
             let from_ip = self.peers.keys().filter(|a| a.ip() == ip).count();
-            if from_ip >= self.config.max_sessions_per_ip && !self.evict_half_open(now, Some(ip)) {
-                return;
+            let mut victim = None;
+            if from_ip >= self.config.max_sessions_per_ip {
+                match self.half_open_victim(now, Some(ip)) {
+                    Some(v) => victim = Some(v),
+                    None => return,
+                }
             }
-            if self.peers.len() >= self.config.max_peers && !self.evict_half_open(now, None) {
-                return;
+            // One evicted from this IP also frees an overall slot.
+            if victim.is_none() && self.peers.len() >= self.config.max_peers {
+                match self.half_open_victim(now, None) {
+                    Some(v) => victim = Some(v),
+                    None => return,
+                }
             }
-            self.started.push_back(now);
+            // The new session first: nothing is evicted for one that could not be made.
             let Some(peer) = self.new_peer(&theirs) else {
                 return;
             };
+            if let Some(v) = victim {
+                self.remove(v);
+            }
+            self.started.push_back(now);
             self.by_id.insert(peer.id, source);
             self.peers.insert(source, peer);
             self.sessions_started.fetch_add(1, Ordering::Relaxed);
@@ -475,12 +492,11 @@ impl Runner {
         let _ = peer.rtc.handle_input(input);
     }
 
-    /// Removes the oldest session (from `ip`, or any) whose channel never opened and that is older
-    /// than `half_open_grace`. False when there is none.
-    fn evict_half_open(&mut self, now: Instant, ip: Option<IpAddr>) -> bool {
+    /// The oldest session (from `ip`, or any) whose channel never opened and that is older than
+    /// `half_open_grace`: the one a new session may displace at a cap.
+    fn half_open_victim(&self, now: Instant, ip: Option<IpAddr>) -> Option<SocketAddr> {
         let grace = self.config.half_open_grace;
-        let oldest = self
-            .peers
+        self.peers
             .iter()
             .filter(|(a, p)| {
                 ip.is_none_or(|ip| a.ip() == ip)
@@ -488,14 +504,7 @@ impl Runner {
                     && now.saturating_duration_since(p.created) >= grace
             })
             .min_by_key(|(_, p)| p.created)
-            .map(|(a, _)| *a);
-        match oldest {
-            Some(addr) => {
-                self.remove(addr);
-                true
-            }
-            None => false,
-        }
+            .map(|(a, _)| *a)
     }
 
     /// The hub address a till reached: the one on the same network (the first private one

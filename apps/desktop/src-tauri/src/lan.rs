@@ -19,7 +19,12 @@ const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 pub struct LanState {
     hub: Mutex<Option<Running>>,
     store: Mutex<Option<Store>>,
-    queue: Arc<EventQueue>,
+    /// The running hub's events. A new queue for each start, so a wait still parked on an earlier
+    /// hub's queue (the page's previous loop) can never take this hub's events.
+    queue: Mutex<Arc<EventQueue>>,
+    /// Counts hub starts: each hub hands out peer ids from `generation << 32`, so an id of an
+    /// earlier hub never names a till of this one.
+    generation: Mutex<u64>,
 }
 
 impl Default for LanState {
@@ -27,7 +32,8 @@ impl Default for LanState {
         LanState {
             hub: Mutex::new(None),
             store: Mutex::new(None),
-            queue: Arc::new(EventQueue::new(QUEUE_BYTES)),
+            queue: Mutex::new(Arc::new(EventQueue::new(QUEUE_BYTES))),
+            generation: Mutex::new(0),
         }
     }
 }
@@ -35,6 +41,7 @@ impl Default for LanState {
 struct Running {
     hub: Hub,
     identity: Identity,
+    max_sessions_per_ip: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -90,10 +97,24 @@ pub fn lan_hub_start(
     state: State<'_, LanState>,
     max_sessions_per_ip: Option<usize>,
 ) -> Result<HubInfo, String> {
+    let cap = max_sessions_per_ip.unwrap_or(2).clamp(1, 16);
     let mut guard = state.hub.lock().map_err(|e| e.to_string())?;
     if let Some(r) = guard.as_ref() {
-        return Ok(info_of(r));
+        if r.max_sessions_per_ip == cap {
+            return Ok(info_of(r));
+        }
+        // Another tills-per-address setting: start again with it.
+        if let Some(old) = guard.take() {
+            old.hub.stop();
+        }
     }
+    let queue = Arc::new(EventQueue::new(QUEUE_BYTES));
+    *state.queue.lock().map_err(|e| e.to_string())? = queue.clone();
+    let first_peer_id = {
+        let mut g = state.generation.lock().map_err(|e| e.to_string())?;
+        *g += 1;
+        (*g << 32) | 1
+    };
     let file = data_dir(&app)?.join("lan-hub-identity.txt");
     let identity = match std::fs::read_to_string(&file)
         .ok()
@@ -109,16 +130,21 @@ pub fn lan_hub_start(
     let mut last_err = String::new();
     // The usual port, or the next few when another program holds it.
     for port in DEFAULT_PORT..DEFAULT_PORT + 4 {
-        let q = state.queue.clone();
+        let q = queue.clone();
         let config = Config {
             bind: std::net::SocketAddr::from(([0, 0, 0, 0], port)),
             // More than two only where several tills share one address (a double NAT).
-            max_sessions_per_ip: max_sessions_per_ip.unwrap_or(2).clamp(1, 16),
+            max_sessions_per_ip: cap,
+            first_peer_id,
             ..Config::default()
         };
         match Hub::start(&identity, config, move |e| q.push(e)) {
             Ok(hub) => {
-                let running = Running { hub, identity };
+                let running = Running {
+                    hub,
+                    identity,
+                    max_sessions_per_ip: cap,
+                };
                 let info = info_of(&running);
                 *guard = Some(running);
                 return Ok(info);
@@ -137,6 +163,8 @@ pub fn lan_hub_stop(state: State<'_, LanState>) -> Result<(), String> {
     if let Some(r) = running {
         r.hub.stop();
     }
+    // Nothing of the stopped hub is left for a later one: a fresh, empty queue.
+    *state.queue.lock().map_err(|e| e.to_string())? = Arc::new(EventQueue::new(QUEUE_BYTES));
     Ok(())
 }
 
@@ -148,18 +176,26 @@ pub fn lan_hub_info(state: State<'_, LanState>) -> Result<Option<HubInfo>, Strin
 
 /// Waits up to `wait_ms` (at most 20 s) for the hub's next events: tills connecting, their
 /// messages (base64) and their leaving.
-#[tauri::command(async)]
-pub fn lan_hub_next(state: State<'_, LanState>, wait_ms: u64) -> Vec<HubEvent> {
-    let queue = state.queue.clone();
-    queue
-        .next(Duration::from_millis(wait_ms.min(20_000)), 512)
+/// The wait runs on the blocking pool (`spawn_blocking`), never on an async runtime worker.
+#[tauri::command]
+pub async fn lan_hub_next(
+    state: State<'_, LanState>,
+    wait_ms: u64,
+) -> Result<Vec<HubEvent>, String> {
+    let queue = state.queue.lock().map_err(|e| e.to_string())?.clone();
+    let events = tauri::async_runtime::spawn_blocking(move || {
+        queue.next(Duration::from_millis(wait_ms.min(20_000)), 512)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(events
         .into_iter()
         .map(|w| HubEvent {
             kind: w.kind,
             peer: w.peer,
             data: w.data,
         })
-        .collect()
+        .collect())
 }
 
 /// One message to a till: the bytes are the raw request body, the till in the `x-peer` header.

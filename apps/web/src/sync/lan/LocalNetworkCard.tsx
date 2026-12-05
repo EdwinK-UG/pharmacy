@@ -120,17 +120,37 @@ export function LocalNetworkCard() {
                 setTillsPerAddress(n);
               }}
             >
-              {[2, 4, 8].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
+              {[...new Set([1, 2, 4, 8, 16, perAddress])]
+                .sort((x, y) => x - y)
+                .map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
             </select>
           </label>
           <p className="mt-1 text-xs text-fg-3">
             Leave at 2 unless several tills connect through a router of their own on the
-            shop&rsquo;s Wi-Fi.
+            shop&rsquo;s Wi-Fi. A change restarts the local network by itself.
           </p>
+        </details>
+      )}
+
+      {s.mode === 'client' && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-fg-2">Advanced</summary>
+          <p className="mt-1 text-xs text-fg-3">
+            This device stops using the PC&rsquo;s local network until you scan its code again.
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="mt-2"
+            data-testid="lan-forget-hub"
+            onClick={() => getLanService()?.forgetHub()}
+          >
+            Stop using this PC
+          </Button>
         </details>
       )}
 
