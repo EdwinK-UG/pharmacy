@@ -529,8 +529,9 @@ fn dtls_and_sctp_garbage_from_a_live_tills_address_does_not_end_its_session() {
 fn badly_signed_checks_spoofed_from_a_tills_ip_neither_end_its_session_nor_keep_tills_out() {
     let identity = Identity::generate();
     let config = Config {
-        // Short, so a till whose checks were dropped would be reaped within the test.
-        idle_timeout: Duration::from_secs(3),
+        // Short, so a till whose checks were dropped would be reaped within the test (but well
+        // above the gap between a till's keepalive checks, on a slow runner too).
+        idle_timeout: Duration::from_secs(6),
         ..loopback_config()
     };
     let (hub, rx) = quiet_hub(&identity, config);
@@ -552,7 +553,7 @@ fn badly_signed_checks_spoofed_from_a_tills_ip_neither_end_its_session_nor_keep_
             );
         }
     };
-    let end = Instant::now() + Duration::from_secs(7);
+    let end = Instant::now() + Duration::from_secs(13);
     while Instant::now() < end {
         flood(25);
         till.pump(300, |_, _| {});
