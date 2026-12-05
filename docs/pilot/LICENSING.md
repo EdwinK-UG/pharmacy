@@ -141,14 +141,17 @@ removed device and reads it to support. Then, on the computer that holds the sig
 ```bash
 pnpm --filter @dawa/licensing licence pending-removals --key <secret-file> --relay https://reader.dawatill.app
 pnpm --filter @dawa/licensing licence pending-removals --key <secret-file> --relay https://reader.dawatill.app \
-  --code <XXXX-XXXX> --out <new-licence.json>
+  --code <XXXX-XXXX> --licence <your-last-licence-of-that-pharmacy.json> --out <new-licence.json>
 ```
 
 The first lists the waiting removals (code, licence, pharmacy, device, reason, who removed it,
 date). The tool checks each one itself with your key (the licence signature, the owner's signed
 removal, who may remove whom) and skips anything that does not check out, saying why. The second
-re-signs that pharmacy's licence without the device, with the bound from the owner's removal,
-hands it to the relay and writes the file once the relay took it. The tills install it by
+re-signs YOUR last licence of that pharmacy (`--licence`) without the device, with the bound from
+the owner's removal, hands it to the relay and writes the file once the relay took it. It signs
+nothing unless the relay holds exactly that licence: if you issued a newer one (a renewal, a new
+device) the owner has not installed yet, have them install it first; if the relay holds a newer
+one than your file, find your newest file. The tills install it by
 themselves, the seat is free and the entry leaves the queue. If the relay reports another last
 change for the device, the tool signs nothing: contact the owner. A removal older than 30 days
 leaves the queue (the device stays blocked): use `remove-device` with the owner on the phone. For a

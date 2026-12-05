@@ -6,17 +6,20 @@ import { describe, expect, it } from 'vitest';
 import { runCliAsync } from './cli-main.js';
 import { generateDeviceKeyPair } from './activation.js';
 import { generateKeyPair, keyIdOf, publicKeyFromSecret } from './keys.js';
-import { signLicence, verifyLicence, type LicenceBody } from './licence.js';
+import { signLicence, verifyLicence, type Licence, type LicenceBody } from './licence.js';
 import {
   normaliseRemovalCode,
   removalCode,
+  removalSuperseded,
   signRemovalNotice,
   type RemovalNotice,
 } from './removal-notice.js';
 import { testSecretKeyHex } from './test-issuer.js';
 import {
+  LicenceBaseError,
   PENDING_REMOVALS_PATH,
   REMOVAL_QUEUE_MS,
+  checkLicenceBase,
   VENDOR_HEADER,
   fetchPendingRemovals,
   issuePendingRemoval,
@@ -57,13 +60,13 @@ function body(over: Partial<LicenceBody> = {}): LicenceBody {
         deviceId: 'pc-1',
         pubKey: pc.publicKeyHex,
         fingerprintHash: 'a'.repeat(64),
-        activatedAt: '2026-12-01T08:00:00Z',
+        activatedAt: '2026-10-01T08:00:00Z',
       },
       {
         deviceId: 'ph-2',
         pubKey: phone.publicKeyHex,
         fingerprintHash: 'b'.repeat(64),
-        activatedAt: '2026-12-02T08:00:00Z',
+        activatedAt: '2026-10-02T08:00:00Z',
       },
     ],
     issuedAt: '2026-12-02T08:00:00Z',
@@ -96,6 +99,7 @@ const noticeOf = (over: Partial<RemovalNotice> = {}, secret = pc.secretKeyHex): 
 function fakeRelay(
   queue: PendingRemovalsResponse,
   revisionAnswer?: { status: number; body: unknown },
+  pages: PendingRemovalsResponse[] = [],
 ) {
   const posted: string[] = [];
   const seenHeaders: (string | null)[] = [];
@@ -105,12 +109,16 @@ function fakeRelay(
       seenHeaders.push(r.headers.get(VENDOR_HEADER));
       const check = verifyVendorRequest(r.headers.get(VENDOR_HEADER), {
         method: r.method,
+        host: url.host,
         pathAndQuery: url.pathname + url.search,
         nowMs: NOW,
         keys: [vendor.publicKeyHex],
       });
       if (!check.ok) return new Response('{}', { status: 401 });
-      return new Response(JSON.stringify(queue), { status: 200 });
+      // Pages: `pages[i]` answers `after=i` (the first page is `queue`).
+      const after = url.searchParams.get('after');
+      const page = after === null ? queue : (pages[Number(after)] ?? { tenants: [] });
+      return new Response(JSON.stringify(page), { status: 200 });
     }
     if (url.pathname === '/v1/sync/revision') {
       posted.push(await r.text());
@@ -147,14 +155,19 @@ describe('vendor-signed requests', () => {
   const sign = (o: Partial<Parameters<typeof signVendorRequest>[0]> = {}) =>
     signVendorRequest({
       method: 'GET',
+      host: 'relay.test',
       pathAndQuery: PENDING_REMOVALS_PATH,
       secretKeyHex: vendor.secretKeyHex,
       nowMs: NOW,
       ...o,
     });
-  const check = (h: string | null, o: { nowMs?: number; keys?: string[]; path?: string } = {}) =>
+  const check = (
+    h: string | null,
+    o: { nowMs?: number; keys?: string[]; path?: string; host?: string } = {},
+  ) =>
     verifyVendorRequest(h, {
       method: 'GET',
+      host: o.host ?? 'relay.test',
       pathAndQuery: o.path ?? PENDING_REMOVALS_PATH,
       nowMs: o.nowMs ?? NOW,
       keys: o.keys ?? [vendor.publicKeyHex],
@@ -169,6 +182,11 @@ describe('vendor-signed requests', () => {
       reason: 'bad_signature',
     });
     expect(check(sign({ method: 'POST' }))).toEqual({ ok: false, reason: 'bad_signature' });
+    // A header made for one relay (staging) does not work on another (production).
+    expect(check(sign(), { host: 'reader.example' })).toEqual({
+      ok: false,
+      reason: 'bad_signature',
+    });
     expect(check(sign({ secretKeyHex: generateKeyPair().secretKeyHex })).ok).toBe(false);
     expect(check(null)).toEqual({ ok: false, reason: 'malformed' });
     expect(check('v1.1.zz.sig')).toEqual({ ok: false, reason: 'malformed' });
@@ -265,6 +283,7 @@ describe('the vendor checks the queue itself (a lying relay)', () => {
       relay: RELAY,
       secretKeyHex: vendor.secretKeyHex,
       removal: r,
+      own: r.relayLicence,
       nowMs: NOW,
       fetch: ok.fetch,
     });
@@ -287,6 +306,7 @@ describe('the vendor checks the queue itself (a lying relay)', () => {
         relay: RELAY,
         secretKeyHex: vendor.secretKeyHex,
         removal: r,
+        own: r.relayLicence,
         nowMs: NOW,
         fetch: moved.fetch,
       }),
@@ -302,6 +322,7 @@ describe('the vendor checks the queue itself (a lying relay)', () => {
         relay: RELAY,
         secretKeyHex: vendor.secretKeyHex,
         removal: r,
+        own: r.relayLicence,
         nowMs: NOW,
         fetch: stale.fetch,
       }),
@@ -324,6 +345,9 @@ describe('dawa-licence pending-removals', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dawa-queue-test-'));
   const keyFile = join(dir, 'vendor.secret.hex');
   writeFileSync(keyFile, `${vendor.secretKeyHex}\n`);
+  // The vendor's own last licence of the pharmacy (the same one the relay holds).
+  const ownFile = join(dir, 'own.json');
+  writeFileSync(ownFile, licenceJson());
   const run = async (args: string[], fetch: (r: Request) => Promise<Response>) => {
     const out: string[] = [];
     const err: string[] = [];
@@ -366,7 +390,10 @@ describe('dawa-licence pending-removals', () => {
   it('frees one seat by its code, writes the file only once the relay took it', async () => {
     const out = join(dir, 'next.json');
     const relay = fakeRelay(queue());
-    const r = await run(['--code', removalCode(good).toLowerCase(), '--out', out], relay.fetch);
+    const r = await run(
+      ['--code', removalCode(good).toLowerCase(), '--licence', ownFile, '--out', out],
+      relay.fetch,
+    );
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/Freed the seat of ph-2 on lic_QUEUETEST0001 \(revision 5, 1\/3 seats\)/);
     expect(r.err).toMatch(/still holds the pharmacy's sync key/);
@@ -377,7 +404,10 @@ describe('dawa-licence pending-removals', () => {
       status: 409,
       body: { error: { code: 'revision_conflict', revision: 5 } },
     });
-    const r2 = await run(['--code', removalCode(good), '--out', refusedOut], refused.fetch);
+    const r2 = await run(
+      ['--code', removalCode(good), '--licence', ownFile, '--out', refusedOut],
+      refused.fetch,
+    );
     expect(r2.code).toBe(1);
     expect(existsSync(refusedOut)).toBe(false);
   });
@@ -385,11 +415,21 @@ describe('dawa-licence pending-removals', () => {
   it('refuses an unknown or malformed code, and needs a relay and a key file', async () => {
     const relay = fakeRelay(queue());
     expect(
-      (await run(['--code', 'ZZZZ-ZZZZ', '--out', join(dir, 'x.json')], relay.fetch)).err,
+      (
+        await run(
+          ['--code', 'ZZZZ-ZZZZ', '--licence', ownFile, '--out', join(dir, 'x.json')],
+          relay.fetch,
+        )
+      ).err,
     ).toMatch(/No waiting removal has the code ZZZZ-ZZZZ/);
-    expect((await run(['--code', 'nope', '--out', join(dir, 'x.json')], relay.fetch)).err).toMatch(
-      /not a removal code/,
-    );
+    expect(
+      (
+        await run(
+          ['--code', 'nope', '--licence', ownFile, '--out', join(dir, 'x.json')],
+          relay.fetch,
+        )
+      ).err,
+    ).toMatch(/not a removal code/);
     const noRelay = await runCliAsync(['pending-removals', '--key', keyFile], {
       out: () => undefined,
       err: () => undefined,
@@ -407,5 +447,243 @@ describe('dawa-licence pending-removals', () => {
       },
     );
     expect(typed).toBe(1);
+  });
+});
+
+describe('the vendor signs only on its own last licence (#123 review M1)', () => {
+  const good = noticeOf();
+  const queueWith = (relayLicence: string): PendingRemovalsResponse => ({
+    tenants: [
+      {
+        tenant: LIC,
+        licence: relayLicence,
+        pending: [
+          { deviceId: 'ph-2', pubKey: phone.publicKeyHex, notice: good, removedAt: NOW - 60_000 },
+        ],
+      },
+    ],
+  });
+  const ownOf = (over: Partial<LicenceBody>) => JSON.parse(licenceJson(over)) as Licence;
+  async function attempt(relayLicence: string, own: Licence) {
+    const relay = fakeRelay(queueWith(relayLicence));
+    const [r] = (
+      await fetchPendingRemovals({
+        relay: RELAY,
+        secretKeyHex: vendor.secretKeyHex,
+        nowMs: NOW,
+        fetch: relay.fetch,
+      })
+    ).removals;
+    if (!r) throw new Error('expected one');
+    const out = await issuePendingRemoval({
+      relay: RELAY,
+      secretKeyHex: vendor.secretKeyHex,
+      removal: r,
+      own,
+      nowMs: NOW,
+      fetch: relay.fetch,
+    }).then(
+      (l) => l,
+      (e: unknown) => e,
+    );
+    return { out, posted: relay.posted };
+  }
+
+  it('signs when the relay holds exactly the vendor’s file', async () => {
+    const { out, posted } = await attempt(licenceJson(), ownOf({}));
+    expect(out).toMatchObject({ revision: 5 });
+    expect(posted).toHaveLength(1);
+  });
+
+  it('a relay lagging behind a renewal: refused, nothing signed (the renewal is not lost)', async () => {
+    const renewed = ownOf({ revision: 5, features: ['pos', 'cloud-sync', 'cloud-reading'] });
+    const { out, posted } = await attempt(licenceJson(), renewed);
+    expect(out).toBeInstanceOf(LicenceBaseError);
+    expect((out as LicenceBaseError).kind).toBe('relay_older');
+    expect((out as Error).message).toMatch(/relay holds revision 4.*your file is revision 5/);
+    expect(posted).toEqual([]);
+  });
+
+  it('a relay lagging behind an activation: refused (the new device is not dropped)', async () => {
+    const extra = generateDeviceKeyPair();
+    const activated = ownOf({
+      revision: 5,
+      devices: [
+        ...body().devices,
+        {
+          deviceId: 'tb-3',
+          pubKey: extra.publicKeyHex,
+          fingerprintHash: 'd'.repeat(64),
+          activatedAt: '2026-12-05T07:00:00Z',
+        },
+      ],
+    });
+    const { out, posted } = await attempt(licenceJson(), activated);
+    expect((out as LicenceBaseError).kind).toBe('relay_older');
+    expect(posted).toEqual([]);
+  });
+
+  it('a relay holding a newer revision than the vendor’s file: refused', async () => {
+    const { out, posted } = await attempt(licenceJson({ revision: 6 }), ownOf({}));
+    expect((out as LicenceBaseError).kind).toBe('relay_newer');
+    expect((out as Error).message).toMatch(/newer than your file/);
+    expect(posted).toEqual([]);
+  });
+
+  it('a compromised relay serving an older signed revision with more seats: refused', async () => {
+    // The vendor cut seats and cloud reading in revision 7; the relay serves revision 5.
+    const old = licenceJson({
+      revision: 5,
+      seats: 5,
+      features: ['pos', 'cloud-sync', 'cloud-reading'],
+    });
+    const current = ownOf({ revision: 7, seats: 3 });
+    const { out, posted } = await attempt(old, current);
+    expect((out as LicenceBaseError).kind).toBe('relay_older');
+    expect(posted).toEqual([]);
+  });
+
+  it('a relay holding another licence with the same revision: refused', async () => {
+    const { out, posted } = await attempt(licenceJson({ seats: 9 }), ownOf({}));
+    expect((out as LicenceBaseError).kind).toBe('relay_different');
+    expect(posted).toEqual([]);
+    expect(() => checkLicenceBase(ownOf({ licenceId: 'lic_OTHERONE0001' }), ownOf({}))).toThrow(
+      /--licence is for lic_OTHERONE0001/,
+    );
+  });
+
+  it('the CLI needs the vendor’s file with --code, and writes nothing on a mismatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dawa-queue-base-'));
+    const keyFile = join(dir, 'vendor.secret.hex');
+    writeFileSync(keyFile, `${vendor.secretKeyHex}\n`);
+    const run = async (args: string[], relay = fakeRelay(queueWith(licenceJson()))) => {
+      const err: string[] = [];
+      const code = await runCliAsync(
+        ['pending-removals', '--key', keyFile, '--relay', RELAY, ...args],
+        { out: () => undefined, err: (l) => err.push(l), nowMs: NOW, fetch: relay.fetch },
+      );
+      return { code, err: err.join('\n'), posted: relay.posted };
+    };
+    const out = join(dir, 'next.json');
+    const noFile = await run(['--code', removalCode(good), '--out', out]);
+    expect(noFile.code).toBe(1);
+    expect(noFile.err).toMatch(/--licence is required/);
+    const renewedFile = join(dir, 'renewed.json');
+    writeFileSync(renewedFile, licenceJson({ revision: 5 }));
+    const lag = await run(['--code', removalCode(good), '--licence', renewedFile, '--out', out]);
+    expect(lag.code).toBe(1);
+    expect(lag.err).toMatch(/Nothing was signed/);
+    expect(lag.posted).toEqual([]);
+    expect(existsSync(out)).toBe(false);
+  });
+});
+
+describe('queue entries the CLI does not trust (#123 review S2, S3, N2, N3)', () => {
+  const entry = (notice: unknown, removedAt = NOW - 60_000) => ({
+    deviceId: 'ph-2',
+    pubKey: phone.publicKeyHex,
+    notice,
+    removedAt,
+  });
+  const list = async (queue: PendingRemovalsResponse, pages: PendingRemovalsResponse[] = []) =>
+    fetchPendingRemovals({
+      relay: RELAY,
+      secretKeyHex: vendor.secretKeyHex,
+      nowMs: NOW,
+      fetch: fakeRelay(queue, undefined, pages).fetch,
+    });
+
+  it('skips a notice from before the device was added back with the same key', async () => {
+    // The phone was removed in November, then the vendor added it back (same key) in December.
+    const earlier = noticeOf({ at: '2026-11-20T08:00:00.000Z' });
+    const readded = licenceJson({
+      devices: body().devices.map((d) =>
+        d.deviceId === 'ph-2' ? { ...d, activatedAt: '2026-12-02T08:00:00Z' } : d,
+      ),
+    });
+    const { removals, skipped } = await list({
+      tenants: [{ tenant: LIC, licence: readded, pending: [entry(earlier)] }],
+    });
+    expect(removals).toEqual([]);
+    expect(skipped.map((x) => x.why)).toEqual(['notice superseded']);
+  });
+
+  it('ages an entry by its signed time, not the relay’s', async () => {
+    const old = noticeOf({ at: '2026-10-01T08:00:00.000Z' });
+    const { removals, skipped } = await list({
+      tenants: [{ tenant: LIC, licence: licenceJson(), pending: [entry(old, NOW - 60_000)] }],
+    });
+    expect(removals).toEqual([]);
+    expect(skipped.map((x) => x.why)).toEqual(['older than 30 days']);
+    const fresh = noticeOf();
+    const r = await list({
+      tenants: [
+        { tenant: LIC, licence: licenceJson(), pending: [entry(fresh, NOW + 10 * 86_400_000)] },
+      ],
+    });
+    // The earlier of the two times is shown.
+    expect(r.removals[0]?.removedAt).toBe(Date.parse(fresh.at));
+  });
+
+  it('reads every page the relay offers', async () => {
+    const a = noticeOf();
+    const b = noticeOf({ at: '2026-12-05T08:30:00.000Z' });
+    const { removals } = await list(
+      { tenants: [{ tenant: LIC, licence: licenceJson(), pending: [entry(a)] }], next: '1' },
+      [
+        { tenants: [] },
+        { tenants: [{ tenant: LIC, licence: licenceJson(), pending: [entry(b)] }] },
+      ],
+    );
+    expect(removals.map((r) => r.code)).toEqual([removalCode(a), removalCode(b)]);
+  });
+
+  it('refuses a code two entries share', async () => {
+    const a = noticeOf();
+    const dir = mkdtempSync(join(tmpdir(), 'dawa-queue-dup-'));
+    const keyFile = join(dir, 'vendor.secret.hex');
+    writeFileSync(keyFile, `${vendor.secretKeyHex}\n`);
+    const own = join(dir, 'own.json');
+    writeFileSync(own, licenceJson());
+    const relay = fakeRelay({
+      tenants: [{ tenant: LIC, licence: licenceJson(), pending: [entry(a), entry(a)] }],
+    });
+    const err: string[] = [];
+    const code = await runCliAsync(
+      [
+        'pending-removals',
+        '--key',
+        keyFile,
+        '--relay',
+        RELAY,
+        '--code',
+        removalCode(a),
+        '--licence',
+        own,
+        '--out',
+        join(dir, 'x.json'),
+      ],
+      { out: () => undefined, err: (l) => err.push(l), nowMs: NOW, fetch: relay.fetch },
+    );
+    expect(code).toBe(1);
+    expect(err.join('\n')).toMatch(/2 waiting removals have the code/);
+    expect(relay.posted).toEqual([]);
+  });
+});
+
+describe('a notice superseded by the device being added back (#123 review S2)', () => {
+  it('only when the vendor activated that key more than a day after the notice', () => {
+    const n = { deviceId: 'ph-2', pubKey: phone.publicKeyHex, at: '2026-12-01T08:00:00.000Z' };
+    const at = (activatedAt: string) =>
+      removalSuperseded(n, {
+        devices: body().devices.map((d) => (d.deviceId === 'ph-2' ? { ...d, activatedAt } : d)),
+      });
+    // A removal right after the activation (the signer's clock may be behind) stays in force.
+    expect(at('2026-12-01T20:00:00Z')).toBe(false);
+    expect(at('2026-12-02T09:00:00Z')).toBe(true);
+    // Another key under the same id is not "added back": that key is not listed at all.
+    expect(removalSuperseded({ ...n, pubKey: pc.publicKeyHex }, { devices: body().devices })).toBe(
+      false,
+    );
   });
 });

@@ -143,6 +143,8 @@ function removalRefusal(reason: string): string {
       return 'Use Retire this device on the device itself';
     case 'target_not_listed':
       return 'That device is not on this licence';
+    case 'superseded':
+      return 'That removal is from before the device was added back';
     default:
       return `The removal is not valid (${reason})`;
   }
@@ -311,7 +313,9 @@ export class TenantSync {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
     if (licenceText && (await core.rememberLicence(licenceText, who.licence.revision))) {
-      // A newer revision a till installed: the seats it frees leave the vendor's queue.
+      // A newer revision a till installed: a device it adds back is no longer removed, and the
+      // seats it frees leave the vendor's queue.
+      await core.dropSupersededRemovals(who.licence);
       await this.dequeueIfFreed(core, request, now);
     }
     if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
@@ -444,7 +448,8 @@ export class TenantSync {
       if (!r.ok) return failure(r);
       // The seat frees only with the vendor's revision: queue it (never for the test licence,
       // whose devices re-sign it themselves).
-      if (!r.duplicate && !who.viaTestKey) await this.enqueueForVendor(core, request, now);
+      // A duplicate enqueues again (idempotent): a lost index write is repaired by the retry.
+      if (!who.viaTestKey) await this.enqueueForVendor(core, request, now);
       return reply(200, { notice: JSON.parse(r.notice) as unknown, duplicate: r.duplicate });
     }
     if (op === 'removal/ask' && request.method === 'POST') {
@@ -833,6 +838,7 @@ export class TenantSync {
       await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
     }
     if (await core.rememberLicence(json, v.licence.revision)) {
+      await core.dropSupersededRemovals(v.licence);
       await this.dequeueIfFreed(core, request, now);
     }
     return reply(200, { revision: v.licence.revision });
@@ -851,21 +857,30 @@ export class TenantSync {
   private async enqueueForVendor(core: TenantSyncCore, request: Request, now: number) {
     const route = this.vendorRoute(request, core);
     if (route === null) return;
-    await core.setQueuedForVendor(true);
+    // The index first: if it fails, the removal answers 500 and the app's retry (a duplicate)
+    // writes it again; `Q` is set only once the index holds the pharmacy.
     await this.env.USAGE?.put(
       `${QUEUE_KV_PREFIX}${route}`,
       JSON.stringify({ tenant: core.tenant, route, at: now }),
       { expirationTtl: Math.ceil(REMOVAL_QUEUE_MS / 1000) },
     );
+    await core.setQueuedForVendor(true);
   }
 
-  /** Takes the pharmacy out of the index once no removal waits for its seat (one KV write). */
+  /**
+   * Takes the pharmacy out of the index once no removal waits for its seat. The index key goes
+   * first, then `Q`; a removal taken meanwhile (the object lets requests in during the KV write)
+   * is found by the check after and put back.
+   */
   private async dequeueIfFreed(core: TenantSyncCore, request: Request, now: number) {
     if (!(await core.queuedForVendor())) return;
     if ((await core.pendingRemovals(now)).pending.length > 0) return;
-    await core.setQueuedForVendor(false);
     const route = this.vendorRoute(request, core);
     if (route !== null) await this.env.USAGE?.delete(`${QUEUE_KV_PREFIX}${route}`);
+    await core.setQueuedForVendor(false);
+    if ((await core.pendingRemovals(now)).pending.length > 0) {
+      await this.enqueueForVendor(core, request, now);
+    }
   }
 
   /**

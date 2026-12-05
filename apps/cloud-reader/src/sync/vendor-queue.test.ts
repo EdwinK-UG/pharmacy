@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import {
+  PENDING_REMOVALS_PAGE,
   PENDING_REMOVALS_PATH,
   REMOVAL_QUEUE_MS,
   TEST_LICENCE_ID,
@@ -45,32 +46,44 @@ beforeAll(() => installWebSocketPair());
 /** KV with prefix listing and expiry, on the rig's clock. */
 function memoryKv(clock: {
   now: number;
-}): KvLike & { map: Map<string, { v: string; exp: number }> } {
+}): KvLike & { map: Map<string, { v: string; exp: number }>; failPuts: number } {
   const map = new Map<string, { v: string; exp: number }>();
   const live = (k: string) => {
     const e = map.get(k);
     if (e && e.exp <= clock.now) map.delete(k);
     return map.get(k);
   };
-  return {
+  const kv = {
     map,
-    get: (k) => Promise.resolve(live(k)?.v ?? null),
-    put: (k, v, o) => {
+    /** The next this many writes fail (a KV outage). */
+    failPuts: 0,
+    get: (k: string) => Promise.resolve(live(k)?.v ?? null),
+    put: (k: string, v: string, o?: { expirationTtl?: number }) => {
+      if (kv.failPuts > 0) {
+        kv.failPuts -= 1;
+        return Promise.reject(new Error('KV is down'));
+      }
       map.set(k, { v, exp: o?.expirationTtl ? clock.now + o.expirationTtl * 1000 : Infinity });
       return Promise.resolve();
     },
-    delete: (k) => {
+    delete: (k: string) => {
       map.delete(k);
       return Promise.resolve();
     },
-    list: ({ prefix }) =>
-      Promise.resolve({
-        keys: [...map.keys()]
-          .filter((k) => k.startsWith(prefix) && live(k))
-          .map((name) => ({ name })),
-        list_complete: true,
-      }),
+    /** Sorted keys; the cursor is the position to go on from. */
+    list: ({ prefix, cursor, limit }: { prefix: string; cursor?: string; limit?: number }) => {
+      const all = [...map.keys()].filter((k) => k.startsWith(prefix) && live(k)).sort();
+      const from = cursor ? Number(cursor) : 0;
+      const keys = all.slice(from, from + (limit ?? 1000)).map((name) => ({ name }));
+      const end = from + keys.length;
+      return Promise.resolve(
+        end < all.length
+          ? { keys, list_complete: false, cursor: String(end) }
+          : { keys, list_complete: true },
+      );
+    },
   };
+  return kv;
 }
 
 function queueRig(): SyncRig & { kv: ReturnType<typeof memoryKv> } {
@@ -152,6 +165,7 @@ describe("the vendor's queue of removals (ADR-026, part b)", () => {
       relay: 'https://reader.test',
       secretKeyHex: vendor.secretKeyHex,
       removal: r,
+      own: JSON.parse(syncLicence()) as Licence,
       nowMs,
       fetch: viaRig(rig),
     });
@@ -234,7 +248,8 @@ describe("the vendor's queue of removals (ADR-026, part b)", () => {
       secretKeyHex: string,
       nowMs = rig.clock.now,
       pathAndQuery = PENDING_REMOVALS_PATH,
-    ) => signVendorRequest({ method: 'GET', pathAndQuery, secretKeyHex, nowMs });
+    ) =>
+      signVendorRequest({ method: 'GET', host: 'reader.test', pathAndQuery, secretKeyHex, nowMs });
     expect((await ask(sign(vendor.secretKeyHex))).status).toBe(200);
     // No header, or a header saying the Worker checked it: refused.
     expect((await ask(null)).status).toBe(401);
@@ -246,6 +261,15 @@ describe("the vendor's queue of removals (ADR-026, part b)", () => {
     expect((await ask(sign(vendor.secretKeyHex, rig.clock.now, '/v1/sync/heads'))).status).toBe(
       401,
     );
+    // A header made for another relay (staging and production): refused.
+    const forStaging = signVendorRequest({
+      method: 'GET',
+      host: 'reader-staging.example',
+      pathAndQuery: PENDING_REMOVALS_PATH,
+      secretKeyHex: vendor.secretKeyHex,
+      nowMs: rig.clock.now,
+    });
+    expect((await ask(forStaging)).status).toBe(401);
     // Even on a staging Worker that trusts the test key.
     const staging = syncRig({
       LICENCE_PUBLIC_KEYS: `${vendor.publicKeyHex},${TEST_PUBLIC_KEY_HEX}`,
@@ -314,5 +338,87 @@ describe("the vendor's queue of removals (ADR-026, part b)", () => {
     );
     expect(phone.status).toBe(423);
     expect([...kv.map.keys()].filter((k) => k.startsWith(QUEUE_KV_PREFIX))).toEqual([]);
+  });
+
+  it('a lost index write is repaired by the retry (#123 review S1)', async () => {
+    const rig = queueRig();
+    const pc = await rig.client('dev-1', KEY);
+    const notice = signRemovalNotice(noticeBody(), device.secretKeyHex);
+    // The licence's revision mark is written on the first request; then KV fails once.
+    await pc.heads();
+    rig.kv.failPuts = 1;
+    // The notice is stored, but the index write failed: the app is told to try again.
+    await expect(pc.postRemoval(notice)).rejects.toMatchObject({ status: 500 });
+    expect(queued(rig)).toEqual([]);
+    expect(await pc.postRemoval(notice)).toMatchObject({ duplicate: true });
+    expect(queued(rig)).toEqual([`${QUEUE_KV_PREFIX}tenant:${TENANT}`]);
+    const { removals } = await fetchPendingRemovals({
+      relay: 'https://reader.test',
+      secretKeyHex: vendor.secretKeyHex,
+      nowMs: rig.clock.now,
+      fetch: viaRig(rig),
+    });
+    expect(removals.map((r) => r.code)).toEqual([removalCode(notice)]);
+  });
+
+  it('a device the vendor added back with the same key is no longer removed (#123 review S2)', async () => {
+    const rig = queueRig();
+    await removePhone(rig);
+    rig.clock.now += 3 * 86_400_000;
+    const base = JSON.parse(syncLicence()) as Licence;
+    const readded = syncLicence({
+      revision: 2,
+      devices: base.devices.map((d) =>
+        d.deviceId === 'dev-2' ? { ...d, activatedAt: new Date(rig.clock.now).toISOString() } : d,
+      ),
+    });
+    const posted = await viaRig(rig)(
+      new Request('https://reader.test/v1/sync/revision', { method: 'POST', body: readded }),
+    );
+    expect(posted.status).toBe(200);
+    // The old notice is gone: not queued, not served, and the device is taken again.
+    expect(queued(rig)).toEqual([]);
+    const phone = await rig.send(
+      await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2', licence: readded }),
+    );
+    expect(phone.status).toBe(200);
+    const pull = await rig.send(await rig.req({ path: '/v1/sync/pull?after=0', licence: readded }));
+    expect(((await pull.json()) as { removals?: unknown[] }).removals).toBeUndefined();
+  });
+
+  it('answers in pages, and the vendor reads them all (#123 review N2)', async () => {
+    const rig = queueRig();
+    const codes: string[] = [];
+    for (let i = 0; i < PENDING_REMOVALS_PAGE + 2; i += 1) {
+      const id = `lic_PAGETEST${String(i).padStart(4, '0')}`;
+      const licence = syncLicence({ licenceId: id });
+      const pc = await rig.client('dev-1', KEY, licence);
+      const notice = signRemovalNotice(noticeBody({ licenceId: id }), device.secretKeyHex);
+      await pc.postRemoval(notice);
+      codes.push(removalCode(notice));
+    }
+    const first = await rig.send(
+      new Request(`https://reader.test${PENDING_REMOVALS_PATH}`, {
+        headers: {
+          [VENDOR_HEADER]: signVendorRequest({
+            method: 'GET',
+            host: 'reader.test',
+            pathAndQuery: PENDING_REMOVALS_PATH,
+            secretKeyHex: vendor.secretKeyHex,
+            nowMs: rig.clock.now,
+          }),
+        },
+      }),
+    );
+    const page = (await first.json()) as { tenants: unknown[]; next?: string };
+    expect(page.tenants).toHaveLength(PENDING_REMOVALS_PAGE);
+    expect(page.next).toBeDefined();
+    const { removals } = await fetchPendingRemovals({
+      relay: 'https://reader.test',
+      secretKeyHex: vendor.secretKeyHex,
+      nowMs: rig.clock.now,
+      fetch: viaRig(rig),
+    });
+    expect(removals.map((r) => r.code).sort()).toEqual([...codes].sort());
   });
 });

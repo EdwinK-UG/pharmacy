@@ -16,7 +16,7 @@ import {
   type PushResponse,
   type SyncErrorCode,
 } from '@dawa/sync';
-import { REMOVAL_QUEUE_MS } from '@dawa/licensing';
+import { REMOVAL_QUEUE_MS, removalSuperseded, type Licence } from '@dawa/licensing';
 import type { UsageStore } from '../usage.js';
 
 /**
@@ -1502,11 +1502,11 @@ export class TenantSyncCore {
   }> {
     const licence = await this.newestLicence();
     const listed = new Set<string>();
+    let devices: Licence['devices'] = [];
     try {
-      const l = licence
-        ? (JSON.parse(licence) as { devices?: Array<{ deviceId: string; pubKey: string }> })
-        : null;
-      for (const d of l?.devices ?? []) listed.add(`${d.deviceId}|${d.pubKey}`);
+      const l = licence ? (JSON.parse(licence) as { devices?: Licence['devices'] }) : null;
+      devices = l?.devices ?? [];
+      for (const d of devices) listed.add(`${d.deviceId}|${d.pubKey}`);
     } catch {
       // An unreadable licence lists nothing: nothing is pending.
     }
@@ -1517,9 +1517,36 @@ export class TenantSyncCore {
       const deviceId = key.slice(2);
       if (row.at === undefined || now - row.at >= REMOVAL_QUEUE_MS) continue;
       if (!listed.has(`${deviceId}|${row.pubKey}`)) continue;
+      // An earlier cycle's notice of a device the vendor added back since.
+      try {
+        const n = JSON.parse(row.json) as { deviceId: string; pubKey: string; at: string };
+        if (removalSuperseded(n, { devices })) continue;
+      } catch {
+        continue;
+      }
       pending.push({ deviceId, pubKey: row.pubKey, notice: row.json, removedAt: row.at });
     }
     return { licence, pending };
+  }
+
+  /**
+   * Deletes the removals of devices this licence lists again, with the same key, activated after
+   * the notice (`removalSuperseded`): the vendor added the device back, so the relay takes it again
+   * and its old notice is no longer served or queued (#123 review S2). The tills drop it the same
+   * way (`verifyRemovalNotice`).
+   */
+  async dropSupersededRemovals(licence: Pick<Licence, 'devices'>): Promise<void> {
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    const drop: string[] = [];
+    for (const [key, row] of rows) {
+      try {
+        const n = JSON.parse(row.json) as { deviceId: string; pubKey: string; at: string };
+        if (removalSuperseded(n, licence)) drop.push(key);
+      } catch {
+        // Unreadable: leave it (it blocks only that key).
+      }
+    }
+    if (drop.length > 0) await this.store.delete(drop);
   }
 
   /** `Q`: this pharmacy is in the vendor's queue index (so it is taken out only once). */

@@ -8,6 +8,7 @@ export interface KvLike {
   list?(options: {
     prefix: string;
     cursor?: string;
+    limit?: number;
   }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>;
 }
 

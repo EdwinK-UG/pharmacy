@@ -10,6 +10,7 @@ import {
 } from '@dawa/sync';
 import {
   TEST_KEY_ID,
+  PENDING_REMOVALS_PAGE,
   TEST_LICENCE_ID,
   VENDOR_HEADER,
   verifyLicence,
@@ -159,6 +160,7 @@ export async function handleSync(
     if (request.method !== 'GET') return fail(400, 'invalid_request', 'Unknown address');
     const check = verifyVendorRequest(request.headers.get(VENDOR_HEADER), {
       method: 'GET',
+      host: url.host,
       pathAndQuery: url.pathname + url.search,
       nowMs: deps.now(),
       keys: settings.licenceKeys,
@@ -172,37 +174,36 @@ export async function handleSync(
       log(500);
       return fail(500, 'server', 'The removal queue is not set up here');
     }
+    // One page of the index a request (a KV get and an object call per pharmacy): the vendor's
+    // tool asks again with `after` for the rest, so the Worker's subrequests stay bounded.
+    const after = url.searchParams.get('after');
     const tenants: unknown[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < 10; page += 1) {
-      const listed = await kv.list({ prefix: QUEUE_KV_PREFIX, ...(cursor ? { cursor } : {}) });
-      for (const { name } of listed.keys) {
-        let tenant: unknown = null;
-        try {
-          tenant = (JSON.parse((await kv.get(name)) ?? '{}') as { tenant?: unknown }).tenant;
-        } catch {
-          tenant = null;
-        }
-        // Only a paid pharmacy's own object (a test-licence route is never queued).
-        if (
-          typeof tenant !== 'string' ||
-          !LICENCE_ID_RE.test(tenant) ||
-          tenant === TEST_LICENCE_ID
-        ) {
-          await kv.delete(name);
-          continue;
-        }
-        const route = routeName(tenant, null);
-        const res = await forward(route, tenant, { method: 'GET' }, true);
-        if (!res.ok) continue;
-        const one = (await res.json()) as { pending?: unknown[] };
-        if (Array.isArray(one.pending) && one.pending.length > 0) tenants.push(one);
+    const listed = await kv.list({
+      prefix: QUEUE_KV_PREFIX,
+      limit: PENDING_REMOVALS_PAGE,
+      ...(after ? { cursor: after } : {}),
+    });
+    for (const { name } of listed.keys) {
+      let tenant: unknown = null;
+      try {
+        tenant = (JSON.parse((await kv.get(name)) ?? '{}') as { tenant?: unknown }).tenant;
+      } catch {
+        tenant = null;
       }
-      if (listed.list_complete || !listed.cursor) break;
-      cursor = listed.cursor;
+      // Only a paid pharmacy's own object (a test-licence route is never queued).
+      if (typeof tenant !== 'string' || !LICENCE_ID_RE.test(tenant) || tenant === TEST_LICENCE_ID) {
+        await kv.delete(name);
+        continue;
+      }
+      const route = routeName(tenant, null);
+      const res = await forward(route, tenant, { method: 'GET' }, true);
+      if (!res.ok) continue;
+      const one = (await res.json()) as { pending?: unknown[] };
+      if (Array.isArray(one.pending) && one.pending.length > 0) tenants.push(one);
     }
+    const next = !listed.list_complete && listed.cursor ? listed.cursor : undefined;
     log(200, { tenants: tenants.length });
-    return json(200, { tenants });
+    return json(200, next ? { tenants, next } : { tenants });
   }
 
   // ---------------------------------------------------------------- calls without a licence

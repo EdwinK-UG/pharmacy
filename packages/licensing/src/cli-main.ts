@@ -70,9 +70,11 @@ const USAGE = `dawa-licence <command> [options]
   pending-removals --key <secret-file> [--relay <https-url>]
                    Lists the devices owners removed in the app whose seat is not freed yet (kept 30
                    days), each with the removal code the owner reads out.
-  pending-removals --key <secret-file> --code <XXXX-XXXX> --out <file> [--relay <https-url>]
-                   Re-signs that pharmacy's licence without the device (bounded at the owner's
-                   removal), hands it to the relay and writes it. The tills install it by themselves.
+  pending-removals --key <secret-file> --code <XXXX-XXXX> --licence <file> --out <file>
+                   [--relay <https-url>]
+                   Re-signs YOUR last licence of that pharmacy (--licence) without the device,
+                   bounded at the owner's removal, only if the relay holds exactly that licence;
+                   hands it to the relay and writes it. The tills install it by themselves.
 
 The secret key comes only from a file (--key) or the DAWA_LICENCE_SECRET_KEY environment
 variable; a key typed on the command line is refused (it would stay in the shell history).`;
@@ -601,10 +603,16 @@ async function pendingRemovals(argv: readonly string[], io: CliIo): Promise<numb
         key: { type: 'string' },
         relay: { type: 'string' },
         code: { type: 'string' },
+        licence: { type: 'string' },
         out: { type: 'string' },
       },
     });
     const secret = readHexKey(values.key, io.env, 'secret');
+    // The new revision is built only from the vendor's own last licence (#123 review M1).
+    const own =
+      values.code === undefined
+        ? null
+        : loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
     const relay = values.relay ?? io.env?.['DAWA_SYNC_RELAY'];
     if (!relay) throw new Error('--relay <https-url> (or DAWA_SYNC_RELAY) is needed');
     if (new URL(relay).protocol !== 'https:')
@@ -638,8 +646,14 @@ async function pendingRemovals(argv: readonly string[], io: CliIo): Promise<numb
     const code = normaliseRemovalCode(values.code);
     if (!code) throw new Error('That is not a removal code (eight letters and digits, XXXX-XXXX)');
     const out = required(values, 'out');
-    const match = removals.find((r) => r.code === code);
-    if (!match) {
+    const matches = removals.filter((r) => r.code === code);
+    if (matches.length > 1) {
+      throw new Error(
+        `${String(matches.length)} waiting removals have the code ${code}. Nothing was signed: free these with remove-device, with the owner on the phone.`,
+      );
+    }
+    const match = matches[0];
+    if (!match || !own) {
       throw new Error(
         `No waiting removal has the code ${code}. It may be freed already, older than 30 days, or mistyped: list them without --code.`,
       );
@@ -648,6 +662,7 @@ async function pendingRemovals(argv: readonly string[], io: CliIo): Promise<numb
       relay,
       secretKeyHex: secret,
       removal: match,
+      own,
       nowMs,
       ...(io.fetch ? { fetch: io.fetch } : {}),
     });

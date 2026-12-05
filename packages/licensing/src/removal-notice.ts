@@ -95,6 +95,25 @@ export function mayRemoveDevice(
   return older ? { ok: true } : { ok: false, reason: 'signer_is_newer' };
 }
 
+/**
+ * A notice is superseded when the licence lists its device with that key as activated more than a
+ * day after the notice was signed: the vendor added the device back since (#123 review S2). The day
+ * of slack keeps a removal made right after an activation, by a device whose clock is behind, in
+ * force; a device re-added that quickly stays out until the vendor's revision bounds it.
+ */
+export const REMOVAL_SUPERSEDED_MARGIN_MS = 24 * 60 * 60_000;
+
+export function removalSuperseded(
+  notice: Pick<RemovalNoticeBody, 'deviceId' | 'pubKey' | 'at'>,
+  licence: Pick<Licence, 'devices'>,
+): boolean {
+  const listed = licence.devices.find(
+    (d) => d.deviceId === notice.deviceId && d.pubKey === notice.pubKey,
+  );
+  if (!listed) return false;
+  return Date.parse(listed.activatedAt) > Date.parse(notice.at) + REMOVAL_SUPERSEDED_MARGIN_MS;
+}
+
 export type RemovalNoticeResult =
   | { ok: true; notice: RemovalNotice }
   | {
@@ -103,6 +122,7 @@ export type RemovalNoticeResult =
         | 'malformed'
         | 'wrong_licence'
         | 'bad_signature'
+        | 'superseded'
         | Exclude<RemovalCheck, { ok: true }>['reason'];
     };
 
@@ -132,6 +152,8 @@ export function verifyRemovalNotice(
   if (!verifyBytes(signer.pubKey, noticeBytes(body), sigBytes)) {
     return { ok: false, reason: 'bad_signature' };
   }
+  // An earlier cycle's notice for a device the vendor added back since: it no longer applies.
+  if (removalSuperseded(notice, licence)) return { ok: false, reason: 'superseded' };
   const may = mayRemoveDevice(licence, notice.by, notice, notice.reason);
   return may.ok ? { ok: true, notice } : may;
 }
