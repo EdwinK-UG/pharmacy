@@ -112,8 +112,9 @@ header = { v:1, kind:"ops", t:<licenceId>, d:<deviceId>, f:<fromSeq>, to:<toSeq>
   is in every header. The server remembers the first `kid` it saw for a pharmacy and refuses others
   (`409 wrong_key`), so a mis-paired till is told plainly and cannot fill the pharmacy's stream with
   batches nobody can read; a till that pulls with the wrong key gets "pair again", not "damaged".
-- **Rotation:** on removing a device, a remaining till runs `rekey(newSyncKey)` and the other tills
-  are re-paired with the new key ("Rekey" below).
+- **Rotation:** on removing a device, a remaining till runs `rekey(newSyncKey)`; the other
+  remaining tills receive the new key end to end, wrapped to their device keys, and switch by
+  themselves ("Key handoff" below). A till that cannot is re-paired by QR.
 
 ### Who may call: authentication
 
@@ -420,9 +421,9 @@ replaced this one, a wipe, a base that does not meet the tail) is retried as bef
 (tested both ways).
 
 From then on, once a rekey commits, the relay accepts only the new key id, every blob under the old key is deleted, and the removed device, which has only the old key, can
-neither read the new base nor anything pushed after (tested). The other tills are re-paired with the
-new key (SY3, QR); until then they are told `wrong_key` ("pair again"). The relay id includes the key
-id, so their sync state starts afresh.
+neither read the new base nor anything pushed after (tested). The other tills switch to the new key
+by themselves ("Key handoff" below); one that cannot is told `wrong_key` ("pair again") and is
+re-paired by QR. The relay id includes the key id, so their sync state starts afresh.
 
 Only a till on the pharmacy's current key id (the `x-dawa-kid` header) may begin a compaction or a
 rekey, or wipe: that stops a mis-paired or stale till (the relay cannot check that it holds the key).
@@ -549,9 +550,8 @@ head gets nothing signed: a lower bound would make the tills drop ops they hold)
 can do is hide an entry; the owner still has the code. The entry clears when the relay takes a
 newer revision that no longer lists the device (the CLI's post, or a till that installed the
 revision and syncs with it): the object then deletes the index
-key once nothing waits. A
-removal does not change the sync key: the owner is told to have it changed after a lost device
-(automatic rekey is a later step). **TEST builds**: the device that removed another re-signs the
+key once nothing waits. The removal itself does not change the sync key; the app changes it
+right after the removal ("Key handoff" below). **TEST builds**: the device that removed another re-signs the
 public test licence without it, with the bound, installs it and posts it (`POST revision`), in place
 of the vendor; a retiring device only posts it. (On staging anyone with the sync key can post a
 self-signed test licence, for instance adding a removed device back under a new key: accepted for
@@ -559,6 +559,105 @@ TEST builds only.) Tested: the relay (block, the bound race, the
 rules, the last device, a lying relay refused by a till, the ask and its lapse), the web flow, and
 the real Worker E2E (the PC removes the phone as broken; the phone, back online, sends a change it
 made offline and removes itself; it locks; the test licence drops it).
+
+### Key handoff: the remaining tills switch to the new key by themselves (part c)
+
+A rekey (above) used to leave every other till on `wrong_key` until the owner re-paired it with a
+QR code. After a lost or stolen device that is the moment the pharmacy can least afford it. The
+**key handoff** gives the new key to each remaining till, end to end, with the keys the tills
+already have: their Ed25519 device keys, listed in the vendor-signed licence.
+
+**The message.** The till that rekeys (the remover, after the owner PIN) makes a fresh 32-byte
+sync key and a fresh X25519 key pair (`eph`) for this message only. For each recipient it converts
+the recipient's listed Ed25519 public key to X25519 (the birational map, `toMontgomery`), and
+wraps the new key:
+
+```
+shared = X25519(eph.secret, toMontgomery(recipient.pubKey))   (all-zero result refused)
+info   = "dawa-rekey-wrap-v1|" licenceId "|" oldKid "|" newKid "|" deviceId "|" pubKey "|" eph.public
+kek    = HKDF-SHA256(shared, salt "dawa-rekey-v1", info)          (32 bytes)
+w      = AES-256-GCM(kek, iv: 12 random bytes, newKey, additional data: info)
+```
+
+The signed message (`@dawa/sync` `rekey.ts`):
+
+```
+{ v:1, kind:"rekey", licenceId, by, oldKid, newKid, at, eph,
+  to: [{ d, k, iv, w }],          every recipient: device id, its listed key, its wrapped key
+  notices: [RemovalNotice],       the owner notices that justify leaving devices out
+  sig }                           a device proof of `by` (purpose dawa-sync-rekey-v1) over
+                                  sha256("dawa-sync-rekey-v1\n" canonicalJson(the rest))
+```
+
+The signature is the device-proof mechanism the batches use (the transport never holds the
+device's secret; the app's signer does). The ephemeral secret is dropped once the message is made.
+
+**Who gets it, and who does not** (`rekeyRecipients`, the same function on the sender and on every
+receiver, from each one's own licence): every device the licence lists, with its listed key,
+except (a) a key the till holds a verified removal notice for (its own, or one in the message), or
+a removal bound in the licence, and (b) a device the vendor activated after the message's `at` (it
+joined later and is paired with the new key by QR, as before). **A removed device never gets the
+new key**: it is not a recipient, and an X25519 share is computed only for a recipient's key.
+
+**At the relay.** The rekey's `compact/commit` carries the message. In the same transaction as
+the epoch flip, the relay checks what it can (the signature against the presenting licence, `by`
+is the requesting device, `oldKid` is the current key id, `newKid` the compaction's key id, the
+notices verify) and stores it as `K:<oldKid>`: the tills never see a new key id without its
+message, nor a message for a key id the relay does not use. A rekey commit without a valid message
+is refused (`400`). Messages are kept through wipes and compactions, the newest 16 (about 8 KB
+each at most; a rekey costs one of the day's three anyway). `GET rekey?from=<kid>` (authenticated,
+also on a read-only licence, whatever the till's key id) answers the chain from that key id, at
+most 16 messages, oldest first. A removed device is refused it like everything else (`423`).
+
+**At each remaining till** (`verifyRekey`, then `openRekey`; the relay is trusted for nothing):
+
+1. well formed, for this licence, signed by `by` with the key this licence lists for it;
+2. `by` is not removed (no verified notice the till holds or the message carries, no licence
+   bound);
+3. `oldKid` is the till's current key id: a message for an earlier key id is a **replay** and is
+   ignored; `newKid` is not a key id this till already moved away from (no going back);
+4. `at` is at most 24 hours ahead of the till's clock and at most 30 days old;
+5. **coverage**: every device `rekeyRecipients` gives for this till's own licence is in `to` with
+   exactly its listed key, and nobody else is (a removed key in `to` refuses the message). So a
+   rekey that leaves out a device that was not removed is refused by every honest till, whoever
+   signed it;
+6. its own entry unwraps (the X25519 share needs the till's device secret: the app's
+   `keyAgreement` callback), and the opened key's id is `newKid`.
+
+Then the transport switches to the new key (new relay id, so the engine's cursor and pushed mark
+start afresh) and calls `onRekey(newKey)`; the app stores the key and restarts sync. A message
+that fails any step switches nothing; the till shows "Sync stopped: the sync key changed. Pair this
+device again" (the QR path, unchanged).
+
+**When a till follows.** On `wrong_key` from the relay (a push or blob write under the old key id),
+or a pulled batch sealed under another key id, the till asks `GET rekey?from=<its kid>` and follows
+the chain one message at a time (each checked as above against the key id it has reached). A till
+that was **offline** during the rekey, or through several, catches up the same way when it is back,
+within 30 days and 16 rekeys; beyond that it is paired again by QR.
+
+**No op is lost across the switch.** The ledger is the only queue: the transport keeps unsent ops in
+memory only and drops them at the switch; the engine pushes again from the relay's mark under the
+new key. Everything the relay held before the rekey is in the rekeyed base (re-sealed, original
+signatures kept); a push under the old key during the rekey is held back (`rekey_in_progress`,
+retryable) and after the commit is refused (`wrong_key`), never half-taken; the till then switches
+and pushes it again. Pulls restart from the new epoch (`cursor_ahead`), and ingest skips what the
+till has. A crash between the switch and the app storing the key is harmless: the relay keeps the
+message, and the till follows it again (the same key comes out).
+
+**When the app rekeys.** Right after the owner removes a device (any reason, except a broken or
+replaced device that sent everything and retired itself). The removal dialog says "Changing the
+sync key…" and then, plainly, whether it worked. **Devices & sync → Change the sync key** (owner,
+owner PIN) does it any time (after a failure, or after a contested pairing code). Not on the public
+test licence (it cannot rekey, above): TEST builds re-pair as before.
+
+**What it does not stop.** A device that is listed and not removed can sign a rekey (as it could
+rekey or wipe before): the coverage rule means it must give the key to every other device, so it
+can no longer lock them out with it. A device that joined after the message's `at` is paired by QR;
+a sender that backdates `at` can leave out only devices activated after that, at most 30 days back,
+and they see `wrong_key` and are paired again. A relay that hides an owner's notice from a till and
+serves a rekey signed by the removed device can make that till follow it, exactly as it could make
+that till keep taking the device's batches: the notice is the protection, and the remover's own
+rekey carries it.
 
 ### Head beacons: a relay withholding batches from one till
 
