@@ -252,6 +252,24 @@ describe('LanHub: removed devices (M1, M5)', () => {
     expect(await present(hub, ph, pc, [forged])).toEqual({ accepted: 0 });
   });
 
+  it('a global notice the hub PC learned is final at once, bounds the device, and the first stands (S20)', async () => {
+    const { ph, hub, pc, a, b } = await setup();
+    const ops = await chain('phone-02', 1, 3);
+    const tb = await lanClient(hub, ph, b);
+    await tb.pushOnce(ops.slice(0, 1));
+    await tb.pushOnce(ops.slice(1));
+    const n = notice(ph, pc, b, 1, ops[0]!.hash);
+    expect(await hub.addFinalNotice(n)).toBe(true);
+    expect(await hub.addFinalNotice(n)).toBe(false); // already final
+    expect(await hub.addFinalNotice(notice(ph, pc, b, 2, ops[1]!.hash))).toBe(false);
+    expect(await hub.provisionalNotices()).toHaveLength(0);
+    expect((await hub.heads()).devices['phone-02']).toBe(1);
+    const { t, seen } = await watching(hub, ph, a);
+    await t.pullPage(null);
+    expect(seen.pull?.removalState).toEqual({ [`phone-02|${b.publicKeyHex}`]: 'final' });
+    expect(await hub.addFinalNotice({ junk: true })).toBe(false);
+  });
+
   it('a removal bound in a newer licence is final, and drops what the hub holds past it', async () => {
     const { ph, hub, pc, a, b } = await setup();
     const ops = await chain('phone-02', 1, 4);
@@ -336,6 +354,24 @@ describe('LanHub: erasure (M2)', () => {
     // A new file: the record is still there.
     const fresh = testHub(ph, { marks, store: memoryHubStore() });
     expect(await code((await lanClient(fresh, ph, a)).pushOnce(aOps))).toBe('erased_op');
+  });
+
+  it('two erasures within the hour each purge, and neither counts toward the full-hub guard (M8)', async () => {
+    const now = Date.UTC(2026, 11, 5, 9);
+    const { ph, hub, a, b } = await setup({ now: () => now });
+    const ta = await lanClient(hub, ph, a);
+    const tb = await lanClient(hub, ph, b);
+    await ta.pushOnce(await chain('phone-01', 1, 3));
+    await tb.pushOnce(await chain('phone-02', 1, 3));
+    const e0 = (await hub.heads()).epoch;
+    await hub.learnErasure([['phone-01', 2, 2]]);
+    const e1 = (await hub.heads()).epoch;
+    expect(e1).not.toBe(e0);
+    expect((await hub.heads()).devices).toEqual({ 'phone-02': 3 });
+    await hub.learnErasure([['phone-02', 1, 1]]); // a minute later: still purges
+    expect((await hub.heads()).epoch).not.toBe(e1);
+    expect((await hub.heads()).devices).toEqual({});
+    expect(await hub.isStopped()).toBe(false);
   });
 });
 
