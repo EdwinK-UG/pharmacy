@@ -1,3 +1,4 @@
+import { removeDevice } from './activation.js';
 import { DEFAULT_FEATURES } from './issue.js';
 import { keyIdOf, publicKeyFromSecret, sha256Hex } from './keys.js';
 import {
@@ -89,9 +90,30 @@ export function issueTestLicenceForDevice(
     brandPackHash: null,
     showAttribution: true,
     devices,
+    // Removal bounds stay (ADR-026), except a bound on the key added again here.
+    ...(previous?.removed
+      ? {
+          removed: previous.removed.filter(
+            (r) => !(r.deviceId === device.deviceId && r.pubKey === device.pubKey),
+          ),
+        }
+      : {}),
     issuedAt: new Date(nowMs).toISOString(),
     revision: (previous?.revision ?? 0) + 1,
     kid: keyIdOf(publicKeyFromSecret(secret)),
   };
   return signLicence(body, secret);
+}
+
+/**
+ * The test licence without `deviceId`, with its removal bound (ADR-026): what the PC signs on a
+ * TEST build after the owner removed a device in the app, in place of the vendor.
+ */
+export function issueTestLicenceWithoutDevice(
+  previous: Licence,
+  deviceId: string,
+  bound: { lastSeq: number; lastHash: string },
+  nowMs: number,
+): Licence {
+  return removeDevice(previous, deviceId, testSecretKeyHex(), nowMs, bound);
 }

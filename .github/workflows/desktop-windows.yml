@@ -287,3 +287,37 @@ jobs:
           name: dawa-pos-windows-installer-${{ matrix.brand }}${{ steps.smoke.outputs.port != '' && '-SMOKE-DO-NOT-SHIP' || '' }}
           path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  lan-probe-windows:
+    # ADR-027 [VALIDATE]: the LAN probe as a Windows program (TEST tool, unsigned), so the owner
+    # can check real phones reach a PC over the pharmacy's Wi-Fi or hotspot. Also runs the hub
+    # crate's tests on Windows.
+    name: LAN probe (Windows, TEST tool)
+    runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/lan-hub
+
+      - name: Test the hub crate
+        run: cargo test --manifest-path apps/desktop/lan-hub/Cargo.toml
+
+      - name: Build the probe
+        run: cargo build --release --manifest-path apps/desktop/lan-hub/Cargo.toml --example probe
+
+      - name: Upload the probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: dawa-lan-probe-windows-TEST
+          path: apps/desktop/lan-hub/target/release/examples/probe.exe
+          if-no-files-found: error

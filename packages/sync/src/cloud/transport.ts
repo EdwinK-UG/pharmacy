@@ -1,8 +1,11 @@
 import {
   TEST_LICENCE_ID,
+  verifyRemovalNotice,
   type Licence,
   type LicenceDevice,
   type LicenceRemovedDevice,
+  type RemovalAsk,
+  type RemovalNotice,
 } from '@dawa/licensing';
 import {
   isChainedSyncOp,
@@ -26,6 +29,16 @@ import {
   type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
+import {
+  MAX_RELAY_CLOCK_OFFSET_MS,
+  MAX_REKEY_CHAIN,
+  buildRekey,
+  openRekey,
+  verifyRekeyChain,
+  type KeyAgreement,
+  type RekeyMessage,
+  type RekeyRefusal,
+} from './rekey.js';
 import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
 import {
   BLOB_KEY_RE,
@@ -50,6 +63,7 @@ import {
   type HeadsResponse,
   type PullResponse,
   type PushResponse,
+  type RemovalRequestInfo,
   type SyncErrorBody,
   type SyncErrorCode,
 } from './protocol.js';
@@ -111,6 +125,21 @@ export interface CloudTransportOptions {
    * device's compaction lock.
    */
   spool?: () => Promise<PartSpool>;
+  /**
+   * How requests are signed, when not the cloud's v1 (ADR-027: a LAN relay takes only its v2
+   * binding, with its relay id and the channel's challenge, under its own purpose).
+   */
+  proof?: {
+    purpose: string;
+    binding(method: string, pathAndQuery: string, body: Uint8Array): Promise<string>;
+  };
+  /**
+   * The relay's removal notices replace this till's on every pull page and refusal, instead of
+   * adding up (ADR-027 M7: a LAN hub's set, provisional ones included, is only as good as the
+   * hub's latest word). The licence's bounds and `savedNotices` (the till's global notices) always
+   * stay; give no `onNotices`, so what the relay serves is never kept as global.
+   */
+  replaceNotices?: boolean;
 }
 
 /**
@@ -147,6 +176,17 @@ export interface CloudInit {
    * same signed revision, so all refuse the same ops.
    */
   removedBounds?: readonly LicenceRemovedDevice[];
+  /**
+   * Owners' removal notices this till verified before (kept on disk by the app): checked again
+   * and enforced from the start, so a relay that stops serving one cannot lift its bound.
+   */
+  savedNotices?: readonly unknown[];
+  /**
+   * Called with the notices verified for the first time in one batch (a pull page, a reply),
+   * and awaited, so the app keeps them before the batch counts as taken. If it throws, they are
+   * offered again next time (they are still enforced meanwhile).
+   */
+  onNotices?: (notices: RemovalNotice[]) => Promise<void>;
   /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
   readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
   /**
@@ -155,6 +195,39 @@ export interface CloudInit {
    * without listing it, so a till that has not ingested an erasure cannot upload the original.
    */
   isScrubbed?: ScrubbedCheck;
+  /**
+   * The X25519 share of THIS device's key with a rekey message's ephemeral key (ADR-026, key
+   * handoff). Without it the till cannot follow a rekey and is paired again by QR.
+   */
+  keyAgreement?: KeyAgreement;
+  /** Called with the new sync key once this till switched to it: the app must keep it. */
+  onRekey?: (newSyncKey: Uint8Array) => void | Promise<void>;
+  /** Key ids this till moved away from before (it never follows a message back to one). */
+  retiredKids?: readonly string[];
+}
+
+/** A rekey this till could not follow (ADR-026, key handoff): it is paired again by QR. */
+export class RekeyRefusedError extends Error {
+  constructor(readonly reason: RekeyRefusal | 'no_message' | 'cannot_open' | 'no_key_agreement') {
+    // `chain_incomplete` is not a refusal for good: the app waits for the next link.
+    super(
+      reason === 'no_message'
+        ? 'The sync key changed, but the cloud holds no key for this device. Pair this device again.'
+        : 'The sync key changed and this device could not take the new one. Pair this device again.',
+    );
+    this.name = 'RekeyRefusedError';
+  }
+}
+
+/** A removal notice dated further ahead of this till's clock is not taken. */
+const NOTICE_MAX_AHEAD_MS = 24 * 60 * 60_000;
+
+/** The relay's clock and this till's differ by more than an hour: nothing is signed. */
+export class ClockSkewError extends Error {
+  constructor() {
+    super("Check this device's date and time, then try again.");
+    this.name = 'ClockSkewError';
+  }
 }
 
 export class SyncHttpError extends Error {
@@ -165,6 +238,8 @@ export class SyncHttpError extends Error {
     readonly high?: number,
     /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
     readonly highHash?: string,
+    /** With `device_removed`: the signed notice the relay holds (unverified: check it). */
+    readonly notice?: unknown,
   ) {
     super(message);
     this.name = 'SyncHttpError';
@@ -174,6 +249,25 @@ export class SyncHttpError extends Error {
     // Another till is compacting, or the key is being changed: both clear within minutes.
     if (this.code === 'compaction_busy' || this.code === 'rekey_in_progress') return true;
     return this.code === 'network' || this.status === 429 || this.status >= 500;
+  }
+}
+
+/**
+ * A LAN relay refused this device as removed (ADR-027 M6): "refused on this local network", never
+ * the cloud's word. Not a `SyncHttpError` at all (re-review NIT), so nothing that locks on the
+ * cloud's refusal can match it, by type or by name.
+ */
+export class LanDeviceRefusedError extends Error {
+  readonly lan = true;
+  readonly code = 'device_removed' as const;
+  constructor(
+    readonly status: number,
+    message: string,
+    /** The signed notice the hub holds (unverified: check it). */
+    readonly notice?: unknown,
+  ) {
+    super(message);
+    this.name = 'LanDeviceRefusedError';
   }
 }
 
@@ -201,10 +295,32 @@ interface Ready {
   deviceId: string;
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
-  /** `deviceId|pubKey` → the last op that key may sign (`removedBounds`). */
+  /**
+   * `deviceId|pubKey` → the last op that key may sign: the licence's `removedBounds`, then the
+   * owners' removal notices this till verified (ADR-026).
+   */
   bounds: Map<string, { lastSeq: number; lastHash: string }>;
+  /** The bounds that stay when notices are replaced: the licence's, then `savedNotices`'. */
+  licenceBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
+  /** The notices that stay when notices are replaced (`savedNotices`). */
+  fixedNotices: ReadonlyMap<string, RemovalNotice>;
+  /**
+   * With `replaceNotices`: per key, the notice the relay enforces (the first it served for that
+   * key) in its last served set (null before any).
+   */
+  served: ReadonlyMap<string, RemovalNotice> | null;
+  /** The licence the notices are checked against. */
+  licence: Pick<Licence, 'licenceId' | 'devices'>;
+  /** Owners' removal notices verified against `licence`, by `deviceId|pubKey`. */
+  notices: Map<string, RemovalNotice>;
+  onNotices?: (notices: RemovalNotice[]) => Promise<void>;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
+  keyAgreement?: KeyAgreement;
+  onRekey?: CloudInit['onRekey'];
+  retiredKids: Set<string>;
+  /** Keys this device signed a removal for (never a recipient of its handoffs). */
+  signedRemovals: Set<string>;
 }
 
 export interface PairingStatus {
@@ -330,6 +446,16 @@ export class CloudSyncTransport implements SyncTransport {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
   private closed = false;
+  /** Removal notices not taken because they are dated more than a day ahead of this till. */
+  private datedAhead = 0;
+
+  /** How many removal notices were dated more than a day ahead (this till's clock is behind). */
+  get noticesDatedAhead(): number {
+    return this.datedAhead;
+  }
+
+  /** The relay's clock minus this till's, from the last answer's `Date` header (ms). */
+  private clockOffset = 0;
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
   private lastBeaconAt: { at: number; epoch: string } | null = null;
   private beaconLoaded = false;
@@ -354,7 +480,8 @@ export class CloudSyncTransport implements SyncTransport {
       deviceId: input.deviceId,
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
-      bounds: new Map(
+      bounds: new Map(),
+      licenceBounds: new Map(
         (input.removedBounds ?? [])
           // A device the current licence lists with that key again was added back: unbounded.
           .filter(
@@ -365,9 +492,23 @@ export class CloudSyncTransport implements SyncTransport {
           )
           .map((r) => [`${r.deviceId}|${r.pubKey}`, { lastSeq: r.lastSeq, lastHash: r.lastHash }]),
       ),
+      licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
+      notices: new Map(),
+      signedRemovals: new Set(),
+      fixedNotices: new Map(),
+      served: null,
+      ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
+      ...(input.keyAgreement ? { keyAgreement: input.keyAgreement } : {}),
+      ...(input.onRekey ? { onRekey: input.onRekey } : {}),
+      retiredKids: new Set(input.retiredKids ?? []),
     };
+    this.r.bounds = new Map(this.r.licenceBounds);
+    // Notices kept from earlier sessions: enforced at once, not saved again.
+    await this.applyRemovalNotices(input.savedNotices ?? [], false);
+    this.r.licenceBounds = new Map(this.r.bounds);
+    this.r.fixedNotices = new Map(this.r.notices);
     this.lastBeaconAt = null;
     this.beaconLoaded = false;
     this.outbox = [];
@@ -398,9 +539,268 @@ export class CloudSyncTransport implements SyncTransport {
         throw new SyncCryptoError(
           'beyond_removal',
           `A change from ${op.deviceId} after it was removed from the licence (seq ${String(op.seq)}; its last allowed is ${String(b.lastSeq)})`,
+          op.deviceId,
         );
       }
     }
+  }
+
+  /**
+   * Takes the owners' removal notices the relay served (ADR-026): each one that verifies against
+   * this till's licence (signed by a listed device, allowed to remove that one) bounds the removed
+   * key from now on, exactly like a licence bound. Anything else is ignored: a notice whose
+   * device the licence no longer lists is superseded by the licence's own bound.
+   */
+  async applyRemovalNotices(list: readonly unknown[], save = true): Promise<void> {
+    const fresh: RemovalNotice[] = [];
+    for (const item of list) {
+      const v = verifyRemovalNotice(item, this.r.licence);
+      if (!v.ok) continue;
+      // Dated more than a day ahead of this till's clock: it could never be superseded, so it
+      // is not taken (#128 review S7); an honest relay refuses such a notice anyway.
+      if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {
+        // A till whose own clock is more than a day behind ignores real removals: the app says
+        // to set its date and time (#128 review N13).
+        this.datedAhead += 1;
+        continue;
+      }
+      const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
+      if (this.r.notices.has(key)) continue;
+      this.r.notices.set(key, v.notice);
+      if (!this.r.bounds.has(key)) {
+        this.r.bounds.set(key, { lastSeq: v.notice.lastSeq, lastHash: v.notice.lastHash });
+      }
+      fresh.push(v.notice);
+    }
+    if (!save || fresh.length === 0 || !this.r.onNotices) return;
+    try {
+      // One awaited save for the whole batch (two notices on one page are both kept).
+      await this.r.onNotices(fresh);
+    } catch {
+      // Not kept: offered again on the next pull (the bounds stay enforced meanwhile).
+      for (const n of fresh) this.r.notices.delete(`${n.deviceId}|${n.pubKey}`);
+    }
+  }
+
+  /**
+   * Replaces the notices this till holds with `list` (the relay's whole current set): bounds from
+   * notices no longer listed are lifted; the licence's stay. With `replaceNotices` only.
+   */
+  private async replaceRemovalNotices(list: readonly unknown[]): Promise<void> {
+    const served = new Map<string, RemovalNotice>();
+    for (const item of list) {
+      const v = verifyRemovalNotice(item, this.r.licence);
+      const key = v.ok ? `${v.notice.deviceId}|${v.notice.pubKey}` : null;
+      if (v.ok && key !== null && !served.has(key)) served.set(key, v.notice);
+    }
+    this.r.served = served;
+    this.r.notices = new Map(this.r.fixedNotices);
+    this.r.bounds = new Map(this.r.licenceBounds);
+    await this.applyRemovalNotices(list);
+  }
+
+  /**
+   * With `replaceNotices`: the fixed (global) notices the relay's last served set lacks, all of
+   * them before its first page. A till presents these before it pulls (ADR-027 M9).
+   */
+  fixedNoticesMissingFromRelay(): RemovalNotice[] {
+    const served = this.r.served;
+    // Counted as served only when the relay enforces this very notice, or a bound at or below it
+    // (review M-1): another notice for the key with a higher bound still leaves it missing.
+    const covers = (s: RemovalNotice | undefined, f: RemovalNotice) =>
+      !!s &&
+      (s.sig === f.sig ||
+        s.lastSeq < f.lastSeq ||
+        (s.lastSeq === f.lastSeq && s.lastHash === f.lastHash));
+    return [...this.r.fixedNotices.entries()]
+      .filter(([key, f]) => !covers(served?.get(key), f))
+      .map(([, n]) => n);
+  }
+
+  /** The fixed (global) notices this till holds (the LAN maps any `beyond_removal` to them). */
+  fixedNotices(): RemovalNotice[] {
+    return [...this.r.fixedNotices.values()];
+  }
+
+  /**
+   * Presents removal notices to a relay that takes them at `path` (a LAN hub's `POST notices`, at
+   * most 16 a call). Returns how many it took.
+   */
+  async presentRemovalNotices(path: string, notices: readonly unknown[]): Promise<number> {
+    const body = new TextEncoder().encode(JSON.stringify({ notices: notices.slice(0, 16) }));
+    const r = (await (await this.send('POST', path, body, 1)).json()) as { accepted?: unknown };
+    return typeof r.accepted === 'number' ? r.accepted : 0;
+  }
+
+  private servedLicenceJson: string | null = null;
+
+  /**
+   * The licence the relay last served (a LAN hub serves its newest with each page and with an
+   * old-revision refusal), as sent: NOT verified. `newerServedLicence` checks it.
+   */
+  servedLicence(): string | null {
+    return this.servedLicenceJson;
+  }
+
+  /** The owners' removal notices this till holds, verified (for the Devices screen). */
+  removalNotices(): RemovalNotice[] {
+    return [...this.r.notices.values()];
+  }
+
+  /**
+   * Sends an owner's removal notice this device signed (ADR-026). The relay blocks that device at
+   * once. Throws `SyncHttpError`: `removal_bound` (409) with the relay's head of that device in
+   * `high`/`highHash` when it sent more meanwhile (sign again with that), `removal_refused` (403 or
+   * 409) when the rule or the last-device check refuses it. Returns the notice the relay holds.
+   */
+  async postRemoval(notice: RemovalNotice): Promise<{ notice: RemovalNotice; duplicate: boolean }> {
+    // This device never hands the key to a device it signed a removal for, whatever any check
+    // says of the notice later (#128 review M2). Kept in memory only: after a restart the kept
+    // notices do this (a removal that would not count is never sent: below).
+    this.r.signedRemovals.add(`${notice.deviceId}|${notice.pubKey}`);
+    // A removal that would not count here (dated wrongly, so superseded) is never sent: it would
+    // look done while the device kept syncing.
+    // (Every other refusal is the relay's to answer, as before.)
+    const own = verifyRemovalNotice(notice, this.r.licence);
+    if (!own.ok && own.reason === 'superseded') {
+      throw new Error(
+        "This removal is dated before the device was added. Check this device's date and time, then try again.",
+      );
+    }
+    const body = new TextEncoder().encode(JSON.stringify(notice));
+    const r = (await (await this.send('POST', SYNC_PATHS.removal, body)).json()) as {
+      notice?: unknown;
+      duplicate?: unknown;
+    };
+    await this.applyRemovalNotices([r.notice]);
+    const held = verifyRemovalNotice(r.notice, this.r.licence);
+    return { notice: held.ok ? held.notice : notice, duplicate: r.duplicate === true };
+  }
+
+  private removalAsk: unknown = null;
+  private pendingRequests: RemovalRequestInfo[] = [];
+
+  /**
+   * Pending requests by a newer device to remove an older one, as of the last pull (ADR-026): the
+   * older device shows a banner with Cancel; the requester finishes once the wait is over.
+   */
+  get removalRequests(): readonly RemovalRequestInfo[] {
+    return this.pendingRequests;
+  }
+
+  /**
+   * Asks to remove an OLDER device (this one joined later): it may be removed after 24 hours,
+   * unless cancelled. `removed` when it already is.
+   */
+  async requestRemoval(
+    target: { deviceId: string; pubKey: string },
+    reason: 'lost' | 'broken' | 'replaced',
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  > {
+    const body = new TextEncoder().encode(JSON.stringify({ ...target, reason }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalRequest, body)).json()) as {
+      state?: unknown;
+      notice?: unknown;
+    } & Partial<RemovalRequestInfo>;
+    if (r.state === 'removed') {
+      const s = await this.removalStateOf(r);
+      if (s.state === 'removed') return s;
+    }
+    return {
+      state: 'requested',
+      deviceId: String(r.deviceId),
+      pubKey: String(r.pubKey),
+      by: String(r.by),
+      reason: r.reason ?? reason,
+      waitFrom: String(r.waitFrom),
+      until: Number(r.until),
+      seen: r.seen === true,
+      expires: Number(r.expires),
+    };
+  }
+
+  /**
+   * Cancels a pending request to remove a device (and an ask it authorised). Says what was there:
+   * `cancelled`, `removed` (too late: it is removed already) or `none` (lapsed, or never made).
+   */
+  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
+    const body = new TextEncoder().encode(JSON.stringify({ deviceId }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalCancel, body)).json()) as {
+      cancelled?: unknown;
+      outcome?: unknown;
+    };
+    if (r.outcome === 'cancelled' || r.outcome === 'removed' || r.outcome === 'none') {
+      return r.outcome;
+    }
+    return r.cancelled === true ? 'cancelled' : 'none';
+  }
+
+  /**
+   * The ask to THIS device, on the last pull, to send everything and retire (a broken or replaced
+   * device, ADR-026), as the relay served it: NOT verified. The app checks it with
+   * `verifyRemovalAsk` against its licence before it does anything.
+   */
+  get removalRequested(): unknown {
+    return this.removalAsk;
+  }
+
+  /**
+   * Asks a device (added after this one) to send everything it holds, then retire itself: the
+   * relay tells it at once if its socket is open, else on its next pull. `until` is when the ask
+   * lapses; the caller then removes it at its head. `removed` when it already is.
+   */
+  async askToSend(
+    ask: RemovalAsk,
+  ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }> {
+    const body = new TextEncoder().encode(JSON.stringify(ask));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalAsk, body)).json()) as {
+      state?: unknown;
+      until?: unknown;
+      notice?: unknown;
+    };
+    return (await this.removalStateOf(r)) as
+      | { state: 'waiting'; until: number }
+      | { state: 'removed'; notice: RemovalNotice };
+  }
+
+  /** Where the removal of a device stands at the relay. */
+  async removalStatus(
+    deviceId: string,
+  ): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  > {
+    const body = new TextEncoder().encode(JSON.stringify({ deviceId }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalStatus, body)).json()) as {
+      state?: unknown;
+      until?: unknown;
+      notice?: unknown;
+    };
+    return this.removalStateOf(r);
+  }
+
+  private async removalStateOf(r: {
+    state?: unknown;
+    until?: unknown;
+    notice?: unknown;
+  }): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  > {
+    if (r.state === 'removed') {
+      // Checked like any notice: one this till's licence does not accept is not taken as done.
+      await this.applyRemovalNotices([r.notice]);
+      const v = verifyRemovalNotice(r.notice, this.r.licence);
+      if (v.ok) return { state: 'removed', notice: v.notice };
+      return { state: 'none' };
+    }
+    if (r.state === 'waiting' && typeof r.until === 'number') {
+      return { state: 'waiting', until: r.until };
+    }
+    return { state: 'none' };
   }
 
   /** This device's id (as given to `init`). */
@@ -444,10 +844,10 @@ export class CloudSyncTransport implements SyncTransport {
   private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
-    const proof = await signer(
-      SYNC_PROOF_PURPOSE,
-      await syncRequestBinding(method, pathAndQuery, payload),
-    );
+    const custom = this.opts.proof;
+    const proof = custom
+      ? await signer(custom.purpose, await custom.binding(method, pathAndQuery, payload))
+      : await signer(SYNC_PROOF_PURPOSE, await syncRequestBinding(method, pathAndQuery, payload));
     const headers: Record<string, string> = {
       [SYNC_LICENCE_HEADER]: licenceHeader,
       [SYNC_DEVICE_HEADER]: proof,
@@ -464,20 +864,34 @@ export class CloudSyncTransport implements SyncTransport {
     } catch {
       throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
     }
+    // The relay's clock (its `Date` header): notices and handoffs are dated by it, so a till whose
+    // own clock is off can still remove a stolen device (#128 review S3).
+    const date = Date.parse(res.headers.get('date') ?? '');
+    if (Number.isFinite(date)) this.clockOffset = date - this.now();
     if (res.ok) return res;
     let err: SyncErrorBody['error'] | undefined;
     try {
-      err = ((await res.json()) as SyncErrorBody).error;
+      const b = (await res.json()) as SyncErrorBody & { removals?: unknown; licence?: unknown };
+      err = b.error;
+      // A hub gives a till on an older revision the newest it holds (unverified here).
+      if (typeof b.licence === 'string' && b.licence.length <= 64 * 1024) {
+        this.servedLicenceJson = b.licence;
+      }
+      // A refusal from a hub carries its whole notice set (ADR-027 M7).
+      if (this.opts.replaceNotices && Array.isArray(b.removals) && this.ready) {
+        await this.replaceRemovalNotices(b.removals);
+      }
     } catch {
       err = undefined;
     }
-    throw new SyncHttpError(
-      res.status,
-      err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request'),
-      err?.message ?? `The sync server answered ${String(res.status)}`,
-      err?.high,
-      err?.highHash,
-    );
+    const code = err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request');
+    const message = err?.message ?? `The sync server answered ${String(res.status)}`;
+    // A LAN relay's "removed" means only "refused on this local network": its own type, so the
+    // app can never take it for the cloud's word and lock the till (ADR-027 M6).
+    if (this.opts.replaceNotices && code === 'device_removed') {
+      throw new LanDeviceRefusedError(res.status, message, err?.notice);
+    }
+    throw new SyncHttpError(res.status, code, message, err?.high, err?.highHash, err?.notice);
   }
 
   /** `once` with retries and backoff for network errors, 429 and 5xx. */
@@ -779,7 +1193,18 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
-    const res = (await (await this.send('GET', q)).json()) as PullResponse;
+    const res = (await (await this.send('GET', q)).json()) as PullResponse & { licence?: unknown };
+    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
+      this.servedLicenceJson = res.licence;
+    }
+    // Before the batches: a notice bounds the removed key's ops in this very page.
+    // With `replaceNotices`, a page without a set leaves the notices as they are (no change).
+    if (Array.isArray(res.removals)) {
+      if (this.opts.replaceNotices) await this.replaceRemovalNotices(res.removals);
+      else await this.applyRemovalNotices(res.removals);
+    }
+    this.removalAsk = res.removing ?? null;
+    this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches: OpenedPulled[] = [];
     let before = after;
     for (const b of res.batches) {
@@ -832,6 +1257,9 @@ export class CloudSyncTransport implements SyncTransport {
       // new, empty relay, and the rekeyed base would be left where nobody can reach it.
       throw new Error('A test licence cannot change its sync key. Pair again with a new key.');
     }
+    // A key change is dated by the relay's clock: refused at once, before anything is begun or
+    // counted, when that clock is too far from this till's (#128 review M2).
+    if (opts.newSyncKey) this.relayNow();
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
@@ -848,21 +1276,22 @@ export class CloudSyncTransport implements SyncTransport {
   ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const done = await this.compactOnce(target, opts.scrub);
+        const done = await this.compactOnce(target, opts.scrub, opts.newSyncKey);
         if (opts.newSyncKey) {
-          this.ready = {
-            ...this.r,
-            keys: target,
-            relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
-          };
-          this.acked = null;
-          this.ackedLoaded = false;
-          this.ackedVerified = false;
-          this.outbox = [];
+          await this.switchKey(target);
+          await this.r.onRekey?.(opts.newSyncKey);
         }
         return done;
       } catch (e) {
         if (e instanceof CompactionTooSlowError) throw e;
+        // A removal that reached the relay after this run's last pull: the next run pulls it
+        // and leaves that device out (#128 review S6). Once.
+        const raced =
+          opts.newSyncKey !== undefined &&
+          e instanceof SyncHttpError &&
+          e.code === 'handoff_coverage' &&
+          attempt === 0;
+        if (raced) continue;
         if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
       }
     }
@@ -876,9 +1305,133 @@ export class CloudSyncTransport implements SyncTransport {
     return this.compact({ newSyncKey, ...(scrub ? { scrub } : {}) });
   }
 
+  /** The signed handoff of `newKey` to every remaining till (ADR-026, key handoff). */
+  private async buildHandoff(newKey: Uint8Array): Promise<RekeyMessage> {
+    return buildRekey({
+      licenceId: this.r.licence.licenceId,
+      devices: this.r.licence.devices,
+      by: this.r.deviceId,
+      oldKid: this.r.keys.kid,
+      newKey,
+      nowMs: this.relayNow(),
+      notices: [...this.r.notices.values()],
+      removed: (d, k) => this.isRemovedKey(d, k),
+      signer: this.r.signer,
+    });
+  }
+
+  /**
+   * A key this till holds a removal for: a licence bound, or a verified owner notice (every
+   * notice is entered as a bound, `applyRemovalNotices`).
+   */
+  private isRemovedKey(deviceId: string, pubKey: string): boolean {
+    const k = `${deviceId}|${pubKey}`;
+    return this.r.bounds.has(k) || this.r.signedRemovals.has(k);
+  }
+
+  /** From now on this transport seals and opens under `target` (a fresh relay id and state). */
+  private async switchKey(target: SyncKeys): Promise<void> {
+    this.r.retiredKids.add(this.r.keys.kid);
+    this.ready = {
+      ...this.r,
+      keys: target,
+      relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
+    };
+    this.acked = null;
+    this.ackedLoaded = false;
+    this.ackedVerified = false;
+    // Unsent ops live in the ledger: the engine pushes them again under the new key.
+    this.outbox = [];
+  }
+
+  /**
+   * The relay's time now, as far as this till can tell: its own clock corrected by the relay's
+   * last `Date` header (one-second precision; the local clock when none has been seen). Removal
+   * notices, asks and key handoffs are dated by it.
+   */
+  relayNow(): number {
+    // Only within an hour of this till's own clock (#128 review M2): a lying relay could otherwise
+    // date the owner's removal days back (so it is superseded and the stolen device keeps the
+    // key) or a handoff hours back. An hour can never reach the day of the supersede margin.
+    if (Math.abs(this.clockOffset) > MAX_RELAY_CLOCK_OFFSET_MS) throw new ClockSkewError();
+    return this.now() + this.clockOffset;
+  }
+
+  /** The key id this till seals under now. */
+  get kid(): string {
+    return this.r.keys.kid;
+  }
+
+  /** Key ids this till moved away from (the app keeps them with the key). */
+  get retiredKids(): string[] {
+    return [...this.r.retiredKids];
+  }
+
+  /**
+   * Follows the relay's key handoffs from this till's key id (ADR-026, part c): the chain to its
+   * tip is checked as a whole by `verifyRekeyChain` against this till's licence and the removals
+   * it knows, every key is opened with its own device key, and only then does it switch through
+   * them in order. Returns how many keys it moved through. Throws `RekeyRefusedError`:
+   * `no_message` (none from this key id), `chain_incomplete` (the chain ends handing the key to a
+   * device known to be removed: wait for the next link), or a refusal.
+   */
+  async followRekey(): Promise<number> {
+    const ctx = {
+      licence: this.r.licence,
+      deviceId: this.r.deviceId,
+      currentKid: this.r.keys.kid,
+      retiredKids: this.r.retiredKids,
+      nowMs: this.now(),
+      removed: (d: string, k: string) => this.isRemovedKey(d, k),
+    };
+    // The whole chain to its tip first (#128 review M3): a relay that answers in parts is asked
+    // again from where it stopped, and nothing is switched until the chain as a whole checks out.
+    const collected: unknown[] = [];
+    let from = this.r.keys.kid;
+    for (let round = 0; round < MAX_REKEY_CHAIN; round += 1) {
+      const res = await this.send('GET', `${SYNC_PATHS.rekey}?from=${from}`);
+      const chain = ((await res.json()) as { messages?: unknown }).messages;
+      const list = Array.isArray(chain) ? chain : [];
+      if (list.length === 0) break;
+      collected.push(...list);
+      const v = await verifyRekeyChain(collected, ctx);
+      // Ask on from the newest key reached (the relay may answer in parts), until it has nothing.
+      const tip = v.ok
+        ? v.messages.at(-1)?.newKid
+        : v.reason === 'chain_incomplete'
+          ? v.tipKid
+          : undefined;
+      if (!tip || tip === from) break;
+      from = tip;
+    }
+    const v = await verifyRekeyChain(collected, ctx);
+    if (!v.ok) throw new RekeyRefusedError(v.reason);
+    const self = this.r.licence.devices.find((d) => d.deviceId === this.r.deviceId);
+    if (!this.r.keyAgreement || !self) throw new RekeyRefusedError('no_key_agreement');
+    // Every key of the chain opens before any is taken.
+    const keys: Uint8Array[] = [];
+    try {
+      for (const m of v.messages) keys.push(await openRekey(m, self, this.r.keyAgreement));
+    } catch {
+      for (const k of keys) k.fill(0);
+      throw new RekeyRefusedError('cannot_open');
+    }
+    for (let i = 0; i < v.messages.length; i += 1) {
+      const key = keys[i] as Uint8Array;
+      // The notices that left devices out bound them here too, kept before the switch.
+      await this.applyRemovalNotices((v.messages[i] as RekeyMessage).notices);
+      await this.switchKey(await deriveSyncKeys(key, this.r.licence.licenceId));
+      await this.r.onRekey?.(key);
+      key.fill(0);
+    }
+    return v.messages.length;
+  }
+
   private async compactOnce(
     target: SyncKeys,
     scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
+    /** A rekey: the new key, handed to the other tills in the commit. */
+    newKey?: Uint8Array,
   ): Promise<{ epoch: string; cursor: string }> {
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
     interface Buf {
@@ -982,11 +1535,14 @@ export class CloudSyncTransport implements SyncTransport {
       }
       if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
       for (const device of buffers.keys()) await flush(device);
+      // A rekey carries the signed key handoff for the other tills (ADR-026, part c), made after
+      // every pull of this run, so it counts any removal notice that arrived meanwhile (#128 S6).
+      const handoff = newKey ? await this.buildHandoff(newKey) : undefined;
       return (await (
         await this.send(
           'POST',
           `${SYNC_PATHS.compact}commit?id=${id}`,
-          json({ erased: erasedRanges(erased) }),
+          json({ erased: erasedRanges(erased), ...(handoff ? { rekey: handoff } : {}) }),
         )
       ).json()) as { epoch: string; cursor: string };
     } catch (e) {
@@ -1353,6 +1909,8 @@ export class CloudSyncTransport implements SyncTransport {
           try {
             const msg = JSON.parse(String(ev.data)) as { op?: unknown; cursor?: unknown };
             if (msg.op === 'new' || msg.op === 'ready') notify(msg.cursor);
+            // The owner asked this device to send everything, then retire: sync now.
+            else if (msg.op === 'removing') onNew(floor() ?? '0');
           } catch {
             // Ignore anything unreadable.
           }

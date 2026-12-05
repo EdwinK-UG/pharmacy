@@ -353,6 +353,8 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'patient.consent_recorded': () => [need('patients.edit', "Record a patient's consent")],
     'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
     'sync.device_code_shown': () => [need('settings.manage', 'Add a phone or another computer')],
+    // Owner only on top of this (`guardUserOp`): the owner role is the root of trust.
+    'sync.device_removed': () => [need('settings.manage', 'Remove a device')],
     'patient.contacted': () => [need('patients.lookup', 'Contact a patient')],
     'patient.erased': () => [need('patients.erase', 'Erase a patient record')],
     // Confirming a prescription is a pharmacist's job (s.20 checks); supplying against it is a sale.

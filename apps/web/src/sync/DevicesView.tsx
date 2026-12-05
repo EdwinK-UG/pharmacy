@@ -3,8 +3,8 @@
  * lists, and "Add a phone or another computer".
  */
 import { listSyncConflicts } from '@dawa/core';
-import type { Licence } from '@dawa/licensing';
-import type { PairingStatus } from '@dawa/sync';
+import { mayRemoveDevice, type Licence } from '@dawa/licensing';
+import type { PairingStatus, RemovalRequestInfo } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderSVG } from 'uqr';
 import { useAuth } from '../auth/context.js';
@@ -14,7 +14,11 @@ import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../pho
 import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
+import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { licenceIncludesSync } from './relay.js';
+import { canChangeSyncKey, seatCodeText } from './remove-device.js';
+import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
+import { CancelRemovalModal } from './RemovalRequestBanner.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
 import {
@@ -28,6 +32,7 @@ import { actorId } from '../auth/session.js';
 
 interface DeviceRow {
   deviceId: string;
+  pubKey: string;
   activatedAt: string | null;
   lastSeenMs: number | null;
 }
@@ -139,6 +144,7 @@ export function DevicesView() {
       setRows(
         (l?.devices ?? []).map((d) => ({
           deviceId: d.deviceId,
+          pubKey: d.pubKey,
           activatedAt: d.activatedAt,
           lastSeenMs: seen.get(d.deviceId) ?? null,
         })),
@@ -147,6 +153,19 @@ export function DevicesView() {
   }, [status?.licenceId, sync.lastSyncedAt]);
 
   const available = licence !== null && licenceIncludesSync(licence);
+  const [removing, setRemoving] = useState<DeviceRow | null>(null);
+  const [cancelling, setCancelling] = useState<RemovalRequestInfo | null>(null);
+  const [retiring, setRetiring] = useState(false);
+  const [changingKey, setChangingKey] = useState(false);
+  // Removing a device is the owner's (ADR-026); the command layer checks it again.
+  const isOwner = auth.user?.role === 'owner' && sync.state !== 'off';
+  // Devices the owner removed here or on another device: the cloud already blocks them.
+  const removedHere = useMemo(
+    () => new Map((getSyncService()?.removalNotices() ?? []).map((n) => [n.deviceId, n])),
+    // Refreshed after each round (notices come with the pulled changes) and after a removal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sync.lastSyncedAt, removing],
+  );
   const d = describeSyncStatus(sync, now);
 
   return (
@@ -181,12 +200,34 @@ export function DevicesView() {
           </Banner>
         )}
         <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
+        {isOwner && available && licence && (licence.devices.length ?? 0) > 1 && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="retire-device"
+            onClick={() => setRetiring(true)}
+          >
+            Retire this device
+          </Button>
+        )}
+        {isOwner && available && licence && canChangeSyncKey(licence) && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="change-sync-key"
+            onClick={() => setChangingKey(true)}
+          >
+            Change the sync key
+          </Button>
+        )}
         {sync.offline && sync.detail && (
           <p className="text-xs text-fg-3" data-testid="sync-detail">
             Last error: {sync.detail}
           </p>
         )}
       </section>
+
+      {available && <LocalNetworkCard />}
 
       {contested && (
         <Banner tone="expired" data-testid="sync-contested-code">
@@ -199,7 +240,7 @@ export function DevicesView() {
               </>
             ) : null}
             . Someone may have photographed the screen. Ask DawaTill to change the pharmacy&rsquo;s
-            sync key once the devices you want are added.
+            sync key (Change the sync key, above) once the devices you want are added.
           </p>
           <Button
             size="sm"
@@ -253,11 +294,85 @@ export function DevicesView() {
                   ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
                   : 'No changes received yet'}
               </span>
+              {(() => {
+                const req = sync.removalRequests.find(
+                  (q) => q.deviceId === r.deviceId && q.pubKey === r.pubKey,
+                );
+                return req && !removedHere.has(r.deviceId) ? (
+                  <span
+                    className="flex w-full flex-wrap items-center gap-2 text-xs text-fg-2"
+                    data-testid={`removal-requested-${r.deviceId}`}
+                  >
+                    {req.by} asked to remove it: removed after{' '}
+                    {new Date(req.until).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}{' '}
+                    unless cancelled.
+                    <Button size="sm" variant="secondary" onClick={() => setCancelling(req)}>
+                      Cancel
+                    </Button>
+                  </span>
+                ) : null;
+              })()}
+              {sync.removalProblems[r.deviceId] && (
+                <span
+                  className="w-full text-xs text-st-expired-ink"
+                  data-testid={`removal-problem-${r.deviceId}`}
+                >
+                  Could not remove it: {sync.removalProblems[r.deviceId]}
+                </span>
+              )}
+              {removedHere.has(r.deviceId) ? (
+                <span
+                  className="w-full text-xs text-fg-2"
+                  data-testid={`device-removed-${r.deviceId}`}
+                >
+                  {(() => {
+                    const n = removedHere.get(r.deviceId);
+                    return __DAWA_TEST_MODE__ || !n
+                      ? 'Removed: it can no longer sync. DawaTill will free its seat.'
+                      : `Removed: it can no longer sync. ${seatCodeText(n)}`;
+                  })()}
+                </span>
+              ) : (
+                isOwner &&
+                licence &&
+                r.deviceId !== deviceId &&
+                deviceId &&
+                !sync.removalRequests.some((q) => q.deviceId === r.deviceId) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid={`remove-device-${r.deviceId}`}
+                    onClick={() => setRemoving(r)}
+                  >
+                    Remove this device
+                  </Button>
+                )
+              )}
             </li>
           ))}
         </ul>
       </section>
 
+      {changingKey && <ChangeKeyModal onClose={() => setChangingKey(false)} />}
+      {removing && licence && (
+        <RemoveDeviceModal
+          licence={licence}
+          target={removing}
+          onClose={() => setRemoving(null)}
+          // Added before this device: a request, removed after 24 hours unless cancelled.
+          wait={!!deviceId && !mayRemoveDevice(licence, deviceId, removing, 'lost').ok}
+        />
+      )}
+      {cancelling && (
+        <CancelRemovalModal request={cancelling} onClose={() => setCancelling(null)} />
+      )}
+      {retiring && licence && deviceId && (
+        <RetireDeviceModal
+          licence={licence}
+          deviceId={deviceId}
+          onClose={() => setRetiring(false)}
+        />
+      )}
       {adding && licence && (
         <AddDeviceModal
           licence={licence}
@@ -424,7 +539,9 @@ function AddDeviceModal({
             syncKey: secret.key,
           }),
       });
-      if (outcome === 'added') restartSync();
+      // Restart on a retried hand-over too: the licence was installed on an earlier try whose
+      // hand-over failed, so sync is still running on the old revision.
+      if (outcome !== 'not-test') restartSync();
     })().catch((e: unknown) => {
       testJoined.current = null;
       setError(

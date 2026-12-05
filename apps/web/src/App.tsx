@@ -102,11 +102,14 @@ import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
+import { RemovedGate } from './sync/RemovedGate.js';
+import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
+import { getLanService } from './sync/lan/lan-service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -169,13 +172,15 @@ export function App() {
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
-          <SyncProvider>
-            <BackgroundServices>
-              <AuthProvider>
-                <AppShell />
-              </AuthProvider>
-            </BackgroundServices>
-          </SyncProvider>
+          <RemovedGate>
+            <SyncProvider>
+              <BackgroundServices>
+                <AuthProvider>
+                  <AppShell />
+                </AuthProvider>
+              </BackgroundServices>
+            </SyncProvider>
+          </RemovedGate>
         </LicenceGate>
       </LicenceProvider>
     </ToastProvider>
@@ -275,6 +280,7 @@ function AppShell() {
   // Something changed here: send it to the other devices soon.
   useEffect(() => {
     getSyncService()?.nudge();
+    getLanService()?.nudge();
   }, [catalogVersion, stockVersion]);
   // A barcode fixed or moved on this device (or a product removed) can end a clash: the till's
   // contested list must follow at once, not only when another device sends something (#88).
@@ -1373,6 +1379,7 @@ function AppShell() {
             </div>
           </GlassPanel>
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
+          <RemovalRequestBanner />
           <ExpiryBanner
             expiry={expiry}
             compact={desk === 'retail_pos'}

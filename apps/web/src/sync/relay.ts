@@ -14,6 +14,10 @@ export interface RelayContext {
   syncKey: Uint8Array;
   /** Devices of earlier licence revisions (removed since), whose old batches must still verify. */
   formerDevices?: readonly import('@dawa/licensing').LicenceDevice[];
+  /** Key ids this device moved away from (ADR-026, key handoff): it never goes back to one. */
+  retiredKids?: readonly string[];
+  /** The sync key changed (this device rekeyed, or followed a handoff): keep the new one. */
+  onRekey?: (newSyncKey: Uint8Array, retiredKids: string[]) => void;
 }
 
 export type RelayFactory = (ctx: RelayContext) => Promise<LiveRelay>;

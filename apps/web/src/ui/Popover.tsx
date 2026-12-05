@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Button, GlassPanel } from './components.js';
 import { cx } from './cx.js';
 import { Icon, type IconName } from './Icon.js';
@@ -31,13 +31,19 @@ export function PopoverButton({
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        // Focus goes back to the button that opened it.
+        trigger.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -54,8 +60,10 @@ export function PopoverButton({
         size="sm"
         aria-label={label}
         title={label}
+        ref={trigger}
         aria-haspopup="true"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         data-testid={testId}
         onClick={() => setOpen((o) => !o)}
         className={cx('!px-2.5', className)}
@@ -66,6 +74,7 @@ export function PopoverButton({
       {open && (
         <GlassPanel
           level={3}
+          id={panelId}
           data-testid={panelTestId}
           className={cx(
             'ds-popover absolute z-50 min-w-56 p-2',

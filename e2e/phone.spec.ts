@@ -1,6 +1,5 @@
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import { installFakeCamera } from './fake-camera.js';
 import {
   CASHIER,
   openApp,
@@ -27,48 +26,6 @@ const SHOTS = process.env['PHONE_SHOTS'];
 
 test.skip(({ viewport }) => (viewport?.width ?? 1280) >= 640, 'phone projects only');
 
-/**
- * Draws `code` as a Code 128 barcode on a canvas and serves it as the camera. (The demo seed's
- * made-up EAN-13 numbers do not pass the EAN check digit, so a real EAN symbol would be rejected by
- * the decoder; Code 128 carries the same digits.) The symbol comes from the same zxing-wasm package
- * the app decodes with.
- */
-async function installFakeCamera(page: Page, code: string): Promise<void> {
-  const require = createRequire(new URL('../apps/web/package.json', import.meta.url));
-  const mod = (await import(pathToFileURL(require.resolve('zxing-wasm/writer')).href)) as {
-    writeBarcode?: (t: string, o: object) => Promise<{ svg: string; error: string }>;
-    default?: { writeBarcode: (t: string, o: object) => Promise<{ svg: string; error: string }> };
-  };
-  const write = mod.writeBarcode ?? mod.default?.writeBarcode;
-  if (!write) throw new Error('zxing-wasm writer not found');
-  const symbol = await write(code, { format: 'Code128', withQuietZones: true });
-  expect(symbol.error).toBe('');
-  const svg = `data:image/svg+xml;base64,${Buffer.from(symbol.svg).toString('base64')}`;
-  await page.addInitScript((src) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 640;
-    canvas.height = 360;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const img = new Image();
-    img.src = src;
-    const draw = () => {
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, 640, 360);
-      if (img.complete && img.naturalWidth > 0) {
-        const w = 560;
-        const h = Math.round((w * img.naturalHeight) / img.naturalWidth);
-        ctx.drawImage(img, 40, Math.round((360 - Math.min(h, 300)) / 2), w, Math.min(h, 300));
-      }
-    };
-    draw();
-    const stream = canvas.captureStream(10);
-    setInterval(draw, 100);
-    const media = navigator.mediaDevices;
-    if (media) media.getUserMedia = () => Promise.resolve(stream);
-  }, svg);
-}
-
 async function expectNoSidewaysScroll(page: Page): Promise<void> {
   const over = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -87,6 +44,8 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
       for (const el of root.querySelectorAll<HTMLElement>('button, select, input, textarea')) {
         const type = el.getAttribute('type');
         if (type === 'checkbox' || type === 'radio' || type === 'file') continue;
+        // status lights in the header: 24px wide (WCAG 2.2 minimum), 44px tall (see ds.css)
+        const isDot = el.classList.contains('ds-dot');
         if (el.classList.contains('sr-only')) continue;
         const b = el.getBoundingClientRect();
         if (b.width === 0 || b.height === 0) continue;
@@ -94,7 +53,7 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
         if (el.tagName !== 'BUTTON' && fs < 16) {
           out.push(`${el.tagName} ${el.getAttribute('data-testid') ?? ''} font ${String(fs)}px`);
         }
-        if (b.width < 43.5 || b.height < 43.5) {
+        if ((isDot ? b.width < 23.5 : b.width < 43.5) || b.height < 43.5) {
           out.push(
             `${el.tagName} ${el.getAttribute('data-testid') ?? el.textContent?.slice(0, 20) ?? ''} ${String(Math.round(b.width))}x${String(Math.round(b.height))}`,
           );
@@ -472,4 +431,161 @@ test('phone: the Alerts and Wholesale sub-tabs are whole pills inside their box'
       await expectNoSidewaysScroll(page);
     }
   }
+});
+
+test('phone: compact header, camera beside the search field, cart and Pay in view', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+  await expect(page.getByTestId('expiry-banner-slot')).toHaveCount(0);
+
+  // header: one row, 56-64px, every control on it inside the row
+  const header = page.locator('header.ds-topbar');
+  const hb = await header.boundingBox();
+  expect(hb).not.toBeNull();
+  if (hb) {
+    expect(hb.height).toBeGreaterThanOrEqual(52);
+    expect(hb.height).toBeLessThanOrEqual(64);
+  }
+  for (const id of [
+    'nav-alerts',
+    'session-switch',
+    'session-lock',
+    'backup-chip',
+    'licence-pill',
+  ]) {
+    const b = await page.getByTestId(id).boundingBox();
+    if (b && hb) {
+      expect(b.y).toBeGreaterThanOrEqual(hb.y);
+      expect(b.y + b.height).toBeLessThanOrEqual(hb.y + hb.height + 1);
+    }
+  }
+
+  // the search field and the camera button share one row; the phone link and the USB hint are gone
+  const search = await page.getByTestId('pos-search-input').boundingBox();
+  const camera = await page.getByTestId('scan-camera-btn').boundingBox();
+  expect(search).not.toBeNull();
+  expect(camera).not.toBeNull();
+  if (search && camera) {
+    expect(Math.abs(search.y + search.height / 2 - (camera.y + camera.height / 2))).toBeLessThan(8);
+    expect(camera.x).toBeGreaterThan(search.x + search.width - 1);
+    expect(camera.height).toBeGreaterThanOrEqual(43.5);
+  }
+  await expect(page.getByTestId('pos-phone-link')).toBeHidden();
+  // the USB hint is for screen readers only (clipped to a pixel), never shown on screen
+  await expect(page.locator('#pos-scan-hint')).toHaveCount(1);
+  const hint = await page.locator('#pos-scan-hint').boundingBox();
+  expect(hint).not.toBeNull();
+  if (hint) {
+    expect(hint.width).toBeLessThanOrEqual(1);
+    expect(hint.height).toBeLessThanOrEqual(1);
+  }
+  // every status dot in the header has a name (colour is never the only cue)
+  const dots = page.locator('header.ds-topbar .ds-dot');
+  const nDots = await dots.count();
+  expect(nDots).toBeGreaterThan(0);
+  for (let i = 0; i < nDots; i++) {
+    expect(((await dots.nth(i).getAttribute('aria-label')) ?? '').length).toBeGreaterThan(2);
+    expect(((await dots.nth(i).getAttribute('title')) ?? '').length).toBeGreaterThan(2);
+  }
+  await expect(page.getByTestId('shift-zreport-btn')).toHaveText(/Shift Open/);
+
+  // an empty sale shows the cart total and Pay without scrolling, above the bottom bar
+  const vh = page.viewportSize()?.height ?? 0;
+  const bar = await page.locator('nav.ds-bottombar').boundingBox();
+  const pay = await page.getByTestId('open-tender-btn').boundingBox();
+  expect(pay).not.toBeNull();
+  if (pay && bar) expect(pay.y + pay.height).toBeLessThanOrEqual(bar.y);
+  expect(bar ? bar.y + bar.height : 0).toBeLessThanOrEqual(vh);
+
+  // the bottom bar never covers the end of a screen: scroll down and the last content is above it
+  for (const dest of ['nav-products', 'nav-receiving']) {
+    await goTo(page, dest);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const b2 = await page.locator('nav.ds-bottombar').boundingBox();
+    const last = await page.evaluate(() => {
+      const els = [...document.querySelectorAll('.ds-main *')].filter(
+        (e) => e.getBoundingClientRect().height > 0,
+      );
+      return Math.max(...els.map((e) => e.getBoundingClientRect().bottom));
+    });
+    if (b2) expect(last).toBeLessThanOrEqual(b2.y + 1);
+  }
+  await expectNoSidewaysScroll(page);
+});
+
+test('phone: a cart line expands from a real button, by keyboard, and a collapsed line still shows its unit and label', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+  await page.getByTestId('pos-search-input').fill('pcm');
+  await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible();
+  await page.getByTestId('pos-search-input').press('Enter');
+
+  const line = page.getByTestId('pos-cart-lines').locator('li').first();
+  const toggle = line.locator('button.cl-name');
+  // a real button with its state, controlling the options
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(await toggle.getAttribute('aria-controls')).toContain('cl-disc-0');
+  // collapsed: the unit is in the meta row, the options are out of the way
+  await expect(line.locator('.cl-meta')).toContainText(/Strip|Box|Tablet|Bottle|Pack/i);
+  await expect(page.getByTestId('cart-line-discount')).toBeHidden();
+  await expect(page.getByPlaceholder('Dose e.g. 1x3x5')).toBeHidden();
+
+  // keyboard: focus the button and press Enter, then Escape-free toggle with Space
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('cart-line-discount')).toBeVisible();
+  const dose = page.getByPlaceholder('Dose e.g. 1x3x5');
+  await expect(dose).toBeVisible();
+  await dose.fill('1x3x5');
+  await page.getByTestId('warn-shake_well-0').click();
+  await expect(page.getByTestId('warn-shake_well-0')).toHaveAttribute('aria-pressed', 'true');
+
+  // collapse again with Space: the dose text and the warning are still on the line
+  await toggle.focus();
+  await page.keyboard.press('Space');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByPlaceholder('Dose e.g. 1x3x5')).toBeHidden();
+  const summary = page.getByTestId('cart-line-summary-0');
+  await expect(summary).toBeVisible();
+  await expect(summary).toContainText(/Take/i);
+  await expect(summary).toContainText('Shake well');
+  await expectNoSidewaysScroll(page);
+});
+
+test('InfoTip: "?" opens its text, names what it controls, Escape closes it and focus returns', async ({
+  page,
+}) => {
+  await openApp(page);
+  await goTo(page, 'nav-products');
+  const tip = page.getByRole('button', { name: 'About this screen' });
+  await tip.focus();
+  await page.keyboard.press('Enter');
+  await expect(tip).toHaveAttribute('aria-expanded', 'true');
+  const id = await tip.getAttribute('aria-controls');
+  expect(id).toBeTruthy();
+  await expect(page.locator(`[id="${id ?? ''}"]`)).toContainText('generics known');
+  await page.keyboard.press('Escape');
+  await expect(tip).toHaveAttribute('aria-expanded', 'false');
+  await expect(tip).toBeFocused();
+  // the unit note stays on screen
+  await expect(page.getByTestId('products-price-hint')).toBeVisible();
 });

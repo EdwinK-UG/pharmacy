@@ -10,6 +10,7 @@ import { EditProductModal } from '../components/EditProductModal.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
+import { useMedia } from '../ui/use-media.js';
 import { useToast } from '../ui/toast-context.js';
 import { useLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
@@ -27,6 +28,7 @@ import {
 } from './barcodes.js';
 import { searchProducts, type ProductListItem } from './catalogue-query.js';
 import { barcodeFromScan } from './scan-code.js';
+import { InfoTip } from '../ui/InfoTip.js';
 
 function todayDdMmYyyy(): string {
   const d = new Date(Date.now() + 3 * 3_600_000); // Africa/Kampala
@@ -61,6 +63,7 @@ export function ProductsView({
   footer?: ReactNode;
 }) {
   const toast = useToast();
+  const phone = useMedia('(max-width: 639px)');
   const tenant = useTenantIdentity();
   const licence = useLicenceStatus();
   const [query, setQuery] = useState('');
@@ -250,16 +253,20 @@ export function ProductsView({
     <div className="space-y-5" data-area="stock">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold">Products</h2>
-          <p className="text-sm text-fg-3">
-            {SEED_GENERICS.length} generics known &middot; prices in whole UGX
+          <div className="flex items-center gap-1">
+            <h2 className="text-2xl font-bold">Products</h2>
+            <InfoTip>{SEED_GENERICS.length} generics known &middot; prices in whole UGX</InfoTip>
+          </div>
+          <p className="text-xs text-fg-3" data-testid="products-price-hint">
+            Prices in whole UGX
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {onCountOpeningStock && (
             <Button data-testid="count-opening-stock-btn" onClick={onCountOpeningStock}>
               <Icon name="box" size={16} />
-              Count opening stock
+              <span className="ds-hide-xs">Count opening stock</span>
+              <span className="ds-phone-only">Count stock</span>
             </Button>
           )}
           <Button variant="primary" data-testid="quick-add-product-btn" onClick={onAdd}>
@@ -353,22 +360,29 @@ export function ProductsView({
       )}
 
       <GlassPanel area="stock" className="space-y-3 p-4">
-        <div className="flex flex-wrap items-start gap-2">
-          <div className="min-w-[14rem] flex-1">
+        <div className="ds-scanrow flex items-stretch gap-2">
+          <div className="min-w-0 flex-1">
             <Input
-              large
               icon="scan"
               type="search"
               data-testid="products-search"
               aria-label="Find a product"
-              placeholder="Scan a barcode or type a name"
+              placeholder={phone ? 'Scan or type a name' : 'Scan a barcode or type a name'}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoComplete="off"
             />
           </div>
-          <CameraScanButton size="lg" onDetected={(text) => setQuery(barcodeFromScan(text))} />
-          <PhoneLinkButton size="lg" testId="products-phone-link" label="Scan with my phone" />
+          <CameraScanButton
+            iconOnlyOnPhone
+            shortLabel="Camera"
+            onDetected={(text) => setQuery(barcodeFromScan(text))}
+          />
+          <PhoneLinkButton
+            testId="products-phone-link"
+            label="Scan with my phone"
+            shortLabel="Phone"
+          />
         </div>
 
         <label className="flex items-center gap-2 text-sm text-fg-2">

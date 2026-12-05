@@ -16,6 +16,15 @@ import {
   type PushResponse,
   type SyncErrorCode,
 } from '@dawa/sync';
+import {
+  REMOVAL_QUEUE_MS,
+  REMOVAL_REQUEST_TTL_MS,
+  REMOVAL_UNSEEN_FALLBACK_MS,
+  REMOVAL_WAIT_MS,
+  removalSuperseded,
+  type Licence,
+} from '@dawa/licensing';
+import { MAX_REKEY_CHAIN } from '@dawa/sync';
 import type { UsageStore } from '../usage.js';
 
 /**
@@ -110,6 +119,12 @@ const GC_BATCH = 512;
 /** Keys per storage delete call (the KV API's limit). */
 const DELETE_BATCH = 128;
 const GC_STEP_MS = 1_000;
+/**
+ * How long a device being removed as broken or replaced may still send what it holds (the owner's
+ * "sync first, then remove", ADR-026) before the remover blocks it at its current head.
+ */
+export const REMOVAL_GRACE_MS = 10 * 60_000;
+
 /** A device being removed is frozen this long while the vendor's tool settles its bound. */
 export const REMOVAL_FREEZE_MS = 60 * 60 * 1000;
 
@@ -270,6 +285,118 @@ interface ExpiringRow {
   exp: number;
 }
 
+/** `X:<deviceId>`: the owner removed this device's key in the app (a signed notice, ADR-026). */
+interface RemovalRow {
+  pubKey: string;
+  /** The notice as the signing device sent it (tills verify it themselves). */
+  json: string;
+  /** When this relay took it (ms): the vendor's queue keeps it `REMOVAL_QUEUE_MS` from then. */
+  at?: number;
+}
+
+/** `K:<oldKid>`: the signed handoff of the key that replaced `oldKid` (ADR-026, part c). */
+interface HandoffRow {
+  json: string;
+  oldKid: string;
+  newKid: string;
+  at: number;
+}
+
+/** `Y:<deviceId>`: the owner asked this device to send everything before it is removed. */
+interface RemovalAskRow {
+  pubKey: string;
+  by: string;
+  exp: number;
+  /** The signed ask (`signRemovalAsk`). */
+  json: string;
+  /** An ask after a 24-hour request: its stamp (served only while that request stands). */
+  waitFrom?: string;
+}
+
+/**
+ * `W:<deviceId>`: a newer device asked to remove this (older) one; it may, from `from` plus 24
+ * hours, unless cancelled (the row is then deleted). `from` is this relay's clock.
+ */
+interface RemovalRequestRow {
+  pubKey: string;
+  by: string;
+  reason: 'lost' | 'broken' | 'replaced';
+  from: number;
+  /** When a pull first carried the request to the target (its key). */
+  shown?: number;
+  /**
+   * When the target next called after that (so it got the reply and could see the banner): the
+   * 24 hours count from here.
+   */
+  seen?: number;
+}
+
+/**
+ * May a request be finished now (ADR-026)? 24 hours over, and either the target pulled since
+ * (it could see the banner and cancel) or a week has passed (it stayed offline); not lapsed.
+ */
+function requestMatured(r: RemovalRequestRow, now: number): boolean {
+  return now >= maturesAt(r) && now < r.from + REMOVAL_REQUEST_TTL_MS;
+}
+
+/**
+ * When a request may be finished: a full 24 hours after the target could see it (and not before
+ * 24 hours after it was made), or a week after it was made while the target never did. One pull
+ * at the last moment does not mature it at once: the target always gets a day with the banner.
+ */
+function maturesAt(r: RemovalRequestRow): number {
+  return r.seen !== undefined
+    ? Math.max(r.from + REMOVAL_WAIT_MS, r.seen + REMOVAL_WAIT_MS)
+    : r.from + REMOVAL_UNSEEN_FALLBACK_MS;
+}
+
+export interface RemovalRequest {
+  deviceId: string;
+  pubKey: string;
+  by: string;
+  reason: 'lost' | 'broken' | 'replaced';
+  /** When the wait started (ISO), to be copied into the notice as `waitFrom`. */
+  waitFrom: string;
+  /** When the removal may be made (ms): 24 hours, or a week while the target has not pulled. */
+  until: number;
+  /** The target pulled since the request (it could see the banner). */
+  seen: boolean;
+  /** When the request lapses unless finished (ms). */
+  expires: number;
+}
+
+export type RemovalState =
+  | { state: 'removed'; notice: string }
+  | { state: 'waiting'; until: number }
+  | { state: 'none' };
+
+const sameRequest = (
+  r: RemovalRequestRow,
+  n: { by: string; pubKey: string; waitFrom?: string },
+): boolean =>
+  r.by === n.by && r.pubKey === n.pubKey && new Date(r.from).toISOString() === n.waitFrom;
+
+const requestOf = (deviceId: string, r: RemovalRequestRow): RemovalRequest => ({
+  deviceId,
+  pubKey: r.pubKey,
+  by: r.by,
+  reason: r.reason,
+  waitFrom: new Date(r.from).toISOString(),
+  until: maturesAt(r),
+  seen: r.seen !== undefined,
+  expires: r.from + REMOVAL_REQUEST_TTL_MS,
+});
+
+/** 423 with the signed notice: the till locks only once it has verified it (never on the code). */
+const removedFail = (notice: string): Fail => ({
+  ...fail(
+    423,
+    'device_removed',
+    'This device was removed from the pharmacy. It can no longer sync.',
+  ),
+  notice: JSON.parse(notice) as unknown,
+});
+
 export type Fail = {
   ok: false;
   status: number;
@@ -279,6 +406,8 @@ export type Fail = {
   /** The hash of the device's op at `high` (so a till can check an overlap is its own chain). */
   highHash?: string;
   head?: string;
+  /** With `device_removed`: the signed notice that removed this key. */
+  notice?: unknown;
 };
 const fail = (
   status: number,
@@ -548,6 +677,8 @@ export class TenantSyncCore {
     device: string,
     bytes: Uint8Array,
     now: number,
+    /** The pushing key: refused once the owner removed it (checked again in the transaction). */
+    pubKey?: string,
   ): Promise<({ ok: true } & PushResponse) | Fail> {
     if (bytes.length > SYNC_LIMITS.maxBatchBytes)
       return fail(413, 'too_large', 'The batch is too large');
@@ -568,6 +699,9 @@ export class TenantSyncCore {
         return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
       }
       if (await this.rekeyFrozen(tx, meta, now)) return rekeyBusy();
+      // The owner removed this key while the request was on its way: its bound must not move.
+      const gone = await tx.get<RemovalRow>(`X:${device}`);
+      if (gone && (pubKey === undefined || gone.pubKey === pubKey)) return removedFail(gone.json);
       const high = meta.heads[device] ?? 0;
       const highHash = meta.hashes?.[device];
       if (h.to <= high) {
@@ -1041,6 +1175,11 @@ export class TenantSyncCore {
     /** Ranges `[device, from, to]` of ops the base scrubbed. */
     erased: readonly (readonly [string, number, number])[],
     now: number,
+    /**
+     * A rekey's signed key handoff (ADR-026, part c), already checked by the caller against the
+     * requesting device's licence. Required when the base changes the key id.
+     */
+    handoff?: { json: string; oldKid: string; newKid: string },
   ): Promise<{ ok: true; cursor: string; epoch: string } | Fail> {
     const r = await this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
@@ -1061,6 +1200,15 @@ export class TenantSyncCore {
         ).values(),
       ].filter((row) => row.cursor <= meta.head);
       const stale = (msg: string) => fail(409, 'compaction_stale', msg);
+      const rekeying = st.kid !== meta.kid && meta.kid !== null;
+      if (
+        rekeying
+          ? handoff === undefined || handoff.oldKid !== meta.kid || handoff.newKid !== st.kid
+          : handoff !== undefined
+      ) {
+        // The tills never see a new key id without its handoff, nor a handoff the relay ignores.
+        return fail(400, 'invalid_request', 'A key change needs its signed handoff, for this key');
+      }
       if (st.kid !== meta.kid && meta.kid !== null && tailRows.length > 0) {
         // Past its longest hold, old-key writes got in: the upload was too slow for the hold.
         if (now - st.startedAt > STAGING_LEASE_MAX_MS) {
@@ -1131,10 +1279,43 @@ export class TenantSyncCore {
       };
       await tx.put('m', next);
       await tx.delete('S');
+      if (rekeying && handoff) await this.keepHandoff(tx, handoff, now);
       return { ok: true as const, cursor, epoch: st.epoch };
     });
     await this.scheduleGc(now);
     return r;
+  }
+
+  /**
+   * Keeps a key handoff as `K:<oldKid>` (through wipes and compactions), the newest
+   * `MAX_REKEY_CHAIN` only: a till away longer is paired again by QR.
+   */
+  private async keepHandoff(
+    tx: SyncStorage,
+    handoff: { json: string; oldKid: string; newKid: string },
+    now: number,
+  ): Promise<void> {
+    await tx.put<HandoffRow>(`K:${handoff.oldKid}`, { ...handoff, at: now });
+    const rows = [...(await tx.list<HandoffRow>({ prefix: 'K:' })).entries()].sort(
+      ([, a], [, b]) => b.at - a.at,
+    );
+    const drop = rows.slice(MAX_REKEY_CHAIN).map(([k]) => k);
+    if (drop.length > 0) await tx.delete(drop);
+  }
+
+  /** The key handoffs from `kid` on, oldest first, as signed (each till checks them). */
+  async handoffsFrom(kid: string): Promise<string[]> {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let at = kid;
+    while (out.length < MAX_REKEY_CHAIN && !seen.has(at)) {
+      seen.add(at);
+      const row = await this.store.get<HandoffRow>(`K:${at}`);
+      if (!row) break;
+      out.push(row.json);
+      at = row.newKid;
+    }
+    return out;
   }
 
   /**
@@ -1153,6 +1334,11 @@ export class TenantSyncCore {
       if (st && st.next > 1) garbage.push(st.epoch);
       await tx.delete('S');
       await this.deleteAllBlobs(tx);
+      if (forgetKey) {
+        // Every till is paired again with a new key: no handoff leads anywhere any more.
+        const handoffs = [...(await tx.list({ prefix: 'K:' })).keys()];
+        if (handoffs.length > 0) await tx.delete(handoffs);
+      }
       const pairings = [...(await tx.list({ prefix: 'P:' })).keys()];
       for (let i = 0; i < pairings.length; i += DELETE_BATCH) {
         await tx.delete(pairings.slice(i, i + DELETE_BATCH));
@@ -1327,6 +1513,352 @@ export class TenantSyncCore {
 
   async newestLicence(): Promise<string | null> {
     return (await this.store.get<LicenceRow>('L'))?.json ?? null;
+  }
+
+  // ------------------------------------------------------------ owner removals (ADR-026)
+
+  /**
+   * Is this device's key removed by the owner? With no key given, any removal of the device id
+   * counts (the safe answer).
+   */
+  async removedKey(
+    device: string,
+    pubKey?: string,
+    tx: SyncStorage = this.store,
+  ): Promise<boolean> {
+    const row = await tx.get<RemovalRow>(`X:${device}`);
+    return row !== undefined && (pubKey === undefined || row.pubKey === pubKey);
+  }
+
+  /** Every owner removal notice held, as sent (tills verify them against their licence). */
+  async removalNotices(): Promise<string[]> {
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    return [...rows.values()].map((r) => r.json);
+  }
+
+  /**
+   * Records an owner's removal of a device (the caller verified the signed notice and the rule
+   * of who may remove whom against the signer's licence). In one transaction: the stated bound
+   * must be the head this relay holds of that device (else 409 `removal_bound` with the head, so
+   * the app signs again), and at least one listed device must stay. From then on the device is
+   * refused (`device_removed`), so the bound cannot move. The first notice for a key stands; the
+   * same key removed again is answered with it.
+   */
+  async recordRemoval(
+    notice: {
+      deviceId: string;
+      pubKey: string;
+      lastSeq: number;
+      lastHash: string;
+      by: string;
+      waitFrom?: string;
+    },
+    json: string,
+    listed: ReadonlyArray<{ deviceId: string; pubKey: string }>,
+    now: number,
+  ): Promise<{ ok: true; notice: string; duplicate: boolean } | Fail> {
+    return this.store.transaction(async (tx) => {
+      const held = await tx.get<RemovalRow>(`X:${notice.deviceId}`);
+      if (held && held.pubKey === notice.pubKey) {
+        return { ok: true as const, notice: held.json, duplicate: true };
+      }
+      if (notice.waitFrom !== undefined) {
+        // A newer device removing an older one: the request this relay stamped, by that device,
+        // for that key, not cancelled, and the 24 hours over by this relay's clock.
+        const req = await tx.get<RemovalRequestRow>(`W:${notice.deviceId}`);
+        if (!req || !sameRequest(req, notice) || !requestMatured(req, now)) {
+          return fail(
+            409,
+            'removal_refused',
+            'The 24-hour wait is not over, or the request was cancelled',
+          );
+        }
+      }
+      let staying = 0;
+      for (const d of listed) {
+        if (d.deviceId === notice.deviceId) continue;
+        const gone = await tx.get<RemovalRow>(`X:${d.deviceId}`);
+        if (!gone || gone.pubKey !== d.pubKey) staying += 1;
+      }
+      if (staying === 0) {
+        return fail(
+          409,
+          'removal_refused',
+          'This is the only device left on the pharmacy, so it cannot be removed',
+        );
+      }
+      const meta = await this.meta(now, tx);
+      const seq = meta.heads[notice.deviceId] ?? 0;
+      const hash = seq > 0 ? (meta.hashes?.[notice.deviceId] ?? '') : '';
+      if (notice.lastSeq !== seq || notice.lastHash !== hash) {
+        return fail(
+          409,
+          'removal_bound',
+          'The device sent more changes meanwhile: sign the removal again with its last one',
+          seq,
+          hash,
+        );
+      }
+      await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json, at: now });
+      // Requests this device made lapse with it (a removed thief's request leaves no banner).
+      const made = [...(await tx.list<RemovalRequestRow>({ prefix: 'W:' }))]
+        .filter(([, r]) => r.by === notice.deviceId)
+        .map(([k]) => k);
+      await tx.delete([`Y:${notice.deviceId}`, `W:${notice.deviceId}`, ...made]);
+      return { ok: true as const, notice: json, duplicate: false };
+    });
+  }
+
+  /**
+   * The owner asks a device to send everything it holds, then remove itself (broken or replaced,
+   * ADR-026): kept for `REMOVAL_GRACE_MS`. The device sees it on its next pull (or its socket) and
+   * retires itself after pushing; the remover blocks it at its head if it does not in time.
+   */
+  async askRemoval(
+    target: { deviceId: string; pubKey: string },
+    by: string,
+    /** The ask as the asking device signed it (the target verifies it before it acts). */
+    json: string,
+    until: number,
+    now: number,
+  ): Promise<RemovalState> {
+    const held = await this.removalState(target.deviceId, now);
+    if (held.state !== 'none') return held;
+    const exp = Math.min(until, now + REMOVAL_GRACE_MS + 5 * 60_000);
+    const waitFrom = (JSON.parse(json) as { waitFrom?: string }).waitFrom;
+    await this.store.put<RemovalAskRow>(`Y:${target.deviceId}`, {
+      pubKey: target.pubKey,
+      by,
+      exp,
+      json,
+      ...(waitFrom !== undefined ? { waitFrom } : {}),
+    });
+    return { state: 'waiting', until: exp };
+  }
+
+  /**
+   * A newer device asks to remove an older one (ADR-026): the 24-hour wait starts now, by this
+   * relay's clock. Asked again, the same request stands; a removed device says so.
+   */
+  async requestRemoval(
+    target: { deviceId: string; pubKey: string },
+    by: string,
+    reason: RemovalRequestRow['reason'],
+    now: number,
+  ): Promise<{ state: 'removed'; notice: string } | ({ state: 'requested' } & RemovalRequest)> {
+    const x = await this.store.get<RemovalRow>(`X:${target.deviceId}`);
+    if (x && x.pubKey === target.pubKey) return { state: 'removed', notice: x.json };
+    let row = await this.store.get<RemovalRequestRow>(`W:${target.deviceId}`);
+    if (
+      !row ||
+      row.pubKey !== target.pubKey ||
+      row.by !== by ||
+      now >= row.from + REMOVAL_REQUEST_TTL_MS
+    ) {
+      row = { pubKey: target.pubKey, by, reason, from: now };
+      await this.store.put<RemovalRequestRow>(`W:${target.deviceId}`, row);
+    }
+    return { state: 'requested', ...requestOf(target.deviceId, row) };
+  }
+
+  /**
+   * Is there a matured request by `by` for this key with exactly this stamp? Lets a newer device
+   * ask the older one to send everything first (the owner's "sync first", ADR-026).
+   */
+  async maturedRequest(
+    target: { deviceId: string; pubKey: string; by: string; waitFrom: string },
+    now: number,
+  ): Promise<boolean> {
+    const req = await this.store.get<RemovalRequestRow>(`W:${target.deviceId}`);
+    return req !== undefined && sameRequest(req, target) && requestMatured(req, now);
+  }
+
+  /** The target pulled: a request to remove its key could be seen (recorded once). */
+  async markRequestShown(device: string, pubKey: string | undefined, now: number): Promise<void> {
+    const req = await this.store.get<RemovalRequestRow>(`W:${device}`);
+    if (!req || req.shown !== undefined || req.pubKey !== pubKey) return;
+    await this.store.put<RemovalRequestRow>(`W:${device}`, { ...req, shown: now });
+  }
+
+  /**
+   * The target made another authenticated call after the pull that carried the request: it got
+   * that reply, so it could see the banner. From now on the 24 hours count (`maturesAt`).
+   */
+  async confirmRequestSeen(device: string, pubKey: string | undefined, now: number): Promise<void> {
+    const req = await this.store.get<RemovalRequestRow>(`W:${device}`);
+    if (!req || req.seen !== undefined || req.shown === undefined || req.pubKey !== pubKey) return;
+    if (now < req.shown) return;
+    await this.store.put<RemovalRequestRow>(`W:${device}`, { ...req, seen: now });
+  }
+
+  /**
+   * Cancels a request to remove this device, and any ask it already authorised (that device
+   * then never retires on it). Says what was there: cancelled, already removed, or nothing.
+   */
+  async cancelRemovalRequest(
+    deviceId: string,
+    /** The key the licence lists for it now: an earlier key's removal is not "already removed". */
+    currentKey?: string,
+  ): Promise<'cancelled' | 'removed' | 'none'> {
+    return this.store.transaction(async (tx) => {
+      const row = await tx.get<RemovalRequestRow>(`W:${deviceId}`);
+      if (!row) {
+        const gone = await tx.get<RemovalRow>(`X:${deviceId}`);
+        return gone && (currentKey === undefined || gone.pubKey === currentKey)
+          ? 'removed'
+          : 'none';
+      }
+      const ask = await tx.get<RemovalAskRow>(`Y:${deviceId}`);
+      const keys = [`W:${deviceId}`];
+      if (ask?.waitFrom !== undefined) keys.push(`Y:${deviceId}`);
+      await tx.delete(keys);
+      return 'cancelled';
+    });
+  }
+
+  /**
+   * Every live request to remove an older device (shown on the tills). Dropped here: lapsed ones
+   * (`REMOVAL_REQUEST_TTL_MS`), and ones whose target key or requester the licence no longer lists,
+   * or whose requester was removed.
+   */
+  async removalRequests(
+    now: number,
+    listed: ReadonlyArray<{ deviceId: string; pubKey: string }>,
+  ): Promise<RemovalRequest[]> {
+    const rows = await this.store.list<RemovalRequestRow>({ prefix: 'W:' });
+    const keep: RemovalRequest[] = [];
+    const drop: string[] = [];
+    for (const [k, r] of rows) {
+      const deviceId = k.slice(2);
+      const byKey = listed.find((d) => d.deviceId === r.by)?.pubKey;
+      // The requester-removed test below is defence in depth: `recordRemoval` already deletes a
+      // removed device's requests in its transaction, and a vendor revision that drops it is caught
+      // by `byKey === undefined`. It covers rows stored before that delete existed.
+      const stale =
+        now >= r.from + REMOVAL_REQUEST_TTL_MS ||
+        !listed.some((d) => d.deviceId === deviceId && d.pubKey === r.pubKey) ||
+        byKey === undefined ||
+        (await this.removedKey(r.by, byKey));
+      if (stale) drop.push(k);
+      else keep.push(requestOf(deviceId, r));
+    }
+    if (drop.length > 0) await this.store.delete(drop);
+    return keep;
+  }
+
+  /** The live, signed ask to this device's key to send everything and retire, as sent; or null. */
+  async removalAsked(
+    device: string,
+    pubKey: string | undefined,
+    now: number,
+  ): Promise<string | null> {
+    const row = await this.store.get<RemovalAskRow>(`Y:${device}`);
+    if (!row || row.exp <= now || (pubKey !== undefined && row.pubKey !== pubKey)) return null;
+    // An ask after a 24-hour request stands only while that request does (not cancelled, matured).
+    if (
+      row.waitFrom !== undefined &&
+      !(await this.maturedRequest(
+        { deviceId: device, pubKey: row.pubKey, by: row.by, waitFrom: row.waitFrom },
+        now,
+      ))
+    ) {
+      return null;
+    }
+    return row.json;
+  }
+
+  /** The owner's notice that removed this device's key, as sent; or null. */
+  async removalNoticeOf(device: string, pubKey?: string): Promise<string | null> {
+    const row = await this.store.get<RemovalRow>(`X:${device}`);
+    return row !== undefined && (pubKey === undefined || row.pubKey === pubKey) ? row.json : null;
+  }
+
+  /**
+   * The vendor's queue for this pharmacy (ADR-026, part b): the owners' removal notices whose
+   * device, with that key, the newest licence still lists (its seat is not freed yet), taken less
+   * than `REMOVAL_QUEUE_MS` ago, with that licence. A device the vendor's revision dropped (or
+   * re-added under a new key) has left the queue. The vendor's CLI checks all of it again.
+   */
+  async pendingRemovals(now: number): Promise<{
+    licence: string | null;
+    pending: Array<{ deviceId: string; pubKey: string; notice: string; removedAt: number }>;
+  }> {
+    const licence = await this.newestLicence();
+    const listed = new Set<string>();
+    let devices: Licence['devices'] = [];
+    try {
+      const l = licence ? (JSON.parse(licence) as { devices?: Licence['devices'] }) : null;
+      devices = l?.devices ?? [];
+      for (const d of devices) listed.add(`${d.deviceId}|${d.pubKey}`);
+    } catch {
+      // An unreadable licence lists nothing: nothing is pending.
+    }
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    const pending: Array<{ deviceId: string; pubKey: string; notice: string; removedAt: number }> =
+      [];
+    for (const [key, row] of rows) {
+      const deviceId = key.slice(2);
+      if (row.at === undefined || now - row.at >= REMOVAL_QUEUE_MS) continue;
+      if (!listed.has(`${deviceId}|${row.pubKey}`)) continue;
+      // An earlier cycle's notice of a device the vendor added back since.
+      try {
+        const n = JSON.parse(row.json) as { deviceId: string; pubKey: string; at: string };
+        if (removalSuperseded(n, { devices })) continue;
+      } catch {
+        continue;
+      }
+      pending.push({ deviceId, pubKey: row.pubKey, notice: row.json, removedAt: row.at });
+    }
+    return { licence, pending };
+  }
+
+  /**
+   * Deletes the removals of devices this licence lists again, with the same key, activated after
+   * the notice (`removalSuperseded`): the vendor added the device back, so the relay takes it again
+   * and its old notice is no longer served or queued (#123 review S2). The tills drop it the same
+   * way (`verifyRemovalNotice`).
+   */
+  async dropSupersededRemovals(licence: Pick<Licence, 'devices'>): Promise<void> {
+    const rows = await this.store.list<RemovalRow>({ prefix: 'X:' });
+    const drop: string[] = [];
+    for (const [key, row] of rows) {
+      try {
+        const n = JSON.parse(row.json) as { deviceId: string; pubKey: string; at: string };
+        if (removalSuperseded(n, licence)) drop.push(key);
+      } catch {
+        // Unreadable: leave it (it blocks only that key).
+      }
+    }
+    if (drop.length > 0) await this.store.delete(drop);
+  }
+
+  /** `Q`: this pharmacy is in the vendor's queue index (so it is taken out only once). */
+  async queuedForVendor(): Promise<boolean> {
+    return (await this.store.get<boolean>('Q')) === true;
+  }
+
+  async setQueuedForVendor(queued: boolean): Promise<void> {
+    if (queued) await this.store.put<boolean>('Q', true);
+    else await this.store.delete('Q');
+  }
+
+  /** Where a removal of this device stands: removed (with the notice), waiting, or none. */
+  async removalState(device: string, now: number): Promise<RemovalState> {
+    const x = await this.store.get<RemovalRow>(`X:${device}`);
+    if (x) return { state: 'removed', notice: x.json };
+    const y = await this.store.get<RemovalAskRow>(`Y:${device}`);
+    if (!y || y.exp <= now) return { state: 'none' };
+    // A stamped ask is waiting only while its request stands (as `removalAsked` serves it).
+    if (
+      y.waitFrom !== undefined &&
+      !(await this.maturedRequest(
+        { deviceId: device, pubKey: y.pubKey, by: y.by, waitFrom: y.waitFrom },
+        now,
+      ))
+    ) {
+      return { state: 'none' };
+    }
+    return { state: 'waiting', until: y.exp };
   }
 
   // ------------------------------------------------------------ pairing tokens

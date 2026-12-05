@@ -102,9 +102,11 @@ export interface RelayPullResult {
 export {
   MAX_AHEAD_MS,
   SyncEngine,
+  SyncRoundTimeoutError,
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
+  type ProxiedPushReport,
   type SyncPosition,
   type SyncReport,
 } from './engine.js';
@@ -135,10 +137,13 @@ export {
 } from './cloud/crypto.js';
 export {
   CloudSyncTransport,
+  ClockSkewError,
   CompactionTooSlowError,
+  RekeyRefusedError,
   POLL_IDLE_MS,
   relayIdOf,
   SyncBatchError,
+  LanDeviceRefusedError,
   asOpRelay,
   SyncHttpError,
   createCloudTransport,
@@ -158,3 +163,82 @@ export {
   type SyncStateStore,
   type WebSocketLike,
 } from './cloud/transport.js';
+export {
+  MAX_RELAY_CLOCK_OFFSET_MS,
+  MAX_REKEY_BYTES,
+  MAX_REKEY_CHAIN,
+  REKEY_MAX_AGE_MS,
+  REKEY_MAX_AHEAD_MS,
+  REKEY_PURPOSE,
+  buildRekey,
+  openRekey,
+  rekeyRecipients,
+  verifyRekey,
+  verifyRekeyChain,
+  type KeyAgreement,
+  type RekeyChainCheck,
+  type RekeyBody,
+  type RekeyCheck,
+  type RekeyMessage,
+  type RekeyRecipient,
+  type RekeyRefusal,
+  type RemovedCheck,
+} from './cloud/rekey.js';
+export {
+  LAN_HUB_LIMITS,
+  LAN_NOTICES_PATH,
+  LAN_PROOF_PURPOSE,
+  LanHub,
+  lanBaseUrl,
+  lanRequestBinding,
+  memoryHubStore,
+  memoryMarks,
+  type LanHubLimits,
+  type LanHubMarks,
+  type LanHubOptions,
+  type LanHubStore,
+} from './lan/hub.js';
+export {
+  ChannelClosedError,
+  Inbox,
+  FRAME_DATA,
+  MAX_IN_FLIGHT,
+  MAX_ANSWER_BYTES,
+  MAX_MESSAGE_BYTES,
+  MAX_REQUEST_BYTES,
+  channelFetch,
+  channelPair,
+  serveChannel,
+  type ChannelClient,
+  type MessageChannelLike,
+} from './lan/channel.js';
+export {
+  LAN_LINK_PURPOSE,
+  checkLanLink,
+  connectHub,
+  hubAnswerSdp,
+  lanFetch,
+  lanLink,
+  parseLanLink,
+  validLanRecord,
+  signLanLink,
+  type LanConnection,
+  type LanHubRecord,
+  type PeerConnectionCtor,
+} from './lan/webrtc.js';
+export {
+  createLanTransport,
+  headsAgainstLedger,
+  LAN_ENGINE_OPTIONS,
+  lanOpRelay,
+  newerServedLicence,
+  LanRemovalNotTakenError,
+  lanRelayId,
+  presentNotices,
+  type HeadMismatch,
+  type LanTransportInput,
+} from './lan/transport.js';
+export { servePeers, type PeerEvent, type PeerLink, type PeerServer } from './lan/peers.js';
+export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';
+export { LAN_PROXY_PREFIX, type CloudProxyOptions } from './lan/proxy.js';
+export { NotProxiedError, lanProxyFetch } from './lan/proxy-client.js';

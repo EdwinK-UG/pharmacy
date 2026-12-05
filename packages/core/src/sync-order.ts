@@ -163,6 +163,7 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       return [[`patient:${s('patientId')}`, 'add']];
     case 'patient.accessed':
     case 'sync.device_code_shown':
+    case 'sync.device_removed':
       return [];
     // Prescriptions (ADR-024 part B). Recording creates the prescription row (and its items); it needs
     // the patient not to be erased yet, so it is ordered against an erase of that patient. A match

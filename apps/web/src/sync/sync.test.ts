@@ -80,6 +80,7 @@ describe('sync status words', () => {
     state: 'idle',
     lastSyncedAt: 1_000_000,
     pending: 0,
+    sentThroughPc: 0,
     offline: false,
     block: null,
     received: 0,
@@ -88,6 +89,9 @@ describe('sync status words', () => {
     replayProgress: null,
     headWarning: null,
     removalWarning: null,
+    clockWarning: null,
+    removalRequests: [],
+    removalProblems: {},
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });

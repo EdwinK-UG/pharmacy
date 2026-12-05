@@ -17,8 +17,14 @@ import { Banner, Button } from '../ui/components.js';
 import { getRelayFactory, licenceIncludesSync } from './relay.js';
 import { setJoiningActivity } from './activity.js';
 import { refreshContested } from './contested.js';
+import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
+import { isTauriRuntime } from '../pwa.js';
+import { relayBaseUrl } from '../phone-link/relay-url.js';
+import { onLanSettingsChanged } from './lan/lan-link.js';
+import { startLanService, stopLanService, type LanContext } from './lan/lan-service.js';
 import {
   getSyncService,
+  notifyRemoteChanges,
   onRemoteChanges,
   startSyncService,
   stopSyncService,
@@ -29,6 +35,7 @@ import {
   onSyncSecretChanged,
   fromB64url,
   loadSyncSecret,
+  toB64url,
   pendingJoin,
   saveSyncSecret,
   setPendingJoin,
@@ -40,6 +47,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [secretVersion, setSecretVersion] = useState(0);
   // A newer licence revision installed by sync itself (same id and state): restart with it.
   const [licenceVersion, setLicenceVersion] = useState(0);
+  // What the local network needs once cloud sync is set up (ADR-027), and a counter for its
+  // settings (a hub code scanned, the hub switched on or off): those restart it, not the cloud.
+  const [lanCtx, setLanCtx] = useState<LanContext | null>(null);
+  const [lanVersion, setLanVersion] = useState(0);
   const [joining, setJoining] = useState(() => pendingJoin());
   const [problem, setProblem] = useState<string | null>(null);
   const sync = useSyncStatus();
@@ -84,6 +95,15 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         formerDevices: former,
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
+        retiredKids: secret.retired ?? [],
+        // The key changed (ADR-026, key handoff): kept before the transport goes on (the save is
+        // synchronous); sync restarts with it. A failed save is said: on the next start this
+        // device follows the handoff again and gets the same key.
+        onRekey: (key, retired) => {
+          if (!saveSyncSecret({ key: toB64url(key), licenceId: licence.licenceId, retired })) {
+            throw new Error('The new sync key could not be saved on this device.');
+          }
+        },
       });
       if (cancelled) return;
       startSyncService({
@@ -92,6 +112,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         deviceId: handle.deviceId,
         relay,
         licence,
+        licenceId: licence.licenceId,
+        signed: licence,
         onOldLicence: async () => {
           // The cloud gives the newer revision to a till that proves it holds an older one (#88).
           const { fetchNewerLicence } = await import('./cloud-relay.js');
@@ -119,13 +141,51 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           return true;
         },
       });
+      setLanCtx({
+        db: handle.db,
+        bus: handle.bus,
+        deviceId: handle.deviceId,
+        licence,
+        licenceJson: stored.rawJson,
+        syncKey: fromB64url(secret.key),
+        // A hub's code signed under a key this device handed off from still names that hub; on a
+        // key change this effect runs again (secretVersion), so the LAN restarts under the new key.
+        retiredKids: secret.retired ?? [],
+        // The hub PC passes its tills' own pushes on to this cloud (ADR-027 §5).
+        cloudBaseUrl: relayBaseUrl(),
+        formerDevices: former,
+        trustedKeys: handle.trustedKeys,
+        allowTestLicence: __DAWA_TEST_MODE__,
+        onRemoteChanges: notifyRemoteChanges,
+        cloud: () => relay,
+        installLicence: async (json) => {
+          await install(json);
+          setLicenceVersion((v) => v + 1);
+        },
+        // The link a phone opens: the web app's address, never the desktop shell's own origin.
+        appOrigin: phoneLinkBase(
+          window.location.origin,
+          isTauriRuntime(),
+          __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
+        ),
+      });
     })().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
       stopSyncService();
+      setLanCtx(null);
     };
     // Restart when the licence changes (a new revision, a renewal).
   }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, licenceVersion, install]);
+
+  // Sync on the pharmacy's own network, when this PC is the hub or a hub's code was scanned
+  // (ADR-027). It does nothing otherwise, and runs its own rounds beside the cloud's.
+  useEffect(() => {
+    if (!lanCtx) return;
+    startLanService(lanCtx);
+    return () => stopLanService();
+  }, [lanCtx, lanVersion]);
+  useEffect(() => onLanSettingsChanged(() => setLanVersion((v) => v + 1)), []);
 
   // Contested barcodes (the till warns on them): at start and whenever other devices' changes land.
   useEffect(() => {

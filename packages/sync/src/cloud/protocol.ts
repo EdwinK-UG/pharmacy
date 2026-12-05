@@ -40,6 +40,18 @@ export const SYNC_PATHS = {
   wipe: '/v1/sync/wipe',
   /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
   blobs: '/v1/sync/blobs',
+  /** `POST removal`: an owner's signed notice removing a device (ADR-026); it is blocked at once. */
+  removal: '/v1/sync/removal',
+  /** `POST removal/ask`: ask a broken or replaced device to send everything, then retire. */
+  removalAsk: '/v1/sync/removal/ask',
+  /** `POST removal/status`: where a removal stands (removed with its notice, waiting, none). */
+  removalStatus: '/v1/sync/removal/status',
+  /** `GET rekey?from=<kid>`: the signed key handoffs from that key id on (ADR-026, part c). */
+  rekey: '/v1/sync/rekey',
+  /** `POST removal/request`: a newer device asks to remove an older one (24-hour wait). */
+  removalRequest: '/v1/sync/removal/request',
+  /** `POST removal/cancel`: cancel a pending request to remove a device. */
+  removalCancel: '/v1/sync/removal/cancel',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
@@ -444,9 +456,16 @@ export type SyncErrorCode =
   | 'too_large'
   | 'quota_exceeded'
   | 'rate_limited'
+  /** A local hub is reshaping its file (a rollover): try again shortly (retryable, 503). */
+  | 'busy'
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'
+  /**
+   * A key handoff that leaves out, or includes, a device it should not as the relay sees it
+   * (a removal reached the relay after the rekeying till's last pull): run the rekey again.
+   */
+  | 'handoff_coverage'
   /**
    * The compaction ran out of time (the relay drops one an hour after its begin, and a rekey
    * holds other tills for at most 20 minutes): the line is too slow. Not retried.
@@ -468,6 +487,10 @@ export type SyncErrorCode =
   | 'revision_conflict'
   /** The removed device's stated last op is not the relay's head of it (409, with the head). */
   | 'removal_bound'
+  /** The owner removed this device in the app (423): it can no longer sync. */
+  | 'device_removed'
+  /** `POST removal` refused: the notice does not verify, breaks who-may-remove-whom, or the last device. */
+  | 'removal_refused'
   | 'not_enabled'
   | 'server';
 
@@ -479,6 +502,8 @@ export interface SyncErrorBody {
     /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
     highHash?: string;
     head?: string;
+    /** With `device_removed`: the signed notice that removed this key (verify before acting). */
+    notice?: unknown;
   };
 }
 
@@ -503,6 +528,35 @@ export interface PullResponse {
   more: boolean;
   /** The tenant's newest cursor. */
   head: string;
+  /**
+   * The owners' removal notices the relay holds (ADR-026), as signed: each till verifies them
+   * against its own licence and refuses the removed keys' ops beyond their bounds.
+   */
+  removals?: unknown[];
+  /**
+   * The owner's signed ask to THIS device to send everything it holds, then retire (ADR-026).
+   * The till verifies it (`verifyRemovalAsk`) before it does anything.
+   */
+  removing?: unknown;
+  /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
+  removalRequests?: RemovalRequestInfo[];
+}
+
+export interface RemovalRequestInfo {
+  /** The device to be removed, and its key. */
+  deviceId: string;
+  pubKey: string;
+  /** The (newer) device that asked. */
+  by: string;
+  reason: 'lost' | 'broken' | 'replaced';
+  /** When the relay took the request (ISO): the notice carries it as `waitFrom`. */
+  waitFrom: string;
+  /** When the removal may be made (ms): 24 hours, or a week while the target has not pulled. */
+  until: number;
+  /** The target pulled since the request (it could see the banner and cancel). */
+  seen: boolean;
+  /** When the request lapses unless finished (ms). */
+  expires: number;
 }
 
 export interface HeadsResponse {

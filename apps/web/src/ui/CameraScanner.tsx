@@ -199,6 +199,7 @@ export function CameraScanner({
 export function CameraScanButton({
   onDetected,
   label = 'Scan with camera',
+  shortLabel,
   size = 'md',
   variant = 'secondary',
   testId = 'scan-camera-btn',
@@ -207,6 +208,8 @@ export function CameraScanButton({
 }: {
   onDetected: (text: string) => void;
   label?: string;
+  /** What the button shows when the full label is too long (the name for screen readers stays `label`). */
+  shortLabel?: string;
   size?: 'sm' | 'md' | 'lg';
   variant?: 'secondary' | 'primary' | 'tonal' | 'ghost';
   testId?: string;
@@ -222,11 +225,14 @@ export function CameraScanButton({
         size={size}
         data-testid={testId}
         aria-label={label}
+        title={label}
         {...(className ? { className } : {})}
         onClick={() => setOpen(true)}
       >
         <Icon name="camera" size={18} />
-        <span className={iconOnlyOnPhone ? 'ds-hide-phone' : undefined}>{label}</span>
+        <span className={iconOnlyOnPhone ? 'ds-hide-narrow' : undefined}>
+          {shortLabel ?? label}
+        </span>
       </Button>
       {open && <CameraScanner onDetected={onDetected} onClose={close} />}
     </>

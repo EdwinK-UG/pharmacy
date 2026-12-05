@@ -137,7 +137,9 @@ test('Scan with camera is obvious on Sell, opens a scanner, and offers a photo w
   );
   const camera = page.getByTestId('scan-camera-btn');
   await expect(camera).toBeVisible();
-  await expect(camera).toContainText('Scan with camera');
+  // compact label on the button; the full name is what a screen reader hears
+  await expect(camera).toContainText('Camera');
+  await expect(camera).toHaveAttribute('aria-label', 'Scan with camera');
 
   // Headless Chromium has no camera: the dialog says so and offers a photo instead.
   await camera.click();

@@ -1191,6 +1191,57 @@ about 1.3 s on a test computer for a day's changes on a two-year,
 20,000-product pharmacy. The rare full replay (after a restore or an update, or a change older than
 the last checkpoint) took about 2.7 minutes there, and runs only when no cart is open. [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
 
+**Checking the staging cloud before a test with real phones** (owner or vendor, 1 minute, on a
+computer with Node and this repository): `pnpm install && pnpm build`, then
+
+```bash
+node scripts/staging-sync-smoke.mjs
+```
+
+It plays two made-up devices on the public test licence with a fresh key: a pairing code, the
+phone's licence, 25 changes up and down, the head beacons, and then it wipes its own cloud copy.
+Each step prints `ok …`; the last line is `PASS: cloud sync works end to end against this relay.`
+A `FAIL` line names the step: `the relay answers` means staging is not reachable or sync is
+switched off there (CLOUDFLARE.md C5 and C5b); `authenticates` means the staging Worker's
+`LICENCE_PUBLIC_KEYS` is missing or this Worker refuses the test licence. The wipe runs even after a
+`FAIL` (unless `--keep`). It touches no pharmacy's data (its own test licence and key).
+`--relay http://127.0.0.1:8788` runs it against a local Worker (`wrangler dev`); CI runs it that way
+on every change.
+
+### The local network: syncing with no internet (ADR-027)
+
+The shop's Windows PC can keep the devices in step over the shop's own Wi-Fi when there is no
+internet. On the PC: **Devices & sync → Local network → Turn on**, then scan the code it shows with
+each phone (or "Cannot scan? Show the link" for another computer). Each device then shows
+**Local network: connected**; the PC shows how many are connected. The cloud still syncs whenever
+there is internet.
+
+- **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
+  PC's address changes, scan the code again.
+- **Tills behind a router of their own (double NAT).** If several tills reach the PC through a
+  second router (for example a travel router or MiFi plugged into the shop's network), the PC sees
+  them all as one address and lets in only two by default. On the PC: **Local network → Advanced →
+  Tills that share one network address**, choose 4 or 8; the local network restarts by itself and
+  the tills reconnect within a few seconds.
+  Better still, connect the tills to the same Wi-Fi as the PC.
+- **To stop a phone using the PC:** on the phone, **Local network → Advanced → Stop using this PC**.
+  It syncs through the cloud only until the PC's code is scanned again.
+- **A phone shows "not connected"** while the PC is on: the router may isolate Wi-Fi clients (guest
+  networks, some MiFis). Use the main network, connect the PC by cable, or make the PC the hotspot.
+- **Only the PC has internet** (a dongle or cable on the PC, none on the phones): each phone's own
+  changes go to the cloud through the PC. The phone's sync line then reads, for example,
+  **Offline, 12 changes waiting, 12 sent through the PC**: they are counted as waiting until the
+  phone reaches the cloud itself and the cloud confirms them, which it does on its own the next time
+  the phone has internet. Nothing to do. The phone still receives others' changes only from the PC
+  (local network) or the cloud directly, never through the PC.
+- **After updating the app on the PC** to the version that added this (passing phones' changes on),
+  the PC's local network starts empty once and every device sends its own changes to it again. It
+  takes a few rounds; the cloud and the devices' own data are untouched. Nothing to do.
+- **After the pharmacy's sync key changes** (a device was removed): the PC's local network starts
+  again by itself under the new key, empty, and each device sends its own changes to it again; the
+  phones keep using the PC's code. A device that did not get the new key shows "That code is for
+  another sync key": add it again the way it was first added (its pharmacy QR code).
+
 ## A. Demo script (10 minutes)
 
 Use this to show the owner, staff or a visitor. Do it on a **demo copy** (a second PC or after a

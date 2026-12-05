@@ -107,11 +107,11 @@ export function AppearanceMenu({ idle = true }: { idle?: boolean }) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="Appearance"
+        title="Appearance"
         onClick={() => setOpen((o) => !o)}
         className={cx('!px-2.5')}
       >
         <Icon name={decision.reduced ? 'sun' : 'sparkle'} />
-        <span className="ds-hide-tablet">Appearance</span>
       </Button>
       {open && (
         <GlassPanel

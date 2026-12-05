@@ -4,13 +4,23 @@
  * once a licence with cloud sync and the sync key are on this device.
  */
 import { isScrubPlaceholder } from '@dawa/core';
-import { createDeviceProof, verifyLicence, type LicenceDevice } from '@dawa/licensing';
+import {
+  createDeviceProof,
+  deviceKeyAgreement,
+  REMOVAL_ASK_MAX_MS,
+  REMOVAL_WAIT_MS,
+  signRemovalAsk,
+  verifyLicence,
+  type LicenceDevice,
+} from '@dawa/licensing';
 import {
   asOpRelay,
   createCloudTransport,
   deriveSyncKeys,
   fetchLicenceForDevice,
+  lanProxyFetch,
   memoryStateStore,
+  newSyncKey,
   SYNC_KID_HEADER,
   SYNC_PATHS,
   opfsOrMemorySpool,
@@ -18,8 +28,11 @@ import {
   type ChainedSyncOp,
   type DeviceProofSigner,
   type HeadFinding,
+  type OpRelay,
 } from '@dawa/sync';
+import type { HubRoute } from './lan/hub-route.js';
 import { ledgerHeads } from './heads.js';
+import { noticeSaver, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -128,7 +141,11 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // can reach 256 MB (#98).
     spool: opfsOrMemorySpool,
   });
+  const { db } = await getAppLedger();
   await transport.init({
+    // Removal notices verified before (ADR-026): enforced from the start; new ones are kept.
+    savedNotices: await savedRemovalNotices(db).catch(() => []),
+    onNotices: noticeSaver(db),
     syncKey: ctx.syncKey,
     licenceJson: ctx.licenceJson,
     licence: ctx.licence,
@@ -142,9 +159,52 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
     // scrubbed, so the relay takes it in place of the original it recorded as erased.
     isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
+    // The key handoff (ADR-026, part c): the new key is wrapped to this device's own key.
+    keyAgreement: (eph) => Promise.resolve(deviceKeyAgreement(getDeviceKeys().secretKeyHex, eph)),
+    retiredKids: ctx.retiredKids ?? [],
+    onRekey: (key) => ctx.onRekey?.(key, transport.retiredKids),
   });
   const relay = asOpRelay(transport);
+  // The same relay reached through the hub PC (ADR-027 §5): a transport of its own, made once per
+  // hub connection, that sends only this device's pushes over it. Nothing it is told is kept
+  // (no notices saved, no key followed): its answers are provisional (P2).
+  let viaHub: { connection: unknown; relay: Promise<Pick<OpRelay, 'relayId' | 'push'>> } | null =
+    null;
+  const throughHub = (route: HubRoute): Promise<Pick<OpRelay, 'relayId' | 'push'>> => {
+    if (viaHub?.connection !== route.connection) {
+      const made = (async () => {
+        const proxied = createCloudTransport({
+          baseUrl: relayBaseUrl(),
+          state: memoryStateStore(),
+          fetch: lanProxyFetch(route.hubDeviceId, route.connection),
+          maxAttempts: 1,
+          autoRetry: false,
+        });
+        await proxied.init({
+          savedNotices: await savedRemovalNotices(db).catch(() => []),
+          syncKey: ctx.syncKey,
+          licenceJson: ctx.licenceJson,
+          licence: ctx.licence,
+          deviceId: ctx.deviceId,
+          signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
+          formerDevices: ctx.formerDevices ?? [],
+          removedBounds: ctx.licence.removed ?? [],
+          readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
+          isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
+          retiredKids: ctx.retiredKids ?? [],
+        });
+        const r = asOpRelay(proxied);
+        return { relayId: r.relayId, push: r.push };
+      })();
+      viaHub = { connection: route.connection, relay: made };
+      made.catch(() => {
+        if (viaHub?.relay === made) viaHub = null;
+      });
+    }
+    return viaHub.relay;
+  };
   return {
+    throughHub,
     kind: relay.kind,
     // One log per pharmacy, Worker and sync key (ADR-026): the engine keeps its position per
     // relay id, so a new key or server starts from the beginning (ADR-025 §3).
@@ -167,6 +227,58 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       return findings;
     },
     pairingStatus: (token) => transport.pairingStatus(token),
+    removeDevice: (target, reason, heads, wait) =>
+      sendRemovalNotice({
+        ...(wait ? { wait } : {}),
+        transport,
+        licenceId: ctx.licence.licenceId,
+        by: ctx.deviceId,
+        secretKeyHex: getDeviceKeys().secretKeyHex,
+        target,
+        reason,
+        // Dated by the relay's clock: a till whose clock is wrong can still remove a device.
+        now: () => transport.relayNow(),
+        ...(heads?.own ? { own: heads.own } : {}),
+        ...(heads?.localView !== undefined ? { localView: heads.localView } : {}),
+      }),
+    removalNotices: () => transport.removalNotices(),
+    // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
+    askToSend: (target, reason, until, waitFrom) => {
+      const now = transport.relayNow();
+      return transport.askToSend(
+        signRemovalAsk(
+          {
+            v: 1,
+            kind: 'ask',
+            licenceId: ctx.licence.licenceId,
+            deviceId: target.deviceId,
+            pubKey: target.pubKey,
+            reason,
+            by: ctx.deviceId,
+            // After a 24-hour request: dated no earlier than its end, with the relay's stamp.
+            at: new Date(
+              waitFrom ? Math.max(now, Date.parse(waitFrom) + REMOVAL_WAIT_MS) : now,
+            ).toISOString(),
+            // `until` comes from this device's clock: keep its length, on the relay's.
+            until: new Date(
+              Math.min(now + Math.max(0, until - Date.now()), now + REMOVAL_ASK_MAX_MS),
+            ).toISOString(),
+            ...(waitFrom ? { waitFrom } : {}),
+          },
+          getDeviceKeys().secretKeyHex,
+        ),
+      );
+    },
+    removalStatus: (deviceId) => transport.removalStatus(deviceId),
+    removalRequested: () => transport.removalRequested,
+    noticesDatedAhead: () => transport.noticesDatedAhead,
+    followRekey: () => transport.followRekey(),
+    rekey: async () => {
+      await transport.rekey(newSyncKey());
+    },
+    requestRemoval: (target, reason) => transport.requestRemoval(target, reason),
+    cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
+    removalRequests: () => transport.removalRequests,
   };
 }
 

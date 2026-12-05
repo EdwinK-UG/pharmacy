@@ -13,6 +13,7 @@ import {
   memoryStateStore,
   syncRequestBinding,
   toB64u,
+  type CloudInit,
   type CloudSyncTransport,
   type CloudTransportOptions,
 } from '@dawa/sync';
@@ -37,10 +38,34 @@ export const TICKET_SECRET = 'ab'.repeat(32);
 
 export const TENANT = 'lic_PILOTONE0001';
 export const device2 = generateDeviceKeyPair();
+/** A third till, for tests that need one (not in `syncLicence` unless added). */
+export const device3 = generateDeviceKeyPair();
+/** A fourth till (key handoff tests). */
+export const device4 = generateDeviceKeyPair();
 export const SECRETS: Record<string, string> = {
   'dev-1': device.secretKeyHex,
   'dev-2': device2.secretKeyHex,
+  'dev-3': device3.secretKeyHex,
+  'dev-4': device4.secretKeyHex,
 };
+
+/** Three tills: dev-1, then dev-2, then dev-3 (made-up pharmacy). */
+export function syncLicence3(over: Partial<LicenceBody> = {}): string {
+  const two = JSON.parse(syncLicence()) as LicenceBody;
+  return syncLicence({
+    seats: 3,
+    devices: [
+      ...two.devices,
+      {
+        deviceId: 'dev-3',
+        pubKey: device3.publicKeyHex,
+        fingerprintHash: 'c'.repeat(64),
+        activatedAt: '2026-12-03T08:00:00Z',
+      },
+    ],
+    ...over,
+  });
+}
 
 /** A licence with cloud sync and two tills (made-up pharmacy). */
 export function syncLicence(over: Partial<LicenceBody> = {}): string {
@@ -53,7 +78,8 @@ export function syncLicence(over: Partial<LicenceBody> = {}): string {
         deviceId: 'dev-2',
         pubKey: device2.publicKeyHex,
         fingerprintHash: 'b'.repeat(64),
-        activatedAt: '2026-12-01T08:00:00Z',
+        // Joined after dev-1 (the older device, ADR-026 removal rules).
+        activatedAt: '2026-12-02T08:00:00Z',
       },
     ],
     ...over,
@@ -222,10 +248,12 @@ export interface SyncRig {
   req(opts: SignedOpts): Promise<Request>;
   /** A cloud transport for `deviceId`, talking to this Worker in-process. */
   client(
-    deviceId: 'dev-1' | 'dev-2',
+    deviceId: 'dev-1' | 'dev-2' | 'dev-3' | 'dev-4',
     syncKey: Uint8Array,
     licence?: string,
     over?: Partial<CloudTransportOptions>,
+    /** Extra `init` input (saved removal notices, a callback). */
+    init?: Partial<CloudInit>,
   ): Promise<CloudSyncTransport>;
 }
 
@@ -311,7 +339,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
     },
     send,
     req,
-    async client(deviceId, syncKey, licence = syncLicence(), over = {}) {
+    async client(deviceId, syncKey, licence = syncLicence(), over = {}, extra = {}) {
       const t = createCloudTransport({
         baseUrl: 'https://reader.test',
         state: memoryStateStore(),
@@ -337,6 +365,7 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
         licenceJson: licence,
         licence: parsed,
         deviceId,
+        ...extra,
         signer: (purpose, bind) =>
           Promise.resolve(
             createDeviceProof({

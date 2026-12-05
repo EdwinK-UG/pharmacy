@@ -8,6 +8,7 @@ import { PriceListsPanel } from './PriceListsPanel.js';
 import { ReceivablesPanel } from './ReceivablesPanel.js';
 import { ReturnsPanel } from './ReturnsPanel.js';
 import { SettingsPanel } from './SettingsPanel.js';
+import { InfoTip } from '../ui/InfoTip.js';
 
 type Tab = 'invoice' | 'customers' | 'receivables' | 'returns' | 'pricelists' | 'settings';
 
@@ -70,10 +71,13 @@ export function WholesaleDesk({
     >
       <div className="mb-4 flex items-start justify-between">
         <div>
-          <h2 className="text-lg font-semibold">Wholesale Desk</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            B2B invoicing with batch &amp; expiry on every line · same stock pool as the retail POS
-          </p>
+          <div className="flex items-center gap-1">
+            <h2 className="text-lg font-semibold">Wholesale Desk</h2>
+            <InfoTip>
+              B2B invoicing with batch &amp; expiry on every line · same stock pool as the retail
+              POS
+            </InfoTip>
+          </div>
         </div>
       </div>
       <nav className="mb-4 flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-sm">
