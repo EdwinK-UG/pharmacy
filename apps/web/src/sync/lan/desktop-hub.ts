@@ -19,11 +19,19 @@ export interface HubInfo {
   pwd: string;
   fingerprint: string;
   connected: number;
+  /** The network the hub was started on (its default gateway), when the shell knows it. */
+  network?: string | null;
 }
 
+export type FirewallStatus = 'allowed' | 'missing' | 'blocked' | 'unknown';
+
 export interface DesktopHub {
-  /** `maxSessionsPerIp`: tills that may share one address (default 2; more behind a double NAT). */
-  start(opts?: { maxSessionsPerIp?: number }): Promise<HubInfo>;
+  /**
+   * `maxSessionsPerIp`: tills that may share one address (default 2; more behind a double NAT).
+   * `scope`: the pharmacy and sync key the hub serves; another one gets a new hub identity (a new
+   * code to scan, review N4).
+   */
+  start(opts?: { maxSessionsPerIp?: number; scope?: string }): Promise<HubInfo>;
   stop(): Promise<void>;
   info(): Promise<HubInfo | null>;
   /** The next events (waits up to `waitMs` for the first). */
@@ -31,6 +39,18 @@ export interface DesktopHub {
   send(peer: number, data: Uint8Array): void;
   close(peer: number): void;
   store: KvBackend;
+  /** Which network the PC is on now (its default gateway), or null when unknown (ADR-027 §2a). */
+  networkIdentity?(): Promise<string | null>;
+  /**
+   * What Windows Firewall does for the hub (ADR-027 §2a): our rule is there, missing, or a rule
+   * blocks the program (`blocked`); `unknown` where it cannot be told.
+   */
+  firewallStatus?(): Promise<FirewallStatus>;
+  /**
+   * Adds the firewall rule through one Windows permission prompt: `allowed`, `declined`, or
+   * `asking` (a prompt from an earlier request is still open). Rejects when it could not be added.
+   */
+  allowFirewall?(): Promise<'allowed' | 'declined' | 'asking'>;
 }
 
 function tauriInvoke(): RawInvoke | null {
@@ -60,6 +80,7 @@ export function desktopHub(): DesktopHub | null {
     start: (opts) =>
       invoke('lan_hub_start', {
         maxSessionsPerIp: opts?.maxSessionsPerIp ?? null,
+        scope: opts?.scope ?? null,
       }) as Promise<HubInfo>,
     stop: async () => {
       await invoke('lan_hub_stop');
@@ -85,6 +106,11 @@ export function desktopHub(): DesktopHub | null {
     close: (peer) => {
       void invoke('lan_hub_close_peer', { peer }).catch(() => undefined);
     },
+    networkIdentity: () =>
+      (invoke('lan_network_identity') as Promise<string | null>).catch(() => null),
+    firewallStatus: () =>
+      (invoke('lan_firewall_status') as Promise<FirewallStatus>).catch(() => 'unknown' as const),
+    allowFirewall: () => invoke('lan_firewall_allow') as Promise<'allowed' | 'declined' | 'asking'>,
     store: {
       get: (key) => invoke('lan_store_get', { key }) as Promise<string | null>,
       list: (q) =>

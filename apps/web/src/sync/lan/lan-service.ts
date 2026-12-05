@@ -55,13 +55,18 @@ import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
+import { LAN_MOVED, checkNetwork, holdPageAwake, nextPaint } from './hub-guard.js';
 import { setHubRoute } from './hub-route.js';
 import {
+  firewallDeclined,
   forgetHub as forgetStoredHub,
   hubFor,
   hubSwitchOn,
+  setFirewallDeclined,
+  hubOffReason,
   setHubSwitch,
   tillsPerAddress,
+  turnHubOffBecause,
 } from './lan-link.js';
 
 export interface LanStatus {
@@ -80,6 +85,13 @@ export interface LanStatus {
   addrs: string[];
   /** A short line for the owner (a refused code, a refusal on the LAN). Never a sync block. */
   problem: string | null;
+  /**
+   * Hub: Windows Firewall and the hub (ADR-027 §2a). `asking`: Windows is asking the owner now;
+   * `failed`: the rule could not be added; `blocked`: a rule blocks this program; `wait`: "Try
+   * again" pressed too soon after a "No" (said for a few seconds);
+   * `declined`: the owner said no (phones may not reach the PC on some networks: "Try again").
+   */
+  firewall: 'asking' | 'declined' | 'failed' | 'blocked' | 'wait' | null;
 }
 
 export const LAN_OFF: LanStatus = {
@@ -91,6 +103,7 @@ export const LAN_OFF: LanStatus = {
   link: null,
   addrs: [],
   problem: null,
+  firewall: null,
 };
 
 /** Shown when the LAN refused this device as removed (M6): it is not locked on the LAN's word. */
@@ -107,6 +120,10 @@ export const LAN_START_FAILED =
   'The local network could not start. Close the app and open it again to try again.';
 /** How long a stop waits for a round or upkeep still running (their writes are refused anyway). */
 const STOP_WAIT_MS = 5_000;
+/** After a "No" to Windows' prompt, "Try again" waits this long (no prompt loop, review S8). */
+const FIREWALL_RETRY_WAIT_MS = 5_000;
+let lastFirewallNo = -Infinity;
+
 export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
 export const LAN_LICENCE =
   'The local network did not accept this device’s licence. Connect to the internet to update it.';
@@ -393,6 +410,9 @@ export class LanSyncService {
     if (this.stopped) return;
     let connection: LanConnection;
     let hubDeviceId: string;
+    // The hub turned itself off earlier: why, until the owner turns it on again.
+    const offReason = this.shell && !hubSwitchOn() ? hubOffReason() : null;
+    if (offReason) this.publish({ problem: offReason });
     if (this.shell && hubSwitchOn()) {
       const started = await this.startHub().catch((e: unknown) => {
         this.publish({ problem: e instanceof Error ? e.message : String(e) });
@@ -512,7 +532,17 @@ export class LanSyncService {
       setHubSwitch(false);
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
-    const info = await shell.start({ maxSessionsPerIp: tillsPerAddress() });
+    // Before the hub listens: Windows Firewall lets phones reach it on any network (§2a).
+    await this.ensureFirewall(false);
+    if (this.stopped) throw new Error('Stopped');
+    const info = await shell.start({
+      maxSessionsPerIp: tillsPerAddress(),
+      // A new pharmacy or sync key gets a new hub identity (review N4).
+      scope: `${ctx.licence.licenceId}|${this.kid}`,
+    });
+    this.network = info.network ?? null;
+    // While the hub runs the page is never frozen (the shell keeps the PC awake, §2a).
+    this.onStop(holdPageAwake());
     let polling = true;
     // Registered as soon as the shell's hub runs: a stop from here on stops it (M-2).
     this.onStop(async () => {
@@ -753,7 +783,18 @@ export class LanSyncService {
     await this.learnErasures(hub);
     // A purge a stop or a crash cut short is finished, every upkeep (review M-3).
     await hub.heal();
-    if (await this.ownRemoval()) this.turnOffHub();
+    if (await this.ownRemoval()) {
+      this.turnOffHub('This computer was removed from the pharmacy, so the local network is off.');
+      return;
+    }
+    // The PC joined another network than the hub was turned on for (§2a): off, and said why.
+    if (this.shell) {
+      const net = await checkNetwork(this.shell, this.network);
+      // What was not known at the start (no network, the gateway's hardware address) is kept once
+      // known, and compared from then on (review S5).
+      this.network = net.keep;
+      if (net.moved) this.turnOffHub(LAN_MOVED);
+    }
   }
 
   /** New `patient.erased` ops in this ledger: the ops they scrubbed, as ranges for the hub. */
@@ -784,14 +825,90 @@ export class LanSyncService {
     await marks.set(ERASES_SEEN, JSON.stringify([...seen]));
   }
 
-  private turnOffHub(): void {
-    this.publish({
-      ...LAN_OFF,
-      canHost: true,
-      problem: 'This computer was removed from the pharmacy, so the local network is off.',
+  private turnOffHub(why: string): void {
+    this.publish({ ...LAN_OFF, canHost: true, problem: why });
+    turnHubOffBecause(why);
+    // The stop resets the status: the reason is said again after it, while this service is still
+    // the app's (until a restart replaces it).
+    void this.stop().then(() => {
+      this.status = { ...LAN_OFF, canHost: true, problem: why };
+      if (active === this) show(this.status);
     });
-    void this.stop();
-    setHubSwitch(false);
+  }
+
+  /** The network the hub was started on (its default gateway), when the shell knows it. */
+  private network: string | null = null;
+
+  /**
+   * Windows Firewall lets phones reach the hub on any network, Public included (ADR-027 §2a): when
+   * our rule is missing, a short line says why and is on screen, then Windows asks once (User
+   * Account Control). Declined: said, with "Try again"; not asked again by itself. A rule that
+   * blocks this program is said as such (allowing ours would not help). One at a time, and "Try
+   * again" waits a little after a "No" (review S8). `retry`: the owner pressed "Try again".
+   */
+  private ensureFirewall(retry: boolean): Promise<void> {
+    this.firewallAsking ??= this.askFirewall(retry).finally(() => {
+      this.firewallAsking = null;
+    });
+    return this.firewallAsking;
+  }
+
+  private firewallAsking: Promise<void> | null = null;
+
+  private async askFirewall(retry: boolean): Promise<void> {
+    const shell = this.shell;
+    if (!shell?.firewallStatus || !shell.allowFirewall) return;
+    const state = await shell.firewallStatus().catch(() => 'unknown' as const);
+    if (state === 'blocked') {
+      this.publish({ firewall: 'blocked' });
+      return;
+    }
+    if (state !== 'missing') {
+      if (state === 'allowed') setFirewallDeclined(false);
+      this.publish({ firewall: null });
+      return;
+    }
+    if (!retry && firewallDeclined()) {
+      this.publish({ firewall: 'declined' });
+      return;
+    }
+    const wait = FIREWALL_RETRY_WAIT_MS - (this.now() - lastFirewallNo);
+    if (retry && wait > 0) {
+      // Too soon after a "No": said, then "Try again" again (no prompt loop, review S8).
+      this.publish({ firewall: 'wait' });
+      setTimeout(() => {
+        if (this.status.firewall === 'wait') this.publish({ firewall: 'declined' });
+      }, wait);
+      return;
+    }
+    this.publish({ firewall: 'asking' });
+    // The line is on screen before Windows dims it with its prompt.
+    await nextPaint();
+    if (this.stopped) return;
+    let answer: 'allowed' | 'declined' | 'asking' | 'failed';
+    try {
+      answer = await shell.allowFirewall();
+    } catch {
+      answer = 'failed';
+    }
+    // Windows' prompt from an earlier request is still open (another window of the app): the
+    // owner answers that one.
+    if (answer === 'asking') return;
+    if (answer === 'declined') lastFirewallNo = this.now();
+    setFirewallDeclined(answer === 'declined');
+    if (answer !== 'allowed') {
+      this.publish({ firewall: answer });
+      return;
+    }
+    // Added: a rule that blocks the program would still win.
+    const after = await shell.firewallStatus().catch(() => 'unknown' as const);
+    this.publish({ firewall: after === 'blocked' ? 'blocked' : null });
+  }
+
+  /** The owner's "Try again" after declining Windows' prompt, or after it failed. */
+  async allowFirewall(): Promise<void> {
+    if (this.stopped) return;
+    await this.ensureFirewall(true);
   }
 
   /** The owner starts a full local network afresh (§1: after the loop guard stopped it). */

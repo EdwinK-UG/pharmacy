@@ -1238,9 +1238,25 @@ there is internet.
   the PC's local network starts empty once and every device sends its own changes to it again. It
   takes a few rounds; the cloud and the devices' own data are untouched. Nothing to do.
 - **After the pharmacy's sync key changes** (a device was removed): the PC's local network starts
-  again by itself under the new key, empty, and each device sends its own changes to it again; the
-  phones keep using the PC's code. A device that did not get the new key shows "That code is for
-  another sync key": add it again the way it was first added (its pharmacy QR code).
+  again by itself under the new key, empty, with a **new code**: scan it again with each phone (they
+  say "The PC's code changed… Scan the code on the PC again"), and each device sends its own changes
+  to it again. A device that did not get the new key shows "That code is for another sync key": add
+  it again the way it was first added (its pharmacy QR code).
+- **Windows asks "Do you want to allow this app to make changes to your device?"** (User Account
+  Control) when the local network is turned on for the first time: it adds a Windows Firewall rule
+  so phones can reach the PC on any network. Choose **Yes** (an administrator's password may be
+  asked). If it was declined, or the rule could not be added, the card says so: press **Try again**.
+- **"Windows is blocking phones. Allow DawaTill in Windows Firewall."**: a firewall rule blocks the
+  app (often after "Cancel" on Windows' own "Allow access" box). Open **Windows Defender Firewall →
+  Allow an app through Windows Defender Firewall**, find DawaTill, and tick both Private and Public.
+- **After uninstalling**, the firewall rule "DawaTill local network" stays. It only lets phones reach
+  that program's path; remove it in **Windows Defender Firewall → Advanced settings → Inbound Rules**
+  if wanted.
+- **After updating to this version**, scan the PC's code again with each phone, once (the PC's local
+  network gets a new identity tied to the pharmacy's sync key).
+- **"This computer joined another network, so the local network was turned off"**: the PC moved to
+  another router or hotspot. If it is the shop's network, turn the local network on again and scan
+  its code with each phone.
 
 ## A. Demo script (10 minutes)
 

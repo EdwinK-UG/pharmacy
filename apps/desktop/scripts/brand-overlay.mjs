@@ -18,12 +18,24 @@ export const WEBVIEW2_DEFAULT_ARGS =
  * (`DAWA_SMOKE_DEBUG_PORT`, set by the workflow for the throw-away-key build and nothing else). A
  * debug port lets any local process drive the till: it must never be in a shipped installer.
  */
-export function smokeBrowserArgs(port) {
+export function smokeBrowserArgs(port, base = WEBVIEW2_DEFAULT_ARGS) {
   if (!/^[1-9][0-9]{3,4}$/.test(String(port)) || Number(port) > 65535) {
     throw new Error(`Bad smoke debug port: ${String(port)}`);
   }
-  return `${WEBVIEW2_DEFAULT_ARGS} --remote-debugging-port=${String(port)}`;
+  return `${base} --remote-debugging-port=${String(port)}`;
 }
+
+/**
+ * The arguments the app window needs beyond WebView2's defaults (ADR-027 §2a): while the PC is the
+ * local-network hub, the relay's rules run in this page, so a minimised or covered window must not
+ * have its timers throttled or its page frozen. Tauri's `backgroundThrottling` is not supported on
+ * Windows; these are WebView2's (Chromium's) own switches. Kept in tauri.conf.json.
+ */
+export const HUB_BROWSER_ARGS = [
+  '--disable-background-timer-throttling',
+  '--disable-renderer-backgrounding',
+  '--disable-backgrounding-occluded-windows',
+];
 
 export function buildBrandOverlay({
   brand,
@@ -43,7 +55,15 @@ export function buildBrandOverlay({
         {
           ...baseWindow,
           title: brand.appName,
-          ...(smokeDebugPort ? { additionalBrowserArgs: smokeBrowserArgs(smokeDebugPort) } : {}),
+          // The smoke build adds its debug port AFTER the window's own arguments (the hub's too).
+          ...(smokeDebugPort
+            ? {
+                additionalBrowserArgs: smokeBrowserArgs(
+                  smokeDebugPort,
+                  baseWindow.additionalBrowserArgs ?? WEBVIEW2_DEFAULT_ARGS,
+                ),
+              }
+            : {}),
         },
       ],
     },

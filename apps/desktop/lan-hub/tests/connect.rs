@@ -148,7 +148,8 @@ fn binding(user: &str, pwd: Option<&str>) -> Vec<u8> {
 fn still_talks(hub: &Hub, rx: &mpsc::Receiver<Event>, till: &mut Till, peer: u64) {
     hub.send(peer, b"still here".to_vec());
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Generous: a loaded Windows runner once took over 3 s to deliver it after a flood.
+    let deadline = Instant::now() + Duration::from_secs(8);
     while got.is_empty() && Instant::now() < deadline {
         got = till.pump(50, |_, _| {});
     }

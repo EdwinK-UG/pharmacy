@@ -1,5 +1,6 @@
 mod db;
 mod lan;
+mod lan_host;
 mod licence;
 mod print_commands;
 mod printing;
@@ -85,6 +86,9 @@ pub fn run() {
             lan::lan_hub_start,
             lan::lan_hub_stop,
             lan::lan_hub_info,
+            lan::lan_network_identity,
+            lan::lan_firewall_status,
+            lan::lan_firewall_allow,
             lan::lan_hub_next,
             lan::lan_hub_send,
             lan::lan_hub_close_peer,
