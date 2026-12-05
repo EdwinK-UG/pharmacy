@@ -42,6 +42,10 @@ export const SYNC_PATHS = {
   blobs: '/v1/sync/blobs',
   /** `POST removal`: an owner's signed notice removing a device (ADR-026); it is blocked at once. */
   removal: '/v1/sync/removal',
+  /** `POST removal/ask`: ask a broken or replaced device to send everything, then retire. */
+  removalAsk: '/v1/sync/removal/ask',
+  /** `POST removal/status`: where a removal stands (removed with its notice, waiting, none). */
+  removalStatus: '/v1/sync/removal/status',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
@@ -514,6 +518,8 @@ export interface PullResponse {
    * against its own licence and refuses the removed keys' ops beyond their bounds.
    */
   removals?: unknown[];
+  /** The owner asked THIS device to send everything it holds, then retire (ADR-026). */
+  removing?: boolean;
 }
 
 export interface HeadsResponse {

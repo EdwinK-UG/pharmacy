@@ -463,6 +463,20 @@ licence bound (`beyond_removal`), before the batches of that page. The relay is 
 this: a forged or rule-breaking notice is ignored, and a relay that keeps serving the removed key
 past the bound is refused by the tills.
 
+**Sync first, then remove** (the owner's rule). The removing device first syncs, so it holds every
+change the removed device ever sent; the bound is then the relay's head of that device.
+
+- **Lost or stolen**: blocked at once at that head (a thief could otherwise send made-up sales).
+- **Broken or replaced**: the remover asks first (`POST removal/ask`, same rule as a removal; kept
+  10 minutes, `REMOVAL_GRACE_MS`). The relay wakes the device's socket (`{op:'removing'}`) and
+  flags its pulls (`removing: true`). That device, online, pushes everything it holds and, once
+  nothing waits, retires itself with a notice at its own last change. The remover polls
+  `POST removal/status` and shows "Asking … to send its last sales… (waiting up to 10 minutes)",
+  then "All its sales arrived. Removed." and syncs once more to fetch them. If the device does not
+  answer in time, the remover blocks it at the relay's head: "It didn't answer. Removed; sales it
+  never sent are lost." The first notice for a key stands, so an answer at the last moment wins and
+  nothing is lost. A device asked while a sale is still unsent waits for the next round.
+
 **The removed device** gets 423 `device_removed` and shows a full-screen "This device was removed"
 (or "…is retired") in place of the till, so it records no sale that would be lost; its ledger stays
 on it. **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
@@ -475,8 +489,9 @@ removal does not change the sync key: the owner is told to have it changed after
 (automatic rekey is a later step). **TEST builds**: the device that removed another re-signs the
 public test licence without it, with the bound, installs it and posts it (`POST revision`), in place
 of the vendor; a retiring device only posts it. Tested: the relay (block, the bound race, the
-rules, the last device, a lying relay refused by a till), the web flow, and the real Worker E2E (the
-PC removes the phone; the phone locks; the test licence drops it).
+rules, the last device, a lying relay refused by a till, the ask and its lapse), the web flow, and
+the real Worker E2E (the PC removes the phone as broken; the phone, back online, sends a change it
+made offline and removes itself; it locks; the test licence drops it).
 
 ### Head beacons: a relay withholding batches from one till
 

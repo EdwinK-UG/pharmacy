@@ -65,8 +65,11 @@ const RETIRED_KEY = 'dawa.sync.removed';
 export interface RemovedMark {
   licenceId: string;
   deviceId: string;
-  /** `retired`: this device retired itself; `removed`: the owner removed it from another device. */
-  how: 'retired' | 'removed';
+  /**
+   * `retired`: this device retired itself; `removed`: the owner removed it from another device;
+   * `removed_synced`: the owner removed it after it sent everything (broken or replaced).
+   */
+  how: 'retired' | 'removed' | 'removed_synced';
   at: string;
 }
 
@@ -112,11 +115,104 @@ export const REMOVAL_REASON_TEXT: Record<
   },
   broken: {
     label: 'Broken',
-    effect: "We'll block it now. Any sales it made while offline and never sent are lost.",
+    effect:
+      'If it is still on and online, it sends its last sales first (we wait up to 10 minutes). If not, any sales it made while offline and never sent are lost.',
   },
   replaced: {
     label: 'Replacing it',
     effect:
-      'If the old one still switches on, open DawaTill on it and tap Retire this device instead: nothing is lost that way.',
+      'If the old one still switches on, open DawaTill on it and tap Retire this device: nothing is lost that way. Or remove it from here: if it is on and online, it sends its last sales first (we wait up to 10 minutes).',
   },
 };
+
+/** How long the owner's device waits for a broken or replaced device to send everything. */
+export const REMOVAL_GRACE_MS = 10 * 60_000;
+/** How often it asks the cloud whether that device has answered. */
+const ANSWER_POLL_MS = 3_000;
+
+export interface RemovalFlowApi {
+  /** A sync round: this device then holds every change the cloud has. */
+  syncNow(): Promise<void>;
+  askToSend(target: {
+    deviceId: string;
+    pubKey: string;
+  }): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }>;
+  removalStatus(
+    deviceId: string,
+  ): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  >;
+  /** Signs and sends the notice at the cloud's current head of the device (blocks it at once). */
+  removeNow(
+    target: { deviceId: string; pubKey: string },
+    reason: Exclude<RemovalReason, 'retired'>,
+  ): Promise<RemovalNotice>;
+}
+
+export type RemovalOutcome =
+  /** Lost or stolen: blocked at once at the cloud's head. */
+  | 'at_once'
+  /** It answered: it sent everything, then removed itself. */
+  | 'arrived'
+  /** It did not answer in time: blocked at the cloud's head; what it never sent is lost. */
+  | 'no_answer';
+
+/**
+ * The owner's "sync first, then remove" (ADR-026). This device first syncs, so it holds every
+ * change the removed device ever sent. Lost or stolen: blocked at once (a thief could otherwise
+ * send made-up sales). Broken or replaced: the device is asked to send everything and retire
+ * itself; this waits up to `graceMs` for that, then blocks it at the cloud's head.
+ */
+export async function removeDeviceFlow(input: {
+  api: RemovalFlowApi;
+  target: { deviceId: string; pubKey: string };
+  reason: Exclude<RemovalReason, 'retired'>;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  onProgress: (text: string) => void;
+  graceMs?: number;
+}): Promise<{ notice: RemovalNotice; outcome: RemovalOutcome }> {
+  const { api, target, reason } = input;
+  const name = target.deviceId;
+  input.onProgress(`Getting everything ${name} already sent…`);
+  await api.syncNow();
+  if (reason === 'lost') {
+    return { notice: await api.removeNow(target, reason), outcome: 'at_once' };
+  }
+  input.onProgress(
+    `Asking ${name} to send its last sales… (waiting up to ${String(Math.round((input.graceMs ?? REMOVAL_GRACE_MS) / 60_000))} minutes)`,
+  );
+  const asked = await api.askToSend(target);
+  const until =
+    asked.state === 'waiting'
+      ? Math.min(asked.until, input.now() + (input.graceMs ?? REMOVAL_GRACE_MS))
+      : 0;
+  let status: Awaited<ReturnType<RemovalFlowApi['removalStatus']>> = asked;
+  while (status.state === 'waiting' && input.now() < until) {
+    await input.sleep(ANSWER_POLL_MS);
+    status = await api.removalStatus(target.deviceId);
+  }
+  if (status.state === 'removed') {
+    // It sent everything, then removed itself: fetch what it sent.
+    await api.syncNow();
+    return { notice: status.notice, outcome: 'arrived' };
+  }
+  await api.syncNow();
+  const notice = await api.removeNow(target, reason);
+  // It may have answered at the very last moment: the cloud then keeps its own notice.
+  return { notice, outcome: notice.reason === 'retired' ? 'arrived' : 'no_answer' };
+}
+
+/** The line the owner reads once it is done (UI copy agreed with the owner). */
+export function removalOutcomeText(outcome: RemovalOutcome): string {
+  switch (outcome) {
+    case 'arrived':
+      return 'All its sales arrived. Removed. DawaTill will free its seat.';
+    case 'no_answer':
+      return "It didn't answer. Removed; sales it never sent are lost. DawaTill will free its seat.";
+    default:
+      return 'Removed. It can no longer sync. DawaTill will free its seat.';
+  }
+}

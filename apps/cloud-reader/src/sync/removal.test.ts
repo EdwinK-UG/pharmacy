@@ -270,4 +270,56 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       ok: true,
     });
   });
+
+  it('sync first: a broken device is asked to send everything, then retires itself at its head', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const phone = await rig.client('dev-2', KEY);
+    const pull = async (t: typeof pc) => {
+      for await (const page of t.pull(null)) void page;
+    };
+    // Only an older device may ask, and only about a newer one.
+    await expect(
+      phone.askToSend({ deviceId: 'dev-1', pubKey: device.publicKeyHex }),
+    ).rejects.toMatchObject({ status: 403, code: 'removal_refused' });
+    const asked = await pc.askToSend({ deviceId: 'dev-2', pubKey: device2.publicKeyHex });
+    expect(asked).toEqual({ state: 'waiting', until: rig.clock.now + 10 * 60_000 });
+    expect(await pc.removalStatus('dev-2')).toEqual(asked);
+    // The phone learns it on its next pull (the PC is not asked).
+    await pull(phone);
+    expect(phone.removalRequested).toBe(true);
+    await pull(pc);
+    expect(pc.removalRequested).toBe(false);
+    // The phone sends what it still held, then retires itself at its own head.
+    const ops = await chain('dev-2', 1, 4, undefined, TENANT);
+    expect(await asOpRelay(phone).push('dev-2', ops)).toEqual({ acceptedSeq: 4 });
+    const retired = signedBy(device2.secretKeyHex, {
+      by: 'dev-2',
+      reason: 'retired',
+      lastSeq: 4,
+      lastHash: ops[3]!.hash,
+    });
+    await phone.postRemoval(retired);
+    // The PC sees it removed, with every op it sent; asking again says so too.
+    expect(await pc.removalStatus('dev-2')).toEqual({ state: 'removed', notice: retired });
+    expect(await pc.askToSend({ deviceId: 'dev-2', pubKey: device2.publicKeyHex })).toEqual({
+      state: 'removed',
+      notice: retired,
+    });
+    expect((await pc.heads()).devices['dev-2']).toBe(4);
+  });
+
+  it('an ask that is not answered lapses after 10 minutes; the remover then blocks at the head', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const phone = await rig.client('dev-2', KEY);
+    await pc.askToSend({ deviceId: 'dev-2', pubKey: device2.publicKeyHex });
+    rig.clock.now += 10 * 60_000 + 1;
+    expect(await pc.removalStatus('dev-2')).toEqual({ state: 'none' });
+    for await (const page of phone.pull(null)) void page;
+    expect(phone.removalRequested).toBe(false);
+    const n = signedBy(device.secretKeyHex, { reason: 'broken' });
+    expect((await pc.postRemoval(n)).duplicate).toBe(false);
+    expect(await pc.removalStatus('dev-2')).toEqual({ state: 'removed', notice: n });
+  });
 });

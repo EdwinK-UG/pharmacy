@@ -9,7 +9,7 @@ import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
 import { Banner, Button, Modal } from '../ui/components.js';
-import { REMOVAL_REASON_TEXT } from './remove-device.js';
+import { REMOVAL_REASON_TEXT, removalOutcomeText, removeDeviceFlow } from './remove-device.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
 
@@ -99,6 +99,7 @@ export function RemoveDeviceModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
 
   const remove = async () => {
     if (!reason) return;
@@ -131,16 +132,32 @@ export function RemoveDeviceModal({
         }),
         ctx,
       );
-      const notice = await service.removeDevice(target, reason);
+      // Sync first, then remove (the owner's rule): see `removeDeviceFlow`.
+      const { notice, outcome } = await removeDeviceFlow({
+        api: {
+          syncNow: () => service.run(),
+          askToSend: (t) => service.askToSend(t),
+          removalStatus: (id) => service.removalStatus(id),
+          removeNow: (t, r) => service.removeDevice(t, r),
+        },
+        target,
+        reason,
+        now: Date.now,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onProgress: setProgress,
+      });
+      setProgress(null);
       let note = '';
       try {
-        await bus.dispatch(removedOp(notice), ctx);
+        // The owner's reason is recorded, even when the device retired itself on being asked.
+        await bus.dispatch(removedOp({ ...notice, reason }), ctx);
       } catch (e) {
         note = ` (It is removed, but the record of it could not be written here: ${e instanceof Error ? e.message : String(e)})`;
       }
       await testBuildFollowUp(licence, notice, install);
-      setDone(`Removed. It can no longer sync. DawaTill will free its seat.${note}`);
+      setDone(`${removalOutcomeText(outcome)}${note}`);
     } catch (e) {
+      setProgress(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -203,6 +220,11 @@ export function RemoveDeviceModal({
             </Button>
           </form>
         )}
+        {progress && (
+          <Banner tone="low" data-testid="remove-device-progress">
+            {progress} Keep this open.
+          </Banner>
+        )}
         {error && (
           <Banner tone="expired" data-testid="remove-device-error">
             {error}
@@ -215,7 +237,7 @@ export function RemoveDeviceModal({
               data-testid="remove-device-next"
               onClick={() => setConfirming(true)}
             >
-              {reason === 'replaced' ? 'It does not switch on: remove it' : 'Continue'}
+              {reason === 'replaced' ? 'Remove it from here' : 'Continue'}
             </Button>
           )}
           <Button variant="secondary" onClick={onClose} data-testid="remove-device-close">

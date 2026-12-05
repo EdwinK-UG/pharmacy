@@ -110,6 +110,12 @@ const GC_BATCH = 512;
 /** Keys per storage delete call (the KV API's limit). */
 const DELETE_BATCH = 128;
 const GC_STEP_MS = 1_000;
+/**
+ * How long a device being removed as broken or replaced may still send what it holds (the owner's
+ * "sync first, then remove", ADR-026) before the remover blocks it at its current head.
+ */
+export const REMOVAL_GRACE_MS = 10 * 60_000;
+
 /** A device being removed is frozen this long while the vendor's tool settles its bound. */
 export const REMOVAL_FREEZE_MS = 60 * 60 * 1000;
 
@@ -276,6 +282,18 @@ interface RemovalRow {
   /** The notice as the signing device sent it (tills verify it themselves). */
   json: string;
 }
+
+/** `Y:<deviceId>`: the owner asked this device to send everything before it is removed. */
+interface RemovalAskRow {
+  pubKey: string;
+  by: string;
+  exp: number;
+}
+
+export type RemovalState =
+  | { state: 'removed'; notice: string }
+  | { state: 'waiting'; until: number }
+  | { state: 'none' };
 
 const removedFail = (): Fail =>
   fail(423, 'device_removed', 'This device was removed from the pharmacy. It can no longer sync.');
@@ -1409,8 +1427,40 @@ export class TenantSyncCore {
         );
       }
       await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json });
+      await tx.delete(`Y:${notice.deviceId}`);
       return { ok: true as const, notice: json, duplicate: false };
     });
+  }
+
+  /**
+   * The owner asks a device to send everything it holds, then remove itself (broken or replaced,
+   * ADR-026): kept for `REMOVAL_GRACE_MS`. The device sees it on its next pull (or its socket) and
+   * retires itself after pushing; the remover blocks it at its head if it does not in time.
+   */
+  async askRemoval(
+    target: { deviceId: string; pubKey: string },
+    by: string,
+    now: number,
+  ): Promise<RemovalState> {
+    const held = await this.removalState(target.deviceId, now);
+    if (held.state !== 'none') return held;
+    const exp = now + REMOVAL_GRACE_MS;
+    await this.store.put<RemovalAskRow>(`Y:${target.deviceId}`, { pubKey: target.pubKey, by, exp });
+    return { state: 'waiting', until: exp };
+  }
+
+  /** Is this device's key asked to send everything and retire (a live ask)? */
+  async removalAsked(device: string, pubKey: string | undefined, now: number): Promise<boolean> {
+    const row = await this.store.get<RemovalAskRow>(`Y:${device}`);
+    return row !== undefined && row.exp > now && (pubKey === undefined || row.pubKey === pubKey);
+  }
+
+  /** Where a removal of this device stands: removed (with the notice), waiting, or none. */
+  async removalState(device: string, now: number): Promise<RemovalState> {
+    const x = await this.store.get<RemovalRow>(`X:${device}`);
+    if (x) return { state: 'removed', notice: x.json };
+    const y = await this.store.get<RemovalAskRow>(`Y:${device}`);
+    return y && y.exp > now ? { state: 'waiting', until: y.exp } : { state: 'none' };
   }
 
   // ------------------------------------------------------------ pairing tokens

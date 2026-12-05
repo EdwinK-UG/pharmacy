@@ -19,6 +19,7 @@ import {
   TEST_KEY_ID,
   verifyDeviceProof,
   verifyLicence,
+  mayRemoveDevice,
   verifyRemovalNotice,
   type Licence,
 } from '@dawa/licensing';
@@ -268,7 +269,8 @@ export class TenantSync {
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
       op === 'wipe' ||
-      op === 'removal';
+      op === 'removal' ||
+      op === 'removal/ask';
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -327,9 +329,11 @@ export class TenantSync {
             ? 256
             : op === 'removal'
               ? 2048
-              : op === 'compact/commit'
-                ? COMMIT_BODY_BYTES
-                : 0;
+              : op === 'removal/ask' || op === 'removal/status'
+                ? 512
+                : op === 'compact/commit'
+                  ? COMMIT_BODY_BYTES
+                  : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
@@ -362,9 +366,15 @@ export class TenantSync {
         ...(only === 'own' ? { onlyOwn: true } : {}),
       });
       if ('ok' in r) return failure(r);
-      // The owners' removal notices ride along (a few at most): every till enforces them.
+      // The owners' removal notices ride along (a few at most): every till enforces them. A device
+      // the owner asked to send everything before its removal is told so here too.
       const removals = (await core.removalNotices()).map((j) => JSON.parse(j) as unknown);
-      return reply(200, removals.length > 0 ? { ...r, removals } : r);
+      const removing = await core.removalAsked(device, pubKey, now);
+      return reply(200, {
+        ...r,
+        ...(removals.length > 0 ? { removals } : {}),
+        ...(removing ? { removing: true } : {}),
+      });
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
     if (op === 'held' && request.method === 'GET') {
@@ -409,6 +419,35 @@ export class TenantSync {
       const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
       if (!r.ok) return failure(r);
       return reply(200, { notice: JSON.parse(r.notice) as unknown, duplicate: r.duplicate });
+    }
+    if (op === 'removal/ask' && request.method === 'POST') {
+      // "Sync first, then remove" (ADR-026): the owner asks a broken or replaced device to send
+      // everything, then retire itself. Same rule as a removal: only a device added after this one.
+      const req = jsonOf(body) as { deviceId?: unknown; pubKey?: unknown } | null;
+      const target =
+        req && typeof req.deviceId === 'string' && typeof req.pubKey === 'string'
+          ? { deviceId: req.deviceId, pubKey: req.pubKey }
+          : null;
+      if (!target) return refuse(400, 'invalid_request', 'Name the device to remove');
+      const may = mayRemoveDevice(who.licence, device, target, 'broken');
+      if (!may.ok) return refuse(403, 'removal_refused', removalRefusal(may.reason));
+      const r = await core.askRemoval(target, device, now);
+      if (r.state === 'waiting') this.tellRemoving(target.deviceId, now);
+      return reply(
+        200,
+        r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
+      );
+    }
+    if (op === 'removal/status' && request.method === 'POST') {
+      const req = jsonOf(body) as { deviceId?: unknown } | null;
+      if (!req || typeof req.deviceId !== 'string') {
+        return refuse(400, 'invalid_request', 'Name the device');
+      }
+      const r = await core.removalState(req.deviceId, now);
+      return reply(
+        200,
+        r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
+      );
     }
     if (op === 'pairing' && request.method === 'POST') {
       let hash: unknown;
@@ -767,6 +806,20 @@ export class TenantSync {
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment() as Attachment | null;
       if (!a || a.d === from) continue;
+      try {
+        ws.send(text);
+      } catch {
+        // A socket that cannot be written to is dropped by the runtime.
+      }
+    }
+  }
+
+  /** Wakes the device being removed (its socket, if open): it pulls, sees the ask, and answers. */
+  private tellRemoving(deviceId: string, now: number): void {
+    const text = JSON.stringify({ op: 'removing', at: now });
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a || a.d !== deviceId) continue;
       try {
         ws.send(text);
       } catch {

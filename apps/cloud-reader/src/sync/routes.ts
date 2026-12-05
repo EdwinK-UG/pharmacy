@@ -41,6 +41,8 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   'compact/commit': { methods: ['POST'], limit: 1024 * 1024 },
   wipe: { methods: ['POST'], limit: 256 },
   removal: { methods: ['POST'], limit: 2048 },
+  'removal/ask': { methods: ['POST'], limit: 512 },
+  'removal/status': { methods: ['POST'], limit: 512 },
   blobs: { methods: ['GET'], limit: 0 },
 };
 

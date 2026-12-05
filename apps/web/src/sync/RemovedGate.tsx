@@ -26,6 +26,11 @@ export function RemovedGate({ children }: { children: ReactNode }) {
             It sent all its changes before it stopped, so nothing was lost. It can no longer sync or
             sell. DawaTill will free its seat.
           </p>
+        ) : mark.how === 'removed_synced' ? (
+          <p>
+            The pharmacy owner removed it. It sent all its sales first, so nothing was lost. It can
+            no longer sync or sell.
+          </p>
         ) : (
           <p>
             The pharmacy owner removed it, so it can no longer sync or sell. Any sales made here

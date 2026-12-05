@@ -179,6 +179,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
         now: Date.now,
       }),
     removalNotices: () => transport.removalNotices(),
+    askToSend: (target) => transport.askToSend(target),
+    removalStatus: (deviceId) => transport.removalStatus(deviceId),
+    removalRequested: () => transport.removalRequested,
   };
 }
 
