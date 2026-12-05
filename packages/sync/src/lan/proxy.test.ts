@@ -247,6 +247,29 @@ describe('the hub PC proxies a phone’s own pushes (ADR-027 §5)', () => {
     expect(ownHead(server, 'dev-phone')).toBe(waiting);
   });
 
+  it('a made-up "accepted" on one route does not stop pushes through another (review N2)', async () => {
+    const { ph, server, hub, phone } = await setUp();
+    const phoneKey = ph.devices[1] as TestDevice;
+    const waiting = await phone.cloud.pendingCount();
+    // The hub answers "accepted up to the end" to every push, sending nothing.
+    hub.through = (r, send) =>
+      new URL(r.url).pathname === `${LAN_PROXY_PREFIX}/push`
+        ? Promise.resolve(Response.json({ high: waiting, duplicate: false }))
+        : send(r);
+    expect(await phone.cloud.pushThrough(phone.proxied)).toMatchObject({ done: true });
+    expect(ownHead(server, 'dev-phone')).toBe(0);
+    // The same route keeps its word (nothing new to send through it)...
+    hub.through = (r, send) => send(r);
+    expect(await phone.cloud.pushThrough(phone.proxied)).toEqual({ sent: 0, done: true });
+    expect(ownHead(server, 'dev-phone')).toBe(0);
+    // ...but another route (a new connection, or another hub) starts from the confirmed position.
+    const again = asOpRelay(
+      await cloudTransport(ph, phoneKey, lanProxyFetch(HUB_ID, phone.t.connection)),
+    );
+    expect(await phone.cloud.pushThrough(again)).toEqual({ sent: waiting, done: true });
+    expect(ownHead(server, 'dev-phone')).toBe(waiting);
+  });
+
   it('a proxied push waits for a direct round in progress (they never run at once)', async () => {
     const { phone, setPhoneOnline, server } = await setUp();
     setPhoneOnline(true);
@@ -330,6 +353,19 @@ describe('what the hub passes on, and what it refuses (P1, P4)', () => {
     expect(names.sort()).toEqual(
       ['content-type', 'x-dawa-device', 'x-dawa-kid', 'x-dawa-licence'].sort(),
     );
+  });
+
+  it('passes on over a channel only the pushes of the device that proved it (review N1)', async () => {
+    const { ph, upstream, prove, proxiedFor } = await provenHub();
+    await prove(); // proved by the phone
+    const pc = ph.devices[0] as TestDevice;
+    // The PC's own signed push, sent over the phone's channel: refused, nothing goes up.
+    const relay = await proxiedFor(pc);
+    await expect(relay.push('dev-pc', await ops('dev-pc'))).rejects.toMatchObject({
+      status: 403,
+      code: 'wrong_device',
+    });
+    expect(upstream).toHaveLength(0);
   });
 
   it('refuses before anything goes up: an unproven channel, a hub without the proxy', async () => {
