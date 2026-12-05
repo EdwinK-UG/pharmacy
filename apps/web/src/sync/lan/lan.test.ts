@@ -1088,8 +1088,14 @@ describe('LAN sync service (ADR-027)', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'requestAnimationFrame'] });
       try {
         const started2 = second.start();
-        for (let i = 0; i < 100 && asked < 2; i++) await vi.advanceTimersByTimeAsync(10);
-        expect(asked).toBe(2);
+        // Real work (keys, the ledger) runs before Windows is asked: wait for it in real time,
+        // the fake clock stepping along (vi.waitFor advances it on each check).
+        await vi.waitFor(
+          () => {
+            if (asked < 2) throw new Error('not asked yet');
+          },
+          { timeout: 10_000, interval: 20 },
+        );
         answer('asking');
         // The watch looks every 2 s: well past that, the port is still not open.
         await vi.advanceTimersByTimeAsync(10_000);
