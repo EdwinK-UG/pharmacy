@@ -15,9 +15,18 @@ import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
 import {
   createCloudTransport,
   memoryStateStore,
+  type CloudInit,
   type CloudSyncTransport,
 } from '../cloud/transport.js';
-import { LanHub, memoryHubStore, type LanHubOptions } from './hub.js';
+import {
+  LAN_PROOF_PURPOSE,
+  LanHub,
+  lanBaseUrl,
+  lanRequestBinding,
+  memoryHubStore,
+  memoryMarks,
+  type LanHubOptions,
+} from './hub.js';
 
 /** A made-up pharmacy (TEST data only). */
 export const LAN_TEST_TENANT = {
@@ -102,17 +111,22 @@ export async function testPharmacy(
 export function testHub(pharmacy: TestPharmacy, over: Partial<LanHubOptions> = {}): LanHub {
   return new LanHub({
     store: memoryHubStore(),
+    marks: memoryMarks(),
     licenceId: pharmacy.licence().licenceId,
     kid: pharmacy.kid,
+    hubDeviceId: 'pc-hub01',
     trustedKeys: [pharmacy.vendor.publicKeyHex],
     allowTestLicence: false,
     ...over,
   });
 }
 
-/** A cloud transport whose requests go to `hub` (as the data channel carries them). */
+/**
+ * A cloud transport whose requests go to `hub` as one channel carries them: one challenge for the
+ * client's life, and v2 proofs bound to the hub's relay id and that challenge (ADR-027 §4).
+ */
 export async function lanClient(
-  hub: { handle(r: Request): Promise<Response> },
+  hub: LanHub,
   pharmacy: TestPharmacy,
   device: TestDevice,
   over: {
@@ -120,17 +134,38 @@ export async function lanClient(
     syncKey?: Uint8Array;
     /** The device's clock, for its proofs (the hub must not care). */
     clock?: () => number;
-    fetch?: (r: Request) => Promise<Response>;
+    /** Sees each request before the hub (and may replace the hub's answer). */
+    fetch?: (r: Request, send: (r: Request) => Promise<Response>) => Promise<Response>;
+    /** Sign for this challenge, or this relay id, instead of the channel's (attack tests). */
+    signChallenge?: string;
+    signRelayId?: string;
+    /** Sign the cloud's v1 binding instead (attack tests). */
+    signV1?: boolean;
+    baseUrl?: string;
+    /** More of `init` (removal bounds, notices, the ledger's own ops). */
+    init?: Partial<CloudInit>;
   } = {},
 ): Promise<CloudSyncTransport> {
   const licence = over.licence ?? pharmacy.licence();
+  const challenge = hub.newChallenge();
+  const relayId = over.signRelayId ?? (await hub.relayId());
+  const send = (r: Request) => hub.handle(r, { challenge });
   const t = createCloudTransport({
-    baseUrl: 'https://lan-hub.dawatill.invalid',
+    baseUrl: over.baseUrl ?? lanBaseUrl('pc-hub01'),
     state: memoryStateStore(),
-    fetch: over.fetch ?? ((r) => hub.handle(r)),
+    fetch: over.fetch ? (r) => over.fetch?.(r, send) ?? send(r) : send,
     sleep: () => Promise.resolve(),
     maxAttempts: 1,
     autoRetry: false,
+    ...(over.signV1
+      ? {}
+      : {
+          proof: {
+            purpose: LAN_PROOF_PURPOSE,
+            binding: (method: string, pq: string, body: Uint8Array) =>
+              lanRequestBinding(relayId, over.signChallenge ?? challenge, method, pq, body),
+          },
+        }),
   });
   await t.init({
     syncKey: over.syncKey ?? pharmacy.syncKey,
@@ -148,6 +183,7 @@ export async function lanClient(
           bind,
         }),
       ),
+    ...over.init,
   });
   return t;
 }

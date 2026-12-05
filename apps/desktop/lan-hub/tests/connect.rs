@@ -30,7 +30,17 @@ struct Till {
 
 impl Till {
     fn new(hub: SocketAddr, ufrag: &str, pwd: &str, fingerprint: [u8; 32]) -> Till {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        Till::new_at("127.0.0.1:0".parse().unwrap(), hub, ufrag, pwd, fingerprint)
+    }
+
+    fn new_at(
+        at: SocketAddr,
+        hub: SocketAddr,
+        ufrag: &str,
+        pwd: &str,
+        fingerprint: [u8; 32],
+    ) -> Till {
+        let socket = UdpSocket::bind(at).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_millis(5)))
             .unwrap();
@@ -268,4 +278,155 @@ fn a_till_sending_an_oversized_message_is_dropped() {
     }
     assert!(closed, "the till was dropped");
     assert_eq!(messages, 0, "the oversized message never reached the app");
+}
+
+#[test]
+fn a_burst_of_frames_from_a_till_all_arrive() {
+    // A push of about 1 MB arrives as 64 frames of 16 KB sent back to back.
+    let identity = Identity::generate();
+    let (tx, rx) = mpsc::channel();
+    let hub = Hub::start(&identity, loopback_config(), move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let mut queued: Vec<Vec<u8>> = (0..64u8).map(|i| vec![i; 16 * 1024 + 6]).collect();
+    queued.reverse();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut got = 0usize;
+    while Instant::now() < deadline && got < 64 {
+        till.pump(5, |_, _| {});
+        if till.open {
+            // Write as much as the channel takes (as a browser's send queue would).
+            while let Some(next) = queued.last() {
+                let mut ch = till.rtc.channel(till.channel).unwrap();
+                if ch.write(true, next).unwrap() {
+                    queued.pop();
+                } else {
+                    break;
+                }
+            }
+        }
+        for e in rx.try_iter() {
+            if let Event::Message { data, .. } = e {
+                assert_eq!(data.len(), 16 * 1024 + 6);
+                got += 1;
+            }
+        }
+    }
+    assert_eq!(got, 64, "every frame arrived");
+}
+
+#[test]
+fn a_till_reconnecting_from_the_same_address_gets_a_new_session() {
+    let identity = Identity::generate();
+    let (tx, rx) = mpsc::channel();
+    let hub = Hub::start(&identity, loopback_config(), move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let mut first = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    first.pump(2500, |_, _| {});
+    assert!(first.open);
+    let addr = first.local;
+    drop(first); // the page reloaded: same socket address, a new session
+    let mut again = Till::new_at(
+        addr,
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    again.pump(3000, |_, _| {});
+    assert!(again.open, "the new session opened");
+    let events: Vec<Event> = rx.try_iter().collect();
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Closed { .. })),
+        "the old one was closed"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Connected { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn garbage_from_the_network_gets_no_answer_and_breaks_nothing() {
+    let identity = Identity::generate();
+    let (hub, _rx) = quiet_hub(&identity, loopback_config());
+    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+    probe
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let mut x: u32 = 12345;
+    for i in 0..2000u32 {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let len = (x % 200) as usize;
+        let mut pkt: Vec<u8> = (0..len)
+            .map(|j| (x.rotate_left(j as u32) ^ i) as u8)
+            .collect();
+        if i % 2 == 0 && pkt.len() >= 20 {
+            // Looks like a STUN binding request, with no valid username or integrity.
+            pkt[0] = 0;
+            pkt[1] = 1;
+            pkt[4..8].copy_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+        }
+        let _ = probe.send_to(&pkt, hub.local_addr());
+    }
+    let mut buf = [0u8; 2048];
+    assert!(
+        probe.recv_from(&mut buf).is_err(),
+        "the hub answered garbage"
+    );
+    // And a genuine till still connects.
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    till.pump(3000, |_, _| {});
+    assert!(till.open);
+}
+
+#[test]
+fn new_sessions_are_rate_limited() {
+    let identity = Identity::generate();
+    let config = Config {
+        new_sessions_per_sec: 1,
+        ..loopback_config()
+    };
+    let (hub, _rx) = quiet_hub(&identity, config);
+    let mut a = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let mut b = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    // Both start at once; the second's checks are dropped until the next second, then it gets in.
+    let end = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < end && !(a.open && b.open) {
+        a.pump(20, |_, _| {});
+        b.pump(20, |_, _| {});
+    }
+    assert!(a.open && b.open, "both connect, one after the other");
 }

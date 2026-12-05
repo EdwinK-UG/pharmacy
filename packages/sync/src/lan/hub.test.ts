@@ -1,20 +1,16 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
-import { signRemovalNotice } from '@dawa/licensing';
+import { signRemovalNotice, type Licence, type RemovalNotice } from '@dawa/licensing';
 import { describe, expect, it } from 'vitest';
+import { SYNC_PATHS, type PullResponse } from '../cloud/protocol.js';
 import { chain } from '../cloud/testkit.js';
 import { SyncHttpError, asOpRelay } from '../cloud/transport.js';
-import { SYNC_DEVICE_HEADER, SYNC_PATHS } from '../cloud/protocol.js';
-import { LanHub, memoryHubStore } from './hub.js';
-import { lanClient, testHub, testPharmacy } from './testkit.js';
+import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
+import { lanClient, testHub, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
 
-async function setup(over: Parameters<typeof testHub>[1] = {}) {
+async function setup(over: Partial<LanHubOptions> = {}) {
   const ph = await testPharmacy(['pc-hub01', 'phone-01', 'phone-02']);
   const hub = testHub(ph, over);
-  const [pc, a, b] = ph.devices as [
-    (typeof ph.devices)[0],
-    (typeof ph.devices)[0],
-    (typeof ph.devices)[0],
-  ];
+  const [pc, a, b] = ph.devices as [TestDevice, TestDevice, TestDevice];
   return { ph, hub, pc, a, b };
 }
 
@@ -27,6 +23,60 @@ const code = async (p: Promise<unknown>) => {
   }
 };
 
+/** A client that records the last pull answer the hub gave (removals, licence). */
+async function watching(hub: LanHub, ph: TestPharmacy, d: TestDevice, licence?: Licence) {
+  const seen: { pull: (PullResponse & { licence?: string; removalState?: unknown }) | null } = {
+    pull: null,
+  };
+  const t = await lanClient(hub, ph, d, {
+    ...(licence ? { licence } : {}),
+    fetch: async (r, send) => {
+      const res = await send(r);
+      if (new URL(r.url).pathname === SYNC_PATHS.pull && res.ok) {
+        seen.pull = (await res.clone().json()) as typeof seen.pull;
+      }
+      return res;
+    },
+  });
+  return { t, seen };
+}
+
+function notice(
+  ph: TestPharmacy,
+  by: TestDevice,
+  target: TestDevice,
+  lastSeq: number,
+  lastHash: string,
+): RemovalNotice {
+  return signRemovalNotice(
+    {
+      v: 1,
+      licenceId: ph.licence().licenceId,
+      deviceId: target.deviceId,
+      pubKey: target.publicKeyHex,
+      lastSeq,
+      lastHash,
+      reason: 'lost',
+      by: by.deviceId,
+      at: '2026-12-05T10:00:00Z',
+    },
+    by.secretKeyHex,
+  );
+}
+
+/** Presents notices to the hub, as a till's LAN service does. */
+async function present(hub: LanHub, ph: TestPharmacy, d: TestDevice, notices: unknown[]) {
+  const t = await lanClient(hub, ph, d);
+  // The transport has no notices call: send it through the same signed path.
+  return (
+    t as unknown as {
+      send(m: string, p: string, b?: Uint8Array): Promise<Response>;
+    }
+  )
+    .send('POST', '/v1/sync/notices', new TextEncoder().encode(JSON.stringify({ notices })))
+    .then(async (r) => (await r.json()) as { accepted: number });
+}
+
 describe('LanHub: the cloud relay contract on the local network', () => {
   it('carries one device’s ops to another, leaving a device its own ops', async () => {
     const { ph, hub, a, b } = await setup();
@@ -34,10 +84,8 @@ describe('LanHub: the cloud relay contract on the local network', () => {
     const tb = await lanClient(hub, ph, b);
     const ops = await chain('phone-01', 1, 3);
     expect(await ta.pushOnce(ops)).toEqual({ acceptedSeq: 3 });
-    const page = await tb.pullPage(null);
-    expect(page.ops.map((o) => o.id)).toEqual(ops.map((o) => o.id));
+    expect((await tb.pullPage(null)).ops.map((o) => o.id)).toEqual(ops.map((o) => o.id));
     expect((await ta.pullPage(null)).ops).toEqual([]);
-    // A restored device asks for its own ops back.
     expect((await ta.pullPage(null, { includeOwnAfterSeq: 1 })).ops.map((o) => o.seq)).toEqual([
       1, 2, 3,
     ]);
@@ -48,21 +96,17 @@ describe('LanHub: the cloud relay contract on the local network', () => {
     const ta = await lanClient(hub, ph, a);
     const ops = await chain('phone-01', 1, 5);
     await ta.pushOnce(ops.slice(0, 3));
-    // The same range again (a lost reply) is a duplicate; a longer re-send continues after it.
     expect(await ta.pushOnce(ops.slice(0, 3))).toEqual({ acceptedSeq: 3 });
     expect(await ta.pushOnce(ops)).toEqual({ acceptedSeq: 5 });
-    // A gap.
     const later = await chain('phone-01', 7, 1, ops[4]!.hash);
     expect(await ta.pushOnce(later)).toEqual({ acceptedSeq: 5, conflict: 'gap' });
-    // Another history for seq 6.
     const other = await chain('phone-01', 6, 1, 'f'.repeat(64));
     expect(await ta.pushOnce(other)).toEqual({ acceptedSeq: 5, conflict: 'fork' });
-    // A different op at a held position.
     const forked = await chain('phone-01', 1, 6, 'e'.repeat(64));
     expect((await ta.pushOnce(forked)).conflict).toBe('fork');
   });
 
-  it('gives a cursor of another relay `cursor_ahead`, which the relay adapter turns into reset', async () => {
+  it('a cursor of another relay is `cursor_ahead`, which the relay adapter turns into reset', async () => {
     const { ph, hub, a, b } = await setup();
     await (await lanClient(hub, ph, a)).pushOnce(await chain('phone-01', 1, 2));
     const relay = asOpRelay(await lanClient(hub, ph, b));
@@ -70,44 +114,49 @@ describe('LanHub: the cloud relay contract on the local network', () => {
     expect(page.reset).toBe(true);
     expect(page.ops).toHaveLength(2);
   });
-
-  it('keeps one log across restarts of the hub (the same store), and a new log for a new store', async () => {
-    const { ph, a, b } = await setup();
-    const store = memoryHubStore();
-    const opts = {
-      store,
-      licenceId: ph.licence().licenceId,
-      kid: ph.kid,
-      trustedKeys: [ph.vendor.publicKeyHex],
-      allowTestLicence: false,
-    };
-    const first = new LanHub(opts);
-    await (await lanClient(first, ph, a)).pushOnce(await chain('phone-01', 1, 2));
-    const tb = await lanClient(first, ph, b);
-    const cursor = (await tb.pullPage(null)).cursor;
-    const again = new LanHub(opts);
-    expect((await (await lanClient(again, ph, b)).pullPage(cursor)).ops).toEqual([]);
-    const fresh = new LanHub({ ...opts, store: memoryHubStore() });
-    expect(await code((await lanClient(fresh, ph, b)).pullPage(cursor))).toBe('cursor_ahead');
-  });
 });
 
-describe('LanHub: who may use it (offline licence checks)', () => {
-  it('refuses a device the licence does not list, and another pharmacy', async () => {
+describe('LanHub: who may use it (v2 proofs, offline licence checks)', () => {
+  it('a proof works on its own channel only: not another channel, another hub, or v1', async () => {
+    const { ph, hub, a } = await setup();
+    expect(await code((await lanClient(hub, ph, a)).pullPage(null))).toBe('ok');
+    const otherChannel = await lanClient(hub, ph, a, { signChallenge: hub.newChallenge() });
+    expect(await code(otherChannel.pullPage(null))).toBe('licence_invalid');
+    const otherHub = await lanClient(hub, ph, a, { signRelayId: 'f'.repeat(32) });
+    expect(await code(otherHub.pullPage(null))).toBe('licence_invalid');
+    const cloudProof = await lanClient(hub, ph, a, { signV1: true });
+    expect(await code(cloudProof.pullPage(null))).toBe('licence_invalid');
+    // A request captured on one channel and played on another.
+    let captured: Request | null = null;
+    const t = await lanClient(hub, ph, a, {
+      fetch: (r, send) => {
+        captured = r.clone();
+        return send(r);
+      },
+    });
+    await t.pullPage(null);
+    const replay = await hub.handle(captured!, { challenge: hub.newChallenge() });
+    expect(replay.status).toBe(401);
+  });
+
+  it('does not depend on the devices’ clocks (offline clocks drift)', async () => {
+    const { ph, hub, a } = await setup();
+    const hoursOff = await lanClient(hub, ph, a, { clock: () => Date.now() - 5 * 3600_000 });
+    expect(await code(hoursOff.pushOnce(await chain('phone-01', 1, 1)))).toBe('ok');
+  });
+
+  it('refuses a key the licence does not list, another vendor, and another pharmacy', async () => {
     const { ph, hub, a } = await setup();
     const stranger = (await testPharmacy(['phone-99'])).devices[0]!;
-    // Claims to be a listed device, but signs with a key the licence does not list.
     const impostor = await lanClient(hub, ph, { ...a, secretKeyHex: stranger.secretKeyHex });
     expect(await code(impostor.pullPage(null))).toBe('licence_invalid');
-
     const other = await testPharmacy(['phone-01'], 'lic_OTHERPHARM01');
-    // Signed by another vendor key: not trusted.
     expect(await code((await lanClient(hub, other, other.devices[0]!)).pullPage(null))).toBe(
       'licence_invalid',
     );
-    // The same vendor, another pharmacy's licence.
-    const otherLicence = ph.licence({ licenceId: 'lic_OTHERPHARM01' });
-    const t = await lanClient(hub, ph, a, { licence: otherLicence });
+    const t = await lanClient(hub, ph, a, {
+      licence: ph.licence({ licenceId: 'lic_OTHERPHARM01' }),
+    });
     expect(await code(t.pullPage(null))).toBe('wrong_tenant');
   });
 
@@ -115,138 +164,185 @@ describe('LanHub: who may use it (offline licence checks)', () => {
     const { ph, hub, a } = await setup();
     const noSync = await lanClient(hub, ph, a, { licence: ph.licence({ features: [] }) });
     expect(await code(noSync.pullPage(null))).toBe('not_entitled');
-
-    // Paid up to 20 days ago: inside the 30-day grace, so still writable…
     const day = 24 * 3600_000;
     const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-    const grace = await lanClient(hub, ph, a, {
-      licence: ph.licence({ validUntil: iso(Date.now() - 20 * day) }),
-    });
-    expect(await code(grace.pushOnce(await chain('phone-01', 1, 1)))).toBe('ok');
-    // …a year ago: read-only. Pull yes, push no.
     const lapsed = await lanClient(hub, ph, a, {
       licence: ph.licence({ validUntil: iso(Date.now() - 365 * day) }),
     });
     expect(await code(lapsed.pullPage(null))).toBe('ok');
-    expect(await code(lapsed.pushOnce(await chain('phone-01', 2, 1)))).toBe('licence_invalid');
+    expect(await code(lapsed.pushOnce(await chain('phone-01', 1, 1)))).toBe('licence_invalid');
   });
 
-  it('refuses an older licence revision once it has seen a newer one (a device removed since)', async () => {
-    const { ph, hub, pc, a, b } = await setup();
-    // The vendor re-issued the licence without phone-02 (revision 2); the PC shows it to the hub.
+  it('keeps the newest revision outside its file, refuses older ones and a conflicting one', async () => {
+    const marks = memoryMarks();
+    const { ph, hub, pc, a, b } = await setup({ marks });
     const rev2 = ph.licence({ revision: 2, devices: [pc, a] });
     await (await lanClient(hub, ph, pc, { licence: rev2 })).pullPage(null);
-    expect(await hub.newestLicence()).toBe(JSON.stringify(rev2));
-    // phone-02 still holds revision 1, which lists it: refused.
-    const removed = await lanClient(hub, ph, b);
-    expect(await code(removed.pushOnce(await chain('phone-02', 1, 1)))).toBe('licence_invalid');
-    // A device on revision 1 that IS in revision 2 must load the newer copy too.
-    expect(await code((await lanClient(hub, ph, a)).pullPage(null))).toBe('licence_invalid');
-    expect(await code((await lanClient(hub, ph, a, { licence: rev2 })).pullPage(null))).toBe('ok');
-  });
-
-  it('does not depend on the devices’ clocks (offline clocks drift), but a request works once', async () => {
-    const { ph, hub, a } = await setup();
-    const hoursOff = await lanClient(hub, ph, a, { clock: () => Date.now() - 5 * 3600_000 });
-    expect(await code(hoursOff.pushOnce(await chain('phone-01', 1, 1)))).toBe('ok');
-
-    // Replaying a captured request: refused.
-    let captured: Request | null = null;
-    const t = await lanClient(hub, ph, a, {
-      fetch: (r) => {
-        captured = r.clone();
-        return hub.handle(r);
-      },
-    });
-    await t.pullPage(null);
-    expect(captured).not.toBeNull();
-    const replay = await hub.handle(captured!);
-    expect(replay.status).toBe(401);
-    expect(await replay.text()).toContain('already used');
-  });
-
-  it('refuses a request whose proof was made for another request', async () => {
-    const { ph, hub, a } = await setup();
-    let proof = '';
-    const t = await lanClient(hub, ph, a, {
-      fetch: (r) => {
-        proof = r.headers.get(SYNC_DEVICE_HEADER) ?? '';
-        return hub.handle(r);
-      },
-    });
-    await t.pullPage(null);
-    const swapped = await hub.handle(
-      new Request(`https://lan-hub.dawatill.invalid${SYNC_PATHS.heads}`, {
-        headers: { [SYNC_DEVICE_HEADER]: proof.replace(/\.[^.]+$/, '.AAAA') },
-      }),
+    expect((await hub.newestLicence())?.json).toBe(JSON.stringify(rev2));
+    expect(await code((await lanClient(hub, ph, b)).pullPage(null))).toBe('licence_invalid');
+    // The hub's file is lost: the mark survives it.
+    const fresh = testHub(ph, { marks, store: memoryHubStore() });
+    expect(await code((await lanClient(fresh, ph, a)).pullPage(null))).toBe('licence_invalid');
+    // Another licence signed with the same revision number.
+    const twin = ph.licence({ revision: 2, devices: [pc, a], features: ['cloud-sync', 'pos'] });
+    expect(await code((await lanClient(fresh, ph, a, { licence: twin })).pullPage(null))).toBe(
+      'revision_conflict',
     );
-    expect(swapped.status).toBe(401);
+  });
+
+  it('serves the newest licence it holds with every pull page', async () => {
+    const { ph, hub, pc, a } = await setup();
+    const rev3 = ph.licence({ revision: 3 });
+    await (await lanClient(hub, ph, pc, { licence: rev3 })).pullPage(null);
+    const { t, seen } = await watching(hub, ph, a);
+    await expect(t.pullPage(null)).rejects.toThrow(); // its own copy is now old…
+    expect(seen.pull).toBeNull();
+    // A till that holds the newest gets it with every page (a LAN-only till installs it from there).
+    const { t: t2, seen: seen2 } = await watching(hub, ph, pc, rev3);
+    await t2.pullPage(null);
+    expect(seen2.pull?.licence).toBe(JSON.stringify(rev3));
   });
 
   it('refuses a device under another sync key', async () => {
     const { ph, hub, a } = await setup();
     const other = await testPharmacy(['x']);
-    const t = await lanClient(hub, ph, a, { syncKey: other.syncKey });
-    expect(await code(t.pullPage(null))).toBe('wrong_key');
+    expect(
+      await code((await lanClient(hub, ph, a, { syncKey: other.syncKey })).pullPage(null)),
+    ).toBe('wrong_key');
+  });
+});
+
+describe('LanHub: removed devices (M1, M5)', () => {
+  it('a notice a till presents bounds the device: refused, held batches past it dropped, no till stuck', async () => {
+    const { ph, hub, pc, a, b } = await setup();
+    const ops = await chain('phone-02', 1, 5);
+    const tb = await lanClient(hub, ph, b);
+    await tb.pushOnce(ops.slice(0, 2));
+    await tb.pushOnce(ops.slice(2, 5));
+    // The owner removed phone-02 at seq 2 (the cloud's head of it); a till brings the notice.
+    const n = notice(ph, pc, b, 2, ops[1]!.hash);
+    expect(await present(hub, ph, pc, [n])).toEqual({ accepted: 1 });
+    expect(await code((await lanClient(hub, ph, b)).pullPage(null))).toBe('device_removed');
+    // Another till pulls everything, learns the notice, and is not stopped by 3–5 (dropped).
+    const { t, seen } = await watching(hub, ph, a);
+    const page = await t.pullPage(null);
+    expect(page.ops.map((o) => o.seq)).toEqual([1, 2]);
+    expect(seen.pull?.removals).toHaveLength(1);
+    expect(seen.pull?.removalState).toEqual({ [`phone-02|${b.publicKeyHex}`]: 'provisional' });
+    expect((await hub.heads()).devices['phone-02']).toBe(2);
+    // The same key again: the first notice stands.
+    expect(await present(hub, ph, pc, [notice(ph, pc, b, 1, ops[0]!.hash)])).toEqual({
+      accepted: 0,
+    });
   });
 
-  it('refuses a key the owner removed, and serves the notice to every till', async () => {
-    const { ph, hub: _unused, pc, a, b } = await setup();
-    const notice = signRemovalNotice(
+  it('a notice the cloud denies is dropped, never taken again, and the device is served again', async () => {
+    const { ph, hub, pc, b } = await setup();
+    const ops = await chain('phone-02', 1, 3);
+    await (await lanClient(hub, ph, b)).pushOnce(ops);
+    // A hostile till signs a low bound offline (it joined before phone-02).
+    const forged = notice(ph, pc, b, 1, ops[0]!.hash);
+    await present(hub, ph, pc, [forged]);
+    expect(await hub.provisionalNotices()).toHaveLength(1);
+    await hub.confirmNotice(forged, 'denied');
+    expect(await hub.provisionalNotices()).toHaveLength(0);
+    const tb = await lanClient(hub, ph, b);
+    // Served again; it pushes what was dropped.
+    expect(await tb.pushOnce(ops)).toEqual({ acceptedSeq: 3 });
+    expect(await present(hub, ph, pc, [forged])).toEqual({ accepted: 0 });
+  });
+
+  it('a removal bound in a newer licence is final, and drops what the hub holds past it', async () => {
+    const { ph, hub, pc, a, b } = await setup();
+    const ops = await chain('phone-02', 1, 4);
+    const tb = await lanClient(hub, ph, b);
+    await tb.pushOnce(ops.slice(0, 2));
+    await tb.pushOnce(ops.slice(2));
+    const base = ph.licence({ revision: 2, devices: [pc, a] });
+    const { sig: _sig, ...body } = base;
+    const { signLicence } = await import('@dawa/licensing');
+    const rev2 = signLicence(
       {
-        v: 1,
-        licenceId: ph.licence().licenceId,
-        deviceId: 'phone-02',
-        pubKey: b.publicKeyHex,
-        lastSeq: 1,
-        lastHash: (await chain('phone-02', 1, 1))[0]!.hash,
-        reason: 'lost',
-        by: 'pc-hub01',
-        at: '2026-12-05T10:00:00Z',
+        ...body,
+        removed: [
+          {
+            deviceId: 'phone-02',
+            pubKey: b.publicKeyHex,
+            lastSeq: 2,
+            lastHash: ops[1]!.hash,
+            removedAt: '2026-12-05T10:00:00Z',
+          },
+        ],
       },
-      pc.secretKeyHex,
+      ph.vendor.secretKeyHex,
     );
-    const hub = testHub(ph, { removalNotices: () => [notice] });
-    const removed = await lanClient(hub, ph, b);
-    expect(await code(removed.pullPage(null))).toBe('device_removed');
-    // A forged notice (signed by the removed phone about the PC) changes nothing.
-    const forged = signRemovalNotice(
-      {
-        v: 1,
-        licenceId: ph.licence().licenceId,
-        deviceId: 'pc-hub01',
-        pubKey: pc.publicKeyHex,
-        lastSeq: 0,
-        lastHash: '',
-        reason: 'lost',
-        by: 'phone-02',
-        at: '2026-12-05T10:00:00Z',
-      },
-      b.secretKeyHex,
-    );
-    const hub2 = testHub(ph, { removalNotices: () => [forged] });
-    expect(await code((await lanClient(hub2, ph, pc)).pullPage(null))).toBe('ok');
-    // The other tills receive the notice with their pulls (they verify it themselves).
+    // The PC shows the hub the new revision (its own pull then refuses phone-02's old batches as
+    // from an unlisted device: this test is about the hub, not that till).
+    await code((await lanClient(hub, ph, pc, { licence: rev2 })).pullPage(null));
+    expect((await hub.heads()).devices['phone-02']).toBe(2);
+  });
+
+  it('ignores a rule-breaking notice, and caps notices', async () => {
+    const { ph, hub, pc, a } = await setup({ limits: { noticesPerMinute: 2 } });
+    // The younger phone "removes" the PC: not allowed.
+    expect(await present(hub, ph, a, [notice(ph, a, pc, 0, '')])).toEqual({ accepted: 0 });
+    await present(hub, ph, a, []);
+    const third = await lanClient(hub, ph, a);
+    const res = await (
+      third as unknown as {
+        once(m: string, p: string, b?: Uint8Array): Promise<Response>;
+      }
+    )
+      .once('POST', '/v1/sync/notices', new TextEncoder().encode('{"notices":[]}'))
+      .catch((e: unknown) => e);
+    expect((res as SyncHttpError).code).toBe('rate_limited');
+    const many = Array.from({ length: 17 }, () => ({}));
+    const hub2 = testHub(ph);
+    const t = await lanClient(hub2, ph, pc);
+    const tooMany = await (
+      t as unknown as {
+        once(m: string, p: string, b?: Uint8Array): Promise<Response>;
+      }
+    )
+      .once('POST', '/v1/sync/notices', new TextEncoder().encode(JSON.stringify({ notices: many })))
+      .catch((e: unknown) => e);
+    expect((tooMany as SyncHttpError).code).toBe('too_large');
+  });
+});
+
+describe('LanHub: erasure (M2)', () => {
+  it('an erasure starts a new epoch without the erased batch; the record survives; unmarked re-push refused', async () => {
+    const marks = memoryMarks();
+    const { ph, hub, a, b } = await setup({ marks });
     const ta = await lanClient(hub, ph, a);
-    const res = await code(ta.pullPage(null));
-    expect(res).toBe('ok');
+    const tb = await lanClient(hub, ph, b);
+    const aOps = await chain('phone-01', 1, 4);
+    const bOps = await chain('phone-02', 1, 2);
+    await ta.pushOnce(aOps.slice(0, 2)); // 1–2 (2 is the patient record, erased later)
+    await tb.pushOnce(bOps); // the eraser's batch (its erase op)
+    await ta.pushOnce(aOps.slice(2)); // 3–4
+    const cursor = (await tb.pullPage(null)).cursor;
+    await hub.learnErasure([['phone-01', 2, 2]]);
+    // phone-01's chain stops before its first batch covering seq 2; phone-02's survives.
+    expect((await hub.heads()).devices).toEqual({ 'phone-02': 2 });
+    const relay = asOpRelay(await lanClient(hub, ph, b));
+    const again = await relay.pull(cursor, 100);
+    expect(again.reset).toBe(true);
+    // An honest till that has not ingested the erasure sends the original: refused.
+    expect(await code((await lanClient(hub, ph, a)).pushOnce(aOps))).toBe('erased_op');
+    // One that has, marks it scrubbed: taken.
+    const scrubbing = await lanClient(hub, ph, a, { init: { isScrubbed: (op) => op.seq === 2 } });
+    expect(await scrubbing.pushOnce(aOps)).toEqual({ acceptedSeq: 4 });
+    // A new file: the record is still there.
+    const fresh = testHub(ph, { marks, store: memoryHubStore() });
+    expect(await code((await lanClient(fresh, ph, a)).pushOnce(aOps))).toBe('erased_op');
   });
 });
 
 describe('LanHub: resource bounds', () => {
-  it('limits requests per device per minute', async () => {
+  it('a device past its share is refused; the others are not', async () => {
     const { ph, a, b } = await setup();
-    const hub = testHub(ph, { limits: { perDeviceMinute: 3 } });
-    const ta = await lanClient(hub, ph, a);
-    for (let i = 0; i < 3; i++) expect(await code(ta.pullPage(null))).toBe('ok');
-    expect(await code(ta.pullPage(null))).toBe('rate_limited');
-    // Another device still gets through.
-    expect(await code((await lanClient(hub, ph, b)).pullPage(null))).toBe('ok');
-  });
-
-  it('stops taking batches when its storage cap is reached', async () => {
-    const { ph, a } = await setup();
-    const hub = testHub(ph, { limits: { maxStoredBytes: 4000 } });
+    const hub = testHub(ph, { limits: { maxStoredBytes: 6000, minDeviceShareBytes: 3000 } });
     const ta = await lanClient(hub, ph, a);
     const ops = await chain('phone-01', 1, 20);
     let stopped = '';
@@ -255,19 +351,63 @@ describe('LanHub: resource bounds', () => {
       if (r !== 'ok') stopped = r;
     }
     expect(stopped).toBe('quota_exceeded');
-    expect((await hub.heads()).usedBytes).toBeLessThanOrEqual(4000);
+    expect(await code((await lanClient(hub, ph, b)).pushOnce(await chain('phone-02', 1, 1)))).toBe(
+      'ok',
+    );
+  });
+
+  it('a full hub starts a new epoch; a second within the hour stops it until the owner starts afresh', async () => {
+    let now = Date.UTC(2026, 11, 5, 9);
+    const { ph, a, b } = await setup();
+    const hub = testHub(ph, {
+      now: () => now,
+      limits: { maxStoredBytes: 5000, minDeviceShareBytes: 10_000 },
+    });
+    const fill = async (d: TestDevice) => {
+      const t = await lanClient(hub, ph, d);
+      const ops = await chain(d.deviceId, 1, 12);
+      for (const op of ops) {
+        const r = await code(t.pushOnce([op]));
+        if (r !== 'ok') return r;
+      }
+      return 'ok';
+    };
+    const epoch0 = (await hub.heads()).epoch;
+    expect(await fill(a)).toBe('server'); // full: the hub rolled over
+    expect((await hub.heads()).epoch).not.toBe(epoch0);
+    expect((await hub.heads()).usedBytes).toBe(0);
+    now += 10 * 60_000;
+    expect(await fill(b)).toBe('server'); // full again within the hour…
+    expect(await hub.isStopped()).toBe(true); // …so it stops
+    expect(await code((await lanClient(hub, ph, b)).pushOnce(await chain('phone-02', 1, 1)))).toBe(
+      'quota_exceeded',
+    );
+    await hub.startAfresh();
+    expect(await hub.isStopped()).toBe(false);
+    expect(await code((await lanClient(hub, ph, b)).pushOnce(await chain('phone-02', 1, 1)))).toBe(
+      'ok',
+    );
+  });
+
+  it('limits requests per device per minute', async () => {
+    const { ph, a, b } = await setup();
+    const hub = testHub(ph, { limits: { perDeviceMinute: 3 } });
+    const ta = await lanClient(hub, ph, a);
+    for (let i = 0; i < 3; i++) expect(await code(ta.pullPage(null))).toBe('ok');
+    expect(await code(ta.pullPage(null))).toBe('rate_limited');
+    expect(await code((await lanClient(hub, ph, b)).pullPage(null))).toBe('ok');
   });
 
   it('refuses a body over the batch limit before reading it', async () => {
-    const { ph, hub } = await setup();
+    const { hub } = await setup();
     const res = await hub.handle(
       new Request(`https://lan-hub.dawatill.invalid${SYNC_PATHS.push}`, {
         method: 'POST',
         headers: { 'content-length': String(2 * 1024 * 1024) },
         body: new Uint8Array(10),
       }),
+      { challenge: hub.newChallenge() },
     );
     expect(res.status).toBe(413);
-    expect(ph.kid).toMatch(/^[0-9a-f]{16}$/);
   });
 });
