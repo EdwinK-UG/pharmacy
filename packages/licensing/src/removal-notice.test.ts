@@ -3,7 +3,9 @@ import { generateKeyPair } from './keys.js';
 import { verifyLicence } from './licence.js';
 import {
   mayRemoveDevice,
+  signRemovalAsk,
   signRemovalNotice,
+  verifyRemovalAsk,
   verifyRemovalNotice,
   type RemovalNoticeBody,
 } from './removal-notice.js';
@@ -131,5 +133,53 @@ describe('owner removal notices (ADR-026)', () => {
     );
     expect(more.removed).toHaveLength(1);
     expect(issueTestLicenceForDevice(phone, NOW + 40, next).removed).toEqual([]);
+  });
+
+  it('an ask to send everything and retire is signed, ruled and short-lived', () => {
+    const ask = (over: Record<string, unknown> = {}, secret = pcKeys.secretKeyHex) =>
+      signRemovalAsk(
+        {
+          v: 1,
+          kind: 'ask',
+          licenceId: licence.licenceId,
+          deviceId: phone.deviceId,
+          pubKey: phone.pubKey,
+          reason: 'broken',
+          by: pc.deviceId,
+          at: new Date(NOW).toISOString(),
+          until: new Date(NOW + 10 * 60_000).toISOString(),
+          ...over,
+        },
+        secret,
+      );
+    const a = ask();
+    expect(verifyRemovalAsk(a, licence, NOW + 1000)).toEqual({ ok: true, ask: a });
+    expect(verifyRemovalAsk(a, licence, NOW + 10 * 60_000)).toEqual({
+      ok: false,
+      reason: 'expired',
+    });
+    expect(verifyRemovalAsk({ ...a, deviceId: tab.deviceId }, licence, NOW)).toEqual({
+      ok: false,
+      reason: 'bad_signature',
+    });
+    // An unsigned "ask" (what a lying relay could send) is refused.
+    expect(verifyRemovalAsk({ removing: true }, licence, NOW)).toEqual({
+      ok: false,
+      reason: 'malformed',
+    });
+    // A newer device cannot ask an older one; an ask cannot last an hour.
+    expect(
+      verifyRemovalAsk(
+        ask(
+          { deviceId: pc.deviceId, pubKey: pc.pubKey, by: phone.deviceId },
+          phoneKeys.secretKeyHex,
+        ),
+        licence,
+        NOW,
+      ),
+    ).toEqual({ ok: false, reason: 'signer_is_newer' });
+    expect(
+      verifyRemovalAsk(ask({ until: new Date(NOW + 3600_000).toISOString() }), licence, NOW),
+    ).toEqual({ ok: false, reason: 'expired' });
   });
 });

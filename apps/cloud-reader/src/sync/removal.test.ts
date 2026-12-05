@@ -1,5 +1,10 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
-import { signRemovalNotice, type RemovalNoticeBody } from '@dawa/licensing';
+import {
+  signRemovalAsk,
+  signRemovalNotice,
+  verifyRemovalAsk,
+  type RemovalNoticeBody,
+} from '@dawa/licensing';
 import { createDeviceProof } from '@dawa/licensing';
 import {
   asOpRelay,
@@ -44,6 +49,27 @@ const notice = (over: Partial<RemovalNoticeBody> = {}): RemovalNoticeBody => ({
 });
 const signedBy = (secret: string, over: Partial<RemovalNoticeBody> = {}) =>
   signRemovalNotice(notice(over), secret);
+/** The PC's signed ask to the phone (or as given) to send everything and retire, for 10 minutes. */
+const askOf = (
+  now: number,
+  over: { deviceId?: string; pubKey?: string; by?: string } = {},
+  secret = device.secretKeyHex,
+) =>
+  signRemovalAsk(
+    {
+      v: 1,
+      kind: 'ask',
+      licenceId: TENANT,
+      deviceId: 'dev-2',
+      pubKey: device2.publicKeyHex,
+      reason: 'broken',
+      by: 'dev-1',
+      at: new Date(now).toISOString(),
+      until: new Date(now + 10 * 60_000).toISOString(),
+      ...over,
+    },
+    secret,
+  );
 
 /** A client whose pull answers can be rewritten (a relay that lies about what it holds). */
 function clientVia(
@@ -280,16 +306,31 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     };
     // Only an older device may ask, and only about a newer one.
     await expect(
-      phone.askToSend({ deviceId: 'dev-1', pubKey: device.publicKeyHex }),
+      phone.askToSend(
+        askOf(
+          rig.clock.now,
+          { deviceId: 'dev-1', pubKey: device.publicKeyHex, by: 'dev-2' },
+          device2.secretKeyHex,
+        ),
+      ),
     ).rejects.toMatchObject({ status: 403, code: 'removal_refused' });
-    const asked = await pc.askToSend({ deviceId: 'dev-2', pubKey: device2.publicKeyHex });
+    // An ask the PC signed, sent by the phone: refused (a device sends only its own).
+    await expect(phone.askToSend(askOf(rig.clock.now))).rejects.toMatchObject({
+      status: 403,
+      code: 'removal_refused',
+    });
+    const ask = askOf(rig.clock.now);
+    const asked = await pc.askToSend(ask);
     expect(asked).toEqual({ state: 'waiting', until: rig.clock.now + 10 * 60_000 });
     expect(await pc.removalStatus('dev-2')).toEqual(asked);
-    // The phone learns it on its next pull (the PC is not asked).
+    // The phone gets the signed ask on its next pull, and can verify it; the PC is not asked.
     await pull(phone);
-    expect(phone.removalRequested).toBe(true);
+    expect(phone.removalRequested).toEqual(ask);
+    expect(
+      verifyRemovalAsk(phone.removalRequested, JSON.parse(syncLicence()), rig.clock.now).ok,
+    ).toBe(true);
     await pull(pc);
-    expect(pc.removalRequested).toBe(false);
+    expect(pc.removalRequested).toBeNull();
     // The phone sends what it still held, then retires itself at its own head.
     const ops = await chain('dev-2', 1, 4, undefined, TENANT);
     expect(await asOpRelay(phone).push('dev-2', ops)).toEqual({ acceptedSeq: 4 });
@@ -302,7 +343,7 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     await phone.postRemoval(retired);
     // The PC sees it removed, with every op it sent; asking again says so too.
     expect(await pc.removalStatus('dev-2')).toEqual({ state: 'removed', notice: retired });
-    expect(await pc.askToSend({ deviceId: 'dev-2', pubKey: device2.publicKeyHex })).toEqual({
+    expect(await pc.askToSend(askOf(rig.clock.now))).toEqual({
       state: 'removed',
       notice: retired,
     });
@@ -313,13 +354,56 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     const rig = syncRig();
     const pc = await rig.client('dev-1', KEY);
     const phone = await rig.client('dev-2', KEY);
-    await pc.askToSend({ deviceId: 'dev-2', pubKey: device2.publicKeyHex });
+    await pc.askToSend(askOf(rig.clock.now));
     rig.clock.now += 10 * 60_000 + 1;
     expect(await pc.removalStatus('dev-2')).toEqual({ state: 'none' });
     for await (const page of phone.pull(null)) void page;
-    expect(phone.removalRequested).toBe(false);
+    expect(phone.removalRequested).toBeNull();
     const n = signedBy(device.secretKeyHex, { reason: 'broken' });
     expect((await pc.postRemoval(n)).duplicate).toBe(false);
     expect(await pc.removalStatus('dev-2')).toEqual({ state: 'removed', notice: n });
+  });
+
+  it('a removed device is told with the signed notice; status only for devices of the licence', async () => {
+    const rig = syncRig();
+    const pc = await rig.client('dev-1', KEY);
+    const phone = await rig.client('dev-2', KEY);
+    const n = signedBy(device.secretKeyHex);
+    await pc.postRemoval(n);
+    await expect(phone.heads()).rejects.toMatchObject({
+      status: 423,
+      code: 'device_removed',
+      notice: n,
+    });
+    await expect(pc.removalStatus('dev-not-ours')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('a till keeps the notices it verified: enforced after a restart even if the relay withholds them', async () => {
+    const rig = syncRig();
+    const phone = asOpRelay(await rig.client('dev-2', KEY));
+    const ops = await chain('dev-2', 1, 5, undefined, TENANT);
+    expect(await phone.push('dev-2', ops)).toEqual({ acceptedSeq: 5 });
+    const n = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
+    // First session: the till verifies the notice (as when a pull serves it) and hands it to be kept.
+    const kept: unknown[] = [];
+    const seen = await rig.client(
+      'dev-1',
+      KEY,
+      syncLicence(),
+      {},
+      { onNotice: (x) => kept.push(x) },
+    );
+    seen.applyRemovalNotices([n]);
+    expect(kept).toEqual([n]);
+    // After a restart, with the notice no longer served (a relay withholding it): still bounded.
+    const restarted = await rig.client('dev-1', KEY, syncLicence(), {}, { savedNotices: kept });
+    const pulling = async () => {
+      for await (const page of restarted.pull(null)) void page;
+    };
+    await expect(pulling()).rejects.toMatchObject({
+      name: 'SyncBatchError',
+      reason: { code: 'beyond_removal' },
+    });
+    expect(restarted.removalNotices()).toEqual([n]);
   });
 });

@@ -9,6 +9,8 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import {
   generateDeviceKeyPair,
+  signRemovalAsk,
+  signRemovalNotice,
   verifyLicence,
   verifyRemovalNotice,
   TEST_PUBLIC_KEY_HEX,
@@ -18,12 +20,23 @@ import { issueTestLicenceForDevice } from '@dawa/licensing/test-issuer';
 import { MemoryRelay, type HeadsResponse } from '@dawa/sync';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  keepRemovalAsk,
+  onRemovedMark,
+  pendingRemovalAsks,
+  RelayBehindError,
   removalOutcomeText,
   removeDeviceFlow,
   sendRemovalNotice,
   type RemovalFlowApi,
 } from './remove-device.js';
-import { getSyncStatus, OWNER_REMOVED_MESSAGE, SyncService } from './service.js';
+import {
+  getSyncStatus,
+  OWNER_REMOVED_MESSAGE,
+  SyncService,
+  UNPROVEN_REMOVAL_MESSAGE,
+} from './service.js';
+import { setCartOpen } from './activity.js';
+import { heldBeyondRemoval } from './heads.js';
 import { removeTestDevice } from './test-join.js';
 
 const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
@@ -52,6 +65,25 @@ function heads(seq: number): HeadsResponse {
     quotaBytes: 1,
   };
 }
+
+/** The PC's signed ask to the phone (or as given) to send everything and retire. */
+const askFor = (over: Record<string, unknown> = {}, secret = pcKeys.secretKeyHex) =>
+  signRemovalAsk(
+    {
+      v: 1,
+      kind: 'ask',
+      licenceId: licence.licenceId,
+      deviceId: phone.deviceId,
+      pubKey: phone.pubKey,
+      reason: 'broken',
+      by: pc.deviceId,
+      at: new Date(NOW).toISOString(),
+      until: new Date(NOW + 10 * 60_000).toISOString(),
+      ...over,
+    },
+    secret,
+  );
+const clock = () => NOW + 1000;
 
 const boundError = (high: number) =>
   Object.assign(new Error('moved'), { code: 'removal_bound', high, highHash: h(high) });
@@ -105,30 +137,69 @@ async function ledger(deviceId: string) {
 }
 
 describe('a device the owner removed', () => {
-  it('says it was removed (not paused, not a licence problem)', async () => {
+  const refusedAsRemoved = (notice?: unknown) => (): never => {
+    throw Object.assign(new Error('This device was removed from the pharmacy.'), {
+      name: 'SyncHttpError',
+      status: 423,
+      code: 'device_removed',
+      ...(notice !== undefined ? { notice } : {}),
+    });
+  };
+  async function afterRefusal(notice?: unknown) {
     const ph = await ledger(phone.deviceId);
+    const marks: number[] = [];
+    const off = onRemovedMark(() => marks.push(1));
     try {
-      const removed = (): never => {
-        throw Object.assign(new Error('This device was removed from the pharmacy.'), {
-          name: 'SyncHttpError',
-          status: 423,
-          code: 'device_removed',
-        });
-      };
+      const refuse = refusedAsRemoved(notice);
       const sync = new SyncService({
         ...ph,
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
-        relay: { relayId: 'cloud:test', kind: 'cloud', push: removed, pull: removed },
+        signed: licence,
+        relay: { relayId: 'cloud:test', kind: 'cloud', push: refuse, pull: refuse },
         manual: true,
       });
       sync.start();
       await sync.run();
-      expect(getSyncStatus().block?.message).toBe(OWNER_REMOVED_MESSAGE);
+      const message = getSyncStatus().block?.message;
       sync.stop();
+      return { message, locked: marks.length > 0 };
     } finally {
+      off();
       await ph.db.destroy();
     }
+  }
+  const removing = (over: Record<string, unknown> = {}, secret = pcKeys.secretKeyHex) =>
+    signRemovalNotice(
+      {
+        v: 1,
+        licenceId: licence.licenceId,
+        deviceId: phone.deviceId,
+        pubKey: phone.pubKey,
+        lastSeq: 3,
+        lastHash: h(3),
+        reason: 'lost',
+        by: pc.deviceId,
+        at: new Date(NOW).toISOString(),
+        ...over,
+      },
+      secret,
+    );
+
+  it('locks only on a signed notice for its own key (M1)', async () => {
+    expect(await afterRefusal(removing())).toEqual({
+      message: OWNER_REMOVED_MESSAGE,
+      locked: true,
+    });
+  });
+
+  it('a lying relay cannot lock it: a bare 423, a forged notice, or one for another key (M1)', async () => {
+    const unproven = { message: UNPROVEN_REMOVAL_MESSAGE, locked: false };
+    expect(await afterRefusal()).toEqual(unproven);
+    // Signed by the phone itself, claiming the PC removed it.
+    expect(await afterRefusal(removing({}, phoneKeys.secretKeyHex))).toEqual(unproven);
+    // A real notice, but for this device id under another key.
+    expect(await afterRefusal(removing({ pubKey: 'e'.repeat(64) }))).toEqual(unproven);
   });
 
   it('a retirement is refused while changes wait to be sent (offline): nothing is lost', async () => {
@@ -155,11 +226,12 @@ describe('a device the owner removed', () => {
         ...ph,
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
+        signed: licence,
         relay: { relayId: 'cloud:test', kind: 'cloud', push: offline, pull: offline, removeDevice },
         manual: true,
       });
       sync.start();
-      await expect(sync.retire(phone.pubKey)).rejects.toThrow(/1 change is not sent yet/);
+      await expect(sync.retire()).rejects.toThrow(/1 change is not sent yet/);
       expect(removeDevice).not.toHaveBeenCalled();
       sync.stop();
     } finally {
@@ -184,14 +256,21 @@ describe('retiring this device', () => {
       const relay = new MemoryRelay();
       const order: string[] = [];
       const view = relay.view(phone.deviceId);
-      const removeDevice = vi.fn((target: { deviceId: string; pubKey: string }, reason: string) => {
-        order.push(`remove:${target.deviceId}:${reason}`);
-        return Promise.resolve({ deviceId: target.deviceId } as RemovalNotice);
-      });
+      const removeDevice = vi.fn(
+        (
+          target: { deviceId: string; pubKey: string },
+          reason: string,
+          heads?: { own?: { seq: number; hash: string } },
+        ) => {
+          order.push(`remove:${target.deviceId}:${reason}:${String(heads?.own?.seq)}`);
+          return Promise.resolve({ deviceId: target.deviceId } as RemovalNotice);
+        },
+      );
       const sync = new SyncService({
         ...ph,
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
+        signed: licence,
         relay: {
           ...view,
           relayId: view.relayId,
@@ -206,8 +285,9 @@ describe('retiring this device', () => {
         manual: true,
       });
       sync.start();
-      await sync.retire(phone.pubKey);
-      expect(order).toEqual(['push:1', `remove:${phone.deviceId}:retired`]);
+      await sync.retire();
+      // Bounded at its OWN last change (seq 1 in its ledger), not at what a relay says.
+      expect(order).toEqual(['push:1', `remove:${phone.deviceId}:retired:1`]);
       expect(await sync.engine.pendingCount()).toBe(0);
       sync.stop();
     } finally {
@@ -359,7 +439,8 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
         ...ph,
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
-        licence: { devices: [{ deviceId: phone.deviceId, pubKey: phone.pubKey }] },
+        signed: licence,
+        now: clock,
         relay: {
           relayId: view.relayId,
           kind: view.kind,
@@ -369,7 +450,7 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
           },
           pull: (c, l, o) => view.pull(c, l, o),
           removeDevice,
-          removalRequested: () => true,
+          removalRequested: () => askFor(),
         },
         manual: true,
       });
@@ -403,7 +484,8 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
         ...ph,
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
-        licence: { devices: [{ deviceId: phone.deviceId, pubKey: phone.pubKey }] },
+        signed: licence,
+        now: clock,
         relay: {
           relayId: view.relayId,
           kind: view.kind,
@@ -422,7 +504,7 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
                 ctx,
               );
             }
-            return true;
+            return askFor();
           },
         },
         manual: true,
@@ -436,6 +518,214 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
       sync.stop();
     } finally {
       await ph.db.destroy();
+    }
+  });
+
+  async function askedWith(
+    ask: unknown,
+    opts: { cart?: boolean; removed?: RemovalNotice[] } = {},
+  ): Promise<number> {
+    const ph = await ledger(phone.deviceId);
+    try {
+      const view = new MemoryRelay().view(phone.deviceId);
+      const removeDevice = vi.fn(() => Promise.resolve(note('retired')));
+      const sync = new SyncService({
+        ...ph,
+        deviceId: phone.deviceId,
+        licenceId: licence.licenceId,
+        signed: licence,
+        now: clock,
+        relay: {
+          relayId: view.relayId,
+          kind: view.kind,
+          push: (d, ops) => view.push(d, ops),
+          pull: (c, l, o) => view.pull(c, l, o),
+          removeDevice,
+          removalRequested: () => ask,
+          removalNotices: () => opts.removed ?? [],
+        },
+        manual: true,
+      });
+      setCartOpen(opts.cart ?? false);
+      sync.start();
+      await sync.run();
+      sync.stop();
+      return removeDevice.mock.calls.length;
+    } finally {
+      setCartOpen(false);
+      await ph.db.destroy();
+    }
+  }
+
+  it('a lying relay cannot make a till retire: a bare flag, a forged or ruled-out ask (M1)', async () => {
+    expect(await askedWith(askFor())).toBe(1);
+    expect(await askedWith(true)).toBe(0);
+    expect(await askedWith({ ...askFor(), reason: 'replaced' })).toBe(0);
+    // Signed by the phone itself (a device may not ask itself; it retires by its own hand).
+    expect(await askedWith(askFor({ by: phone.deviceId }, phoneKeys.secretKeyHex))).toBe(0);
+    // Expired.
+    expect(
+      await askedWith(
+        askFor({
+          at: new Date(NOW - 20 * 60_000).toISOString(),
+          until: new Date(NOW - 10 * 60_000).toISOString(),
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  it('never retires the last device, nor with a cart open (the next round does)', async () => {
+    // The PC is removed already: the phone is the last device, so it stays whatever it is asked.
+    const pcGone = { deviceId: pc.deviceId, pubKey: pc.pubKey } as RemovalNotice;
+    expect(await askedWith(askFor(), { removed: [pcGone] })).toBe(0);
+    expect(await askedWith(askFor(), { cart: true })).toBe(0);
+  });
+});
+
+describe("the bound is never the relay's word alone (M2)", () => {
+  const transport = (
+    seq: number,
+    post = vi.fn((n: RemovalNotice) => Promise.resolve({ notice: n, duplicate: false })),
+  ) => ({
+    heads: () => Promise.resolve(heads(seq)),
+    postRemoval: post,
+  });
+
+  it('retiring: signed at its own last change, and not at all if the relay holds less', async () => {
+    const base = {
+      licenceId: licence.licenceId,
+      by: phone.deviceId,
+      secretKeyHex: phoneKeys.secretKeyHex,
+      target: { deviceId: phone.deviceId, pubKey: phone.pubKey },
+      reason: 'retired' as const,
+      now: () => NOW,
+      own: { seq: 120, hash: h(120) },
+    };
+    const notice = await sendRemovalNotice({ ...base, transport: transport(120) });
+    expect(notice).toMatchObject({ lastSeq: 120, lastHash: h(120) });
+    const post = vi.fn();
+    await expect(
+      sendRemovalNotice({ ...base, transport: transport(80, post) }),
+    ).rejects.toBeInstanceOf(RelayBehindError);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('removing another: a relay head below what this ledger holds of it is refused', async () => {
+    const base = {
+      licenceId: licence.licenceId,
+      by: pc.deviceId,
+      secretKeyHex: pcKeys.secretKeyHex,
+      target: { deviceId: phone.deviceId, pubKey: phone.pubKey },
+      reason: 'lost' as const,
+      now: () => NOW,
+      localView: { seq: 5, hash: h(5) },
+    };
+    await expect(sendRemovalNotice({ ...base, transport: transport(3) })).rejects.toBeInstanceOf(
+      RelayBehindError,
+    );
+    // The same seq with another op there (a fork) too.
+    await expect(
+      sendRemovalNotice({
+        ...base,
+        localView: { seq: 3, hash: 'f'.repeat(64) },
+        transport: transport(3),
+      }),
+    ).rejects.toBeInstanceOf(RelayBehindError);
+    expect((await sendRemovalNotice({ ...base, transport: transport(7) })).lastSeq).toBe(7);
+    // The relay's 409 head is checked the same way.
+    const lowAgain = vi.fn(() => Promise.reject(boundError(4)));
+    await expect(
+      sendRemovalNotice({
+        ...base,
+        transport: { heads: () => Promise.resolve(heads(6)), postRemoval: lowAgain },
+      }),
+    ).rejects.toBeInstanceOf(RelayBehindError);
+  });
+});
+
+describe('kept notices and the record of a removal (S1, S2)', () => {
+  it('changes held beyond a kept notice are counted although the device is still listed', async () => {
+    const other = await ledger('dev-web-tab00001');
+    try {
+      for (const b of ['Sim A', 'Sim B', 'Sim C']) {
+        await other.bus.dispatch(
+          { type: 'product.upserted', payload: { productId: 'p1', fields: { brandName: b } } },
+          {
+            tenantId: 'ten-local',
+            branchId: 'br-main',
+            deviceId: 'dev-web-tab00001',
+            actorUserId: 'usr-1',
+          },
+        );
+      }
+      const held = await heldBeyondRemoval(
+        other.db as never,
+        { devices: [{ deviceId: 'dev-web-tab00001' }] },
+        [{ deviceId: 'dev-web-tab00001', lastSeq: 1, lastHash: '' }],
+      );
+      expect(held).toEqual([{ deviceId: 'dev-web-tab00001', count: 2 }]);
+    } finally {
+      await other.db.destroy();
+    }
+  });
+
+  it('an ask this device sent is recorded once the removal is seen, then forgotten', async () => {
+    const p = await ledger(pc.deviceId);
+    try {
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: pc.deviceId,
+        actorUserId: 'usr-owner',
+      };
+      await keepRemovalAsk(p.db, {
+        deviceId: phone.deviceId,
+        pubKey: phone.pubKey,
+        reason: 'broken',
+        ctx,
+        until: NOW + 3600_000,
+      });
+      const view = new MemoryRelay().view(pc.deviceId);
+      let seen: RemovalNotice[] = [];
+      const sync = new SyncService({
+        ...p,
+        deviceId: pc.deviceId,
+        signed: licence,
+        now: clock,
+        relay: {
+          relayId: view.relayId,
+          kind: view.kind,
+          push: (d, ops) => view.push(d, ops),
+          pull: (c, l, o) => view.pull(c, l, o),
+          removalNotices: () => seen,
+        },
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      expect(await pendingRemovalAsks(p.db)).toHaveLength(1);
+      seen = [
+        {
+          deviceId: phone.deviceId,
+          pubKey: phone.pubKey,
+          reason: 'retired',
+          lastSeq: 4,
+          at: new Date(NOW).toISOString(),
+        } as RemovalNotice,
+      ];
+      await sync.run();
+      const rows = await p.db
+        .selectFrom('ops')
+        .select(['type', 'payload', 'actor_user_id'])
+        .where('type', '=', 'sync.device_removed')
+        .execute();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.actor_user_id).toBe('usr-owner');
+      expect(JSON.parse(rows[0]?.payload ?? '{}')).toMatchObject({ reason: 'broken', lastSeq: 4 });
+      expect(await pendingRemovalAsks(p.db)).toEqual([]);
+      sync.stop();
+    } finally {
+      await p.db.destroy();
     }
   });
 });

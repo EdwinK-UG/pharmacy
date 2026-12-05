@@ -134,3 +134,88 @@ export function verifyRemovalNotice(
   const may = mayRemoveDevice(licence, notice.by, notice, notice.reason);
   return may.ok ? { ok: true, notice } : may;
 }
+
+/**
+ * The owner's ask to a broken or replaced device: send everything you hold, then retire (ADR-026,
+ * "sync first, then remove"). Signed by the asking device (after the owner PIN there), so the relay
+ * cannot make a till retire itself: the target checks the signature, the who-may-remove rule and
+ * the expiry before it does anything.
+ */
+export const REMOVAL_ASK_PREFIX = 'dawa-removal-ask-v1\n';
+/** An ask lasts at most this long (the remover waits 10 minutes; some slack for clocks). */
+export const REMOVAL_ASK_MAX_MS = 15 * 60_000;
+
+export const RemovalAskBodySchema = z
+  .object({
+    v: z.literal(1),
+    kind: z.literal('ask'),
+    licenceId: z.string().min(1).max(100),
+    deviceId: z.string().min(1).max(100),
+    pubKey: hex32,
+    reason: z.enum(['broken', 'replaced']),
+    by: z.string().min(1).max(100),
+    at: z.string().datetime({ offset: true }),
+    until: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type RemovalAskBody = z.infer<typeof RemovalAskBodySchema>;
+export const RemovalAskSchema = RemovalAskBodySchema.extend({
+  sig: z.string().min(1).max(200),
+}).strict();
+export type RemovalAsk = z.infer<typeof RemovalAskSchema>;
+
+function askBytes(body: RemovalAskBody): Uint8Array {
+  return new TextEncoder().encode(`${REMOVAL_ASK_PREFIX}${canonicalJson(body)}`);
+}
+
+export function signRemovalAsk(body: RemovalAskBody, secretKeyHex: string): RemovalAsk {
+  const parsed = RemovalAskBodySchema.parse(body);
+  return { ...parsed, sig: toBase64Url(signBytes(secretKeyHex, askBytes(parsed))) };
+}
+
+export type RemovalAskResult =
+  | { ok: true; ask: RemovalAsk }
+  | {
+      ok: false;
+      reason:
+        | 'malformed'
+        | 'wrong_licence'
+        | 'bad_signature'
+        | 'expired'
+        | Exclude<RemovalCheck, { ok: true }>['reason'];
+    };
+
+/**
+ * Checks an ask: well formed, for this licence, signed by the listed key of `by`, allowed by the
+ * who-may-remove rule (no wait: only a device added before the target, or at the same time), not
+ * expired at `nowMs` and not longer than `REMOVAL_ASK_MAX_MS`.
+ */
+export function verifyRemovalAsk(
+  input: unknown,
+  licence: Pick<Licence, 'licenceId' | 'devices'>,
+  nowMs: number,
+): RemovalAskResult {
+  const parsed = RemovalAskSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, reason: 'malformed' };
+  const ask = parsed.data;
+  if (ask.licenceId !== licence.licenceId) return { ok: false, reason: 'wrong_licence' };
+  const signer = licence.devices.find((d) => d.deviceId === ask.by);
+  if (!signer) return { ok: false, reason: 'signer_not_listed' };
+  const { sig, ...body } = ask;
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = fromBase64Url(sig);
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (!verifyBytes(signer.pubKey, askBytes(body), sigBytes)) {
+    return { ok: false, reason: 'bad_signature' };
+  }
+  const at = Date.parse(ask.at);
+  const until = Date.parse(ask.until);
+  if (!(until > at) || until - at > REMOVAL_ASK_MAX_MS || nowMs >= until) {
+    return { ok: false, reason: 'expired' };
+  }
+  const may = mayRemoveDevice(licence, ask.by, ask, ask.reason);
+  return may.ok ? { ok: true, ask } : may;
+}

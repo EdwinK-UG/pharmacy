@@ -9,7 +9,12 @@ import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
 import { Banner, Button, Modal } from '../ui/components.js';
-import { REMOVAL_REASON_TEXT, removalOutcomeText, removeDeviceFlow } from './remove-device.js';
+import {
+  REMOVAL_GRACE_MS,
+  REMOVAL_REASON_TEXT,
+  removalOutcomeText,
+  removeDeviceFlow,
+} from './remove-device.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
 
@@ -132,11 +137,27 @@ export function RemoveDeviceModal({
         }),
         ctx,
       );
+      if (reason !== 'lost') {
+        // Kept until the outcome is seen: the removal is recorded by this device's sync even if
+        // this dialog is closed during the wait.
+        await service.rememberRemovalAsk({
+          deviceId: target.deviceId,
+          pubKey: target.pubKey,
+          reason,
+          ctx: {
+            tenantId: ctx.tenantId,
+            branchId: ctx.branchId,
+            deviceId: ctx.deviceId,
+            actorUserId: ctx.actorUserId,
+          },
+          until: Date.now() + REMOVAL_GRACE_MS + 60 * 60_000,
+        });
+      }
       // Sync first, then remove (the owner's rule): see `removeDeviceFlow`.
       const { notice, outcome } = await removeDeviceFlow({
         api: {
           syncNow: () => service.run(),
-          askToSend: (t) => service.askToSend(t),
+          askToSend: (t, r, until) => service.askToSend(t, r, until),
           removalStatus: (id) => service.removalStatus(id),
           removeNow: (t, r) => service.removeDevice(t, r),
         },
@@ -148,11 +169,15 @@ export function RemoveDeviceModal({
       });
       setProgress(null);
       let note = '';
-      try {
-        // The owner's reason is recorded, even when the device retired itself on being asked.
-        await bus.dispatch(removedOp({ ...notice, reason }), ctx);
-      } catch (e) {
-        note = ` (It is removed, but the record of it could not be written here: ${e instanceof Error ? e.message : String(e)})`;
+      if (reason === 'lost') {
+        try {
+          await bus.dispatch(removedOp({ ...notice, reason }), ctx);
+        } catch (e) {
+          note = ` (It is removed, but the record of it could not be written here: ${e instanceof Error ? e.message : String(e)})`;
+        }
+      } else {
+        // Recorded by sync from the kept ask (the owner's reason, the notice's bound).
+        await service.run();
       }
       await testBuildFollowUp(licence, notice, install);
       setDone(`${removalOutcomeText(outcome)}${note}`);
@@ -294,7 +319,7 @@ export function RetireDeviceModal({
         },
         ctx,
       );
-      const notice = await service.retire(self.pubKey);
+      const notice = await service.retire();
       // The app now shows the "retired" screen; on a TEST build the licence follows by itself.
       await testBuildFollowUp(licence, notice, undefined);
     } catch (e) {

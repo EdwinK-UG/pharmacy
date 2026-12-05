@@ -5,6 +5,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLicence } from '../licence/context.js';
+import { getDeviceKeys } from '../licence/device.js';
 import { onRemovedMark, readRemovedMark } from './remove-device.js';
 
 export function RemovedGate({ children }: { children: ReactNode }) {
@@ -13,7 +14,11 @@ export function RemovedGate({ children }: { children: ReactNode }) {
   const [tick, setTick] = useState(0);
   useEffect(() => onRemovedMark(() => setTick((n) => n + 1)), []);
   void tick;
-  const mark = licenceId && deviceId ? readRemovedMark(licenceId, deviceId) : null;
+  // Keyed by this device's key: a device set up afresh (a new key) is not held by an old mark.
+  const mark =
+    licenceId && deviceId
+      ? readRemovedMark(licenceId, deviceId, getDeviceKeys().publicKeyHex)
+      : null;
   if (!mark) return <>{children}</>;
   return (
     <div className="ds-fullscreen" data-testid="device-removed-screen">
@@ -38,7 +43,8 @@ export function RemovedGate({ children }: { children: ReactNode }) {
           </p>
         )}
         <p>
-          Its records stay on it. To use it for the pharmacy again, ask DawaTill to add it back.
+          Its records stay on it. It cannot rejoin as it is: to use it for the pharmacy again,
+          DawaTill sets it up afresh as a new device.
         </p>
       </div>
     </div>

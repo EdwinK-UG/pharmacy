@@ -19,7 +19,7 @@ import {
   TEST_KEY_ID,
   verifyDeviceProof,
   verifyLicence,
-  mayRemoveDevice,
+  verifyRemovalAsk,
   verifyRemovalNotice,
   type Licence,
 } from '@dawa/licensing';
@@ -113,7 +113,7 @@ function reply(status: number, body: unknown): Response {
   });
 }
 const failure = (
-  f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'highHash' | 'head'>,
+  f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'highHash' | 'head' | 'notice'>,
 ): Response =>
   reply(f.status, {
     error: {
@@ -122,6 +122,7 @@ const failure = (
       ...(f.high !== undefined ? { high: f.high } : {}),
       ...(f.highHash !== undefined ? { highHash: f.highHash } : {}),
       ...(f.head !== undefined ? { head: f.head } : {}),
+      ...(f.notice !== undefined ? { notice: f.notice } : {}),
     },
   });
 /** Plain words for a refused removal notice. */
@@ -310,12 +311,15 @@ export class TenantSync {
     // Removed by the owner in the app (a signed notice, ADR-026): refused for good, so its bound
     // stays put. Only that key: the vendor may add the device back with a new one.
     const pubKey = who.licence.devices.find((d) => d.deviceId === device)?.pubKey;
-    if (await core.removedKey(device, pubKey)) {
-      return refuse(
-        423,
-        'device_removed',
-        'This device was removed from the pharmacy. It can no longer sync.',
-      );
+    const removedBy = await core.removalNoticeOf(device, pubKey);
+    if (removedBy !== null) {
+      // With the signed notice: the till locks only once it has verified it for its own key.
+      return failure({
+        status: 423,
+        code: 'device_removed',
+        message: 'This device was removed from the pharmacy. It can no longer sync.',
+        notice: JSON.parse(removedBy) as unknown,
+      });
     }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
@@ -369,11 +373,13 @@ export class TenantSync {
       // The owners' removal notices ride along (a few at most): every till enforces them. A device
       // the owner asked to send everything before its removal is told so here too.
       const removals = (await core.removalNotices()).map((j) => JSON.parse(j) as unknown);
-      const removing = await core.removalAsked(device, pubKey, now);
+      // The signed ask itself: the till verifies it before it does anything (never on a flag).
+      const asked = await core.removalAsked(device, pubKey, now);
+      const removing = asked === null ? null : (JSON.parse(asked) as unknown);
       return reply(200, {
         ...r,
         ...(removals.length > 0 ? { removals } : {}),
-        ...(removing ? { removing: true } : {}),
+        ...(removing !== null ? { removing } : {}),
       });
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
@@ -423,15 +429,20 @@ export class TenantSync {
     if (op === 'removal/ask' && request.method === 'POST') {
       // "Sync first, then remove" (ADR-026): the owner asks a broken or replaced device to send
       // everything, then retire itself. Same rule as a removal: only a device added after this one.
-      const req = jsonOf(body) as { deviceId?: unknown; pubKey?: unknown } | null;
-      const target =
-        req && typeof req.deviceId === 'string' && typeof req.pubKey === 'string'
-          ? { deviceId: req.deviceId, pubKey: req.pubKey }
-          : null;
-      if (!target) return refuse(400, 'invalid_request', 'Name the device to remove');
-      const may = mayRemoveDevice(who.licence, device, target, 'broken');
-      if (!may.ok) return refuse(403, 'removal_refused', removalRefusal(may.reason));
-      const r = await core.askRemoval(target, device, now);
+      // The ask is signed by this device; the target checks it again before it retires.
+      const v = verifyRemovalAsk(jsonOf(body), who.licence, now);
+      if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
+      if (v.ask.by !== device) {
+        return refuse(403, 'removal_refused', 'A device sends only the asks it signed');
+      }
+      const target = { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey };
+      const r = await core.askRemoval(
+        target,
+        device,
+        JSON.stringify(v.ask),
+        Date.parse(v.ask.until),
+        now,
+      );
       if (r.state === 'waiting') this.tellRemoving(target.deviceId, now);
       return reply(
         200,
@@ -442,6 +453,10 @@ export class TenantSync {
       const req = jsonOf(body) as { deviceId?: unknown } | null;
       if (!req || typeof req.deviceId !== 'string') {
         return refuse(400, 'invalid_request', 'Name the device');
+      }
+      // Only about a device of this pharmacy's licence.
+      if (!who.licence.devices.some((d) => d.deviceId === req.deviceId)) {
+        return refuse(404, 'not_found', 'No such device on this licence');
       }
       const r = await core.removalState(req.deviceId, now);
       return reply(

@@ -83,10 +83,20 @@ export async function heldBeyondRemoval(
     devices: ReadonlyArray<{ deviceId: string }>;
     removed?: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }>;
   },
+  /**
+   * The owners' verified removal notices (ADR-026): the device is still listed (the vendor has
+   * not re-issued the licence yet), but its key is bounded all the same.
+   */
+  notices: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }> = [],
 ): Promise<Array<{ deviceId: string; count: number }>> {
   const out: Array<{ deviceId: string; count: number }> = [];
-  for (const r of licence.removed ?? []) {
-    if (licence.devices.some((d) => d.deviceId === r.deviceId)) continue;
+  const bounds = [
+    ...(licence.removed ?? []).filter(
+      (r) => !licence.devices.some((d) => d.deviceId === r.deviceId),
+    ),
+    ...notices.filter((n) => !(licence.removed ?? []).some((r) => r.deviceId === n.deviceId)),
+  ];
+  for (const r of bounds) {
     const rows = await db
       .selectFrom('ops')
       .select(['seq', 'hash'])

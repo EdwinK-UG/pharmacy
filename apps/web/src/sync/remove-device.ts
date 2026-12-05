@@ -5,7 +5,7 @@
  * changes. The vendor's licence revision (which frees the seat) follows.
  */
 import { signRemovalNotice, type RemovalNotice, type RemovalReason } from '@dawa/licensing';
-import type { HeadsResponse } from '@dawa/sync';
+import type { HeadsResponse, SyncEngine } from '@dawa/sync';
 
 export interface RemovalTransport {
   heads(): Promise<HeadsResponse>;
@@ -15,10 +15,31 @@ export interface RemovalTransport {
 /** How often a notice is signed again because the device sent more meanwhile. */
 const BOUND_ATTEMPTS = 3;
 
+/** A device's last change: its seq and hash (0 and '' when none). */
+export interface ChainHead {
+  seq: number;
+  hash: string;
+}
+
+/** The relay holds less of that device than this ledger does (it lies, or lost some). */
+export class RelayBehindError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RelayBehindError';
+  }
+}
+
 /**
- * Signs and sends the notice. Its bound is the cloud's head of that device; if the device sent
- * more before the notice arrived, the cloud answers with its new head (`removal_bound`) and the
- * notice is signed again with that, a few times at most. Anything else is thrown as is.
+ * Signs and sends the notice (ADR-026).
+ *
+ * - **Retiring this device** (`own`): the bound is this device's own last change, from its own
+ *   ledger, never the relay's word. The relay must hold exactly that (everything was sent); if it
+ *   reports anything else the notice is not signed.
+ * - **Removing another device**: the bound is the relay's head of it, but never below what this
+ *   ledger already holds of it (`localView`), nor a different op at that seq: a relay that lies
+ *   low would otherwise make every till refuse changes already received. If the device sent more
+ *   before the notice arrived, the relay answers with its new head (`removal_bound`) and the
+ *   notice is signed again with that (checked the same way), a few times at most.
  */
 export async function sendRemovalNotice(input: {
   transport: RemovalTransport;
@@ -29,10 +50,39 @@ export async function sendRemovalNotice(input: {
   target: { deviceId: string; pubKey: string };
   reason: RemovalReason;
   now: () => number;
+  /** Retiring this device: its own last change (its ledger). */
+  own?: ChainHead;
+  /** Removing another device: the last change of it this ledger holds (null: none). */
+  localView?: ChainHead | null;
 }): Promise<RemovalNotice> {
+  const self = input.target.deviceId === input.by;
+  if (self && !input.own) throw new Error("Retiring needs this device's own last change");
   const heads = await input.transport.heads();
-  let lastSeq = heads.devices[input.target.deviceId] ?? 0;
-  let lastHash = lastSeq > 0 ? (heads.hashes[input.target.deviceId] ?? '') : '';
+  const relay: ChainHead = {
+    seq: heads.devices[input.target.deviceId] ?? 0,
+    hash:
+      (heads.devices[input.target.deviceId] ?? 0) > 0
+        ? (heads.hashes[input.target.deviceId] ?? '')
+        : '',
+  };
+  const check = (h: ChainHead): ChainHead => {
+    if (self && input.own) {
+      if (h.seq !== input.own.seq || h.hash !== input.own.hash) {
+        throw new RelayBehindError(
+          'The cloud does not hold every change of this device yet. Press Sync now, then try again.',
+        );
+      }
+      return input.own;
+    }
+    const mine = input.localView;
+    if (mine && (h.seq < mine.seq || (h.seq === mine.seq && h.hash !== mine.hash))) {
+      throw new RelayBehindError(
+        'The cloud holds fewer of its changes than this device does. Nothing was removed. Try again later, or contact support.',
+      );
+    }
+    return h;
+  };
+  let bound = check(relay);
   for (let attempt = 1; ; attempt++) {
     const notice = signRemovalNotice(
       {
@@ -40,8 +90,8 @@ export async function sendRemovalNotice(input: {
         licenceId: input.licenceId,
         deviceId: input.target.deviceId,
         pubKey: input.target.pubKey,
-        lastSeq,
-        lastHash,
+        lastSeq: bound.seq,
+        lastHash: bound.hash,
         reason: input.reason,
         by: input.by,
         at: new Date(input.now()).toISOString(),
@@ -52,9 +102,10 @@ export async function sendRemovalNotice(input: {
       return (await input.transport.postRemoval(notice)).notice;
     } catch (e) {
       const err = e as { code?: unknown; high?: unknown; highHash?: unknown };
-      if (err.code !== 'removal_bound' || attempt >= BOUND_ATTEMPTS) throw e;
-      lastSeq = typeof err.high === 'number' ? err.high : 0;
-      lastHash = lastSeq > 0 && typeof err.highHash === 'string' ? err.highHash : '';
+      // Retiring: the relay's head is not ours to take; only another device's may move on.
+      if (self || err.code !== 'removal_bound' || attempt >= BOUND_ATTEMPTS) throw e;
+      const seq = typeof err.high === 'number' ? err.high : 0;
+      bound = check({ seq, hash: seq > 0 && typeof err.highHash === 'string' ? err.highHash : '' });
     }
   }
 }
@@ -65,6 +116,8 @@ const RETIRED_KEY = 'dawa.sync.removed';
 export interface RemovedMark {
   licenceId: string;
   deviceId: string;
+  /** The key that was removed: a device set up afresh (a new key) is not held by this mark. */
+  pubKey: string;
   /**
    * `retired`: this device retired itself; `removed`: the owner removed it from another device;
    * `removed_synced`: the owner removed it after it sent everything (broken or replaced).
@@ -73,12 +126,16 @@ export interface RemovedMark {
   at: string;
 }
 
-export function readRemovedMark(licenceId: string, deviceId: string): RemovedMark | null {
+export function readRemovedMark(
+  licenceId: string,
+  deviceId: string,
+  pubKey: string,
+): RemovedMark | null {
   try {
     const raw = localStorage.getItem(RETIRED_KEY);
     if (!raw) return null;
     const m = JSON.parse(raw) as RemovedMark;
-    return m.licenceId === licenceId && m.deviceId === deviceId ? m : null;
+    return m.licenceId === licenceId && m.deviceId === deviceId && m.pubKey === pubKey ? m : null;
   } catch {
     return null;
   }
@@ -133,10 +190,12 @@ const ANSWER_POLL_MS = 3_000;
 export interface RemovalFlowApi {
   /** A sync round: this device then holds every change the cloud has. */
   syncNow(): Promise<void>;
-  askToSend(target: {
-    deviceId: string;
-    pubKey: string;
-  }): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }>;
+  /** Signs and sends the ask (it lasts until `until`). */
+  askToSend(
+    target: { deviceId: string; pubKey: string },
+    reason: 'broken' | 'replaced',
+    until: number,
+  ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }>;
   removalStatus(
     deviceId: string,
   ): Promise<
@@ -184,7 +243,11 @@ export async function removeDeviceFlow(input: {
   input.onProgress(
     `Asking ${name} to send its last sales… (waiting up to ${String(Math.round((input.graceMs ?? REMOVAL_GRACE_MS) / 60_000))} minutes)`,
   );
-  const asked = await api.askToSend(target);
+  const asked = await api.askToSend(
+    target,
+    reason,
+    input.now() + (input.graceMs ?? REMOVAL_GRACE_MS),
+  );
   const until =
     asked.state === 'waiting'
       ? Math.min(asked.until, input.now() + (input.graceMs ?? REMOVAL_GRACE_MS))
@@ -215,4 +278,93 @@ export function removalOutcomeText(outcome: RemovalOutcome): string {
     default:
       return 'Removed. It can no longer sync. DawaTill will free its seat.';
   }
+}
+
+// ---------------------------------------------------------------- kept in the ledger (sync_local)
+
+type SyncLocalDb = ConstructorParameters<typeof SyncEngine>[0];
+
+const NOTICES_KEY = 'removal_notices';
+const ASKS_KEY = 'removal_asks';
+
+async function readJsonList(db: SyncLocalDb, key: string): Promise<unknown[]> {
+  const row = await db
+    .selectFrom('sync_local')
+    .select('value')
+    .where('key', '=', key)
+    .executeTakeFirst();
+  if (!row) return [];
+  try {
+    const v = JSON.parse(row.value) as unknown;
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeJsonList(db: SyncLocalDb, key: string, list: unknown[]): Promise<void> {
+  const value = JSON.stringify(list);
+  await db
+    .insertInto('sync_local')
+    .values({ key, value })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+    .execute();
+}
+
+/**
+ * The owners' removal notices this till verified, as kept (ADR-026): loaded when sync starts and
+ * verified again, so a relay that stops serving one cannot lift its bound after a restart.
+ */
+export function savedRemovalNotices(db: SyncLocalDb): Promise<unknown[]> {
+  return readJsonList(db, NOTICES_KEY);
+}
+
+export async function saveRemovalNotice(db: SyncLocalDb, notice: RemovalNotice): Promise<void> {
+  const list = await readJsonList(db, NOTICES_KEY);
+  const same = (n: unknown) => {
+    const x = n as { deviceId?: unknown; pubKey?: unknown };
+    return x.deviceId === notice.deviceId && x.pubKey === notice.pubKey;
+  };
+  if (list.some(same)) return;
+  await writeJsonList(db, NOTICES_KEY, [...list, notice]);
+}
+
+/**
+ * An ask this device sent (broken or replaced), kept until its outcome is seen, so the owner's
+ * removal is on the record even when the dialog was closed during the wait (ADR-026).
+ */
+export interface PendingRemovalAsk {
+  deviceId: string;
+  pubKey: string;
+  reason: 'broken' | 'replaced';
+  /** The owner's command context at the ask (who removed it). */
+  ctx: { tenantId: string; branchId: string; deviceId: string; actorUserId: string };
+  /** After this (ms) with no removal seen, it is dropped. */
+  until: number;
+}
+
+export async function pendingRemovalAsks(db: SyncLocalDb): Promise<PendingRemovalAsk[]> {
+  return (await readJsonList(db, ASKS_KEY)) as PendingRemovalAsk[];
+}
+
+export async function keepRemovalAsk(db: SyncLocalDb, ask: PendingRemovalAsk): Promise<void> {
+  const list = (await pendingRemovalAsks(db)).filter((a) => a.deviceId !== ask.deviceId);
+  await writeJsonList(db, ASKS_KEY, [...list, ask]);
+}
+
+export async function dropRemovalAsk(db: SyncLocalDb, deviceId: string): Promise<void> {
+  const list = (await pendingRemovalAsks(db)).filter((a) => a.deviceId !== deviceId);
+  await writeJsonList(db, ASKS_KEY, list);
+}
+
+/** A device's last change in this ledger (null: none). */
+export async function ledgerHeadOf(db: SyncLocalDb, deviceId: string): Promise<ChainHead | null> {
+  const row = await db
+    .selectFrom('ops')
+    .select(['seq', 'hash'])
+    .where('device_id', '=', deviceId)
+    .orderBy('seq', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return row ? { seq: Number(row.seq), hash: row.hash } : null;
 }

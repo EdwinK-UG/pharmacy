@@ -288,6 +288,8 @@ interface RemovalAskRow {
   pubKey: string;
   by: string;
   exp: number;
+  /** The signed ask (`signRemovalAsk`). */
+  json: string;
 }
 
 export type RemovalState =
@@ -295,8 +297,15 @@ export type RemovalState =
   | { state: 'waiting'; until: number }
   | { state: 'none' };
 
-const removedFail = (): Fail =>
-  fail(423, 'device_removed', 'This device was removed from the pharmacy. It can no longer sync.');
+/** 423 with the signed notice: the till locks only once it has verified it (never on the code). */
+const removedFail = (notice: string): Fail => ({
+  ...fail(
+    423,
+    'device_removed',
+    'This device was removed from the pharmacy. It can no longer sync.',
+  ),
+  notice: JSON.parse(notice) as unknown,
+});
 
 export type Fail = {
   ok: false;
@@ -307,6 +316,8 @@ export type Fail = {
   /** The hash of the device's op at `high` (so a till can check an overlap is its own chain). */
   highHash?: string;
   head?: string;
+  /** With `device_removed`: the signed notice that removed this key. */
+  notice?: unknown;
 };
 const fail = (
   status: number,
@@ -599,7 +610,8 @@ export class TenantSyncCore {
       }
       if (await this.rekeyFrozen(tx, meta, now)) return rekeyBusy();
       // The owner removed this key while the request was on its way: its bound must not move.
-      if (await this.removedKey(device, pubKey, tx)) return removedFail();
+      const gone = await tx.get<RemovalRow>(`X:${device}`);
+      if (gone && (pubKey === undefined || gone.pubKey === pubKey)) return removedFail(gone.json);
       const high = meta.heads[device] ?? 0;
       const highHash = meta.hashes?.[device];
       if (h.to <= high) {
@@ -1440,19 +1452,39 @@ export class TenantSyncCore {
   async askRemoval(
     target: { deviceId: string; pubKey: string },
     by: string,
+    /** The ask as the asking device signed it (the target verifies it before it acts). */
+    json: string,
+    until: number,
     now: number,
   ): Promise<RemovalState> {
     const held = await this.removalState(target.deviceId, now);
     if (held.state !== 'none') return held;
-    const exp = now + REMOVAL_GRACE_MS;
-    await this.store.put<RemovalAskRow>(`Y:${target.deviceId}`, { pubKey: target.pubKey, by, exp });
+    const exp = Math.min(until, now + REMOVAL_GRACE_MS + 5 * 60_000);
+    await this.store.put<RemovalAskRow>(`Y:${target.deviceId}`, {
+      pubKey: target.pubKey,
+      by,
+      exp,
+      json,
+    });
     return { state: 'waiting', until: exp };
   }
 
-  /** Is this device's key asked to send everything and retire (a live ask)? */
-  async removalAsked(device: string, pubKey: string | undefined, now: number): Promise<boolean> {
+  /** The live, signed ask to this device's key to send everything and retire, as sent; or null. */
+  async removalAsked(
+    device: string,
+    pubKey: string | undefined,
+    now: number,
+  ): Promise<string | null> {
     const row = await this.store.get<RemovalAskRow>(`Y:${device}`);
-    return row !== undefined && row.exp > now && (pubKey === undefined || row.pubKey === pubKey);
+    return row !== undefined && row.exp > now && (pubKey === undefined || row.pubKey === pubKey)
+      ? row.json
+      : null;
+  }
+
+  /** The owner's notice that removed this device's key, as sent; or null. */
+  async removalNoticeOf(device: string, pubKey?: string): Promise<string | null> {
+    const row = await this.store.get<RemovalRow>(`X:${device}`);
+    return row !== undefined && (pubKey === undefined || row.pubKey === pubKey) ? row.json : null;
   }
 
   /** Where a removal of this device stands: removed (with the notice), waiting, or none. */

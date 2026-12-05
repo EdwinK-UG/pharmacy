@@ -489,6 +489,8 @@ export interface SyncErrorBody {
     /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
     highHash?: string;
     head?: string;
+    /** With `device_removed`: the signed notice that removed this key (verify before acting). */
+    notice?: unknown;
   };
 }
 
@@ -518,8 +520,11 @@ export interface PullResponse {
    * against its own licence and refuses the removed keys' ops beyond their bounds.
    */
   removals?: unknown[];
-  /** The owner asked THIS device to send everything it holds, then retire (ADR-026). */
-  removing?: boolean;
+  /**
+   * The owner's signed ask to THIS device to send everything it holds, then retire (ADR-026).
+   * The till verifies it (`verifyRemovalAsk`) before it does anything.
+   */
+  removing?: unknown;
 }
 
 export interface HeadsResponse {

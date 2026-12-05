@@ -457,29 +457,49 @@ again inside the push transaction, so a push already on its way cannot move the 
 device id under a new key (added back by the vendor) is not affected. A refused notice blocks
 nothing.
 
+**The relay never locks or retires a till on its own word** (review M1). A 423 `device_removed`
+carries the signed notice; the till locks only once that notice verifies against its licence for
+its own key (else it says "the cloud refused this device as removed, but showed no valid removal",
+and selling goes on). An ask (below) is a message signed by the asking device
+(`signRemovalAsk`: target, key, reason, `at`, `until`, at most 15 minutes), checked by the target
+with `verifyRemovalAsk` (signature, who-may-remove rule, expiry) before it does anything. A till
+never retires itself when it is the last device it knows of. **The bound is never the relay's
+word alone** (M2): a device retiring signs its own last change from its own ledger and refuses if
+the relay holds anything else; a device removing another refuses a relay head below what its own
+ledger holds of that device (or another op at that seq), on the first try and on a `removal_bound`
+retry.
+
 **At the tills**: notices ride along with every pull page (`removals`). Each till verifies them
 against its own licence (signature, the rule above) and bounds the removed key exactly like a
 licence bound (`beyond_removal`), before the batches of that page. The relay is not trusted for
 this: a forged or rule-breaking notice is ignored, and a relay that keeps serving the removed key
-past the bound is refused by the tills.
+past the bound is refused by the tills. Verified notices are **kept in the ledger**
+(`sync_local`), loaded and verified again when sync starts, and counted by `heldBeyondRemoval`, so
+a relay that stops serving one after a restart cannot lift its bound.
 
 **Sync first, then remove** (the owner's rule). The removing device first syncs, so it holds every
 change the removed device ever sent; the bound is then the relay's head of that device.
 
 - **Lost or stolen**: blocked at once at that head (a thief could otherwise send made-up sales).
-- **Broken or replaced**: the remover asks first (`POST removal/ask`, same rule as a removal; kept
-  10 minutes, `REMOVAL_GRACE_MS`). The relay wakes the device's socket (`{op:'removing'}`) and
-  flags its pulls (`removing: true`). That device, online, pushes everything it holds and, once
+- **Broken or replaced**: the remover asks first (`POST removal/ask` with the signed ask, same rule
+  as a removal; kept about 10 minutes, `REMOVAL_GRACE_MS`). The relay wakes the device's socket
+  (`{op:'removing'}`, which only makes it pull) and serves the signed ask on its pulls
+  (`removing`); the device verifies it. That device, online, pushes everything it holds and, once
   nothing waits, retires itself with a notice at its own last change. The remover polls
   `POST removal/status` and shows "Asking … to send its last sales… (waiting up to 10 minutes)",
   then "All its sales arrived. Removed." and syncs once more to fetch them. If the device does not
   answer in time, the remover blocks it at the relay's head: "It didn't answer. Removed; sales it
   never sent are lost." The first notice for a key stands, so an answer at the last moment wins and
-  nothing is lost. A device asked while a sale is still unsent waits for the next round.
+  nothing is lost. A device asked while a sale is still unsent, or with a cart open, waits for the
+next round (within the ask's time). The remover keeps the ask (`sync_local`) until it sees the
+removal on a later pull and records the owner's `sync.device_removed` then, so the record is
+written even if the dialog was closed during the wait.
 
-**The removed device** gets 423 `device_removed` and shows a full-screen "This device was removed"
-(or "…is retired") in place of the till, so it records no sale that would be lost; its ledger stays
-on it. **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
+**The removed device** gets 423 `device_removed` with the notice and, once it verifies, shows a
+full-screen "This device was removed" (or "…is retired") in place of the till, so it records no sale
+that would be lost; its ledger stays on it. The mark is kept for that key only, and the relay
+refuses that key for good: the device rejoins only set up afresh as a new device (a new key), which
+the screen says. **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
 lost.
 
 **The vendor follows**: the signed revision that drops the device carries the same bound (the
@@ -488,7 +508,9 @@ stays listed (the seat is used) and the notice plus the tills' enforcement are t
 removal does not change the sync key: the owner is told to have it changed after a lost device
 (automatic rekey is a later step). **TEST builds**: the device that removed another re-signs the
 public test licence without it, with the bound, installs it and posts it (`POST revision`), in place
-of the vendor; a retiring device only posts it. Tested: the relay (block, the bound race, the
+of the vendor; a retiring device only posts it. (On staging anyone with the sync key can post a
+self-signed test licence, for instance adding a removed device back under a new key: accepted for
+TEST builds only.) Tested: the relay (block, the bound race, the
 rules, the last device, a lying relay refused by a till, the ask and its lapse), the web flow, and
 the real Worker E2E (the PC removes the phone as broken; the phone, back online, sends a change it
 made offline and removes itself; it locks; the test licence drops it).
