@@ -1,5 +1,6 @@
 import { PERMISSION_LABELS, ROLE_LABELS, type Permission, type SignInUser } from '@dawa/core';
 import { useEffect, useRef, useState } from 'react';
+import { useRestoreFocus } from '../ui/use-restore-focus.js';
 import { useAuth } from './context.js';
 
 export interface ApprovalRequest {
@@ -44,6 +45,7 @@ export function ApprovalPrompt({
   const [busy, setBusy] = useState(false);
   const pinRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (selfHolds) return;
@@ -60,6 +62,9 @@ export function ApprovalPrompt({
     if (formRef.current?.contains(document.activeElement)) return;
     formRef.current?.querySelector<HTMLInputElement>('input')?.focus();
   }, [selfHolds, approvers.length]);
+
+  // Focus goes back to the button that asked for the approval when the dialog closes.
+  useRestoreFocus(dialogRef);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -123,6 +128,7 @@ export function ApprovalPrompt({
   const field = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm';
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={request.title}

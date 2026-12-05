@@ -1950,20 +1950,19 @@ export function RetailPos({
         <GlassPanel
           as="section"
           area="sales"
-          className="space-y-3 p-4 max-sm:space-y-2 max-sm:p-3 lg:col-span-5"
+          className="p-4 max-sm:p-3 lg:col-span-5 xl:col-span-6"
         >
-          <label htmlFor="pos-search" className="ds-field-label !mb-2 max-sm:sr-only">
+          <label htmlFor="pos-search" className="sr-only">
             Scan or search
           </label>
-          <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
-            <div className="max-sm:min-w-0 max-sm:flex-1">
+          <div className="ds-scanrow flex items-stretch gap-2">
+            <div className="min-w-0 flex-1">
               <Input
                 ref={searchInputRef}
                 id="pos-search"
                 data-testid="pos-search-input"
                 type="text"
                 autoFocus
-                large
                 icon="scan"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -1976,31 +1975,29 @@ export function RetailPos({
                 autoComplete="off"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2 max-sm:contents">
-              <CameraScanButton
-                variant="primary"
-                className="w-full max-sm:w-auto max-sm:shrink-0"
-                shortLabel="Camera"
-                iconOnlyOnPhone
-                onDetected={(text) => {
-                  setSafetyAlert(null);
-                  handleBarcodeOrGs1Scan(text);
-                }}
-              />
-              <PhoneLinkButton
-                className="w-full"
-                testId="pos-phone-link"
-                label="Scan with my phone"
-                shortLabel="Phone"
-              />
-            </div>
+            <CameraScanButton
+              shortLabel="Camera"
+              iconOnlyOnPhone
+              onDetected={(text) => {
+                setSafetyAlert(null);
+                handleBarcodeOrGs1Scan(text);
+                // The field keeps the focus after a scan, so the next scan or key goes straight
+                // into it (after the scanner closes). Not on a phone: that would raise the keyboard.
+                if (!phone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+              }}
+            />
+            <PhoneLinkButton
+              testId="pos-phone-link"
+              label="Scan with my phone"
+              shortLabel="Phone"
+            />
           </div>
           <p id="pos-scan-hint" className="sr-only">
             Point a USB scanner at a pack and it types here, or use the camera. You can also type
             &ldquo;3*amox&rdquo; to add 3.
           </p>
 
-          <ul data-testid="pos-search-results" className="space-y-1">
+          <ul data-testid="pos-search-results" className="mt-3 space-y-1 empty:hidden">
             {hits.map((hit, idx) => {
               const prod = productsById.get(hit.productId);
               if (!prod) return null;
@@ -2084,7 +2081,7 @@ export function RetailPos({
           as="section"
           level={1}
           area="sales"
-          className="flex flex-col justify-between gap-4 p-4 lg:col-span-7"
+          className="flex flex-col justify-between gap-4 p-4 lg:col-span-7 xl:col-span-6"
         >
           <div>
             <div className="mb-3 flex items-center justify-between border-b border-hairline pb-3">
@@ -2550,6 +2547,9 @@ export function RetailPos({
                   setPayments([]);
                   setTenderError(null);
                   setTenderOpen(false);
+                  // Same as Escape: the cashier is mid-sale, so the field gets the focus
+                  // (not on a phone, where that would raise the keyboard).
+                  if (!phone) searchInputRef.current?.focus();
                 }}
               >
                 Cancel (Esc)

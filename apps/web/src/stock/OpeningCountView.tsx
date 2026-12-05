@@ -727,10 +727,9 @@ export function OpeningCountView({
 
             {!form && (
               <div className="relative">
-                <div className="flex flex-wrap items-start gap-2">
-                  <div className="min-w-[14rem] flex-1">
+                <div className="ds-scanrow flex items-stretch gap-2">
+                  <div className="min-w-0 flex-1">
                     <Input
-                      large
                       icon="scan"
                       ref={searchRef}
                       type="search"
@@ -766,15 +765,8 @@ export function OpeningCountView({
                       }}
                     />
                   </div>
-                  <PackPhotoButton
-                    testId="oc-photo"
-                    busy={photo.busy}
-                    label="Photo of the pack"
-                    onUsePhone={() => void phoneHub.drain()}
-                    onFile={(f) => void photo.read(f)}
-                  />
                   <CameraScanButton
-                    size="lg"
+                    iconOnlyOnPhone
                     shortLabel="Camera"
                     onDetected={(text) => {
                       const code = barcodeFromScan(text);
@@ -784,10 +776,18 @@ export function OpeningCountView({
                     }}
                   />
                   <PhoneLinkButton
-                    size="lg"
                     testId="oc-phone-link"
                     label="Scan with my phone"
                     shortLabel="Phone"
+                  />
+                </div>
+                <div className="mt-2">
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    label="Photo of the pack"
+                    onUsePhone={() => void phoneHub.drain()}
+                    onFile={(f) => void photo.read(f)}
                   />
                 </div>
                 {suggestions.length > 0 && (

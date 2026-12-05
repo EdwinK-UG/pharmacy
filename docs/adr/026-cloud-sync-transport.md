@@ -460,7 +460,11 @@ may remove an **older** one only after a **24-hour wait** (`REMOVAL_WAIT_MS`):
   that reply). The request matures a full 24 hours after that (and never before 24 hours after it
   was made), or a week after it was made while the target never saw it
   (`REMOVAL_UNSEEN_FALLBACK_MS`): a PC offline over the weekend gets a whole day with the banner
-  once it is back, not seconds. The dialog says so.
+  once it is back, not seconds. The dialog says so. "Seen" means the device **received** the
+  request (the banner is then on every screen for at least a day), not that a person looked at it:
+  the relay cannot tell, and waiting for a human would let a broken or unattended PC block a
+  rightful removal for ever. So a PC left syncing unattended for more than a day can be removed
+  without anyone noticing.
 - **Sync first on this path too** (the owner's rule): once the wait is over, a `lost` request is
   finished at once at the relay's head. For `broken` or `replaced`, the requester first sends a
   signed ask carrying the request's stamp (`waitFrom`; the relay checks it is its own, matured and
@@ -470,7 +474,8 @@ may remove an **older** one only after a **24-hour wait** (`REMOVAL_WAIT_MS`):
   (never below what its own ledger holds of the target). **Cancel stops such an ask too**: it
   deletes the stored ask with the request; the relay serves a stamped ask only while its request
   stands (matured, not cancelled); and the target answers it only if that very request (requester,
-  key, stamp) is in the list it received in the same round.
+  key, stamp) is in the list it received in the same round, and asks the relay once more right
+  before signing its retirement (a Cancel that landed after that round's pull is honoured).
 - The finishing notice carries the relay's stamp as `waitFrom`, dated no earlier than the end of the
   wait; the relay checks the stamp is its own, for that requester and key, not cancelled, and
   matured by its clock; every till checks `at - waitFrom >= 24 h`. A refused finish backs off (a

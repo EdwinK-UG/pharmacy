@@ -1695,10 +1695,19 @@ export class TenantSyncCore {
    * Cancels a request to remove this device, and any ask it already authorised (that device
    * then never retires on it). Says what was there: cancelled, already removed, or nothing.
    */
-  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
+  async cancelRemovalRequest(
+    deviceId: string,
+    /** The key the licence lists for it now: an earlier key's removal is not "already removed". */
+    currentKey?: string,
+  ): Promise<'cancelled' | 'removed' | 'none'> {
     return this.store.transaction(async (tx) => {
       const row = await tx.get<RemovalRequestRow>(`W:${deviceId}`);
-      if (!row) return (await tx.get<RemovalRow>(`X:${deviceId}`)) ? 'removed' : 'none';
+      if (!row) {
+        const gone = await tx.get<RemovalRow>(`X:${deviceId}`);
+        return gone && (currentKey === undefined || gone.pubKey === currentKey)
+          ? 'removed'
+          : 'none';
+      }
       const ask = await tx.get<RemovalAskRow>(`Y:${deviceId}`);
       const keys = [`W:${deviceId}`];
       if (ask?.waitFrom !== undefined) keys.push(`Y:${deviceId}`);
@@ -1838,7 +1847,18 @@ export class TenantSyncCore {
     const x = await this.store.get<RemovalRow>(`X:${device}`);
     if (x) return { state: 'removed', notice: x.json };
     const y = await this.store.get<RemovalAskRow>(`Y:${device}`);
-    return y && y.exp > now ? { state: 'waiting', until: y.exp } : { state: 'none' };
+    if (!y || y.exp <= now) return { state: 'none' };
+    // A stamped ask is waiting only while its request stands (as `removalAsked` serves it).
+    if (
+      y.waitFrom !== undefined &&
+      !(await this.maturedRequest(
+        { deviceId: device, pubKey: y.pubKey, by: y.by, waitFrom: y.waitFrom },
+        now,
+      ))
+    ) {
+      return { state: 'none' };
+    }
+    return { state: 'waiting', until: y.exp };
   }
 
   // ------------------------------------------------------------ pairing tokens

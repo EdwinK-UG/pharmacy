@@ -351,8 +351,6 @@ export class TenantSync {
     }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
-    // A call after the pull that carried a request to remove this device: it got that reply.
-    await core.confirmRequestSeen(device, pubKey, now);
 
     const limit =
       op === 'push' || op === 'compact/part'
@@ -377,6 +375,9 @@ export class TenantSync {
     if (bind !== claimed) {
       return refuse(401, 'licence_invalid', 'The device signature does not match this request');
     }
+    // A call after the pull that carried a request to remove this device: it got that reply.
+    // Counted only once the request is fully proven (its body matches what the proof signed).
+    await core.confirmRequestSeen(device, pubKey, now);
 
     if (op === 'push' && request.method === 'POST') {
       const r = await core.push(device, body, now, pubKey);
@@ -544,7 +545,9 @@ export class TenantSync {
       if (!req || typeof req.deviceId !== 'string') {
         return refuse(400, 'invalid_request', 'Name the device');
       }
-      const outcome = await core.cancelRemovalRequest(req.deviceId);
+      // "Already removed" only for the key the licence lists now (not an earlier key's removal).
+      const currentKey = who.licence.devices.find((d) => d.deviceId === req.deviceId)?.pubKey;
+      const outcome = await core.cancelRemovalRequest(req.deviceId, currentKey);
       return reply(200, { cancelled: outcome === 'cancelled', outcome });
     }
     if (op === 'removal/status' && request.method === 'POST') {

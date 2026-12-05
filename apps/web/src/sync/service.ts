@@ -767,6 +767,12 @@ export class SyncService {
     }
     this.answering = true;
     try {
+      // A stamped ask: ask the cloud again right before signing, so a Cancel that landed after
+      // this round's pull is honoured (the cloud drops the ask with the request it came from).
+      if (v.ask.waitFrom !== undefined) {
+        const now = await this.deps.relay.removalStatus?.(this.deps.deviceId);
+        if (now?.state !== 'waiting') return false;
+      }
       await this.retireAtOwnHead(pubKey);
       this.markRemoved('removed_synced');
       publish({
