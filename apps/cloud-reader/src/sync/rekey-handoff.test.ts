@@ -540,9 +540,13 @@ describe("key handoff: dated by the relay's clock (#128 review S1, S3)", () => {
     expect(() => pc.t.relayNow()).toThrow(/date and time/);
     await expect(pc.t.rekey(newSyncKey())).rejects.toBeInstanceOf(ClockSkewError);
     // A notice dated that far back (superseded: before the phone was added) is never sent...
-    await expect(pc.t.postRemoval(removalAt(Date.UTC(2026, 10, 28), 'dev-2'))).rejects.toThrow(
-      /dated before the device was added/,
-    );
+    // (Refused on this device, before anything is sent: not the relay's refusal.)
+    const sent = await pc.t
+      .postRemoval(removalAt(Date.UTC(2026, 10, 28), 'dev-2'))
+      .catch((e: unknown) => e);
+    expect(sent).toBeInstanceOf(Error);
+    expect(sent).not.toBeInstanceOf(SyncHttpError);
+    expect((sent as Error).message).toMatch(/dated before the device was added/);
     // ...and the phone is never a recipient of this PC's handoff, whatever the notice's fate.
     const honest = await till(rig, 'dev-1', k0);
     const inner = honest.t as unknown as { r: { signedRemovals: Set<string> } };
@@ -557,6 +561,33 @@ describe("key handoff: dated by the relay's clock (#128 review S1, S3)", () => {
     const hours = await till(rig, 'dev-1', k0, { fetch: back(3 * 3_600_000) });
     await hours.t.heads();
     await expect(hours.t.rekey(newSyncKey())).rejects.toBeInstanceOf(ClockSkewError);
+  });
+
+  it('a removal that reaches the relay during the key change: the change runs again without it (S6)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    // A second owner device (the same PC id, another tab) removes the tablet just as this one
+    // commits its key change: the relay refuses the handoff that still lists the tablet.
+    const other = await till(rig, 'dev-1', k0);
+    let raced = false;
+    const racing: CloudTransportOptions['fetch'] = async (r) => {
+      if (!raced && new URL(r.url).pathname.endsWith('/compact/commit')) {
+        raced = true;
+        await other.t.postRemoval(removalBy(rig, 'dev-3'));
+      }
+      return viaRig(rig)(r);
+    };
+    const pc = await till(rig, 'dev-1', k0, { fetch: racing });
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    const k1 = newSyncKey();
+    await pc.t.rekey(k1);
+    expect(raced).toBe(true);
+    expect(pc.t.kid).toBe(await kidOf(k1));
+    const res = await rig.send(
+      await rig.req({ path: `/v1/sync/rekey?from=${await kidOf(k0)}`, licence: LICENCE }),
+    );
+    const msg = ((await res.json()) as { messages: RekeyMessage[] }).messages[0]!;
+    expect(msg.to.map((r) => r.d).sort()).toEqual(['dev-1', 'dev-2']);
   });
 
   it('a till does not take a removal notice dated more than a day ahead (#128 review S7)', async () => {
