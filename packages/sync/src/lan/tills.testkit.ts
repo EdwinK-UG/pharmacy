@@ -14,7 +14,7 @@ import { SyncEngine } from '../engine.js';
 import { channelFetch, channelPair, serveChannel } from './channel.js';
 import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
 import { createLanTransport, lanOpRelay, presentNotices } from './transport.js';
-import { lanFetch } from './webrtc.js';
+import { lanFetch, type LanConnection } from './webrtc.js';
 import { lanClient, type TestDevice, type TestPharmacy } from './testkit.js';
 
 export const T0 = Date.UTC(2026, 11, 5, 6, 0, 0);
@@ -29,6 +29,8 @@ export interface Till {
   cloud: SyncEngine;
   lanTransport: CloudSyncTransport;
   cloudTransport: CloudSyncTransport;
+  /** The till's connection to the hub (the LAN transport's; the cloud proxy shares it). */
+  connection: LanConnection;
   clockMs: number;
   n: number;
 }
@@ -138,6 +140,7 @@ export async function till(
     id: device.deviceId,
     lanTransport,
     cloudTransport,
+    connection,
     db,
     bus,
     clockMs,
