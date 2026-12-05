@@ -122,6 +122,13 @@ export interface CloudTransportOptions {
     purpose: string;
     binding(method: string, pathAndQuery: string, body: Uint8Array): Promise<string>;
   };
+  /**
+   * The relay's removal notices replace this till's on every pull page and refusal, instead of
+   * adding up (ADR-027 M7: a LAN hub's set, provisional ones included, is only as good as the
+   * hub's latest word). The licence's bounds and `savedNotices` (the till's global notices) always
+   * stay; give no `onNotice`, so what the relay serves is never kept as global.
+   */
+  replaceNotices?: boolean;
 }
 
 /**
@@ -226,6 +233,10 @@ interface Ready {
    * owners' removal notices this till verified (ADR-026).
    */
   bounds: Map<string, { lastSeq: number; lastHash: string }>;
+  /** The bounds that stay when notices are replaced: the licence's, then `savedNotices`'. */
+  licenceBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
+  /** The notices that stay when notices are replaced (`savedNotices`). */
+  fixedNotices: ReadonlyMap<string, RemovalNotice>;
   /** The licence the notices are checked against. */
   licence: Pick<Licence, 'licenceId' | 'devices'>;
   /** Owners' removal notices verified against `licence`, by `deviceId|pubKey`. */
@@ -382,7 +393,8 @@ export class CloudSyncTransport implements SyncTransport {
       deviceId: input.deviceId,
       signer: input.signer,
       deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
-      bounds: new Map(
+      bounds: new Map(),
+      licenceBounds: new Map(
         (input.removedBounds ?? [])
           // A device the current licence lists with that key again was added back: unbounded.
           .filter(
@@ -395,12 +407,16 @@ export class CloudSyncTransport implements SyncTransport {
       ),
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
+      fixedNotices: new Map(),
       ...(input.onNotice ? { onNotice: input.onNotice } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
     };
+    this.r.bounds = new Map(this.r.licenceBounds);
     // Notices kept from earlier sessions: enforced at once, not saved again.
     this.applyRemovalNotices(input.savedNotices ?? [], false);
+    this.r.licenceBounds = new Map(this.r.bounds);
+    this.r.fixedNotices = new Map(this.r.notices);
     this.lastBeaconAt = null;
     this.beaconLoaded = false;
     this.outbox = [];
@@ -454,6 +470,16 @@ export class CloudSyncTransport implements SyncTransport {
       }
       if (save) this.r.onNotice?.(v.notice);
     }
+  }
+
+  /**
+   * Replaces the notices this till holds with `list` (the relay's whole current set): bounds from
+   * notices no longer listed are lifted; the licence's stay. With `replaceNotices` only.
+   */
+  private replaceRemovalNotices(list: readonly unknown[]): void {
+    this.r.notices = new Map(this.r.fixedNotices);
+    this.r.bounds = new Map(this.r.licenceBounds);
+    this.applyRemovalNotices(list);
   }
 
   /** The owners' removal notices this till holds, verified (for the Devices screen). */
@@ -610,7 +636,12 @@ export class CloudSyncTransport implements SyncTransport {
     if (res.ok) return res;
     let err: SyncErrorBody['error'] | undefined;
     try {
-      err = ((await res.json()) as SyncErrorBody).error;
+      const b = (await res.json()) as SyncErrorBody & { removals?: unknown };
+      err = b.error;
+      // A refusal from a hub carries its whole notice set (ADR-027 M7).
+      if (this.opts.replaceNotices && Array.isArray(b.removals) && this.ready) {
+        this.replaceRemovalNotices(b.removals);
+      }
     } catch {
       err = undefined;
     }
@@ -925,7 +956,9 @@ export class CloudSyncTransport implements SyncTransport {
     if (options.onlyOwn) q += '&only=own';
     const res = (await (await this.send('GET', q)).json()) as PullResponse;
     // Before the batches: a notice bounds the removed key's ops in this very page.
-    if (Array.isArray(res.removals)) this.applyRemovalNotices(res.removals);
+    if (this.opts.replaceNotices) {
+      this.replaceRemovalNotices(Array.isArray(res.removals) ? res.removals : []);
+    } else if (Array.isArray(res.removals)) this.applyRemovalNotices(res.removals);
     this.removalAsk = res.removing ?? null;
     const batches: OpenedPulled[] = [];
     let before = after;

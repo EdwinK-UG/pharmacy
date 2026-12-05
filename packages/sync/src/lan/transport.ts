@@ -49,6 +49,8 @@ export async function createLanTransport(input: LanTransportInput): Promise<Clou
     fetch: input.connection.fetch,
     maxAttempts: 1,
     autoRetry: false,
+    // The hub's notice set is replaced on every page; never kept as global notices (M5/M7).
+    replaceNotices: true,
     proof: {
       purpose: LAN_PROOF_PURPOSE,
       binding: async (method, pathAndQuery, body) =>

@@ -9,7 +9,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { sql, type Kysely } from 'kysely';
 import { expect } from 'vitest';
-import { asOpRelay, type CloudInit } from '../cloud/transport.js';
+import { asOpRelay, type CloudInit, type CloudSyncTransport } from '../cloud/transport.js';
 import { SyncEngine } from '../engine.js';
 import { channelFetch, channelPair, serveChannel } from './channel.js';
 import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
@@ -27,6 +27,8 @@ export interface Till {
   bus: CommandBus;
   lan: SyncEngine;
   cloud: SyncEngine;
+  lanTransport: CloudSyncTransport;
+  cloudTransport: CloudSyncTransport;
   clockMs: number;
   n: number;
 }
@@ -82,6 +84,8 @@ export async function till(
   cloud: Switchable,
   clockMs = T0,
   lanInit: Partial<CloudInit> = {},
+  /** The cloud side's init: where global notices are kept (`savedNotices`, `onNotice`). */
+  cloudInit: Partial<CloudInit> = {},
 ): Promise<Till> {
   const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
   await runLedgerMigrations(db);
@@ -128,9 +132,12 @@ export async function till(
     fetch: (r, send) =>
       cloud.up ? cloud.through(r, send) : Promise.reject(new Error('unreachable')),
     baseUrl: CLOUD_URL,
+    init: cloudInit,
   });
   const t: Till = {
     id: device.deviceId,
+    lanTransport,
+    cloudTransport,
     db,
     bus,
     clockMs,

@@ -186,10 +186,30 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     const cloud = new Switchable(newHub(ph));
     cloud.up = false;
     const pc = await till(ph, pcKey, hub, cloud);
-    const phone = await till(ph, phoneKey, hub, cloud, T0 + 50, {
-      onNotice: (n) => notices.push(n),
-    });
-    const tab = await till(ph, tabKey, hub, cloud, T0 + 90);
+    // Global notices are kept from the cloud side only (M5).
+    const phone = await till(
+      ph,
+      phoneKey,
+      hub,
+      cloud,
+      T0 + 50,
+      {},
+      {
+        onNotice: (n) => notices.push(n),
+      },
+    );
+    const tabNotices: RemovalNotice[] = [];
+    const tab = await till(
+      ph,
+      tabKey,
+      hub,
+      cloud,
+      T0 + 90,
+      {},
+      {
+        onNotice: (n) => tabNotices.push(n),
+      },
+    );
     await seed(pc);
     await openShift(pc);
     for (const t of [pc, phone, tab]) await t.lan.syncOnce();
@@ -220,7 +240,7 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     );
     // The PC presents it to the hub (provisional until the cloud confirms it).
     expect(await presentVia(hub, ph, pcKey, [notice])).toBe(1);
-    return { ph, hub, pc, phone, tab, notices, notice, phoneKey, tabKey, pcKey };
+    return { ph, hub, pc, phone, tab, notices, tabNotices, notice, phoneKey, tabKey, pcKey };
   }
 
   it('the hub refuses the removed device, and every till learns the removal from the hub', async () => {
@@ -230,14 +250,27 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     expect(err).toBeInstanceOf(SyncHttpError);
     expect((err as SyncHttpError).code).toBe('device_removed');
     await phone.lan.syncOnce();
-    expect(notices.map((n) => n.deviceId)).toEqual(['dev-tab']);
+    // Learned for the LAN only: bounds that relay, never kept as a global notice (M5).
+    expect(phone.lanTransport.removalNotices().map((n) => n.deviceId)).toEqual(['dev-tab']);
+    expect(notices).toEqual([]);
+    expect(phone.cloudTransport.removalNotices()).toEqual([]);
     expect(await stock(phone, 'b-prod-b')).toBe(98);
   });
 
+  it('a device_removed from the hub (signed by the hub PC) locks nothing and saves no global notice (M6)', async () => {
+    const { tab, tabNotices } = await removedTab();
+    const err = await tab.lan.syncOnce().catch((e: unknown) => e);
+    expect((err as SyncHttpError).code).toBe('device_removed');
+    // Only "refused on this LAN": nothing global, and the tab still works.
+    expect(tabNotices).toEqual([]);
+    expect(tab.cloudTransport.removalNotices()).toEqual([]);
+    await sell(tab, 'prod-b', 1);
+    expect(await count(tab, 'sales')).toBe(2);
+  });
+
   it('a lying hub that keeps serving the removed device’s later ops is refused by the tills', async () => {
-    const { ph, phone, tab, notices, phoneKey } = await removedTab();
-    await phone.lan.syncOnce(); // learns the removal (kept by the app)
-    expect(notices).toHaveLength(1);
+    const { ph, phone, tab, notice, phoneKey } = await removedTab();
+    await phone.lan.syncOnce();
     // The thief's later sale reaches a hub that ignores removals…
     await sell(tab, 'prod-b', 9);
     // …a hub that ignores removals takes the tab's whole chain.
@@ -268,9 +301,10 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
         hash: r.hash,
       })),
     );
-    // The phone, on the rogue hub, with the notice it kept: refuses ops past the bound.
+    // The phone, on the rogue hub, with the notice as a global one (the cloud confirmed it): a
+    // global notice bounds every relay, and a hub's page cannot lift it.
     const phoneOnRogue = await till(ph, phoneKey, rogue, new Switchable(newHub(ph)), T0 + 60, {
-      savedNotices: notices,
+      savedNotices: [notice],
     });
     const err = await phoneOnRogue.lan.syncOnce().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SyncBatchError);
@@ -403,6 +437,41 @@ describe('notices on the LAN are scoped to the LAN (M1, M5)', () => {
     expect((await tab.lan.syncOnce()).blocked).toBeNull();
     expect(await presentVia(hub, ph, pcKey, [forged])).toBe(0); // never taken again
     void cloud;
+  });
+
+  it('a denied notice is dropped by every till: LAN pulls go on and the device’s batches are ingested (M7)', async () => {
+    const { ph, hub, cloud, phone, tab, pcKey, tabKey } = await threeTills();
+    cloud.up = false; // offline: the LAN only
+    await sell(tab, 'prod-b', 5);
+    const first = await headOf(tab, 'dev-tab');
+    await sell(tab, 'prod-b', 6);
+    const forged = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: ph.licence().licenceId,
+        deviceId: 'dev-tab',
+        pubKey: tabKey.publicKeyHex,
+        lastSeq: first.seq,
+        lastHash: first.hash,
+        reason: 'lost',
+        by: 'dev-pc',
+        at: '2026-12-05T10:00:00Z',
+      },
+      pcKey.secretKeyHex,
+    );
+    await presentVia(hub, ph, pcKey, [forged]);
+    await tab.lan.syncOnce().catch(() => undefined); // refused on the LAN
+    expect((await phone.lan.syncOnce()).blocked).toBeNull();
+    expect(phone.lanTransport.removalNotices()).toHaveLength(1);
+    expect(await stock(phone, 'b-prod-b')).toBe(100);
+    // The cloud denies it (the hub PC asked): the hub drops it, and so does every till.
+    for (const n of await hub.hub.provisionalNotices()) await hub.hub.confirmNotice(n, 'denied');
+    expect((await phone.lan.syncOnce()).blocked).toBeNull();
+    expect(phone.lanTransport.removalNotices()).toEqual([]);
+    // The tab pushes everything again; the phone ingests both sales.
+    expect((await tab.lan.syncOnce()).blocked).toBeNull();
+    expect((await phone.lan.syncOnce()).blocked).toBeNull();
+    expect(await stock(phone, 'b-prod-b')).toBe(89);
   });
 });
 
