@@ -87,6 +87,8 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
       for (const el of root.querySelectorAll<HTMLElement>('button, select, input, textarea')) {
         const type = el.getAttribute('type');
         if (type === 'checkbox' || type === 'radio' || type === 'file') continue;
+        // status lights in the header: 20px wide, 44px tall (see ds.css)
+        const isDot = el.classList.contains('ds-dot');
         if (el.classList.contains('sr-only')) continue;
         const b = el.getBoundingClientRect();
         if (b.width === 0 || b.height === 0) continue;
@@ -94,7 +96,7 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
         if (el.tagName !== 'BUTTON' && fs < 16) {
           out.push(`${el.tagName} ${el.getAttribute('data-testid') ?? ''} font ${String(fs)}px`);
         }
-        if (b.width < 43.5 || b.height < 43.5) {
+        if ((!isDot && b.width < 43.5) || b.height < 43.5) {
           out.push(
             `${el.tagName} ${el.getAttribute('data-testid') ?? el.textContent?.slice(0, 20) ?? ''} ${String(Math.round(b.width))}x${String(Math.round(b.height))}`,
           );
@@ -472,4 +474,78 @@ test('phone: the Alerts and Wholesale sub-tabs are whole pills inside their box'
       await expectNoSidewaysScroll(page);
     }
   }
+});
+
+test('phone: compact header, camera beside the search field, cart and Pay in view', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+  await expect(page.getByTestId('expiry-banner-slot')).toHaveCount(0);
+
+  // header: one row, 56-64px, every control on it inside the row
+  const header = page.locator('header.ds-topbar');
+  const hb = await header.boundingBox();
+  expect(hb).not.toBeNull();
+  if (hb) {
+    expect(hb.height).toBeGreaterThanOrEqual(52);
+    expect(hb.height).toBeLessThanOrEqual(64);
+  }
+  for (const id of [
+    'nav-alerts',
+    'session-switch',
+    'session-lock',
+    'backup-chip',
+    'licence-pill',
+  ]) {
+    const b = await page.getByTestId(id).boundingBox();
+    if (b && hb) {
+      expect(b.y).toBeGreaterThanOrEqual(hb.y);
+      expect(b.y + b.height).toBeLessThanOrEqual(hb.y + hb.height + 1);
+    }
+  }
+
+  // the search field and the camera button share one row; the phone link and the USB hint are gone
+  const search = await page.getByTestId('pos-search-input').boundingBox();
+  const camera = await page.getByTestId('scan-camera-btn').boundingBox();
+  expect(search).not.toBeNull();
+  expect(camera).not.toBeNull();
+  if (search && camera) {
+    expect(Math.abs(search.y + search.height / 2 - (camera.y + camera.height / 2))).toBeLessThan(8);
+    expect(camera.x).toBeGreaterThan(search.x + search.width - 1);
+    expect(camera.height).toBeGreaterThanOrEqual(43.5);
+  }
+  await expect(page.getByTestId('pos-phone-link')).toBeHidden();
+  await expect(page.locator('#pos-scan-hint')).toBeHidden();
+  await expect(page.getByTestId('shift-zreport-btn')).toHaveText(/Shift Open/);
+
+  // an empty sale shows the cart total and Pay without scrolling, above the bottom bar
+  const vh = page.viewportSize()?.height ?? 0;
+  const bar = await page.locator('nav.ds-bottombar').boundingBox();
+  const pay = await page.getByTestId('open-tender-btn').boundingBox();
+  expect(pay).not.toBeNull();
+  if (pay && bar) expect(pay.y + pay.height).toBeLessThanOrEqual(bar.y);
+  expect(bar ? bar.y + bar.height : 0).toBeLessThanOrEqual(vh);
+
+  // the bottom bar never covers the end of a screen: scroll down and the last content is above it
+  for (const dest of ['nav-products', 'nav-receiving']) {
+    await goTo(page, dest);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const b2 = await page.locator('nav.ds-bottombar').boundingBox();
+    const last = await page.evaluate(() => {
+      const els = [...document.querySelectorAll('.ds-main *')].filter(
+        (e) => e.getBoundingClientRect().height > 0,
+      );
+      return Math.max(...els.map((e) => e.getBoundingClientRect().bottom));
+    });
+    if (b2) expect(last).toBeLessThanOrEqual(b2.y + 1);
+  }
+  await expectNoSidewaysScroll(page);
 });

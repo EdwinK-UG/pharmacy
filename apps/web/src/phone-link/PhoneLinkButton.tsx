@@ -39,7 +39,8 @@ export function PhoneLinkButton({
         size={size}
         data-testid={testId}
         aria-label={label}
-        {...(className ? { className } : {})}
+        // The phone link is for a computer; on a phone the phone's own camera button is the answer.
+        className={className ? `ds-hide-xs ${className}` : 'ds-hide-xs'}
         onClick={() => {
           onOpen?.();
           setOpen(true);

@@ -61,6 +61,7 @@ import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { Icon } from '../ui/Icon.js';
+import { useMedia } from '../ui/use-media.js';
 import { SellPatientBar } from '../patients/SellPatientBar.js';
 import { PrescriptionFlow } from '../patients/PrescriptionFlow.js';
 import type { ConfirmedMatch } from '../patients/rx-match.js';
@@ -173,6 +174,7 @@ export function RetailPos({
   canAddProduct = false,
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
+  const phone = useMedia('(max-width: 639px)');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -1657,13 +1659,23 @@ export function RetailPos({
               void openShiftModal();
             }}
           >
-            {!viewReady
-              ? viewError === null
-                ? 'Checking shift…'
-                : 'Retry shift check'
-              : activeShiftId
-                ? 'Shift Open · Z-Report'
-                : 'Open Shift / Z-Report'}
+            {!viewReady ? (
+              viewError === null ? (
+                'Checking shift…'
+              ) : (
+                'Retry shift check'
+              )
+            ) : activeShiftId ? (
+              <>
+                <span className="ds-hide-xs">Shift Open · Z-Report</span>
+                <span className="ds-phone-only">Shift Open</span>
+              </>
+            ) : (
+              <>
+                <span className="ds-hide-xs">Open Shift / Z-Report</span>
+                <span className="ds-phone-only">Open shift</span>
+              </>
+            )}
           </Button>
           <PopoverButton
             icon="help"
@@ -1896,12 +1908,16 @@ export function RetailPos({
       {/* Main POS Grid: Search + Cart */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
         {/* Search Column */}
-        <GlassPanel as="section" area="sales" className="space-y-3 p-4 lg:col-span-5">
-          <label htmlFor="pos-search" className="ds-field-label !mb-0">
+        <GlassPanel
+          as="section"
+          area="sales"
+          className="space-y-3 p-4 max-sm:space-y-2 max-sm:p-3 lg:col-span-5"
+        >
+          <label htmlFor="pos-search" className="ds-field-label !mb-0 max-sm:sr-only">
             Scan or search
           </label>
-          <div className="flex flex-col gap-2">
-            <div>
+          <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
+            <div className="max-sm:min-w-0 max-sm:flex-1">
               <Input
                 ref={searchInputRef}
                 id="pos-search"
@@ -1915,7 +1931,7 @@ export function RetailPos({
                 onKeyDown={(e) => {
                   void handleSearchKeyDown(e);
                 }}
-                placeholder="Scan a barcode or type a name…"
+                placeholder={phone ? 'Scan or type a name…' : 'Scan a barcode or type a name…'}
                 aria-describedby="pos-scan-hint"
                 autoComplete="off"
               />
@@ -1923,7 +1939,8 @@ export function RetailPos({
             <CameraScanButton
               size="lg"
               variant="primary"
-              className="w-full"
+              className="w-full max-sm:w-auto max-sm:shrink-0"
+              iconOnlyOnPhone
               onDetected={(text) => {
                 setSafetyAlert(null);
                 handleBarcodeOrGs1Scan(text);
@@ -1936,7 +1953,7 @@ export function RetailPos({
               label="Scan with my phone"
             />
           </div>
-          <p id="pos-scan-hint" className="text-sm text-fg-3">
+          <p id="pos-scan-hint" className="text-sm text-fg-3 max-sm:hidden">
             Point a USB scanner at a pack and it types here, or use the camera. You can also type
             &ldquo;3*amox&rdquo; to add 3.
           </p>

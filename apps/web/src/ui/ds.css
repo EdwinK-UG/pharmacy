@@ -2645,3 +2645,87 @@ button:hover:not(:disabled):is(
     text-align: center;
   }
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* PH2: PHONE POLISH (below 640px). One-row header, docked bottom bar, denser cards.            */
+/* ------------------------------------------------------------------------------------------ */
+@media (max-width: 639px) {
+  /* Header: name (cut with an ellipsis), small status dots, then the icons, all on one row. */
+  .ds-topbar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 2px;
+    min-height: 56px;
+    padding: 4px 4px 4px 12px;
+    margin-bottom: 0;
+  }
+  .ds-topbar > div:first-child {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .ds-topbar > div:first-child * {
+    min-width: 0;
+  }
+  .ds-topbar h1 {
+    font-size: 15px;
+    line-height: 1.2;
+  }
+  .ds-topbar > div:last-child {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+  /* The status dots are small lights. Each is 20px wide and 44px tall (a finger can hit it, but
+     not as wide as the 44px rule for other controls); at 44px wide each they filled the header
+     with big coloured discs and pushed the icons onto a second row. */
+  .ds-topbar .ds-dot {
+    min-width: 20px;
+    width: 20px;
+    min-height: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: transparent;
+  }
+  .ds-topbar [data-testid='session-chip'] {
+    border: 0;
+    background: transparent;
+  }
+
+  /* Bottom bar: docked to the bottom edge, so it never floats over a card. The page reserves its
+     height plus the safe area (iPhone home bar) at the end of every screen. */
+  .ds-bottombar {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+  }
+  .ds-col {
+    padding-bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+  .ds-actionbar {
+    bottom: calc(68px + env(safe-area-inset-bottom) + 6px);
+  }
+  .ds-toast-region {
+    bottom: calc(68px + env(safe-area-inset-bottom) + 6px);
+  }
+
+  /* Denser: less padding and gap, smaller radii, no wasted space under the header. */
+  .ds-main {
+    gap: var(--sp-3);
+    padding-top: var(--sp-2);
+    padding-bottom: var(--sp-4);
+  }
+  .ds-main .ds-glass.p-4,
+  .ds-main .ds-glass.p-5,
+  .ds-main .ds-glass.p-6 {
+    padding: 12px;
+  }
+  .ds-glass {
+    border-radius: 14px;
+  }
+  .ds-main .p-5,
+  .ds-main .p-6 {
+    padding: 12px;
+  }
+}

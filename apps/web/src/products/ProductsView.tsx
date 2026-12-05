@@ -10,6 +10,7 @@ import { EditProductModal } from '../components/EditProductModal.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
+import { useMedia } from '../ui/use-media.js';
 import { useToast } from '../ui/toast-context.js';
 import { useLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
@@ -61,6 +62,7 @@ export function ProductsView({
   footer?: ReactNode;
 }) {
   const toast = useToast();
+  const phone = useMedia('(max-width: 639px)');
   const tenant = useTenantIdentity();
   const licence = useLicenceStatus();
   const [query, setQuery] = useState('');
@@ -259,7 +261,8 @@ export function ProductsView({
           {onCountOpeningStock && (
             <Button data-testid="count-opening-stock-btn" onClick={onCountOpeningStock}>
               <Icon name="box" size={16} />
-              Count opening stock
+              <span className="ds-hide-xs">Count opening stock</span>
+              <span className="ds-phone-only">Count stock</span>
             </Button>
           )}
           <Button variant="primary" data-testid="quick-add-product-btn" onClick={onAdd}>
@@ -353,21 +356,25 @@ export function ProductsView({
       )}
 
       <GlassPanel area="stock" className="space-y-3 p-4">
-        <div className="flex flex-wrap items-start gap-2">
-          <div className="min-w-[14rem] flex-1">
+        <div className="flex flex-wrap items-start gap-2 max-sm:flex-nowrap">
+          <div className="min-w-[14rem] flex-1 max-sm:min-w-0">
             <Input
               large
               icon="scan"
               type="search"
               data-testid="products-search"
               aria-label="Find a product"
-              placeholder="Scan a barcode or type a name"
+              placeholder={phone ? 'Scan or type a name' : 'Scan a barcode or type a name'}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoComplete="off"
             />
           </div>
-          <CameraScanButton size="lg" onDetected={(text) => setQuery(barcodeFromScan(text))} />
+          <CameraScanButton
+            size="lg"
+            iconOnlyOnPhone
+            onDetected={(text) => setQuery(barcodeFromScan(text))}
+          />
           <PhoneLinkButton size="lg" testId="products-phone-link" label="Scan with my phone" />
         </div>
 
