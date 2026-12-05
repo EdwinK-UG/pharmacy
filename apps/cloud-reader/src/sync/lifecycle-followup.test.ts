@@ -102,7 +102,7 @@ describe('a staging cannot hold the pharmacy hostage', () => {
     }
     const no = await t.begin((await deriveSyncKeys(newSyncKey(), TENANT)).kid);
     expect(no.status).toBe(429);
-    expect(no.body.error?.code).toBe('rate_limited');
+    expect(no.body.error?.code).toBe('daily_limit');
     expect((await t.begin()).status).toBe(200);
   });
 });
@@ -225,7 +225,9 @@ describe('review of #95: ranges, and the history read before the begin', () => {
     rig.h.logs.length = 0;
     await a.rekey(newSyncKey());
     const ops = rig.h.logs.map((l) => l.sync);
-    const begin = ops.indexOf('compact-begin');
+    // First the cheap check (#131 review M2), before any pull; the real begin after the pulls.
+    expect(ops.indexOf('compact-begin')).toBe(0);
+    const begin = ops.lastIndexOf('compact-begin');
     expect(begin).toBeGreaterThan(0);
     // Every pull came before the begin (nothing was pushed in between); after it only parts.
     expect(ops.slice(0, begin).filter((o) => o === 'pull').length).toBeGreaterThan(0);

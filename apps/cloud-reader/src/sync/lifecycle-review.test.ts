@@ -104,7 +104,7 @@ describe('compaction budget (review MUST 1)', () => {
     for (let i = 0; i < COMPACT_BEGINS_PER_DAY; i++) expect((await t.begin()).status).toBe(200);
     const no = await t.begin();
     expect(no.status).toBe(429);
-    expect(no.body.error?.code).toBe('rate_limited');
+    expect(no.body.error?.code).toBe('daily_limit');
     // An abandoned begin that wrote nothing leaves nothing for the garbage collector.
     expect(meta(rig).garbage ?? []).toEqual([]);
     rig.clock.now += 24 * 3600_000;

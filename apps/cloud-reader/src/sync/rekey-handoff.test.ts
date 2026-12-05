@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
 import {
+  canonicalJson,
   createDeviceProof,
   deviceKeyAgreement,
+  generateDeviceKeyPair,
+  sha256Hex,
   removeDevice,
   signRemovalNotice,
   type Licence,
@@ -9,10 +12,12 @@ import {
 } from '@dawa/licensing';
 import {
   ClockSkewError,
+  KEY_REMOVALS_STATE,
   RekeyRefusedError,
   SyncHttpError,
   buildRekey,
   deriveSyncKeys,
+  memoryStateStore,
   newSyncKey,
   openRekey,
   toB64u,
@@ -24,6 +29,7 @@ import {
 import { chain } from '@dawa/sync/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { device, vendor } from '../test-helpers.js';
+import { REKEYS_PER_DAY } from './core.js';
 import {
   SECRETS,
   TENANT,
@@ -165,9 +171,15 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     const tab = await till(rig, 'dev-3', k0);
     const phone = await till(rig, 'dev-2', k0);
     await pc.t.push(await chain('dev-1', 1, 2, undefined, TENANT));
+    // A key from pairing: what came before it is not known.
+    expect(await pc.t.keyRemovals()).toBeNull();
     const k1 = await removeAndRekey(rig, pc, k0);
     expect(pc.t.kid).toBe(await kidOf(k1));
     expect(toB64u(pc.stored[0]!)).toBe(toB64u(k1));
+    // The removals the new key's handoff carried (#131 M1: a removal it carried costs no second
+    // key change): the phone's.
+    const removed = (h: string[] | null) => h?.map((x) => x.split('|')[0]).sort();
+    expect(removed(await pc.t.keyRemovals())).toEqual(['dev-2']);
 
     // The tablet is told the key changed, follows the handoff and carries on.
     const opsT = await chain('dev-3', 1, 2, undefined, TENANT);
@@ -176,6 +188,7 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     expect(tab.t.kid).toBe(await kidOf(k1));
     expect(toB64u(tab.stored[0]!)).toBe(toB64u(k1));
     expect(tab.t.retiredKids).toEqual([await kidOf(k0)]);
+    expect(removed(await tab.t.keyRemovals())).toEqual(['dev-2']);
     await tab.t.push(opsT);
     // The PC reads them (its own ops are not sent back to it).
     expect((await drain(pc.t)).map((o) => o.id)).toEqual(opsT.map((o) => o.id));
@@ -198,6 +211,134 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     for (const r of msg.to) {
       await expect(openRekey(msg, { deviceId: r.d, pubKey: r.k }, phoneAgrees)).rejects.toThrow();
     }
+  });
+
+  it('the removals kept are only ever the current key’s, in one row (#131 review N1)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const state = memoryStateStore();
+    const pc = await till(rig, 'dev-1', k0, { over: { state } });
+    await removeAndRekey(rig, pc, k0);
+    expect((await pc.t.keyRemovals())?.map((k) => k.split('|')[0])).toEqual(['dev-2']);
+    // The same device paired again by QR with another key keeps its stored state: it knows
+    // nothing of that key, whatever the row says of the last one.
+    const repaired = await till(rig, 'dev-1', newSyncKey(), { over: { state } });
+    expect(await repaired.t.keyRemovals()).toBeNull();
+    expect([...state.data.keys()].filter((k) => k.includes('keyRemovals'))).toEqual([
+      KEY_REMOVALS_STATE,
+    ]);
+  });
+
+  it('past the day’s key changes the relay says so before the history is read (#131 review M2)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    await pc.t.push(await chain('dev-1', 1, 50, undefined, TENANT));
+    for (let i = 0; i < REKEYS_PER_DAY; i += 1) await pc.t.rekey(newSyncKey());
+    rig.h.logs.length = 0;
+    const kid = pc.t.kid;
+    const refused = await pc.t.rekey(newSyncKey()).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(SyncHttpError);
+    expect((refused as SyncHttpError).code).toBe('daily_limit');
+    // Not a passing problem: it continues tomorrow.
+    expect((refused as SyncHttpError).retryable).toBe(false);
+    // One cheap call, and nothing pulled, sealed or begun.
+    expect(rig.h.logs.map((l) => l.sync)).toEqual(['compact-begin']);
+    expect(pc.t.kid).toBe(kid);
+    // The checks counted nothing: tomorrow it goes through.
+    rig.clock.now += 24 * 3600_000;
+    await pc.t.rekey(newSyncKey());
+    expect(pc.t.kid).not.toBe(kid);
+  });
+
+  it('keeps only removals it verified, never one a handoff carried that it cannot check (#131 review S5)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    await pc.t.postRemoval(phoneGone());
+    // A listed device signs a handoff that hands the tablet the key, and carries a "removal" of
+    // the tablet signed by a key no licence lists (the till skips it as settled).
+    const stranger = generateDeviceKeyPair();
+    const fake = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: TENANT,
+        deviceId: 'dev-3',
+        pubKey: device3.publicKeyHex,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'lost',
+        by: 'dev-9',
+        at: new Date(rig.clock.now).toISOString(),
+      },
+      stranger.secretKeyHex,
+    );
+    const honest = await buildRekey({
+      licenceId: TENANT,
+      devices: LIC.devices,
+      by: 'dev-1',
+      oldKid: await kidOf(k0),
+      newKey: newSyncKey(),
+      nowMs: rig.clock.now,
+      notices: [phoneGone()],
+      removed: () => false,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId: 'dev-1',
+            secretKeyHex: device.secretKeyHex,
+            licenceId: TENANT,
+            purpose,
+            nowMs: rig.clock.now,
+            bind,
+          }),
+        ),
+    });
+    expect(honest.to.map((r) => r.d)).toEqual(['dev-1', 'dev-3']);
+    const { sig: _sig, ...body } = { ...honest, notices: [...honest.notices, fake] };
+    void _sig;
+    const forged: RekeyMessage = {
+      ...body,
+      sig: createDeviceProof({
+        deviceId: 'dev-1',
+        secretKeyHex: device.secretKeyHex,
+        licenceId: TENANT,
+        purpose: 'dawa-sync-rekey-v1',
+        nowMs: rig.clock.now,
+        bind: sha256Hex(`dawa-sync-rekey-v1\n${canonicalJson(body)}`),
+      }),
+    };
+    const serve = lyingFetch(rig, (path, json) =>
+      path.endsWith('/rekey') ? { messages: [forged] } : json,
+    );
+    const tab = await till(rig, 'dev-3', k0, { fetch: serve, notices: [phoneGone()] });
+    expect(await tab.t.followRekey()).toBe(1);
+    // The phone's removal (verified) is kept; the tablet's "removal" is not: the key was
+    // handed to it, and a later retirement of the tablet is still owed its key change.
+    expect((await tab.t.keyRemovals())?.map((k) => k.split('|')[0])).toEqual(['dev-2']);
+  });
+
+  it('a till paired by QR inherits what the pairing device knew of the key, as far as it verifies it (#131 review S4)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    const k1 = await removeAndRekey(rig, pc, k0);
+    const known = (await pc.t.keyRemovals()) ?? [];
+    expect(known.map((k) => k.split('|')[0])).toEqual(['dev-2']);
+    // The tablet is paired by QR with the new key: it knows nothing of it yet...
+    const tab = await till(rig, 'dev-3', k1, { notices: [phoneGone()] });
+    expect(await tab.t.keyRemovals()).toBeNull();
+    // ...and inherits the PC's word, with one entry it cannot verify: only the phone counts.
+    await tab.t.inheritKeyRemovals([...known, `dev-9|${'e'.repeat(64)}`]);
+    expect((await tab.t.keyRemovals())?.map((k) => k.split('|')[0])).toEqual(['dev-2']);
+    // Without the phone's notice it counts nothing.
+    const blind = await till(rig, 'dev-3', k1);
+    await blind.t.inheritKeyRemovals(known);
+    expect(await blind.t.keyRemovals()).toEqual([]);
+    // What a till learned of its key itself is never replaced by a pairing code.
+    await pc.t.inheritKeyRemovals([]);
+    expect((await pc.t.keyRemovals())?.map((k) => k.split('|')[0])).toEqual(['dev-2']);
   });
 
   it('a till offline during the rekey (twice) catches up, and none of its ops is lost', async () => {

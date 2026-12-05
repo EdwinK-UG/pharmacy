@@ -313,6 +313,7 @@ type SyncLocalDb = ConstructorParameters<typeof SyncEngine>[0];
 
 const NOTICES_KEY = 'removal_notices';
 const ASKS_KEY = 'removal_asks';
+const KEY_CHANGE_KEY = 'key_change';
 
 async function readJsonList(db: SyncLocalDb, key: string): Promise<unknown[]> {
   const row = await db
@@ -401,6 +402,80 @@ export async function keepRemovalAsk(db: SyncLocalDb, ask: PendingRemovalAsk): P
 export async function dropRemovalAsk(db: SyncLocalDb, deviceId: string): Promise<void> {
   const list = (await pendingRemovalAsks(db)).filter((a) => a.deviceId !== deviceId);
   await writeJsonList(db, ASKS_KEY, list);
+}
+
+/**
+ * A key the cloud transport keeps across app starts (who holds the current sync key, #131): kept
+ * in `sync_local` under `transport.<key>`.
+ */
+export async function readTransportState(db: SyncLocalDb, key: string): Promise<string | null> {
+  const row = await db
+    .selectFrom('sync_local')
+    .select('value')
+    .where('key', '=', `transport.${key}`)
+    .executeTakeFirst();
+  return row?.value ?? null;
+}
+
+export async function writeTransportState(
+  db: SyncLocalDb,
+  key: string,
+  value: string,
+): Promise<void> {
+  await db
+    .insertInto('sync_local')
+    .values({ key: `transport.${key}`, value })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+    .execute();
+}
+
+/**
+ * The sync key change this device owes after a removal (#128 review N15–N17, #131 review), kept
+ * on disk so an app restart between the removal and the key change does not forget it:
+ *  - `due`: a key change to make for the removed `devices` (`deviceId|pubKey`), with its backoff
+ *    (`next`, ms), failures so far and since when (`since`, ms); dropped once the current key
+ *    keeps all of them out;
+ *  - `failed`: the key id when it was given up (failing for a day): the owner is told to change
+ *    the key by hand, until the key id changes;
+ *  - `seenRetired`: the self-retirements already taken into account (`deviceId|pubKey`).
+ */
+export interface KeyChangeState {
+  due: {
+    next: number;
+    tries: number;
+    since?: number;
+    /** Dropped lines and busy servers in a row (backoff only, never counted). */
+    drops?: number;
+    devices: string[];
+  } | null;
+  failed: string | null;
+  seenRetired: string[];
+}
+
+const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+
+export async function readKeyChange(db: SyncLocalDb): Promise<KeyChangeState> {
+  const [v] = (await readJsonList(db, KEY_CHANGE_KEY)) as Array<Record<string, unknown> | null>;
+  const due = v?.due as Record<string, unknown> | null | undefined;
+  return {
+    due:
+      due && Number.isFinite(due.next) && Number.isSafeInteger(due.tries)
+        ? {
+            next: due.next as number,
+            tries: due.tries as number,
+            ...(Number.isFinite(due.since) ? { since: due.since as number } : {}),
+            ...(Number.isSafeInteger(due.drops) ? { drops: due.drops as number } : {}),
+            devices: strings(due.devices),
+          }
+        : null,
+    failed: typeof v?.failed === 'string' ? v.failed : null,
+    seenRetired: strings(v?.seenRetired),
+  };
+}
+
+export async function writeKeyChange(db: SyncLocalDb, state: KeyChangeState): Promise<void> {
+  await writeJsonList(db, KEY_CHANGE_KEY, [state]);
 }
 
 /** A device's last change in this ledger (null: none). */

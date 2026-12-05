@@ -286,7 +286,11 @@ export async function verifyRekey(
   if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {
     return { ok: false, reason: 'signer_removed' };
   }
-  if (ctx.removed(signer.deviceId, signer.pubKey)) return { ok: false, reason: 'signer_removed' };
+  // Known here to be removed: the newest is refused (the relay's check); in a chain, the tip's
+  // signer is judged over the chain (`verifyRekeyChain`, #128 review N18).
+  if (ctx.tip === true && ctx.removed(signer.deviceId, signer.pubKey)) {
+    return { ok: false, reason: 'signer_removed' };
+  }
   if (m.oldKid !== ctx.currentKid) return { ok: false, reason: 'replay' };
   if (ctx.retiredKids.has(m.newKid)) return { ok: false, reason: 'rollback' };
   const at = Date.parse(m.at);
@@ -390,9 +394,28 @@ export async function verifyRekeyChain(
   if (messages.length === 0) return { ok: false, reason: replays > 0 ? 'replay' : 'no_message' };
   // Every removal this till knows of: its own (notices, bounds) and the chain's, settled or not.
   const everCarried = new Set<string>();
-  for (const m of messages)
+  for (const m of messages) {
+    // A link signed by a device whose removal an EARLIER link of the chain carries: the device
+    // signed it after the chain says it was removed (#128 review N18). By the chain's own order,
+    // with no clock: a device that rekeyed and was removed later (its notice in a later link)
+    // is fine, as its key is not the one the till ends on (the tip rule below).
+    const signer = ctx.licence.devices.find((d) => d.deviceId === m.by);
+    if (signer && everCarried.has(`${signer.deviceId}|${signer.pubKey}`)) {
+      return { ok: false, reason: 'signer_removed' };
+    }
     for (const k of carriedRemovals(m, ctx, everCarried) ?? []) everCarried.add(k);
+  }
   const tip = messages[messages.length - 1] as RekeyMessage;
+  // The final key was made by a device known to be removed (this till's notices and bounds, or
+  // any link's notice): it holds that key, and no later honest link can follow from it.
+  const tipSigner = ctx.licence.devices.find((d) => d.deviceId === tip.by);
+  if (
+    tipSigner &&
+    (everCarried.has(`${tipSigner.deviceId}|${tipSigner.pubKey}`) ||
+      ctx.removed(tipSigner.deviceId, tipSigner.pubKey))
+  ) {
+    return { ok: false, reason: 'signer_removed' };
+  }
   if (tip.to.some((r) => everCarried.has(`${r.d}|${r.k}`) || ctx.removed(r.d, r.k))) {
     return { ok: false, reason: 'chain_incomplete', tipKid: kid };
   }

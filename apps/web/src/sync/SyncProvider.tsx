@@ -96,6 +96,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
         retiredKids: secret.retired ?? [],
+        // Joined by QR with this very key: what the pairing device knew of it (#131 review S4).
+        ...(join?.removed && join.licenceId === licence.licenceId && join.key === secret.key
+          ? { inheritedRemovals: join.removed }
+          : {}),
         // The key changed (ADR-026, key handoff): kept before the transport goes on (the save is
         // synchronous); sync restarts with it. A failed save is said: on the next start this
         // device follows the handoff again and gets the same key.

@@ -59,6 +59,37 @@ describe('join link', () => {
     expect(parseJoin(offline.search, offline.hash)?.pairing).toBeUndefined();
   });
 
+  it('carries what the showing device knows the key keeps out, in the fragment (#131 review S4)', () => {
+    const key = newSyncKey();
+    const gone = `dev-web-ph000001|${'a'.repeat(64)}`;
+    const removed = [
+      gone,
+      ...Array.from({ length: 20 }, (_, i) => `dev-${String(i)}|${'b'.repeat(64)}`),
+    ];
+    const u = new URL(
+      joinUrl('https://app.dawatill.app/', {
+        key,
+        licenceId: 'lic_TEST01',
+        fromDevice: 'x',
+        pharmacy: 'y',
+        removed,
+      }),
+    );
+    expect(u.search).toBe('?join');
+    const back = parseJoin(u.search, u.hash)?.removed ?? [];
+    // At most 16, in order.
+    expect(back).toEqual(removed.slice(0, 16));
+    // Anything that is not `deviceId|pubKey` is dropped.
+    const k = newSyncKey();
+    expect(
+      parseJoin(
+        '?join',
+        `#l=lic_X&k=${k}&r=${encodeURIComponent(`${gone},x|y,<b>|${'c'.repeat(64)}`)}`,
+      )?.removed,
+    ).toEqual([gone]);
+    expect(parseJoin('?join', `#l=lic_X&k=${k}`)?.removed).toBeUndefined();
+  });
+
   it('refuses a damaged or missing key', () => {
     expect(parseJoin('?join=lic_X', '#k=short')).toBeNull();
     expect(parseJoin('?join=lic_X', '')).toBeNull();
@@ -90,6 +121,7 @@ describe('sync status words', () => {
     headWarning: null,
     removalWarning: null,
     clockWarning: null,
+    keyChangeWarning: null,
     removalRequests: [],
     removalProblems: {},
   };
