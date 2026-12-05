@@ -36,4 +36,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [024](024-patients-consent-and-prescription-reading.md) | Patients (retail clients), consent, access log, erasure on request, WhatsApp/SMS from the staff phone; reading a prescription photo with the cloud reader | Accepted | PT1 |
 | [025](025-cloud-sync.md) | Cloud sync: canonical order, op footprints, sync engine and relay; cloud relay, adding a device (planned) | Accepted (SY1) | SY1–SY4 |
 | [026](026-cloud-sync-transport.md) | Cloud sync transport: end-to-end encrypted batches, one Durable Object per pharmacy, threat model | Proposed | SY2 |
-| [027](027-lan-sync.md) | Sync with no internet: the Windows app as a local relay (WebRTC from the PWA, QR pairing, bridging to the cloud) | Proposed | LAN1–LAN5 |
+| [027](027-lan-sync.md) | Sync with no internet: the Windows app as a local relay (WebRTC from the PWA, signed QR, v2 request proofs, the hub proxies a till's own cloud pushes) | Proposed | LAN1–LAN5 |

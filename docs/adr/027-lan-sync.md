@@ -1,7 +1,8 @@
 # ADR-027: Sync with no internet (the Windows app as the pharmacy's local relay)
 
-- **Status:** Proposed (LAN1: this ADR; LAN2: the hub; LAN3: the LAN transport; LAN4: pairing and
-  status UI; LAN5: bridging to the cloud).
+- **Status:** Proposed (LAN1: this ADR; LAN2: the hub; LAN3: the LAN transport; LAN4: the app,
+  pairing and status; LAN5: the hub proxies a till's own cloud pushes, and the cloud's v2 request
+  binding).
 - **Date:** 2026-12-05
 - **Milestone:** LAN1–LAN5
 - **PLAN references:** §3.4 (`lan-hub` transport), §3.1 (offline first), §13 (security), §14
@@ -17,15 +18,17 @@ in step even when the internet is down."**
 
 The engine is already transport-agnostic (`OpRelay`), its position is kept per relay id, the ingest
 is idempotent and order-independent, and every till verifies everything itself and trusts a relay for
-availability only (ADR-026). What is missing is a relay that lives on the pharmacy's own network,
-a way for a phone's PWA to reach it, and a way for ops to cross between that relay and the cloud.
+availability only (ADR-026). What is missing is a relay that lives on the pharmacy's own network, and
+a way for a phone's PWA to reach it. When the internet comes back, each device sends its own changes
+to the cloud as today; a phone that never gets internet itself can send them through the hub PC
+(§5, a proxy of that phone's own requests).
 
 ## What a phone's PWA can and cannot do on a LAN (verified)
 
 The PWA is served over https from `app.dawatill.app`. Checked in this repository's container with
 Chromium 158 (headless, Linux) through Playwright, from an https page that the browser treats as
 public (`--ip-address-space-overrides`), against servers on a non-loopback address marked `local`.
-Scripts: `e2e-lan/` (LAN3) re-runs the WebRTC part in CI.
+`e2e-lan/probe.spec.ts` re-runs the WebRTC part in CI (from LAN2).
 
 | Way to reach the hub | Result |
 |---|---|
@@ -44,13 +47,19 @@ address of the PC. The QR opens `lan-probe.html` (a static TEST page in the web 
 preview and staging build) on the phone, which connects with nothing but the QR's details and shows
 PASS or FAIL with the browser's ICE states, timings and throughput, and a "Copy the result" button
 for the report. The order of checks: iPhone Safari first (the riskiest), then the iPhone as an
-installed Home Screen app, Android Chrome, the phone hotspot, client isolation, another PC.
-`e2e-lan/probe.spec.ts` runs the same page against the same probe in Chromium in CI.
+installed Home Screen app, Android Chrome, the Windows WebView2 of another PC, a hotspot with no
+data, and the iPhone itself as the hotspot. **The results are a merge gate for LAN2**: they are
+recorded in RUNBOOK §16 (and summarised here) before the hub's code is merged. The probe's DTLS is
+`str0m` 0.26 with its pure-Rust `rust-crypto` backend (`dimpl`, ECDSA P-256 certificates); the same
+stack ran the Chromium check above.
 
 **Not verified here, to be checked on real devices before we promise it (`[VALIDATE]`):** Android
 Chrome on a phone; iPhone Safari (WebKit also uses libwebrtc, and the method needs nothing Safari
-lacks, but no WebKit browser is in this container); the Windows WebView2 of another PC; a real
-hotspot with no data; Windows Firewall's first-run prompt for the hub's UDP port. Chrome plans to
+lacks, but no WebKit browser is in this container; older WebKit filtered host candidates without
+camera permission); the Windows WebView2 of another PC; a real hotspot with no data; the iPhone as
+the hotspot (the PC at 172.20.10.x); Android with "no internet" Wi-Fi and mobile data on (the system
+may prefer cellular; libwebrtc normally still gathers on Wi-Fi); whether an iPhone Home Screen app
+gets a Local Network prompt; Windows Firewall for the hub's UDP port. Chrome plans to
 put WebRTC under Local Network Access too; it would then ask the owner once ("allow access to
 devices on your local network"), which the app explains when it happens.
 
@@ -58,212 +67,299 @@ devices on your local network"), which the app explains when it happens.
 
 ### 1. The hub: the Windows app is the pharmacy's local relay
 
-- Any Windows app (Tauri) can be the hub; the owner turns it on in **Devices & sync → Local
-  network** (one per pharmacy is the norm; two hubs work, they are simply two relays). It runs while
-  the app is open, which on the pharmacy's PC is all day. **There is no hub without a PC:** two
-  phones alone keep syncing through the cloud only (ADR-025 §5's phone-to-phone idea stays future
-  work).
-- **Split:** a thin Rust module (`apps/desktop/src-tauri/lan-hub`, its own crate, built and tested
-  on Linux CI without Tauri) terminates WebRTC: one UDP socket (default port 47820, configurable),
-  `str0m` (sans-IO WebRTC, pure-Rust `rust-crypto` backend so it builds on Windows without
-  OpenSSL), ICE-lite, DTLS server with a long-lived certificate kept in the app's data folder, SCTP
-  data channels. It only moves framed messages between each connected client and the webview (Tauri
-  events and one `lan_send` command). **The relay's rules run in TypeScript** in the hub PC's
-  webview (`@dawa/sync` `LanHub`), so they are unit-tested in Node, shared with the tests' in-memory
-  relay, and verify licences and device proofs with `@dawa/licensing` as the cloud does.
-- **Storage:** the hub keeps the sealed batches (the exact `DWS1` envelopes of ADR-026, which it
-  cannot read without the sync key and never needs to open) in its own SQLite file next to the
-  ledger, never in the ledger: the ledger stays the only copy of this device's ops (ADR-025 §3).
-  Losing the hub file loses nothing: tills push again from their ledgers (`reset`, as after a cloud
-  rebuild).
-- **Rules: the same as the cloud relay**, on the same envelope: one log in acceptance order with
-  cursors `<epoch>:<n>` (a new epoch whenever the file is new), a device's chain continued only by
-  seq **and** hash (`seq_gap`, `seq_overlap` with `high`/`highHash`, `fork`), a duplicate only when
-  the range and its last hash match, own batches left out of a pull unless `own=` asks, `held` for
-  the overlap check, `heads`, the first key id pinned (`wrong_key`), a page cap. Not on the hub:
-  blobs, beacons, compaction, wipe, rekey, pairing tokens, quotas beyond size caps (LAN; nothing is
-  billed).
-- **Bridging (§5)** adds one thing the cloud relay does not have today: accepting another device's
-  batch, as is.
-- **Resource bounds.** A LAN costs nothing, but the hub PC's disk, memory and CPU are the till's.
-  In the Rust layer: at most 16 tills connected or connecting at once (a browser may try a few
-  address pairs; one that has not opened its channel within 15 s is dropped), 64 KB per message
-  (requests are framed smaller), 4 MB/s per till averaged over two seconds (over it, the till is
-  dropped and reconnects), 16 MB queued towards one till (a till that does not read is dropped,
-  not buffered). In `LanHub`: 512 MB of stored batches (then `quota_exceeded`, "sync through the
-  cloud"; about eight times the reference pharmacy's whole history, ADR-026), 240 requests a
-  minute per device and 1,200 for the hub, 20,000 remembered proof nonces, the cloud's batch and
-  page size caps. Only a valid connectivity check for this hub's ICE username and password starts a
-  session at all.
+- Any Windows app (Tauri) can be the hub; the owner turns it on under **Devices & sync → Local
+  network** (one per pharmacy is the norm; two hubs are simply two relays). It runs while the app is
+  open, which on the pharmacy's PC is all day. **There is no hub without a PC:** two phones alone
+  sync through the cloud only (ADR-025 §5's phone-to-phone idea stays future work).
+- **Split.** A thin Rust crate (`apps/desktop/lan-hub`, no Tauri dependency, tested on Linux and
+  Windows CI) terminates WebRTC on one UDP port (default 47820, the next three if taken): `str0m`
+  0.26 with pure-Rust crypto (`rust-crypto`: no OpenSSL to build on Windows), ICE-lite, a DTLS
+  server with a long-lived certificate in the app's data folder, SCTP data channels. It only moves
+  messages between each till and the webview. **The relay's rules run in TypeScript** in the hub
+  PC's webview (`@dawa/sync` `LanHub`): unit-tested in Node, and verifying licences, device proofs
+  and removal notices with `@dawa/licensing` as the Worker does.
+- **Its own file.** The hub keeps the sealed batches (the exact `DWS1` envelopes of ADR-026, which it
+  never opens) in its own SQLite file next to the ledger, never in the ledger: the ledger stays the
+  only copy of a device's ops (ADR-025 §3). **Losing the hub file loses nothing**: tills push again
+  from their ledgers. The facts that must survive the file are kept **outside it**, in the hub PC's
+  ledger `sync_local` (device-local, never synced): the newest licence revision seen and its bytes,
+  the verified removal notices, and the record of erased ops (§4).
+- **The same rules as the cloud relay**, on the same envelope, for what the tills need: one log in
+  acceptance order with cursors `<epoch>:<n>` (a new epoch whenever the file is new or emptied), a
+  device's chain continued only by seq **and** hash (`seq_gap`, `seq_overlap` with
+  `high`/`highHash`, `fork`), a duplicate only when the range and its last hash match, own batches
+  left out of a pull unless `own=` asks, `held` for the overlap check, `heads`, the pharmacy's key id
+  only (`wrong_key`), the cloud's batch and page size limits. A device may push only its own batches
+  (`wrong_device`): the hub never takes another device's batch.
+- **Not on the hub** (the till's transport has them for the cloud; they are switched off for a LAN
+  relay so nothing calls them and fails as a 404): blobs and snapshots, head beacons
+  (`checkHeads`), WebSocket tickets (`subscribe` uses the channel's own head notice instead),
+  pairing tokens and `licence` fetches, `POST revision`, `removal`, `removal/ask`, `removal/status`,
+  compaction, wipe, rekey. **Removal, wipe, rekey and compaction never go over the LAN.**
+- **Resource bounds.** In the Rust layer: at most 16 tills connected or connecting, at most 8 new
+  sessions (DTLS handshakes) a second, one that has not opened its channel within 15 s dropped,
+  64 KB per channel message, 4 MB/s per till averaged over two seconds (over it, the till is dropped
+  and reconnects), 16 MB queued towards one till. In `LanHub`: 4 MB per reassembled request (as the
+  cloud's pull page), the cloud's batch and page caps, 240 requests a minute per device and 1,200 for
+  the hub (after a new epoch every till pushes its whole chain again: the per-device rate paces it),
+  and **512 MB of stored batches: when full, the hub starts a new epoch** (an empty file) instead
+  of refusing, so the tills never get stuck with no internet to fall back on; each pushes its own
+  chain again. Only a valid ICE check for this hub's username and password starts a session at all.
 
-### 2. Discovery and pairing: a QR code on the hub, no mDNS
+### 2. Discovery and pairing: a signed QR code on the hub, no mDNS
 
-The hub shows **one QR code** (and a "Copy link" for another PC with no camera):
+The hub shows **one QR code** (and "Copy the link" for another PC with no camera):
 
 ```
-https://app.dawatill.app/?lan#v=1&l=<licenceId>&k=<kid>&h=<hub deviceId>&a=<ip:port>[,<ip:port>…]&u=<ice ufrag>&p=<ice pwd>&f=<sha-256 fingerprint, base64url>
+https://app.dawatill.app/?lan#v=1&l=<licenceId>&k=<kid>&h=<hub deviceId>&a=<ip:port>[,…]&u=<ice ufrag>&p=<ice pwd>&f=<sha-256 fingerprint, base64url>&t=<issued at>&s=<signature>
 ```
 
 - Only the `?lan` flag is in the query; the rest is in the fragment, which browsers never send.
-  Nothing in it is secret: it is an address and the hub's certificate fingerprint. It does **not**
-  carry the sync key or a pairing token: the LAN code connects devices that are already the
-  pharmacy's (joined with the ADR-025 §6 code, licensed). Joining a new device with no internet is
-  not possible (the vendor signs its seat) and stays so.
-- A device opening it checks `l` and `k` against its own licence and sync key id ("this code is for
-  another pharmacy" otherwise), stores the hub record in device-local storage, and from then on
-  connects by itself whenever it can, on every sync round. The addresses are every private IPv4
-  address the hub PC has (Wi-Fi and Ethernet, at most four). When the router gives the PC a new
-  address, the hub's status says so and the phone needs the QR again (an address reservation on
-  the router avoids it; RUNBOOK).
-- **The pin:** the browser refuses the session unless the hub's DTLS certificate matches `f`, so a
-  device on the same Wi-Fi cannot pose as the hub. (It would gain nothing that a lying relay does
-  not have anyway, see §4, but the pin also keeps the session's metadata private on an open Wi-Fi.)
+- **Signed by the hub PC's device key** (`s`: Ed25519 over a canonical text of every other field,
+  purpose `dawa-lan-link-v1`). Anyone can type a link, so a device accepts one only when `l` and
+  `k` are its own licence and sync key id, `h` is a device its licence lists, the signature verifies
+  against `h`'s listed key, and `h` is not removed (no licence bound, no verified notice). The link
+  carries no secret: not the sync key, not a pairing token. It connects devices that are already the
+  pharmacy's (joined with the ADR-025 §6 code, licensed); joining with no internet stays impossible
+  (the vendor signs the seat).
+- **When the hub PC is removed or retired**, tills refuse its link and drop its stored record, and
+  the hub stops serving (and turns itself off) when it sees its own notice or a revision without it.
+- A device that accepts a link keeps the hub record in device-local storage and connects by itself
+  on every round. Its addresses are the hub PC's private IPv4 addresses: 10/8, 172.16/12,
+  192.168/16 and carrier-grade 100.64/10 (some hotspots hand those out), at most four.
+- **The pin.** The browser refuses the session unless the hub's DTLS certificate matches `f`, so
+  nobody on the Wi-Fi can pose as the hub of a genuine link. The hub cannot authenticate the
+  browser's certificate (it gets no answer from it), so it accepts any: a till is authenticated by
+  its device proof on every request (§4).
 
-### 2a. Which networks work: hotspots and client isolation
+### 2a. Which networks work, and what the owner does when one does not
 
 Every till talks only to the hub PC, never to another phone, so what matters is whether a phone can
 reach the PC:
 
 | Setup | Expected | If it does not work |
 |---|---|---|
-| PC and phones on the pharmacy's router or MiFi | Works, unless the router isolates its Wi-Fi clients ("AP isolation", "client isolation", common on guest networks and some MiFi defaults) | Turn client isolation off in the router's settings, or use the main (not guest) network, or connect the PC to the router by cable (isolation is usually Wi-Fi to Wi-Fi only), or make the PC the hotspot |
-| **The PC is the hotspot** (Windows "Mobile hotspot") | Works whatever the isolation setting: the PC is the access point, so every phone talks to it directly | `[VALIDATE]` Windows may refuse to start Mobile hotspot with no internet connection to share; if so, use a router or a phone hotspot |
-| A phone is the hotspot; the PC and other phones join it | The hotspot phone reaches the PC (it is the PC's gateway). Other phones reach the PC unless that hotspot isolates clients; Android and iPhone hotspots normally do not | `[VALIDATE]` per phone; otherwise make the PC the hotspot |
-| Windows treats the Wi-Fi as a **Public** network | Windows Firewall blocks the hub's incoming UDP port | When Windows asks the first time, allow the app on **Private** networks and set this Wi-Fi to Private (Settings → Network → Properties); the installer adds the rule for private networks (LAN4) |
+| PC and phones on the pharmacy's router or MiFi | Works, unless the router isolates its Wi-Fi clients ("AP isolation", "client isolation", common on guest networks, some MiFi and carrier hotspot defaults) | Turn client isolation off in the router's settings, or use the main (not guest) network, or connect the PC to the router by cable (isolation is usually Wi-Fi to Wi-Fi), or make the PC the hotspot |
+| **The PC is the hotspot** (Windows "Mobile hotspot") | Works whatever the isolation setting: the PC is the access point | `[VALIDATE]` Windows may refuse to start Mobile hotspot with no connection to share; then use a router or a phone hotspot |
+| A phone is the hotspot; the PC and other phones join it | The hotspot phone reaches the PC (it is its gateway). Other phones reach the PC unless the hotspot isolates clients | `[VALIDATE]` per phone, the iPhone in particular; otherwise make the PC the hotspot |
+| Windows treats the network as **Public** (common for hotspots, and a re-created hotspot may come back as a new Public network) | Windows Firewall would block the hub's incoming UDP | **The installer (already elevated) adds an inbound rule for the hub's UDP ports, scoped to the local subnet, on every profile**, so no admin account and no network-profile change is needed afterwards. `[VALIDATE]` on a real hotspot that is re-created |
 
-A blocked network looks the same to the phone as a PC that is off: "Local network: not connected".
-The probe (below) tells them apart on site: "FAIL … ice: checking → failed" on every address
-means the packets do not get through (isolation, firewall, another network).
+**Telling "no hub" from "hub unreachable".** A phone with no stored hub shows "Local network: off"
+and "Scan the code on the PC". With one it shows "not connected" when the hub does not answer; the
+probe (above) then tells isolation and the firewall ("FAIL … checking → failed" on every address)
+apart from a PC that is off.
 
-### 3. Transport: the cloud transport, tunnelled
+**Address changes.** MiFi leases are short. The hub shows its address under the status, and the
+turn-on flow suggests reserving the PC's address on the router (RUNBOOK). A phone tries every
+address it stored; when the PC's address changed, the hub's status says so and the phones need the
+code again (a paced scan of nearby addresses was considered and left out: it would be slow and look
+like a port scan).
 
-- **The client is `CloudSyncTransport` unchanged**, created with `baseUrl` `https://lan-<hub
-  deviceId>.dawatill.invalid` and a `fetch` that carries each request over the data channel (method,
-  path, the two auth headers, body; answered with status and body; framed and chunked at 16 KB,
-  since a data channel message has a size limit). Every client check therefore applies on the LAN
-  exactly as on the cloud: AES-GCM over header and body, the batch signature against the licence,
-  chain ends, removal bounds and verified removal notices, `cursor_ahead` → `reset`, the overlap
-  check through `held`, `seq_gap`/`fork`. Its `relayId` is `sha256(origin | licence | kid)` as
-  always, so it differs from the cloud's and from any other hub's: **each relay has its own cursor
-  and pushed position** in `sync_state`.
-- On the hub PC itself the same transport talks to `LanHub` in-process (the `fetch` calls it
-  directly), so the hub PC syncs with its own relay like any other till.
-- Each device runs **one engine per relay** (cloud, LAN), one round at a time per device (a lock
-  in the sync service: the cloud round, then the LAN round). Rounds are serialised, so two
-  ingests never race; they could not corrupt anything (each is one transaction and skips held ops),
-  but one at a time keeps the deferred-replay accounting simple.
-- Notifications: the hub sends a tiny `{head}` message on the channel when a batch arrives, which
-  starts a round (the cloud WebSocket's role). No polling while connected; a reconnect attempt per
-  round when not.
+**Sleep and throttling.** The relay's rules run in the webview: the hub window turns Tauri's
+`backgroundThrottling` off, and while the hub is on the app keeps the system awake
+(`SetThreadExecutionState(ES_SYSTEM_REQUIRED)`, screen may sleep). If Windows sleeps anyway (lid
+closed), the hub is simply off until it wakes.
+
+**Restore and reinstall.** The hub record is device-local, so a restored or reinstalled device knows
+no hub until it scans again. It catches up its own chain from each relay it knows before it writes
+(the engine pulls first, ADR-025 §3). If the hub holds more of its chain than it got back from the
+cloud, its next LAN push is refused as `fork` and **the fork block is raised** for the owner, as on
+the cloud; it is never skipped.
+
+### 3. Transport: the cloud transport over the data channel
+
+- **The till's client is `CloudSyncTransport`**, created with `baseUrl`
+  `https://lan-<hub deviceId>.dawatill.invalid` and a `fetch` that carries each request over the
+  data channel. Every client check therefore applies on the LAN as on the cloud: AES-GCM over header
+  and body, the author's batch signature against the licence, chain ends, removal bounds and
+  verified notices, `cursor_ahead` → `reset`, the overlap check through `held`, `seq_gap`/`fork`.
+  Its `relayId` is `sha256(origin | licence | kid)` as always, so it differs from the cloud's and
+  any other hub's: **each relay has its own cursor and pushed position** in `sync_state`.
+- **Two transport options**, both small: the request binding and proof purpose are supplied by the
+  caller (§4: the LAN signs v2 with the hub's relay id and the channel's challenge), and the
+  features of §1 "Not on the hub" are off for a LAN relay.
+- **Framing.** A request or answer is `u32 head length | head JSON | body`, cut into frames of at
+  most 16 KB (`kind u8 | request id u32 | last u8 | data`). Request ids number the requests on one
+  channel; at most 8 may be unanswered; a reassembled message is at most 4 MB; a request still in
+  flight when the channel drops fails at once (the engine reports "not connected" and the next
+  round starts again; nothing is half-applied, since the cursor moves only with an applied page).
+  The hub sends two more kinds: the **challenge** when the channel opens (§4), and a **new head**
+  notice when a batch arrives, which starts a round on the till.
+- On the hub PC itself the same transport talks to `LanHub` through an in-memory channel.
+- **One engine per relay, independent rounds.** A device runs a cloud engine and a LAN engine on the
+  same ledger. They do **not** share a round lock: a cloud round retrying on a MiFi with no data must
+  not hold the LAN round back. Each ingest is one database transaction that skips ops already held,
+  positions are per relay, and the deferred replay is the ledger's own (`replay_due`), so two engines
+  can run at once safely. Each LAN request times out after 10 s and a LAN round after 60 s.
+- **A LAN `reset` does not discard the projection checkpoint.** A new hub epoch (a new file, an
+  erasure, a full hub) re-serves ops the till already holds, which ingest skips; an op that sorts
+  before the checkpoint drops it anyway (the equivalence rule, ADR-025 §7). Only the cloud's
+  `reset` (a compaction) keeps discarding it.
 
 ### 4. Who may use the hub, and why a lying hub is harmless
 
-**The hub is untrusted for integrity, like the cloud relay.** Everything in ADR-026's threat model
-holds on the LAN unchanged, because the bytes are the same envelopes and the client checks are the
-same code: a hub (or anyone on the Wi-Fi) cannot forge, alter or reorder a device's ops; it can
-withhold or delay them, which the tills already tolerate (and the cloud, when online, fills in).
+**The hub is untrusted for integrity, like the cloud relay.** The bytes are the same envelopes and
+the client checks are the same code: a hub (or anyone on the Wi-Fi) cannot forge, alter or reorder a
+device's ops; it can withhold or delay them. What the hub checks keeps junk out of its file and
+removed devices out of the tills' view; tills do not rely on it.
 
-What the hub checks (to keep junk out of its file and refuse removed devices early; not what tills
-rely on):
+**Request proofs, v2: a challenge per channel and the relay's identity (no nonce store).** The
+cloud's v1 binding covers method, path, query and body only, so a proof made for one relay could be
+replayed at another with the same paths. LAN requests use a new binding and purpose:
 
-- **Licence, offline.** Every request carries the licence file and a device proof, as on the cloud.
-  The hub verifies the vendor signature (pure crypto, no network), that the device is listed, and
-  the proof's signature and payload hash. It keeps the **newest licence revision it has seen** (its
-  own, and any newer vendor-signed one a client presents) and refuses older revisions
-  (`stale_revision`), so a device the vendor removed is refused as soon as any till that holds the
-  new revision has talked to the hub. The TEST licence is accepted only by a TEST build.
-- **Clocks.** A proof's two-minute window (ADR-022) assumes clocks set from the internet; offline,
-  a phone and the PC can drift further. The hub does not apply the window: it refuses a proof nonce
-  it has seen (kept per hub, bounded), and the DTLS session already prevents replay on the wire.
-  A wrong clock still cannot do harm: ops dated more than 24 h ahead are refused by every till's
-  ingest (ADR-025 §2a), and the licence screen's own clock checks are unchanged.
-- **Lapsed licence**: pull works, push needs a writable licence (judged by the hub's clock, as the
-  device judges its own; ADR-010). **Seats**: a seat is a listed device; with no listed key there
-  is no valid proof, so no unlisted device can use the hub. Nothing is counted offline beyond that,
-  and nothing needs to be.
-- **Feature**: the same `cloud-sync` licence feature (one sync entitlement; the TEST licence has it
-  implicitly), and the same app switch: LAN sync is offered only where cloud sync is.
-- **Removed devices**: the hub refuses a key whose owner's removal notice it holds (its own
-  verified notices, ADR-026 §"owner removal"), and serves every notice it holds with each pull page,
-  so a till that only ever sees the LAN learns the removal and bounds that key itself. A removal
-  bound in the licence (`removed`) is enforced by every till as on the cloud. Removing a device is
-  still done through the cloud (the bound is the cloud's head of that device); offline removal is
-  not part of this ADR.
+```
+purpose  dawa-lan-v1
+bind     sha256("dawa-sync-req-v2\n" relayId \n challenge \n METHOD \n path?query \n sha256(body))
+```
 
-### 5. Ops reach the cloud through any device that has internet (bridging)
+- The hub sends a fresh random **challenge** (16 bytes) when a channel opens; every proof on that
+  channel binds it. A proof is useless on another channel, at another hub and at the cloud; nothing
+  needs to be remembered, and no clock is needed (offline clocks drift). There is **no nonce
+  store**. Replay within a channel is not possible from outside it (DTLS), and the hub replaying a
+  till's request to itself gains nothing.
+- The hub accepts **only** v2 with its own relay id and the channel's challenge.
+- **The cloud moves to v2 too** (LAN5, after the owner-removal work): `purpose dawa-sync-v2`, the
+  same binding with the cloud's relay id and `-` for the challenge. The **Worker derives its relay id
+  from a configured canonical origin** (`SYNC_CANONICAL_ORIGIN`: `https://reader.dawatill.app`, or
+  the staging one), the licence id and the request's key id, **never from `request.url`** (a route
+  or alias hostname would otherwise fail every proof). It accepts v1 or v2 until a minimum app
+  version (a date in the Worker's settings), then v2 only. Accepting v1 meanwhile is safe: LAN
+  proofs are v2 with a hub's relay id and a challenge, so they never match a cloud binding, and only
+  older cloud clients, which never talk to a hub, sign v1. Tested with the staging origin.
 
-The engine pushes only its own chain, and the cloud accepts a batch only from the device that wrote
-it (`header.d` = the requester). So today a phone's sale made on the LAN reaches the cloud only when
-that phone itself gets internet. To meet "nothing is lost" when only the PC has internet:
+**Licence, offline.** Every request carries the licence file. The hub verifies the vendor signature
+(pure crypto), that the licence is this pharmacy's and includes sync (`cloud-sync`; the TEST licence
+only in a TEST build), that the device is listed, and the proof.
 
-- **The bridge copies sealed envelopes as they are.** A device connected to both relays (normally
-  the hub PC, which holds the LAN envelopes on disk) compares the two relays' heads per device and
-  copies each missing batch, unchanged, from the relay that has it to the one that does not:
-  LAN → cloud with a new authenticated cloud endpoint **`POST forward`**, cloud → LAN by reading the
-  raw batches of a pull. The batch is still sealed and **signed by the device that wrote it**; the
-  forwarder cannot change a byte, and every reader verifies that original signature. A relay that
-  takes a forwarded batch applies exactly its push rules (tenant, key id, seq **and** hash
-  continuity, the erased-ops record, removal); in addition the device named in the header must be in
-  the licence the forwarder presents and not removed.
-- **No duplicates.** A batch is the same bytes wherever it travels, and relays continue a chain only
-  by seq and hash: the same range arriving twice is a duplicate (same range and last hash), and
-  ingest skips ops it holds (same id and hash). An op is never re-sealed or re-signed by anyone but
-  its author.
-- **No forks.** Two different histories for one device are refused as `fork` by whichever relay sees
-  the second, exactly as today; bridging does not make one possible, because nobody but the author
-  can sign a range.
-- **Batches line up across relays.** A relay never takes a batch that starts inside one it holds
-  (`seq_overlap`). If a device cut its chain differently for each relay ("1–5" to the cloud,
-  "4–6" to the hub), the bridge could not forward "4–6". So a device cuts its chain **once**: the
-  engine records the cut points it pushed (`sync_local`, this device's own chain only, pruned below
-  the lowest position every relay holds, capped) and pushes the same ranges to every relay. A batch
-  the bridge still cannot place is skipped (never split, never re-sealed): that device delivers it
-  itself on its next round with that relay. Bridging is an optimisation of delivery; correctness
-  never depends on it.
-- **Cursors across two relays.** Each relay has its own log, its own epoch, and its own cursor and
-  pushed position on each device (`sync_state`, keyed by relay id). A relay that holds more of this
-  device's chain than this device last sent (because a bridge forwarded it) acknowledges the higher
-  seq, which the engine already accepts when its ledger holds those ops (ADR-025 §3). Ops seen from
-  both relays are ingested once.
-- **What `POST forward` adds to the cloud's threat model.** A licensed, writable till can now put a
-  batch for **another** device on the relay. It cannot forge one (no key of that device: readers
-  refuse it as `bad_signature`), but a hostile till could forward garbage under another device's
-  header and so occupy that device's next range on the relay, after which the real device's push is
-  a `fork`. This is a denial of service by a till that could already wipe or rekey the pharmacy's
-  cloud copy (ADR-026, "a legitimate till turned hostile"), with the same recovery. A forwarded
-  batch is attributed in the relay's log to the forwarder as well, for support.
-- LAN5 touches the Worker (`routes.ts`, `core.ts`, `tenant.ts`) and the cloud transport, which the
-  owner-removal work is changing; it is done last, small, and rebased on that work.
+- **The newest revision.** The hub keeps the newest revision any till showed it, **outside its
+  file** (`sync_local`), and refuses older ones, so a device the vendor dropped is refused as soon as
+  any till that holds the new revision has talked to the hub. The same number with different bytes
+  is `revision_conflict` (ADR-026). The hub **serves the newest licence it holds** with every pull
+  page (`licence`), and a LAN-only till installs it when it verifies (the cloud's "fetch the newer
+  revision" path, offline).
+- **Lapsed licence:** pull works, push needs a writable licence, judged by the hub's clock. A wrong
+  clock on the hub PC can therefore let a lapsed till push, or refuse a paid one, while offline:
+  accepted (the till judges its own licence by its own clock too, ADR-010, and the cloud judges again
+  when it is reached). **Seats** are the listed devices; nothing else is counted offline.
+
+**Removed devices (M1).** The hub enforces removal bounds itself, from two sources: the `removed`
+bounds of the newest licence, and **owners' removal notices that tills present** (`POST notices` on
+the LAN, the notices each till holds, verified by the hub against its newest licence with
+`verifyRemovalNotice` and kept outside its file). Then:
+
+- it refuses that key's requests (`device_removed`, with the notice) and any push past the bound;
+- **it drops every batch it holds of that key that reaches past the bound** (a batch straddling the
+  bound goes whole, as tills refuse it whole) and rewrites that device's head, so no till's LAN
+  pull ever stops at a batch it would refuse (`beyond_removal`);
+- it serves every notice it holds with every pull page, so a LAN-only till learns the removal.
+- **A removed device's LAN-only ops past its cloud bound are lost**, exactly as the owner already
+  accepted for the cloud: "sales it never sent are lost". Removing a device does not need the LAN
+  first. The remover's ledger may hold LAN-only ops of that device past the cloud's head, which
+  ADR-026's check (refuse a cloud head below what this ledger holds) would refuse: the dialog then
+  says so ("Its last N changes reached this PC over the local network but never the cloud. They
+  will not be kept.") and, once the owner confirms, the notice is signed at the cloud's head. Tills
+  that had already ingested those ops keep them (the ledger is append-only) and show ADR-026's
+  "changes made after it was removed" warning (`heldBeyondRemoval`), as for ops a relay let past a
+  bound.
+
+**Erasure (M2).** A patient erasure must not stay readable in the hub's file, and a lagging till
+must not bring the original back:
+
+- When the hub PC's ledger ingests a `patient.erased` op it has not seen before, **the hub starts a
+  new epoch** (an empty file): the original ciphertext is gone from it at once. Tills see
+  `cursor_ahead` and push their chains again; ingest skips what they hold.
+- The hub keeps a **record of erased ops** (device and seq ranges, never content) **outside its
+  file**, merged as the Worker keeps it, never dropped, and refuses a batch that covers a recorded
+  seq without marking it scrubbed (`sc`) with `409 erased_op`, as the Worker does. The record is
+  built from the hub PC's own ledger (the ops its erasures list).
+- Like the cloud's `sc`, the mark is the sending till's word: a hostile till holding the original can
+  still mark and upload it. The case that matters for the record of processing, an honest till that
+  has not ingested the erasure yet, is refused.
+- Cloud base segments (after a compaction) never reach the hub: the hub only ever receives a device's
+  own pushes.
+
+**What "connected" means (equivocation).** A hub is a writable till of the pharmacy: it can serve
+tills A and B different histories of its own device, or withhold a device's batches from one till.
+The LAN cannot detect that on its own; the conflict surfaces as a `fork` when both histories meet
+(at the cloud, or at another till), as for any device. So the LAN status never says "synced": it says
+"**Local network: connected**", meaning "in step with the hub". When the cloud is reachable too, the
+LAN engine compares the hub's `heads` with the cloud's (hashes at the same seq): a difference is
+reported like a beacon `fork` (ADR-026).
+
+### 5. The hub proxies a till's own cloud pushes (LAN5)
+
+When only the hub PC has internet, a phone's changes reach the cloud through the hub, without
+bridging: **each device still pushes only its own chain, signed by itself**, and the hub proxies the
+phone's own cloud requests. The phone runs its normal cloud engine (same `baseUrl`, same `relayId`)
+with a `fetch` that, when the cloud is unreachable directly and the hub is connected, sends the
+request over the channel; the hub makes the HTTPS call. Rules:
+
+- **P1. Push only, never pull.** A proxying hub could answer a pull with a page that leaves batches
+  out under a genuine cursor (it knows the real epoch and head), which the phone would commit for the
+  cloud. So only the device's own `push`, `held`, and the empty push used for its acknowledgement
+  are proxied; pulls stay on the LAN relay, which the hub may lie about anyway.
+- **P2. Proxied acks are provisional.** The cloud's push answers are not signed, so a hub could say
+  "accepted up to N" without sending anything. The engine keeps a **confirmed** pushed position per
+  relay apart from the provisional one; on the next **direct** contact with the cloud it asks with an
+  empty push and pushes again from the cloud's real head. "Waiting" counts use the confirmed one.
+- **P3. Holding back.** A proxied request carries the phone's single-use, two-minute cloud proof:
+  the hub can send it once, late, or not at all. Availability only; P2 covers "not at all".
+- **P4. No open proxy, no tenant mixing.** The hub sends only to its own configured cloud origin
+  (never a URL the phone supplies); only the paths `push` and `held` (and nothing licence-less:
+  never `pull`, `ws`, `licence`, `revision`, `pairing*`, `removal*`, `wipe`, `compact*`, `blob*`);
+  only when the request's licence id and key id are the hub's own pharmacy's; only on a channel
+  that passed the challenge; and it **adds no credentials of its own**. The cloud then decides the
+  tenant from the phone's own licence and proof, which the hub cannot change (the proof binds the
+  body). Every proxied request comes from the hub's IP: the Worker's per-IP limit applies only to
+  licence-less calls, none of which are proxied.
+- **P5. What the hub sees.** TLS to the cloud ends at the hub: it sees the phone's licence file,
+  proofs and sealed envelopes, exactly what it sees as a LAN relay. It cannot read the ops.
+- Cross-relay forks: if a device's chain differs between the hub and the cloud (a restore that knew
+  only one of them), the relay that holds the other history refuses the push as `fork` and the
+  block is raised (§2a, restore).
+
+Forwarding other devices' batches (`POST forward`) was rejected: the relay cannot check the author's
+signature inside the ciphertext, so a junk forward would stop every till's cloud pull (review M3),
+and it needed cut-point coordination between relays and causal ordering. It can be a later ADR if
+field data shows phones that never get online near an online PC.
 
 ### 6. Status the owner sees
 
 Minimal and non-technical: one line under Devices & sync, and a QR code on the hub.
 
 - On the hub PC: **Local network: connected (2 devices)**, or **Local network: off**, with a
-  switch and the QR code ("Scan this with each phone").
+  switch, the QR code ("Scan this with each phone") and the PC's address.
 - On another device: **Local network: connected**, or **Local network: not connected** (and
   "Scan the code on the PC" when none is stored).
 
-The header's sync dot treats the local network as a way of syncing: when only the LAN is reachable
-it reads "Synced on the local network". Nothing about WebRTC, ports or certificates is shown;
-those go in the diagnostics copy for support.
+"Connected" means in step with the hub, never "synced" (§4). Nothing about WebRTC, ports or
+certificates is shown. A refusal (a code of another pharmacy, a batch that does not verify) is said
+in a short line under the status. The header's sync dot stays the cloud's for now ("Offline, n
+changes waiting" is true of the cloud while only the LAN is reachable); folding the LAN into it waits
+for the owner-removal work that is changing that code.
 
 ## Tests
 
-- **Hub rules** (`@dawa/sync`, Vitest): the `LanHub` against the engine's conformance tests (as
-  `MemoryRelay` and the cloud core): chain by seq and hash, duplicates, gaps, overlaps, forks, own
-  ops, epochs and `cursor_ahead`, licence revision, device proof, removed keys.
-- **Two tills through the local relay with the cloud offline** (Node, real ledgers and engines, the
-  real transport tunnelled to a real `LanHub`): both sell offline from the internet, sync on the
-  LAN only, show the same stock; then the cloud comes back and everything reaches it once, through
-  the bridge, with no duplicate and no fork; the cursors on both relays are right afterwards.
-- **Adversarial**: a lying hub (tampered envelope, a batch re-sealed under another device's name,
-  a withheld batch then a later one: `gap`, a replayed batch: no duplicate, a forged removal notice:
-  ignored), a replayed request and a replayed op, a removed device (refused by the hub; its
-  post-removal ops served by a lying hub are refused by the tills: `beyond_removal`).
-- **Real WebRTC** (Playwright, Chromium): the Rust hub (test binary of the `lan-hub` crate) and a page
-  that opens the channel from QR data alone; a wrong fingerprint is refused.
-- `cargo test` of the `lan-hub` crate on Linux and on the Windows desktop job.
+- **Hub rules** (`@dawa/sync`, Vitest): chain by seq and hash, duplicates, gaps, overlaps, forks,
+  own ops, epochs and `cursor_ahead`; licence revision (kept outside the file, `revision_conflict`),
+  v2 proofs (a proof from another channel, another hub or v1 refused), removed keys.
+- **M1**: a bound learned after the hub holds batches past it (dropped; no till's pull stops); a
+  notice presented by a till; the newest licence served.
+- **M2**: an erasure on the LAN, then a reset (the original is gone from the file; an unmarked
+  re-push refused with `erased_op`; the record survives a new file).
+- **Full hub**: a new epoch, and the tills push again.
+- **Two tills through the local relay with the cloud offline** (Node, real ledgers, engines and
+  transport over channels to a real `LanHub`), and through the real Rust hub in a browser
+  (Playwright: the app on two pages, the Rust hub on standard input and output in front of
+  `LanHub`).
+- **Adversarial**: a lying hub (tampered, relabelled, forged, withheld, replayed batches; a forged
+  notice), a replayed request, a removed device (refused by the hub; a rogue hub's later ops refused
+  by the tills: `beyond_removal`), a cross-relay fork raised.
+- **Proxy (LAN5)**: a pull is refused, another origin or path is refused, another pharmacy's
+  request is refused, a lying ack is corrected on the next direct contact.
+- **Real WebRTC** (Playwright, Chromium) against the Rust probe, and the real-device probe (§ "The
+  probe").
+- `cargo test` of the `lan-hub` crate on Linux and Windows CI.
 
 ## Deviations from PLAN.md
 
@@ -271,28 +367,29 @@ those go in the diagnostics copy for support.
   PWA "served from the pharmacy's own desktop hub over the LAN". Neither works from a secure https
   PWA (above). The hub speaks WebRTC; the PWA stays served from `app.dawatill.app` and cached by its
   service worker.
-- PLAN's "pairing key" in the hub QR is not needed: devices are paired with the pharmacy already
-  (sync key, licence); the LAN QR only says where the hub is and pins its certificate.
+- PLAN's "pairing key" in the hub QR is not needed: devices are paired with the pharmacy already;
+  the LAN QR says where the hub is, pins its certificate, and is signed by the hub PC.
 - mDNS discovery is not done (a PWA cannot use it).
 
 ## Alternatives considered
 
-- Chrome's Local Network Access exemption over plain HTTP: Chrome only, needs a permission, an
-  `http:` CSP, and does not exist in Safari.
+- Chrome's Local Network Access exemption over plain HTTP: Chrome only, needs a permission and an
+  `http:` CSP; not in Safari.
 - WebRTC with a two-way QR exchange (the PC reads the phone's answer with a webcam): most pharmacy
-  PCs have no webcam; the one-way ICE-lite method needs no answer at all.
-- A Node sidecar for the hub: a second runtime to ship and update; the Rust part is small and the
-  rules run in the webview the app already has.
-- Re-sealing other devices' ops on the bridge with the bridge's signature: readers would have to
-  trust the bridge for other devices' ops, which breaks "one till cannot forge another's ops".
+  PCs have no webcam; the one-way ICE-lite method needs no answer.
+- A Node sidecar for the hub: a second runtime to ship and update.
+- Bridging sealed batches between relays (`POST forward`): rejected (§5).
+- A bounded nonce store with no clock window (the first draft): a store that evicts makes old
+  proofs replayable; the per-channel challenge needs no memory.
 
 ## Consequences
 
-- With the PC on, the tills stay in step with no internet; when the internet returns, everything
-  reaches the cloud once, through whichever device has it.
-- A phone that is on the LAN keeps a second cursor; nothing else in the engine changes.
-- The desktop app opens one UDP port on the local network; Windows asks the owner to allow it the
-  first time (RUNBOOK).
-- The `[VALIDATE]` items above decide whether we tell iPhone owners the LAN works. If iPhone Safari
-  does not connect, iPhones keep cloud sync only, and the status says "Local network is not
-  available on this phone".
+- With the PC on, the tills stay in step with no internet. When it returns, each device's own
+  changes reach the cloud from the device, or through the hub when only the hub has internet (LAN5).
+- A device on the LAN keeps a second cursor and pushed position; the engine runs one round per relay.
+- The desktop app opens one UDP port on the local network; the installer allows it.
+- LAN5 changes the cloud's request binding (v2, accepted next to v1 for a while) and the cloud
+  transport; it is done after the owner-removal work and rebased on it.
+- The `[VALIDATE]` results decide whether we tell iPhone owners the LAN works. If iPhone Safari does
+  not connect, iPhones keep cloud sync only, and the status says "Local network is not available on
+  this phone".
