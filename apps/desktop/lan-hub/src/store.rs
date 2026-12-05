@@ -48,10 +48,12 @@ impl Store {
     }
 
     pub fn list(&self, q: &ListQuery) -> rusqlite::Result<Vec<(String, String)>> {
-        // Keys are compared as SQLite text (bytewise for UTF-8), as JavaScript compares them for
-        // the ASCII keys the hub uses.
-        let mut sql =
-            String::from("SELECT key, value FROM kv WHERE substr(key, 1, length(?1)) = ?1");
+        // Keys are compared bytewise (SQLite's BINARY collation, as JavaScript compares the ASCII
+        // keys the hub uses). The prefix is matched as a BLOB: text `length()` and `substr()` stop
+        // at a NUL, so a key holding one would never match as text.
+        let mut sql = String::from(
+            "SELECT key, value FROM kv WHERE substr(CAST(key AS BLOB), 1, length(CAST(?1 AS BLOB))) = CAST(?1 AS BLOB)",
+        );
         if q.start.is_some() {
             sql.push_str(" AND key >= ?2");
         }
@@ -110,6 +112,63 @@ mod tests {
 
     fn s(x: &str) -> String {
         x.to_string()
+    }
+
+    fn keys(st: &Store, q: &ListQuery) -> Vec<String> {
+        st.list(q).unwrap().into_iter().map(|(k, _)| k).collect()
+    }
+
+    /// The key shapes `LanHub` uses (packages/sync/src/lan/hub.ts): batches `b:<epoch>:<n>`,
+    /// ranges `r:<epoch>:<device>/<from>`, the meta `m`; and a NUL inside a key still matches.
+    #[test]
+    fn lists_the_hubs_real_key_shapes_by_prefix_and_range() {
+        let mut st = Store::open_in_memory().unwrap();
+        let e = "e1a2b3";
+        let puts: Vec<(String, String)> = vec![
+            (format!("b:{e}:000000000001"), s("1")),
+            (format!("b:{e}:000000000002"), s("2")),
+            (format!("b:{e}:000000000010"), s("10")),
+            (format!("r:{e}:dev-1/000000000001"), s("r1")),
+            (format!("r:{e}:dev-1/000000000005"), s("r5")),
+            (format!("r:{e}:dev-10/000000000001"), s("other")),
+            (format!("r:{e}:dev-2\u{0}000000000001"), s("nul")),
+            (s("m"), s("{}")),
+        ];
+        st.commit(&puts, &[]).unwrap();
+        // A device's ranges, and not those of a device whose id it prefixes.
+        let q = ListQuery {
+            prefix: format!("r:{e}:dev-1/"),
+            ..Default::default()
+        };
+        assert_eq!(
+            keys(&st, &q),
+            [format!("r:{e}:dev-1/000000000001"), format!("r:{e}:dev-1/000000000005")]
+        );
+        // Ranges below a seq (`held`): prefix plus an exclusive end, last first.
+        let held = ListQuery {
+            prefix: format!("r:{e}:dev-1/"),
+            end: Some(format!("r:{e}:dev-1/000000000005")),
+            reverse: true,
+            limit: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(keys(&st, &held), [format!("r:{e}:dev-1/000000000001")]);
+        // Batches after a cursor.
+        let after = ListQuery {
+            prefix: format!("b:{e}:"),
+            start: Some(format!("b:{e}:000000000002")),
+            ..Default::default()
+        };
+        assert_eq!(
+            keys(&st, &after),
+            [format!("b:{e}:000000000002"), format!("b:{e}:000000000010")]
+        );
+        // A prefix holding a NUL (the hub's earlier key shape) matches too.
+        let nul = ListQuery {
+            prefix: format!("r:{e}:dev-2\u{0}"),
+            ..Default::default()
+        };
+        assert_eq!(keys(&st, &nul).len(), 1);
     }
 
     #[test]

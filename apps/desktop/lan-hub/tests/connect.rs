@@ -118,6 +118,58 @@ impl Till {
     }
 }
 
+/// A binding request with USERNAME `user`, with MESSAGE-INTEGRITY under `pwd` when given (what a
+/// stranger on the Wi-Fi can send: the ufrag is in clear in every till's checks).
+fn binding(user: &str, pwd: Option<&str>) -> Vec<u8> {
+    use hmac::{Hmac, KeyInit, Mac};
+    let u = user.as_bytes();
+    let mut m = vec![0x00, 0x01, 0, 0, 0x21, 0x12, 0xA4, 0x42];
+    m.extend_from_slice(&[9u8; 12]);
+    m.extend_from_slice(&0x0006u16.to_be_bytes());
+    m.extend_from_slice(&(u.len() as u16).to_be_bytes());
+    m.extend_from_slice(u);
+    while m.len() % 4 != 0 {
+        m.push(0);
+    }
+    let base = m.len() - 20;
+    let len = (base + if pwd.is_some() { 24 } else { 0 }) as u16;
+    m[2..4].copy_from_slice(&len.to_be_bytes());
+    if let Some(pwd) = pwd {
+        let mut h = <Hmac<sha1::Sha1> as KeyInit>::new_from_slice(pwd.as_bytes()).unwrap();
+        h.update(&m);
+        m.extend_from_slice(&0x0008u16.to_be_bytes());
+        m.extend_from_slice(&20u16.to_be_bytes());
+        m.extend_from_slice(&h.finalize().into_bytes());
+    }
+    m
+}
+
+/// The hub's id for the till that connected, and that it still answers it.
+fn still_talks(hub: &Hub, rx: &mpsc::Receiver<Event>, till: &mut Till, peer: u64) {
+    hub.send(peer, b"still here".to_vec());
+    let mut got = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while got.is_empty() && Instant::now() < deadline {
+        got = till.pump(50, |_, _| {});
+    }
+    assert_eq!(got, vec![b"still here".to_vec()]);
+    assert!(
+        rx.try_iter().all(|e| !matches!(e, Event::Closed { .. })),
+        "the session was ended"
+    );
+}
+
+fn connected_peer(rx: &mpsc::Receiver<Event>, till: &mut Till) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Ok(Event::Connected { peer, .. }) = rx.recv_timeout(Duration::from_millis(20)) {
+            return peer;
+        }
+        till.pump(10, |_, _| {});
+    }
+    panic!("the till did not connect");
+}
+
 /// A hub that reports its events.
 fn quiet_hub(identity: &Identity, config: Config) -> (Hub, mpsc::Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
@@ -326,7 +378,11 @@ fn a_burst_of_frames_from_a_till_all_arrive() {
 fn a_till_reconnecting_from_the_same_address_gets_a_new_session() {
     let identity = Identity::generate();
     let (tx, rx) = mpsc::channel();
-    let hub = Hub::start(&identity, loopback_config(), move |e| {
+    let config = Config {
+        idle_timeout: Duration::from_secs(2),
+        ..loopback_config()
+    };
+    let hub = Hub::start(&identity, config, move |e| {
         let _ = tx.send(e);
     })
     .unwrap();
@@ -347,7 +403,9 @@ fn a_till_reconnecting_from_the_same_address_gets_a_new_session() {
         &identity.pwd,
         identity.fingerprint(),
     );
-    again.pump(3000, |_, _| {});
+    // The old session is never ended by the new one's checks; it is dropped once idle, then the
+    // new one (still checking) gets in.
+    again.pump(7000, |_, _| {});
     assert!(again.open, "the new session opened");
     let events: Vec<Event> = rx.try_iter().collect();
     assert!(
@@ -361,6 +419,144 @@ fn a_till_reconnecting_from_the_same_address_gets_a_new_session() {
             .count(),
         2
     );
+}
+
+#[test]
+fn checks_with_the_ufrag_but_no_valid_integrity_take_no_slot() {
+    let identity = Identity::generate();
+    let config = Config {
+        max_peers: 2,
+        // Not what this test is about (they all come from 127.0.0.1).
+        auth_failures_allowed: 100_000,
+        ..loopback_config()
+    };
+    let (hub, _rx) = quiet_hub(&identity, config);
+    // The review's attack: checks that carry only "<hub ufrag>:evil" (or a wrong password) would
+    // each hold a slot for the connect timeout. They must start nothing, and get no answer.
+    let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
+    attacker
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    for i in 0..40 {
+        let user = format!("{}:evil{i}", identity.ufrag);
+        let _ = attacker.send_to(&binding(&user, None), hub.local_addr());
+        let _ = attacker.send_to(
+            &binding(&user, Some("wrongpasswordwrongpassword")),
+            hub.local_addr(),
+        );
+    }
+    let mut buf = [0u8; 2048];
+    assert!(attacker.recv_from(&mut buf).is_err(), "the hub answered");
+    assert_eq!(
+        hub.sessions_started(),
+        0,
+        "an unauthenticated check started a session"
+    );
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    till.pump(2500, |_, _| {});
+    assert!(till.open, "a genuine till still gets in at once");
+}
+
+#[test]
+fn a_check_with_another_ufrag_from_a_live_tills_address_does_not_end_its_session() {
+    let identity = Identity::generate();
+    let (hub, rx) = quiet_hub(&identity, loopback_config());
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let peer = connected_peer(&rx, &mut till);
+    // Sent from the till's own address (as a spoofer would), even correctly signed: the code's
+    // password is known to anyone holding it.
+    for i in 0..5 {
+        let user = format!("{}:evil{i}", identity.ufrag);
+        let _ = till
+            .socket
+            .send_to(&binding(&user, Some(&identity.pwd)), hub.local_addr());
+        let _ = till.socket.send_to(&binding(&user, None), hub.local_addr());
+    }
+    till.pump(500, |_, _| {});
+    assert_eq!(
+        hub.sessions_started(),
+        1,
+        "a spoofed check started a session"
+    );
+    still_talks(&hub, &rx, &mut till, peer);
+}
+
+#[test]
+fn dtls_and_sctp_garbage_from_a_live_tills_address_does_not_end_its_session() {
+    let identity = Identity::generate();
+    let (hub, rx) = quiet_hub(&identity, loopback_config());
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let peer = connected_peer(&rx, &mut till);
+    let mut x: u32 = 777;
+    for i in 0..3000u32 {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let len = 13 + (x % 300) as usize;
+        let mut pkt: Vec<u8> = (0..len)
+            .map(|j| (x.rotate_left(j as u32) ^ i) as u8)
+            .collect();
+        // DTLS record types (20..=25) with this session's version, or a STUN header.
+        pkt[0] = if i % 3 == 0 { 0 } else { 20 + (x % 6) as u8 };
+        if i % 3 != 0 {
+            pkt[1] = 0xFE;
+            pkt[2] = 0xFD;
+        } else {
+            pkt[1] = 1;
+            pkt[4..8].copy_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+        }
+        let _ = till.socket.send_to(&pkt, hub.local_addr());
+        if i % 100 == 0 {
+            till.pump(5, |_, _| {});
+        }
+    }
+    till.pump(300, |_, _| {});
+    still_talks(&hub, &rx, &mut till, peer);
+}
+
+#[test]
+fn an_address_whose_checks_keep_failing_is_ignored_for_a_while() {
+    let identity = Identity::generate();
+    let config = Config {
+        auth_failures_allowed: 5,
+        auth_block: Duration::from_millis(1500),
+        ..loopback_config()
+    };
+    let (hub, _rx) = quiet_hub(&identity, config);
+    let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for i in 0..10 {
+        let user = format!("{}:guess{i}", identity.ufrag);
+        let _ = attacker.send_to(
+            &binding(&user, Some("guessguessguessguessgu")),
+            hub.local_addr(),
+        );
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    // From the same address (here: loopback), even a genuine check is ignored for now…
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    till.pump(700, |_, _| {});
+    assert!(!till.open, "checks from a blocked address were taken");
+    // …and taken again once the block is over (the browser keeps retrying).
+    till.pump(4000, |_, _| {});
+    assert!(till.open);
 }
 
 #[test]

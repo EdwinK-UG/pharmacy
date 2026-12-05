@@ -8,8 +8,10 @@ import {
   generateKeyPair,
   issueLicence,
   signLicence,
+  signRemovalNotice,
   type Licence,
   type LicenceDevice,
+  type RemovalNotice,
 } from '@dawa/licensing';
 import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
 import {
@@ -19,6 +21,7 @@ import {
   type CloudSyncTransport,
 } from '../cloud/transport.js';
 import {
+  LAN_NOTICES_PATH,
   LAN_PROOF_PURPOSE,
   LanHub,
   lanBaseUrl,
@@ -186,4 +189,42 @@ export async function lanClient(
     ...over.init,
   });
   return t;
+}
+
+/** A removal notice of `target` signed by `by` (TEST keys). */
+export function testNotice(
+  ph: TestPharmacy,
+  by: TestDevice,
+  target: TestDevice,
+  lastSeq: number,
+  lastHash: string,
+): RemovalNotice {
+  return signRemovalNotice(
+    {
+      v: 1,
+      licenceId: ph.licence().licenceId,
+      deviceId: target.deviceId,
+      pubKey: target.publicKeyHex,
+      lastSeq,
+      lastHash,
+      reason: 'lost',
+      by: by.deviceId,
+      at: '2026-12-05T10:00:00Z',
+    },
+    by.secretKeyHex,
+  );
+}
+
+/** Presents notices to the hub (`POST notices`) as `d`, as a till's LAN service does. */
+export async function presentTo(
+  hub: LanHub,
+  ph: TestPharmacy,
+  d: TestDevice,
+  notices: unknown[],
+): Promise<{ accepted: number }> {
+  const t = await lanClient(hub, ph, d);
+  const r = await (
+    t as unknown as { send(m: string, p: string, b?: Uint8Array): Promise<Response> }
+  ).send('POST', LAN_NOTICES_PATH, new TextEncoder().encode(JSON.stringify({ notices })));
+  return (await r.json()) as { accepted: number };
 }

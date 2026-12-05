@@ -172,3 +172,8 @@ export {
   type LanHubOptions,
   type LanHubStore,
 } from './lan/hub.js';
+export {
+  bufferedHubStore,
+  memoryKvBackend,
+  type KvBackend,
+} from './lan/kv-store.js';

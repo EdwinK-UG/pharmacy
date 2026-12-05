@@ -221,7 +221,9 @@ const MARK = {
 
 const pad = (n: number) => String(n).padStart(15, '0');
 const batchKey = (epoch: string, n: number) => `b:${epoch}:${pad(n)}`;
-const rangePrefix = (epoch: string, device: string) => `r:${epoch}:${device}\u0000`;
+// The device id is percent-encoded, so the `/` after it is unambiguous: one device's prefix never
+// matches another's ranges. No NUL: the hub file's store compares text keys (M-2).
+const rangePrefix = (epoch: string, device: string) => `r:${epoch}:${encodeURIComponent(device)}/`;
 const rangeKey = (epoch: string, device: string, f: number) =>
   `${rangePrefix(epoch, device)}${pad(f)}`;
 
