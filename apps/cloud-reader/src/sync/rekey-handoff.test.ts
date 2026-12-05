@@ -73,17 +73,12 @@ const phoneGone = (lastSeq = 0, lastHash = ''): RemovalNotice =>
     device.secretKeyHex,
   );
 
-/** A relay that rewrites answers (`rewrite`) or requests (`request`) on their way. */
+/** A relay that rewrites its answers on their way (it cannot change a till's signed requests). */
 type Rewrite = (path: string, json: Record<string, unknown>) => Record<string, unknown>;
-function lyingFetch(
-  rig: SyncRig,
-  rewrite: Rewrite,
-  request?: (path: string, body: Uint8Array | null) => Uint8Array | null,
-): CloudTransportOptions['fetch'] {
+function lyingFetch(rig: SyncRig, rewrite: Rewrite): CloudTransportOptions['fetch'] {
   return async (r) => {
     const path = new URL(r.url).pathname;
-    let body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
-    if (request) body = request(path, body);
+    const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
     const headers = new Headers(r.headers);
     if (body) headers.set('content-length', String(body.length));
     const init: RequestInit = { method: r.method, headers };
