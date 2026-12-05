@@ -524,8 +524,21 @@ test('phone: compact header, camera beside the search field, cart and Pay in vie
   }
   await expect(page.getByTestId('pos-phone-link')).toBeHidden();
   // the USB hint is for screen readers only (clipped to a pixel), never shown on screen
+  await expect(page.locator('#pos-scan-hint')).toHaveCount(1);
   const hint = await page.locator('#pos-scan-hint').boundingBox();
-  expect(hint === null || (hint.width <= 1 && hint.height <= 1)).toBe(true);
+  expect(hint).not.toBeNull();
+  if (hint) {
+    expect(hint.width).toBeLessThanOrEqual(1);
+    expect(hint.height).toBeLessThanOrEqual(1);
+  }
+  // every status dot in the header has a name (colour is never the only cue)
+  const dots = page.locator('header.ds-topbar .ds-dot');
+  const nDots = await dots.count();
+  expect(nDots).toBeGreaterThan(0);
+  for (let i = 0; i < nDots; i++) {
+    expect(((await dots.nth(i).getAttribute('aria-label')) ?? '').length).toBeGreaterThan(2);
+    expect(((await dots.nth(i).getAttribute('title')) ?? '').length).toBeGreaterThan(2);
+  }
   await expect(page.getByTestId('shift-zreport-btn')).toHaveText(/Shift Open/);
 
   // an empty sale shows the cart total and Pay without scrolling, above the bottom bar
@@ -550,4 +563,72 @@ test('phone: compact header, camera beside the search field, cart and Pay in vie
     if (b2) expect(last).toBeLessThanOrEqual(b2.y + 1);
   }
   await expectNoSidewaysScroll(page);
+});
+
+test('phone: a cart line expands from a real button, by keyboard, and a collapsed line still shows its unit and label', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+  await page.getByTestId('pos-search-input').fill('pcm');
+  await expect(page.getByTestId('pos-search-results').locator('li').first()).toBeVisible();
+  await page.getByTestId('pos-search-input').press('Enter');
+
+  const line = page.getByTestId('pos-cart-lines').locator('li').first();
+  const toggle = line.locator('button.cl-name');
+  // a real button with its state, controlling the options
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(await toggle.getAttribute('aria-controls')).toContain('cl-disc-0');
+  // collapsed: the unit is in the meta row, the options are out of the way
+  await expect(line.locator('.cl-meta')).toContainText(/Strip|Box|Tablet|Bottle|Pack/i);
+  await expect(page.getByTestId('cart-line-discount')).toBeHidden();
+  await expect(page.getByPlaceholder('Dose e.g. 1x3x5')).toBeHidden();
+
+  // keyboard: focus the button and press Enter, then Escape-free toggle with Space
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('cart-line-discount')).toBeVisible();
+  const dose = page.getByPlaceholder('Dose e.g. 1x3x5');
+  await expect(dose).toBeVisible();
+  await dose.fill('1x3x5');
+  await page.getByTestId('warn-shake_well-0').click();
+  await expect(page.getByTestId('warn-shake_well-0')).toHaveAttribute('aria-pressed', 'true');
+
+  // collapse again with Space: the dose text and the warning are still on the line
+  await toggle.focus();
+  await page.keyboard.press('Space');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByPlaceholder('Dose e.g. 1x3x5')).toBeHidden();
+  const summary = page.getByTestId('cart-line-summary-0');
+  await expect(summary).toBeVisible();
+  await expect(summary).toContainText(/Take/i);
+  await expect(summary).toContainText('Shake well');
+  await expectNoSidewaysScroll(page);
+});
+
+test('InfoTip: "?" opens its text, names what it controls, Escape closes it and focus returns', async ({
+  page,
+}) => {
+  await openApp(page);
+  await goTo(page, 'nav-products');
+  const tip = page.getByRole('button', { name: 'About this screen' });
+  await tip.focus();
+  await page.keyboard.press('Enter');
+  await expect(tip).toHaveAttribute('aria-expanded', 'true');
+  const id = await tip.getAttribute('aria-controls');
+  expect(id).toBeTruthy();
+  await expect(page.locator(`[id="${id ?? ''}"]`)).toContainText('generics known');
+  await page.keyboard.press('Escape');
+  await expect(tip).toHaveAttribute('aria-expanded', 'false');
+  await expect(tip).toBeFocused();
+  // the unit note stays on screen
+  await expect(page.getByTestId('products-price-hint')).toBeVisible();
 });

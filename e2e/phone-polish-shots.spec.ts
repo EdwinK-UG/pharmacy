@@ -60,6 +60,17 @@ for (const [size, width, height] of SIZES) {
       await page.evaluate(() => window.scrollTo(0, 0));
       await shot(page, size, mode, '2-sell-cart');
 
+      if (size === 'phone') {
+        // a collapsed line that still shows its unit, dose text and label warning
+        const first = page.getByTestId('pos-cart-lines').locator('li').first();
+        await first.locator('button.cl-name').click();
+        await page.getByPlaceholder('Dose e.g. 1x3x5').first().fill('1x3x5');
+        await page.getByTestId('warn-shake_well-0').click();
+        await first.locator('button.cl-name').click();
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await shot(page, size, mode, '2b-sell-cart-label');
+      }
+
       await goTo(page, 'nav-receiving');
       await page.getByTestId('grn-add-line-btn').click();
       await page.evaluate(() => window.scrollTo(0, 0));

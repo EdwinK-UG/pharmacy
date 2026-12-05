@@ -1614,6 +1614,43 @@ export function RetailPos({
 
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
 
+  /** The "Set qty N" suggestion for a line (shown in its dose row, and on a collapsed phone line). */
+  const renderSetQty = (line: (typeof cart)[number]) => {
+    const unitWord = doseUnitWord(line.dosageForm);
+    if (
+      !line.suggestedBaseQty ||
+      !doseUnitIsBaseUnit(
+        unitWord,
+        productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.name,
+      )
+    ) {
+      return null;
+    }
+    return (
+      <Pill
+        as="button"
+        tone="brand"
+        onClick={() => {
+          if (!line.suggestedBaseQty) return;
+          const baseLevel = productsById
+            .get(line.productId)
+            ?.units.find((u) => u.baseQty === 1)?.level;
+          // Replaces EVERY line of this product, whatever its unit.
+          addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+            ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
+            replaceKeys: [
+              ...new Set(
+                cart.filter((l) => l.productId === line.productId).map((l) => lineGroupKey(l)),
+              ),
+            ],
+          });
+        }}
+      >
+        Set qty {line.suggestedBaseQty}
+      </Pill>
+    );
+  };
+
   return (
     <div className="space-y-4" data-area="sales">
       {/* One calm header: the title, the shift, help and the rest behind a menu. */}
@@ -2081,17 +2118,31 @@ export function RetailPos({
                       className="cl ds-row !block !cursor-default border border-hairline bg-glass-0"
                     >
                       <div className="cl-head flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                        <div
-                          className="cl-info min-w-0"
-                          onClick={() =>
-                            setOpenLineKey((k) => (k === line.lineKey ? null : line.lineKey))
-                          }
-                        >
-                          <span className="cl-name">
-                            <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                            <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                          </span>
+                        <div className="cl-info min-w-0">
+                          {phone ? (
+                            <button
+                              type="button"
+                              className="cl-name"
+                              aria-expanded={openLineKey === line.lineKey}
+                              aria-controls={`cl-unit-${String(idx)} cl-disc-${String(idx)}${
+                                line.nonMedicine ? '' : ` cl-dose-${String(idx)}`
+                              }`}
+                              onClick={() =>
+                                setOpenLineKey((k) => (k === line.lineKey ? null : line.lineKey))
+                              }
+                            >
+                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
+                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
+                              <span className="cl-chevron" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <span className="cl-name">
+                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
+                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
+                            </span>
+                          )}
                           <div className="cl-meta text-xs text-fg-3">
+                            <span className="ds-phone-only">{line.unitName} · </span>
                             Batch: {line.batchNo ?? 'UNALLOCATED'}
                             {line.expiryDate
                               ? hasExpiry(line.expiryDate)
@@ -2104,11 +2155,45 @@ export function RetailPos({
                               </span>
                             )}
                           </div>
+                          {/* A collapsed phone line still shows what is printed on the label. */}
+                          {phone &&
+                            !line.nonMedicine &&
+                            (line.labelInstructions ||
+                              (line.labelWarnings ?? []).length > 0 ||
+                              renderSetQty(line)) && (
+                              <div
+                                className="cl-summary flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+                                data-testid={`cart-line-summary-${String(idx)}`}
+                              >
+                                {line.labelInstructions && (
+                                  <span className="min-w-0 max-w-full truncate font-medium text-accent-ink">
+                                    {line.labelInstructions}
+                                  </span>
+                                )}
+                                {(line.labelWarnings ?? []).length > 0 && (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-st-low-ink">
+                                    <Icon name="warn" size={12} />
+                                    {[
+                                      (line.labelWarnings ?? []).includes('shake_well')
+                                        ? 'Shake well'
+                                        : null,
+                                      (line.labelWarnings ?? []).includes('complete_course')
+                                        ? 'Complete the course'
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                )}
+                                {renderSetQty(line)}
+                              </div>
+                            )}
                         </div>
 
                         <div className="cl-controls flex flex-wrap items-center gap-1.5">
                           <Button
                             size="sm"
+                            id={`cl-unit-${String(idx)}`}
                             className="cl-unit"
                             onClick={() => cycleLineUnit(idx)}
                             title="Cycle unit (Tab)"
@@ -2120,6 +2205,7 @@ export function RetailPos({
                             variant="tonal"
                             area="wholesale"
                             data-testid="cart-line-discount"
+                            id={`cl-disc-${String(idx)}`}
                             className="cl-disc"
                             onClick={() => requestLineDiscount(idx)}
                             title="Line discount (Manager PIN)"
@@ -2155,7 +2241,10 @@ export function RetailPos({
 
                       {/* Dosage shorthand row + presets + suggested qty (medicines only: a cannula has no dose) */}
                       {!line.nonMedicine && (
-                        <div className="cl-dose mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        <div
+                          id={`cl-dose-${String(idx)}`}
+                          className="cl-dose mt-2 flex flex-wrap items-center gap-2 text-xs"
+                        >
                           <input
                             type="text"
                             placeholder="Dose e.g. 1x3x5"
@@ -2232,41 +2321,7 @@ export function RetailPos({
                                 </Pill>
                               );
                             })}
-                          {line.suggestedBaseQty &&
-                            doseUnitIsBaseUnit(
-                              unitWord,
-                              productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)
-                                ?.name,
-                            ) && (
-                              <Pill
-                                as="button"
-                                tone="brand"
-                                onClick={() => {
-                                  if (!line.suggestedBaseQty) return;
-                                  const baseLevel = productsById
-                                    .get(line.productId)
-                                    ?.units.find((u) => u.baseQty === 1)?.level;
-                                  // Replaces EVERY line of this product, whatever its unit.
-                                  addProductToCart(
-                                    line.productId,
-                                    line.suggestedBaseQty,
-                                    undefined,
-                                    {
-                                      ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
-                                      replaceKeys: [
-                                        ...new Set(
-                                          cart
-                                            .filter((l) => l.productId === line.productId)
-                                            .map((l) => lineGroupKey(l)),
-                                        ),
-                                      ],
-                                    },
-                                  );
-                                }}
-                              >
-                                Set qty {line.suggestedBaseQty}
-                              </Pill>
-                            )}
+                          {renderSetQty(line)}
                         </div>
                       )}
                     </li>

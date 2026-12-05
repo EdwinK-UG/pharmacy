@@ -257,6 +257,9 @@ export function ProductsView({
             <h2 className="text-2xl font-bold">Products</h2>
             <InfoTip>{SEED_GENERICS.length} generics known &middot; prices in whole UGX</InfoTip>
           </div>
+          <p className="text-xs text-fg-3" data-testid="products-price-hint">
+            Prices in whole UGX
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {onCountOpeningStock && (
