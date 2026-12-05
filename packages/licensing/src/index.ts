@@ -31,3 +31,4 @@ export function hasRetailPos(profile: LicenceProfile): boolean {
 }
 export * from './windows-signing.js';
 export * from './vendor-queue.js';
+export * from './key-agreement.js';

@@ -136,7 +136,9 @@ export {
 } from './cloud/crypto.js';
 export {
   CloudSyncTransport,
+  ClockSkewError,
   CompactionTooSlowError,
+  RekeyRefusedError,
   POLL_IDLE_MS,
   relayIdOf,
   SyncBatchError,
@@ -160,6 +162,27 @@ export {
   type SyncStateStore,
   type WebSocketLike,
 } from './cloud/transport.js';
+export {
+  MAX_RELAY_CLOCK_OFFSET_MS,
+  MAX_REKEY_BYTES,
+  MAX_REKEY_CHAIN,
+  REKEY_MAX_AGE_MS,
+  REKEY_MAX_AHEAD_MS,
+  REKEY_PURPOSE,
+  buildRekey,
+  openRekey,
+  rekeyRecipients,
+  verifyRekey,
+  verifyRekeyChain,
+  type KeyAgreement,
+  type RekeyChainCheck,
+  type RekeyBody,
+  type RekeyCheck,
+  type RekeyMessage,
+  type RekeyRecipient,
+  type RekeyRefusal,
+  type RemovedCheck,
+} from './cloud/rekey.js';
 export {
   LAN_HUB_LIMITS,
   LAN_NOTICES_PATH,

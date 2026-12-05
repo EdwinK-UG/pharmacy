@@ -24,6 +24,7 @@ import {
   removalSuperseded,
   type Licence,
 } from '@dawa/licensing';
+import { MAX_REKEY_CHAIN } from '@dawa/sync';
 import type { UsageStore } from '../usage.js';
 
 /**
@@ -291,6 +292,14 @@ interface RemovalRow {
   json: string;
   /** When this relay took it (ms): the vendor's queue keeps it `REMOVAL_QUEUE_MS` from then. */
   at?: number;
+}
+
+/** `K:<oldKid>`: the signed handoff of the key that replaced `oldKid` (ADR-026, part c). */
+interface HandoffRow {
+  json: string;
+  oldKid: string;
+  newKid: string;
+  at: number;
 }
 
 /** `Y:<deviceId>`: the owner asked this device to send everything before it is removed. */
@@ -1166,6 +1175,11 @@ export class TenantSyncCore {
     /** Ranges `[device, from, to]` of ops the base scrubbed. */
     erased: readonly (readonly [string, number, number])[],
     now: number,
+    /**
+     * A rekey's signed key handoff (ADR-026, part c), already checked by the caller against the
+     * requesting device's licence. Required when the base changes the key id.
+     */
+    handoff?: { json: string; oldKid: string; newKid: string },
   ): Promise<{ ok: true; cursor: string; epoch: string } | Fail> {
     const r = await this.store.transaction(async (tx) => {
       const st = await this.staging(tx, id, now);
@@ -1186,6 +1200,15 @@ export class TenantSyncCore {
         ).values(),
       ].filter((row) => row.cursor <= meta.head);
       const stale = (msg: string) => fail(409, 'compaction_stale', msg);
+      const rekeying = st.kid !== meta.kid && meta.kid !== null;
+      if (
+        rekeying
+          ? handoff === undefined || handoff.oldKid !== meta.kid || handoff.newKid !== st.kid
+          : handoff !== undefined
+      ) {
+        // The tills never see a new key id without its handoff, nor a handoff the relay ignores.
+        return fail(400, 'invalid_request', 'A key change needs its signed handoff, for this key');
+      }
       if (st.kid !== meta.kid && meta.kid !== null && tailRows.length > 0) {
         // Past its longest hold, old-key writes got in: the upload was too slow for the hold.
         if (now - st.startedAt > STAGING_LEASE_MAX_MS) {
@@ -1256,10 +1279,43 @@ export class TenantSyncCore {
       };
       await tx.put('m', next);
       await tx.delete('S');
+      if (rekeying && handoff) await this.keepHandoff(tx, handoff, now);
       return { ok: true as const, cursor, epoch: st.epoch };
     });
     await this.scheduleGc(now);
     return r;
+  }
+
+  /**
+   * Keeps a key handoff as `K:<oldKid>` (through wipes and compactions), the newest
+   * `MAX_REKEY_CHAIN` only: a till away longer is paired again by QR.
+   */
+  private async keepHandoff(
+    tx: SyncStorage,
+    handoff: { json: string; oldKid: string; newKid: string },
+    now: number,
+  ): Promise<void> {
+    await tx.put<HandoffRow>(`K:${handoff.oldKid}`, { ...handoff, at: now });
+    const rows = [...(await tx.list<HandoffRow>({ prefix: 'K:' })).entries()].sort(
+      ([, a], [, b]) => b.at - a.at,
+    );
+    const drop = rows.slice(MAX_REKEY_CHAIN).map(([k]) => k);
+    if (drop.length > 0) await tx.delete(drop);
+  }
+
+  /** The key handoffs from `kid` on, oldest first, as signed (each till checks them). */
+  async handoffsFrom(kid: string): Promise<string[]> {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let at = kid;
+    while (out.length < MAX_REKEY_CHAIN && !seen.has(at)) {
+      seen.add(at);
+      const row = await this.store.get<HandoffRow>(`K:${at}`);
+      if (!row) break;
+      out.push(row.json);
+      at = row.newKid;
+    }
+    return out;
   }
 
   /**
@@ -1278,6 +1334,11 @@ export class TenantSyncCore {
       if (st && st.next > 1) garbage.push(st.epoch);
       await tx.delete('S');
       await this.deleteAllBlobs(tx);
+      if (forgetKey) {
+        // Every till is paired again with a new key: no handoff leads anywhere any more.
+        const handoffs = [...(await tx.list({ prefix: 'K:' })).keys()];
+        if (handoffs.length > 0) await tx.delete(handoffs);
+      }
       const pairings = [...(await tx.list({ prefix: 'P:' })).keys()];
       for (let i = 0; i < pairings.length; i += DELETE_BATCH) {
         await tx.delete(pairings.slice(i, i + DELETE_BATCH));
