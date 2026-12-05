@@ -158,3 +158,11 @@ export {
   type SyncStateStore,
   type WebSocketLike,
 } from './cloud/transport.js';
+export {
+  LAN_HUB_LIMITS,
+  LanHub,
+  memoryHubStore,
+  type LanHubLimits,
+  type LanHubOptions,
+  type LanHubStore,
+} from './lan/hub.js';

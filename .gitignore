@@ -13,6 +13,7 @@ apps/web/public/ort/
 
 # Rust / Tauri
 apps/desktop/src-tauri/target/
+apps/desktop/lan-hub/target/
 apps/desktop/src-tauri/gen/
 
 # Test & coverage outputs

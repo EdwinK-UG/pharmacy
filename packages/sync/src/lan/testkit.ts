@@ -1,0 +1,153 @@
+/**
+ * Test helpers for the local relay (ADR-027): a made-up pharmacy with an ephemeral vendor key (no
+ * key material is ever committed), licensed devices, and cloud transports wired to a `LanHub`.
+ */
+import {
+  createDeviceProof,
+  generateDeviceKeyPair,
+  generateKeyPair,
+  issueLicence,
+  signLicence,
+  type Licence,
+  type LicenceDevice,
+} from '@dawa/licensing';
+import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
+import {
+  createCloudTransport,
+  memoryStateStore,
+  type CloudSyncTransport,
+} from '../cloud/transport.js';
+import { LanHub, memoryHubStore, type LanHubOptions } from './hub.js';
+
+/** A made-up pharmacy (TEST data only). */
+export const LAN_TEST_TENANT = {
+  legalName: 'TEST PHARMACY LIMITED',
+  tradingName: 'Test Pharmacy',
+  premisesLicenceNo: 'TEST/0001',
+  address: 'Test Street',
+  tin: null,
+} as const;
+
+export interface TestDevice {
+  deviceId: string;
+  publicKeyHex: string;
+  secretKeyHex: string;
+}
+
+export interface TestPharmacy {
+  vendor: { publicKeyHex: string; secretKeyHex: string };
+  syncKey: Uint8Array;
+  kid: string;
+  devices: TestDevice[];
+  /** The licence listing `devices`, at `revision`, with `extra` changes. */
+  licence(opts?: {
+    revision?: number;
+    devices?: TestDevice[];
+    features?: string[];
+    validUntil?: string;
+    licenceId?: string;
+  }): Licence;
+}
+
+export async function testPharmacy(
+  deviceIds: string[],
+  licenceId = 'lic_LANTEST0001',
+): Promise<TestPharmacy> {
+  const vendor = generateKeyPair();
+  const syncKey = newSyncKey();
+  const { kid } = await deriveSyncKeys(syncKey, licenceId);
+  const devices = deviceIds.map((deviceId) => ({ deviceId, ...generateDeviceKeyPair() }));
+  const base = issueLicence(
+    {
+      licenceId,
+      type: 'perpetual',
+      tenant: { ...LAN_TEST_TENANT },
+      licenceProfile: 'wholesale_and_retail',
+      seats: 10,
+      features: ['cloud-sync'],
+      nowMs: Date.UTC(2026, 11, 1),
+    },
+    vendor.secretKeyHex,
+  );
+  return {
+    vendor,
+    syncKey,
+    kid,
+    devices,
+    licence(opts = {}) {
+      const { sig: _sig, ...body } = base;
+      const listed: LicenceDevice[] = (opts.devices ?? devices).map((d) => ({
+        deviceId: d.deviceId,
+        pubKey: d.publicKeyHex,
+        fingerprintHash: 'a'.repeat(64),
+        activatedAt: '2026-12-01T08:00:00Z',
+      }));
+      return signLicence(
+        {
+          ...body,
+          licenceId: opts.licenceId ?? body.licenceId,
+          devices: listed,
+          revision: opts.revision ?? 1,
+          features: opts.features ?? body.features,
+          ...(opts.validUntil
+            ? { type: 'subscription' as const, validUntil: opts.validUntil, maintenanceUntil: null }
+            : {}),
+        },
+        vendor.secretKeyHex,
+      );
+    },
+  };
+}
+
+export function testHub(pharmacy: TestPharmacy, over: Partial<LanHubOptions> = {}): LanHub {
+  return new LanHub({
+    store: memoryHubStore(),
+    licenceId: pharmacy.licence().licenceId,
+    kid: pharmacy.kid,
+    trustedKeys: [pharmacy.vendor.publicKeyHex],
+    allowTestLicence: false,
+    ...over,
+  });
+}
+
+/** A cloud transport whose requests go to `hub` (as the data channel carries them). */
+export async function lanClient(
+  hub: { handle(r: Request): Promise<Response> },
+  pharmacy: TestPharmacy,
+  device: TestDevice,
+  over: {
+    licence?: Licence;
+    syncKey?: Uint8Array;
+    /** The device's clock, for its proofs (the hub must not care). */
+    clock?: () => number;
+    fetch?: (r: Request) => Promise<Response>;
+  } = {},
+): Promise<CloudSyncTransport> {
+  const licence = over.licence ?? pharmacy.licence();
+  const t = createCloudTransport({
+    baseUrl: 'https://lan-hub.dawatill.invalid',
+    state: memoryStateStore(),
+    fetch: over.fetch ?? ((r) => hub.handle(r)),
+    sleep: () => Promise.resolve(),
+    maxAttempts: 1,
+    autoRetry: false,
+  });
+  await t.init({
+    syncKey: over.syncKey ?? pharmacy.syncKey,
+    licenceJson: JSON.stringify(licence),
+    licence,
+    deviceId: device.deviceId,
+    signer: (purpose, bind) =>
+      Promise.resolve(
+        createDeviceProof({
+          deviceId: device.deviceId,
+          secretKeyHex: device.secretKeyHex,
+          licenceId: licence.licenceId,
+          purpose,
+          nowMs: (over.clock ?? Date.now)(),
+          bind,
+        }),
+      ),
+  });
+  return t;
+}
