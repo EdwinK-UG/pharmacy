@@ -493,6 +493,34 @@ tills cannot see real time, so this rests on the relay, like the other availabil
 a stolen device that is **older** and online can cancel every request to remove it, and remove
 newer devices itself: only the vendor's licence revision removes it then.
 
+**Removal-notice hardening.** Two further checks on every till:
+
+- **The signed request.** A newer device's request is signed by that device (after the owner PIN
+  there), bound to the licence, and carries only the target's id and key, the reason, the
+  requesting device and its `at` (`signRemovalRequest`; no personal data). The relay takes it only
+  from the device that signed it, with `at` within five minutes of its clock, keeps it with the
+  request, and serves it with the pending requests. The notice that finishes the request, and an
+  ask after it, carry that signed request: `mayRemoveDevice` refuses a "newer removes older"
+  removal without one by the same device, for the same device, key and reason, whose `at` is no
+  later than the relay's stamp (`waitFrom`) plus five minutes (`no_request`); the relay also
+  requires the very request it holds. So a removal can no longer rest on a stamp alone. A notice
+  without a request is refused: requests made by an earlier version are made again (the RUNBOOK
+  says so; cloud sync was not in production then).
+- **Notices signed by a removed device.** A removed key can sign anything, and the relay is not
+  trusted for order. A till ignores another device's removal signed by a device it knows was
+  removed (a notice it holds, a licence bound, a removal it signed), unless it held that notice
+  before it learned of the signer's removal. In a page the relay serves, a removal anywhere in
+  the page counts against its signer (the relay orders the page); the till's own kept notices are
+  judged in the order it took them. In a key handoff chain, such a notice counts when a **later**
+  link carries its signer's removal (the chain's order), and a link may then leave its device out
+  or not; a device never locks on a notice signed by a device it knows was removed. **The
+  trade-off** (chosen over recording every signed removal in the signer's own ledger, which would
+  order them for good but needs a new system op on every removal path): an honest removal made by
+  a device that was itself removed later, which a till first sees together with or after that
+  device's removal, is ignored there. Tills can then differ on it until the key change after a
+  removal (S8, its handoff carries the notices its maker holds) or the vendor's revision settles
+  it (a revision that drops the signer makes its notices unverifiable everywhere anyway).
+
 **At the relay** (`POST removal`, authenticated like any write): the notice must verify against
 the licence the request presents and be signed by the requesting device. In one transaction the
 stated bound must be the relay's head of that device (else 409 `removal_bound` with the head in

@@ -34,6 +34,70 @@ export type RemovalReason = (typeof REMOVAL_REASONS)[number];
 
 const hex32 = z.string().regex(/^[0-9a-f]{64}$/);
 
+/**
+ * A newer device's request to remove an older one (ADR-026), signed by the requesting device
+ * (after the owner PIN there) and bound to the licence. The relay stamps when it took it
+ * (`waitFrom`); the finishing notice, and the ask to send everything first, carry the signed
+ * request, so a "newer removes older" removal rests on a request that device really made, and the
+ * relay's stamp cannot be earlier than the request itself. Nothing but ids and the reason.
+ */
+export const REMOVAL_REQUEST_PREFIX = 'dawa-removal-request-v1\n';
+
+export const RemovalRequestBodySchema = z
+  .object({
+    v: z.literal(1),
+    kind: z.literal('request'),
+    licenceId: z.string().min(1).max(100),
+    deviceId: z.string().min(1).max(100),
+    pubKey: hex32,
+    reason: z.enum(['lost', 'broken', 'replaced']),
+    by: z.string().min(1).max(100),
+    at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type RemovalRequestBody = z.infer<typeof RemovalRequestBodySchema>;
+export const RemovalRequestSchema = RemovalRequestBodySchema.extend({
+  sig: z.string().min(1).max(200),
+}).strict();
+export type RemovalRequest = z.infer<typeof RemovalRequestSchema>;
+
+function requestBytes(body: RemovalRequestBody): Uint8Array {
+  return new TextEncoder().encode(`${REMOVAL_REQUEST_PREFIX}${canonicalJson(body)}`);
+}
+
+export function signRemovalRequest(body: RemovalRequestBody, secretKeyHex: string): RemovalRequest {
+  const parsed = RemovalRequestBodySchema.parse(body);
+  return { ...parsed, sig: toBase64Url(signBytes(secretKeyHex, requestBytes(parsed))) };
+}
+
+export type RemovalRequestResult =
+  | { ok: true; request: RemovalRequest }
+  | { ok: false; reason: 'malformed' | 'wrong_licence' | 'signer_not_listed' | 'bad_signature' };
+
+/** Checks a request's form, licence and signature by the listed key of `by` (not the rule). */
+export function verifyRemovalRequest(
+  input: unknown,
+  licence: Pick<Licence, 'licenceId' | 'devices'>,
+): RemovalRequestResult {
+  const parsed = RemovalRequestSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, reason: 'malformed' };
+  const request = parsed.data;
+  if (request.licenceId !== licence.licenceId) return { ok: false, reason: 'wrong_licence' };
+  const signer = licence.devices.find((d) => d.deviceId === request.by);
+  if (!signer) return { ok: false, reason: 'signer_not_listed' };
+  const { sig, ...body } = request;
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = fromBase64Url(sig);
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (!verifyBytes(signer.pubKey, requestBytes(body), sigBytes)) {
+    return { ok: false, reason: 'bad_signature' };
+  }
+  return { ok: true, request };
+}
+
 export const RemovalNoticeBodySchema = z
   .object({
     v: z.literal(1),
@@ -53,6 +117,8 @@ export const RemovalNoticeBodySchema = z
      * `at` must be at least `REMOVAL_WAIT_MS` later.
      */
     waitFrom: z.string().datetime({ offset: true }).optional(),
+    /** With `waitFrom`: the newer device's signed request the wait began with. */
+    request: RemovalRequestSchema.optional(),
   })
   .strict();
 export type RemovalNoticeBody = z.infer<typeof RemovalNoticeBodySchema>;
@@ -82,7 +148,8 @@ export type RemovalCheck =
         | 'signer_not_listed'
         | 'target_not_listed'
         | 'signer_is_newer'
-        | 'wait_not_over';
+        | 'wait_not_over'
+        | 'no_request';
     };
 
 /**
@@ -93,11 +160,11 @@ export type RemovalCheck =
  * against its own clock and that it was not cancelled.
  */
 export function mayRemoveDevice(
-  licence: Pick<Licence, 'devices'>,
+  licence: Pick<Licence, 'devices'> & Partial<Pick<Licence, 'licenceId'>>,
   by: string,
   target: { deviceId: string; pubKey: string },
   reason: RemovalReason,
-  timing?: { waitFrom?: string; at: string },
+  timing?: { waitFrom?: string; at: string; request?: unknown },
 ): RemovalCheck {
   const signerAt = licence.devices.findIndex((d) => d.deviceId === by);
   if (signerAt < 0) return { ok: false, reason: 'signer_not_listed' };
@@ -116,6 +183,25 @@ export function mayRemoveDevice(
   const b = Date.parse(other.activatedAt);
   if (a < b || (a === b && signerAt < targetAt)) return { ok: true };
   if (!timing?.waitFrom) return { ok: false, reason: 'signer_is_newer' };
+  // The wait rests on the newer device's own signed request for this very removal, and the
+  // relay's stamp is no earlier than that request (removal-notice hardening).
+  const req =
+    licence.licenceId === undefined
+      ? null
+      : verifyRemovalRequest(timing.request, {
+          licenceId: licence.licenceId,
+          devices: licence.devices,
+        });
+  if (
+    !req?.ok ||
+    req.request.by !== by ||
+    req.request.deviceId !== target.deviceId ||
+    req.request.pubKey !== target.pubKey ||
+    req.request.reason !== reason ||
+    Date.parse(timing.waitFrom) < Date.parse(req.request.at) - REMOVAL_NOTICE_SKEW_MS
+  ) {
+    return { ok: false, reason: 'no_request' };
+  }
   const waited = Date.parse(timing.at) - Date.parse(timing.waitFrom);
   return waited >= REMOVAL_WAIT_MS ? { ok: true } : { ok: false, reason: 'wait_not_over' };
 }
@@ -220,6 +306,8 @@ export const RemovalAskBodySchema = z
      * of that request. `at` must be at least `REMOVAL_WAIT_MS` later, as for a notice.
      */
     waitFrom: z.string().datetime({ offset: true }).optional(),
+    /** With `waitFrom`: the newer device's signed request the wait began with. */
+    request: RemovalRequestSchema.optional(),
   })
   .strict();
 export type RemovalAskBody = z.infer<typeof RemovalAskBodySchema>;

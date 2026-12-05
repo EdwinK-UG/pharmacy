@@ -10,6 +10,8 @@ import {
   REMOVAL_ASK_MAX_MS,
   REMOVAL_WAIT_MS,
   signRemovalAsk,
+  signRemovalRequest,
+  type RemovalAsk,
   verifyLicence,
   type LicenceDevice,
 } from '@dawa/licensing';
@@ -261,7 +263,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       }),
     removalNotices: () => transport.removalNotices(),
     // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
-    askToSend: (target, reason, until, waitFrom) => {
+    askToSend: (target, reason, until, waitFrom, request) => {
       const now = transport.relayNow();
       return transport.askToSend(
         signRemovalAsk(
@@ -282,6 +284,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
               Math.min(now + Math.max(0, until - Date.now()), now + REMOVAL_ASK_MAX_MS),
             ).toISOString(),
             ...(waitFrom ? { waitFrom } : {}),
+            ...(waitFrom && request !== undefined
+              ? { request: request as RemovalAsk['request'] }
+              : {}),
           },
           getDeviceKeys().secretKeyHex,
         ),
@@ -296,7 +301,24 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     rekey: async () => {
       await transport.rekey(newSyncKey());
     },
-    requestRemoval: (target, reason) => transport.requestRemoval(target, reason),
+    // Signed here (owner PIN taken in the dialog), bound to the licence, dated by the relay's
+    // clock; the relay keeps it, and the notice that finishes it carries it.
+    requestRemoval: (target, reason) =>
+      transport.requestRemoval(
+        signRemovalRequest(
+          {
+            v: 1,
+            kind: 'request',
+            licenceId: ctx.licence.licenceId,
+            deviceId: target.deviceId,
+            pubKey: target.pubKey,
+            reason,
+            by: ctx.deviceId,
+            at: new Date(transport.relayNow()).toISOString(),
+          },
+          getDeviceKeys().secretKeyHex,
+        ),
+      ),
     cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
     removalRequests: () => transport.removalRequests,
   };

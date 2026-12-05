@@ -559,6 +559,11 @@ export interface RemovalRequestInfo {
   seen: boolean;
   /** When the request lapses unless finished (ms). */
   expires: number;
+  /**
+   * The requesting device's signed request (unverified here): the notice that finishes it, and an
+   * ask, carry it (removal-notice hardening).
+   */
+  request?: unknown;
 }
 
 export interface HeadsResponse {

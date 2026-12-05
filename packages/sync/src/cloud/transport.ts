@@ -6,6 +6,7 @@ import {
   type LicenceRemovedDevice,
   type RemovalAsk,
   type RemovalNotice,
+  type RemovalRequest,
 } from '@dawa/licensing';
 import {
   isChainedSyncOp,
@@ -749,12 +750,13 @@ export class CloudSyncTransport implements SyncTransport {
    * unless cancelled. `removed` when it already is.
    */
   async requestRemoval(
-    target: { deviceId: string; pubKey: string },
-    reason: 'lost' | 'broken' | 'replaced',
+    /** Signed by this device (`signRemovalRequest`): the relay keeps it for the finishing notice. */
+    signed: RemovalRequest,
   ): Promise<
     ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
   > {
-    const body = new TextEncoder().encode(JSON.stringify({ ...target, reason }));
+    const reason = signed.reason;
+    const body = new TextEncoder().encode(JSON.stringify({ request: signed }));
     const r = (await (await this.send('POST', SYNC_PATHS.removalRequest, body)).json()) as {
       state?: unknown;
       notice?: unknown;
@@ -773,6 +775,7 @@ export class CloudSyncTransport implements SyncTransport {
       until: Number(r.until),
       seen: r.seen === true,
       expires: Number(r.expires),
+      ...(r.request !== undefined ? { request: r.request } : {}),
     };
   }
 
