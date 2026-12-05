@@ -87,6 +87,8 @@ export interface SyncStateStore {
  * current key only, by key id, so it outlives the relay id).
  */
 export const KEY_REMOVALS_STATE = 'cloud.keyRemovals.v1';
+/** At most this many removals travel in a pairing code (#131 review S4). */
+export const MAX_INHERITED_REMOVALS = 16;
 
 export function memoryStateStore(): SyncStateStore & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -252,6 +254,8 @@ export class SyncHttpError extends Error {
   }
   get retryable(): boolean {
     if (this.code === 'not_enabled') return false;
+    // The day's compactions or key changes are used up: it continues tomorrow, not in a minute.
+    if (this.code === 'daily_limit') return false;
     // Another till is compacting, or the key is being changed: both clear within minutes.
     if (this.code === 'compaction_busy' || this.code === 'rekey_in_progress') return true;
     return this.code === 'network' || this.status === 429 || this.status >= 500;
@@ -1337,17 +1341,15 @@ export class CloudSyncTransport implements SyncTransport {
   ): Promise<void> {
     // The removals the new key's (verified) handoff carried, kept before the switch: that handoff
     // was built after each of them and leaves each device out, so a removal it carried needs no
-    // further key change (#131 review M1). Only the current key's are kept (N1).
-    await this.opts.state.set(
-      KEY_REMOVALS_STATE,
-      JSON.stringify({
-        kid: target.kid,
-        removed: (notices ?? []).map((n) => {
-          const k = n as { deviceId?: unknown; pubKey?: unknown };
-          return `${String(k.deviceId)}|${String(k.pubKey)}`;
-        }),
-      }),
-    );
+    // further key change (#131 review M1). Only those this till itself holds as removed (its
+    // verified notices and bounds, the carried ones applied just before): a carried notice it
+    // skipped (settled, or one it cannot verify) says nothing of who the handoff left out (S5).
+    // Only the current key's are kept (N1).
+    const removed = (notices ?? [])
+      .map((n) => n as { deviceId?: unknown; pubKey?: unknown })
+      .filter((n) => this.isRemovedKey(String(n.deviceId), String(n.pubKey)))
+      .map((n) => `${String(n.deviceId)}|${String(n.pubKey)}`);
+    await this.opts.state.set(KEY_REMOVALS_STATE, JSON.stringify({ kid: target.kid, removed }));
     this.r.retiredKids.add(this.r.keys.kid);
     this.ready = {
       ...this.r,
@@ -1373,10 +1375,36 @@ export class CloudSyncTransport implements SyncTransport {
     try {
       const v = JSON.parse(raw) as { kid?: unknown; removed?: unknown };
       if (v.kid !== this.r.keys.kid || !Array.isArray(v.removed)) return null;
-      return v.removed.filter((x): x is string => typeof x === 'string');
+      // Only removals this till itself holds (its verified notices and bounds), whoever wrote the
+      // row: the switch, or the device that paired it by QR (#131 review S4, S5).
+      return v.removed.filter((x): x is string => {
+        if (typeof x !== 'string') return false;
+        const [d, k] = x.split('|');
+        return d !== undefined && k !== undefined && this.isRemovedKey(d, k);
+      });
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A device paired by QR inherits what the pairing device knew of the current key: the removals
+   * its handoff carried (#131 review S4). Kept only when this till knows nothing of the key yet;
+   * read back only as far as this till itself holds them as removed (`keyRemovals`).
+   */
+  async inheritKeyRemovals(removed: readonly string[]): Promise<void> {
+    const raw = await this.opts.state.get(KEY_REMOVALS_STATE);
+    if (raw !== null) {
+      try {
+        if ((JSON.parse(raw) as { kid?: unknown }).kid === this.r.keys.kid) return;
+      } catch {
+        // a damaged row: replaced below
+      }
+    }
+    await this.opts.state.set(
+      KEY_REMOVALS_STATE,
+      JSON.stringify({ kid: this.r.keys.kid, removed: removed.slice(0, MAX_INHERITED_REMOVALS) }),
+    );
   }
 
   /**
@@ -1555,10 +1583,27 @@ export class CloudSyncTransport implements SyncTransport {
       // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
       // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
       // minutes), the few batches since are read, and the parts go up.
-      const early = await readThrough(null, null);
-      const begun = (await (
-        await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
-      ).json()) as { id: string; upTo: string };
+      // First a cheap check that it may begin at all (#131 review M2): a pharmacy past the day's
+      // compactions or key changes, or another till compacting, is told before the whole history
+      // is read. A relay without the check begins for real: that begin is used, and read after.
+      const pre = (await (
+        await this.send(
+          'POST',
+          `${SYNC_PATHS.compact}begin`,
+          json({ upTo: '0', kid: target.kid, check: true }),
+        )
+      ).json()) as { check?: unknown; id?: string; upTo?: string };
+      const checked = pre.check === true;
+      const early = checked ? await readThrough(null, null) : null;
+      const begun = checked
+        ? ((await (
+            await this.send(
+              'POST',
+              `${SYNC_PATHS.compact}begin`,
+              json({ upTo: '0', kid: target.kid }),
+            )
+          ).json()) as { id: string; upTo: string })
+        : { id: String(pre.id), upTo: String(pre.upTo) };
       id = begun.id;
       beganAt = this.now();
       const upTo = parseCursor(begun.upTo);

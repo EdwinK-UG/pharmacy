@@ -614,7 +614,7 @@ export class TenantSync {
     if (op.startsWith('compact/') && request.method === 'POST') {
       const id = url.searchParams.get('id') ?? '';
       if (op === 'compact/begin') {
-        const req = jsonOf(body) as { kid?: unknown } | null;
+        const req = jsonOf(body) as { kid?: unknown; check?: unknown } | null;
         if (!req || typeof req.kid !== 'string') {
           return refuse(400, 'invalid_request', 'The request is not valid');
         }
@@ -633,7 +633,9 @@ export class TenantSync {
             'A test licence cannot change its sync key. Pair again with a new key.',
           );
         }
-        const r = await core.beginCompaction(device, req.kid, now);
+        const check = req.check === true;
+        const r = await core.beginCompaction(device, req.kid, now, check);
+        if (r.ok && check) return reply(200, { check: true });
         return r.ok ? reply(200, { id: r.id, upTo: r.upTo }) : failure(r);
       }
       if (op === 'compact/part') {

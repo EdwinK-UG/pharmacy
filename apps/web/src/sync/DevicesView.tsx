@@ -412,6 +412,9 @@ function AddDeviceModal({
   // The cloud hands the new device its licence only with a pairing token this PC registered
   // (ADR-026): single-use and short-lived, so the code is hidden again when it expires.
   const [pairing, setPairing] = useState<string | null | 'none'>(null);
+  // What this device knows the current key keeps out: the new device owes no key change for those
+  // (#131 review S4).
+  const [removed, setRemoved] = useState<string[]>([]);
   const [expired, setExpired] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -472,6 +475,8 @@ function AddDeviceModal({
         }
         return;
       }
+      if (cancelled) return;
+      setRemoved((await getSyncService()?.keyRemovals()) ?? []);
       if (cancelled) return;
       setPairing(token ?? 'none');
       // Hidden again when the token expires: a photo of the screen is no use after that.
@@ -564,9 +569,10 @@ function AddDeviceModal({
         fromDevice,
         pharmacy: getActiveTenantIdentity().tradingName,
         ...(pairing !== 'none' ? { pairing } : {}),
+        ...(removed.length > 0 ? { removed } : {}),
       },
     );
-  }, [secret, pairing, expired, claimed, fromDevice]);
+  }, [secret, pairing, expired, claimed, fromDevice, removed]);
   // The device was added (the licence now lists one more): the code has done its job.
   const [devicesAtOpen] = useState(() => licence.devices.length);
   const added = licence.devices.length > devicesAtOpen;

@@ -24,6 +24,7 @@ const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
 const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
 const SERVICE = 'apps/web/src/sync/service.ts';
+const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -447,8 +448,8 @@ const MUTATIONS = [
   [
     'transport: keeps the removals the new key\u2019s handoff carried (#131 M1)',
     TRANSPORT,
-    '(notices ?? []).map(',
-    '[].map(',
+    'const removed = (notices ?? [])',
+    "const removed = ([] as RekeyMessage['notices'])",
   ],
   [
     'transport: only for the current key (#131 N1)',
@@ -467,6 +468,73 @@ const MUTATIONS = [
     TRANSPORT,
     '(v.messages[i] as RekeyMessage).notices,',
     'null,',
+  ],
+  [
+    'relay: a check begins nothing (#131 review M2)',
+    CORE,
+    "if (check) return { ok: true as const, id: '', upTo: '' };",
+    '',
+  ],
+  [
+    'relay: a check says so (#131 review M2)',
+    TENANT,
+    'if (r.ok && check) return reply(200, { check: true });',
+    '',
+  ],
+  [
+    'transport: checks before the history is read (#131 review M2)',
+    TRANSPORT,
+    "json({ upTo: '0', kid: target.kid, check: true }),",
+    "json({ upTo: '0', kid: target.kid }),",
+  ],
+  [
+    'transport: the day used up is not a passing problem (#131 review M2)',
+    TRANSPORT,
+    "if (this.code === 'daily_limit') return false;",
+    '',
+  ],
+  [
+    'app: the day used up waits for tomorrow (#131 review M2)',
+    SERVICE,
+    'next: daily ? tomorrow',
+    'next: false ? tomorrow',
+  ],
+  ['app: the day used up is counted (#131 review M2)', SERVICE, '        !daily &&\n', ''],
+  [
+    'app: another till compacting is backed off, not counted (#131 review M2)',
+    SERVICE,
+    "          err.code === 'compaction_busy' ||\n",
+    '',
+  ],
+  [
+    'app: dropped lines back off (#131 review M2)',
+    SERVICE,
+    'next: now + Math.min(60 * 60_000, 60_000 * 2 ** (drops - 1))',
+    'next: now + 60_000',
+  ],
+  [
+    'transport: counts only removals it holds when read (#131 review S4, S5)',
+    TRANSPORT,
+    'return d !== undefined && k !== undefined && this.isRemovedKey(d, k);',
+    'return d !== undefined && k !== undefined;',
+  ],
+  [
+    'transport: a pairing code never replaces what the till knows of its key (#131 review S4)',
+    TRANSPORT,
+    'if ((JSON.parse(raw) as { kid?: unknown }).kid === this.r.keys.kid) return;',
+    '',
+  ],
+  [
+    'app: a pairing code carries only removed devices (#131 review S4)',
+    SYNC_KEY,
+    '    .filter((x) => REMOVED_RE.test(x))\n',
+    '',
+  ],
+  [
+    'app: a pairing code carries at most 16 (#131 review S4)',
+    SYNC_KEY,
+    '    .slice(0, MAX_JOIN_REMOVALS);',
+    ';',
   ],
 ];
 
@@ -492,10 +560,20 @@ const testsPass = () =>
   run(process.execPath, [vitest, 'run', 'src/cloud/rekey.test.ts'], 'packages/sync') &&
   run(
     process.execPath,
-    [vitest, 'run', 'src/sync/rekey-handoff.test.ts', 'src/sync/vendor-queue.test.ts'],
+    [
+      vitest,
+      'run',
+      'src/sync/rekey-handoff.test.ts',
+      'src/sync/vendor-queue.test.ts',
+      'src/sync/lifecycle-followup.test.ts',
+    ],
     'apps/cloud-reader',
   ) &&
-  run(process.execPath, [vitest, 'run', 'src/sync/remove-device.test.tsx'], 'apps/web');
+  run(
+    process.execPath,
+    [vitest, 'run', 'src/sync/remove-device.test.tsx', 'src/sync/sync.test.ts'],
+    'apps/web',
+  );
 
 if (!testsPass()) {
   console.error('The rekey tests fail before any mutation: fix them first.');

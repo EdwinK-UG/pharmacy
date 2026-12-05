@@ -263,7 +263,7 @@ plus 16 MB (capped at the 256 MB store); a pharmacy may upload **three such base
 compaction and two retries) and **begin 8 compactions a day, of which at most 3 rekeys**. For the
 reference pharmacy that is a base of at most about 99 MB and 297 MB a day: a first-time compaction
 and a rekey on the same day both fit. A base may hold only what the relay holds: devices in its
-heads, up to their heads. Past the budget the relay answers `429` (`rate_limited` for begins,
+heads, up to their heads. Past the budget the relay answers `429` (`daily_limit` for begins,
 `quota_exceeded` for parts) and the engine tries again the next day. Request counters are kept in the
 object's memory (they reset if the object is evicted; the daily upload count and the storage total
 are stored). Bodies are read as a stream and abandoned past the limit; a declared length over the
@@ -779,11 +779,19 @@ minutes, the next after twenty, and so on; each drops it once the current key's 
 the retirement. A retirement that answered an ask is followed by the asking device's own key
 change (S8), so normally nobody else makes one; if the first device is off, the next one does.
 Retirements a device finds on its first round (after an upgrade, a reinstall, a new pairing) are
-owed the same way (#131 review S1): a device paired by QR knows nothing of its key and may make
-one key change more than needed; correctness before the day's three rekeys.
+owed the same way (#131 review S1): a device paired by QR inherits what the pairing device knew of the key:
+the code carries its removals (`r=` in the fragment, at most 16), and the new device counts only
+those it verifies itself, with its own notices and bounds (#131 review S4). Whatever the row says,
+from a switch or a pairing code, only removals this till itself holds as removed count (S5).
 
-**Giving up** (N17, #131 review S3). A failure is tried again with a backoff (a minute, doubling, at
-most an hour); a dropped line or a busy server is not counted. Failing for a day, it is given up
+**Giving up** (N17, #131 review S3, M2). A failure is tried again with a backoff (a minute,
+doubling, at most an hour); a dropped line, a server error, another till compacting or too many
+requests this minute is not counted. The day's key changes (or compactions) used up is a
+`429 daily_limit`: tried again only after midnight UTC, when the relay's day turns, and counted. A
+till asks the relay first with `compact/begin` `{ check: true }`, which runs the day's counts and
+the "another till compacting" check and begins nothing, so a refusal costs one small request,
+not a read of the whole history (a relay without the check begins for real; the till then reads
+after that begin, as before). Failing for a day, it is given up
 and the owner is told on that device: "The sync key could not be changed after a device was
 removed. On this device, open Devices and press Change the sync key." The warning clears once the
 key id changes, on any device (by hand here, or another device's key change). It shows only on
@@ -828,12 +836,13 @@ mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard o
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
 relay's checks, size limit, clock window and trim, the app's handling of transient errors, its
 wait for an unfinished chain, the key change it owes after a removal (kept on disk, after a
-retirement, given up after a day)) and runs the rekey, queue and web removal tests: 83 of
-83 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
-relay clock bound and every check named above included). Three more are left out as equivalent (no
+retirement, given up after a day)) and runs the rekey, queue and web removal tests: 95 of
+95 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
+relay clock bound and every check named above included). Four more are left out as equivalent (no
 behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
-`@noble/curves` already makes, and the licence-bound part of the check when building a handoff,
-since a licence bounds only keys it no longer lists). Each sweep so far also found gaps in the
+`@noble/curves` already makes, the licence-bound part of the check when building a handoff,
+since a licence bounds only keys it no longer lists, and the filter on the removals kept at a key
+switch, which the same filter when they are read back already makes). Each sweep so far also found gaps in the
 tests, all now tested: the key id of an opened key; a handoff carrying its own signer's removal;
 a superseded removal refused here rather than by the relay; the retry after a racing removal; a
 handoff leaving out a device known removed; a recipient activated after `at`; a removal carried

@@ -176,6 +176,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     retiredKids: ctx.retiredKids ?? [],
     onRekey: (key) => ctx.onRekey?.(key, transport.retiredKids),
   });
+  if (ctx.inheritedRemovals && ctx.inheritedRemovals.length > 0) {
+    await transport.inheritKeyRemovals(ctx.inheritedRemovals).catch(() => undefined);
+  }
   const relay = asOpRelay(transport);
   return {
     kind: relay.kind,

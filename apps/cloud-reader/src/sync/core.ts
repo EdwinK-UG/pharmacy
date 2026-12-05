@@ -1027,17 +1027,19 @@ export class TenantSyncCore {
     device: string,
     kid: string,
     now: number,
+    /** Only check that it may begin (the day's counts, another till's compaction): nothing starts. */
+    check = false,
   ): Promise<{ ok: true; id: string; upTo: string } | Fail> {
     if (!KID_RE.test(kid)) return fail(400, 'invalid_request', 'Bad key id');
     const r = await this.store.transaction(async (tx) => {
       const meta = await this.meta(now, tx);
       const cday = this.compactDay(meta);
       if (cday.begins >= COMPACT_BEGINS_PER_DAY) {
-        return fail(429, 'rate_limited', 'Too many compactions today. It continues tomorrow.');
+        return fail(429, 'daily_limit', 'Too many compactions today. It continues tomorrow.');
       }
       const rekey = meta.kid !== null && kid !== meta.kid;
       if (rekey && (cday.rekeys ?? 0) >= REKEYS_PER_DAY) {
-        return fail(429, 'rate_limited', 'Too many key changes today. It continues tomorrow.');
+        return fail(429, 'daily_limit', 'Too many key changes today. It continues tomorrow.');
       }
       const prior = await tx.get<StagingRow>('S');
       if (
@@ -1048,6 +1050,8 @@ export class TenantSyncCore {
       ) {
         return fail(409, 'compaction_busy', 'Another till is compacting. Try again shortly.');
       }
+      // A till checks first, before it reads the whole history (#131 review M2).
+      if (check) return { ok: true as const, id: '', upTo: '' };
       // An abandoned staging that wrote nothing leaves nothing to delete.
       if (prior && prior.next > 1) meta.garbage = [...(meta.garbage ?? []), prior.epoch];
       if (prior && now - prior.startedAt > STAGING_TTL_MS)

@@ -775,6 +775,15 @@ export class SyncService {
   }
 
   /**
+   * The removals the current sync key's handoff carried, as this device holds them (a pairing
+   * code passes them on, #131 review S4); null when not known.
+   */
+  async keyRemovals(): Promise<string[] | null> {
+    if (this.stopped) return null;
+    return (await this.deps.relay.keyRemovals?.().catch(() => null)) ?? null;
+  }
+
+  /**
    * Changes the pharmacy's sync key (owner, after a removal): the other remaining devices receive
    * it end to end and switch by themselves; a removed device never gets it.
    */
@@ -1000,7 +1009,9 @@ export class SyncService {
    * from now on, and the tills still following an earlier handoff need the next one (#128 review
    * S8). Kept on disk until done (N15); dropped once the current key keeps the removed devices out,
    * whoever changed it (#131 review M1, S2). A failure is tried again in a later round, with a
-   * backoff (a minute, doubling, at most an hour); a dropped line or a busy server is not counted.
+   * backoff (a minute, doubling, at most an hour); a dropped line, a server error or another
+   * till compacting is not counted. The day's key changes used up: tried again tomorrow, counted
+   * (#131 review M2; the relay says so before the history is read).
    * Failing for `REKEY_GIVE_UP_MS` it is given up and the owner is told on this device to change
    * the key by hand (each try re-sends the whole history under a new key, N17); that warning
    * clears once the key changes, on any device (#131 review S3). A TEST licence's key is never
@@ -1036,16 +1047,35 @@ export class SyncService {
       await relay.rekey();
       await this.saveKeyChange({ ...s, due: null, failed: null });
     } catch (e) {
-      const err = e as { name?: unknown; retryable?: unknown; status?: unknown };
+      const err = e as { name?: unknown; code?: unknown; status?: unknown };
+      const http = err.name === 'SyncHttpError';
+      // The day's key changes (or compactions) are used up: tried again tomorrow (UTC, as the
+      // relay counts), and counted (#131 review M2).
+      const daily = http && err.code === 'daily_limit';
+      // A dropped line, a server error, another till compacting, too many requests this minute:
+      // tried again with a backoff (a minute, doubling, at most an hour), never counted toward
+      // giving up.
       const transient =
-        err.name === 'SyncHttpError' && (err.retryable === true || err.status === 0);
+        http &&
+        !daily &&
+        (err.status === 0 ||
+          err.code === 'network' ||
+          (typeof err.status === 'number' && err.status >= 500) ||
+          err.code === 'compaction_busy' ||
+          err.code === 'rekey_in_progress' ||
+          err.status === 429);
       if (transient) {
-        // A dropped line or a busy server: tried again later, never counted toward giving up.
-        await this.saveKeyChange({ ...s, due: { ...due, next: now + 60_000 } });
+        const drops = (due.drops ?? 0) + 1;
+        await this.saveKeyChange({
+          ...s,
+          due: { ...due, drops, next: now + Math.min(60 * 60_000, 60_000 * 2 ** (drops - 1)) },
+        });
         return;
       }
       const since = due.since ?? now;
       const tries = due.tries + 1;
+      const day = new Date(now);
+      const tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
       await this.saveKeyChange(
         now - since >= REKEY_GIVE_UP_MS
           ? { ...s, due: null, failed: kid ?? '' }
@@ -1055,7 +1085,8 @@ export class SyncService {
                 ...due,
                 tries,
                 since,
-                next: now + Math.min(60 * 60_000, 60_000 * 2 ** (tries - 1)),
+                drops: 0,
+                next: daily ? tomorrow : now + Math.min(60 * 60_000, 60_000 * 2 ** (tries - 1)),
               },
             },
       );

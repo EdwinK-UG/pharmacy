@@ -149,6 +149,7 @@ export {
   checkPairingClaim,
   fetchLicenceForDevice,
   KEY_REMOVALS_STATE,
+  MAX_INHERITED_REMOVALS,
   memoryStateStore,
   type CloudInit,
   type CloudTransportOptions,

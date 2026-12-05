@@ -456,6 +456,8 @@ export type SyncErrorCode =
   | 'too_large'
   | 'quota_exceeded'
   | 'rate_limited'
+  /** A compaction or key change past the day's count (`compact/begin`): it continues tomorrow. */
+  | 'daily_limit'
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'

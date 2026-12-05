@@ -440,7 +440,14 @@ export async function writeTransportState(
  *  - `seenRetired`: the self-retirements already taken into account (`deviceId|pubKey`).
  */
 export interface KeyChangeState {
-  due: { next: number; tries: number; since?: number; devices: string[] } | null;
+  due: {
+    next: number;
+    tries: number;
+    since?: number;
+    /** Dropped lines and busy servers in a row (backoff only, never counted). */
+    drops?: number;
+    devices: string[];
+  } | null;
   failed: string | null;
   seenRetired: string[];
 }
@@ -458,6 +465,7 @@ export async function readKeyChange(db: SyncLocalDb): Promise<KeyChangeState> {
             next: due.next as number,
             tries: due.tries as number,
             ...(Number.isFinite(due.since) ? { since: due.since as number } : {}),
+            ...(Number.isSafeInteger(due.drops) ? { drops: due.drops as number } : {}),
             devices: strings(due.devices),
           }
         : null,
