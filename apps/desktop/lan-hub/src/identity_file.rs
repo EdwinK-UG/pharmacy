@@ -39,13 +39,11 @@ pub fn load_scoped(file: &Path, scope: &str) -> std::io::Result<Identity> {
 /// `file`: a crash leaves the old file or the new one, never half of one (review S4).
 pub fn write_atomic(file: &Path, text: &str) -> std::io::Result<()> {
     // A fresh, unguessable name, created new (never an existing file or a link someone left).
-    let tmp = file.with_file_name(format!(
-        ".{}.{:016x}.tmp",
-        file.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        random_u64()
-    ));
+    write_via(file, text, &temp_name(file))
+}
+
+/// `write_atomic` through the temporary file `tmp`.
+fn write_via(file: &Path, text: &str, tmp: &Path) -> std::io::Result<()> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -53,19 +51,33 @@ pub fn write_atomic(file: &Path, text: &str) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
+    // Removed on failure only once this call created it: never a file someone else put there.
+    let mut created = false;
     let written = (|| {
-        let mut f = opts.open(&tmp)?;
-        restrict(&tmp)?;
+        let mut f = opts.open(tmp)?;
+        created = true;
+        restrict(tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, file)
+        std::fs::rename(tmp, file)
     })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if written.is_err() && created {
+        let _ = std::fs::remove_file(tmp);
     }
     written?;
     restrict(file)
+}
+
+/// `.<file>.<16 hex digits>.tmp` beside `file`, a new random name each time.
+fn temp_name(file: &Path) -> std::path::PathBuf {
+    file.with_file_name(format!(
+        ".{}.{:016x}.tmp",
+        file.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        random_u64()
+    ))
 }
 
 /// 64 random bits from the standard library's per-process random hash keys.
@@ -178,6 +190,45 @@ mod tests {
         write_atomic(&file, &before).expect("write");
         write_atomic(&file, &before).expect("write");
         assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
+    }
+
+    #[test]
+    fn the_temporary_name_is_new_each_time_and_never_reused() {
+        let file = Path::new("/x/lan-hub-identity.txt");
+        let names: std::collections::HashSet<_> = (0..64).map(|_| temp_name(file)).collect();
+        // A fixed (or guessable-in-advance) name would repeat here.
+        assert_eq!(names.len(), 64);
+        for n in &names {
+            let s = n.file_name().expect("name").to_string_lossy().into_owned();
+            assert!(
+                s.starts_with(".lan-hub-identity.txt.") && s.ends_with(".tmp"),
+                "{s}"
+            );
+            assert_eq!(n.parent(), file.parent());
+        }
+    }
+
+    #[test]
+    fn a_file_already_at_the_temporary_name_is_never_written_or_removed() {
+        // Had the name been taken (by anyone), the write fails, and what is there stays: it was
+        // not created by this write, so it is not removed (#134 NIT).
+        let d = dir("taken");
+        let file = d.join("lan-hub-identity.txt");
+        std::fs::write(&file, "kept").expect("w");
+        let taken = temp_name(&file);
+        std::fs::write(&taken, "someone else's").expect("w");
+        assert!(write_via(&file, "new", &taken).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&taken).expect("r"),
+            "someone else's"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("r"), "kept");
+        // One this write created, and that failed later (its rename): removed.
+        let mine = temp_name(&file);
+        let blocked = d.join("blocked");
+        std::fs::create_dir_all(blocked.join("x")).expect("dir");
+        assert!(write_via(&blocked, "new", &mine).is_err());
+        assert!(!mine.exists());
     }
 
     #[cfg(unix)]

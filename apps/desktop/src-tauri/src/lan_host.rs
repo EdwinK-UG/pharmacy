@@ -192,10 +192,21 @@ fn firewall_add_args(exe: &str, first_port: u16, ports: u16) -> Result<String, S
 const EXE_ENV: &str = "DAWA_LAN_EXE";
 
 /// The PowerShell that lists the enabled inbound rules naming this program (read from
-/// `$env:DAWA_LAN_EXE`), one `Action|Name` per line. Fixed text. Action values (`Allow`, `Block`)
-/// are enum names, not translated.
+/// `$env:DAWA_LAN_EXE`), one `Action|Name` per line. The path is compared with `-eq` (exact, any
+/// case), never given to a cmdlet filter, which may read `[ ]` `*` `?` in it as wildcards (#132 NIT).
+/// Both sides are normalised first (#134 S1): environment variables expanded (a stored
+/// `%LOCALAPPDATA%\…`), and, for a local path naming a file called as this program (and only
+/// then: never a UNC or WebDAV path, which would reach out to the network, #134 review), its full
+/// name as `Get-Item -LiteralPath` gives it (no wildcards). Short `~1` names are not expanded. Fixed text. Action values (`Allow`, `Block`) are enum
+/// names, not translated.
 const RULES_SCRIPT: &str = "$ErrorActionPreference='SilentlyContinue'; \
-     Get-NetFirewallApplicationFilter -Program $env:DAWA_LAN_EXE | Get-NetFirewallRule | \
+     $leaf = [System.IO.Path]::GetFileName($env:DAWA_LAN_EXE); \
+     function Norm($p) { $x = [Environment]::ExpandEnvironmentVariables([string]$p); \
+       if (-not $x.StartsWith('\\\\') -and [System.IO.Path]::GetFileName($x) -ieq $leaf) { \
+         $i = Get-Item -LiteralPath $x; if ($i) { $x = $i.FullName } }; $x }; \
+     $me = Norm $env:DAWA_LAN_EXE; \
+     Get-NetFirewallApplicationFilter | Where-Object { $_.Program -and (Norm $_.Program) -eq $me } | \
+     Get-NetFirewallRule | \
      Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' } | \
      ForEach-Object { \"$($_.Action)|$($_.DisplayName)\" }";
 
@@ -207,6 +218,17 @@ fn rules_command(exe: &str) -> ([&'static str; 4], (&'static str, String)) {
         ["-NoProfile", "-NonInteractive", "-Command", RULES_SCRIPT],
         (EXE_ENV, exe.to_string()),
     )
+}
+
+/// Our rule, as `netsh … show rule name=… verbose` lists it: there only when it names this program
+/// (its path, any case), not merely a rule of that name (#132 NIT).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn named_rule_state(found: bool, listing: &str, exe: &str) -> FirewallState {
+    if found && listing.to_lowercase().contains(&exe.to_lowercase()) {
+        FirewallState::Allowed
+    } else {
+        FirewallState::Missing
+    }
 }
 
 /// What the listed rules mean: a block wins; then our own rule, by its name (review NIT).
@@ -267,14 +289,15 @@ pub fn firewall_state() -> FirewallState {
             let out = std::process::Command::new(netsh)
                 .args(["advfirewall", "firewall", "show", "rule"])
                 .arg(format!("name={FIREWALL_RULE}"))
+                .arg("verbose")
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .ok()?;
-            Some(if out.status.success() {
-                FirewallState::Allowed
-            } else {
-                FirewallState::Missing
-            })
+            Some(named_rule_state(
+                out.status.success(),
+                &String::from_utf8_lossy(&out.stdout),
+                &exe,
+            ))
         };
         by_rules()
             .or_else(by_name)
@@ -464,7 +487,35 @@ mod tests {
             assert!(!args.iter().any(|a| a.contains("Brien")), "{q}");
             assert_eq!((key, value.as_str()), (EXE_ENV, exe.as_str()));
         }
-        assert!(RULES_SCRIPT.contains("-Program $env:DAWA_LAN_EXE"));
+        // Compared exactly, never as a wildcard pattern: `[`, `]`, `*` and `?` in a path stay text.
+        assert!(RULES_SCRIPT.contains("$me = Norm $env:DAWA_LAN_EXE"));
+        assert!(!RULES_SCRIPT.contains("-Program"));
+        assert!(!RULES_SCRIPT.contains("-like") && !RULES_SCRIPT.contains("-match"));
+        // Stored paths with environment variables, or another spelling of the same file, match.
+        assert!(RULES_SCRIPT.contains("[Environment]::ExpandEnvironmentVariables"));
+        assert!(RULES_SCRIPT.contains("Get-Item -LiteralPath"));
+        assert!(RULES_SCRIPT.contains("(Norm $_.Program) -eq $me"));
+        // Get-Item only for a local path whose file name is this program's: a rule naming a
+        // `\\server\…` path (UNC, WebDAV) or another program is never looked up on disk.
+        assert!(RULES_SCRIPT.contains(r"-not $x.StartsWith('\\')"));
+        assert!(RULES_SCRIPT.contains("[System.IO.Path]::GetFileName($x) -ieq $leaf"));
+        let get_item = RULES_SCRIPT.find("Get-Item").expect("get-item");
+        let guard = RULES_SCRIPT.find("StartsWith").expect("guard");
+        assert!(guard < get_item, "the guard comes before any Get-Item");
+        assert_eq!(RULES_SCRIPT.matches("Get-Item ").count(), 1);
+        let (_, (_, v)) = rules_command(r"C:\Users\a[1]*?\DawaTill.exe");
+        assert_eq!(v, r"C:\Users\a[1]*?\DawaTill.exe");
+    }
+
+    #[test]
+    fn our_rule_by_name_counts_only_when_it_names_this_program() {
+        let exe = r"C:\Users\x\AppData\Local\DawaTill\DawaTill.exe";
+        let listing = "Rule Name: DawaTill local network\r\nProgram: c:\\users\\x\\appdata\\local\\dawatill\\dawatill.exe\r\n";
+        assert_eq!(named_rule_state(true, listing, exe), FirewallState::Allowed);
+        // A rule of that name for another program (a second brand, a copy elsewhere): not ours.
+        let other = "Rule Name: DawaTill local network\r\nProgram: D:\\Other\\DawaTill.exe\r\n";
+        assert_eq!(named_rule_state(true, other, exe), FirewallState::Missing);
+        assert_eq!(named_rule_state(false, "", exe), FirewallState::Missing);
     }
 
     #[test]
