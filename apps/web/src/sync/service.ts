@@ -22,11 +22,13 @@ import {
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
+  type RemovalRequestInfo,
   type SyncBlock,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
 import {
+  REMOVAL_ASK_SKEW_MS,
   verifyRemovalAsk,
   verifyRemovalNotice,
   type Licence,
@@ -35,6 +37,7 @@ import {
 } from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
 import {
+  REMOVAL_GRACE_MS,
   dropRemovalAsk,
   keepRemovalAsk,
   ledgerHeadOf,
@@ -73,6 +76,10 @@ export interface SyncStatus {
   headWarning: string | null;
   /** This ledger holds changes of a removed device beyond its signed bound (ADR-026). */
   removalWarning: string | null;
+  /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
+  removalRequests: readonly RemovalRequestInfo[];
+  /** Why this device could not finish a removal it asked for, by device (shown on its row). */
+  removalProblems: Record<string, string>;
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -90,6 +97,7 @@ export interface LiveRelay extends OpRelay {
     reason: RemovalReason,
     /** `own`: retiring, this device's own head; `localView`: what this ledger holds of it. */
     heads?: { own?: ChainHead; localView?: ChainHead | null },
+    wait?: { waitFrom: string; until: number },
   ): Promise<RemovalNotice>;
   /** The owners' removal notices this till has verified. */
   removalNotices?(): RemovalNotice[];
@@ -98,6 +106,8 @@ export interface LiveRelay extends OpRelay {
     target: { deviceId: string; pubKey: string },
     reason: 'broken' | 'replaced',
     until: number,
+    /** A newer device after its 24-hour request: the relay's stamp of it. */
+    waitFrom?: string,
   ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }>;
   /** Where the removal of a device stands at the cloud. */
   removalStatus?(
@@ -112,6 +122,16 @@ export interface LiveRelay extends OpRelay {
    * it: unverified. Checked with `verifyRemovalAsk` before anything is done.
    */
   removalRequested?(): unknown;
+  /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
+  requestRemoval?(
+    target: { deviceId: string; pubKey: string },
+    reason: Exclude<RemovalReason, 'retired'>,
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  >;
+  cancelRemovalRequest?(deviceId: string): Promise<'cancelled' | 'removed' | 'none'>;
+  /** Pending requests to remove an older device, as of the last round. */
+  removalRequests?(): readonly RemovalRequestInfo[];
 }
 
 const OFF: SyncStatus = {
@@ -127,6 +147,8 @@ const OFF: SyncStatus = {
   replayProgress: null,
   headWarning: null,
   removalWarning: null,
+  removalRequests: [],
+  removalProblems: {},
 };
 
 const INTERVAL_MS = 20_000;
@@ -201,6 +223,21 @@ export interface SyncServiceDeps {
     devices: ReadonlyArray<{ deviceId: string; pubKey?: string }>;
     removed?: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }>;
   };
+}
+
+/**
+ * A refusal that will not change by trying again (the device is not on the licence any more, the
+ * relay holds less than this ledger, the last device would go): the owner is told. Null when it
+ * may pass later (offline, the wait not over by the relay's clock, a busy relay).
+ */
+function finishRefusal(err: unknown): string | null {
+  const e = err as { name?: string; status?: unknown; code?: unknown; message?: unknown };
+  if (e?.name === 'RelayBehindError') return String(e.message);
+  if (e?.code === 'removal_refused' && e.status === 403) return String(e.message);
+  if (e?.code === 'removal_refused' && /only device/i.test(String(e.message))) {
+    return String(e.message);
+  }
+  return null;
 }
 
 /** A batch the cloud transport could not open or verify (`SyncBatchError`), by shape. */
@@ -301,6 +338,28 @@ export class SyncService {
 
   /** One round now. Resolves when it is done; never throws. */
   async run(): Promise<void> {
+    try {
+      await this.round();
+    } finally {
+      // Every round, a blocked or failed one too (ADR-026): the banner and Cancel must show even
+      // while a hostile device's batch stops this till's sync. The list comes with the pull.
+      this.publishRemovalRequests();
+    }
+  }
+
+  /** Pending requests to remove a device, for keys the licence lists (the banner, Devices). */
+  private publishRemovalRequests(): void {
+    if (this.stopped) return;
+    const listed = this.deps.signed?.devices;
+    const all = this.deps.relay.removalRequests?.() ?? [];
+    publish({
+      removalRequests: listed
+        ? all.filter((r) => listed.some((d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey))
+        : all,
+    });
+  }
+
+  private async round(): Promise<void> {
     if (this.stopped) return;
     publish({ state: 'syncing', received: 0 });
     try {
@@ -326,6 +385,7 @@ export class SyncService {
         await this.recordRemovalOutcomes();
         await this.checkHeadsIfDue();
       }
+      if (!report.blocked) await this.finishDueRemovals();
     } catch (err) {
       const batch = batchError(err);
       if (batch) {
@@ -636,9 +696,26 @@ export class SyncService {
     const signed = this.deps.signed;
     const pubKey = this.ownKey();
     if (this.answering || this.stopped || !ask || !signed || !pubKey) return false;
-    const v = verifyRemovalAsk(ask, signed, (this.deps.now ?? Date.now)());
+    // A till whose clock runs a little ahead still answers (the relay keeps the strict time).
+    const v = verifyRemovalAsk(ask, signed, (this.deps.now ?? Date.now)(), REMOVAL_ASK_SKEW_MS);
     if (!v.ok || v.ask.deviceId !== this.deps.deviceId || v.ask.pubKey !== pubKey) return false;
-    if (this.othersStaying() === 0 || cartIsOpen()) return false;
+    // An ask after a 24-hour request counts only while that very request (requester, key, stamp)
+    // is in this round's list: a cancelled request's ask is never answered, whatever a relay says.
+    if (v.ask.waitFrom !== undefined) {
+      const ask = v.ask;
+      const stands = (this.deps.relay.removalRequests?.() ?? []).some(
+        (r) =>
+          r.deviceId === ask.deviceId &&
+          r.pubKey === ask.pubKey &&
+          r.by === ask.by &&
+          r.waitFrom === ask.waitFrom,
+      );
+      if (!stands) return false;
+    }
+    // Only at a quiet moment with no cart open (the next round, still within the ask's time).
+    if (this.othersStaying() === 0 || cartIsOpen() || !(this.deps.isIdle ?? tillIsIdle)()) {
+      return false;
+    }
     this.answering = true;
     try {
       await this.retireAtOwnHead(pubKey);
@@ -658,6 +735,100 @@ export class SyncService {
     } finally {
       this.answering = false;
     }
+  }
+
+  /** Per request this device made: when to try again, the ask sent, and a final refusal. */
+  private finishing = new Map<
+    string,
+    { next: number; tries: number; askedUntil?: number; refused?: string }
+  >();
+
+  /**
+   * This device asked to remove an older one and the wait is over (ADR-026). Lost or stolen: it
+   * removes it at the relay's head (never below what this ledger holds of it). Broken or replaced
+   * (the owner's "sync first"): it first sends the older device a signed ask carrying the
+   * request's stamp; that device sends everything and retires itself when quiet. Only if it has
+   * not within the grace window is it removed at the relay's head. Failures back off (a minute,
+   * doubling, at most an hour); a refusal that cannot change is kept and shown on the Devices row.
+   */
+  private async finishDueRemovals(): Promise<void> {
+    const relay = this.deps.relay;
+    if (!relay.removeDevice) return;
+    const now = (this.deps.now ?? Date.now)();
+    const problems: Record<string, string> = {};
+    for (const r of relay.removalRequests?.() ?? []) {
+      if (r.by !== this.deps.deviceId || now < r.until || now >= r.expires) continue;
+      const key = `${r.deviceId}|${r.waitFrom}`;
+      const st = this.finishing.get(key) ?? { next: 0, tries: 0 };
+      if (st.refused) {
+        problems[r.deviceId] = st.refused;
+        continue;
+      }
+      if (now < st.next) continue;
+      const target = { deviceId: r.deviceId, pubKey: r.pubKey };
+      try {
+        if (r.reason !== 'lost' && relay.askToSend && relay.removalStatus) {
+          if (st.askedUntil === undefined) {
+            const a = await relay.askToSend(target, r.reason, now + REMOVAL_GRACE_MS, r.waitFrom);
+            if (a.state === 'waiting') this.finishing.set(key, { ...st, askedUntil: a.until });
+            else this.finishing.delete(key);
+            continue;
+          }
+          if (now < st.askedUntil) {
+            const status = await relay.removalStatus(r.deviceId);
+            if (status.state === 'removed') this.finishing.delete(key);
+            continue;
+          }
+        }
+        // Lost, or it did not answer in time: at the relay's head, checked against this ledger.
+        const localView = await ledgerHeadOf(this.deps.db, r.deviceId);
+        await relay.removeDevice(
+          target,
+          r.reason,
+          { localView },
+          { waitFrom: r.waitFrom, until: r.until },
+        );
+        this.finishing.delete(key);
+        this.nudge();
+      } catch (e) {
+        const tries = st.tries + 1;
+        const final = finishRefusal(e);
+        this.finishing.set(key, {
+          ...st,
+          tries,
+          next: now + Math.min(60 * 60_000, 60_000 * 2 ** (tries - 1)),
+          ...(final ? { refused: final } : {}),
+        });
+        if (final) problems[r.deviceId] = final;
+      }
+    }
+    publish({ removalProblems: problems });
+  }
+
+  /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
+  async requestRemoval(
+    target: { deviceId: string; pubKey: string },
+    reason: Exclude<RemovalReason, 'retired'>,
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  > {
+    if (this.stopped || !this.deps.relay.requestRemoval) {
+      throw new Error('Sync is not running on this device, so it cannot remove another one.');
+    }
+    const r = await this.deps.relay.requestRemoval(target, reason);
+    this.nudge();
+    return r;
+  }
+
+  /** Cancels a pending request to remove a device. */
+  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
+    if (this.stopped || !this.deps.relay.cancelRemovalRequest) {
+      throw new Error('Sync is not running on this device. Connect and try again.');
+    }
+    const done = await this.deps.relay.cancelRemovalRequest(deviceId);
+    publish({ removalRequests: status.removalRequests.filter((r) => r.deviceId !== deviceId) });
+    this.nudge();
+    return done;
   }
 
   /** Asks a device added after this one to send everything, then retire (ADR-026). */
