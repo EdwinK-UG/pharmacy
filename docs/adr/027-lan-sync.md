@@ -298,7 +298,18 @@ the LAN, and provisional**:
   - **LAN notices are not sticky** (M7): the hub serves its complete current set with every pull
     page and every `device_removed`, and a till **replaces** its LAN set for that relay with what it
     received, never only adds to it. So when the hub drops a notice the cloud denied, every till
-    drops it too and ingests the device's batches again. (The cloud's "a relay that stops serving one
+    drops it too and ingests the device's batches again. The hub always sends its set, empty
+    included; a page **without** a set means "no change", not "none".
+  - **A till presents its global notices before it pulls** (M9). A till can hold a global notice the
+    hub lacks (it learned it from the cloud while the hub PC was offline); the hub would keep serving
+    that device's batches past the bound, and the till's fixed bound would refuse them at the same
+    cursor every round. So at the start of every LAN pull the till `POST`s each global notice the
+    hub's last served set lacks (all of them before its first page; each at most once a minute,
+    within the hub's limit of 10 a minute). The hub applies it at once (drops what it holds past the
+    bound), so the pull goes through. If the hub does not take it and serves past the bound, the
+    till shows "The local network did not take a removal" as a LAN status, not a sync block, and
+    keeps syncing through the cloud. (Licence bounds need no such step: every request carries the
+    till's licence, and the hub's revision mark rises with it.) (The cloud's "a relay that stops serving one
     cannot lift its bound" protection does not apply on the LAN: LAN notices only bound the LAN, a
     hub can withhold anyway, and real removals arrive as global notices.)
   - A LAN notice becomes global only when the same notice is seen **directly** from the cloud, or the
@@ -351,7 +362,8 @@ must not bring the original back:
 
 - When the hub PC's ledger ingests a `patient.erased` op it has not seen before, **the hub starts a
   new epoch, always and at once** (the full-hub loop guard does not apply, M8; several erasures in
-  an hour each purge): a new file **seeded with the old file's batches that cover no recorded erased seq**,
+  an hour each purge; erasures are rare owner actions, each a signed op, and each rollover costs
+  one copy of a file under the cap plus one fresh pull per till, so their rate needs no guard): a new file **seeded with the old file's batches that cover no recorded erased seq**,
   copied byte for byte in log order. A device's chain is copied from genesis up to (not including)
   its first batch that covers an erased seq; the rest of that chain is dropped, and its author pushes
   it again, scrubbed. The original ciphertext is gone from the file at once, and the erase op
@@ -456,6 +468,9 @@ for the owner-removal work that is changing that code.
 - **M7**: a forged notice served, then denied by the cloud and dropped by the hub: every till's LAN
   pull continues and the device's batches are ingested.
 - **M8**: two erasures within the hour: each purges.
+- **M9**: a till holding a global notice the hub lacks: its LAN pull does not stop, and the hub has
+  dropped the batches past the bound after the `POST`; a hub that does not take it gives the LAN
+  status, and the cloud sync is untouched.
 - **M2**: an erasure on the LAN, then a reset (the original is gone from the file; batches that
   cover no erased op are kept, the erase op among them; an unmarked re-push refused with
   `erased_op`; the record survives a new file).
