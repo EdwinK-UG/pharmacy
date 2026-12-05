@@ -9,6 +9,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import {
   generateDeviceKeyPair,
+  removalCode,
   signRemovalAsk,
   signRemovalNotice,
   verifyLicence,
@@ -26,6 +27,7 @@ import {
   RelayBehindError,
   removalOutcomeText,
   removeDeviceFlow,
+  seatCodeText,
   sendRemovalNotice,
   type RemovalFlowApi,
 } from './remove-device.js';
@@ -727,5 +729,15 @@ describe('kept notices and the record of a removal (S1, S2)', () => {
     } finally {
       await p.db.destroy();
     }
+  });
+});
+
+describe('the removal code the owner gives DawaTill (part b)', () => {
+  it("names the notice by the same code the vendor's tool lists", () => {
+    const notice = { sig: 'made-up-signature-for-a-test' };
+    expect(seatCodeText(notice)).toBe(
+      `To free its seat, give DawaTill this code: ${removalCode(notice)}`,
+    );
+    expect(removalCode(notice)).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
   });
 });

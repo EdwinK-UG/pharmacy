@@ -17,7 +17,9 @@ import { brandPackHash, parseBrandPack } from './brand.js';
 import { CLOUD_READING_FEATURE, DEFAULT_FEATURES, issueLicence } from './issue.js';
 import { generateKeyPair, isHex32, publicKeyFromSecret } from './keys.js';
 import { LICENCE_PROFILES, verifyLicence, type Licence, type LicenceProfile } from './licence.js';
+import { normaliseRemovalCode } from './removal-notice.js';
 import { evaluateLicence } from './status.js';
+import { fetchPendingRemovals, issuePendingRemoval } from './vendor-queue.js';
 
 /**
  * Offline licence issuer (Phase 1; the Cloudflare licensing service is Phase 3, PLAN §14.4).
@@ -65,6 +67,12 @@ const USAGE = `dawa-licence <command> [options]
                    On a cloud-sync licence the revision records the device's last op the relay
                    holds (tills refuse its key's ops beyond it) and is posted to the relay.
   renew            --key <secret-file> --licence <file> [--maintenance-until D | --valid-until D] --out <file>
+  pending-removals --key <secret-file> [--relay <https-url>]
+                   Lists the devices owners removed in the app whose seat is not freed yet (kept 30
+                   days), each with the removal code the owner reads out.
+  pending-removals --key <secret-file> --code <XXXX-XXXX> --out <file> [--relay <https-url>]
+                   Re-signs that pharmacy's licence without the device (bounded at the owner's
+                   removal), hands it to the relay and writes it. The tills install it by themselves.
 
 The secret key comes only from a file (--key) or the DAWA_LICENCE_SECRET_KEY environment
 variable; a key typed on the command line is refused (it would stay in the shell history).`;
@@ -396,6 +404,7 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
 export async function runCliAsync(argv: readonly string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
   if (command === 'remove-device') return removeDeviceWithBound(argv, io);
+  if (command === 'pending-removals') return pendingRemovals(argv, io);
   if (command !== 'sign-activation') return runCli(argv, io);
   let checked: string | undefined;
   try {
@@ -571,6 +580,87 @@ async function removeDeviceWithBound(argv: readonly string[], io: CliIo): Promis
     throw new Error(
       `${deviceId} kept moving on the relay (nothing was written). It is paused on the relay for up to an hour: run this again now. The other devices keep syncing.`,
     );
+  } catch (e) {
+    io.err(e instanceof Error ? `Error: ${e.message}` : 'Unknown error');
+    return 1;
+  }
+}
+
+/**
+ * `pending-removals` (ADR-026, part b): the owners' removals the relay queued, checked here against
+ * the vendor key (the relay is trusted for nothing). With `--code`, the licence of that pharmacy is
+ * re-signed without the device, bounded at the owner's notice, and handed to the relay; the file is
+ * written only once the relay took it. The seat is then free, and the queue entry clears.
+ */
+async function pendingRemovals(argv: readonly string[], io: CliIo): Promise<number> {
+  const nowMs = io.nowMs ?? Date.now();
+  try {
+    const { values } = parseArgs({
+      args: argv.slice(1),
+      options: {
+        key: { type: 'string' },
+        relay: { type: 'string' },
+        code: { type: 'string' },
+        out: { type: 'string' },
+      },
+    });
+    const secret = readHexKey(values.key, io.env, 'secret');
+    const relay = values.relay ?? io.env?.['DAWA_SYNC_RELAY'];
+    if (!relay) throw new Error('--relay <https-url> (or DAWA_SYNC_RELAY) is needed');
+    if (new URL(relay).protocol !== 'https:')
+      throw new Error('--relay must be an https:// address');
+    const { removals, skipped } = await fetchPendingRemovals({
+      relay,
+      secretKeyHex: secret,
+      nowMs,
+      ...(io.fetch ? { fetch: io.fetch } : {}),
+    });
+    for (const s of skipped) {
+      io.err(
+        `Skipped ${s.tenant}${s.deviceId ? ` ${s.deviceId}` : ''}: ${s.why}. Not signed; check with the owner.`,
+      );
+    }
+    if (values.code === undefined) {
+      if (removals.length === 0) {
+        io.out('No removals are waiting.');
+        return 0;
+      }
+      for (const r of removals) {
+        io.out(
+          `${r.code}  ${r.licenceId}  ${r.tradingName}  ${r.deviceId}  ${r.reason}  by ${r.by}  ${new Date(r.removedAt).toISOString().slice(0, 10)}`,
+        );
+      }
+      io.out(
+        `${String(removals.length)} waiting. Free one: pending-removals --code <code> --out <file>`,
+      );
+      return 0;
+    }
+    const code = normaliseRemovalCode(values.code);
+    if (!code) throw new Error('That is not a removal code (eight letters and digits, XXXX-XXXX)');
+    const out = required(values, 'out');
+    const match = removals.find((r) => r.code === code);
+    if (!match) {
+      throw new Error(
+        `No waiting removal has the code ${code}. It may be freed already, older than 30 days, or mistyped: list them without --code.`,
+      );
+    }
+    const next = await issuePendingRemoval({
+      relay,
+      secretKeyHex: secret,
+      removal: match,
+      nowMs,
+      ...(io.fetch ? { fetch: io.fetch } : {}),
+    });
+    writeOut(out, `${JSON.stringify(next, null, 2)}\n`);
+    io.out(
+      `Freed the seat of ${match.deviceId} on ${next.licenceId} (revision ${String(next.revision)}, ${String(next.devices.length)}/${String(next.seats)} seats). The relay has it; the tills install it by themselves.`,
+    );
+    if (match.reason === 'lost') {
+      io.err(
+        `NOTE: ${match.deviceId} was lost or stolen and still holds the pharmacy's sync key: make sure the owner changed it.`,
+      );
+    }
+    return 0;
   } catch (e) {
     io.err(e instanceof Error ? `Error: ${e.message}` : 'Unknown error');
     return 1;

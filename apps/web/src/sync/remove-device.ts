@@ -4,7 +4,12 @@
  * holds. The cloud blocks that device as it takes the notice, and every till refuses its later
  * changes. The vendor's licence revision (which frees the seat) follows.
  */
-import { signRemovalNotice, type RemovalNotice, type RemovalReason } from '@dawa/licensing';
+import {
+  removalCode,
+  signRemovalNotice,
+  type RemovalNotice,
+  type RemovalReason,
+} from '@dawa/licensing';
 import type { HeadsResponse, SyncEngine } from '@dawa/sync';
 
 export interface RemovalTransport {
@@ -278,6 +283,14 @@ export function removalOutcomeText(outcome: RemovalOutcome): string {
     default:
       return 'Removed. It can no longer sync. DawaTill will free its seat.';
   }
+}
+
+/**
+ * The line that lets the owner have the seat freed (ADR-026, part b): the vendor's tool lists the
+ * same code. TEST builds re-sign the test licence themselves, so they show none.
+ */
+export function seatCodeText(notice: Pick<RemovalNotice, 'sig'>): string {
+  return `To free its seat, give DawaTill this code: ${removalCode(notice)}`;
 }
 
 // ---------------------------------------------------------------- kept in the ledger (sync_local)

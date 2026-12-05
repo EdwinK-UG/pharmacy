@@ -14,6 +14,7 @@ import {
   REMOVAL_REASON_TEXT,
   removalOutcomeText,
   removeDeviceFlow,
+  seatCodeText,
 } from './remove-device.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
@@ -104,6 +105,7 @@ export function RemoveDeviceModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [seatCode, setSeatCode] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
 
   const remove = async () => {
@@ -181,6 +183,7 @@ export function RemoveDeviceModal({
       }
       await testBuildFollowUp(licence, notice, install);
       setDone(`${removalOutcomeText(outcome)}${note}`);
+      if (!__DAWA_TEST_MODE__) setSeatCode(seatCodeText(notice));
     } catch (e) {
       setProgress(null);
       setError(e instanceof Error ? e.message : String(e));
@@ -198,6 +201,11 @@ export function RemoveDeviceModal({
         {done ? (
           <Banner tone="brand" data-testid="remove-device-done">
             {done}
+            {seatCode && (
+              <span className="mt-1 block font-medium" data-testid="remove-device-code">
+                {seatCode}
+              </span>
+            )}
           </Banner>
         ) : !confirming ? (
           <>

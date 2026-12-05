@@ -15,6 +15,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
+import { seatCodeText } from './remove-device.js';
 import { RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
@@ -156,7 +157,7 @@ export function DevicesView() {
   const isOwner = auth.user?.role === 'owner' && sync.state !== 'off';
   // Devices the owner removed here or on another device: the cloud already blocks them.
   const removedHere = useMemo(
-    () => new Set((getSyncService()?.removalNotices() ?? []).map((n) => n.deviceId)),
+    () => new Map((getSyncService()?.removalNotices() ?? []).map((n) => [n.deviceId, n])),
     // Refreshed after each round (notices come with the pulled changes) and after a removal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sync.lastSyncedAt, removing],
@@ -282,7 +283,12 @@ export function DevicesView() {
                   className="w-full text-xs text-fg-2"
                   data-testid={`device-removed-${r.deviceId}`}
                 >
-                  Removed: it can no longer sync. DawaTill will free its seat.
+                  {(() => {
+                    const n = removedHere.get(r.deviceId);
+                    return __DAWA_TEST_MODE__ || !n
+                      ? 'Removed: it can no longer sync. DawaTill will free its seat.'
+                      : `Removed: it can no longer sync. ${seatCodeText(n)}`;
+                  })()}
                 </span>
               ) : (
                 isOwner &&

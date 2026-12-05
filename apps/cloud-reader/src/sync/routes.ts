@@ -8,11 +8,23 @@ import {
   fromB64u,
   type SyncErrorCode,
 } from '@dawa/sync';
-import { TEST_KEY_ID, TEST_LICENCE_ID, verifyLicence } from '@dawa/licensing';
+import {
+  TEST_KEY_ID,
+  TEST_LICENCE_ID,
+  VENDOR_HEADER,
+  verifyLicence,
+  verifyVendorRequest,
+} from '@dawa/licensing';
 import type { Env, Settings } from '../env.js';
 import { CORS, json } from '../http.js';
 import type { Deps } from '../index.js';
-import { ROUTE_HEADER, TENANT_HEADER, routeName } from './tenant.js';
+import {
+  QUEUE_KV_PREFIX,
+  ROUTE_HEADER,
+  TENANT_HEADER,
+  VENDOR_FORWARD_HEADER,
+  routeName,
+} from './tenant.js';
 import { ticketSecret, verifyTicket } from './ticket.js';
 
 function fail(status: number, code: SyncErrorCode, message: string): Response {
@@ -119,16 +131,79 @@ export async function handleSync(
     log(500);
     return fail(500, 'server', 'Cloud sync is not set up yet');
   }
-  const forward = async (name: string, tenant: string, init: RequestInit & { duplex?: 'half' }) => {
+  const forward = async (
+    name: string,
+    tenant: string,
+    init: RequestInit & { duplex?: 'half' },
+    vendorChecked = false,
+  ) => {
     const headers = new Headers(init.headers);
     headers.set(TENANT_HEADER, tenant);
     headers.set(ROUTE_HEADER, name);
+    // Only the Worker says a vendor request was checked: never a client's header.
+    headers.delete(VENDOR_FORWARD_HEADER);
+    if (vendorChecked) headers.set(VENDOR_FORWARD_HEADER, 'checked');
     const stub = (env.SYNC as NonNullable<Env['SYNC']>).get(
       (env.SYNC as NonNullable<Env['SYNC']>).idFromName(name),
     );
     const res = await stub.fetch(new Request(request.url, { ...init, headers }));
     return res;
   };
+
+  // ---------------------------------------------------------------- the vendor's queue (part b)
+  if (op === 'vendor/removals') {
+    if (!(await ipAllowed(env, request, deps.now()))) {
+      log(429);
+      return fail(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    }
+    if (request.method !== 'GET') return fail(400, 'invalid_request', 'Unknown address');
+    const check = verifyVendorRequest(request.headers.get(VENDOR_HEADER), {
+      method: 'GET',
+      pathAndQuery: url.pathname + url.search,
+      nowMs: deps.now(),
+      keys: settings.licenceKeys,
+    });
+    if (!check.ok) {
+      log(401);
+      return fail(401, 'licence_invalid', 'Only the vendor may read this');
+    }
+    const kv = env.USAGE;
+    if (!kv?.list) {
+      log(500);
+      return fail(500, 'server', 'The removal queue is not set up here');
+    }
+    const tenants: unknown[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      const listed = await kv.list({ prefix: QUEUE_KV_PREFIX, ...(cursor ? { cursor } : {}) });
+      for (const { name } of listed.keys) {
+        let tenant: unknown = null;
+        try {
+          tenant = (JSON.parse((await kv.get(name)) ?? '{}') as { tenant?: unknown }).tenant;
+        } catch {
+          tenant = null;
+        }
+        // Only a paid pharmacy's own object (a test-licence route is never queued).
+        if (
+          typeof tenant !== 'string' ||
+          !LICENCE_ID_RE.test(tenant) ||
+          tenant === TEST_LICENCE_ID
+        ) {
+          await kv.delete(name);
+          continue;
+        }
+        const route = routeName(tenant, null);
+        const res = await forward(route, tenant, { method: 'GET' }, true);
+        if (!res.ok) continue;
+        const one = (await res.json()) as { pending?: unknown[] };
+        if (Array.isArray(one.pending) && one.pending.length > 0) tenants.push(one);
+      }
+      if (listed.list_complete || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+    log(200, { tenants: tenants.length });
+    return json(200, { tenants });
+  }
 
   // ---------------------------------------------------------------- calls without a licence
   if (op === 'ws' || op === 'licence' || op === 'pairing/check' || op === 'revision') {
