@@ -15,6 +15,7 @@ import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
 import {
   createCloudTransport,
   memoryStateStore,
+  type CloudInit,
   type CloudSyncTransport,
 } from '../cloud/transport.js';
 import { LanHub, memoryHubStore, type LanHubOptions } from './hub.js';
@@ -121,11 +122,14 @@ export async function lanClient(
     /** The device's clock, for its proofs (the hub must not care). */
     clock?: () => number;
     fetch?: (r: Request) => Promise<Response>;
+    baseUrl?: string;
+    /** More of `init` (removal bounds, notices, the ledger's own ops). */
+    init?: Partial<CloudInit>;
   } = {},
 ): Promise<CloudSyncTransport> {
   const licence = over.licence ?? pharmacy.licence();
   const t = createCloudTransport({
-    baseUrl: 'https://lan-hub.dawatill.invalid',
+    baseUrl: over.baseUrl ?? 'https://lan-hub.dawatill.invalid',
     state: memoryStateStore(),
     fetch: over.fetch ?? ((r) => hub.handle(r)),
     sleep: () => Promise.resolve(),
@@ -148,6 +152,7 @@ export async function lanClient(
           bind,
         }),
       ),
+    ...over.init,
   });
   return t;
 }

@@ -88,7 +88,32 @@ export interface SyncEngineOptions {
    * (`CommandBus.replayIfDue`), never run in the middle of a sale. `now`: replay during the pull.
    */
   replay?: 'now' | 'defer';
+  /**
+   * Runs each round inside this (one shared by the engines of every relay a device syncs with,
+   * ADR-027: the cloud round, then the LAN round, never both at once). Default: no lock.
+   */
+  roundLock?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
+
+/** A lock for `roundLock`: one round at a time, in the order asked. */
+export function createRoundLock(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>) => {
+    const run = tail.then(fn, fn);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
+/**
+ * Where this device cut its own chain into batches (ADR-027 §5), kept in `sync_local` per device:
+ * every relay gets the same ranges, so a bridge can copy a batch from one relay to the other.
+ */
+const CUTS_KEY = (deviceId: string) => `push_cuts:${deviceId}`;
+/** At most this many cuts are kept (beyond it the oldest go: only bridging can suffer). */
+const MAX_CUTS = 4096;
+/** A batch's ops as the transport measures them, kept under its one-envelope budget. */
+const CUT_BYTES = 896 * 1024;
 
 export interface SyncPosition {
   pullCursor: string | null;
@@ -104,6 +129,7 @@ export class SyncEngine {
   private readonly now: () => number;
   private readonly onProgress: SyncEngineOptions['onProgress'];
   private readonly replay: 'now' | 'defer';
+  private readonly roundLock: <T>(fn: () => Promise<T>) => Promise<T>;
   private running: Promise<SyncReport> | null = null;
 
   constructor(
@@ -118,6 +144,7 @@ export class SyncEngine {
     this.now = options.now ?? Date.now;
     this.onProgress = options.onProgress;
     this.replay = options.replay ?? 'defer';
+    this.roundLock = options.roundLock ?? ((fn) => fn());
   }
 
   /** Where this device stands with the relay (zero / null before the first round). */
@@ -154,7 +181,7 @@ export class SyncEngine {
    */
   syncOnce(): Promise<SyncReport> {
     if (!this.running) {
-      this.running = this.round().finally(() => {
+      this.running = this.roundLock(() => this.round()).finally(() => {
         this.running = null;
       });
     }
@@ -436,9 +463,9 @@ export class SyncEngine {
           deviceId: this.deviceId,
         };
       }
-      const ops = rows.map(rowToChained);
+      const ops = await this.alignToCuts(pushedSeq, rows.map(rowToChained));
       const { acceptedSeq, conflict } = await this.relay.push(this.deviceId, ops);
-      const last = rows[rows.length - 1]?.seq ?? pushedSeq;
+      const last = ops[ops.length - 1]?.seq ?? pushedSeq;
       if (!Number.isSafeInteger(acceptedSeq) || acceptedSeq < 0) {
         throw new Error(`The relay acknowledged an invalid position (${String(acceptedSeq)})`);
       }
@@ -495,6 +522,63 @@ export class SyncEngine {
         };
       }
     }
+  }
+
+  /**
+   * The ops of the next batch: up to the next cut this device already made (for another relay),
+   * or a new cut at the end of what fits in one envelope. A relay never takes a batch that starts
+   * inside one it holds, so ranges that match on every relay are what lets a bridge copy batches
+   * between them (ADR-027 §5). Correctness never depends on it.
+   */
+  private async alignToCuts(
+    pushedSeq: number,
+    ops: readonly ChainedSyncOp[],
+  ): Promise<ChainedSyncOp[]> {
+    const cuts = await this.loadCuts();
+    const next = cuts.find((c) => c > pushedSeq);
+    const lastSeq = ops[ops.length - 1]?.seq ?? pushedSeq;
+    if (next !== undefined && next <= lastSeq) return ops.filter((o) => o.seq <= next);
+    if (next !== undefined) return [...ops]; // a cut past what was read: send it unaligned
+    const take: ChainedSyncOp[] = [];
+    let bytes = 0;
+    const enc = new TextEncoder();
+    for (const op of ops) {
+      const size = enc.encode(JSON.stringify(op)).length + 1;
+      if (take.length > 0 && bytes + size > CUT_BYTES) break;
+      take.push(op);
+      bytes += size;
+    }
+    const cut = take[take.length - 1]?.seq;
+    if (cut !== undefined) await this.saveCuts([...cuts, cut]);
+    return take;
+  }
+
+  private async loadCuts(): Promise<number[]> {
+    const row = await this.db
+      .selectFrom('sync_local')
+      .select('value')
+      .where('key', '=', CUTS_KEY(this.deviceId))
+      .executeTakeFirst();
+    if (!row) return [];
+    try {
+      const v = JSON.parse(row.value) as unknown;
+      return Array.isArray(v) ? v.filter((n): n is number => Number.isSafeInteger(n)) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Keeps the newest `MAX_CUTS` cuts. Not pruned by the relays' positions: a relay this device has
+   * never reached (the cloud while the internet is down) has no position yet and needs them all.
+   */
+  private async saveCuts(cuts: number[]): Promise<void> {
+    const kept = [...new Set(cuts)].sort((a, b) => a - b).slice(-MAX_CUTS);
+    await this.db
+      .insertInto('sync_local')
+      .values({ key: CUTS_KEY(this.deviceId), value: JSON.stringify(kept) })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value: JSON.stringify(kept) }))
+      .execute();
   }
 
   private async raisePushed(seq: number): Promise<void> {
