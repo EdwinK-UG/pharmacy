@@ -45,7 +45,14 @@ import type { DesktopHub } from './desktop-hub.js';
 import { SyncService, describeSyncStatus, getSyncStatus, type LiveRelay } from '../service.js';
 import { hubRoute, type HubRoute } from './hub-route.js';
 import { LAN_MOVED } from './hub-guard.js';
-import { LAN_CODE_ROTATED, consumeLanLink, hubFor, hubSwitchOn, setHubSwitch } from './lan-link.js';
+import {
+  LAN_CODE_ROTATED,
+  consumeLanLink,
+  hubFor,
+  hubSwitchOn,
+  setFirewallDeclined,
+  setHubSwitch,
+} from './lan-link.js';
 import {
   LAN_MAYBE_REMOVED,
   LAN_OFF,
@@ -1037,6 +1044,65 @@ describe('LAN sync service (ADR-027)', () => {
       expect(open).toBe(0);
     } finally {
       setHubSwitch(false);
+    }
+  });
+
+  it('the hub opens its port only once the owner answered Windows; another window’s prompt does not hold it; a hub that did not start asks nothing (#134 MUST)', async () => {
+    const ph = await testPharmacy(['pc-hub01']);
+    const pc = await ledger(ph.devices[0] as TestDevice);
+    const shell = fakeShell();
+    const realStart = shell.start.bind(shell);
+    let starts = 0;
+    let answer: (a: 'allowed' | 'declined' | 'asking') => void = () => undefined;
+    let asked = 0;
+    let failStart = false;
+    Object.assign(shell, {
+      start: (opts: Parameters<DesktopHub['start']>[0]) => {
+        starts += 1;
+        return failStart ? Promise.reject(new Error('port in use')) : realStart(opts);
+      },
+      firewallStatus: () => Promise.resolve('missing' as const),
+      allowFirewall: () => {
+        asked += 1;
+        return new Promise<'allowed' | 'declined' | 'asking'>((r) => (answer = r));
+      },
+    });
+    try {
+      setHubSwitch(true);
+      const hub = service(ph, pc, { shell });
+      const started = hub.start();
+      await until(() => asked === 1);
+      await new Promise((r) => setTimeout(r, 50));
+      // Windows is asking: the port is not open yet.
+      expect(starts).toBe(0);
+      expect(hub.status.firewall).toBe('asking');
+      answer('declined');
+      await started;
+      expect(starts).toBe(1);
+      expect(hub.status).toMatchObject({ mode: 'hub', firewall: 'declined' });
+      await hub.stop();
+      // Another window's prompt is open: the hub starts without waiting for it.
+      setFirewallDeclined(false);
+      const second = service(ph, pc, { shell });
+      const started2 = second.start();
+      await until(() => asked === 2);
+      answer('asking');
+      await started2;
+      expect(starts).toBe(2);
+      expect(second.status).toMatchObject({ mode: 'hub', firewall: 'asking' });
+      await second.stop();
+      // A hub that did not start: "Try again" asks nothing.
+      failStart = true;
+      setFirewallDeclined(true);
+      const third = service(ph, pc, { shell });
+      await third.start();
+      expect(third.status.mode).not.toBe('hub');
+      const before = asked;
+      await third.allowFirewall();
+      expect(asked).toBe(before);
+    } finally {
+      setHubSwitch(false);
+      setFirewallDeclined(false);
     }
   });
 

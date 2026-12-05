@@ -1279,8 +1279,8 @@ the step says so.
 3. **The app reads it right.** In PowerShell, first list every stored program path that names
    DawaTill, exactly as Windows keeps it:
    `Get-NetFirewallApplicationFilter | Where-Object { $_.Program -like '*DawaTill*' } | ForEach-Object { $_.Program }`.
-   Note them (one may be written with `%LOCALAPPDATA%` or a short `~1` name). Then, with the
-   program path from step 2:
+   Note them: a path written with `%LOCALAPPDATA%` is matched; one written with a short `~1`
+   name is not (report it if you see one). Then, with the program path from step 2:
    `$env:DAWA_LAN_EXE = '<that path>'; Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq $env:DAWA_LAN_EXE } | Get-NetFirewallRule | ForEach-Object { "$($_.Action)|$($_.DisplayName)" }`
    prints `Allow|DawaTill local network`. In a Windows set to another language too, if one is at
    hand (the words Allow/Block must stay in English).

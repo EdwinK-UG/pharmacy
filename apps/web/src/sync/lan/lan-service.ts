@@ -535,9 +535,11 @@ export class LanSyncService {
       setHubSwitch(false);
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
-    // Windows Firewall lets phones reach the hub on any network (§2a): checked (and asked) beside
-    // the start, never holding it up; the card follows when the check ends (#134 NIT).
-    void this.ensureFirewall(false).catch(() => undefined);
+    // Windows Firewall lets phones reach the hub on any network (§2a): checked, and when our rule
+    // is missing asked, BEFORE the port opens (#134 MUST: an open port on a Public network must
+    // not wait on a prompt). Only a prompt another window has open is not waited for.
+    await this.ensureFirewall(false).catch(() => undefined);
+    if (this.stopped) throw new Error('Stopped');
     const info = await shell.start({
       maxSessionsPerIp: tillsPerAddress(),
       // A new pharmacy or sync key gets a new hub identity (review N4).
@@ -897,18 +899,8 @@ export class LanSyncService {
     // Windows' prompt from an earlier request is still open (another window of the app): the
     // owner answers that one; the line goes once the rule is there (or blocked), or after a minute.
     if (answer === 'asking') {
-      // One check at a time: the next starts 2 s after the last one ended (a slow check is never
-      // overlapped by another), until a minute has passed.
-      const until = this.now() + FIREWALL_WATCH_FOR_MS;
-      while (!this.stopped && this.now() < until) {
-        await new Promise((r) => setTimeout(r, FIREWALL_WATCH_MS));
-        const now = await shell.firewallStatus().catch(() => 'unknown' as const);
-        if (now === 'allowed' || now === 'blocked') {
-          this.publish({ firewall: now === 'blocked' ? 'blocked' : null });
-          return;
-        }
-      }
-      if (!this.stopped) this.publish({ firewall: 'declined' });
+      // Followed in the background (the hub does not wait on another window's prompt).
+      this.firewallWatch = this.watchOtherPrompt(shell);
       return;
     }
     if (answer === 'declined') lastFirewallNo = this.now();
@@ -922,14 +914,36 @@ export class LanSyncService {
     this.publish({ firewall: after === 'blocked' ? 'blocked' : null });
   }
 
-  /** Resolves once the firewall check (and any prompt) in progress has ended (tests). */
-  firewallDone(): Promise<void> {
-    return this.firewallAsking ?? Promise.resolve();
+  /**
+   * Another window's prompt is open: looked at again until it ends. One check at a time: the next
+   * starts 2 s after the last one ended (never two at once), until a minute has passed.
+   */
+  private async watchOtherPrompt(shell: DesktopHub): Promise<void> {
+    if (!shell.firewallStatus) return;
+    const until = this.now() + FIREWALL_WATCH_FOR_MS;
+    while (!this.stopped && this.now() < until) {
+      await new Promise((r) => setTimeout(r, FIREWALL_WATCH_MS));
+      const now = await shell.firewallStatus().catch(() => 'unknown' as const);
+      if (now === 'allowed' || now === 'blocked') {
+        this.publish({ firewall: now === 'blocked' ? 'blocked' : null });
+        return;
+      }
+    }
+    if (!this.stopped) this.publish({ firewall: 'declined' });
+  }
+
+  private firewallWatch: Promise<void> | null = null;
+
+  /** Resolves once the firewall check, any prompt, and any watch of another's have ended (tests). */
+  async firewallDone(): Promise<void> {
+    await (this.firewallAsking ?? Promise.resolve());
+    await (this.firewallWatch ?? Promise.resolve());
   }
 
   /** The owner's "Try again" after declining Windows' prompt, or after it failed. */
   async allowFirewall(): Promise<void> {
-    if (this.stopped) return;
+    // Only for a hub that runs: one that failed to start asks nothing (#134 review).
+    if (this.stopped || this.status.mode !== 'hub') return;
     await this.ensureFirewall(true);
   }
 
