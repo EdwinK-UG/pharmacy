@@ -102,6 +102,7 @@ export interface RelayPullResult {
 export {
   MAX_AHEAD_MS,
   SyncEngine,
+  SyncRoundTimeoutError,
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
@@ -141,6 +142,7 @@ export {
   POLL_IDLE_MS,
   relayIdOf,
   SyncBatchError,
+  LanDeviceRefusedError,
   asOpRelay,
   SyncHttpError,
   createCloudTransport,
@@ -181,3 +183,55 @@ export {
   type RekeyRefusal,
   type RemovedCheck,
 } from './cloud/rekey.js';
+export {
+  LAN_HUB_LIMITS,
+  LAN_NOTICES_PATH,
+  LAN_PROOF_PURPOSE,
+  LanHub,
+  lanBaseUrl,
+  lanRequestBinding,
+  memoryHubStore,
+  memoryMarks,
+  type LanHubLimits,
+  type LanHubMarks,
+  type LanHubOptions,
+  type LanHubStore,
+} from './lan/hub.js';
+export {
+  ChannelClosedError,
+  FRAME_DATA,
+  MAX_IN_FLIGHT,
+  MAX_ANSWER_BYTES,
+  MAX_MESSAGE_BYTES,
+  MAX_REQUEST_BYTES,
+  channelFetch,
+  channelPair,
+  serveChannel,
+  type ChannelClient,
+  type MessageChannelLike,
+} from './lan/channel.js';
+export {
+  LAN_LINK_PURPOSE,
+  checkLanLink,
+  connectHub,
+  hubAnswerSdp,
+  lanFetch,
+  lanLink,
+  parseLanLink,
+  signLanLink,
+  type LanConnection,
+  type LanHubRecord,
+  type PeerConnectionCtor,
+} from './lan/webrtc.js';
+export {
+  createLanTransport,
+  headsAgainstLedger,
+  lanOpRelay,
+  newerServedLicence,
+  LanRemovalNotTakenError,
+  lanRelayId,
+  presentNotices,
+  type HeadMismatch,
+  type LanTransportInput,
+} from './lan/transport.js';
+export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';

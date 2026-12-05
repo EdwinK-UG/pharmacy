@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>LAN probe (TEST)</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 36rem;
+        padding: 16px;
+        line-height: 1.4;
+      }
+      .test {
+        background: #b45309;
+        color: #fff;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-weight: 600;
+        display: inline-block;
+      }
+      button {
+        font-size: 1.1rem;
+        padding: 12px 16px;
+        width: 100%;
+        margin: 8px 0;
+      }
+      #verdict {
+        font-size: 1.4rem;
+        font-weight: 700;
+        margin: 12px 0;
+      }
+      .pass {
+        color: #15803d;
+      }
+      .fail {
+        color: #b91c1c;
+      }
+      pre {
+        white-space: pre-wrap;
+        word-break: break-all;
+        font-size: 0.8rem;
+        background: rgba(127, 127, 127, 0.12);
+        padding: 8px;
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      ADR-027 [VALIDATE]: can this phone's browser reach the pharmacy PC on the local network over
+      WebRTC, with only the QR code's details? Run the probe on the PC (apps/desktop/lan-hub,
+      `probe` example), scan its QR code, press the button. No data leaves the network; nothing is
+      stored. A TEST tool: it is not part of the till.
+    -->
+    <p><span class="test">TEST TOOL</span> DawaTill local network probe</p>
+    <p id="target">Reading the code…</p>
+    <button id="go" type="button" disabled>Test the connection</button>
+    <div id="verdict" role="status" aria-live="polite"></div>
+    <button id="copy" type="button" hidden>Copy the result</button>
+    <pre id="log"></pre>
+    <script>
+      (function () {
+        'use strict';
+        var log = document.getElementById('log');
+        var verdict = document.getElementById('verdict');
+        var lines = [];
+        function say(text) {
+          lines.push(text);
+          log.textContent = lines.join('\n');
+        }
+        function b64uToSdpFingerprint(text) {
+          var b64 = text.replace(/-/g, '+').replace(/_/g, '/');
+          while (b64.length % 4) b64 += '=';
+          var raw = atob(b64);
+          var hex = [];
+          for (var i = 0; i < raw.length; i++) {
+            hex.push(('0' + raw.charCodeAt(i).toString(16).toUpperCase()).slice(-2));
+          }
+          return hex.join(':');
+        }
+        var q = new URLSearchParams(location.hash.slice(1));
+        var addrs = (q.get('a') || '').split(',').filter(Boolean);
+        var ufrag = q.get('u') || '';
+        var pwd = q.get('p') || '';
+        var fp = q.get('f') || '';
+        var ok =
+          addrs.length > 0 &&
+          addrs.every(function (a) {
+            return /^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(a);
+          }) &&
+          /^[A-Za-z0-9+/]{4,256}$/.test(ufrag) &&
+          /^[A-Za-z0-9+/]{22,256}$/.test(pwd) &&
+          /^[A-Za-z0-9_-]{43}$/.test(fp);
+        say('Browser: ' + navigator.userAgent);
+        say('Secure page: ' + String(window.isSecureContext));
+        say(
+          'Installed app: ' +
+            String(
+              (window.matchMedia && matchMedia('(display-mode: standalone)').matches) ||
+                navigator.standalone === true,
+            ),
+        );
+        say('WebRTC: ' + String(typeof RTCPeerConnection === 'function'));
+        if (!ok) {
+          document.getElementById('target').textContent =
+            'This page needs the code shown by the probe on the PC. Scan it again.';
+          return;
+        }
+        document.getElementById('target').textContent = 'PC: ' + addrs.join(' or ');
+        var go = document.getElementById('go');
+        go.disabled = false;
+
+        function sdpFor(addr) {
+          var parts = addr.split(':');
+          return (
+            [
+              'v=0',
+              'o=- 1 1 IN IP4 0.0.0.0',
+              's=-',
+              't=0 0',
+              'a=group:BUNDLE 0',
+              'a=ice-lite',
+              'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+              'c=IN IP4 0.0.0.0',
+              'a=mid:0',
+              'a=ice-ufrag:' + ufrag,
+              'a=ice-pwd:' + pwd,
+              'a=fingerprint:sha-256 ' + b64uToSdpFingerprint(fp),
+              'a=setup:passive',
+              'a=sctp-port:5000',
+              'a=max-message-size:262144',
+              'a=candidate:1 1 udp 2130706431 ' + parts[0] + ' ' + parts[1] + ' typ host',
+              'a=end-of-candidates',
+            ].join('\r\n') + '\r\n'
+          );
+        }
+
+        function tryAddr(addr) {
+          return new Promise(function (resolve) {
+            var started = performance.now();
+            var pc = new RTCPeerConnection();
+            var dc = pc.createDataChannel('dawa');
+            dc.binaryType = 'arraybuffer';
+            var done = false;
+            function finish(result) {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              try {
+                pc.close();
+              } catch (e) {}
+              resolve(result);
+            }
+            var timer = setTimeout(function () {
+              finish({
+                ok: false,
+                why:
+                  'no answer in 10 s (ice ' +
+                  pc.iceConnectionState +
+                  ', ' +
+                  pc.connectionState +
+                  ')',
+              });
+            }, 10000);
+            pc.oniceconnectionstatechange = function () {
+              say('  ' + addr + ' ice: ' + pc.iceConnectionState);
+            };
+            pc.onconnectionstatechange = function () {
+              say('  ' + addr + ' connection: ' + pc.connectionState);
+              if (pc.connectionState === 'failed') {
+                finish({ ok: false, why: 'the connection failed (wrong PC, or blocked)' });
+              }
+            };
+            dc.onopen = function () {
+              var openedMs = Math.round(performance.now() - started);
+              say('  channel open after ' + openedMs + ' ms');
+              var sizes = [];
+              for (var i = 0; i < 20; i++) sizes.push(1024);
+              for (var j = 0; j < 8; j++) sizes.push(60 * 1024);
+              var sent = 0;
+              var echoed = 0;
+              var bytes = 0;
+              var rtts = [];
+              var t0 = performance.now();
+              var sentAt = 0;
+              function next() {
+                if (sent === sizes.length) return;
+                var buf = new Uint8Array(sizes[sent]);
+                buf[0] = sent & 0xff;
+                sentAt = performance.now();
+                dc.send(buf);
+                sent++;
+              }
+              dc.onmessage = function (ev) {
+                var data = new Uint8Array(ev.data);
+                if (data.length !== sizes[echoed] || data[0] !== (echoed & 0xff)) {
+                  finish({ ok: false, why: 'an echo came back wrong' });
+                  return;
+                }
+                rtts.push(performance.now() - sentAt);
+                bytes += data.length;
+                echoed++;
+                if (echoed === sizes.length) {
+                  var secs = (performance.now() - t0) / 1000;
+                  rtts.sort(function (a, b) {
+                    return a - b;
+                  });
+                  finish({
+                    ok: true,
+                    openedMs: openedMs,
+                    medianRttMs: Math.round(rtts[Math.floor(rtts.length / 2)]),
+                    kbPerSec: Math.round((bytes * 2) / 1024 / secs),
+                  });
+                } else {
+                  next();
+                }
+              };
+              next();
+            };
+            pc.createOffer()
+              .then(function (offer) {
+                return pc.setLocalDescription(offer);
+              })
+              .then(function () {
+                return pc.setRemoteDescription({ type: 'answer', sdp: sdpFor(addr) });
+              })
+              .catch(function (e) {
+                finish({ ok: false, why: 'the browser refused the session: ' + e });
+              });
+          });
+        }
+
+        go.onclick = function () {
+          go.disabled = true;
+          verdict.textContent = 'Testing…';
+          verdict.className = '';
+          var i = 0;
+          var failures = [];
+          (function attempt() {
+            if (i === addrs.length) {
+              verdict.textContent = 'FAIL';
+              verdict.className = 'fail';
+              say('RESULT FAIL: ' + failures.join('; '));
+              go.disabled = false;
+              document.getElementById('copy').hidden = false;
+              return;
+            }
+            var addr = addrs[i++];
+            say('Trying ' + addr);
+            tryAddr(addr).then(function (r) {
+              if (r.ok) {
+                verdict.textContent = 'PASS';
+                verdict.className = 'pass';
+                say(
+                  'RESULT PASS via ' +
+                    addr +
+                    ': opened in ' +
+                    r.openedMs +
+                    ' ms, median round trip ' +
+                    r.medianRttMs +
+                    ' ms, ' +
+                    r.kbPerSec +
+                    ' KB/s',
+                );
+                go.disabled = false;
+                document.getElementById('copy').hidden = false;
+              } else {
+                failures.push(addr + ': ' + r.why);
+                say('  ' + r.why);
+                attempt();
+              }
+            });
+          })();
+        };
+        document.getElementById('copy').onclick = function () {
+          var text = lines.join('\n');
+          if (navigator.clipboard) navigator.clipboard.writeText(text);
+        };
+      })();
+    </script>
+  </body>
+</html>

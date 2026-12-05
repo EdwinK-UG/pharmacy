@@ -196,6 +196,24 @@ function buildInfoPlugin(): Plugin {
 }
 
 /**
+ * Test-only pages (ADR-027's LAN probe): emitted into staging and preview builds only, never into
+ * production (they are TEST tools; a production build must not carry them).
+ */
+function testPagesPlugin(): Plugin {
+  return {
+    name: 'dawa-test-pages',
+    generateBundle() {
+      if (!buildEnv.testMode) return;
+      this.emitFile({
+        type: 'asset',
+        fileName: 'lan-probe.html',
+        source: readFileSync(resolve(__dirname, 'test-pages/lan-probe.html'), 'utf8'),
+      });
+    },
+  };
+}
+
+/**
  * Excludes the Phase 0 spike harness and its workers from production/pilot builds unless
  * VITE_ENABLE_SPIKES=true is set (used only in CI/E2E spike runs).
  */
@@ -250,6 +268,7 @@ export default defineConfig({
     spikeHarnessGatePlugin(),
     ortCpuOnlyForPagesPlugin(),
     buildInfoPlugin(),
+    testPagesPlugin(),
     countManifestPlugin(),
     linkManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
