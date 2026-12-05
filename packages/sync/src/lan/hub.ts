@@ -370,7 +370,31 @@ export class LanHub {
     );
   }
 
-  /** Whether the hub has stopped taking batches (two rollovers within the guard). */
+  /**
+   * A notice the hub PC's own cloud engine saw (a global notice): final at once, and bounded like
+   * any other (S20).
+   */
+  async addFinalNotice(raw: unknown): Promise<boolean> {
+    const newest = (await this.newestLicence())?.licence;
+    if (!newest) return false;
+    const v = verifyRemovalNotice(raw, newest);
+    if (!v.ok) return false;
+    const held = await this.heldNotices();
+    const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
+    const same = held.find((h) => `${h.notice.deviceId}|${h.notice.pubKey}` === key);
+    if (same) {
+      if (same.notice.sig !== v.notice.sig) return false; // the first stands
+      if (same.state === 'final') return false;
+      same.state = 'final';
+    } else {
+      held.push({ notice: v.notice, raw, state: 'final' });
+    }
+    await this.opts.marks.set(MARK.notices, JSON.stringify(held));
+    await this.applyBound(v.notice.deviceId, v.notice.lastSeq, v.notice.lastHash);
+    return true;
+  }
+
+  /** Whether the hub has stopped taking batches (two full-hub rollovers within the guard). */
   async isStopped(): Promise<boolean> {
     return (await this.markJson<{ stopped?: boolean }>(MARK.rollover, {})).stopped === true;
   }
@@ -378,7 +402,7 @@ export class LanHub {
   /** The owner starts the local network afresh: an empty file, and batches taken again. */
   async startAfresh(): Promise<void> {
     await this.opts.marks.set(MARK.rollover, JSON.stringify({ stopped: false }));
-    await this.rollover({ seeded: false, force: true });
+    await this.rollover({ seeded: false, reason: 'owner' });
   }
 
   // ------------------------------------------------------------------ requests
@@ -517,7 +541,16 @@ export class LanHub {
       (n) => n.notice.deviceId === proof.deviceId && n.notice.pubKey === pubKey,
     );
     if (notice) {
-      return fail(423, 'device_removed', 'The owner removed this device', { notice: notice.raw });
+      // With the hub's whole current set: tills replace their LAN notices with it (M7).
+      const all = (await this.heldNotices()).map((n) => n.raw);
+      return json(423, {
+        error: {
+          code: 'device_removed',
+          message: 'Refused on this local network',
+          notice: notice.raw,
+        },
+        removals: all,
+      });
     }
     return { licence, deviceId: proof.deviceId, pubKey, canWrite: status.canWrite };
   }
@@ -667,7 +700,7 @@ export class LanHub {
     if (full) {
       // The hub as a whole is full: a new, empty epoch (the tills push again), unless the loop
       // guard stops it. Either way the till retries.
-      await this.rollover({ seeded: false });
+      await this.rollover({ seeded: false, reason: 'full' });
     }
     if (stored !== null) this.opts.onHead?.(stored);
     return res;
@@ -891,33 +924,43 @@ export class LanHub {
     }
     if (!added) return;
     await this.opts.marks.set(MARK.erased, JSON.stringify(rec));
-    await this.rollover({ seeded: true });
+    // Always, at once: the erased data must be gone (M8). Not counted by the full-hub guard.
+    await this.rollover({ seeded: true, reason: 'erasure' });
   }
 
   /**
    * A new epoch: an empty file, or (`seeded`) the old file's batches that cover no erased op,
    * copied byte for byte in log order, each device's chain up to its first batch that covers one.
-   * Guarded: a second rollover within the guard stops the hub instead. Returns whether it rolled.
+   * A full-hub rollover is guarded: a second one within the guard stops the hub instead. An erasure
+   * (or the owner) always rolls over, and is not counted (M8). Returns whether it rolled.
    */
-  private async rollover(o: { seeded: boolean; force?: boolean }): Promise<boolean> {
-    if (this.rolling) {
+  private async rollover(o: {
+    seeded: boolean;
+    reason: 'full' | 'erasure' | 'owner';
+  }): Promise<boolean> {
+    while (this.rolling) {
+      // An erasure waits for a rollover in progress, then purges anyway.
       await this.rolling;
-      return false;
+      if (o.reason === 'full') return false;
     }
-    const guard = await this.markJson<{ lastAt?: number; stopped?: boolean }>(MARK.rollover, {});
+    const guard = await this.markJson<{ lastFullAt?: number; stopped?: boolean }>(
+      MARK.rollover,
+      {},
+    );
     const now = this.now();
-    if (
-      !o.force &&
-      guard.lastAt !== undefined &&
-      now - guard.lastAt < this.limits.rolloverGuardMs
-    ) {
-      await this.opts.marks.set(MARK.rollover, JSON.stringify({ ...guard, stopped: true }));
-      return false;
+    if (o.reason === 'full') {
+      if (guard.lastFullAt !== undefined && now - guard.lastFullAt < this.limits.rolloverGuardMs) {
+        await this.opts.marks.set(MARK.rollover, JSON.stringify({ ...guard, stopped: true }));
+        return false;
+      }
+      await this.opts.marks.set(
+        MARK.rollover,
+        JSON.stringify({ ...guard, lastFullAt: now, stopped: false }),
+      );
     }
     let done: () => void = () => undefined;
     this.rolling = new Promise<void>((r) => (done = r));
     try {
-      await this.opts.marks.set(MARK.rollover, JSON.stringify({ lastAt: now, stopped: false }));
       const old = await this.meta();
       const epoch = this.randomHex(8);
       const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
