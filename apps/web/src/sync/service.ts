@@ -166,6 +166,19 @@ export function onRemoteChanges(listener: () => void): () => void {
   return () => changeListeners.delete(listener);
 }
 
+/** Another relay's round (the local network, ADR-027) brought other devices' changes in. */
+export function notifyRemoteChanges(): void {
+  for (const l of changeListeners) l();
+}
+
+const nudgeListeners = new Set<() => void>();
+
+/** Called on every nudge (a local change): the local-network sync rounds soon too (ADR-027). */
+export function onNudge(listener: () => void): () => void {
+  nudgeListeners.add(listener);
+  return () => nudgeListeners.delete(listener);
+}
+
 /** Device ids that must never sync: the fixed fallback used when the browser keeps no data. */
 export function unsyncableDeviceId(deviceId: string): string | null {
   if (deviceId === 'dev-web-local') {
@@ -175,6 +188,8 @@ export function unsyncableDeviceId(deviceId: string): string | null {
 }
 
 export interface SyncServiceDeps {
+  /** Shared with the local-network engine (ADR-027), so the two never run a round at once. */
+  roundLock?: <T>(fn: () => Promise<T>) => Promise<T>;
   db: ConstructorParameters<typeof SyncEngine>[0];
   bus: CommandBus;
   deviceId: string;
@@ -251,6 +266,8 @@ export class SyncService {
   constructor(private readonly deps: SyncServiceDeps) {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
       ...(deps.now ? { now: deps.now } : {}),
+      // One round at a time with the local-network engine on the same ledger (ADR-027).
+      ...(deps.roundLock ? { roundLock: deps.roundLock } : {}),
       onProgress: ({ pulled }) => publish({ received: pulled }),
     });
   }
@@ -295,6 +312,7 @@ export class SyncService {
   /** Something changed here or there: sync soon (several calls in a burst make one round). */
   nudge(): void {
     if (this.stopped || this.deps.manual) return;
+    for (const l of nudgeListeners) l();
     if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
     this.nudgeTimer = setTimeout(() => void this.run(), NUDGE_MS);
   }

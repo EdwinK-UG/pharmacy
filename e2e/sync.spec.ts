@@ -11,7 +11,8 @@ import { pairingMac } from '../packages/sync/src/cloud/protocol.js';
 import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
 import { parseActivationRequestCode, type Licence } from '../packages/licensing/src/index.js';
 import { OWNER, openApp, openShiftOnPos, signInOwner } from './auth-helpers.js';
-import { addDeviceToLicence } from './licence-helpers.js';
+import { addDeviceToLicence, vendorPublicKey } from './licence-helpers.js';
+import { lanBridgeBuilt, startLanHub } from './lan-hub-helpers.js';
 import { goTo } from './nav-helpers.js';
 
 const READER = 'https://reader.dawatill.app';
@@ -418,6 +419,9 @@ async function joinedPair(browser: Browser) {
     phone,
     pcLink,
     phoneLink,
+    /** The "add a device" link (it carries the sync key and the licence id). */
+    joinLink: link,
+    licence: newest,
     close: () => Promise.all([pcCtx.close(), phoneCtx.close()]),
   };
 }
@@ -511,6 +515,65 @@ test('both devices sell while offline; after sync both show the same stock (ADR-
   await syncUntilClean(phone);
   await expect.poll(() => onHand(pc), { timeout: 30_000 }).toBe(start - 2 * sold);
   await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - 2 * sold);
+  await pair.close();
+});
+
+test('no internet: both devices sell and stay in step through the hub on the local network (ADR-027)', async ({
+  browser,
+}) => {
+  // CI builds the bridge (apps/desktop/lan-hub, `bridge` example) before this suite; a developer
+  // without Rust is told how instead of failing on a missing program.
+  test.skip(!lanBridgeBuilt() && !process.env['CI'], 'cargo build the lan-hub bridge first');
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  const start = await onHand(pc);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+
+  // The internet is gone for the day. The hub (the Rust WebRTC hub in front of the real relay
+  // rules) is on the pharmacy's network; each device opens its QR code's link.
+  pair.pcLink.down = true;
+  pair.phoneLink.down = true;
+  const key = new URLSearchParams(pair.joinLink.split('#')[1] ?? '').get('k') ?? '';
+  const licenceId = pair.licence.licence?.licenceId ?? '';
+  const hub = await startLanHub({ licenceId, syncKeyB64u: key, trustedKeys: [vendorPublicKey()] });
+  try {
+    for (const page of [pc, phone]) {
+      if (process.env['DEBUG_LAN']) {
+        page.on('console', (m) => console.log('PAGE', m.type(), m.text().slice(0, 300)));
+        page.on('pageerror', (e) => console.log('PAGEERR', e.message));
+      }
+      await page.goto(hub.path);
+      await signInOwner(page);
+      await goTo(page, 'nav-devices');
+      if (process.env['DEBUG_LAN']) {
+        await page.waitForTimeout(20_000);
+        console.log('CARD', await page.getByTestId('local-network').textContent());
+      }
+      await expect(page.getByTestId('lan-status')).toHaveText('Local network: connected', {
+        timeout: 60_000,
+      });
+      await page.keyboard.press('Alt+r');
+    }
+    expect(hub.connected()).toBe(2);
+
+    await sellOnePcm(pc);
+    // One strip; the phone has not sold yet.
+    const sold = start - (await onHand(pc));
+    expect(sold).toBeGreaterThan(0);
+    await sellOnePcm(phone);
+    // Each device's sale reaches the other through the hub; the cloud is still unreachable.
+    await expect.poll(() => onHand(pc), { timeout: 90_000 }).toBe(start - 2 * sold);
+    await expect.poll(() => onHand(phone), { timeout: 90_000 }).toBe(start - 2 * sold);
+    await goTo(phone, 'nav-devices');
+    await expect(phone.getByTestId('sync-status-text')).toContainText(/Offline|waiting/, {
+      timeout: 30_000,
+    });
+  } finally {
+    hub.stop();
+  }
   await pair.close();
 });
 

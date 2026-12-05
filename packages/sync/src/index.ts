@@ -187,3 +187,12 @@ export {
   type LanHubRecord,
   type PeerConnectionCtor,
 } from './lan/webrtc.js';
+export {
+  bufferedHubStore,
+  memoryKvBackend,
+  servePeers,
+  type KvBackend,
+  type PeerEvent,
+  type PeerLink,
+  type PeerServer,
+} from './lan/peers.js';

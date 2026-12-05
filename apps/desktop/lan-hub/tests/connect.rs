@@ -30,7 +30,17 @@ struct Till {
 
 impl Till {
     fn new(hub: SocketAddr, ufrag: &str, pwd: &str, fingerprint: [u8; 32]) -> Till {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        Till::new_at("127.0.0.1:0".parse().unwrap(), hub, ufrag, pwd, fingerprint)
+    }
+
+    fn new_at(
+        at: SocketAddr,
+        hub: SocketAddr,
+        ufrag: &str,
+        pwd: &str,
+        fingerprint: [u8; 32],
+    ) -> Till {
+        let socket = UdpSocket::bind(at).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_millis(5)))
             .unwrap();
@@ -268,4 +278,87 @@ fn a_till_sending_an_oversized_message_is_dropped() {
     }
     assert!(closed, "the till was dropped");
     assert_eq!(messages, 0, "the oversized message never reached the app");
+}
+
+#[test]
+fn a_burst_of_frames_from_a_till_all_arrive() {
+    // A push of about 1 MB arrives as 64 frames of 16 KB sent back to back.
+    let identity = Identity::generate();
+    let (tx, rx) = mpsc::channel();
+    let hub = Hub::start(&identity, loopback_config(), move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let mut queued: Vec<Vec<u8>> = (0..64u8).map(|i| vec![i; 16 * 1024 + 6]).collect();
+    queued.reverse();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut got = 0usize;
+    while Instant::now() < deadline && got < 64 {
+        till.pump(5, |_, _| {});
+        if till.open {
+            // Write as much as the channel takes (as a browser's send queue would).
+            while let Some(next) = queued.last() {
+                let mut ch = till.rtc.channel(till.channel).unwrap();
+                if ch.write(true, next).unwrap() {
+                    queued.pop();
+                } else {
+                    break;
+                }
+            }
+        }
+        for e in rx.try_iter() {
+            if let Event::Message { data, .. } = e {
+                assert_eq!(data.len(), 16 * 1024 + 6);
+                got += 1;
+            }
+        }
+    }
+    assert_eq!(got, 64, "every frame arrived");
+}
+
+#[test]
+fn a_till_reconnecting_from_the_same_address_gets_a_new_session() {
+    let identity = Identity::generate();
+    let (tx, rx) = mpsc::channel();
+    let hub = Hub::start(&identity, loopback_config(), move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let mut first = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    first.pump(2500, |_, _| {});
+    assert!(first.open);
+    let addr = first.local;
+    drop(first); // the page reloaded: same socket address, a new session
+    let mut again = Till::new_at(
+        addr,
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    again.pump(3000, |_, _| {});
+    assert!(again.open, "the new session opened");
+    let events: Vec<Event> = rx.try_iter().collect();
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Closed { .. })),
+        "the old one was closed"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Connected { .. }))
+            .count(),
+        2
+    );
 }

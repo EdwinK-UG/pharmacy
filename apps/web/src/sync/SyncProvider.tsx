@@ -17,8 +17,15 @@ import { Banner, Button } from '../ui/components.js';
 import { getRelayFactory, licenceIncludesSync } from './relay.js';
 import { setJoiningActivity } from './activity.js';
 import { refreshContested } from './contested.js';
+import { createRoundLock } from '@dawa/sync';
+import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
+import { isTauriRuntime } from '../pwa.js';
+import { startLanService, stopLanService, getLanService } from './lan/lan-service.js';
+import { onLanSettingsChanged } from './lan/lan-link.js';
 import {
   getSyncService,
+  notifyRemoteChanges,
+  onNudge,
   onRemoteChanges,
   startSyncService,
   stopSyncService,
@@ -40,6 +47,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [secretVersion, setSecretVersion] = useState(0);
   // A newer licence revision installed by sync itself (same id and state): restart with it.
   const [licenceVersion, setLicenceVersion] = useState(0);
+  const [lanVersion, setLanVersion] = useState(0);
   const [joining, setJoining] = useState(() => pendingJoin());
   const [problem, setProblem] = useState<string | null>(null);
   const sync = useSyncStatus();
@@ -86,7 +94,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         syncKey: fromB64url(secret.key),
       });
       if (cancelled) return;
+      // The cloud's and the local network's engines share the ledger: one round at a time.
+      const roundLock = createRoundLock();
       startSyncService({
+        roundLock,
         db: handle.db,
         bus: handle.bus,
         deviceId: handle.deviceId,
@@ -121,13 +132,48 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           return true;
         },
       });
+      // Sync on the pharmacy's own network, when this PC is the hub or a hub's code was scanned
+      // (ADR-027). It does nothing otherwise.
+      startLanService({
+        db: handle.db,
+        bus: handle.bus,
+        deviceId: handle.deviceId,
+        licence,
+        licenceJson: stored.rawJson,
+        syncKey: fromB64url(secret.key),
+        formerDevices: former,
+        trustedKeys: handle.trustedKeys,
+        allowTestLicence: __DAWA_TEST_MODE__,
+        roundLock,
+        onRemoteChanges: notifyRemoteChanges,
+        // The link a phone opens: the web app's address, never the desktop shell's own origin.
+        appOrigin: phoneLinkBase(
+          window.location.origin,
+          isTauriRuntime(),
+          __DAWA_TEST_MODE__ ? STAGING_APP_ORIGIN : PRODUCTION_APP_ORIGIN,
+        ),
+      });
     })().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
       stopSyncService();
+      stopLanService();
     };
-    // Restart when the licence changes (a new revision, a renewal).
-  }, [status?.licenceId, status?.state, status?.canWrite, secretVersion, licenceVersion, install]);
+    // Restart when the licence changes (a new revision, a renewal), or the local network's
+    // settings (a hub code scanned, the hub switched on or off).
+  }, [
+    status?.licenceId,
+    status?.state,
+    status?.canWrite,
+    secretVersion,
+    licenceVersion,
+    lanVersion,
+    install,
+  ]);
+
+  // A local change: the local network rounds soon too.
+  useEffect(() => onNudge(() => getLanService()?.nudge()), []);
+  useEffect(() => onLanSettingsChanged(() => setLanVersion((v) => v + 1)), []);
 
   // Contested barcodes (the till warns on them): at start and whenever other devices' changes land.
   useEffect(() => {

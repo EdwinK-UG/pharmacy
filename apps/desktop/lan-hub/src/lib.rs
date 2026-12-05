@@ -12,6 +12,9 @@
 //! a peer cap, a message-size cap, a per-peer byte budget, an outgoing-queue cap and a connect
 //! timeout.
 
+pub mod queue;
+pub mod store;
+
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -249,6 +252,9 @@ impl Drop for Hub {
 struct Peer {
     id: u64,
     rtc: Rtc,
+    /// The till's ICE username fragment: a check with another one from the same address is a
+    /// new session (the till reconnected), which replaces this one.
+    remote_ufrag: String,
     channel: Option<ChannelId>,
     created: Instant,
     /// Byte budget (a token bucket refilled at `peer_bytes_per_sec`, up to two seconds' worth).
@@ -349,6 +355,23 @@ impl Runner {
     }
 
     fn receive(&mut self, source: SocketAddr, data: &[u8]) {
+        // A till that reconnects from the same address with a new session: drop the old one.
+        if let Some(theirs) = stun_username(data)
+            .and_then(|u| {
+                u.split_once(':')
+                    .map(|(o, t)| (o.to_string(), t.to_string()))
+            })
+            .filter(|(ours, _)| *ours == self.identity.ufrag)
+            .map(|(_, t)| t)
+        {
+            if self
+                .peers
+                .get(&source)
+                .is_some_and(|p| p.remote_ufrag != theirs)
+            {
+                self.remove(source);
+            }
+        }
         if !self.peers.contains_key(&source) {
             // Only a connectivity check for THIS hub starts a session (its USERNAME is
             // "<hub ufrag>:<till ufrag>" and its integrity is checked with the hub's password).
@@ -452,6 +475,7 @@ impl Runner {
             queue: VecDeque::new(),
             queued: 0,
             dead: false,
+            remote_ufrag: remote_ufrag.to_string(),
         })
     }
 
@@ -578,13 +602,17 @@ impl Runner {
             .map(|(a, _)| *a)
             .collect();
         for addr in gone {
-            if let Some(mut p) = self.peers.remove(&addr) {
-                p.rtc.disconnect();
-                self.by_id.remove(&p.id);
-                if p.channel.is_some() {
-                    self.connected.fetch_sub(1, Ordering::Relaxed);
-                    (self.on_event)(Event::Closed { peer: p.id });
-                }
+            self.remove(addr);
+        }
+    }
+
+    fn remove(&mut self, addr: SocketAddr) {
+        if let Some(mut p) = self.peers.remove(&addr) {
+            p.rtc.disconnect();
+            self.by_id.remove(&p.id);
+            if p.channel.is_some() {
+                self.connected.fetch_sub(1, Ordering::Relaxed);
+                (self.on_event)(Event::Closed { peer: p.id });
             }
         }
     }

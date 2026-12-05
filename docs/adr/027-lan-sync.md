@@ -244,9 +244,11 @@ Minimal and non-technical: one line under Devices & sync, and a QR code on the h
 - On another device: **Local network: connected**, or **Local network: not connected** (and
   "Scan the code on the PC" when none is stored).
 
-The header's sync dot treats the local network as a way of syncing: when only the LAN is reachable
-it reads "Synced on the local network". Nothing about WebRTC, ports or certificates is shown;
-those go in the diagnostics copy for support.
+Nothing about WebRTC, ports or certificates is shown. A refusal (a code of another pharmacy, a
+batch that does not verify) is said in a short line under the status. The header's sync dot is the
+cloud's, unchanged for now (it reads "Offline, n changes waiting" while only the LAN is reachable,
+which is true of the cloud); folding the LAN into it waits for the owner-removal work that is
+changing that code.
 
 ## Tests
 
