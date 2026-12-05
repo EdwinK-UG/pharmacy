@@ -59,14 +59,32 @@ export function LocalNetworkCard() {
           <p className="text-xs text-fg-3" data-testid="lan-address">
             This computer&rsquo;s address: {s.addrs.map((a) => a.split(':')[0]).join(', ')}
           </p>
-          <Button
-            size="sm"
-            variant="secondary"
-            data-testid="lan-copy-link"
-            onClick={() => void navigator.clipboard?.writeText(s.link ?? '').catch(() => undefined)}
-          >
-            Copy the link (for another computer)
-          </Button>
+          <details className="text-sm">
+            <summary className="cursor-pointer text-sm text-fg-2">
+              Cannot scan? Show the link
+            </summary>
+            <div className="mt-1 flex items-start gap-2">
+              <textarea
+                readOnly
+                data-testid="lan-link"
+                aria-label="Link to the local network"
+                value={s.link ?? ''}
+                rows={3}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full rounded-lg border border-border-1 p-2 font-mono text-[11px] break-all"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="lan-copy-link"
+                onClick={() =>
+                  void navigator.clipboard?.writeText(s.link ?? '').catch(() => undefined)
+                }
+              >
+                Copy
+              </Button>
+            </div>
+          </details>
         </div>
       )}
 

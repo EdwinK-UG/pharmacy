@@ -135,6 +135,8 @@ test('a secure page reaches the hub over WebRTC with only the QR details', async
   await tab.getByRole('button', { name: 'Test the connection' }).click();
   await expect(tab.locator('#verdict')).toHaveText('PASS', { timeout: 20_000 });
   await expect(tab.locator('#log')).toContainText('RESULT PASS');
+  // 1 MB sent at once (as the app sends a large batch) came back whole.
+  await expect(tab.locator('#log')).toContainText('1 MB burst in');
   await ctx.close();
 });
 

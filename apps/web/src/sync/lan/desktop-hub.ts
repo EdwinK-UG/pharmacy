@@ -33,8 +33,18 @@ export interface DesktopHub {
 }
 
 function tauriInvoke(): RawInvoke | null {
-  const w = window as unknown as { __TAURI_INTERNALS__?: { invoke?: RawInvoke } };
-  return typeof w.__TAURI_INTERNALS__?.invoke === 'function' ? w.__TAURI_INTERNALS__.invoke : null;
+  const w = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: RawInvoke };
+    __DAWA_TEST_LAN_SHELL__?: { invoke?: RawInvoke };
+  };
+  if (typeof w.__TAURI_INTERNALS__?.invoke === 'function') return w.__TAURI_INTERNALS__.invoke;
+  // E2E builds only (spikes on, never in production): the browser E2E stands in for the desktop
+  // shell's hub commands (the real Rust WebRTC hub behind them), without making the rest of the
+  // app think it is the desktop app.
+  if (__DAWA_ENABLE_SPIKES__ && typeof w.__DAWA_TEST_LAN_SHELL__?.invoke === 'function') {
+    return w.__DAWA_TEST_LAN_SHELL__.invoke;
+  }
+  return null;
 }
 
 function b64ToBytes(b64: string): Uint8Array {

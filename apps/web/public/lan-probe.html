@@ -211,7 +211,7 @@
                   rtts.sort(function (a, b) {
                     return a - b;
                   });
-                  finish({
+                  burst({
                     ok: true,
                     openedMs: openedMs,
                     medianRttMs: Math.round(rtts[Math.floor(rtts.length / 2)]),
@@ -223,6 +223,36 @@
               };
               next();
             };
+            // Then 1 MB at once, as the app sends a large batch (64 messages of 16 KB, back to
+            // back): every one must come back.
+            function burst(result) {
+              clearTimeout(timer);
+              timer = setTimeout(function () {
+                finish({
+                  ok: false,
+                  why: 'a burst of 1 MB did not all come back (' + got + ' of 64)',
+                });
+              }, 20000);
+              var got = 0;
+              var b0 = performance.now();
+              dc.onmessage = function (ev) {
+                var data = new Uint8Array(ev.data);
+                if (data.length !== 16384 || data[0] !== (got & 0xff)) {
+                  finish({ ok: false, why: 'a burst echo came back wrong or out of order' });
+                  return;
+                }
+                got++;
+                if (got === 64) {
+                  result.burstMs = Math.round(performance.now() - b0);
+                  finish(result);
+                }
+              };
+              for (var k = 0; k < 64; k++) {
+                var m = new Uint8Array(16384);
+                m[0] = k & 0xff;
+                dc.send(m);
+              }
+            }
             pc.createOffer()
               .then(function (offer) {
                 return pc.setLocalDescription(offer);
@@ -266,7 +296,9 @@
                     r.medianRttMs +
                     ' ms, ' +
                     r.kbPerSec +
-                    ' KB/s',
+                    ' KB/s, 1 MB burst in ' +
+                    r.burstMs +
+                    ' ms',
                 );
                 go.disabled = false;
                 document.getElementById('copy').hidden = false;
