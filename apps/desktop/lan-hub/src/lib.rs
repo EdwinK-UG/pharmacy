@@ -142,6 +142,14 @@ pub struct Config {
     pub connect_timeout: Duration,
     /// New sessions (each a DTLS handshake) started per second, at most.
     pub new_sessions_per_sec: usize,
+    /// A session that receives nothing for this long is dropped (a browser sends ICE consent
+    /// checks every few seconds while it lives). A till that reconnected from the same address
+    /// then gets in: a new session never ends a live one.
+    pub idle_timeout: Duration,
+    /// Checks for this hub whose integrity fails, per source address, before that address is
+    /// ignored for `auth_block` (silently, like any packet that is not ours).
+    pub auth_failures_allowed: usize,
+    pub auth_block: Duration,
 }
 
 pub const DEFAULT_PORT: u16 = 47820;
@@ -156,6 +164,9 @@ impl Default for Config {
             max_queued_bytes: 16 * 1024 * 1024,
             connect_timeout: Duration::from_secs(15),
             new_sessions_per_sec: 8,
+            idle_timeout: Duration::from_secs(20),
+            auth_failures_allowed: 20,
+            auth_block: Duration::from_secs(10),
         }
     }
 }
@@ -182,6 +193,7 @@ pub struct Hub {
     tx: Sender<Cmd>,
     local_addr: SocketAddr,
     peers: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -197,6 +209,7 @@ impl Hub {
         let local_addr = socket.local_addr()?;
         let (tx, rx) = mpsc::channel();
         let peers = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
         let mut run = Runner::new(
             identity,
             config,
@@ -204,6 +217,7 @@ impl Hub {
             rx,
             Box::new(on_event),
             peers.clone(),
+            started.clone(),
         )?;
         let thread = std::thread::Builder::new()
             .name("dawa-lan-hub".into())
@@ -212,6 +226,7 @@ impl Hub {
             tx,
             local_addr,
             peers,
+            started,
             thread: Some(thread),
         })
     }
@@ -223,6 +238,11 @@ impl Hub {
     /// Tills with an open channel.
     pub fn connected(&self) -> usize {
         self.peers.load(Ordering::Relaxed)
+    }
+
+    /// Sessions started since the hub started (each one an authenticated check), for tests.
+    pub fn sessions_started(&self) -> usize {
+        self.started.load(Ordering::Relaxed)
     }
 
     /// Queues one message to a till (dropped if the till is gone).
@@ -255,11 +275,12 @@ impl Drop for Hub {
 struct Peer {
     id: u64,
     rtc: Rtc,
-    /// The till's ICE username fragment: a check with another one from the same address is a
-    /// new session (the till reconnected), which replaces this one.
+    /// The till's ICE username fragment (str0m checks its later checks against it).
     remote_ufrag: String,
     channel: Option<ChannelId>,
     created: Instant,
+    /// When the last packet from the till arrived (an idle session is dropped).
+    last_rx: Instant,
     /// Byte budget (a token bucket refilled at `peer_bytes_per_sec`, up to two seconds' worth).
     budget: f64,
     refilled: Instant,
@@ -277,10 +298,13 @@ struct Runner {
     identity: Identity,
     peers: HashMap<SocketAddr, Peer>,
     by_id: HashMap<u64, SocketAddr>,
+    /// Failed integrity checks per source address: (count, since).
+    auth_failures: HashMap<IpAddr, (usize, Instant)>,
     next_id: u64,
     /// When the last sessions started (the per-second cap).
     started: VecDeque<Instant>,
     connected: Arc<AtomicUsize>,
+    sessions_started: Arc<AtomicUsize>,
     provider: Arc<CryptoProvider>,
 }
 
@@ -292,6 +316,7 @@ impl Runner {
         rx: Receiver<Cmd>,
         on_event: Box<dyn FnMut(Event) + Send>,
         connected: Arc<AtomicUsize>,
+        sessions_started: Arc<AtomicUsize>,
     ) -> io::Result<Runner> {
         let port = socket.local_addr()?.port();
         // The host candidates the hub answers on: its own addresses (an unspecified bind answers
@@ -316,9 +341,11 @@ impl Runner {
             identity: identity.clone(),
             peers: HashMap::new(),
             by_id: HashMap::new(),
+            auth_failures: HashMap::new(),
             next_id: 1,
             started: VecDeque::new(),
             connected,
+            sessions_started,
             provider: Arc::new(str0m_rust_crypto::default_provider()),
         })
     }
@@ -361,39 +388,41 @@ impl Runner {
     }
 
     fn receive(&mut self, source: SocketAddr, data: &[u8]) {
-        // A till that reconnects from the same address with a new session: drop the old one.
-        if let Some(theirs) = stun_username(data)
-            .and_then(|u| {
-                u.split_once(':')
-                    .map(|(o, t)| (o.to_string(), t.to_string()))
-            })
-            .filter(|(ours, _)| *ours == self.identity.ufrag)
-            .map(|(_, t)| t)
-        {
-            if self
-                .peers
-                .get(&source)
-                .is_some_and(|p| p.remote_ufrag != theirs)
-            {
-                self.remove(source);
+        let now = Instant::now();
+        // A check for THIS hub (its USERNAME is "<hub ufrag>:<till ufrag>") counts only with a
+        // valid MESSAGE-INTEGRITY under the hub's password, checked here before anything else:
+        // the ufrag is not secret (it is in the QR and in clear in every till's checks).
+        let mut till_ufrag: Option<String> = None;
+        if stun_username(data).is_some_and(|u| {
+            u.split_once(':')
+                .is_some_and(|(ours, _)| ours == self.identity.ufrag)
+        }) {
+            if self.auth_blocked(source.ip(), now) {
+                return;
+            }
+            match authenticated_check(data, &self.identity.ufrag, &self.identity.pwd) {
+                Some(theirs) => till_ufrag = Some(theirs),
+                None => {
+                    self.auth_failed(source.ip(), now);
+                    return; // silently
+                }
             }
         }
-        if !self.peers.contains_key(&source) {
-            // Only a connectivity check for THIS hub starts a session (its USERNAME is
-            // "<hub ufrag>:<till ufrag>" and its integrity is checked with the hub's password).
-            let Some(username) = stun_username(data) else {
-                return;
-            };
-            let Some((ours, theirs)) = username.split_once(':') else {
-                return;
-            };
-            if ours != self.identity.ufrag || !valid_ice_text(theirs, 4) {
+        if let Some(peer) = self.peers.get(&source) {
+            // A check with another till ufrag from a live session's address never ends that
+            // session (it could be spoofed by anyone holding the code); it waits until the old
+            // one is idle and dropped, then starts as a new session.
+            if till_ufrag.as_ref().is_some_and(|t| *t != peer.remote_ufrag) {
                 return;
             }
-            if self.peers.len() >= self.config.max_peers {
+        } else {
+            // Only an authenticated check starts a session.
+            let Some(theirs) = till_ufrag else {
+                return;
+            };
+            if !valid_ice_text(&theirs, 4) || self.peers.len() >= self.config.max_peers {
                 return;
             }
-            let now = Instant::now();
             while self
                 .started
                 .front()
@@ -405,11 +434,15 @@ impl Runner {
                 return; // silently: the browser retries its check
             }
             self.started.push_back(now);
-            let Some(peer) = self.new_peer(theirs) else {
+            let Some(peer) = self.new_peer(&theirs) else {
                 return;
             };
             self.by_id.insert(peer.id, source);
             self.peers.insert(source, peer);
+            self.sessions_started.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(p) = self.peers.get_mut(&source) {
+            p.last_rx = now;
         }
         let Some(local) = self.local_for(source) else {
             return;
@@ -429,9 +462,36 @@ impl Runner {
                 contents,
             },
         );
-        if peer.rtc.handle_input(input).is_err() {
-            peer.dead = true;
+        // A packet str0m refuses (garbage, or spoofed from this till's address) is ignored, never a
+        // reason to end the session: a session that really failed stops being alive and is reaped.
+        let _ = peer.rtc.handle_input(input);
+    }
+
+    fn auth_blocked(&mut self, ip: IpAddr, now: Instant) -> bool {
+        match self.auth_failures.get(&ip) {
+            Some((n, since)) if now.saturating_duration_since(*since) < self.config.auth_block => {
+                *n >= self.config.auth_failures_allowed
+            }
+            Some(_) => {
+                self.auth_failures.remove(&ip);
+                false
+            }
+            None => false,
         }
+    }
+
+    fn auth_failed(&mut self, ip: IpAddr, now: Instant) {
+        if self.auth_failures.len() >= 1024 {
+            // Bounded: forget the expired ones, or everything if a flood fills it.
+            let block = self.config.auth_block;
+            self.auth_failures
+                .retain(|_, (_, since)| now.saturating_duration_since(*since) < block);
+            if self.auth_failures.len() >= 1024 {
+                self.auth_failures.clear();
+            }
+        }
+        let e = self.auth_failures.entry(ip).or_insert((0, now));
+        e.0 += 1;
     }
 
     /// The hub address a till reached: the one on the same network (the first private one
@@ -488,6 +548,7 @@ impl Runner {
             rtc,
             channel: None,
             created: now,
+            last_rx: now,
             budget: self.config.peer_bytes_per_sec as f64 * 2.0,
             refilled: now,
             queue: VecDeque::new(),
@@ -609,6 +670,7 @@ impl Runner {
 
     fn reap(&mut self, now: Instant) {
         let timeout = self.config.connect_timeout;
+        let idle = self.config.idle_timeout;
         let gone: Vec<SocketAddr> = self
             .peers
             .iter()
@@ -616,6 +678,7 @@ impl Runner {
                 p.dead
                     || !p.rtc.is_alive()
                     || (p.channel.is_none() && now.saturating_duration_since(p.created) > timeout)
+                    || now.saturating_duration_since(p.last_rx) > idle
             })
             .map(|(a, _)| *a)
             .collect();
@@ -641,6 +704,67 @@ fn same_subnet24(a: IpAddr, b: IpAddr) -> bool {
         (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
         _ => false,
     }
+}
+
+/// A private (10/8, 172.16/12, 192.168/16) or carrier-grade NAT (100.64/10, which some
+/// hotspots hand out) IPv4 address: the ones a QR code may list (ADR-027 §2).
+pub fn is_lan_v4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_private() || (o[0] == 100 && (o[1] & 0xC0) == 64)
+}
+
+/// A STUN binding request for this hub (USERNAME `"<ufrag>:<till ufrag>"`) whose
+/// MESSAGE-INTEGRITY verifies with the hub's password (RFC 8489 short-term credentials, as ICE
+/// uses): the till's ufrag. Anything else, `None`. Parsed with bounds checks only; no allocation
+/// beyond the username.
+pub fn authenticated_check(b: &[u8], ufrag: &str, pwd: &str) -> Option<String> {
+    use hmac::{Hmac, KeyInit, Mac};
+    if b.len() < 20 || b[0] & 0xC0 != 0 || u16::from_be_bytes([b[0], b[1]]) != 0x0001 {
+        return None;
+    }
+    if u32::from_be_bytes([b[4], b[5], b[6], b[7]]) != 0x2112_A442 {
+        return None;
+    }
+    let declared = u16::from_be_bytes([b[2], b[3]]) as usize;
+    if !declared.is_multiple_of(4) || 20 + declared != b.len() {
+        return None;
+    }
+    let mut username: Option<&[u8]> = None;
+    let mut integrity: Option<(usize, &[u8])> = None;
+    let mut i = 20;
+    while i + 4 <= b.len() {
+        let t = u16::from_be_bytes([b[i], b[i + 1]]);
+        let l = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        if i + 4 + l > b.len() {
+            return None;
+        }
+        match t {
+            0x0006 if username.is_none() => username = Some(&b[i + 4..i + 4 + l]),
+            0x0008 => {
+                if l != 20 {
+                    return None;
+                }
+                integrity = Some((i, &b[i + 4..i + 24]));
+                break; // only FINGERPRINT may follow; it is not covered
+            }
+            _ => {}
+        }
+        i += 4 + ((l + 3) & !3);
+    }
+    let username = std::str::from_utf8(username?).ok()?;
+    let (ours, theirs) = username.split_once(':')?;
+    if ours != ufrag {
+        return None;
+    }
+    let (at, mac) = integrity?;
+    // The HMAC covers the message up to the attribute, with the length field counting it.
+    let mut h = <Hmac<sha1::Sha1> as KeyInit>::new_from_slice(pwd.as_bytes()).ok()?;
+    let len = ((at + 24 - 20) as u16).to_be_bytes();
+    h.update(&b[0..2]);
+    h.update(&len);
+    h.update(&b[4..at]);
+    h.verify_slice(mac).ok()?;
+    Some(theirs.to_string())
 }
 
 /// The USERNAME attribute of a STUN binding request, if `b` is one.
@@ -673,9 +797,7 @@ pub fn lan_addresses() -> Vec<IpAddr> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|i| match i.ip() {
-            IpAddr::V4(v4) if v4.is_private() && !v4.is_loopback() && !v4.is_link_local() => {
-                Some(IpAddr::V4(v4))
-            }
+            IpAddr::V4(v4) if is_lan_v4(v4) => Some(IpAddr::V4(v4)),
             _ => None,
         })
         .collect();
@@ -688,6 +810,67 @@ pub fn lan_addresses() -> Vec<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A binding request with USERNAME `user`, signed with `pwd` when given.
+    pub(crate) fn binding(user: &str, pwd: Option<&str>) -> Vec<u8> {
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut attrs = Vec::new();
+        let u = user.as_bytes();
+        attrs.extend_from_slice(&0x0006u16.to_be_bytes());
+        attrs.extend_from_slice(&(u.len() as u16).to_be_bytes());
+        attrs.extend_from_slice(u);
+        while attrs.len() % 4 != 0 {
+            attrs.push(0);
+        }
+        let mut m = vec![0x00, 0x01, 0, 0, 0x21, 0x12, 0xA4, 0x42];
+        m.extend_from_slice(&[7u8; 12]);
+        m.extend_from_slice(&attrs);
+        if let Some(pwd) = pwd {
+            let len = ((m.len() - 20 + 24) as u16).to_be_bytes();
+            m[2] = len[0];
+            m[3] = len[1];
+            let mut h = <Hmac<sha1::Sha1> as KeyInit>::new_from_slice(pwd.as_bytes()).unwrap();
+            h.update(&m);
+            m.extend_from_slice(&0x0008u16.to_be_bytes());
+            m.extend_from_slice(&20u16.to_be_bytes());
+            m.extend_from_slice(&h.finalize().into_bytes());
+        } else {
+            let len = ((m.len() - 20) as u16).to_be_bytes();
+            m[2] = len[0];
+            m[3] = len[1];
+        }
+        m
+    }
+
+    #[test]
+    fn only_a_check_signed_with_the_hub_password_is_authenticated() {
+        let ok = binding("hubU:till", Some("p".repeat(22).as_str()));
+        assert_eq!(
+            authenticated_check(&ok, "hubU", &"p".repeat(22)).as_deref(),
+            Some("till")
+        );
+        // Wrong password, no integrity, another hub, one byte changed, truncated.
+        assert!(authenticated_check(&ok, "hubU", &"q".repeat(22)).is_none());
+        assert!(
+            authenticated_check(&binding("hubU:till", None), "hubU", &"p".repeat(22)).is_none()
+        );
+        assert!(authenticated_check(&ok, "other", &"p".repeat(22)).is_none());
+        let mut flipped = ok.clone();
+        flipped[30] ^= 1;
+        assert!(authenticated_check(&flipped, "hubU", &"p".repeat(22)).is_none());
+        for n in 0..ok.len() {
+            assert!(authenticated_check(&ok[..n], "hubU", &"p".repeat(22)).is_none());
+        }
+    }
+
+    #[test]
+    fn cgnat_addresses_are_listed_and_public_ones_are_not() {
+        assert!(is_lan_v4("100.64.0.5".parse().unwrap()));
+        assert!(is_lan_v4("100.127.255.1".parse().unwrap()));
+        assert!(!is_lan_v4("100.128.0.1".parse().unwrap()));
+        assert!(is_lan_v4("192.168.1.2".parse().unwrap()));
+        assert!(!is_lan_v4("8.8.8.8".parse().unwrap()));
+    }
 
     #[test]
     fn identity_round_trips_and_rejects_junk() {
@@ -742,6 +925,20 @@ mod tests {
                 b[4..8].copy_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
             }
             let _ = stun_username(&b);
+            assert!(authenticated_check(&b, "abcd", "pppppppppppppppppppppp").is_none());
+        }
+        // Mutations of a correctly signed check: never a panic, and never accepted once changed.
+        let pwd = "pppppppppppppppppppppp";
+        let signed = binding("abcd:till", Some(pwd));
+        for _ in 0..100_000 {
+            let mut v = signed.clone();
+            let i = (next() as usize) % v.len();
+            let was = v[i];
+            v[i] = next() as u8;
+            let r = authenticated_check(&v, "abcd", pwd);
+            if v[i] != was && i < v.len() - 24 {
+                assert!(r.is_none(), "a changed check was accepted (byte {i})");
+            }
         }
     }
 }
