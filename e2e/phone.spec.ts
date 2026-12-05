@@ -523,7 +523,9 @@ test('phone: compact header, camera beside the search field, cart and Pay in vie
     expect(camera.height).toBeGreaterThanOrEqual(43.5);
   }
   await expect(page.getByTestId('pos-phone-link')).toBeHidden();
-  await expect(page.locator('#pos-scan-hint')).toBeHidden();
+  // the USB hint is for screen readers only (clipped to a pixel), never shown on screen
+  const hint = await page.locator('#pos-scan-hint').boundingBox();
+  expect(hint === null || (hint.width <= 1 && hint.height <= 1)).toBe(true);
   await expect(page.getByTestId('shift-zreport-btn')).toHaveText(/Shift Open/);
 
   // an empty sale shows the cart total and Pay without scrolling, above the bottom bar
