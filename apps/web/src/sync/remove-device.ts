@@ -405,6 +405,31 @@ export async function dropRemovalAsk(db: SyncLocalDb, deviceId: string): Promise
 }
 
 /**
+ * A key the cloud transport keeps across app starts (who holds the current sync key, #131): kept
+ * in `sync_local` under `transport.<key>`.
+ */
+export async function readTransportState(db: SyncLocalDb, key: string): Promise<string | null> {
+  const row = await db
+    .selectFrom('sync_local')
+    .select('value')
+    .where('key', '=', `transport.${key}`)
+    .executeTakeFirst();
+  return row?.value ?? null;
+}
+
+export async function writeTransportState(
+  db: SyncLocalDb,
+  key: string,
+  value: string,
+): Promise<void> {
+  await db
+    .insertInto('sync_local')
+    .values({ key: `transport.${key}`, value })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+    .execute();
+}
+
+/**
  * The sync key changes this device owes after a removal (#128 review N15–N17), kept on disk so an
  * app restart between the removal and the key change does not forget it:
  *  - `due`: a key change to make, with its backoff (`next`, ms) and failures so far; `retired`

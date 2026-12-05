@@ -33,6 +33,8 @@ import {
   canChangeSyncKey,
   savedRemovalNotices,
   sendRemovalNotice,
+  readTransportState,
+  writeTransportState,
   type RemovalFlowApi,
 } from './remove-device.js';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1590,6 +1592,21 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
       expect(keyHolders).not.toHaveBeenCalled();
     } finally {
       sync.stop();
+      await db.db.destroy();
+    }
+  });
+
+  it('who holds the sync key is kept on disk across app starts (#131)', async () => {
+    const db = await ledger(pc.deviceId);
+    try {
+      const key = 'cloud.keyHolders.kid-1.v1';
+      expect(await readTransportState(db.db, key)).toBeNull();
+      await writeTransportState(db.db, key, '["a|b"]');
+      await writeTransportState(db.db, key, '["a|b","c|d"]');
+      expect(await readTransportState(db.db, key)).toBe('["a|b","c|d"]');
+      // Its own namespace: the kept removal notices are untouched.
+      expect(await savedRemovalNotices(db.db)).toEqual([]);
+    } finally {
       await db.db.destroy();
     }
   });

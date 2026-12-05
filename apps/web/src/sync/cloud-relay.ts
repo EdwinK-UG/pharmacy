@@ -29,7 +29,13 @@ import {
   type HeadFinding,
 } from '@dawa/sync';
 import { ledgerHeads } from './heads.js';
-import { noticeSaver, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
+import {
+  noticeSaver,
+  readTransportState,
+  savedRemovalNotices,
+  sendRemovalNotice,
+  writeTransportState,
+} from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -127,10 +133,19 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // sync starts; this skips itself while another tab is compacting (#98).
     void sweepOpfsSpool().catch(() => undefined);
   }
+  const { db } = await getAppLedger();
+  const memory = memoryStateStore();
+  const kept = (key: string) => key.startsWith('cloud.keyHolders.');
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
-    // The engine keeps the cursor and the pushed position in the ledger; nothing is stored here.
-    state: memoryStateStore(),
+    // The engine keeps the cursor and the pushed position in the ledger. Only who holds the
+    // current sync key is kept here across app starts (a retirement it leaves out costs no
+    // second key change, #131).
+    state: {
+      get: (key) => (kept(key) ? readTransportState(db, key) : memory.get(key)),
+      set: (key, value) =>
+        kept(key) ? writeTransportState(db, key, value) : memory.set(key, value),
+    },
     // Bound: a browser refuses `fetch` called on another object ("Illegal invocation").
     fetch: (request) => fetch(request),
     webSocket: (url) => new WebSocket(url) as never,
@@ -138,7 +153,6 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // can reach 256 MB (#98).
     spool: opfsOrMemorySpool,
   });
-  const { db } = await getAppLedger();
   await transport.init({
     // Removal notices verified before (ADR-026): enforced from the start; new ones are kept.
     savedNotices: await savedRemovalNotices(db).catch(() => []),
