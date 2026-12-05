@@ -19,8 +19,13 @@ import {
   SyncHttpError,
   channelFetch,
   channelPair,
+  asOpRelay,
+  createCloudTransport,
   deriveSyncKeys,
   lanFetch,
+  lanProxyFetch,
+  memoryStateStore,
+  newSyncKey,
   presentNotices,
   lanLink,
   memoryKvBackend,
@@ -33,9 +38,12 @@ import {
   type PeerEvent,
 } from '@dawa/sync';
 import { testHub, testPharmacy, type TestDevice, type TestPharmacy } from '@dawa/sync/lan-testkit';
+import { FakeSyncServer } from '@dawa/sync/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readRemovedMark, saveRemovalNotices, savedRemovalNotices } from '../remove-device.js';
 import type { DesktopHub } from './desktop-hub.js';
+import { SyncService, describeSyncStatus, getSyncStatus, type LiveRelay } from '../service.js';
+import { hubRoute, type HubRoute } from './hub-route.js';
 import { consumeLanLink, hubFor, setHubSwitch } from './lan-link.js';
 import {
   LAN_MAYBE_REMOVED,
@@ -735,6 +743,178 @@ describe('LAN sync service (ADR-027)', () => {
       process.off('unhandledRejection', onUnhandled);
       setHubSwitch(false);
     }
+  });
+
+  it('a phone with no internet sends its own changes to the cloud through the hub PC, provisionally (ADR-027 §5)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const pc = await ledger(pcKey);
+    const phone = await ledger(phoneKey);
+    const shell = fakeShell();
+    // The cloud, in memory; only the hub PC reaches it (its fetch is the page's).
+    const CLOUD = 'https://cloud.test';
+    const server = new FakeSyncServer();
+    const upstream: string[] = [];
+    vi.stubGlobal('fetch', (r: Request) => {
+      upstream.push(new URL(r.url).pathname);
+      return server.fetch(r);
+    });
+    try {
+      setHubSwitch(true);
+      const hub = service(ph, pc, { shell, cloudBaseUrl: CLOUD });
+      await hub.start();
+      setHubSwitch(false);
+      scan(hub.status.link ?? '');
+      let pcOn = true;
+      const phoneSide = service(ph, phone, {
+        shell: null,
+        connect: () =>
+          pcOn ? Promise.resolve(shell.dial()) : Promise.reject(new Error('The PC did not answer')),
+      });
+      await phoneSide.start();
+      expect(hubRoute()).toBeNull(); // not in step yet
+      await addProduct(phone, 'prod-phone');
+      await phoneSide.run();
+      expect(phoneSide.status.connected).toBe(true);
+      expect(hubRoute()?.hubDeviceId).toBe('pc-hub01');
+
+      // The phone's own cloud sync: no internet here (every direct request fails).
+      const licence = ph.licence();
+      const transport = (fetch: (r: Request) => Promise<Response>) => {
+        const t = createCloudTransport({
+          baseUrl: CLOUD,
+          state: memoryStateStore(),
+          fetch,
+          maxAttempts: 1,
+          autoRetry: false,
+          sleep: () => Promise.resolve(),
+        });
+        return t
+          .init({
+            syncKey: ph.syncKey,
+            licenceJson: JSON.stringify(licence),
+            licence,
+            deviceId: 'phone-01',
+            signer: (purpose, bind) =>
+              Promise.resolve(
+                createDeviceProof({
+                  deviceId: 'phone-01',
+                  secretKeyHex: phoneKey.secretKeyHex,
+                  licenceId: licence.licenceId,
+                  purpose,
+                  nowMs: Date.now(),
+                  bind,
+                }),
+              ),
+          })
+          .then(() => asOpRelay(t));
+      };
+      const direct = await transport(() => Promise.reject(new TypeError('Failed to fetch')));
+      const relay: LiveRelay = {
+        kind: direct.kind,
+        relayId: direct.relayId,
+        push: (d, ops) => direct.push(d, ops),
+        pull: (c, l, o) => direct.pull(c, l, o),
+        throughHub: async (route: HubRoute) => {
+          const r = await transport(lanProxyFetch(route.hubDeviceId, route.connection));
+          return { relayId: r.relayId, push: r.push };
+        },
+      };
+      const phoneSync = new SyncService({
+        db: phone.db,
+        bus: phone.bus,
+        deviceId: 'phone-01',
+        relay,
+        manual: true,
+      });
+      phoneSync.start();
+      await phoneSync.run();
+      const mine = await phone.db
+        .selectFrom('ops')
+        .select((eb) => eb.fn.max<number>('seq').as('seq'))
+        .where('device_id', '=', 'phone-01')
+        .executeTakeFirstOrThrow();
+      // Through the PC: the cloud holds the phone's chain; only pushes went up.
+      expect(server.heads.get('phone-01')).toBe(Number(mine.seq));
+      expect(new Set(upstream)).toEqual(new Set(['/v1/sync/push']));
+      // Provisional: still waiting, and said so.
+      const st = getSyncStatus();
+      expect(st).toMatchObject({ offline: true, pending: Number(mine.seq) });
+      expect(st.sentThroughPc).toBe(Number(mine.seq));
+      expect(describeSyncStatus(st, Date.now()).label).toMatch(/sent through the PC/);
+
+      // The hub PC stops: its proxy passes nothing on any more, and the phone's route goes.
+      await hub.stop();
+      pcOn = false;
+      const before = upstream.length;
+      await addProduct(phone, 'prod-later');
+      await phoneSync.run();
+      expect(upstream.length).toBe(before);
+      await phoneSide.stop();
+      expect(hubRoute()).toBeNull();
+      phoneSync.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('after a key change the LAN starts again under the new key, and a phone keeps its hub code (#128 review N14)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const pc = await ledger(pcKey);
+    const phone = await ledger(phoneKey);
+    const shell = fakeShell();
+    setHubSwitch(true);
+    const hub = service(ph, pc, { shell });
+    await hub.start();
+    setHubSwitch(false);
+    scan(hub.status.link ?? '');
+    const phoneSide = service(ph, phone, {
+      shell: null,
+      connect: () => Promise.resolve(shell.dial()),
+    });
+    await phoneSide.start();
+    await addProduct(phone, 'prod-before');
+    await phoneSide.run();
+    await hub.run();
+    expect(await products(pc)).toEqual(['prod-before']);
+    const oldEpoch = (await (hub.hubForTests() as LanHub).heads()).epoch;
+    const oldLink = hub.status.link ?? '';
+
+    // The cloud handed both devices a new key (#128): the app saves it and starts sync again,
+    // the LAN with it (SyncProvider's effect runs again on the new secret).
+    const syncKey = newSyncKey();
+    const oldKid = (await deriveSyncKeys(ph.syncKey, ph.licence().licenceId)).kid;
+    const rekeyed: TestPharmacy = { ...ph, syncKey };
+    await hub.stop();
+    await phoneSide.stop();
+    setHubSwitch(true);
+    const hub2 = service(rekeyed, pc, { shell, retiredKids: [oldKid] });
+    await hub2.start();
+    setHubSwitch(false);
+    expect((await (hub2.hubForTests() as LanHub).heads()).epoch).not.toBe(oldEpoch);
+    // The phone's kept code names the hub under the key it handed off from: still used.
+    const phone2 = service(rekeyed, phone, {
+      shell: null,
+      connect: () => Promise.resolve(shell.dial()),
+      retiredKids: [oldKid],
+    });
+    await phone2.start();
+    expect(phone2.status).toMatchObject({ mode: 'client', problem: null });
+    await addProduct(phone, 'prod-after');
+    await phone2.run();
+    await hub2.run();
+    expect(phone2.status).toMatchObject({ connected: true, problem: null });
+    expect(await products(pc)).toEqual(['prod-after', 'prod-before']);
+    await phone2.stop();
+    // Without the handoff behind it (not a key this device left), the old code is refused.
+    const stranger = service(rekeyed, phone, {
+      shell: null,
+      connect: () => Promise.resolve(shell.dial()),
+    });
+    scan(oldLink); // the code from before the key change
+    await stranger.start();
+    expect(stranger.status.problem).toMatch(/another sync key/);
   });
 
   it('the hub PC and a phone that scanned its signed code keep each other in step', async () => {

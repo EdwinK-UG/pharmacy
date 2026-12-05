@@ -36,6 +36,7 @@ import {
   type RemovalReason,
 } from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
+import { hubRoute, type HubRoute } from './lan/hub-route.js';
 import {
   REMOVAL_GRACE_MS,
   dropRemovalAsk,
@@ -61,6 +62,11 @@ export interface SyncStatus {
   pending: number;
   /** The last round could not reach the cloud. */
   offline: boolean;
+  /**
+   * Of the changes waiting, how many went to the cloud through the pharmacy's hub PC (ADR-027
+   * §5): provisional until this device reaches the cloud itself, so still counted as waiting.
+   */
+  sentThroughPc: number;
   /** Why sync stopped: an engine block, or the cloud refusing this device (`licence`). */
   block: SyncBlock | { reason: 'licence'; message: string } | null;
   /** Ops received in the round in progress (shown while a new device catches up). */
@@ -144,6 +150,11 @@ export interface LiveRelay extends OpRelay {
   cancelRemovalRequest?(deviceId: string): Promise<'cancelled' | 'removed' | 'none'>;
   /** Pending requests to remove an older device, as of the last round. */
   removalRequests?(): readonly RemovalRequestInfo[];
+  /**
+   * This relay reached through the pharmacy's hub PC (ADR-027 §5): only this device's own pushes,
+   * whose answers are provisional (`SyncEngine.pushThrough`).
+   */
+  throughHub?(route: HubRoute): Promise<Pick<OpRelay, 'relayId' | 'push'>>;
 }
 
 const OFF: SyncStatus = {
@@ -152,6 +163,7 @@ const OFF: SyncStatus = {
   lastSyncedAt: null,
   pending: 0,
   offline: false,
+  sentThroughPc: 0,
   block: null,
   received: 0,
   replayPending: false,
@@ -408,6 +420,8 @@ export class SyncService {
       publish({
         state: 'idle',
         offline: false,
+        // A direct round: the cloud's own word replaced what went through the hub PC.
+        sentThroughPc: await this.engine.provisionalCount().catch(() => 0),
         block: report.blocked,
         received: report.pulled,
         replayPending,
@@ -548,9 +562,25 @@ export class SyncService {
           offline: true,
           detail: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
         });
+        await this.pushThroughHub();
       }
     }
     await this.refreshPending();
+  }
+
+  /**
+   * No internet here, but the pharmacy's hub PC is in step and may have it (ADR-027 §5): this
+   * device's own changes go to the cloud through it. Provisional (P2): still counted as waiting,
+   * and nothing it answers is acted on; the next direct round confirms them.
+   */
+  private async pushThroughHub(): Promise<void> {
+    const route = hubRoute();
+    if (!route || !this.deps.relay.throughHub || this.stopped) return;
+    const via = await this.deps.relay.throughHub(route).catch(() => null);
+    if (!via || this.stopped) return;
+    await this.engine.pushThrough(via).catch(() => null);
+    if (this.stopped) return;
+    publish({ sentThroughPc: await this.engine.provisionalCount().catch(() => 0) });
   }
 
   /**
@@ -1160,7 +1190,11 @@ export function describeSyncStatus(
       : s.pending > 1
         ? `${String(s.pending)} changes waiting`
         : '';
-  if (s.offline) return { tone: 'low', label: waiting ? `Offline, ${waiting}` : 'Offline' };
+  if (s.offline) {
+    // Sent through the hub PC: still waiting for the cloud's own word (ADR-027 §5, P2).
+    const viaPc = s.sentThroughPc > 0 ? `, ${String(s.sentThroughPc)} sent through the PC` : '';
+    return { tone: 'low', label: waiting ? `Offline, ${waiting}${viaPc}` : 'Offline' };
+  }
   if (s.replaying) return { tone: 'ok', label: 'Updating from other devices…' };
   if (s.state === 'syncing') return { tone: 'ok', label: 'Syncing…' };
   if (s.replayPending) {

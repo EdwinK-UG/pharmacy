@@ -456,6 +456,8 @@ export type SyncErrorCode =
   | 'too_large'
   | 'quota_exceeded'
   | 'rate_limited'
+  /** A local hub is reshaping its file (a rollover): try again shortly (retryable, 503). */
+  | 'busy'
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'

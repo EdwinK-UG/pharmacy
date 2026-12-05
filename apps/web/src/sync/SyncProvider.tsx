@@ -19,6 +19,7 @@ import { setJoiningActivity } from './activity.js';
 import { refreshContested } from './contested.js';
 import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
 import { isTauriRuntime } from '../pwa.js';
+import { relayBaseUrl } from '../phone-link/relay-url.js';
 import { onLanSettingsChanged } from './lan/lan-link.js';
 import { startLanService, stopLanService, type LanContext } from './lan/lan-service.js';
 import {
@@ -147,6 +148,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         licence,
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
+        // A hub's code signed under a key this device handed off from still names that hub; on a
+        // key change this effect runs again (secretVersion), so the LAN restarts under the new key.
+        retiredKids: secret.retired ?? [],
+        // The hub PC passes its tills' own pushes on to this cloud (ADR-027 §5).
+        cloudBaseUrl: relayBaseUrl(),
         formerDevices: former,
         trustedKeys: handle.trustedKeys,
         allowTestLicence: __DAWA_TEST_MODE__,
