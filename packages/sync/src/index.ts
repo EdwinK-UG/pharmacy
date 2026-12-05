@@ -208,3 +208,12 @@ export {
   type HeadMismatch,
   type LanTransportInput,
 } from './lan/transport.js';
+export {
+  bufferedHubStore,
+  memoryKvBackend,
+  servePeers,
+  type KvBackend,
+  type PeerEvent,
+  type PeerLink,
+  type PeerServer,
+} from './lan/peers.js';
