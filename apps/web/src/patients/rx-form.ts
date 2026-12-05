@@ -366,3 +366,12 @@ export function namesDiffer(onPaper: string, selected: string | null): boolean {
   const aw = new Set(a.split(' '));
   return !b.split(' ').some((w) => aw.has(w));
 }
+
+/** The command layer refused a cloud-sourced prescription: the patient's online-reading consent is gone. */
+export function isCloudConsentRefusal(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { code?: unknown }).code === 'cloud_consent_required'
+  );
+}

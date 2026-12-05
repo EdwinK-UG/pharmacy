@@ -62,5 +62,27 @@ export default tseslint.config(
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },
+  {
+    // A prescription photo may only be sent through `readPrescriptionForPatient`, which binds the
+    // consent check to the ledger (ADR-024 section 9). The bare function takes the check from its
+    // caller, so only the reading module and its tests may import it.
+    files: ['apps/web/**/*.{ts,tsx}'],
+    ignores: ['apps/web/src/reading/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/reading/cloud-client.js'],
+              importNames: ['readPrescriptionInCloud'],
+              message:
+                'Use readPrescriptionForPatient (reading/prescription-read.ts): it binds the patient consent check.',
+            },
+          ],
+        },
+      ],
+    },
+  },
   eslintConfigPrettier,
 );

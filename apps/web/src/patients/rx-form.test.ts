@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   cartRequests,
   checklistOf,
+  isCloudConsentRefusal,
   namesDiffer,
   emptyForm,
   formFromCloud,
@@ -237,5 +238,16 @@ describe('patient name on the paper vs the selected patient', () => {
     expect(namesDiffer('John Okello', 'Mary Akello')).toBe(true);
     expect(namesDiffer('', 'Mary Akello')).toBe(false);
     expect(namesDiffer('John Okello', null)).toBe(false);
+  });
+});
+
+describe('a withdrawn consent after the read', () => {
+  it('is recognised from the command layer refusal, and nothing else', () => {
+    expect(
+      isCloudConsentRefusal(Object.assign(new Error('x'), { code: 'cloud_consent_required' })),
+    ).toBe(true);
+    expect(isCloudConsentRefusal(Object.assign(new Error('x'), { code: 'erased' }))).toBe(false);
+    expect(isCloudConsentRefusal(new Error('x'))).toBe(false);
+    expect(isCloudConsentRefusal(null)).toBe(false);
   });
 });

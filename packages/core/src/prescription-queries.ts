@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { loadRoleTable, loadUser, PermissionDeniedError } from './authorization.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import type { LedgerOpPayloadMap } from './ops.js';
@@ -93,20 +93,42 @@ export async function recordPrescription(
   return sha;
 }
 
+/** A photo younger than this is never swept: a record is written in the same transaction as its photo, so a young orphan is a crash in progress, not a leak. */
+export const ORPHAN_IMAGE_GRACE_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Deletes photos no prescription refers to (left by a crash between writing and recording, or by an
- * older build). Run once at start-up. Returns how many it removed.
+ * Deletes photos nothing refers to (left by a crash between writing and recording, or by an older
+ * build). Run at start-up. Photos are not in the ledger, so a deleted one cannot be rebuilt: this is
+ * deliberately hard to trigger by mistake.
+ *
+ * - It never touches a photo younger than `ORPHAN_IMAGE_GRACE_MS`.
+ * - It checks against the **ops** as well as the `prescriptions` projection: a photo named by any
+ *   `prescription.recorded` op is kept even if the projection lost its row.
+ * - It does nothing at all while the projection has fewer prescriptions than the ledger has
+ *   `prescription.recorded` ops (a failed or partial rebuild): nothing is deleted on a doubtful read.
+ *
+ * Returns how many photos it removed.
  */
-export async function sweepOrphanPrescriptionImages(db: Db): Promise<number> {
-  const r = await db
-    .deleteFrom('prescription_images')
-    .where(
-      'sha256',
-      'not in',
-      db.selectFrom('prescriptions').select('image_sha256').where('image_sha256', 'is not', null),
-    )
-    .executeTakeFirst();
-  return Number(r.numDeletedRows ?? 0);
+export async function sweepOrphanPrescriptionImages(
+  db: Db,
+  nowMs: number = Date.now(),
+): Promise<number> {
+  const recorded = await sql<{ n: number }>`
+    SELECT COUNT(*) AS n FROM ops WHERE type = 'prescription.recorded'
+  `.execute(db);
+  const projected = await sql<{ n: number }>`SELECT COUNT(*) AS n FROM prescriptions`.execute(db);
+  if ((projected.rows[0]?.n ?? 0) < (recorded.rows[0]?.n ?? 0)) return 0;
+  const cutoff = new Date(nowMs - ORPHAN_IMAGE_GRACE_MS).toISOString();
+  const r = await sql`
+    DELETE FROM prescription_images
+    WHERE created_at < ${cutoff}
+      AND sha256 NOT IN (SELECT image_sha256 FROM prescriptions WHERE image_sha256 IS NOT NULL)
+      AND sha256 NOT IN (
+        SELECT json_extract(payload, '$.imageSha256') FROM ops
+        WHERE type = 'prescription.recorded' AND json_extract(payload, '$.imageSha256') IS NOT NULL
+      )
+  `.execute(db);
+  return Number(r.numAffectedRows ?? 0);
 }
 
 /**
@@ -161,6 +183,48 @@ export interface SimilarPrescription {
 const norm = (v: string | null | undefined): string =>
   (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
+/** Letters and digits only, lower case: "Co-Artem", "co artem" and "COARTEM" are one word. */
+const squash = (v: string): string => norm(v).replace(/[^a-z0-9]/g, '');
+
+function editDistance(a: string, b: string, limit: number): number {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const v = Math.min(
+        (prev[j] ?? 0) + 1,
+        (cur[j - 1] ?? 0) + 1,
+        (prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      cur.push(v);
+      rowMin = Math.min(rowMin, v);
+    }
+    if (rowMin > limit) return limit + 1;
+    prev = cur;
+  }
+  return prev[b.length] ?? limit + 1;
+}
+
+/**
+ * Do two drug names look like the same medicine written differently ("Amoxycillin" and "Amoxicillin")?
+ * Letters and digits only, then at most one edit for names of 5 to 8 characters and two for longer
+ * ones; shorter names must match exactly, and a name containing a digit must match exactly (a
+ * strength or a code is not a spelling variant). Advice only: a wrong yes shows a warning, never
+ * blocks anything.
+ */
+export function sameDrugName(a: string, b: string): boolean {
+  const x = squash(a);
+  const y = squash(b);
+  if (x === '' || y === '') return false;
+  if (x === y) return true;
+  if (x.length < 5 || y.length < 5) return false;
+  if (/\d/.test(x) || /\d/.test(y)) return false;
+  const limit = Math.min(x.length, y.length) >= 9 ? 2 : 1;
+  return editDistance(x, y, limit) <= limit;
+}
+
 /**
  * Prescriptions this patient already has that look like the one being recorded: the same date and
  * prescriber, or the same medicines. The software cannot know a paper was supplied before unless it
@@ -191,8 +255,8 @@ export async function findSimilarPrescriptions(
     ) {
       reasons.push('same date and prescriber');
     }
-    const have = new Set(r.items.map((i) => norm(i.drug)));
-    const overlap = [...wanted].filter((d) => have.has(d));
+    const have = r.items.map((i) => i.drug);
+    const overlap = [...wanted].filter((d) => have.some((h) => sameDrugName(h, d)));
     if (wanted.size > 0 && overlap.length === wanted.size) reasons.push('same medicines');
     if (reasons.length > 0) {
       out.push({
