@@ -944,7 +944,7 @@ describe('LAN sync service (ADR-027)', () => {
     const pc = await ledger(ph.devices[0] as TestDevice);
     const shell = fakeShell();
     let rule: 'allowed' | 'missing' | 'blocked' = 'missing';
-    let answer: 'allowed' | 'declined' | 'fail' = 'declined';
+    let answer: 'allowed' | 'declined' | 'fail' | 'other' = 'declined';
     const seenWhileAsking: Array<LanStatus['firewall']> = [];
     let asked = 0;
     let open = 0;
@@ -958,6 +958,7 @@ describe('LAN sync service (ADR-027)', () => {
         await new Promise((r) => setTimeout(r, 20));
         open -= 1;
         if (answer === 'fail') throw new Error('netsh failed');
+        if (answer === 'other') return 'asking';
         if (answer === 'allowed') rule = 'allowed';
         return answer;
       },
@@ -994,23 +995,40 @@ describe('LAN sync service (ADR-027)', () => {
       await again.allowFirewall();
       expect(asked).toBe(2);
       expect(again.status.firewall).toBe('failed');
+      // Another window's prompt is open: this one shows the asking line until that one ends.
+      answer = 'other';
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      try {
+        const pending = again.allowFirewall();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(again.status.firewall).toBe('asking');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(again.status.firewall).toBe('asking'); // still open
+        rule = 'allowed'; // the owner said Yes there
+        await vi.advanceTimersByTimeAsync(2_000);
+        await pending;
+        expect(again.status.firewall).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+      rule = 'missing';
       // Two presses at once: one prompt.
       answer = 'allowed';
       await Promise.all([again.allowFirewall(), again.allowFirewall()]);
-      expect(asked).toBe(3);
+      expect(asked).toBe(4);
       expect(again.status.firewall).toBeNull();
       await again.stop();
       // Allowed: never asked again.
       const third = service(ph, pc, { shell, now: () => now });
       await third.start();
-      expect(asked).toBe(3);
+      expect(asked).toBe(4);
       expect(third.status.firewall).toBeNull();
       await third.stop();
       // A rule blocks the program: said as such, and no prompt (ours would not help).
       rule = 'blocked';
       const fourth = service(ph, pc, { shell, now: () => now });
       await fourth.start();
-      expect(asked).toBe(3);
+      expect(asked).toBe(4);
       expect(fourth.status.firewall).toBe('blocked');
       expect(open).toBe(0);
     } finally {

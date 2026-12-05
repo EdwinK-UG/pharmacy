@@ -123,6 +123,9 @@ const STOP_WAIT_MS = 5_000;
 /** After a "No" to Windows' prompt, "Try again" waits this long (no prompt loop, review S8). */
 const FIREWALL_RETRY_WAIT_MS = 5_000;
 let lastFirewallNo = -Infinity;
+/** While another window's prompt is open: how often, and how many times, to look again. */
+const FIREWALL_WATCH_MS = 2_000;
+const FIREWALL_WATCH_TRIES = 30;
 
 export const LAN_BUSY = 'The local network is busy. It tries again shortly.';
 export const LAN_LICENCE =
@@ -892,8 +895,19 @@ export class LanSyncService {
       answer = 'failed';
     }
     // Windows' prompt from an earlier request is still open (another window of the app): the
-    // owner answers that one.
-    if (answer === 'asking') return;
+    // owner answers that one; the line goes once the rule is there (or blocked), or after a minute.
+    if (answer === 'asking') {
+      for (let i = 0; i < FIREWALL_WATCH_TRIES && !this.stopped; i++) {
+        await new Promise((r) => setTimeout(r, FIREWALL_WATCH_MS));
+        const now = await shell.firewallStatus().catch(() => 'unknown' as const);
+        if (now === 'allowed' || now === 'blocked') {
+          this.publish({ firewall: now === 'blocked' ? 'blocked' : null });
+          return;
+        }
+      }
+      if (!this.stopped) this.publish({ firewall: 'declined' });
+      return;
+    }
     if (answer === 'declined') lastFirewallNo = this.now();
     setFirewallDeclined(answer === 'declined');
     if (answer !== 'allowed') {

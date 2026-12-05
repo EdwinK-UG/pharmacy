@@ -1258,6 +1258,42 @@ there is internet.
   another router or hotspot. If it is the shop's network, turn the local network on again and scan
   its code with each phone.
 
+#### Checking the hub PC on a real Windows PC (before the pilot)
+
+These can only be checked on Windows itself, not in CI. Use a test install with the test licence.
+Tick each one; note the Windows version and anything that differs.
+
+1. **The permission prompt.** Turn the local network on. The card first says that Windows will
+   ask, then Windows shows **User Account Control: "Do you want to allow this app to make changes
+   to your device?"** for Windows' own **Network Command Shell** (netsh; verified publisher:
+   Microsoft Windows), never for an unknown program. Choose **Yes**. The line goes away. Turn it off and on again: no second prompt.
+2. **The rule is there.** In a Command Prompt:
+   `netsh advfirewall firewall show rule name="DawaTill local network" verbose`. Expect one rule:
+   Enabled Yes, Direction In, Action Allow, Profiles Domain,Private,Public, Protocol UDP, LocalPort
+   47820-47823, RemoteIP LocalSubnet, and **Program** = the installed DawaTill.exe path, exactly.
+3. **The app reads it right.** In PowerShell (not as administrator), with the path from step 2:
+   `$env:DAWA_LAN_EXE = '<that path>'; Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq $env:DAWA_LAN_EXE } | Get-NetFirewallRule | ForEach-Object { "$($_.Action)|$($_.DisplayName)" }`
+   prints `Allow|DawaTill local network`. In a Windows set to another language too, if one is at
+   hand (the words Allow/Block must stay in English).
+4. **Paths with spaces and quotes.** Repeat steps 1–3 on a Windows account whose user name has a
+   space and an apostrophe (for example `Test O'Neil`), so the program path in the rule holds them:
+   the rule's Program must still be the exact path, and step 3 still prints the Allow line.
+5. **A "Cancel" on Windows' own box.** Delete the rule (`netsh advfirewall firewall delete rule
+   name="DawaTill local network"`), quit DawaTill, start it and turn the local network on; if
+   Windows shows its own **"Windows Defender Firewall has blocked some features of this app"** box,
+   choose **Cancel**. Windows then adds Block rules for DawaTill: the card must say **"Windows is
+   blocking phones. Allow DawaTill in Windows Firewall."** and no permission prompt appears.
+   Allow it as that line says, turn the local network off and on: the line goes.
+6. **A Public hotspot.** Join the PC to a phone's hotspot, which Windows marks **Public**. Scan the
+   PC's code with another phone on the same hotspot: it connects. Turn the hotspot off and on
+   (Windows may see a new Public network): the phone connects again with no prompt. If the hotspot
+   comes back with another address, the card says the PC joined another network: turn the local
+   network on again and scan again.
+7. **Awake with the lid open.** Set Windows to sleep after 5 minutes (Settings → System → Power).
+   Turn the local network on, leave the PC alone for 15 minutes with the lid open: the screen may
+   turn off, the PC must not sleep, and a phone still syncs through it. `powercfg /requests` (as
+   administrator) lists DawaTill under SYSTEM while the hub is on, and not after it is turned off.
+
 ## A. Demo script (10 minutes)
 
 Use this to show the owner, staff or a visitor. Do it on a **demo copy** (a second PC or after a
