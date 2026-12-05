@@ -138,6 +138,36 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
   await goTo(pc, 'nav-devices');
   await expect(pc.getByTestId('devices-view')).toContainText(/2 of \d+ seats/);
 
+  // --- The newer phone asks to remove the older PC: only after 24 hours, and the PC can cancel. ---
+  await goTo(phone, 'nav-devices');
+  await phone.locator('[data-testid^="remove-device-dev"]').first().click();
+  await expect(phone.getByTestId('remove-device-wait')).toBeVisible();
+  await phone.getByTestId('remove-reason-lost').check();
+  await phone.getByTestId('remove-device-next').click();
+  await phone.getByTestId('remove-device-pin').fill(OWNER.pin);
+  await phone.getByTestId('remove-device-confirm').click();
+  await expect(phone.getByTestId('remove-device-done')).toContainText('unless it is cancelled', {
+    timeout: 30_000,
+  });
+  await phone.getByTestId('remove-device-close').click();
+  // The PC shows the banner on every screen; Cancel with the owner PIN.
+  await expect
+    .poll(
+      async () => {
+        if (await pc.getByTestId('removal-request-banner').isVisible()) return true;
+        await pc.getByTestId('sync-now').click();
+        return pc.getByTestId('removal-request-banner').isVisible();
+      },
+      { timeout: 60_000, intervals: [1_000, 2_000] },
+    )
+    .toBe(true);
+  await pc.getByTestId('removal-request-cancel').click();
+  await pc.getByTestId('cancel-removal-pin').fill(OWNER.pin);
+  await pc.getByTestId('cancel-removal-confirm').click();
+  await expect(pc.getByTestId('cancel-removal-done')).toBeVisible({ timeout: 30_000 });
+  await pc.getByRole('button', { name: 'Close' }).last().click();
+  await expect(pc.getByTestId('removal-request-banner')).toHaveCount(0);
+
   // --- The owner removes the phone from the PC (ADR-026): "sync first, then remove". ---
   // The phone makes a change while offline: it has not reached the cloud yet.
   await phoneCtx.setOffline(true);

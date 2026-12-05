@@ -46,6 +46,10 @@ export const SYNC_PATHS = {
   removalAsk: '/v1/sync/removal/ask',
   /** `POST removal/status`: where a removal stands (removed with its notice, waiting, none). */
   removalStatus: '/v1/sync/removal/status',
+  /** `POST removal/request`: a newer device asks to remove an older one (24-hour wait). */
+  removalRequest: '/v1/sync/removal/request',
+  /** `POST removal/cancel`: cancel a pending request to remove a device. */
+  removalCancel: '/v1/sync/removal/cancel',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */
@@ -525,6 +529,25 @@ export interface PullResponse {
    * The till verifies it (`verifyRemovalAsk`) before it does anything.
    */
   removing?: unknown;
+  /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
+  removalRequests?: RemovalRequestInfo[];
+}
+
+export interface RemovalRequestInfo {
+  /** The device to be removed, and its key. */
+  deviceId: string;
+  pubKey: string;
+  /** The (newer) device that asked. */
+  by: string;
+  reason: 'lost' | 'broken' | 'replaced';
+  /** When the relay took the request (ISO): the notice carries it as `waitFrom`. */
+  waitFrom: string;
+  /** When the removal may be made (ms): 24 hours, or a week while the target has not pulled. */
+  until: number;
+  /** The target pulled since the request (it could see the banner and cancel). */
+  seen: boolean;
+  /** When the request lapses unless finished (ms). */
+  expires: number;
 }
 
 export interface HeadsResponse {

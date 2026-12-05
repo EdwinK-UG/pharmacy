@@ -225,11 +225,14 @@ export function CameraScanButton({
         size={size}
         data-testid={testId}
         aria-label={label}
+        title={label}
         {...(className ? { className } : {})}
         onClick={() => setOpen(true)}
       >
         <Icon name="camera" size={18} />
-        <span className={iconOnlyOnPhone ? 'ds-hide-xs' : undefined}>{shortLabel ?? label}</span>
+        <span className={iconOnlyOnPhone ? 'ds-hide-narrow' : undefined}>
+          {shortLabel ?? label}
+        </span>
       </Button>
       {open && <CameraScanner onDetected={onDetected} onClose={close} />}
     </>

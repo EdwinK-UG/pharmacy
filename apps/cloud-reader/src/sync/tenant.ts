@@ -16,9 +16,11 @@ import {
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
+  REMOVAL_QUEUE_MS,
   TEST_KEY_ID,
   verifyDeviceProof,
   verifyLicence,
+  mayRemoveDevice,
   verifyRemovalAsk,
   verifyRemovalNotice,
   type Licence,
@@ -41,6 +43,13 @@ import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
 export const TENANT_HEADER = 'x-dawa-sync-tenant';
 /** The object name the Worker routed to (also set by the Worker). */
 export const ROUTE_HEADER = 'x-dawa-sync-route';
+/**
+ * Set by the Worker only after it checked a vendor-signed request (and stripped from everything
+ * else it forwards): the vendor's queue of removals (`vendor/removals`).
+ */
+export const VENDOR_FORWARD_HEADER = 'x-dawa-sync-vendor';
+/** KV key of a pharmacy in the vendor's queue index (the object holds the entries themselves). */
+export const QUEUE_KV_PREFIX = 'rmq:';
 
 /** The slice of a Durable Object's `ctx` this class uses (typed here: no Cloudflare types package). */
 export interface SyncSocketLike {
@@ -135,6 +144,8 @@ function removalRefusal(reason: string): string {
       return 'Use Retire this device on the device itself';
     case 'target_not_listed':
       return 'That device is not on this licence';
+    case 'superseded':
+      return 'That removal is from before the device was added back';
     default:
       return `The removal is not valid (${reason})`;
   }
@@ -244,6 +255,13 @@ export class TenantSync {
         return await this.pairingCheck(request, core);
       }
       if (op === 'revision' && request.method === 'POST') return await this.revision(request, core);
+      if (
+        op === 'vendor/removals' &&
+        request.method === 'GET' &&
+        request.headers.get(VENDOR_FORWARD_HEADER) === 'checked'
+      ) {
+        return await this.vendorRemovals(request, core);
+      }
       return await this.authed(request, url, op, core);
     } catch {
       return refuse(500, 'server', 'Sync failed. It will try again.');
@@ -271,7 +289,9 @@ export class TenantSync {
       op.startsWith('compact/') ||
       op === 'wipe' ||
       op === 'removal' ||
-      op === 'removal/ask';
+      op === 'removal/ask' ||
+      op === 'removal/request' ||
+      op === 'removal/cancel';
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -295,7 +315,12 @@ export class TenantSync {
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
-    if (licenceText) await core.rememberLicence(licenceText, who.licence.revision);
+    if (licenceText && (await core.rememberLicence(licenceText, who.licence.revision))) {
+      // A newer revision a till installed: a device it adds back is no longer removed, and the
+      // seats it frees leave the vendor's queue.
+      await core.dropSupersededRemovals(who.licence);
+      await this.dequeueIfFreed(core, request, now);
+    }
     if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
     }
@@ -333,7 +358,10 @@ export class TenantSync {
             ? 256
             : op === 'removal'
               ? 2048
-              : op === 'removal/ask' || op === 'removal/status'
+              : op === 'removal/ask' ||
+                  op === 'removal/status' ||
+                  op === 'removal/request' ||
+                  op === 'removal/cancel'
                 ? 512
                 : op === 'compact/commit'
                   ? COMMIT_BODY_BYTES
@@ -344,6 +372,9 @@ export class TenantSync {
     if (bind !== claimed) {
       return refuse(401, 'licence_invalid', 'The device signature does not match this request');
     }
+    // A call after the pull that carried a request to remove this device: it got that reply.
+    // Counted only once the request is fully proven (its body matches what the proof signed).
+    await core.confirmRequestSeen(device, pubKey, now);
 
     if (op === 'push' && request.method === 'POST') {
       const r = await core.push(device, body, now, pubKey);
@@ -376,10 +407,14 @@ export class TenantSync {
       // The signed ask itself: the till verifies it before it does anything (never on a flag).
       const asked = await core.removalAsked(device, pubKey, now);
       const removing = asked === null ? null : (JSON.parse(asked) as unknown);
+      // This device pulled: a request to remove it could be seen (the finish may then go ahead).
+      await core.markRequestShown(device, pubKey, now);
+      const removalRequests = await core.removalRequests(now, who.licence.devices);
       return reply(200, {
         ...r,
         ...(removals.length > 0 ? { removals } : {}),
         ...(removing !== null ? { removing } : {}),
+        ...(removalRequests.length > 0 ? { removalRequests } : {}),
       });
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
@@ -424,6 +459,10 @@ export class TenantSync {
       }
       const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
       if (!r.ok) return failure(r);
+      // The seat frees only with the vendor's revision: queue it (never for the test licence,
+      // whose devices re-sign it themselves).
+      // A duplicate enqueues again (idempotent): a lost index write is repaired by the retry.
+      if (!who.viaTestKey) await this.enqueueForVendor(core, request, now);
       return reply(200, { notice: JSON.parse(r.notice) as unknown, duplicate: r.duplicate });
     }
     if (op === 'removal/ask' && request.method === 'POST') {
@@ -434,6 +473,20 @@ export class TenantSync {
       if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
       if (v.ask.by !== device) {
         return refuse(403, 'removal_refused', 'A device sends only the asks it signed');
+      }
+      // A newer device asking an older one: only with its matured request, as this relay holds it.
+      if (
+        v.ask.waitFrom !== undefined &&
+        !(await core.maturedRequest(
+          { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey, by: device, waitFrom: v.ask.waitFrom },
+          now,
+        ))
+      ) {
+        return refuse(
+          409,
+          'removal_refused',
+          'The 24-hour wait is not over, or the request was cancelled',
+        );
       }
       const target = { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey };
       const r = await core.askRemoval(
@@ -448,6 +501,43 @@ export class TenantSync {
         200,
         r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
       );
+    }
+    if (op === 'removal/request' && request.method === 'POST') {
+      // A newer device asks to remove an older one (ADR-026): it may after 24 hours, unless the
+      // older device (or any other) cancels. A device that may remove it at once is told so.
+      const req = jsonOf(body) as { deviceId?: unknown; pubKey?: unknown; reason?: unknown } | null;
+      const reason = req?.reason;
+      if (
+        !req ||
+        typeof req.deviceId !== 'string' ||
+        typeof req.pubKey !== 'string' ||
+        (reason !== 'lost' && reason !== 'broken' && reason !== 'replaced')
+      ) {
+        return refuse(400, 'invalid_request', 'Name the device and the reason');
+      }
+      const target = { deviceId: req.deviceId, pubKey: req.pubKey };
+      const may = mayRemoveDevice(who.licence, device, target, reason);
+      if (may.ok) return refuse(409, 'removal_refused', 'No wait needed: remove it directly');
+      if (may.reason !== 'signer_is_newer') {
+        return refuse(403, 'removal_refused', removalRefusal(may.reason));
+      }
+      const r = await core.requestRemoval(target, device, reason, now);
+      if (r.state === 'requested') this.tellRemoving(target.deviceId, now);
+      return reply(
+        200,
+        r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
+      );
+    }
+    if (op === 'removal/cancel' && request.method === 'POST') {
+      // Any listed device may cancel (the owner PIN is asked there): cancelling only protects.
+      const req = jsonOf(body) as { deviceId?: unknown } | null;
+      if (!req || typeof req.deviceId !== 'string') {
+        return refuse(400, 'invalid_request', 'Name the device');
+      }
+      // "Already removed" only for the key the licence lists now (not an earlier key's removal).
+      const currentKey = who.licence.devices.find((d) => d.deviceId === req.deviceId)?.pubKey;
+      const outcome = await core.cancelRemovalRequest(req.deviceId, currentKey);
+      return reply(200, { cancelled: outcome === 'cancelled', outcome });
     }
     if (op === 'removal/status' && request.method === 'POST') {
       const req = jsonOf(body) as { deviceId?: unknown } | null;
@@ -811,8 +901,65 @@ export class TenantSync {
     if (v.keyId !== TEST_KEY_ID) {
       await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
     }
-    await core.rememberLicence(json, v.licence.revision);
+    if (await core.rememberLicence(json, v.licence.revision)) {
+      await core.dropSupersededRemovals(v.licence);
+      await this.dequeueIfFreed(core, request, now);
+    }
     return reply(200, { revision: v.licence.revision });
+  }
+
+  /** The route this object is (set by the Worker); a test-licence route is never queued. */
+  private vendorRoute(request: Request, core: TenantSyncCore): string | null {
+    const route = request.headers.get(ROUTE_HEADER) ?? routeName(core.tenant, null);
+    return route === routeName(core.tenant, null) ? route : null;
+  }
+
+  /**
+   * Puts this pharmacy in the vendor's queue index (KV, one key per pharmacy, gone after 30 days
+   * by itself): the vendor's CLI lists the index, then asks each object for its entries.
+   */
+  private async enqueueForVendor(core: TenantSyncCore, request: Request, now: number) {
+    const route = this.vendorRoute(request, core);
+    if (route === null) return;
+    // The index first: if it fails, the removal answers 500 and the app's retry (a duplicate)
+    // writes it again; `Q` is set only once the index holds the pharmacy.
+    await this.env.USAGE?.put(
+      `${QUEUE_KV_PREFIX}${route}`,
+      JSON.stringify({ tenant: core.tenant, route, at: now }),
+      { expirationTtl: Math.ceil(REMOVAL_QUEUE_MS / 1000) },
+    );
+    await core.setQueuedForVendor(true);
+  }
+
+  /**
+   * Takes the pharmacy out of the index once no removal waits for its seat. The index key goes
+   * first, then `Q`; a removal taken meanwhile (the object lets requests in during the KV write)
+   * is found by the check after and put back.
+   */
+  private async dequeueIfFreed(core: TenantSyncCore, request: Request, now: number) {
+    if (!(await core.queuedForVendor())) return;
+    if ((await core.pendingRemovals(now)).pending.length > 0) return;
+    const route = this.vendorRoute(request, core);
+    if (route !== null) await this.env.USAGE?.delete(`${QUEUE_KV_PREFIX}${route}`);
+    await core.setQueuedForVendor(false);
+    if ((await core.pendingRemovals(now)).pending.length > 0) {
+      await this.enqueueForVendor(core, request, now);
+    }
+  }
+
+  /**
+   * The vendor's queue entries of this pharmacy, with its newest licence (the Worker checked the
+   * vendor's signature). The vendor's CLI verifies every part of it again.
+   */
+  private async vendorRemovals(request: Request, core: TenantSyncCore): Promise<Response> {
+    const now = this.now();
+    const { licence, pending } = await core.pendingRemovals(now);
+    if (pending.length === 0) await this.dequeueIfFreed(core, request, now);
+    return reply(200, {
+      tenant: core.tenant,
+      licence,
+      pending: pending.map((p) => ({ ...p, notice: JSON.parse(p.notice) as unknown })),
+    });
   }
 
   /** Tells every other device's socket that there is something new (a cursor, nothing else). */
