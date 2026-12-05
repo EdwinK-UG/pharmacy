@@ -117,6 +117,8 @@ async function client(device, secretKeyHex, licence) {
 console.log(`Cloud sync smoke test against ${relay} (run ${run}, key id ${kid})`);
 
 let pcT;
+/** Set once the relay accepted the PC: only then is there a cloud copy to wipe. */
+let authed = false;
 let phoneT;
 let token;
 let phoneLicence;
@@ -129,6 +131,7 @@ try {
   await check('the PC (test licence) authenticates and registers a pairing code', async () => {
     pcT = await client(pc, pcKeys.secretKeyHex, pcOnly);
     const heads = await pcT.heads();
+    authed = true;
     token = await pcT.createPairingToken();
     return `epoch ${heads.epoch}`;
   });
@@ -194,7 +197,7 @@ try {
 } catch (e) {
   if (!(e instanceof StepFailed)) throw e;
 } finally {
-  if (pcT && !values.keep) {
+  if (authed && !values.keep) {
     await check('the run wipes its own cloud copy (its own key, its own object)', async () => {
       const r = await pcT.wipe({ forgetKey: true });
       return `new epoch ${r.epoch}`;
