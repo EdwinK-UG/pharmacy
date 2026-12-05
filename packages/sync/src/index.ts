@@ -102,7 +102,6 @@ export interface RelayPullResult {
 export {
   MAX_AHEAD_MS,
   SyncEngine,
-  createRoundLock,
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
@@ -177,19 +176,34 @@ export {
   ChannelClosedError,
   FRAME_DATA,
   MAX_IN_FLIGHT,
+  MAX_ANSWER_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_REQUEST_BYTES,
   channelFetch,
   channelPair,
   serveChannel,
+  type ChannelClient,
   type MessageChannelLike,
 } from './lan/channel.js';
 export {
+  LAN_LINK_PURPOSE,
+  checkLanLink,
   connectHub,
   hubAnswerSdp,
-  lanBaseUrl,
   lanFetch,
   lanLink,
   parseLanLink,
+  signLanLink,
+  type LanConnection,
   type LanHubRecord,
   type PeerConnectionCtor,
 } from './lan/webrtc.js';
+export {
+  createLanTransport,
+  headsAgainstLedger,
+  lanOpRelay,
+  lanRelayId,
+  presentNotices,
+  type HeadMismatch,
+  type LanTransportInput,
+} from './lan/transport.js';

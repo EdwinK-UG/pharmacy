@@ -1,4 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { lanBaseUrl } from './hub.js';
+import { testPharmacy, type TestDevice } from './testkit.js';
+import {
+  checkLanLink,
+  hubAnswerSdp,
+  lanFetch,
+  lanLink,
+  parseLanLink,
+  signLanLink,
+  type LanHubRecord,
+} from './webrtc.js';
 import {
   ChannelClosedError,
   FRAME_DATA,
@@ -7,25 +18,24 @@ import {
   serveChannel,
   type MessageChannelLike,
 } from './channel.js';
-import {
-  hubAnswerSdp,
-  lanBaseUrl,
-  lanFetch,
-  lanLink,
-  parseLanLink,
-  type LanHubRecord,
-} from './webrtc.js';
 
 const URL0 = 'https://lan-hub.dawatill.invalid/v1/sync/push';
 
+const CHALLENGE = '0123456789abcdef0123456789abcdef';
+
 function echoServer(ch: MessageChannelLike) {
-  return serveChannel(ch, async (r) => {
-    const body = new Uint8Array(await r.arrayBuffer());
-    return new Response(body, {
-      status: 200,
-      headers: { 'x-method': r.method, 'x-proof': r.headers.get('x-dawa-device') ?? '' },
-    });
-  });
+  return serveChannel(
+    ch,
+    async (r, ctx) => {
+      expect(ctx.challenge).toBe(CHALLENGE);
+      const body = new Uint8Array(await r.arrayBuffer());
+      return new Response(body, {
+        status: 200,
+        headers: { 'x-method': r.method, 'x-proof': r.headers.get('x-dawa-device') ?? '' },
+      });
+    },
+    CHALLENGE,
+  );
 }
 
 describe('channel framing (ADR-027 §3)', () => {
@@ -69,7 +79,7 @@ describe('channel framing (ADR-027 §3)', () => {
 
   it('fails waiting requests when the channel closes, and new ones at once', async () => {
     const [till, hub] = channelPair();
-    serveChannel(hub, () => new Promise<Response>(() => undefined)); // never answers
+    serveChannel(hub, () => new Promise<Response>(() => undefined), CHALLENGE); // never answers
     const fetch = channelFetch(till);
     const pending = fetch(new Request(URL0, { method: 'POST', body: new Uint8Array(1) }));
     hub.close();
@@ -79,7 +89,7 @@ describe('channel framing (ADR-027 §3)', () => {
 
   it('times out a request the hub never answers', async () => {
     const [till, hub] = channelPair();
-    serveChannel(hub, () => new Promise<Response>(() => undefined));
+    serveChannel(hub, () => new Promise<Response>(() => undefined), CHALLENGE);
     const fetch = channelFetch(till, { timeoutMs: 30 });
     await expect(fetch(new Request(URL0))).rejects.toThrow(/did not answer/);
   });
@@ -87,10 +97,14 @@ describe('channel framing (ADR-027 §3)', () => {
   it('the hub refuses anything but a sync request, and garbage frames change nothing', async () => {
     const [till, hub] = channelPair();
     let calls = 0;
-    serveChannel(hub, () => {
-      calls += 1;
-      return Promise.resolve(new Response('{}'));
-    });
+    serveChannel(
+      hub,
+      () => {
+        calls += 1;
+        return Promise.resolve(new Response('{}'));
+      },
+      CHALLENGE,
+    );
     const fetch = channelFetch(till);
     const res = await fetch(new Request('https://lan-hub.dawatill.invalid/admin'));
     expect(res.status).toBe(400);
@@ -99,6 +113,18 @@ describe('channel framing (ADR-027 §3)', () => {
     const ok = await fetch(new Request('https://lan-hub.dawatill.invalid/v1/sync/heads'));
     expect(ok.status).toBe(200);
     expect(calls).toBe(1);
+  });
+
+  it('gives the till the channel’s challenge, once; a later one cannot replace it', async () => {
+    const [till, hub] = channelPair();
+    const client = channelFetch(till);
+    echoServer(hub);
+    expect(await client.challenge).toBe(CHALLENGE);
+    hub.send(new Uint8Array([4, 0, 0, 0, 0, 1, ...new TextEncoder().encode('f'.repeat(32))]));
+    expect(await client.challenge).toBe(CHALLENGE);
+    // No challenge in time: the session never starts.
+    const [quiet] = channelPair();
+    await expect(channelFetch(quiet, { timeoutMs: 20 }).challenge).rejects.toThrow(/did not start/);
   });
 
   it('passes the hub’s new-head notices to the till', async () => {
@@ -148,6 +174,8 @@ describe('the hub’s QR link', () => {
     ufrag: 'AbCd1234',
     pwd: 'abcdefghijklmnopqrstuv+/',
     fingerprint: 'A'.repeat(42) + 'E',
+    t: 1_765_000_000_000,
+    s: 'pc-hub01.1765000000000.00ff.' + 'a'.repeat(64) + '.sig',
   };
 
   it('round-trips, keeping everything in the fragment', () => {
@@ -166,6 +194,37 @@ describe('the hub’s QR link', () => {
     expect(bad('&u=AbCd1234', '&u=a%0Db')).toBeNull(); // no SDP injection through the ICE fields
     expect(bad('&k=0123456789abcdef', '&k=nothex')).toBeNull();
     expect(bad('v=1', 'v=2')).toBeNull();
+    expect(bad('&t=1765000000000', '&t=soon')).toBeNull();
+  });
+
+  it('is signed by the hub PC: a device accepts only its own pharmacy’s listed, unremoved hub', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01', 'phone-02']);
+    const [pc, , other] = ph.devices as [TestDevice, TestDevice, TestDevice];
+    const licence = ph.licence();
+    const unsigned = { ...record, licenceId: licence.licenceId, kid: ph.kid };
+    const signed = await signLanLink(unsigned, pc.secretKeyHex);
+    const ok = await checkLanLink(signed, { licence, kid: ph.kid });
+    expect(ok).toEqual({ ok: true });
+    // Anyone can type a link; changing any field breaks the signature.
+    const moved = { ...signed, addrs: ['192.168.1.66:47820'] };
+    expect((await checkLanLink(moved, { licence, kid: ph.kid })).ok).toBe(false);
+    // Signed by another device of the pharmacy, naming the PC.
+    const forged = await signLanLink(unsigned, other.secretKeyHex);
+    expect((await checkLanLink(forged, { licence, kid: ph.kid })).ok).toBe(false);
+    // Another key id.
+    expect(await checkLanLink(signed, { licence, kid: 'f'.repeat(16) })).toMatchObject({
+      reason: expect.stringContaining('another sync key') as unknown,
+    });
+    // The hub PC was removed.
+    expect(
+      await checkLanLink(signed, {
+        licence,
+        kid: ph.kid,
+        notices: [{ deviceId: 'pc-hub01', pubKey: pc.publicKeyHex }],
+      }),
+    ).toMatchObject({ reason: expect.stringContaining('removed') as unknown });
+    // And it survives the trip through a link.
+    expect(parseLanLink(lanLink('https://app.dawatill.app', signed))).toEqual(signed);
   });
 
   it('describes the hub as ICE-lite with the pinned fingerprint and one address', () => {

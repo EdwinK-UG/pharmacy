@@ -4,7 +4,23 @@
  * side writes the hub's session description itself; the browser then refuses the hub unless its
  * DTLS certificate has the fingerprint in the link.
  */
-import { ChannelClosedError, type MessageChannelLike } from './channel.js';
+import {
+  createDeviceProof,
+  verifyDeviceProof,
+  type Licence,
+  type RemovalNotice,
+} from '@dawa/licensing';
+import { sha256Hex } from '../cloud/protocol.js';
+import {
+  ChannelClosedError,
+  Inbox,
+  type ChannelClient,
+  type MessageChannelLike,
+} from './channel.js';
+export { lanBaseUrl } from './hub.js';
+
+/** What the hub PC signs its QR link for (a device proof with its own key, ADR-027 §2). */
+export const LAN_LINK_PURPOSE = 'dawa-lan-link-v1';
 
 /** What a device keeps about its pharmacy's hub (device-local storage, not the ledger). */
 export interface LanHubRecord {
@@ -20,6 +36,82 @@ export interface LanHubRecord {
   pwd: string;
   /** SHA-256 of the hub's DTLS certificate, base64url (43 characters). */
   fingerprint: string;
+  /** When the link was made (ms): of two links of one hub, the newest wins. */
+  t: number;
+  /** The hub PC's device proof over everything else (purpose `dawa-lan-link-v1`). */
+  s: string;
+}
+
+/** The canonical text a link's signature covers. */
+function linkText(r: Omit<LanHubRecord, 's'>): string {
+  return [
+    'dawa-lan-link-v1',
+    r.licenceId,
+    r.kid,
+    r.hubDeviceId,
+    r.addrs.join(','),
+    r.ufrag,
+    r.pwd,
+    r.fingerprint,
+    String(r.t),
+  ].join('\n');
+}
+
+/** Signs a hub's link with the hub PC's device key. */
+export async function signLanLink(
+  r: Omit<LanHubRecord, 's'>,
+  secretKeyHex: string,
+): Promise<LanHubRecord> {
+  const s = createDeviceProof({
+    deviceId: r.hubDeviceId,
+    secretKeyHex,
+    licenceId: r.licenceId,
+    purpose: LAN_LINK_PURPOSE,
+    nowMs: r.t,
+    bind: await sha256Hex(linkText(r)),
+  });
+  return { ...r, s };
+}
+
+/**
+ * Whether a device of `licence` may use this link (ADR-027 §2): its pharmacy and key, signed by
+ * the device it names, which the licence lists and nothing has removed.
+ */
+export async function checkLanLink(
+  r: LanHubRecord,
+  input: {
+    licence: Pick<Licence, 'licenceId' | 'devices' | 'removed'>;
+    kid: string;
+    /** Owners' removal notices this device holds (global, and those of this hub's relay). */
+    notices?: readonly Pick<RemovalNotice, 'deviceId' | 'pubKey'>[];
+  },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (r.licenceId !== input.licence.licenceId) {
+    return { ok: false, reason: 'That code is for another pharmacy.' };
+  }
+  if (r.kid !== input.kid) {
+    return {
+      ok: false,
+      reason: 'That code is for another sync key. Pair this device again first.',
+    };
+  }
+  const { s, ...rest } = r;
+  const v = verifyDeviceProof(
+    s,
+    input.licence,
+    LAN_LINK_PURPOSE,
+    r.t,
+    await sha256Hex(linkText(rest)),
+  );
+  if (!v.ok || v.deviceId !== r.hubDeviceId) {
+    return { ok: false, reason: 'That code is not signed by a computer of this pharmacy.' };
+  }
+  const key = input.licence.devices.find((d) => d.deviceId === r.hubDeviceId)?.pubKey;
+  const removed =
+    (input.licence.removed ?? []).some((x) => x.deviceId === r.hubDeviceId && x.pubKey === key) ||
+    (input.notices ?? []).some((n) => n.deviceId === r.hubDeviceId && n.pubKey === key);
+  if (removed) return { ok: false, reason: 'That computer was removed from the pharmacy.' };
+  return { ok: true };
 }
 
 const ADDR_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/;
@@ -44,6 +136,8 @@ export function lanLink(appOrigin: string, r: LanHubRecord): string {
     u: r.ufrag,
     p: r.pwd,
     f: r.fingerprint,
+    t: String(r.t),
+    s: r.s,
   });
   return `${appOrigin}/?lan#${q.toString()}`;
 }
@@ -68,6 +162,8 @@ export function parseLanLink(href: string): LanHubRecord | null {
     ufrag: q.get('u') ?? '',
     pwd: q.get('p') ?? '',
     fingerprint: q.get('f') ?? '',
+    t: Number(q.get('t') ?? 'x'),
+    s: q.get('s') ?? '',
   };
   const ok =
     q.get('v') === '1' &&
@@ -83,13 +179,11 @@ export function parseLanLink(href: string): LanHubRecord | null {
     ICE_RE.test(r.pwd) &&
     r.pwd.length >= 22 &&
     r.pwd.length <= 64 &&
-    /^[A-Za-z0-9_-]{43}$/.test(r.fingerprint);
+    /^[A-Za-z0-9_-]{43}$/.test(r.fingerprint) &&
+    Number.isSafeInteger(r.t) &&
+    r.t > 0 &&
+    /^[\x21-\x7e]{20,400}$/.test(r.s);
   return ok ? r : null;
-}
-
-/** The base URL of a hub's relay: its own origin, so its `relayId` (and cursor) is its own. */
-export function lanBaseUrl(hubDeviceId: string): string {
-  return `https://lan-${hubDeviceId.toLowerCase().replace(/[^a-z0-9-]/g, '-')}.dawatill.invalid`;
 }
 
 function sdpFingerprint(b64u: string): string {
@@ -199,8 +293,14 @@ function connectOne(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      const inbox = new Inbox();
       const ch: MessageChannelLike = {
-        onmessage: null,
+        get onmessage() {
+          return inbox.onmessage;
+        },
+        set onmessage(h) {
+          inbox.onmessage = h;
+        },
         onclose: null,
         get open() {
           return dc.readyState === 'open';
@@ -215,7 +315,7 @@ function connectOne(
         },
       };
       dc.onmessage = (ev) => {
-        if (ev.data instanceof ArrayBuffer) ch.onmessage?.(new Uint8Array(ev.data));
+        if (ev.data instanceof ArrayBuffer) inbox.deliver(new Uint8Array(ev.data));
       };
       let closed = false;
       const closedOnce = () => {
@@ -241,11 +341,19 @@ function connectOne(
  * A `fetch` to the hub that connects when needed and reconnects after the channel closes. One
  * connection attempt at a time; while none can be made, requests fail at once (offline).
  */
+export interface LanConnection {
+  fetch: (request: Request) => Promise<Response>;
+  /** The challenge of the channel requests go on now (connecting if needed). */
+  challenge(): Promise<string>;
+  close(): void;
+  readonly connected: boolean;
+}
+
 export function lanFetch(
   connect: () => Promise<MessageChannelLike>,
-  wrap: (ch: MessageChannelLike) => (request: Request) => Promise<Response>,
-): { fetch: (request: Request) => Promise<Response>; close(): void; readonly connected: boolean } {
-  let current: { ch: MessageChannelLike; fetch: (r: Request) => Promise<Response> } | null = null;
+  wrap: (ch: MessageChannelLike) => ChannelClient,
+): LanConnection {
+  let current: { ch: MessageChannelLike; fetch: ChannelClient } | null = null;
   let connecting: Promise<void> | null = null;
   const ensure = async () => {
     if (current?.ch.open) return current;
@@ -262,6 +370,7 @@ export function lanFetch(
   };
   return {
     fetch: async (request) => (await ensure()).fetch(request),
+    challenge: async () => (await ensure()).fetch.challenge,
     close() {
       current?.ch.close();
       current = null;

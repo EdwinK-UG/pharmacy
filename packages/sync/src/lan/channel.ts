@@ -5,7 +5,8 @@
  * the `Response` back. The hub also pushes a small "new head" notice, which wakes the till.
  *
  * A frame: `kind u8 | id u32 | last u8 | data`. Kinds: 1 request part, 2 answer part, 3 head notice
- * (data = the cursor, UTF-8). A message (request or answer) is
+ * (data = the cursor, UTF-8), 4 the channel's challenge (the hub sends it first; every request's
+ * device proof on this channel binds it, ADR-027 §4). A message (request or answer) is
  * `u32 head length | head JSON | body`, cut into frames of at most `FRAME_DATA` bytes. The channel
  * is reliable and ordered, so the parts of one message arrive in order.
  *
@@ -25,14 +26,19 @@ export interface MessageChannelLike {
 }
 
 export const FRAME_DATA = 16 * 1024;
-/** One request or answer, all parts together (the sync limits are 1 MB a batch, 4 MB a page). */
-export const MAX_MESSAGE_BYTES = 5 * 1024 * 1024;
+/** One request, all parts together (a batch is at most 1 MB; ADR-027 §3). */
+export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+/** One answer: a pull page is at most 4 MB of batches, base64 in JSON. */
+export const MAX_ANSWER_BYTES = 6 * 1024 * 1024;
+/** @deprecated the larger of the two. */
+export const MAX_MESSAGE_BYTES = MAX_ANSWER_BYTES;
 /** Requests one till may have unanswered at once (the hub refuses more). */
 export const MAX_IN_FLIGHT = 8;
 
 const KIND_REQUEST = 1;
 const KIND_ANSWER = 2;
 const KIND_HEAD = 3;
+const KIND_CHALLENGE = 4;
 
 interface RequestHead {
   method: string;
@@ -93,12 +99,13 @@ function concat(parts: Uint8Array[]): Uint8Array {
 
 /** Collects the parts of messages by id; refuses a message over the size cap. */
 class Assembler {
+  constructor(private readonly max: number) {}
   private readonly parts = new Map<number, { chunks: Uint8Array[]; size: number }>();
   /** `null`: still collecting; `'too_large'`: dropped. */
   add(id: number, last: boolean, data: Uint8Array): Uint8Array | null | 'too_large' {
     const p = this.parts.get(id) ?? { chunks: [], size: 0 };
     p.size += data.length;
-    if (p.size > MAX_MESSAGE_BYTES) {
+    if (p.size > this.max) {
       this.parts.delete(id);
       return 'too_large';
     }
@@ -143,6 +150,11 @@ export class ChannelClosedError extends Error {
   }
 }
 
+/** The till's side of a channel: a `fetch`, and the channel's challenge once the hub sent it. */
+export type ChannelClient = ((request: Request) => Promise<Response>) & {
+  challenge: Promise<string>;
+};
+
 /**
  * The till's side: a `fetch` that sends each request over `channel` and waits for its answer.
  * A closed channel, a timeout or a malformed answer rejects (the transport reports "cannot be
@@ -151,12 +163,25 @@ export class ChannelClosedError extends Error {
 export function channelFetch(
   channel: MessageChannelLike,
   opts: { timeoutMs?: number; onHead?: (cursor: string) => void } = {},
-): (request: Request) => Promise<Response> {
-  const timeoutMs = opts.timeoutMs ?? 30_000;
+): ChannelClient {
+  const timeoutMs = opts.timeoutMs ?? 10_000;
+  let gotChallenge: (c: string) => void = () => undefined;
+  let noChallenge: (e: Error) => void = () => undefined;
+  const challenge = new Promise<string>((resolve, reject) => {
+    gotChallenge = resolve;
+    noChallenge = reject;
+  });
+  challenge.catch(() => undefined);
+  const challengeTimer = setTimeout(
+    () => noChallenge(new Error('The local relay did not start the session')),
+    timeoutMs,
+  );
   const waiting = new Map<number, { resolve: (r: Response) => void; reject: (e: Error) => void }>();
-  const answers = new Assembler();
+  const answers = new Assembler(MAX_ANSWER_BYTES);
   let nextId = 1;
   const failAll = () => {
+    clearTimeout(challengeTimer);
+    noChallenge(new ChannelClosedError());
     for (const w of waiting.values()) w.reject(new ChannelClosedError());
     waiting.clear();
   };
@@ -166,6 +191,15 @@ export function channelFetch(
     if (!f) return;
     if (f.kind === KIND_HEAD) {
       if (f.data.length <= 64) opts.onHead?.(new TextDecoder().decode(f.data));
+      return;
+    }
+    if (f.kind === KIND_CHALLENGE) {
+      const c = new TextDecoder().decode(f.data);
+      // The first one counts; a hub cannot change it later on the same channel.
+      if (/^[0-9a-f]{32}$/.test(c)) {
+        clearTimeout(challengeTimer);
+        gotChallenge(c);
+      }
       return;
     }
     if (f.kind !== KIND_ANSWER) return;
@@ -187,7 +221,7 @@ export function channelFetch(
       }),
     );
   };
-  return async (request) => {
+  const fetchOver = async (request: Request): Promise<Response> => {
     if (!channel.open) throw new ChannelClosedError();
     const body = new Uint8Array(await request.arrayBuffer());
     const head: RequestHead = {
@@ -220,17 +254,27 @@ export function channelFetch(
     }
     return answer;
   };
+  return Object.assign(fetchOver, { challenge });
 }
 
 /**
- * The hub's side: answers each request on `channel` with `handle` (`LanHub.handle`). Returns a
- * function that sends a new-head notice to this till.
+ * The hub's side: sends the channel's `challenge` first, then answers each request on `channel`
+ * with `handle` (`LanHub.handle`), telling it the challenge. Returns a function that sends a
+ * new-head notice to this till.
  */
 export function serveChannel(
   channel: MessageChannelLike,
-  handle: (request: Request) => Promise<Response>,
+  handle: (request: Request, ctx: { challenge: string }) => Promise<Response>,
+  challenge: string,
 ): { notifyHead(cursor: string): void } {
-  const requests = new Assembler();
+  const requests = new Assembler(MAX_REQUEST_BYTES);
+  try {
+    for (const f of frames(KIND_CHALLENGE, 0, new TextEncoder().encode(challenge))) {
+      channel.send(f);
+    }
+  } catch {
+    // The till already left.
+  }
   let inFlight = 0;
   const answer = (
     id: number,
@@ -290,7 +334,7 @@ export function serveChannel(
       return refuse(f.id, 400, 'invalid_request', 'A malformed request');
     }
     inFlight += 1;
-    void handle(request)
+    void handle(request, { challenge })
       .then(async (res) => {
         answer(f.id, {
           status: res.status,
@@ -317,14 +361,50 @@ export function serveChannel(
   };
 }
 
+/**
+ * Holds messages that arrive before anyone listens (the hub's challenge comes first, possibly
+ * before the till has attached its handler) and hands them over when `onmessage` is set.
+ * Bounded: a peer that floods a channel nobody reads is not buffered without end.
+ */
+export class Inbox {
+  private queue: Uint8Array[] = [];
+  private bytes = 0;
+  private handler: ((d: Uint8Array) => void) | null = null;
+  get onmessage(): ((d: Uint8Array) => void) | null {
+    return this.handler;
+  }
+  set onmessage(h: ((d: Uint8Array) => void) | null) {
+    this.handler = h;
+    if (!h) return;
+    const waiting = this.queue;
+    this.queue = [];
+    this.bytes = 0;
+    for (const d of waiting) h(d);
+  }
+  deliver(d: Uint8Array): void {
+    if (this.handler) return this.handler(d);
+    if (this.bytes + d.length > MAX_ANSWER_BYTES) return;
+    this.queue.push(d);
+    this.bytes += d.length;
+  }
+}
+
 /** Two connected in-memory channels (tests; the hub PC talking to its own hub). */
 export function channelPair(): [MessageChannelLike, MessageChannelLike] {
-  const make = (): MessageChannelLike & { peer: MessageChannelLike | null; isOpen: boolean } => {
-    const ch = {
-      peer: null as MessageChannelLike | null,
+  type End = MessageChannelLike & { peer: End | null; isOpen: boolean; inbox: Inbox };
+  const make = (): End => {
+    const inbox = new Inbox();
+    const ch: End = {
+      peer: null,
       isOpen: true,
-      onmessage: null as ((d: Uint8Array) => void) | null,
-      onclose: null as (() => void) | null,
+      inbox,
+      get onmessage() {
+        return inbox.onmessage;
+      },
+      set onmessage(h) {
+        inbox.onmessage = h;
+      },
+      onclose: null,
       get open() {
         return ch.isOpen;
       },
@@ -332,12 +412,12 @@ export function channelPair(): [MessageChannelLike, MessageChannelLike] {
         if (!ch.isOpen) throw new ChannelClosedError();
         const copy = data.slice();
         const peer = ch.peer;
-        queueMicrotask(() => peer?.onmessage?.(copy));
+        queueMicrotask(() => peer?.inbox.deliver(copy));
       },
       close() {
         if (!ch.isOpen) return;
         ch.isOpen = false;
-        const peer = ch.peer as (MessageChannelLike & { isOpen: boolean }) | null;
+        const peer = ch.peer;
         ch.onclose?.();
         if (peer?.isOpen) {
           peer.isOpen = false;

@@ -9,7 +9,7 @@ import { deriveSyncKeys, sealBatch } from '../cloud/crypto.js';
 import { SYNC_PATHS, fromB64u, toB64u, type PullResponse } from '../cloud/protocol.js';
 import { chain } from '../cloud/testkit.js';
 import { SyncBatchError, SyncHttpError, asOpRelay } from '../cloud/transport.js';
-import type { LanHub } from './hub.js';
+import { headsAgainstLedger } from './transport.js';
 import { lanClient, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
 import {
   Switchable,
@@ -18,6 +18,7 @@ import {
   count,
   newHub,
   openShift,
+  presentVia,
   seed,
   sell,
   stock,
@@ -34,8 +35,8 @@ function lying(
   hub: Switchable,
   lie: (page: PullResponse) => PullResponse | Promise<PullResponse>,
 ): void {
-  hub.through = async (r: Request, real: LanHub) => {
-    const res = await real.handle(r);
+  hub.through = async (r, send) => {
+    const res = await send(r);
     if (new URL(r.url).pathname !== SYNC_PATHS.pull || res.status !== 200) return res;
     const page = (await res.json()) as PullResponse;
     return new Response(JSON.stringify(await lie(page)), {
@@ -46,7 +47,7 @@ function lying(
 }
 
 function honest(hub: Switchable): void {
-  hub.through = (r, real) => real.handle(r);
+  hub.through = (r, send) => send(r);
 }
 
 async function shop(ph: TestPharmacy) {
@@ -181,8 +182,7 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
     const [pcKey, phoneKey, tabKey] = ph.devices as [TestDevice, TestDevice, TestDevice];
     const notices: RemovalNotice[] = [];
-    const hubNotices: unknown[] = [];
-    const hub = new Switchable(newHub(ph, { removalNotices: () => hubNotices }));
+    const hub = new Switchable(newHub(ph));
     const cloud = new Switchable(newHub(ph));
     cloud.up = false;
     const pc = await till(ph, pcKey, hub, cloud);
@@ -218,8 +218,9 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
       },
       pcKey.secretKeyHex,
     );
-    hubNotices.push(notice);
-    return { ph, phone, tab, notices, phoneKey };
+    // The PC presents it to the hub (provisional until the cloud confirms it).
+    expect(await presentVia(hub, ph, pcKey, [notice])).toBe(1);
+    return { ph, hub, pc, phone, tab, notices, notice, phoneKey, tabKey, pcKey };
   }
 
   it('the hub refuses the removed device, and every till learns the removal from the hub', async () => {
@@ -300,5 +301,173 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     await pc.lan.syncOnce();
     expect((await phone.lan.syncOnce()).blocked).toBeNull();
     expect(await stock(phone, 'b-prod-a')).toBe(98);
+  });
+});
+
+describe('notices on the LAN are scoped to the LAN (M1, M5)', () => {
+  async function threeTills() {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
+    const [pcKey, phoneKey, tabKey] = ph.devices as [TestDevice, TestDevice, TestDevice];
+    const hub = new Switchable(newHub(ph));
+    const cloud = new Switchable(newHub(ph));
+    const pc = await till(ph, pcKey, hub, cloud);
+    const phone = await till(ph, phoneKey, hub, cloud, T0 + 50);
+    const tab = await till(ph, tabKey, hub, cloud, T0 + 90);
+    await seed(pc);
+    await openShift(pc);
+    for (const t of [pc, phone, tab]) {
+      await t.cloud.syncOnce();
+      await t.lan.syncOnce();
+    }
+    await openShift(tab);
+    for (const t of [pc, phone, tab]) await t.cloud.syncOnce();
+    return { ph, hub, cloud, pc, phone, tab, pcKey, tabKey };
+  }
+
+  async function headOf(t: Till, device: string) {
+    return t.db
+      .selectFrom('ops')
+      .select(['seq', 'hash'])
+      .where('device_id', '=', device)
+      .orderBy('seq', 'desc')
+      .executeTakeFirstOrThrow();
+  }
+
+  it('a bound below what the hub holds drops those batches; a till that never pulled them is not stuck', async () => {
+    const { ph, hub, cloud, pc, phone, tab, pcKey, tabKey } = await threeTills();
+    const bound = await headOf(tab, 'dev-tab'); // the cloud's head of the tab
+    cloud.up = false; // the tab's later sales go to the LAN only
+    await sell(tab, 'prod-b', 3);
+    await sell(tab, 'prod-b', 4);
+    await tab.lan.syncOnce();
+    const notice = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: ph.licence().licenceId,
+        deviceId: 'dev-tab',
+        pubKey: tabKey.publicKeyHex,
+        lastSeq: bound.seq,
+        lastHash: bound.hash,
+        reason: 'lost',
+        by: 'dev-pc',
+        at: '2026-12-05T10:00:00Z',
+      },
+      pcKey.secretKeyHex,
+    );
+    expect(await presentVia(hub, ph, pcKey, [notice])).toBe(1);
+    // The phone never pulled the tab's LAN-only sales: its LAN round runs to the end.
+    const r = await phone.lan.syncOnce();
+    expect(r.blocked).toBeNull();
+    expect(await stock(phone, 'b-prod-b')).toBe(100); // those sales are lost, as accepted
+    void pc;
+  });
+
+  it('a forged low-bound notice never stops the cloud, and the hub drops it when the cloud denies it', async () => {
+    const { ph, hub, cloud, phone, tab, pcKey, tabKey } = await threeTills();
+    // The tab sells; the cloud and the LAN both get it.
+    await sell(tab, 'prod-b', 5);
+    await tab.cloud.syncOnce();
+    await tab.lan.syncOnce();
+    // A hostile till (older than the tab) signs a bound at the tab's first op and presents it.
+    const first = await tab.db
+      .selectFrom('ops')
+      .select(['seq', 'hash'])
+      .where('device_id', '=', 'dev-tab')
+      .orderBy('seq', 'asc')
+      .executeTakeFirstOrThrow();
+    const forged = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: ph.licence().licenceId,
+        deviceId: 'dev-tab',
+        pubKey: tabKey.publicKeyHex,
+        lastSeq: first.seq,
+        lastHash: first.hash,
+        reason: 'lost',
+        by: 'dev-pc',
+        at: '2026-12-05T10:00:00Z',
+      },
+      pcKey.secretKeyHex,
+    );
+    await presentVia(hub, ph, pcKey, [forged]);
+    // On the LAN the tab is refused, and the phone does not see its sale there…
+    expect((await tab.lan.syncOnce().catch((e: unknown) => e)) as SyncHttpError).toMatchObject({
+      code: 'device_removed',
+    });
+    expect((await phone.lan.syncOnce()).blocked).toBeNull();
+    // …but its cloud sync is untouched: the notice was never the cloud's (no global bound).
+    expect((await phone.cloud.syncOnce()).blocked).toBeNull();
+    expect(await stock(phone, 'b-prod-b')).toBe(95);
+    // The hub PC asks the cloud: not removed there. The notice goes; the tab is served again.
+    for (const n of await hub.hub.provisionalNotices()) await hub.hub.confirmNotice(n, 'denied');
+    expect((await tab.lan.syncOnce()).blocked).toBeNull();
+    expect(await presentVia(hub, ph, pcKey, [forged])).toBe(0); // never taken again
+    void cloud;
+  });
+});
+
+describe('forks across relays and the LAN epoch (ADR-027 §2a, §3)', () => {
+  it('a device whose chain on the hub differs from its ledger gets the fork block, not a skip', async () => {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const hub = new Switchable(newHub(ph));
+    const cloud = new Switchable(newHub(ph));
+    cloud.up = false;
+    const pc = await till(ph, pcKey, hub, cloud);
+    await seed(pc);
+    await openShift(pc);
+    await pc.lan.syncOnce();
+    // The PC is restored from an older backup on another disk (same device, same key): it
+    // writes a different history and meets the hub that holds the first.
+    const restored = await till(ph, pcKey, hub, cloud, T0 + 5_000);
+    void phoneKey;
+    await openShift(restored);
+    const r = await restored.lan.syncOnce();
+    // Its pull brings its own later ops back first, which do not continue its ledger: a fork.
+    expect(r.blocked?.reason).toBe('fork');
+  });
+
+  it('a new hub epoch keeps each till’s projection checkpoint (no full replay for nothing)', async () => {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const hub = new Switchable(newHub(ph));
+    const cloud = new Switchable(newHub(ph));
+    cloud.up = false;
+    const pc = await till(ph, pcKey, hub, cloud);
+    const phone = await till(ph, phoneKey, hub, cloud, T0 + 50);
+    await seed(pc);
+    await pc.lan.syncOnce();
+    await phone.lan.syncOnce();
+    const discard = vi.spyOn(phone.bus, 'discardCheckpoint');
+    await hub.hub.startAfresh(); // a new, empty file
+    await pc.lan.syncOnce();
+    const r = await phone.lan.syncOnce();
+    expect(r.blocked).toBeNull();
+    expect(discard).not.toHaveBeenCalled();
+    expect(await stock(phone, 'b-prod-a')).toBe(100);
+  });
+
+  it('a relay whose heads disagree with this till’s ledger is reported', async () => {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const hub = new Switchable(newHub(ph));
+    const cloud = new Switchable(newHub(ph));
+    const pc = await till(ph, pcKey, hub, cloud);
+    const phone = await till(ph, phoneKey, hub, cloud, T0 + 50);
+    await seed(pc);
+    await pc.lan.syncOnce();
+    await phone.lan.syncOnce();
+    const heads = await hub.hub.heads();
+    const at = (d: string, seq: number) =>
+      phone.db
+        .selectFrom('ops')
+        .select('hash')
+        .where('device_id', '=', d)
+        .where('seq', '=', seq)
+        .executeTakeFirst()
+        .then((r) => r?.hash ?? null);
+    expect(await headsAgainstLedger(heads, at)).toEqual([]);
+    const lying = { ...heads, hashes: { ...heads.hashes, 'dev-pc': 'f'.repeat(64) } };
+    expect(await headsAgainstLedger(lying, at)).toMatchObject([{ deviceId: 'dev-pc' }]);
   });
 });

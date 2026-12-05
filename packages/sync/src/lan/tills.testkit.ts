@@ -1,21 +1,25 @@
 /**
- * Tills with real ledgers for the LAN tests (ADR-027): each with a LAN engine (framed requests over
- * an in-memory channel to a hub) and a cloud engine, sharing one round lock. Made-up data only.
+ * Tills with real ledgers for the LAN tests (ADR-027): each with a LAN engine (the LAN transport:
+ * framed requests over an in-memory channel to a hub, v2 proofs on the channel's challenge) and a
+ * cloud engine. The two run independently (no shared lock). Made-up data only.
  */
 import { CommandBus, type CommandContext, type LedgerCommand, type LedgerOpType } from '@dawa/core';
+import { createDeviceProof } from '@dawa/licensing';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { sql, type Kysely } from 'kysely';
 import { expect } from 'vitest';
 import { asOpRelay, type CloudInit } from '../cloud/transport.js';
-import { SyncEngine, createRoundLock } from '../engine.js';
+import { SyncEngine } from '../engine.js';
 import { channelFetch, channelPair, serveChannel } from './channel.js';
-import { LanHub, memoryHubStore, type LanHubOptions } from './hub.js';
-import { lanBaseUrl, lanFetch } from './webrtc.js';
+import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
+import { createLanTransport, lanOpRelay, presentNotices } from './transport.js';
+import { lanFetch } from './webrtc.js';
 import { lanClient, type TestDevice, type TestPharmacy } from './testkit.js';
 
 export const T0 = Date.UTC(2026, 11, 5, 6, 0, 0);
 export const CLOUD_URL = 'https://reader.test';
+export const HUB_ID = 'pc-hub01';
 
 export interface Till {
   id: string;
@@ -47,16 +51,24 @@ export class Switchable {
     if (!v) for (const c of this.channels.splice(0)) c.close();
   }
   /** Stands between the tills and the hub (a lying hub rewrites answers here). */
-  through: (r: Request, hub: LanHub) => Promise<Response> = (r, hub) => hub.handle(r);
-  handle = (r: Request): Promise<Response> =>
-    this.up ? this.through(r, this.hub) : Promise.reject(new Error('unreachable'));
+  through: (r: Request, send: (r: Request) => Promise<Response>) => Promise<Response> = (r, send) =>
+    send(r);
+  /** The hub's handler for a channel with this challenge, behind the switch and `through`. */
+  handleWith =
+    (ctx: { challenge: string }) =>
+    (r: Request): Promise<Response> =>
+      this.up
+        ? this.through(r, (rr) => this.hub.handle(rr, ctx))
+        : Promise.reject(new Error('unreachable'));
 }
 
 export function newHub(ph: TestPharmacy, over: Partial<LanHubOptions> = {}): LanHub {
   return new LanHub({
     store: memoryHubStore(),
+    marks: memoryMarks(),
     licenceId: ph.licence().licenceId,
     kid: ph.kid,
+    hubDeviceId: HUB_ID,
     trustedKeys: [ph.vendor.publicKeyHex],
     allowTestLicence: false,
     ...over,
@@ -74,46 +86,67 @@ export async function till(
   const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
   await runLedgerMigrations(db);
   const bus = await CommandBus.open(db, device.deviceId, 'unenforced');
-  // Over the LAN: framed requests on a channel, reconnecting when the hub comes back.
-  const lan = lanFetch(
+  const licence = ph.licence();
+  // Over the LAN: framed requests on a channel (the hub sends its challenge first), reconnecting
+  // when the hub comes back.
+  const connection = lanFetch(
     () => {
       if (!lanHub.up) return Promise.reject(new Error('The PC did not answer'));
       const [tillSide, hubSide] = channelPair();
-      serveChannel(hubSide, lanHub.handle);
+      serveChannel(hubSide, (r, ctx) => lanHub.handleWith(ctx)(r), lanHub.hub.newChallenge());
       lanHub.channels.push(hubSide);
       return Promise.resolve(tillSide);
     },
     (ch) => channelFetch(ch),
   );
-  const lanTransport = await lanClient(lanHub.hub, ph, device, {
-    fetch: lan.fetch,
-    baseUrl: lanBaseUrl('dev-pc'),
-    init: lanInit,
+  const lanTransport = await createLanTransport({
+    hubDeviceId: HUB_ID,
+    licenceId: licence.licenceId,
+    kid: ph.kid,
+    connection,
   });
+  await lanTransport.init({
+    syncKey: ph.syncKey,
+    licenceJson: JSON.stringify(licence),
+    licence,
+    deviceId: device.deviceId,
+    signer: (purpose, bind) =>
+      Promise.resolve(
+        createDeviceProof({
+          deviceId: device.deviceId,
+          secretKeyHex: device.secretKeyHex,
+          licenceId: licence.licenceId,
+          purpose,
+          nowMs: Date.now(),
+          bind,
+        }),
+      ),
+    ...lanInit,
+  });
+  // The cloud: the relay contract in memory (a hub instance standing in for the Worker).
   const cloudTransport = await lanClient(cloud.hub, ph, device, {
-    fetch: cloud.handle,
+    fetch: (r, send) =>
+      cloud.up ? cloud.through(r, send) : Promise.reject(new Error('unreachable')),
     baseUrl: CLOUD_URL,
   });
-  const lock = createRoundLock();
   const t: Till = {
     id: device.deviceId,
     db,
     bus,
     clockMs,
     n: 0,
-    lan: new SyncEngine(db, bus, device.deviceId, asOpRelay(lanTransport), {
+    lan: new SyncEngine(db, bus, device.deviceId, lanOpRelay(lanTransport), {
       pushBatch: 4,
       pageSize: 6,
       now: () => t.clockMs,
       replay: 'now',
-      roundLock: lock,
+      discardCheckpointOnReset: false,
     }),
     cloud: new SyncEngine(db, bus, device.deviceId, asOpRelay(cloudTransport), {
       pushBatch: 4,
       pageSize: 6,
       now: () => t.clockMs,
       replay: 'now',
-      roundLock: lock,
     }),
   };
   open.push(t);
@@ -229,4 +262,44 @@ export async function roundAll(tills: Till[], which: 'lan' | 'cloud') {
       expect(String(e)).toMatch(/reached|unreachable|answer/i);
     }
   }
+}
+
+/** Presents removal notices to a hub over its own channel, as a till's LAN service does. */
+export async function presentVia(
+  hub: Switchable,
+  ph: TestPharmacy,
+  device: TestDevice,
+  notices: readonly unknown[],
+): Promise<number> {
+  const connection = lanFetch(
+    () => {
+      const [tillSide, hubSide] = channelPair();
+      serveChannel(hubSide, (r, ctx) => hub.handleWith(ctx)(r), hub.hub.newChallenge());
+      return Promise.resolve(tillSide);
+    },
+    (ch) => channelFetch(ch),
+  );
+  const licence = ph.licence();
+  return presentNotices(
+    {
+      hubDeviceId: HUB_ID,
+      licenceId: licence.licenceId,
+      kid: ph.kid,
+      connection,
+      licenceJson: JSON.stringify(licence),
+      deviceId: device.deviceId,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId: device.deviceId,
+            secretKeyHex: device.secretKeyHex,
+            licenceId: licence.licenceId,
+            purpose,
+            nowMs: Date.now(),
+            bind,
+          }),
+        ),
+    },
+    notices,
+  );
 }

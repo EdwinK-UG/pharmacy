@@ -4,7 +4,6 @@
  * cloud is offline, and later comes back. Made-up data only.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LanHub, memoryHubStore } from './hub.js';
 import { testPharmacy, type TestDevice } from './testkit.js';
 import {
   Switchable,
@@ -23,19 +22,6 @@ import {
 afterEach(closeTills);
 // Real ledgers and several engines per test: well under a second locally, slower on a busy runner.
 vi.setConfig({ testTimeout: 60_000 });
-
-/** Each device's batch ranges a hub holds: `device:from-to`. */
-function ranges(hub: LanHub): string[] {
-  const store = (hub as unknown as { opts: { store: ReturnType<typeof memoryHubStore> } }).opts
-    .store;
-  return [...store.data.entries()]
-    .filter(([k]) => k.startsWith('r:'))
-    .map(
-      ([k, v]) =>
-        `${k.split(':')[2]?.split('\u0000')[0] ?? ''}:${String(Number(k.split('\u0000')[1]))}-${String((v as { to: number }).to)}`,
-    )
-    .sort();
-}
 
 describe('LAN sync with the internet down (ADR-027)', () => {
   it('two phones and the PC stay in step through the hub, then everything reaches the cloud once', async () => {
@@ -111,8 +97,6 @@ describe('LAN sync with the internet down (ADR-027)', () => {
         .execute();
       expect(rows).toHaveLength(2);
     }
-    // The same batch ranges on both relays: a bridge could copy any of them (ADR-027 §5).
-    expect(ranges(cloud.hub)).toEqual(ranges(hub.hub));
   });
 
   it('a phone that only ever saw the LAN and one that only saw the cloud converge through a PC on both', async () => {
@@ -143,7 +127,8 @@ describe('LAN sync with the internet down (ADR-027)', () => {
     expect(await stock(pc, 'b-prod-a')).toBe(90);
     expect(await stock(lanOnly, 'b-prod-a')).toBe(96);
     expect(await stock(cloudOnly, 'b-prod-a')).toBe(94);
-    // Until LAN5's bridge copies the batches across, the phones wait for their own relay: an
-    // honest limitation, stated in ADR-027 §5. Nothing diverges; nothing is lost.
+    // Each device sends only its own chain (ADR-027 §5): the LAN-only phone's sale reaches the
+    // cloud when it gets internet, or through the hub's proxy (LAN5). Nothing diverges; nothing is
+    // lost meanwhile.
   });
 });
