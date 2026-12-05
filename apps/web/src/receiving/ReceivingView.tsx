@@ -1812,11 +1812,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           <label className="block text-xs font-medium text-slate-600 mb-1.5">
             Scan-to-Tick (GS1 / Barcode)
           </label>
-          <div className="ds-scanrow flex items-stretch gap-2">
+          <div className="ds-scanrow flex items-stretch gap-2" data-dense="">
             <input
               type="text"
               data-testid="grn-scan-tick"
-              placeholder="Scan a box barcode or GS1 DataMatrix"
+              placeholder="Scan a box barcode"
               value={scanTickInput}
               onChange={(e) =>
                 setScanTickInput(
@@ -1833,20 +1833,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               }}
               className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             />
-            <div className="contents">
-              <CameraScanButton
-                testId="grn-scan-camera"
-                iconOnlyOnPhone
-                label="Scan with camera"
-                shortLabel="Camera"
-                onDetected={(text) => handleScanToTick(text)}
-              />
-              <PhoneLinkButton
-                testId="grn-scan-phone"
-                label="Scan with my phone"
-                shortLabel="Phone"
-              />
-            </div>
+            <CameraScanButton
+              testId="grn-scan-camera"
+              iconOnlyOnPhone
+              label="Scan with camera"
+              shortLabel="Camera"
+              onDetected={(text) => handleScanToTick(text)}
+            />
+            <PhoneLinkButton
+              testId="grn-scan-phone"
+              label="Scan with my phone"
+              shortLabel="Phone"
+            />
           </div>
         </div>
       </div>

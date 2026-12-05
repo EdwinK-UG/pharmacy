@@ -2547,6 +2547,9 @@ export function RetailPos({
                   setPayments([]);
                   setTenderError(null);
                   setTenderOpen(false);
+                  // Same as Escape: the cashier is mid-sale, so the field gets the focus
+                  // (not on a phone, where that would raise the keyboard).
+                  if (!phone) searchInputRef.current?.focus();
                 }}
               >
                 Cancel (Esc)

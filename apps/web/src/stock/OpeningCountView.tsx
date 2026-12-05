@@ -765,13 +765,6 @@ export function OpeningCountView({
                       }}
                     />
                   </div>
-                  <PackPhotoButton
-                    testId="oc-photo"
-                    busy={photo.busy}
-                    label="Photo of the pack"
-                    onUsePhone={() => void phoneHub.drain()}
-                    onFile={(f) => void photo.read(f)}
-                  />
                   <CameraScanButton
                     iconOnlyOnPhone
                     shortLabel="Camera"
@@ -786,6 +779,15 @@ export function OpeningCountView({
                     testId="oc-phone-link"
                     label="Scan with my phone"
                     shortLabel="Phone"
+                  />
+                </div>
+                <div className="mt-2">
+                  <PackPhotoButton
+                    testId="oc-photo"
+                    busy={photo.busy}
+                    label="Photo of the pack"
+                    onUsePhone={() => void phoneHub.drain()}
+                    onFile={(f) => void photo.read(f)}
                   />
                 </div>
                 {suggestions.length > 0 && (

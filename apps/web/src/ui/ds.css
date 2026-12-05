@@ -2861,33 +2861,66 @@ button:hover:not(:disabled):is(
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Scan row: [ field ] [Camera] [Phone] on one line, all 44px tall. The buttons are outline        */
-/* buttons of equal weight (filled teal is for the main action). When the row is narrow the        */
-/* words drop and the icons stay (each button keeps its name as aria-label and title).             */
+/* Scan row: [ field ] [Camera] [Phone] on one line, 44px tall. The buttons are outline buttons of  */
+/* equal weight (filled teal is for the main action). When the row is narrow the words drop and the */
+/* icons stay (each button keeps its name as aria-label and title). The rules reach only the row's  */
+/* own children, so anything else placed inside it keeps its own sizing.                            */
+/* `container-type` makes the row a containing block for absolute and fixed descendants; nothing    */
+/* in these rows uses them.                                                                        */
 /* ------------------------------------------------------------------------------------------ */
 .ds-scanrow {
   container-type: inline-size;
 }
-.ds-scanrow .ds-input,
-.ds-scanrow input,
-.ds-scanrow .ds-btn {
+.ds-scanrow > .ds-btn,
+.ds-scanrow > input,
+.ds-scanrow > div > .ds-input,
+.ds-scanrow > div > .ds-search > .ds-input {
   min-height: 44px;
   height: 44px;
 }
-.ds-scanrow .ds-search .ds-input {
+.ds-scanrow > div > .ds-search > .ds-input {
   padding: 0 10px 0 44px;
 }
-.ds-scanrow .ds-btn {
+.ds-scanrow > .ds-btn {
+  position: relative;
   flex: none;
   padding: 0 14px;
   white-space: nowrap;
 }
+/* Receive: the row sits among 30px form fields, so on a larger screen it is 36px (a phone keeps 44). */
+@media (min-width: 640px) {
+  .ds-scanrow[data-dense] > .ds-btn,
+  .ds-scanrow[data-dense] > input {
+    min-height: 36px;
+    height: 36px;
+  }
+}
 @container (max-width: 499px) {
-  .ds-scanrow .ds-hide-narrow {
+  .ds-scanrow > .ds-btn .ds-hide-narrow {
     display: none;
   }
-  .ds-scanrow .ds-btn {
+  .ds-scanrow > .ds-btn {
     padding: 0;
     width: 44px;
   }
+  .ds-scanrow[data-dense] > .ds-btn {
+    width: 36px;
+  }
+}
+@media (max-width: 639px) {
+  .ds-scanrow[data-dense] > .ds-btn {
+    width: 44px;
+  }
+}
+/* A small green dot on the Phone button while a phone is connected (icon-only rows show it too). */
+.ds-btn[data-connected='true']::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st-ok);
+  box-shadow: 0 0 0 2px var(--glass-solid-2, #fff);
 }
