@@ -430,39 +430,39 @@ export async function writeTransportState(
 }
 
 /**
- * The sync key changes this device owes after a removal (#128 review N15–N17), kept on disk so an
- * app restart between the removal and the key change does not forget it:
- *  - `due`: a key change to make, with its backoff (`next`, ms) and failures so far; `retired`
- *    when it is owed only for those self-retirements (`deviceId|pubKey`): not made if the
- *    current key already leaves them out;
- *  - `failed`: it failed too often and was given up: the owner is told to change it by hand;
- *  - `seenRetired`: the self-retirements already handled (`deviceId|pubKey`); null until the
- *    first round, which takes the ones it finds as handled (a newly paired device owes nothing).
+ * The sync key change this device owes after a removal (#128 review N15–N17, #131 review), kept
+ * on disk so an app restart between the removal and the key change does not forget it:
+ *  - `due`: a key change to make for the removed `devices` (`deviceId|pubKey`), with its backoff
+ *    (`next`, ms), failures so far and since when (`since`, ms); dropped once the current key
+ *    keeps all of them out;
+ *  - `failed`: the key id when it was given up (failing for a day): the owner is told to change
+ *    the key by hand, until the key id changes;
+ *  - `seenRetired`: the self-retirements already taken into account (`deviceId|pubKey`).
  */
 export interface KeyChangeState {
-  due: { next: number; tries: number; retired?: string[] } | null;
-  failed: boolean;
-  seenRetired: string[] | null;
+  due: { next: number; tries: number; since?: number; devices: string[] } | null;
+  failed: string | null;
+  seenRetired: string[];
 }
 
+const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+
 export async function readKeyChange(db: SyncLocalDb): Promise<KeyChangeState> {
-  const [v] = (await readJsonList(db, KEY_CHANGE_KEY)) as Array<Partial<KeyChangeState> | null>;
-  const due = v?.due;
+  const [v] = (await readJsonList(db, KEY_CHANGE_KEY)) as Array<Record<string, unknown> | null>;
+  const due = v?.due as Record<string, unknown> | null | undefined;
   return {
     due:
       due && Number.isFinite(due.next) && Number.isSafeInteger(due.tries)
         ? {
-            next: due.next,
-            tries: due.tries,
-            ...(Array.isArray(due.retired)
-              ? { retired: due.retired.filter((x): x is string => typeof x === 'string') }
-              : {}),
+            next: due.next as number,
+            tries: due.tries as number,
+            ...(Number.isFinite(due.since) ? { since: due.since as number } : {}),
+            devices: strings(due.devices),
           }
         : null,
-    failed: v?.failed === true,
-    seenRetired: Array.isArray(v?.seenRetired)
-      ? v.seenRetired.filter((x): x is string => typeof x === 'string')
-      : null,
+    failed: typeof v?.failed === 'string' ? v.failed : null,
+    seenRetired: strings(v?.seenRetired),
   };
 }
 

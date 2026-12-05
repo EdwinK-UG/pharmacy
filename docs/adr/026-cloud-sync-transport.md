@@ -761,19 +761,35 @@ and a replaced device is sold or handed on. The same when a removal request fini
 the requesting device, having removed the older one after the 24 hours (or seen it send everything
 and retire), changes the key in that sync round, and tries again in a later round, with a backoff, if that
 fails (#128 review S8). What it owes is kept on disk, so an app restart in between does not
-forget it (N15). After six failures (about half an hour: every try sends the whole history again
-under a new key) it gives up and tells the owner on that device: "The sync key could not be
-changed after a device was removed. On this device, open Devices and press Change the sync key."
-A key changed by hand clears it (N17). A device that retires itself from its own Devices page does
-not rekey (it is the one leaving): the remaining device activated first changes the key when it
-next syncs and sees that retirement for the first time (N16), ten minutes later, and only if the
-key it holds then was still handed to that device: a retirement that answered an ask is followed
-by the asking device's own key change, and one is enough (each till keeps who its current key was
-handed to, from that key's verified handoff; not known, as for a key from pairing, it changes the
-key). Only that one, so the others do not
-all change it at once; on its first round a device takes the retirements it finds as handled (a
-newly paired device owes nothing for what happened before it). If that device stays offline, the
-tills that need the next key tell the owner after 30 minutes (above). The removal dialog says "Changing the
+forget it (N15).
+
+**One key change per removal, decided by order, not by clock** (#131 review M1). Each till keeps,
+for its current key only, the removals that the verified handoff introducing that key carried
+(its own rekey's, or the last one it followed). That handoff was built after each of them and
+leaves each device out; a removed device cannot be paired again with the key by QR unless the
+vendor adds it back (`removalSuperseded`). So a key change owed for a removal is dropped, before
+or after its delay, once the current key's handoff carried that removal, whoever made it. When the
+key came another way (by QR: nothing is known), the key is changed. Who held a key is never used:
+a device paired by QR with the current key is in no handoff.
+
+**After a self-retirement** (Devices, "Retire this device") the retiring device changes no key (it
+is the one leaving). Every remaining device owes the key change when it first sees the
+retirement, staggered by activation (N16, #131 review S2): the device activated first after ten
+minutes, the next after twenty, and so on; each drops it once the current key's handoff carried
+the retirement. A retirement that answered an ask is followed by the asking device's own key
+change (S8), so normally nobody else makes one; if the first device is off, the next one does.
+Retirements a device finds on its first round (after an upgrade, a reinstall, a new pairing) are
+owed the same way (#131 review S1): a device paired by QR knows nothing of its key and may make
+one key change more than needed; correctness before the day's three rekeys.
+
+**Giving up** (N17, #131 review S3). A failure is tried again with a backoff (a minute, doubling, at
+most an hour); a dropped line or a busy server is not counted. Failing for a day, it is given up
+and the owner is told on that device: "The sync key could not be changed after a device was
+removed. On this device, open Devices and press Change the sync key." The warning clears once the
+key id changes, on any device (by hand here, or another device's key change). It shows only on
+the device that owed it (its status line and Devices); the owner learns of it elsewhere only
+through the tills that need the next key (the 30-minute message above). Changing the key by hand
+also settles what this device owed, with one key change, not two. The removal dialog says "Changing the
 sync key…" and then, plainly, whether it worked. **Devices & sync → Change the sync key** (owner,
 owner PIN) does it any time (after a failure, or after a contested pairing code). Decided by the
 licence, not the build: never on the public test licence (it cannot rekey, above), whose devices
@@ -812,8 +828,8 @@ mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard o
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
 relay's checks, size limit, clock window and trim, the app's handling of transient errors, its
 wait for an unfinished chain, the key change it owes after a removal (kept on disk, after a
-retirement, given up after six failures)) and runs the rekey, queue and web removal tests: 79 of
-79 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
+retirement, given up after a day)) and runs the rekey, queue and web removal tests: 83 of
+83 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
 relay clock bound and every check named above included). Three more are left out as equivalent (no
 behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
 `@noble/curves` already makes, and the licence-bound part of the check when building a handoff,
@@ -828,10 +844,14 @@ removed device, settled by the revision or not, refused; a finished removal requ
 key (retried with a backoff, never on the test licence); the owner told after 30 minutes of
 waiting, and the wait ending by itself on the next key.
 
-Also tested (#128 review N15–N18): the key change owed surviving a restart; after a device
-retired itself, only the remaining device activated first changing the key, once, and nothing for
-retirements found on a first round; giving up after six failures, the warning kept across a
-restart and cleared by a key changed by hand; a chain whose earlier link was signed by a device
+Also tested (#128 review N15–N18, #131 review): the key change owed surviving a restart; after a
+device retired itself, the remaining devices changing the key in activation order, once, and none
+of them when the current key's handoff carried the retirement; a device paired by QR after the
+last handoff and then retired getting its key change; retirements found on a first round owed
+unless the key keeps them out; a finished removal request skipped only when the key keeps that
+device out; giving up only after a day, dropped lines not counted, the warning kept across a
+restart and cleared when the key id changes; a key changed by hand settling what was owed with one
+key change; a chain whose earlier link was signed by a device
 removed later followed, with or without its notice held; a link signed after an earlier link
 carried its signer's removal refused.
 

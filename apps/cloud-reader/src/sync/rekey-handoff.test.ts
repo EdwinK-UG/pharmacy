@@ -9,10 +9,12 @@ import {
 } from '@dawa/licensing';
 import {
   ClockSkewError,
+  KEY_REMOVALS_STATE,
   RekeyRefusedError,
   SyncHttpError,
   buildRekey,
   deriveSyncKeys,
+  memoryStateStore,
   newSyncKey,
   openRekey,
   toB64u,
@@ -165,15 +167,15 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     const tab = await till(rig, 'dev-3', k0);
     const phone = await till(rig, 'dev-2', k0);
     await pc.t.push(await chain('dev-1', 1, 2, undefined, TENANT));
-    // A key from pairing: who holds it is not known.
-    expect(await pc.t.keyHolders()).toBeNull();
+    // A key from pairing: what came before it is not known.
+    expect(await pc.t.keyRemovals()).toBeNull();
     const k1 = await removeAndRekey(rig, pc, k0);
     expect(pc.t.kid).toBe(await kidOf(k1));
     expect(toB64u(pc.stored[0]!)).toBe(toB64u(k1));
-    // Who the new key went to, as its handoff says (#131: a retirement it leaves out costs no
-    // second key change).
-    const holders = (h: string[] | null) => h?.map((x) => x.split('|')[0]).sort();
-    expect(holders(await pc.t.keyHolders())).toEqual(['dev-1', 'dev-3']);
+    // The removals the new key's handoff carried (#131 M1: a removal it carried costs no second
+    // key change): the phone's.
+    const removed = (h: string[] | null) => h?.map((x) => x.split('|')[0]).sort();
+    expect(removed(await pc.t.keyRemovals())).toEqual(['dev-2']);
 
     // The tablet is told the key changed, follows the handoff and carries on.
     const opsT = await chain('dev-3', 1, 2, undefined, TENANT);
@@ -182,7 +184,7 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     expect(tab.t.kid).toBe(await kidOf(k1));
     expect(toB64u(tab.stored[0]!)).toBe(toB64u(k1));
     expect(tab.t.retiredKids).toEqual([await kidOf(k0)]);
-    expect(holders(await tab.t.keyHolders())).toEqual(['dev-1', 'dev-3']);
+    expect(removed(await tab.t.keyRemovals())).toEqual(['dev-2']);
     await tab.t.push(opsT);
     // The PC reads them (its own ops are not sent back to it).
     expect((await drain(pc.t)).map((o) => o.id)).toEqual(opsT.map((o) => o.id));
@@ -205,6 +207,22 @@ describe('key handoff after a removal (ADR-026, part c)', () => {
     for (const r of msg.to) {
       await expect(openRekey(msg, { deviceId: r.d, pubKey: r.k }, phoneAgrees)).rejects.toThrow();
     }
+  });
+
+  it('the removals kept are only ever the current key’s, in one row (#131 review N1)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const state = memoryStateStore();
+    const pc = await till(rig, 'dev-1', k0, { over: { state } });
+    await removeAndRekey(rig, pc, k0);
+    expect((await pc.t.keyRemovals())?.map((k) => k.split('|')[0])).toEqual(['dev-2']);
+    // The same device paired again by QR with another key keeps its stored state: it knows
+    // nothing of that key, whatever the row says of the last one.
+    const repaired = await till(rig, 'dev-1', newSyncKey(), { over: { state } });
+    expect(await repaired.t.keyRemovals()).toBeNull();
+    expect([...state.data.keys()].filter((k) => k.includes('keyRemovals'))).toEqual([
+      KEY_REMOVALS_STATE,
+    ]);
   });
 
   it('a till offline during the rekey (twice) catches up, and none of its ops is lost', async () => {

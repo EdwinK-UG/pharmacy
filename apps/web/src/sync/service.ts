@@ -135,8 +135,13 @@ export interface LiveRelay extends OpRelay {
   removalRequested?(): unknown;
   /** Follows the cloud's key handoffs to this device's new sync key (ADR-026, part c). */
   followRekey?(): Promise<number>;
-  /** Who the current sync key was handed to (`deviceId|pubKey`), or null when not known. */
-  keyHolders?(): Promise<string[] | null>;
+  /**
+   * The removals (`deviceId|pubKey`) the handoff of the current sync key carried, or null when the
+   * key did not come by a handoff this device saw (#131 review M1).
+   */
+  keyRemovals?(): Promise<string[] | null>;
+  /** The current sync key id. */
+  keyId?(): string;
   /** How many removal notices the cloud sent dated more than a day ahead of this device. */
   noticesDatedAhead?(): number;
   /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
@@ -301,13 +306,16 @@ export const KEY_CHANGE_UNFINISHED_MESSAGE =
 /** How long a device waits for an unfinished key change before telling the owner (S8). */
 export const KEY_CHANGE_WAIT_MS = 30 * 60_000;
 
-/** A key change owed after a removal is given up after this many failures (#128 review N17). */
-export const REKEY_MAX_TRIES = 6;
+/**
+ * A key change owed after a removal is given up after failing this long (#128 review N17, #131
+ * review S3): tries back off to one an hour, so about twenty in a day.
+ */
+export const REKEY_GIVE_UP_MS = 24 * 60 * 60_000;
 
 /**
- * After a device retired itself, the first remaining device waits this long before it changes
- * the key: a retirement that answered an ask is followed by the asking device's own key change,
- * and one key change is enough (#131 review).
+ * After a device retired itself, the remaining device activated first waits this long before it
+ * changes the key, the next one twice as long, and so on: a retirement that answered an ask is
+ * followed by the asking device's own key change, and one key change is enough (#131 review).
  */
 export const RETIRED_REKEY_DELAY_MS = 10 * 60_000;
 
@@ -335,6 +343,8 @@ export class SyncService {
   private stopped = false;
   /** Since when the key handoff has been waited for (`chain_incomplete`), or null (#128 S8). */
   private keyWaitSince: number | null = null;
+  /** The owner is changing the key by hand (`changeSyncKey`): nothing owed is made meanwhile. */
+  private changingByHand = false;
   /** The key change this device owes after a removal, as kept on disk (S8, N15–N17). */
   private keyChange: KeyChangeState | null = null;
   private headsCheckedAt: number | null = null;
@@ -772,12 +782,18 @@ export class SyncService {
     if (this.stopped || !this.deps.relay.rekey) {
       throw new Error('Sync is not running on this device. Connect and try again.');
     }
-    await this.run();
+    // The round before must not make a key change this device owes: this one is it.
+    this.changingByHand = true;
+    try {
+      await this.run();
+    } finally {
+      this.changingByHand = false;
+    }
     await this.deps.relay.rekey();
     // Done by hand: whatever this device owed, or gave up on, is settled (N17).
     const s = await this.keyChangeState().catch(() => null);
-    if (s && (s.due || s.failed)) {
-      await this.saveKeyChange({ ...s, due: null, failed: false }).catch(() => undefined);
+    if (s && (s.due || s.failed !== null)) {
+      await this.saveKeyChange({ ...s, due: null, failed: null }).catch(() => undefined);
     }
   }
 
@@ -916,78 +932,93 @@ export class SyncService {
   private async saveKeyChange(next: KeyChangeState): Promise<void> {
     this.keyChange = next;
     await writeKeyChange(this.deps.db, next);
-    publish({ keyChangeWarning: next.failed ? KEY_CHANGE_FAILED_MESSAGE : null });
+    publish({ keyChangeWarning: next.failed !== null ? KEY_CHANGE_FAILED_MESSAGE : null });
   }
 
-  /** A removal leaves a device holding the sync key: this device owes a key change (S8). */
-  private async owesKeyChange(): Promise<void> {
+  /**
+   * A removal (`deviceId|pubKey`) leaves that device holding the sync key: this device owes a key
+   * change, after `delayMs` (S8, N16).
+   */
+  private async owesKeyChange(removed: readonly string[], delayMs = 0): Promise<void> {
     const s = await this.keyChangeState();
-    if (s.due) return;
-    await this.saveKeyChange({ ...s, due: { next: 0, tries: 0 }, failed: false });
+    const devices = [...new Set([...(s.due?.devices ?? []), ...removed])];
+    const now = (this.deps.now ?? Date.now)();
+    await this.saveKeyChange({
+      ...s,
+      due: s.due ? { ...s.due, devices } : { next: now + delayMs, tries: 0, devices },
+    });
+  }
+
+  /**
+   * Whether the current sync key already keeps every one of `devices` out, by order, not by
+   * clock (#131 review M1): the verified handoff that introduced it carried each one's removal,
+   * so it was built after the removal and leaves the device out; and a removed device cannot be
+   * paired again with that key by QR unless the vendor adds it back. When the key came another
+   * way (by QR), this is not known: false, and the key is changed.
+   */
+  private async keyKeepsOut(devices: readonly string[]): Promise<boolean> {
+    const carried = await this.deps.relay.keyRemovals?.();
+    return carried != null && devices.every((k) => carried.includes(k));
   }
 
   /**
    * A device that retired itself (Devices, "Retire this device") still holds the sync key, and it
-   * changes no key itself (it is the one leaving). The remaining device activated first, when it
-   * next syncs and sees that retirement for the first time, changes it, as for a finished removal
-   * request (#128 review N16). Only that device, so the others do not all change it at once; if
-   * it stays offline, the tills that need the next key tell the owner after 30 minutes (S8).
-   * The first round on a device takes the retirements it finds as handled: a newly paired device
-   * owes nothing for what happened before it.
+   * changes no key itself (it is the one leaving). The remaining devices change it when they next
+   * sync and see the retirement, staggered by activation (#128 review N16, #131 review S2): the
+   * device activated first after `RETIRED_REKEY_DELAY_MS`, the next one after twice that, and so
+   * on. Each skips it once the current key keeps the retired device out (`keyKeepsOut`): one key
+   * change, by whichever device, the asking device's own (S8) or the owner's included, is enough.
+   * Retirements found on a device's first round are owed the same way (#131 review S1): unless
+   * the current key already keeps them out, it is changed.
    */
   private async noteRetirements(): Promise<void> {
     const notices = this.deps.relay.removalNotices?.();
     if (!notices) return;
     const s = await this.keyChangeState();
-    const retired = notices
-      .filter((n) => n.reason === 'retired')
-      .map((n) => `${n.deviceId}|${n.pubKey}`);
-    if (s.seenRetired === null) {
-      await this.saveKeyChange({ ...s, seenRetired: retired });
-      return;
-    }
     const seen = new Set(s.seenRetired);
-    const fresh = retired.filter((k) => !seen.has(k));
+    const fresh = notices
+      .filter((n) => n.reason === 'retired')
+      .map((n) => `${n.deviceId}|${n.pubKey}`)
+      .filter((k) => !seen.has(k));
     if (fresh.length === 0) return;
     const removed = new Set(notices.map((n) => `${n.deviceId}|${n.pubKey}`));
-    const first = (this.deps.signed?.devices ?? [])
+    const rank = (this.deps.signed?.devices ?? [])
       .filter((d) => !removed.has(`${d.deviceId}|${d.pubKey}`))
       .sort(
         (x, y) =>
           Date.parse(x.activatedAt) - Date.parse(y.activatedAt) ||
           (x.deviceId < y.deviceId ? -1 : 1),
-      )[0];
-    // Waits a little, and only for these retirements: if a key change by another device (the one
-    // that asked it to retire, or the owner's) leaves them out first, this one is not made.
-    const now = (this.deps.now ?? Date.now)();
-    const due =
-      first?.deviceId === this.deps.deviceId
-        ? (s.due ?? { next: now + RETIRED_REKEY_DELAY_MS, tries: 0, retired: fresh })
-        : s.due;
-    await this.saveKeyChange({
-      ...s,
-      due,
-      failed: due ? false : s.failed,
-      seenRetired: [...s.seenRetired, ...fresh],
-    });
+      )
+      .findIndex((d) => d.deviceId === this.deps.deviceId);
+    await this.saveKeyChange({ ...s, seenRetired: [...s.seenRetired, ...fresh] });
+    if (rank >= 0) await this.owesKeyChange(fresh, RETIRED_REKEY_DELAY_MS * (rank + 1));
   }
 
   /**
    * Changes the sync key this device owes after a removal (a removal request that ran its 24
    * hours, a device that retired itself): the removed device must not keep reading what is sent
    * from now on, and the tills still following an earlier handoff need the next one (#128 review
-   * S8). It is kept on disk until done (N15). A failure is tried again in a later round, with a
-   * backoff; after `REKEY_MAX_TRIES` failures it is given up and the owner is told to change the
-   * key by hand (each try re-sends the whole history under a new key, N17). A TEST licence's key
-   * is never changed.
+   * S8). Kept on disk until done (N15); dropped once the current key keeps the removed devices out,
+   * whoever changed it (#131 review M1, S2). A failure is tried again in a later round, with a
+   * backoff (a minute, doubling, at most an hour); a dropped line or a busy server is not counted.
+   * Failing for `REKEY_GIVE_UP_MS` it is given up and the owner is told on this device to change
+   * the key by hand (each try re-sends the whole history under a new key, N17); that warning
+   * clears once the key changes, on any device (#131 review S3). A TEST licence's key is never
+   * changed.
    */
   private async rekeyIfDue(): Promise<void> {
     const relay = this.deps.relay;
     if (!relay.rekey) return;
-    const s = await this.keyChangeState();
-    publish({ keyChangeWarning: s.failed ? KEY_CHANGE_FAILED_MESSAGE : null });
+    let s = await this.keyChangeState();
+    // The key changed since this device gave up (by hand here, or on another device).
+    const kid = relay.keyId?.();
+    if (s.failed !== null && kid !== undefined && kid !== s.failed) {
+      await this.saveKeyChange({ ...s, failed: null });
+      s = await this.keyChangeState();
+    }
+    publish({ keyChangeWarning: s.failed !== null ? KEY_CHANGE_FAILED_MESSAGE : null });
     const due = s.due;
-    if (!due) return;
+    if (!due || this.changingByHand) return;
     if (
       this.deps.licenceId !== undefined &&
       !canChangeSyncKey({ licenceId: this.deps.licenceId })
@@ -995,29 +1026,35 @@ export class SyncService {
       await this.saveKeyChange({ ...s, due: null });
       return;
     }
+    if (await this.keyKeepsOut(due.devices)) {
+      await this.saveKeyChange({ ...s, due: null });
+      return;
+    }
     const now = (this.deps.now ?? Date.now)();
     if (now < due.next) return;
-    // Owed only for some retirements: a key the current one already keeps from them is enough.
-    if (due.retired && relay.keyHolders) {
-      const holders = await relay.keyHolders();
-      if (holders !== null && !due.retired.some((k) => holders.includes(k))) {
-        await this.saveKeyChange({ ...s, due: null });
-        return;
-      }
-    }
     try {
       await relay.rekey();
-      await this.saveKeyChange({ ...s, due: null, failed: false });
-    } catch {
+      await this.saveKeyChange({ ...s, due: null, failed: null });
+    } catch (e) {
+      const err = e as { name?: unknown; retryable?: unknown; status?: unknown };
+      const transient =
+        err.name === 'SyncHttpError' && (err.retryable === true || err.status === 0);
+      if (transient) {
+        // A dropped line or a busy server: tried again later, never counted toward giving up.
+        await this.saveKeyChange({ ...s, due: { ...due, next: now + 60_000 } });
+        return;
+      }
+      const since = due.since ?? now;
       const tries = due.tries + 1;
       await this.saveKeyChange(
-        tries >= REKEY_MAX_TRIES
-          ? { ...s, due: null, failed: true }
+        now - since >= REKEY_GIVE_UP_MS
+          ? { ...s, due: null, failed: kid ?? '' }
           : {
               ...s,
               due: {
                 ...due,
                 tries,
+                since,
                 next: now + Math.min(60 * 60_000, 60_000 * 2 ** (tries - 1)),
               },
             },
@@ -1055,7 +1092,7 @@ export class SyncService {
             if (a.state === 'waiting') this.finishing.set(key, { ...st, askedUntil: a.until });
             else {
               this.finishing.delete(key);
-              await this.owesKeyChange().catch(() => undefined);
+              await this.owesKeyChange([`${r.deviceId}|${r.pubKey}`]).catch(() => undefined);
             }
             continue;
           }
@@ -1064,7 +1101,7 @@ export class SyncService {
             if (status.state === 'removed') {
               // It sent everything and retired itself: it still has the key (#128 S8).
               this.finishing.delete(key);
-              await this.owesKeyChange().catch(() => undefined);
+              await this.owesKeyChange([`${r.deviceId}|${r.pubKey}`]).catch(() => undefined);
             }
             continue;
           }
@@ -1079,7 +1116,7 @@ export class SyncService {
         );
         this.finishing.delete(key);
         // The removed device still has the sync key: change it, as the owner does (#128 S8).
-        await this.owesKeyChange().catch(() => undefined);
+        await this.owesKeyChange([`${r.deviceId}|${r.pubKey}`]).catch(() => undefined);
         this.nudge();
       } catch (e) {
         const tries = st.tries + 1;

@@ -19,6 +19,7 @@ import {
   deriveSyncKeys,
   fetchLicenceForDevice,
   memoryStateStore,
+  KEY_REMOVALS_STATE,
   newSyncKey,
   SYNC_KID_HEADER,
   SYNC_PATHS,
@@ -135,12 +136,12 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   }
   const { db } = await getAppLedger();
   const memory = memoryStateStore();
-  const kept = (key: string) => key.startsWith('cloud.keyHolders.');
+  const kept = (key: string) => key === KEY_REMOVALS_STATE;
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
-    // The engine keeps the cursor and the pushed position in the ledger. Only who holds the
-    // current sync key is kept here across app starts (a retirement it leaves out costs no
-    // second key change, #131).
+    // The engine keeps the cursor and the pushed position in the ledger. Only the removals the
+    // current sync key's handoff carried are kept here across app starts (a removal it carried
+    // needs no second key change, #131).
     state: {
       get: (key) => (kept(key) ? readTransportState(db, key) : memory.get(key)),
       set: (key, value) =>
@@ -245,7 +246,8 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     removalRequested: () => transport.removalRequested,
     noticesDatedAhead: () => transport.noticesDatedAhead,
     followRekey: () => transport.followRekey(),
-    keyHolders: () => transport.keyHolders(),
+    keyRemovals: () => transport.keyRemovals(),
+    keyId: () => transport.kid,
     rekey: async () => {
       await transport.rekey(newSyncKey());
     },

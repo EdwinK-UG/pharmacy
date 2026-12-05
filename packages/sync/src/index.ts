@@ -148,6 +148,7 @@ export {
   createCloudTransport,
   checkPairingClaim,
   fetchLicenceForDevice,
+  KEY_REMOVALS_STATE,
   memoryStateStore,
   type CloudInit,
   type CloudTransportOptions,
