@@ -147,8 +147,19 @@ describe('LanHub: who may use it (v2 proofs, offline licence checks)', () => {
       signChallenge: hub.newChallenge(),
       fetch: (r) => hub.handle(r, { challenge }),
     });
+    expect(hub.channelState(challenge)).toBe('unproven');
     for (let i = 0; i < 3; i++) expect(await code(bad.pullPage(null))).toBe('licence_invalid');
     expect(await code(bad.pullPage(null))).toBe('rate_limited');
+    expect(hub.channelState(challenge)).toBe('refused'); // the app closes it
+    // A channel that made an authenticated request is proven (kept).
+    const good = hub.newChallenge();
+    expect(hub.channelState(good)).toBe('unproven');
+    const proven = await lanClient(hub, ph, a, {
+      signChallenge: good,
+      fetch: (r) => hub.handle(r, { challenge: good }),
+    });
+    expect(await code(proven.pullPage(null))).toBe('ok');
+    expect(hub.channelState(good)).toBe('proven');
     // Another channel is not affected.
     expect(await code((await lanClient(hub, ph, a)).pullPage(null))).toBe('ok');
   });
@@ -285,6 +296,48 @@ describe('LanHub: removed devices (M1, M5)', () => {
     await hub.confirmNotice(hostile, 'denied');
     expect((await hub.heads()).devices['phone-02']).toBe(2);
     expect(await hub.provisionalNotices()).toEqual([]);
+  });
+
+  it('four lower hostile notices evict the real one; once they are denied, the real one presented again holds (M-3)', async () => {
+    const { ph, hub, pc, a, b } = await setup();
+    const ops = await chain('phone-02', 1, 6);
+    const tb = await lanClient(hub, ph, b);
+    for (const op of ops) await tb.pushOnce([op]);
+    const real = notice(ph, pc, b, 4, ops[3]!.hash);
+    await present(hub, ph, pc, [real]);
+    // A hostile till presents four lower bounds (each signed afresh): the hub keeps the four
+    // lowest provisional ones per key, so the real one goes.
+    const hostile = [1, 2, 3, 3].map((seq, i) =>
+      signRemovalNotice(
+        {
+          v: 1,
+          licenceId: ph.licence().licenceId,
+          deviceId: b.deviceId,
+          pubKey: b.publicKeyHex,
+          lastSeq: seq,
+          lastHash: ops[seq - 1]!.hash,
+          reason: 'lost',
+          by: pc.deviceId,
+          at: `2026-12-05T10:0${String(i)}:00Z`,
+        },
+        pc.secretKeyHex,
+      ),
+    );
+    await present(hub, ph, pc, hostile);
+    expect((await hub.provisionalNotices()).map((n) => n.sig).sort()).toEqual(
+      hostile.map((n) => n.sig).sort(),
+    );
+    expect((await hub.heads()).devices['phone-02']).toBe(1); // the strictest bound holds
+    // The cloud denies all four: nothing bounds phone-02 until the real one comes back…
+    for (const n of hostile) await hub.confirmNotice(n, 'denied');
+    expect(await hub.provisionalNotices()).toEqual([]);
+    // …which a till presents again on its next LAN pull (M9): taken, and enforced.
+    expect(await present(hub, ph, pc, [real])).toEqual({ accepted: 1 });
+    const { t, seen } = await watching(hub, ph, a);
+    await t.pullPage(null);
+    expect((seen.pull?.removals as RemovalNotice[] | undefined)?.[0]?.sig).toBe(real.sig);
+    // The denied ones are never taken again.
+    expect(await present(hub, ph, pc, hostile)).toEqual({ accepted: 0 });
   });
 
   it('a final notice takes precedence over provisional ones, even a lower one (M-3)', async () => {
