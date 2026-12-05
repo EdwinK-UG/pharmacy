@@ -104,14 +104,17 @@ devices on your local network"), which the app explains when it happens.
   the hub (after a new epoch every till pushes its whole chain again: the per-device rate paces it),
   and **512 MB of stored batches**. **A device's share** is the cap divided by the devices the
   licence lists (at least 64 MB): a device past its share gets `quota_exceeded` and syncs through
-  the cloud, without blocking the others, so one till cannot fill the hub. **When the hub as a whole
+  the cloud, without blocking the others, so one till cannot fill the hub. (With more than eight
+  listed devices the 64 MB minimum shares add up to more than the cap; the full-hub rollover below
+  covers that.) **When the hub as a whole
   is full** it starts a new, empty epoch instead of refusing (copying the old batches would fill it
   again), so the tills do not get stuck with no internet to fall back on; each pushes its own chain
-  again. **A loop guard**: if a new epoch would
-  start within an hour of the previous one (for whatever reason: full, or an erasure), the hub stops
-  taking batches and says "Local network full" (the tills sync through the cloud, and the owner can
-  start the local network afresh); a pharmacy whose history really exceeds the cap therefore does
-  not roll over forever. A rollover loses nothing (every op is in its author's ledger, and those
+  again. **A loop guard**, for full-hub rollovers only: if the hub fills again within an hour of its
+  last full-hub rollover, it stops taking batches and says "Local network full" (the tills sync
+  through the cloud, and the owner can start the local network afresh); a pharmacy whose history
+  really exceeds the cap therefore does not roll over forever. **An erasure always purges at once,
+  whatever the guard says** (M8): the guarantee is that the erased data is gone; erasure rollovers
+  are not counted by the guard. A rollover loses nothing (every op is in its author's ledger, and those
   already ingested in the hub PC's), but a device away at that moment takes its LAN-only ops with
   it until it returns, and the hub's own fork evidence goes with the old file. Only a valid ICE check for this hub's username and password starts a session at all.
 
@@ -167,8 +170,11 @@ authenticated with this hub's username and password (or part of a session one st
 silently, with no error response, so the port reveals nothing; the parsing before authentication
 (the STUN header, in the hub crate and str0m) is the only exposure and is fuzzed in `cargo test`.
 Someone who holds a shared link can complete ICE and DTLS, but needs a listed device key for anything
-else, and is rate-capped. The hub turns itself off when the PC joins a network other than the one it
-was turned on for (it remembers the addresses it showed) and says why.
+else, and is rate-capped. The hub turns itself off when the PC joins a **different network** than
+the one it was turned on for, and says why. A network is told by its Windows network profile (the
+network's identity, the SSID on Wi-Fi) and, where there is one, the default gateway's MAC address,
+**not** by the PC's own address: a new DHCP address on the same network keeps the hub on (the
+status shows the new address, and phones need the code again).
 
 **Telling "no hub" from "hub unreachable".** A phone with no stored hub shows "Local network: off"
 and "Scan the code on the PC". With one it shows "not connected" when the hub does not answer; the
@@ -277,13 +283,34 @@ the cloud that is harmless (the relay takes a notice only at its own head, in th
 transaction); on the LAN nothing checks the bound. So **notices learned on the LAN are scoped to
 the LAN, and provisional**:
 
-- **On a till, two kinds of notice, stored apart.** *Global* notices (`sync_local`, as today) are
-  ones seen from the cloud (a pull's `removals`, a `device_removed` answer) or bounds in a vendor-
-  signed licence (`removed`); they bound that key on every relay. *LAN* notices are ones a LAN relay
-  served; they bound that key **only on that LAN relay** (the LAN transport's own, in memory and in
-  device-local storage keyed by the hub's relay id), and are **never** saved as global nor given to
-  the cloud transport. A LAN notice becomes global only when the same notice is seen from the cloud
-  or the licence carries the bound.
+- **On a till, two kinds of notice, stored apart.**
+  - *Global* notices (`sync_local`, as today) come only from a **direct** answer of the cloud (a
+    pull's `removals`, or a `device_removed` answer to a request the till itself sent to the cloud,
+    not through the proxy) or from bounds in a vendor-signed licence (`removed`). They bound that key
+    on every relay.
+  - *LAN* notices are the ones a LAN relay serves. They bound that key **only on that LAN relay**,
+    and live in that LAN transport's memory and beside the hub record (device-local storage, outside
+    the ledger: `sync_local` travels in backups, so a LAN notice kept there would come back after a
+    restore). The LAN transport is built **without** the global `savedNotices` and `onNotice` hooks
+    (`cloud-relay.ts` gives those to the cloud transport only).
+  - **LAN notices are not sticky** (M7): the hub serves its complete current set with every pull
+    page and every `device_removed`, and a till **replaces** its LAN set for that relay with what it
+    received, never only adds to it. So when the hub drops a notice the cloud denied, every till
+    drops it too and ingests the device's batches again. (The cloud's "a relay that stops serving one
+    cannot lift its bound" protection does not apply on the LAN: LAN notices only bound the LAN, a
+    hub can withhold anyway, and real removals arrive as global notices.)
+  - A LAN notice becomes global only when the same notice is seen **directly** from the cloud, or the
+    licence carries the bound. The hub's "final" label on a served notice never promotes it.
+  - **Only global notices are read** by everything else that cares about removals: the self-lock,
+    `othersStaying()` (never retire when last), `heldBeyondRemoval`, the Devices screen and the
+    removal dialog. A forged LAN notice cannot make a till think it is the last device, or show a
+    removal on the Devices screen.
+- **A till never locks itself on the LAN's word** (M6). The hub PC is usually the pharmacy's oldest
+  device, so it can sign a valid notice for any phone at any `lastSeq`. A `device_removed` that comes
+  from a LAN relay, or **through the proxy** (§5), means only "refused on this LAN" or "not
+  delivered": the till keeps selling, shows at most "This device may have been removed. Connect to
+  the internet to check.", and checks directly with the cloud when it can. It locks only on a direct
+  cloud answer or a licence that drops it.
 - **On the hub, provisional.** The hub's sources are the `removed` bounds of the newest licence
   (final) and notices that tills present (`POST notices`, verified with `verifyRemovalNotice`
   against its newest licence, kept outside its file, at most one per device and key, the endpoint
@@ -291,7 +318,8 @@ the LAN, and provisional**:
   the cloud it asks `removal/status` for that device; if the cloud has the same notice it becomes
   final, if the cloud says the device is not removed the hub **drops** it (and serves the device
   again; batches it dropped are pushed again by their author), and the drop is kept so the same
-  notice is not taken back.
+  notice is not taken back. An answer of "asked" or "waiting" leaves it provisional. The hub PC's
+  own global notices (seen by its own cloud engine) go to its `LanHub` as **final**.
 - **What a hostile till can do with it** (threat model): sign a low-bound notice for a younger
   device and present it, so the hub refuses that device and LAN tills ignore its later ops **on the
   LAN** until the hub PC reaches the cloud. The cloud copy, every till's cloud sync and every
@@ -320,7 +348,8 @@ With a notice or bound in force, the hub:
 must not bring the original back:
 
 - When the hub PC's ledger ingests a `patient.erased` op it has not seen before, **the hub starts a
-  new epoch**: a new file **seeded with the old file's batches that cover no recorded erased seq**,
+  new epoch, always and at once** (the full-hub loop guard does not apply, M8; several erasures in
+  an hour each purge): a new file **seeded with the old file's batches that cover no recorded erased seq**,
   copied byte for byte in log order. A device's chain is copied from genesis up to (not including)
   its first batch that covers an erased seq; the rest of that chain is dropped, and its author pushes
   it again, scrubbed. The original ciphertext is gone from the file at once, and the erase op
@@ -373,8 +402,8 @@ request over the channel; the hub makes the HTTPS call. Rules:
   `held`: `409 fork` (or an old own batch from `held`, so the hash check says fork), `wrong_key`,
   `erased_op`, `removal_bound`, `device_paused`, a gap. Any conflict or block that comes back through
   the proxy means only "not delivered": the till shows nothing, and retries **directly** when it
-  can; a block is shown only once a direct round confirms it. (A 423 `device_removed` carries a
-  notice the till verifies, and is handled as above.)
+  can; a block is shown only once a direct round confirms it. A 423 `device_removed` through the
+  proxy never locks the till nor becomes a global notice (M6, §4).
 - **P3. Holding back.** A proxied request carries the phone's single-use, two-minute cloud proof:
   the hub can send it once, late, or not at all. Availability only; P2 covers "not at all".
 - **P4. No open proxy, no tenant mixing.** The hub sends only to its own configured cloud origin
@@ -420,11 +449,16 @@ for the owner-removal work that is changing that code.
   notice presented by a till; the newest licence served.
 - **M5**: a forged low-bound notice presented by a till, and the same signed by the hub: no till's
   cloud pull stops (the notice is never global), and the hub drops it when the cloud denies it.
+- **M6**: a `device_removed` signed by the hub PC's key, on the LAN and through the proxy: the phone
+  does not lock and saves no global notice.
+- **M7**: a forged notice served, then denied by the cloud and dropped by the hub: every till's LAN
+  pull continues and the device's batches are ingested.
+- **M8**: two erasures within the hour: each purges.
 - **M2**: an erasure on the LAN, then a reset (the original is gone from the file; batches that
   cover no erased op are kept, the erase op among them; an unmarked re-push refused with
   `erased_op`; the record survives a new file).
-- **Full hub**: a device past its share refused; a new epoch, and the tills push again; the loop
-  guard (two rollovers within the hour, an erasure counting as one).
+- **Full hub**: a device past its share refused; a new, empty epoch, and the tills push again; the
+  loop guard (two full-hub rollovers within the hour; erasures not counted).
 - **Heads**: a relay head that disagrees with the till's ledger reported as a fork.
 - **Two tills through the local relay with the cloud offline** (Node, real ledgers, engines and
   transport over channels to a real `LanHub`), and through the real Rust hub in a browser
