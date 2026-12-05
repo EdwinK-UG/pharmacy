@@ -698,6 +698,14 @@ export class TenantSync {
             removedAt: (d, k) => removedAt.get(`${d}|${k}`) ?? null,
           });
           if (!v.ok || v.message.by !== device) {
+            // A removal this relay took after the till's last pull: it runs the rekey again.
+            if (!v.ok && v.reason === 'coverage') {
+              return refuse(
+                409,
+                'handoff_coverage',
+                'A device was removed meanwhile. Change the sync key again.',
+              );
+            }
             return refuse(
               400,
               'invalid_request',

@@ -597,7 +597,14 @@ five minutes of the relay's clock** (`REMOVAL_NOTICE_SKEW_MS`; a notice it alrea
 answered as before), so no device can date a removal far ahead to keep it from ever being
 superseded. Tills date notices, asks and key handoffs by the relay's clock (the `Date` of its last
 answer, exposed to the app by CORS), so a till whose own clock is wrong can still remove a stolen
-device; one that has not reached the relay yet is told to set its date and time. With
+device; but **only within an hour of the till's own clock** (#128 review M2): the relay is not
+trusted, and one that could set a till's signing clock freely could date the owner's removal days
+back (so it counts as superseded and the stolen device keeps the key) or a key handoff hours
+back. Beyond the hour the till signs nothing and says "Check this device's date and time"; an hour
+can never reach the day of the supersede margin. A till never sends a removal that would not count
+here (superseded), and never hands a new key to a device it signed a removal for, whatever any
+later check says of that notice. A till does not take a notice dated more than a day ahead of its
+own clock (it could never be superseded). With
 `--code`, the CLI needs the vendor's **own last licence** of the pharmacy (`--licence <file>`): it
 signs revision + 1 only from that file, and only when the relay holds exactly it (same revision,
 same signature). A relay behind it (a renewal or activation the owner has not installed yet, or a
@@ -676,14 +683,18 @@ most 16 messages, oldest first. A removed device is refused it like everything e
 1. well formed, for this licence, signed by `by` with the key this licence lists for it;
 2. `by` is not removed (no verified notice the till holds or the message carries, no licence
    bound), whenever it was removed; a carried notice that a later licence revision settled (its
-   device no longer listed, or added back) is ignored, any other that does not verify refuses
-   the message;
+   device no longer listed, or added back) is ignored, any other that does not verify, or is
+   dated more than a day ahead of the till, refuses the message. (A notice whose signer a later
+   revision dropped while its target is still listed no longer bounds the target here, exactly as
+   `applyRemovalNotices` treated it before this change: the vendor's revision decides);
 3. `oldKid` is the till's current key id: a message for an earlier key id is a **replay** and is
    ignored; `newKid` is not a key id this till already moved away from (no going back);
 4. `at` is at most 24 hours ahead of the till's clock and at most 30 days old;
 5. **coverage, as of the message's own `at`**: every device this till's licence lists that was
    not removed by then (a notice the message carries, or one this till holds dated no later than
-   `at` plus the five minutes of clock slack, or a licence bound) is in `to` with exactly its
+   `at` plus an hour and five minutes, `REKEY_REMOVAL_SLACK_MS`: the sender's signing clock may
+   follow a lying relay's by up to the hour, so a relay cannot backdate a handoff to slip the key
+   to a device whose removal it hid from the sender; or a licence bound) is in `to` with exactly its
    listed key; a listed device in `to` must be one of those, and a device no longer listed may be
    in `to` only if this till does not know it was removed by then (the vendor dropped it later).
    So a rekey that leaves out a device that was not removed is refused by every honest till,
@@ -723,8 +734,9 @@ sync key…" and then, plainly, whether it worked. **Devices & sync → Change t
 owner PIN) does it any time (after a failure, or after a contested pairing code). Decided by the
 licence, not the build: never on the public test licence (it cannot rekey, above), whose devices
 are paired again as before. The handoff is built after the compaction's last pull, so a removal
-that arrived meanwhile is counted; one that reaches the relay later still is refused (`coverage`)
-and the rekey runs once more. Notices, asks and handoffs are dated by the relay's clock (above).
+that arrived meanwhile is counted; one that reaches the relay later still is refused
+(`409 handoff_coverage`) and the rekey runs once more. Notices, asks and handoffs are dated by the
+relay's clock, within an hour of the till's own (above).
 
 **One key for signing and for key agreement.** The device's Ed25519 key signs (proofs, batches,
 notices, handoffs) and, converted to X25519, receives the wrapped key. Reusing it is sound here: a

@@ -18,6 +18,16 @@ import { KID_RE, fromB64u, sha256Hex, toB64u } from './protocol.js';
  */
 export const REKEY_PURPOSE = 'dawa-sync-rekey-v1';
 const WRAP_SALT = new TextEncoder().encode('dawa-rekey-v1');
+/**
+ * How far a till's signing clock may follow the relay's from its own (#128 review M2): beyond
+ * this it signs nothing. A message's `at` can therefore be up to this much (plus the five minutes
+ * the relay allows) earlier than the truth, so a till counts a removal dated up to that much after
+ * a message's `at` as removed by then (`REKEY_REMOVAL_SLACK_MS`): a lying relay cannot backdate a
+ * handoff to slip the key to a device whose removal it hid from the rekeying till.
+ */
+export const MAX_RELAY_CLOCK_OFFSET_MS = 60 * 60_000;
+export const REKEY_REMOVAL_SLACK_MS = MAX_RELAY_CLOCK_OFFSET_MS + REMOVAL_NOTICE_SKEW_MS;
+
 /** A message older than this is refused: the till is paired again by QR. */
 export const REKEY_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 /** A message dated further ahead of the till's clock is refused. */
@@ -277,15 +287,19 @@ export async function verifyRekey(
       if (UNLISTED.has(v.reason)) continue;
       return { ok: false, reason: 'bad_notice' };
     }
+    // Dated more than a day ahead of this till: never supersedable, so not taken (#128 S7).
+    if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) {
+      return { ok: false, reason: 'bad_notice' };
+    }
     noticed.add(`${v.notice.deviceId}|${v.notice.pubKey}`);
   }
   const at = Date.parse(m.at);
   // Removed by the time the message was made: carried in it, or known here with a time no later
-  // than its `at` (plus the clock slack the relay allows a notice).
+  // than its `at` plus the clock slack its sender's clock may have had.
   const removedBy: RemovedCheck = (d, k) => {
     if (noticed.has(`${d}|${k}`)) return true;
     const t = ctx.removedAt(d, k);
-    return t !== null && t <= at + REMOVAL_NOTICE_SKEW_MS;
+    return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;
   };
   // The signer must not be removed at all: a removed key's handoff is never followed.
   if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {

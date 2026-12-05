@@ -135,6 +135,7 @@ export {
 } from './cloud/crypto.js';
 export {
   CloudSyncTransport,
+  ClockSkewError,
   CompactionTooSlowError,
   RekeyRefusedError,
   POLL_IDLE_MS,
@@ -160,8 +161,10 @@ export {
   type WebSocketLike,
 } from './cloud/transport.js';
 export {
+  MAX_RELAY_CLOCK_OFFSET_MS,
   MAX_REKEY_BYTES,
   MAX_REKEY_CHAIN,
+  REKEY_REMOVAL_SLACK_MS,
   REKEY_MAX_AGE_MS,
   REKEY_MAX_AHEAD_MS,
   REKEY_PURPOSE,

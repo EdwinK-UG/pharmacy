@@ -30,6 +30,7 @@ import {
   type SyncKeys,
 } from './crypto.js';
 import {
+  MAX_RELAY_CLOCK_OFFSET_MS,
   MAX_REKEY_CHAIN,
   buildRekey,
   openRekey,
@@ -202,6 +203,17 @@ export class RekeyRefusedError extends Error {
   }
 }
 
+/** A removal notice dated further ahead of this till's clock is not taken. */
+const NOTICE_MAX_AHEAD_MS = 24 * 60 * 60_000;
+
+/** The relay's clock and this till's differ by more than an hour: nothing is signed. */
+export class ClockSkewError extends Error {
+  constructor() {
+    super("Check this device's date and time, then try again.");
+    this.name = 'ClockSkewError';
+  }
+}
+
 export class SyncHttpError extends Error {
   constructor(
     readonly status: number,
@@ -265,6 +277,8 @@ interface Ready {
   retiredKids: Set<string>;
   /** When each removed key was removed (a notice's `at`, a licence bound's `removedAt`), ms. */
   removedAt: Map<string, number>;
+  /** Keys this device signed a removal for (never a recipient of its handoffs). */
+  signedRemovals: Set<string>;
 }
 
 export interface PairingStatus {
@@ -429,6 +443,7 @@ export class CloudSyncTransport implements SyncTransport {
       ),
       licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
       notices: new Map(),
+      signedRemovals: new Set(),
       removedAt: new Map(
         (input.removedBounds ?? []).map((r) => [
           `${r.deviceId}|${r.pubKey}`,
@@ -490,6 +505,9 @@ export class CloudSyncTransport implements SyncTransport {
     for (const item of list) {
       const v = verifyRemovalNotice(item, this.r.licence);
       if (!v.ok) continue;
+      // Dated more than a day ahead of this till's clock: it could never be superseded, so it
+      // is not taken (#128 review S7); an honest relay refuses such a notice anyway.
+      if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) continue;
       const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
       if (this.r.notices.has(key)) continue;
       this.r.notices.set(key, v.notice);
@@ -522,6 +540,18 @@ export class CloudSyncTransport implements SyncTransport {
    * 409) when the rule or the last-device check refuses it. Returns the notice the relay holds.
    */
   async postRemoval(notice: RemovalNotice): Promise<{ notice: RemovalNotice; duplicate: boolean }> {
+    // This device never hands the key to a device it signed a removal for, whatever any check
+    // says of the notice later (#128 review M2).
+    this.r.signedRemovals.add(`${notice.deviceId}|${notice.pubKey}`);
+    // A removal that would not count here (dated wrongly, so superseded) is never sent: it would
+    // look done while the device kept syncing.
+    // (Every other refusal is the relay's to answer, as before.)
+    const own = verifyRemovalNotice(notice, this.r.licence);
+    if (!own.ok && own.reason === 'superseded') {
+      throw new Error(
+        "This removal is dated before the device was added. Check this device's date and time, then try again.",
+      );
+    }
     const body = new TextEncoder().encode(JSON.stringify(notice));
     const r = (await (await this.send('POST', SYNC_PATHS.removal, body)).json()) as {
       notice?: unknown;
@@ -1096,6 +1126,9 @@ export class CloudSyncTransport implements SyncTransport {
       // new, empty relay, and the rekeyed base would be left where nobody can reach it.
       throw new Error('A test licence cannot change its sync key. Pair again with a new key.');
     }
+    // A key change is dated by the relay's clock: refused at once, before anything is begun or
+    // counted, when that clock is too far from this till's (#128 review M2).
+    if (opts.newSyncKey) this.relayNow();
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
@@ -1125,8 +1158,7 @@ export class CloudSyncTransport implements SyncTransport {
         const raced =
           opts.newSyncKey !== undefined &&
           e instanceof SyncHttpError &&
-          e.status === 400 &&
-          e.message.includes('(coverage)') &&
+          e.code === 'handoff_coverage' &&
           attempt === 0;
         if (raced) continue;
         if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
@@ -1162,7 +1194,8 @@ export class CloudSyncTransport implements SyncTransport {
    * notice is entered as a bound, `applyRemovalNotices`).
    */
   private isRemovedKey(deviceId: string, pubKey: string): boolean {
-    return this.r.bounds.has(`${deviceId}|${pubKey}`);
+    const k = `${deviceId}|${pubKey}`;
+    return this.r.bounds.has(k) || this.r.signedRemovals.has(k);
   }
 
   /** When this till learned the key was removed (ms), or null; a bound with no time is "always". */
@@ -1194,6 +1227,10 @@ export class CloudSyncTransport implements SyncTransport {
    * notices, asks and key handoffs are dated by it.
    */
   relayNow(): number {
+    // Only within an hour of this till's own clock (#128 review M2): a lying relay could otherwise
+    // date the owner's removal days back (so it is superseded and the stolen device keeps the
+    // key) or a handoff hours back. An hour can never reach the day of the supersede margin.
+    if (Math.abs(this.clockOffset) > MAX_RELAY_CLOCK_OFFSET_MS) throw new ClockSkewError();
     return this.now() + this.clockOffset;
   }
 

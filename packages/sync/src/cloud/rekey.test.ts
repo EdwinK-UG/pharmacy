@@ -454,3 +454,27 @@ describe('key handoff: judged as of its own time (#128 review M1)', () => {
     expect(msg.notices).toEqual([phoneGone]);
   });
 });
+
+describe('key handoff: notices dated far ahead (#128 review S7)', () => {
+  it('a carried notice dated more than a day ahead refuses the message', async () => {
+    const { sig: _s, ...body } = phoneGone;
+    void _s;
+    const ahead = signRemovalNotice(
+      { ...body, at: new Date(NOW + 3 * 86_400_000).toISOString() },
+      keys.pc.secretKeyHex,
+    );
+    const { msg } = await handoff({ notices: [ahead] });
+    expect(await check(msg)).toEqual({ ok: false, reason: 'bad_notice' });
+  });
+
+  it('a removal known up to an hour after the message counts as before it (#128 review M2)', async () => {
+    // A relay can push a sender's clock back by up to an hour: a handoff dated 50 minutes before
+    // a removal the till holds must not give that device the key.
+    const { msg } = await handoff();
+    const fiftyMinutesAfter = (d: string) => (d === 'tab' ? NOW + 50 * 60_000 : null);
+    expect(await check(msg, { deviceId: 'pc', removedAt: fiftyMinutesAfter })).toEqual({
+      ok: false,
+      reason: 'coverage',
+    });
+  });
+});

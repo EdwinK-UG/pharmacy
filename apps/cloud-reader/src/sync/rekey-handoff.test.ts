@@ -8,6 +8,7 @@ import {
   type RemovalNotice,
 } from '@dawa/licensing';
 import {
+  ClockSkewError,
   RekeyRefusedError,
   SyncHttpError,
   buildRekey,
@@ -408,6 +409,33 @@ const PUB: Record<string, string> = {
   'dev-2': device2.publicKeyHex,
   'dev-3': device3.publicKeyHex,
 };
+/** The PC's notice removing `target` (lost), dated `at`. */
+const removalAt = (at: number, target: 'dev-2' | 'dev-3') =>
+  signRemovalNotice(
+    {
+      v: 1,
+      licenceId: TENANT,
+      deviceId: target,
+      pubKey: PUB[target]!,
+      lastSeq: 0,
+      lastHash: '',
+      reason: 'lost',
+      by: 'dev-1',
+      at: new Date(at).toISOString(),
+    },
+    device.secretKeyHex,
+  );
+
+/** Sends through the Worker with the length a real client sends on the wire. */
+const viaRig = (rig: SyncRig) => async (r: Request) => {
+  const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
+  const headers = new Headers(r.headers);
+  if (body) headers.set('content-length', String(body.length));
+  const init: RequestInit = { method: r.method, headers };
+  if (body) init.body = body as Uint8Array<ArrayBuffer>;
+  return rig.send(new Request(r.url, init));
+};
+
 /** The PC removes `target` (lost), dated by the relay's clock. */
 const removalBy = (rig: SyncRig, target: 'dev-2' | 'dev-3') =>
   signRemovalNotice(
@@ -477,18 +505,110 @@ describe('key handoff: a till catching up on older handoffs (#128 review M1)', (
 });
 
 describe("key handoff: dated by the relay's clock (#128 review S1, S3)", () => {
-  it('a till whose own clock is an hour off still removes a device and changes the key', async () => {
+  for (const skew of [-30, 30]) {
+    it(`a till whose own clock is ${String(skew)} minutes off still removes and changes the key`, async () => {
+      const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+      const k0 = newSyncKey();
+      const off = { now: () => rig.clock.now + skew * 60_000 };
+      const pc = await till(rig, 'dev-1', k0, { over: off });
+      await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+      // It has seen the relay's Date header: its relay time is right.
+      expect(Math.abs(pc.t.relayNow() - rig.clock.now)).toBeLessThan(1000);
+      await pc.t.postRemoval(removalAt(pc.t.relayNow(), 'dev-2'));
+      const k1 = newSyncKey();
+      await pc.t.rekey(k1);
+      expect(pc.t.kid).toBe(await kidOf(k1));
+    });
+  }
+
+  it('a lying relay dating the PC three days back gets nothing signed, and the phone no key (#128 M2)', async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const k0 = newSyncKey();
-    const slow = { now: () => rig.clock.now - 3_600_000 };
-    const pc = await till(rig, 'dev-1', k0, { over: slow });
+    const back =
+      (ms: number): CloudTransportOptions['fetch'] =>
+      async (r) => {
+        const res = await viaRig(rig)(r);
+        const h = new Headers(res.headers);
+        h.set('date', new Date(rig.clock.now - ms).toUTCString());
+        return new Response(res.body, { status: res.status, headers: h });
+      };
+    // The phone was activated on 12-01; the relay says it is three days earlier than it is.
+    const pc = await till(rig, 'dev-1', k0, { fetch: back(3 * 86_400_000) });
     await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
-    // It has seen the relay's Date header: its relay time is right.
-    expect(Math.abs(pc.t.relayNow() - rig.clock.now)).toBeLessThan(1000);
-    await pc.t.postRemoval(removalBy(rig, 'dev-2'));
-    const k1 = newSyncKey();
-    await pc.t.rekey(k1);
-    expect(pc.t.kid).toBe(await kidOf(k1));
+    // Nothing is dated by that clock: the owner is told to check the date and time.
+    expect(() => pc.t.relayNow()).toThrow(ClockSkewError);
+    expect(() => pc.t.relayNow()).toThrow(/date and time/);
+    await expect(pc.t.rekey(newSyncKey())).rejects.toBeInstanceOf(ClockSkewError);
+    // A notice dated that far back (superseded: before the phone was added) is never sent...
+    await expect(pc.t.postRemoval(removalAt(Date.UTC(2026, 10, 28), 'dev-2'))).rejects.toThrow(
+      /dated before the device was added/,
+    );
+    // ...and the phone is never a recipient of this PC's handoff, whatever the notice's fate.
+    const honest = await till(rig, 'dev-1', k0);
+    const inner = honest.t as unknown as { r: { signedRemovals: Set<string> } };
+    inner.r.signedRemovals = (
+      pc.t as unknown as { r: { signedRemovals: Set<string> } }
+    ).r.signedRemovals;
+    // The relay holds no removal of the phone, so it refuses a handoff without it: no key moves.
+    await expect(honest.t.rekey(newSyncKey())).rejects.toMatchObject({ code: 'handoff_coverage' });
+    const state = rig.ns.states.get(`tenant:${TENANT}`)!;
+    expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toEqual([]);
+    // Hours back is refused too (a backdated handoff could include a removed device).
+    const hours = await till(rig, 'dev-1', k0, { fetch: back(3 * 3_600_000) });
+    await hours.t.heads();
+    await expect(hours.t.rekey(newSyncKey())).rejects.toBeInstanceOf(ClockSkewError);
+  });
+
+  it('a till does not take a removal notice dated more than a day ahead (#128 review S7)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const ahead = removalAt(rig.clock.now + 2 * 86_400_000, 'dev-2');
+    const tab = await till(rig, 'dev-3', newSyncKey(), { notices: [ahead] });
+    expect(tab.t.removalNotices()).toEqual([]);
+    const fine = removalAt(rig.clock.now + 60 * 60_000, 'dev-2');
+    const tab2 = await till(rig, 'dev-3', newSyncKey(), { notices: [fine] });
+    expect(tab2.t.removalNotices()).toHaveLength(1);
+  });
+
+  it('a backdated handoff that includes a hidden removal is refused by a till that holds it', async () => {
+    // P's handoff, dated three hours before the tablet's removal it never saw, still gives the
+    // tablet the key; a till holding that removal (dated before the handoff reached it) must
+    // not take it as of a time the relay chose. With P's clock bounded this cannot be signed;
+    // here it is built directly, as a relay that lies could serve it.
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const k0 = newSyncKey();
+    const pc = await till(rig, 'dev-1', k0);
+    await pc.t.push(await chain('dev-1', 1, 1, undefined, TENANT));
+    const tabletGone = removalAt(rig.clock.now, 'dev-3');
+    const backdated = await buildRekey({
+      licenceId: TENANT,
+      devices: LIC.devices,
+      by: 'dev-1',
+      oldKid: await kidOf(k0),
+      newKey: newSyncKey(),
+      nowMs: rig.clock.now - 10 * 60_000,
+      notices: [],
+      removed: () => false,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId: 'dev-1',
+            secretKeyHex: device.secretKeyHex,
+            licenceId: TENANT,
+            purpose,
+            nowMs: rig.clock.now,
+            bind,
+          }),
+        ),
+    });
+    expect(backdated.to.map((r) => r.d).sort()).toEqual(['dev-1', 'dev-2', 'dev-3']);
+    // The phone holds the tablet's removal, dated within the five minutes of slack after `at`:
+    // the tablet counts as removed by then, so the handoff giving it the key is refused.
+    const serve = lyingFetch(rig, (path, json) =>
+      path.endsWith('/rekey') ? { messages: [backdated] } : json,
+    );
+    const phone = await till(rig, 'dev-2', k0, { fetch: serve, notices: [tabletGone] });
+    expect(await codeOf(phone.t.followRekey())).toBe('coverage');
+    expect(phone.stored).toEqual([]);
   });
 
   it('a key change dated by a wrong clock is refused at the relay', async () => {

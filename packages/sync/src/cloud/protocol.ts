@@ -460,6 +460,11 @@ export type SyncErrorCode =
   | 'cursor_ahead'
   | 'compaction_stale'
   /**
+   * A key handoff that leaves out, or includes, a device it should not as the relay sees it
+   * (a removal reached the relay after the rekeying till's last pull): run the rekey again.
+   */
+  | 'handoff_coverage'
+  /**
    * The compaction ran out of time (the relay drops one an hour after its begin, and a rekey
    * holds other tills for at most 20 minutes): the line is too slow. Not retried.
    */

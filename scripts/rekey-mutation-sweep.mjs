@@ -30,9 +30,9 @@ const SERVICE = 'apps/web/src/sync/service.ts';
  * can catch them): `proof.deviceId !== m.by` in verifyRekey (the proof is checked against a list
  * holding only `by`, so any other signer already fails); the all-zero check in key-agreement.ts
  * (@noble/curves already refuses an all-zero X25519 result; the check stays as a second line,
- * and the test with an all-zero ephemeral key covers the refusal); the transport's licence-bound
- * check in `isRemovedKey` (a licence bounds only keys it no longer lists, which are never
- * recipients, and every notice is passed to `buildRekey` as well).
+ * and the test with an all-zero ephemeral key covers the refusal); the licence-bound part of
+ * `isRemovedKey` (a licence bounds only keys it no longer lists, which are never recipients, and
+ * every notice is passed to `buildRekey` as well).
  */
 const MUTATIONS = [
   [
@@ -60,13 +60,13 @@ const MUTATIONS = [
   [
     "till's own removals count",
     REKEY,
-    'return t !== null && t <= at + REMOVAL_NOTICE_SKEW_MS;',
+    'return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;',
     'return false;',
   ],
   [
     'removals judged as of the message (M1)',
     REKEY,
-    'return t !== null && t <= at + REMOVAL_NOTICE_SKEW_MS;',
+    'return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;',
     'return t !== null;',
   ],
   [
@@ -198,6 +198,48 @@ const MUTATIONS = [
     SERVICE,
     "        return 'transient';",
     "        return 'refused';",
+  ],
+  [
+    'transport: a removal it signed is never a recipient (M2)',
+    TRANSPORT,
+    'return this.r.bounds.has(k) || this.r.signedRemovals.has(k);',
+    'return this.r.bounds.has(k);',
+  ],
+  [
+    'transport: relay clock bounded to an hour (M2)',
+    TRANSPORT,
+    'if (Math.abs(this.clockOffset) > MAX_RELAY_CLOCK_OFFSET_MS) throw new ClockSkewError();',
+    '',
+  ],
+  [
+    'transport: a superseded removal is never sent (M2)',
+    TRANSPORT,
+    "if (!own.ok && own.reason === 'superseded') {",
+    'if (false) {',
+  ],
+  [
+    'transport: a notice far ahead is not taken (S7)',
+    TRANSPORT,
+    'if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) continue;',
+    '',
+  ],
+  [
+    'carried notice far ahead refused (S7)',
+    REKEY,
+    'if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) {',
+    'if (false) {',
+  ],
+  [
+    'removal slack covers the bounded relay clock (M2)',
+    REKEY,
+    'export const REKEY_REMOVAL_SLACK_MS = MAX_RELAY_CLOCK_OFFSET_MS + REMOVAL_NOTICE_SKEW_MS;',
+    'export const REKEY_REMOVAL_SLACK_MS = REMOVAL_NOTICE_SKEW_MS;',
+  ],
+  [
+    'rekey retried once on a removal that raced it (S6, N11)',
+    TRANSPORT,
+    "e.code === 'handoff_coverage' &&",
+    'false &&',
   ],
   [
     'relay: forget handoffs on a new key',
