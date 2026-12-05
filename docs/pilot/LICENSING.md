@@ -157,6 +157,11 @@ change for the device, the tool signs nothing: contact the owner. A removal olde
 leaves the queue (the device stays blocked): use `remove-device` with the owner on the phone. For a
 lost or stolen device, make sure the owner also changed the sync key.
 
+**A device added back with the same key** (`sign-activation` for the same device and key) is
+taken again only if you add it back more than a day after the owner removed it. Within a day it
+stays blocked, and `pending-removals` lists it again under its old code: do not free
+its seat a second time. Set it up afresh as a new device (a new key) instead.
+
 **Before the first removal with a bound, update every till.** A licence carrying a removal bound
 is refused by app builds older than the one that introduced it: such a till stops syncing with
 "no longer on the licence" and cannot install the licence code. Update the installed Windows

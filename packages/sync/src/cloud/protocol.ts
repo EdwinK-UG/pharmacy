@@ -46,6 +46,8 @@ export const SYNC_PATHS = {
   removalAsk: '/v1/sync/removal/ask',
   /** `POST removal/status`: where a removal stands (removed with its notice, waiting, none). */
   removalStatus: '/v1/sync/removal/status',
+  /** `GET rekey?from=<kid>`: the signed key handoffs from that key id on (ADR-026, part c). */
+  rekey: '/v1/sync/rekey',
   /** `POST removal/request`: a newer device asks to remove an older one (24-hour wait). */
   removalRequest: '/v1/sync/removal/request',
   /** `POST removal/cancel`: cancel a pending request to remove a device. */
@@ -457,6 +459,11 @@ export type SyncErrorCode =
   | 'not_found'
   | 'cursor_ahead'
   | 'compaction_stale'
+  /**
+   * A key handoff that leaves out, or includes, a device it should not as the relay sees it
+   * (a removal reached the relay after the rekeying till's last pull): run the rekey again.
+   */
+  | 'handoff_coverage'
   /**
    * The compaction ran out of time (the relay drops one an hour after its begin, and a rekey
    * holds other tills for at most 20 minutes): the line is too slow. Not retried.

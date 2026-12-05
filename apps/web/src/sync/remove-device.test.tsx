@@ -14,6 +14,7 @@ import {
   signRemovalNotice,
   verifyLicence,
   verifyRemovalNotice,
+  TEST_LICENCE_ID,
   TEST_PUBLIC_KEY_HEX,
   type RemovalNotice,
 } from '@dawa/licensing';
@@ -29,6 +30,7 @@ import {
   removalOutcomeText,
   removeDeviceFlow,
   seatCodeText,
+  canChangeSyncKey,
   savedRemovalNotices,
   sendRemovalNotice,
   type RemovalFlowApi,
@@ -37,6 +39,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { RemovalRequestNotice } from './RemovalRequestBanner.js';
 import { cancelWithOwnerPin, requestForThisDevice } from './removal-requests.js';
 import {
+  KEY_CHANGED_MESSAGE,
   getSyncStatus,
   type LiveRelay,
   OWNER_REMOVED_MESSAGE,
@@ -1179,5 +1182,82 @@ describe('the removal code the owner gives DawaTill (part b)', () => {
       `To free its seat, give DawaTill this code: ${removalCode(notice)}`,
     );
     expect(removalCode(notice)).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+  });
+});
+
+describe('the sync key changed (ADR-026, key handoff)', () => {
+  const wrongKey = (): never => {
+    throw Object.assign(new Error('This device uses a different sync key. Pair it again.'), {
+      name: 'SyncHttpError',
+      status: 409,
+      code: 'wrong_key',
+    });
+  };
+  async function round(followRekey?: () => Promise<number>, onOldLicence?: () => Promise<boolean>) {
+    const ph = await ledger(phone.deviceId);
+    try {
+      const sync = new SyncService({
+        ...ph,
+        deviceId: phone.deviceId,
+        licenceId: licence.licenceId,
+        signed: licence,
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: wrongKey,
+          pull: wrongKey,
+          ...(followRekey ? { followRekey } : {}),
+        },
+        ...(onOldLicence ? { onOldLicence } : {}),
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      const status = getSyncStatus();
+      sync.stop();
+      return status.block ?? (status.offline ? 'offline' : null);
+    } finally {
+      await ph.db.destroy();
+    }
+  }
+  const refused = (reason: string) =>
+    Promise.reject(Object.assign(new Error('refused'), { name: 'RekeyRefusedError', reason }));
+
+  it('follows the handoff and shows no block when it switched', async () => {
+    const follow = vi.fn(() => Promise.resolve(1));
+    expect(await round(follow)).toBeNull();
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+
+  it('says to add the device again only when the handoff was refused', async () => {
+    const blocked = (b: unknown) => (b as { message?: string } | null)?.message;
+    expect(blocked(await round(() => refused('signer_removed')))).toBe(KEY_CHANGED_MESSAGE);
+    expect(blocked(await round())).toBe(KEY_CHANGED_MESSAGE);
+  });
+
+  it('a dropped line or a busy server while following is not a refusal (#128 review S4)', async () => {
+    const httpErr = (status: number, retryable: boolean) =>
+      Promise.reject(
+        Object.assign(new Error('x'), { name: 'SyncHttpError', status, retryable, code: 'x' }),
+      );
+    expect(await round(() => httpErr(0, true))).toBe('offline');
+    expect(await round(() => httpErr(503, true))).toBe('offline');
+    expect(await round(() => httpErr(429, true))).toBe('offline');
+  });
+
+  it('a handoff that counts devices differently first tries the newer licence', async () => {
+    const newer = vi.fn(() => Promise.resolve(true));
+    expect(await round(() => refused('coverage'), newer)).toBeNull();
+    expect(newer).toHaveBeenCalledTimes(1);
+    // No newer licence: refused.
+    const none = vi.fn(() => Promise.resolve(false));
+    expect((await round(() => refused('coverage'), none)) as unknown).toMatchObject({
+      message: KEY_CHANGED_MESSAGE,
+    });
+  });
+
+  it('the test licence cannot change its key; any other can (#128 review N8)', () => {
+    expect(canChangeSyncKey({ licenceId: TEST_LICENCE_ID })).toBe(false);
+    expect(canChangeSyncKey({ licenceId: 'lic_MADEUPPAID001' })).toBe(true);
   });
 });

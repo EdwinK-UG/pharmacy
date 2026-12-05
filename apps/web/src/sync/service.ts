@@ -122,6 +122,10 @@ export interface LiveRelay extends OpRelay {
    * it: unverified. Checked with `verifyRemovalAsk` before anything is done.
    */
   removalRequested?(): unknown;
+  /** Follows the cloud's key handoffs to this device's new sync key (ADR-026, part c). */
+  followRekey?(): Promise<number>;
+  /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
+  rekey?(): Promise<void>;
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
   requestRemoval?(
     target: { deviceId: string; pubKey: string },
@@ -265,6 +269,10 @@ function httpRefusal(
 /** How often a till publishes and compares head beacons (ADR-026). */
 export const HEADS_EVERY_MS = 10 * 60_000;
 
+/** The sync key changed and this device could not take the new one (ADR-026, key handoff). */
+export const KEY_CHANGED_MESSAGE =
+  "The pharmacy's sync key changed and this device could not take the new one. Add it again with the QR code from a device that syncs.";
+
 /** Shown on a device the owner removed (or retired) in the app (ADR-026). */
 export const OWNER_REMOVED_MESSAGE =
   'This device was removed from the pharmacy, so it can no longer sync. Any sales made here and never sent are lost.';
@@ -388,6 +396,23 @@ export class SyncService {
       if (!report.blocked) await this.finishDueRemovals();
     } catch (err) {
       const batch = batchError(err);
+      // The sync key changed (a device was removed): take the new key from the handoff.
+      if (batch?.code === 'wrong_key' || httpRefusal(err)?.code === 'wrong_key') {
+        const followed = await this.tryRekey();
+        if (followed === 'switched') return;
+        publish(
+          followed === 'transient'
+            ? // Not refused: the next round follows it (no "add it again" for a dropped line).
+              { state: 'idle', offline: true, detail: 'The sync key changed; taking the new one.' }
+            : {
+                state: 'idle',
+                offline: false,
+                block: { reason: 'licence', message: KEY_CHANGED_MESSAGE },
+              },
+        );
+        await this.refreshPending();
+        return;
+      }
       if (batch) {
         // A batch from a device this licence does not list yet: a newer revision lists it.
         if (batch.code === 'unknown_device' && (await this.tryNewerLicence())) return;
@@ -621,6 +646,47 @@ export class SyncService {
       how,
       at: new Date((this.deps.now ?? Date.now)()).toISOString(),
     });
+  }
+
+  /**
+   * Follows the key handoff (ADR-026, part c):
+   *  - `switched`: this device took the new key (the app keeps it and sync starts again with it);
+   *  - `transient`: offline, a server error or too many requests: nothing was refused, the next
+   *    round tries again (#128 review S4);
+   *  - `refused`: the handoff was checked and cannot be followed. When it counts a device this
+   *    licence does not list as expected (`coverage`, `bad_notice`, `not_recipient`), a newer
+   *    licence revision is tried first: sync starts again with it (`switched`).
+   */
+  private async tryRekey(): Promise<'switched' | 'transient' | 'refused'> {
+    if (!this.deps.relay.followRekey) return 'refused';
+    try {
+      return (await this.deps.relay.followRekey()) > 0 ? 'switched' : 'refused';
+    } catch (e) {
+      const err = e as { name?: unknown; reason?: unknown; retryable?: unknown; status?: unknown };
+      if (err.name === 'RekeyRefusedError') {
+        const licenceMatters =
+          err.reason === 'coverage' ||
+          err.reason === 'bad_notice' ||
+          err.reason === 'not_recipient';
+        return licenceMatters && (await this.tryNewerLicence()) ? 'switched' : 'refused';
+      }
+      if (err.name === 'SyncHttpError' && (err.retryable === true || err.status === 0)) {
+        return 'transient';
+      }
+      return 'refused';
+    }
+  }
+
+  /**
+   * Changes the pharmacy's sync key (owner, after a removal): the other remaining devices receive
+   * it end to end and switch by themselves; a removed device never gets it.
+   */
+  async changeSyncKey(): Promise<void> {
+    if (this.stopped || !this.deps.relay.rekey) {
+      throw new Error('Sync is not running on this device. Connect and try again.');
+    }
+    await this.run();
+    await this.deps.relay.rekey();
   }
 
   /**

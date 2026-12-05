@@ -15,6 +15,7 @@ import {
   removalOutcomeText,
   removeDeviceFlow,
   seatCodeText,
+  canChangeSyncKey,
 } from './remove-device.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
@@ -69,6 +70,94 @@ async function testBuildFollowUp(
       postLicenceRevision({ licenceJson: json, licenceId: licence.licenceId, syncKey: secret.key }),
   });
   if (outcome !== 'not-test' && install) restartSync();
+}
+
+/** Changes the sync key; the words for the owner either way. */
+async function changeKeyNote(service: NonNullable<ReturnType<typeof getSyncService>>) {
+  try {
+    await service.changeSyncKey();
+    return ' The sync key was changed.';
+  } catch (e) {
+    return ` The sync key was not changed (${e instanceof Error ? e.message : String(e)}). Change it from Devices & sync.`;
+  }
+}
+
+/**
+ * Devices & sync → Change the sync key (owner PIN): after a failed change, or a contested pairing
+ * code. The other devices take the new key by themselves (ADR-026, key handoff).
+ */
+export function ChangeKeyModal({ onClose }: { onClose: () => void }) {
+  const checkPin = usePinCheck();
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const change = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const bad = await checkPin(pin);
+      if (bad) {
+        setPin('');
+        setError(bad);
+        return;
+      }
+      const service = getSyncService();
+      if (!service) throw new Error('Sync is not running on this device. Connect and try again.');
+      await service.changeSyncKey();
+      setDone('The sync key was changed. The other devices take it by themselves.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal label="Change the sync key" size="sm" data-testid="change-key-panel">
+      <form
+        className="space-y-4 text-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void change();
+        }}
+      >
+        <h3 className="text-base font-semibold text-fg-1">Change the sync key</h3>
+        {done ? (
+          <Banner tone="brand" data-testid="change-key-done">
+            {done}
+          </Banner>
+        ) : (
+          <>
+            <p className="text-fg-2">
+              Removed devices can no longer read the pharmacy&rsquo;s changes. Other devices keep
+              working. Enter your owner PIN.
+            </p>
+            <PinField pin={pin} setPin={setPin} />
+          </>
+        )}
+        {error && (
+          <Banner tone="expired" data-testid="change-key-error">
+            {error}
+          </Banner>
+        )}
+        <div className="flex justify-end gap-2">
+          {!done && (
+            <Button
+              type="submit"
+              variant="primary"
+              data-testid="change-key-confirm"
+              disabled={busy || pin.length < 4}
+            >
+              {busy ? 'Changing…' : 'Change the sync key'}
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose}>
+            {done ? 'Close' : 'Cancel'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 function PinField({ pin, setPin }: { pin: string; setPin: (p: string) => void }) {
@@ -214,6 +303,14 @@ export function RemoveDeviceModal({
         await service.run();
       }
       await testBuildFollowUp(licence, notice, install);
+      // The removed device still holds the sync key, even one that sent everything and retired
+      // itself (a replaced device is sold or handed on): change it every time (#128 review S5).
+      // The other devices take the new key by themselves (ADR-026, part c).
+      if (canChangeSyncKey(licence)) {
+        setProgress('Changing the sync key…');
+        note += await changeKeyNote(service);
+        setProgress(null);
+      }
       setDone(`${removalOutcomeText(outcome)}${note}`);
       if (!__DAWA_TEST_MODE__) setSeatCode(seatCodeText(notice));
     } catch (e) {

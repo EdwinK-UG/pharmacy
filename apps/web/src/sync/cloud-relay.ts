@@ -6,6 +6,7 @@
 import { isScrubPlaceholder } from '@dawa/core';
 import {
   createDeviceProof,
+  deviceKeyAgreement,
   REMOVAL_ASK_MAX_MS,
   REMOVAL_WAIT_MS,
   signRemovalAsk,
@@ -18,6 +19,7 @@ import {
   deriveSyncKeys,
   fetchLicenceForDevice,
   memoryStateStore,
+  newSyncKey,
   SYNC_KID_HEADER,
   SYNC_PATHS,
   opfsOrMemorySpool,
@@ -154,6 +156,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
     // scrubbed, so the relay takes it in place of the original it recorded as erased.
     isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
+    // The key handoff (ADR-026, part c): the new key is wrapped to this device's own key.
+    keyAgreement: (eph) => Promise.resolve(deviceKeyAgreement(getDeviceKeys().secretKeyHex, eph)),
+    retiredKids: ctx.retiredKids ?? [],
+    onRekey: (key) => ctx.onRekey?.(key, transport.retiredKids),
   });
   const relay = asOpRelay(transport);
   return {
@@ -188,14 +194,15 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
         secretKeyHex: getDeviceKeys().secretKeyHex,
         target,
         reason,
-        now: Date.now,
+        // Dated by the relay's clock: a till whose clock is wrong can still remove a device.
+        now: () => transport.relayNow(),
         ...(heads?.own ? { own: heads.own } : {}),
         ...(heads?.localView !== undefined ? { localView: heads.localView } : {}),
       }),
     removalNotices: () => transport.removalNotices(),
     // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
     askToSend: (target, reason, until, waitFrom) => {
-      const now = Date.now();
+      const now = transport.relayNow();
       return transport.askToSend(
         signRemovalAsk(
           {
@@ -210,7 +217,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
             at: new Date(
               waitFrom ? Math.max(now, Date.parse(waitFrom) + REMOVAL_WAIT_MS) : now,
             ).toISOString(),
-            until: new Date(Math.min(until, now + REMOVAL_ASK_MAX_MS)).toISOString(),
+            // `until` comes from this device's clock: keep its length, on the relay's.
+            until: new Date(
+              Math.min(now + Math.max(0, until - Date.now()), now + REMOVAL_ASK_MAX_MS),
+            ).toISOString(),
             ...(waitFrom ? { waitFrom } : {}),
           },
           getDeviceKeys().secretKeyHex,
@@ -219,6 +229,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     },
     removalStatus: (deviceId) => transport.removalStatus(deviceId),
     removalRequested: () => transport.removalRequested,
+    followRekey: () => transport.followRekey(),
+    rekey: async () => {
+      await transport.rekey(newSyncKey());
+    },
     requestRemoval: (target, reason) => transport.requestRemoval(target, reason),
     cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
     removalRequests: () => transport.removalRequests,

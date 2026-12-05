@@ -1,0 +1,309 @@
+#!/usr/bin/env node
+/**
+ * Mutation sweep over the key handoff's guards (ADR-026, part c). Each mutation disables one
+ * guard (or weakens one bound); the rekey tests must then fail. Prints caught/total and every
+ * mutation that survived. Restores every file, whatever happens.
+ *
+ *   node scripts/rekey-mutation-sweep.mjs
+ *
+ * Needs the workspace built once (packages/*\/dist), as for the tests.
+ */
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(join(root, 'apps/cloud-reader/package.json'));
+const vitest = join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
+const tsc = join(dirname(require.resolve('typescript/package.json')), 'bin/tsc');
+
+const REKEY = 'packages/sync/src/cloud/rekey.ts';
+const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
+const CORE = 'apps/cloud-reader/src/sync/core.ts';
+const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
+const SERVICE = 'apps/web/src/sync/service.ts';
+
+/**
+ * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
+ * can catch them): `proof.deviceId !== m.by` in verifyRekey (the proof is checked against a list
+ * holding only `by`, so any other signer already fails); the all-zero check in key-agreement.ts
+ * (@noble/curves already refuses an all-zero X25519 result; the check stays as a second line,
+ * and the test with an all-zero ephemeral key covers the refusal); the licence-bound part of
+ * `isRemovedKey` (a licence bounds only keys it no longer lists, which are never recipients, and
+ * every notice is passed to `buildRekey` as well).
+ */
+const MUTATIONS = [
+  [
+    'malformed message',
+    REKEY,
+    "if (!m) return { ok: false, reason: 'malformed' };",
+    "if (!m && false) return { ok: false, reason: 'malformed' };",
+  ],
+  ['wrong licence', REKEY, 'if (m.licenceId !== ctx.licence.licenceId)', 'if (false)'],
+  [
+    'signer not listed',
+    REKEY,
+    "if (!signer) return { ok: false, reason: 'signer_not_listed' };",
+    'if (!signer) return { ok: true, message: m };',
+  ],
+  ['bad signature', REKEY, 'if (!proof.ok || proof.deviceId !== m.by)', 'if (false)'],
+  ['bad notice', REKEY, "      return { ok: false, reason: 'bad_notice' };", '      continue;'],
+  ['settled notices ignored, not refused', REKEY, 'if (UNLISTED.has(v.reason)) continue;', ''],
+  [
+    'carried notices count as removals',
+    REKEY,
+    '    if (noticed.has(`${d}|${k}`)) return true;\n    const t',
+    '    const t',
+  ],
+  [
+    "till's own removals count",
+    REKEY,
+    'return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;',
+    'return false;',
+  ],
+  [
+    'removals judged as of the message (M1)',
+    REKEY,
+    'return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;',
+    'return t !== null;',
+  ],
+  [
+    'signer removed (carried)',
+    REKEY,
+    'if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {',
+    'if (false) {',
+  ],
+  [
+    'signer removed (held, any time)',
+    REKEY,
+    'if (ctx.removedAt(signer.deviceId, signer.pubKey) !== null) {',
+    'if (false) {',
+  ],
+  ['replay (old key id)', REKEY, 'if (m.oldKid !== ctx.currentKid)', 'if (false)'],
+  ['rollback (retired key id)', REKEY, 'if (ctx.retiredKids.has(m.newKid))', 'if (false)'],
+  ['from the future', REKEY, 'if (at > ctx.nowMs + REKEY_MAX_AHEAD_MS)', 'if (false)'],
+  ['too old', REKEY, 'if (ctx.nowMs - at > REKEY_MAX_AGE_MS)', 'if (false)'],
+  ['coverage: duplicates', REKEY, 'got.size !== m.to.length ||', ''],
+  ['coverage: every expected device', REKEY, '    [...want].some((k) => !got.has(k)) ||\n', ''],
+  [
+    'coverage: a listed device only if expected',
+    REKEY,
+    'listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : removedBy(r.d, r.k)',
+    'listed.has(`${r.d}|${r.k}`) ? false : removedBy(r.d, r.k)',
+  ],
+  [
+    'coverage: an unlisted device only if not removed by then',
+    REKEY,
+    'listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : removedBy(r.d, r.k)',
+    'listed.has(`${r.d}|${r.k}`) ? !want.has(`${r.d}|${r.k}`) : false',
+  ],
+  [
+    'sender carries only listed notices',
+    REKEY,
+    'notices: input.notices.filter((n) => listed.has(`${n.deviceId}|${n.pubKey}`)),',
+    'notices: [...input.notices],',
+  ],
+  ['coverage: whole check', REKEY, "return { ok: false, reason: 'coverage' };", ''],
+  [
+    'not a recipient',
+    REKEY,
+    'if (!expected.some((d) => d.deviceId === ctx.deviceId))',
+    'if (false)',
+  ],
+  ['late devices excused only after `at`', REKEY, ' && Date.parse(d.activatedAt) <= atMs', ''],
+  [
+    'removed devices are no recipients',
+    REKEY,
+    '(d) => !removed(d.deviceId, d.pubKey) &&',
+    '(d) => true &&',
+  ],
+  [
+    'open: own entry only',
+    REKEY,
+    'const mine = message.to.find((r) => r.d === self.deviceId && r.k === self.pubKey);',
+    'const mine = message.to.find((r) => r.d === self.deviceId) ?? message.to[0];',
+  ],
+  [
+    'open: key id of the opened key',
+    REKEY,
+    'if ((await deriveSyncKeys(key, message.licenceId)).kid !== message.newKid) {',
+    'if (false) {',
+  ],
+  [
+    'wrap binds device and key ids (AAD)',
+    REKEY,
+    '`dawa-rekey-wrap-v1|${b.licenceId}|${b.oldKid}|${b.newKid}|${d}|${k}|${b.eph}`',
+    '`dawa-rekey-wrap-v1|${b.licenceId}`',
+  ],
+  [
+    'transport: stop on a refused message',
+    TRANSPORT,
+    "if (v.reason === 'replay') continue;\n          throw new RekeyRefusedError(v.reason);",
+    'continue;',
+  ],
+  [
+    'transport: remember the key id it left',
+    TRANSPORT,
+    'this.r.retiredKids.add(this.r.keys.kid);',
+    '',
+  ],
+  [
+    'relay: a key change needs its handoff',
+    CORE,
+    '? handoff === undefined || handoff.oldKid !== meta.kid || handoff.newKid !== st.kid\n          : handoff !== undefined',
+    '? false\n          : false',
+  ],
+  [
+    'relay: handoff for this key id',
+    CORE,
+    '|| handoff.oldKid !== meta.kid || handoff.newKid !== st.kid',
+    '',
+  ],
+  ['relay: checks the handoff', TENANT, 'if (!v.ok || v.message.by !== device) {', 'if (false) {'],
+  [
+    'relay: signed by the requesting device',
+    TENANT,
+    'if (!v.ok || v.message.by !== device) {',
+    'if (!v.ok) {',
+  ],
+  ['relay: handoff size limit', TENANT, 'if (text.length > MAX_REKEY_BYTES) {', 'if (false) {'],
+  [
+    'relay: handoff dated by a clock about right (S1)',
+    TENANT,
+    'if (!(Math.abs(at - now) <= REMOVAL_NOTICE_SKEW_MS)) {',
+    'if (false) {',
+  ],
+  [
+    'relay: notice dated by a clock about right',
+    TENANT,
+    'Math.abs(Date.parse(v.notice.at) - now) > REMOVAL_NOTICE_SKEW_MS',
+    'false',
+  ],
+  [
+    'relay: keeps the newest 16 handoffs',
+    CORE,
+    'const drop = rows.slice(MAX_REKEY_CHAIN).map(([k]) => k);',
+    'const drop = rows.slice(rows.length).map(([k]) => k);',
+  ],
+  [
+    "transport: dated by the relay's clock (S3)",
+    TRANSPORT,
+    'if (Number.isFinite(date)) this.clockOffset = date - this.now();',
+    '',
+  ],
+  [
+    'app: a dropped line is not a refusal (S4)',
+    SERVICE,
+    "        return 'transient';",
+    "        return 'refused';",
+  ],
+  [
+    'transport: a removal it signed is never a recipient (M2)',
+    TRANSPORT,
+    'return this.r.bounds.has(k) || this.r.signedRemovals.has(k);',
+    'return this.r.bounds.has(k);',
+  ],
+  [
+    'transport: relay clock bounded to an hour (M2)',
+    TRANSPORT,
+    'if (Math.abs(this.clockOffset) > MAX_RELAY_CLOCK_OFFSET_MS) throw new ClockSkewError();',
+    '',
+  ],
+  [
+    'transport: a superseded removal is never sent (M2)',
+    TRANSPORT,
+    "if (!own.ok && own.reason === 'superseded') {",
+    'if (false) {',
+  ],
+  [
+    'transport: a notice far ahead is not taken (S7)',
+    TRANSPORT,
+    'if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) continue;',
+    '',
+  ],
+  [
+    'carried notice far ahead refused (S7)',
+    REKEY,
+    'if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) {',
+    'if (false) {',
+  ],
+  [
+    'removal slack covers the bounded relay clock (M2)',
+    REKEY,
+    'export const REKEY_REMOVAL_SLACK_MS = MAX_RELAY_CLOCK_OFFSET_MS + REMOVAL_NOTICE_SKEW_MS;',
+    'export const REKEY_REMOVAL_SLACK_MS = REMOVAL_NOTICE_SKEW_MS;',
+  ],
+  [
+    'rekey retried once on a removal that raced it (S6, N11)',
+    TRANSPORT,
+    "e.code === 'handoff_coverage' &&",
+    'false &&',
+  ],
+  [
+    'relay: forget handoffs on a new key',
+    CORE,
+    'if (handoffs.length > 0) await tx.delete(handoffs);',
+    '',
+  ],
+];
+
+const read = (f) => readFileSync(join(root, f), 'utf8');
+const run = (cmd, args, cwd) => {
+  try {
+    execFileSync(cmd, args, {
+      cwd: join(root, cwd),
+      stdio: 'pipe',
+      timeout: 300_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return true;
+  } catch (e) {
+    if (process.env.SWEEP_DEBUG) console.error(String(e.stdout ?? '').slice(-2000), e.message);
+    return false;
+  }
+};
+// Emit without type checks: a mutation counts as caught only when a test fails.
+const build = (pkg) =>
+  run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noCheck'], `packages/${pkg}`);
+const testsPass = () =>
+  run(process.execPath, [vitest, 'run', 'src/cloud/rekey.test.ts'], 'packages/sync') &&
+  run(
+    process.execPath,
+    [vitest, 'run', 'src/sync/rekey-handoff.test.ts', 'src/sync/vendor-queue.test.ts'],
+    'apps/cloud-reader',
+  ) &&
+  run(process.execPath, [vitest, 'run', 'src/sync/remove-device.test.tsx'], 'apps/web');
+
+if (!testsPass()) {
+  console.error('The rekey tests fail before any mutation: fix them first.');
+  process.exit(2);
+}
+const survived = [];
+let caught = 0;
+for (const [name, file, find, replace] of MUTATIONS) {
+  const original = read(file);
+  if (!original.includes(find)) {
+    console.error(`SKIPPED (text not found): ${name}`);
+    survived.push(`${name} (not applied)`);
+    continue;
+  }
+  writeFileSync(join(root, file), original.replace(find, replace));
+  try {
+    const pkg = file.startsWith('packages/') ? file.split('/')[1] : null;
+    // A package the relay uses through its dist is rebuilt (a build error is a catch too).
+    const rebuilt =
+      pkg === null ? true : build(pkg) && (pkg === 'licensing' ? build('sync') : true);
+    const killed = !rebuilt || !testsPass();
+    if (killed) caught += 1;
+    else survived.push(name);
+    console.log(`${killed ? 'caught  ' : 'SURVIVED'}  ${name}`);
+  } finally {
+    writeFileSync(join(root, file), original);
+  }
+}
+for (const pkg of ['licensing', 'sync']) build(pkg);
+console.log(`\n${String(caught)}/${String(MUTATIONS.length)} mutated guards caught by the tests.`);
+if (survived.length > 0) console.log(`Survived: ${survived.join('; ')}`);
+process.exitCode = survived.length > 0 ? 1 : 0;
