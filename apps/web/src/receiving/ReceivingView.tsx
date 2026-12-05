@@ -1812,11 +1812,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           <label className="block text-xs font-medium text-slate-600 mb-1.5">
             Scan-to-Tick (GS1 / Barcode)
           </label>
-          <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
+          <div className="ds-scanrow flex items-stretch gap-2" data-dense="">
             <input
               type="text"
               data-testid="grn-scan-tick"
-              placeholder="Scan a box barcode or GS1 DataMatrix"
+              placeholder="Scan a box barcode"
               value={scanTickInput}
               onChange={(e) =>
                 setScanTickInput(
@@ -1831,26 +1831,20 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   handleScanToTick(scanTickInput);
                 }
               }}
-              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs max-sm:min-w-0 max-sm:flex-1"
+              className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             />
-            <div className="grid grid-cols-2 gap-2 max-sm:contents">
-              <CameraScanButton
-                size="sm"
-                testId="grn-scan-camera"
-                className="w-full max-sm:w-auto max-sm:shrink-0"
-                iconOnlyOnPhone
-                label="Scan with camera"
-                shortLabel="Camera"
-                onDetected={(text) => handleScanToTick(text)}
-              />
-              <PhoneLinkButton
-                size="sm"
-                testId="grn-scan-phone"
-                className="w-full"
-                label="Scan with my phone"
-                shortLabel="Phone"
-              />
-            </div>
+            <CameraScanButton
+              testId="grn-scan-camera"
+              iconOnlyOnPhone
+              label="Scan with camera"
+              shortLabel="Camera"
+              onDetected={(text) => handleScanToTick(text)}
+            />
+            <PhoneLinkButton
+              testId="grn-scan-phone"
+              label="Scan with my phone"
+              shortLabel="Phone"
+            />
           </div>
         </div>
       </div>

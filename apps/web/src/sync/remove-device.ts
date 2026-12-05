@@ -4,7 +4,12 @@
  * holds. The cloud blocks that device as it takes the notice, and every till refuses its later
  * changes. The vendor's licence revision (which frees the seat) follows.
  */
-import { signRemovalNotice, type RemovalNotice, type RemovalReason } from '@dawa/licensing';
+import {
+  removalCode,
+  signRemovalNotice,
+  type RemovalNotice,
+  type RemovalReason,
+} from '@dawa/licensing';
 import type { HeadsResponse, SyncEngine } from '@dawa/sync';
 
 export interface RemovalTransport {
@@ -54,6 +59,8 @@ export async function sendRemovalNotice(input: {
   own?: ChainHead;
   /** Removing another device: the last change of it this ledger holds (null: none). */
   localView?: ChainHead | null;
+  /** A newer device removing an older one: the relay's stamp, and when the wait is over (ms). */
+  wait?: { waitFrom: string; until: number };
 }): Promise<RemovalNotice> {
   const self = input.target.deviceId === input.by;
   if (self && !input.own) throw new Error("Retiring needs this device's own last change");
@@ -94,7 +101,9 @@ export async function sendRemovalNotice(input: {
         lastHash: bound.hash,
         reason: input.reason,
         by: input.by,
-        at: new Date(input.now()).toISOString(),
+        // After a wait: never stamped before its end (a slow clock here would fail the tills' check).
+        at: new Date(Math.max(input.now(), input.wait?.until ?? 0)).toISOString(),
+        ...(input.wait ? { waitFrom: input.wait.waitFrom } : {}),
       },
       input.secretKeyHex,
     );
@@ -280,6 +289,14 @@ export function removalOutcomeText(outcome: RemovalOutcome): string {
   }
 }
 
+/**
+ * The line that lets the owner have the seat freed (ADR-026, part b): the vendor's tool lists the
+ * same code. TEST builds re-sign the test licence themselves, so they show none.
+ */
+export function seatCodeText(notice: Pick<RemovalNotice, 'sig'>): string {
+  return `To free its seat, give DawaTill this code: ${removalCode(notice)}`;
+}
+
 // ---------------------------------------------------------------- kept in the ledger (sync_local)
 
 type SyncLocalDb = ConstructorParameters<typeof SyncEngine>[0];
@@ -319,14 +336,33 @@ export function savedRemovalNotices(db: SyncLocalDb): Promise<unknown[]> {
   return readJsonList(db, NOTICES_KEY);
 }
 
-export async function saveRemovalNotice(db: SyncLocalDb, notice: RemovalNotice): Promise<void> {
+/** Adds notices to the kept list in one read and one write (callers serialize: `noticeSaver`). */
+export async function saveRemovalNotices(
+  db: SyncLocalDb,
+  notices: readonly RemovalNotice[],
+): Promise<void> {
   const list = await readJsonList(db, NOTICES_KEY);
-  const same = (n: unknown) => {
-    const x = n as { deviceId?: unknown; pubKey?: unknown };
-    return x.deviceId === notice.deviceId && x.pubKey === notice.pubKey;
+  const has = (n: RemovalNotice) =>
+    list.some((x) => {
+      const k = x as { deviceId?: unknown; pubKey?: unknown };
+      return k.deviceId === n.deviceId && k.pubKey === n.pubKey;
+    });
+  const added = notices.filter((n) => !has(n));
+  if (added.length === 0) return;
+  await writeJsonList(db, NOTICES_KEY, [...list, ...added]);
+}
+
+/**
+ * Saves notices one batch after another (each a read then a write), so two batches arriving
+ * together cannot overwrite each other. The returned promise settles when that batch is kept.
+ */
+export function noticeSaver(db: SyncLocalDb): (notices: RemovalNotice[]) => Promise<void> {
+  let queue: Promise<void> = Promise.resolve();
+  return (notices) => {
+    const next = queue.then(() => saveRemovalNotices(db, notices));
+    queue = next.catch(() => undefined);
+    return next;
   };
-  if (list.some(same)) return;
-  await writeJsonList(db, NOTICES_KEY, [...list, notice]);
 }
 
 /**

@@ -195,7 +195,7 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
       T0 + 50,
       {},
       {
-        onNotice: (n) => notices.push(n),
+        onNotices: (ns) => Promise.resolve(void notices.push(...ns)),
       },
     );
     const tabNotices: RemovalNotice[] = [];
@@ -207,7 +207,7 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
       T0 + 90,
       {},
       {
-        onNotice: (n) => tabNotices.push(n),
+        onNotices: (ns) => Promise.resolve(void tabNotices.push(...ns)),
       },
     );
     await seed(pc);

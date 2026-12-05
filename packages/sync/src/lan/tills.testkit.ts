@@ -84,7 +84,7 @@ export async function till(
   cloud: Switchable,
   clockMs = T0,
   lanInit: Partial<CloudInit> = {},
-  /** The cloud side's init: where global notices are kept (`savedNotices`, `onNotice`). */
+  /** The cloud side's init: where global notices are kept (`savedNotices`, `onNotices`). */
   cloudInit: Partial<CloudInit> = {},
 ): Promise<Till> {
   const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));

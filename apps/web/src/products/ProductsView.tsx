@@ -360,10 +360,9 @@ export function ProductsView({
       )}
 
       <GlassPanel area="stock" className="space-y-3 p-4">
-        <div className="flex flex-wrap items-start gap-2 max-sm:flex-nowrap">
-          <div className="min-w-[14rem] flex-1 max-sm:min-w-0">
+        <div className="ds-scanrow flex items-stretch gap-2">
+          <div className="min-w-0 flex-1">
             <Input
-              large
               icon="scan"
               type="search"
               data-testid="products-search"
@@ -375,13 +374,11 @@ export function ProductsView({
             />
           </div>
           <CameraScanButton
-            size="lg"
             iconOnlyOnPhone
             shortLabel="Camera"
             onDetected={(text) => setQuery(barcodeFromScan(text))}
           />
           <PhoneLinkButton
-            size="lg"
             testId="products-phone-link"
             label="Scan with my phone"
             shortLabel="Phone"
