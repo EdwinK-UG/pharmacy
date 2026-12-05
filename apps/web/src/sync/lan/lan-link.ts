@@ -75,15 +75,26 @@ export async function hubFor(input: {
   kid: string;
   ownDeviceId: string;
   notices: readonly Pick<RemovalNotice, 'deviceId' | 'pubKey'>[];
+  /**
+   * Key ids this device moved away from by following the pharmacy's key handoff (ADR-026). A hub's
+   * code signed under one of them still names that hub (its identity survives the key change, and
+   * the hub serves under the new key): it is kept, not "pair again" (#128 review N14).
+   */
+  retiredKids?: readonly string[];
 }): Promise<HubAdoption> {
   const s = storage();
+  const check = (r: LanHubRecord) =>
+    checkLanLink(r, {
+      ...input,
+      kid: r.kid !== input.kid && (input.retiredKids ?? []).includes(r.kid) ? r.kid : input.kid,
+    });
   const key = recordKey(input.licence.licenceId);
   const kept = read(key);
   const pending = read(PENDING);
   if (pending) {
     s?.removeItem(PENDING);
-    const check = await checkLanLink(pending, input);
-    if (!check.ok) return { refused: check.reason };
+    const verdict = await check(pending);
+    if (!verdict.ok) return { refused: verdict.reason };
     if (pending.hubDeviceId === input.ownDeviceId) {
       return { refused: 'That is this computer’s own code.' };
     }
@@ -94,11 +105,11 @@ export async function hubFor(input: {
     }
   }
   if (!kept) return null;
-  const check = await checkLanLink(kept, input);
-  if (!check.ok) {
-    // The hub PC was removed (or the key changed): forget it.
+  const verdict = await check(kept);
+  if (!verdict.ok) {
+    // The hub PC was removed (or the key changed and this device did not follow): forget it.
     s?.removeItem(key);
-    return { refused: check.reason };
+    return { refused: verdict.reason };
   }
   return { record: kept };
 }

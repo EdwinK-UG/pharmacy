@@ -1228,6 +1228,16 @@ there is internet.
   It syncs through the cloud only until the PC's code is scanned again.
 - **A phone shows "not connected"** while the PC is on: the router may isolate Wi-Fi clients (guest
   networks, some MiFis). Use the main network, connect the PC by cable, or make the PC the hotspot.
+- **Only the PC has internet** (a dongle or cable on the PC, none on the phones): each phone's own
+  changes go to the cloud through the PC. The phone's sync line then reads, for example,
+  **Offline, 12 changes waiting, 12 sent through the PC**: they are counted as waiting until the
+  phone reaches the cloud itself and the cloud confirms them, which it does on its own the next time
+  the phone has internet. Nothing to do. The phone still receives others' changes only from the PC
+  (local network) or the cloud directly, never through the PC.
+- **After the pharmacy's sync key changes** (a device was removed): the PC's local network starts
+  again by itself under the new key, empty, and each device sends its own changes to it again; the
+  phones keep using the PC's code. A device that did not get the new key shows "That code is for
+  another sync key": add it again the way it was first added (its pharmacy QR code).
 
 ## A. Demo script (10 minutes)
 

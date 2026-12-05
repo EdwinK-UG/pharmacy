@@ -854,7 +854,7 @@ export class LanHub {
     const res = await this.opts.store.transaction(async (tx): Promise<Response> => {
       // A rollover copying the epoch would not see this batch: refused, the till sends it again.
       if (this.rollingOver) {
-        return fail(503, 'server', 'The local network is busy. It tries again shortly.');
+        return fail(503, 'busy', 'The local network is busy. It tries again shortly.');
       }
       // Read inside the transaction (review SHOULD): an erasure or a stop that lands while this
       // push waits is seen here, so the original of an erased record never enters the file.
