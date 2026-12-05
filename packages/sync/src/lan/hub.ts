@@ -732,14 +732,12 @@ export class LanHub {
         next: formatCursor(meta.epoch, next),
         more,
         head,
-        ...(notices.length > 0
-          ? {
-              removals: notices.map((n) => n.raw),
-              removalState: Object.fromEntries(
-                notices.map((n) => [`${n.notice.deviceId}|${n.notice.pubKey}`, n.state]),
-              ),
-            }
-          : {}),
+        // Always the whole set, empty included: tills replace theirs with it (M7); a page
+        // without one means "no change".
+        removals: notices.map((n) => n.raw),
+        removalState: Object.fromEntries(
+          notices.map((n) => [`${n.notice.deviceId}|${n.notice.pubKey}`, n.state]),
+        ),
         ...(newest ? { licence: newest.json } : {}),
       };
       return json(200, body);
