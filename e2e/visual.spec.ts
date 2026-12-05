@@ -73,6 +73,11 @@ for (const size of SIZES) {
       await seedPos(page);
       await openShiftOnPos(page);
 
+      // The Sell screen keeps a blank slot for the expiry banner while its first read is under way
+      // (so the till never moves under the cashier). With no expiring stock the slot goes once the
+      // read is done. Screenshot only after that, or the page sits 48-64px lower than the baseline.
+      await expect(page.getByTestId('expiry-banner-slot')).toHaveCount(0);
+
       // No horizontal scroll at any width.
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
