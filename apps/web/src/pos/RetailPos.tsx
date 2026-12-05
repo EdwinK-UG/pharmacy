@@ -1932,28 +1932,31 @@ export function RetailPos({
                   void handleSearchKeyDown(e);
                 }}
                 placeholder={phone ? 'Scan or type a name…' : 'Scan a barcode or type a name…'}
+                title="Point a USB scanner at a pack and it types here. You can also type 3*amox to add 3."
                 aria-describedby="pos-scan-hint"
                 autoComplete="off"
               />
             </div>
-            <CameraScanButton
-              size="lg"
-              variant="primary"
-              className="w-full max-sm:w-auto max-sm:shrink-0"
-              iconOnlyOnPhone
-              onDetected={(text) => {
-                setSafetyAlert(null);
-                handleBarcodeOrGs1Scan(text);
-              }}
-            />
-            <PhoneLinkButton
-              size="lg"
-              className="w-full"
-              testId="pos-phone-link"
-              label="Scan with my phone"
-            />
+            <div className="grid grid-cols-2 gap-2 max-sm:contents">
+              <CameraScanButton
+                variant="primary"
+                className="w-full max-sm:w-auto max-sm:shrink-0"
+                shortLabel="Camera"
+                iconOnlyOnPhone
+                onDetected={(text) => {
+                  setSafetyAlert(null);
+                  handleBarcodeOrGs1Scan(text);
+                }}
+              />
+              <PhoneLinkButton
+                className="w-full"
+                testId="pos-phone-link"
+                label="Scan with my phone"
+                shortLabel="Phone"
+              />
+            </div>
           </div>
-          <p id="pos-scan-hint" className="text-sm text-fg-3 max-sm:hidden">
+          <p id="pos-scan-hint" className="sr-only">
             Point a USB scanner at a pack and it types here, or use the camera. You can also type
             &ldquo;3*amox&rdquo; to add 3.
           </p>
