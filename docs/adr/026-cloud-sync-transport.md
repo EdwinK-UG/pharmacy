@@ -864,8 +864,8 @@ mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard o
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
 relay's checks, size limit, clock window and trim, the app's handling of transient errors, its
 wait for an unfinished chain, the key change it owes after a removal (kept on disk, after a
-retirement, given up after a day)) and runs the rekey, queue and web removal tests: 95 of
-95 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
+retirement, given up after a day), and, since the removal-notice hardening, the signed request and the notices of removed signers) and runs the rekey, queue, relay and licensing removal and web removal tests: 114 of
+114 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
 relay clock bound and every check named above included). Four more are left out as equivalent (no
 behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
 `@noble/curves` already makes, the licence-bound part of the check when building a handoff,

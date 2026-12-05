@@ -275,6 +275,7 @@ describe('owner removal notices (ADR-026)', () => {
       // Another reason, another device, another key, another licence, signed by another.
       requestBy({ reason: 'lost' }),
       requestBy({ deviceId: tab.deviceId, pubKey: tab.pubKey }),
+      requestBy({ deviceId: tab.deviceId }),
       requestBy({ pubKey: tab.pubKey }),
       requestBy({ licenceId: 'lic_OTHER0001' }),
       requestBy({ by: tab.deviceId }, tabKeys.secretKeyHex),
